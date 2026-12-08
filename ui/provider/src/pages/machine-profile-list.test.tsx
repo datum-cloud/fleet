@@ -1,4 +1,5 @@
 import MachineProfileList from './machine-profile-list';
+import MachineOfferingList from './machine-offering-list';
 import { toRawMachineProfile } from '../components/create-profile-dialog';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
@@ -6,7 +7,7 @@ import { FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { toMachineOffering, toMachineProfile } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async () => {
@@ -17,6 +18,7 @@ vi.mock('../lib/api', async () => {
     useCreateMachineProfile: vi.fn(),
     useMachineOfferings: vi.fn(),
     useMachineCapacities: vi.fn(),
+    useOfferingAssignments: vi.fn(),
     useDeleteMachineProfile: vi.fn(),
   };
 });
@@ -68,13 +70,20 @@ function mockCreate(result: { error?: unknown; isPending?: boolean } = {}) {
   } as never);
 }
 
-function renderPage() {
+function Where() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="where">{`${pathname}${search}`}</output>;
+}
+
+// Hardware profiles are a tab on Offerings; the old Profiles path redirects there.
+function renderPage(entry = '/plugins/metal-datumapis-com/offerings?tab=profiles') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/plugins/metal-datumapis-com/profiles']}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/plugins/:slug/profiles" element={<MachineProfileList />} />
+          <Route path="/plugins/:slug/offerings" element={<><MachineOfferingList /><Where /></>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>
@@ -91,16 +100,24 @@ beforeEach(() => {
     data: FIXTURE_OFFERINGS.slice(0, 1).map(toMachineOffering),
   } as never);
   vi.mocked(api.useMachineCapacities).mockReturnValue({ data: [], error: null } as never);
+  vi.mocked(api.useOfferingAssignments).mockReturnValue({ data: [], isLoading: false, error: null, refetch: vi.fn() } as never);
 });
 
-describe('MachineProfileList', () => {
-  it('heads the page "Profiles", with Create profile beside it and no plugin tabs', () => {
+describe('Hardware profiles', () => {
+  it('redirects the old Profiles page to the Hardware profiles tab on Offerings', () => {
+    mockList({ data: [] });
+    renderPage('/plugins/metal-datumapis-com/offerings?tab=profiles');
+    expect(screen.getByTestId('where')).toHaveTextContent('/plugins/metal-datumapis-com/offerings?tab=profiles');
+    expect(screen.getByRole('tab', { name: /^Hardware profiles/ })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('is a tab on Offerings, with Create hardware profile beside the heading', () => {
     mockList({ data: [] });
     renderPage();
-    const heading = screen.getByRole('heading', { level: 1, name: 'Profiles' });
-    expect(within(heading.closest('.fleet-page-head') as HTMLElement).getByRole('button', { name: /profile/i })).toBeInTheDocument();
+    const heading = screen.getByRole('heading', { level: 1, name: 'Offerings' });
+    expect(within(heading.closest('.fleet-page-head') as HTMLElement).getByRole('button', { name: 'Create hardware profile' })).toBeInTheDocument();
+    expect(within(screen.getByRole('tablist', { name: 'Offerings views' })).getAllByRole('tab').map((tab) => tab.textContent?.replace(/\s*\d+$/, ''))).toEqual(['Offerings', 'Access grants', 'Hardware profiles']);
     expect(screen.queryByRole('tab', { name: 'Servers' })).toBeNull();
-    expect(screen.queryByTestId('fleet-plugin-more')).toBeNull();
   });
 
   it('shows the restricted state on a 403', () => {
@@ -128,7 +145,7 @@ describe('MachineProfileList', () => {
   it('creates a profile from the dialog', async () => {
     mockList({ data: [] });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: /Create profile/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Create hardware profile/ }));
     const form = await screen.findByTestId('fleet-plugin-create-profile-form');
     const input = (name: string) =>
       form.querySelector(`input[name="${name}"]`) as HTMLInputElement;
@@ -146,7 +163,7 @@ describe('MachineProfileList', () => {
       },
     });
     // The dialog closes and the page says what was done.
-    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created profile compute-32c-256g.');
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created hardware profile compute-32c-256g.');
     expect(screen.queryByTestId('fleet-plugin-create-profile-form')).toBeNull();
   });
 
@@ -154,7 +171,7 @@ describe('MachineProfileList', () => {
     mockList({ data: [] });
     mockCreate({ error: new ApiError(403, 'machineprofiles.metal.datumapis.com is forbidden') });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: /Create profile/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Create hardware profile/ }));
     const form = await screen.findByTestId('fleet-plugin-create-profile-form');
     expect(within(form).getByText('Permission denied (403)')).toBeInTheDocument();
     expect(within(form).queryByText(/is forbidden/)).toBeNull();

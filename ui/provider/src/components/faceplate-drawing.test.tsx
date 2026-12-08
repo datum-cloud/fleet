@@ -36,7 +36,7 @@ describe('FaceplateDrawing', () => {
     // Front: eight drive bays, two of which the Device does not record.
     expect(within(front).getAllByRole('img').map(item => item.getAttribute('aria-label'))).toEqual([
       ...[1, 2, 3, 4, 5, 6].map(index => `Bay ${index}, module, Component recorded`),
-      'Bay 7, module, Catalog only', 'Bay 8, module, Catalog only',
+      'Bay 7, module, Device type only', 'Bay 8, module, Device type only',
     ]);
     expect(within(front).queryAllByRole('button')).toEqual([]);
     // Rear: ports at their recorded positions, left to right by offset.
@@ -47,12 +47,12 @@ describe('FaceplateDrawing', () => {
     expect(left('BMC')).toBeLessThan(left('PSU 2'));
     // Connector kind comes from the fixed table, never stored.
     expect(within(rear).getByRole('img', { name: 'VGA, accessory, Component recorded' }).closest('[data-kind]')).toHaveAttribute('data-kind', 'VGA');
-    expect(within(rear).getByRole('img', { name: 'USB 2, accessory, Catalog only' })).toHaveAttribute('data-state', 'catalog');
+    expect(within(rear).getByRole('img', { name: 'USB 2, accessory, Device type only' })).toHaveAttribute('data-state', 'catalog');
     // The console has no layout: it is in the tray, named, never placed.
     const tray = screen.getByRole('group', { name: 'Not on the faceplate' });
     expect(tray).toHaveTextContent('Serial console');
     expect(tray).toHaveTextContent('Position on the face not recorded');
-    expect(within(tray).getByRole('button', { name: /^Serial console: Catalog only/ })).toBeInTheDocument();
+    expect(within(tray).getByRole('button', { name: /^Serial console: Device type only/ })).toBeInTheDocument();
     expect(screen.queryByText('Layout not recorded')).toBeNull();
   });
 

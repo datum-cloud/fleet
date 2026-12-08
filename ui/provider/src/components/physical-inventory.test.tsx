@@ -77,11 +77,10 @@ describe('hardware directory', () => {
     expect(screen.queryByText('No devices recorded')).not.toBeInTheDocument();
   });
 
-  it('offers physical kinds and operational Sites without writes or a report upload', () => {
+  it('offers physical kinds, Sites and Hardware models without writes or a report upload', () => {
     const { container } = browse();
     const menu = within(categoryMenu());
-    for (const name of ['Devices', 'Cables', 'Power feeds', 'Operational sites', 'Facilities', 'Racks', 'Installation plans']) expect(menu.getByRole('link', { name })).toBeInTheDocument();
-    expect(menu.queryByRole('link', { name: 'Manufacturers' })).not.toBeInTheDocument();
+    for (const name of ['Devices', 'Cables', 'Power feeds', 'Sites', 'Facilities', 'Racks', 'Planned slots', 'Manufacturers', 'Device types']) expect(menu.getByRole('link', { name })).toBeInTheDocument();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     expect(screen.getByRole('button', { name: /create/i })).toBeDisabled();
     expect(screen.queryByRole('button', { name: /edit|delete|apply(?! search)|sync|import/i })).not.toBeInTheDocument();
@@ -136,7 +135,7 @@ describe('hardware directory', () => {
     browse('?kind=Facility&record=example-facility&namespace=default');
     fireEvent.click(screen.getByRole('link', { name: 'Rack 01' }));
     expect(screen.queryByText(/free (units|space)(?! )|units? (are )?(free|available)/i)).toBeNull();
-    fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Equipment/ }));
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
     fireEvent.click(within(screen.getByRole('table', { name: 'Rack equipment' })).getByRole('link', { name: 'Example compute server' }));
     expect(screen.getByText('SYNTHETIC-0001')).toBeInTheDocument();
     // The component table is always under the picture: no toggle.
@@ -198,7 +197,7 @@ describe('hardware directory', () => {
     browse('?kind=Device', toInventory(fixturePhysicalClaims, [panel]));
     expect(screen.getByRole('cell', { name: 'None' }).querySelector('[title]')).toHaveAttribute('title', 'passive panel; no serial on the chassis');
     fireEvent.click(screen.getByRole('link', { name: 'Synthetic patch panel' }));
-    expect(screen.getByText(/passive panel; no serial on the chassis · cannot back machine capacity/)).toBeInTheDocument();
+    expect(screen.getByText(/passive panel; no serial on the chassis · cannot be sold/)).toBeInTheDocument();
   });
 
 });

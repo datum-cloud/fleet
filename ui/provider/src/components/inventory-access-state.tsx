@@ -18,7 +18,7 @@ export function InventoryAccessState({ status, onRetry }: { status: number; onRe
     <Title as="h2" level={5}>{title}</Title>
     <Text as="p" textColor="muted">{message}</Text>
     <div className="flex flex-wrap items-center gap-4">
-      <Link className="underline underline-offset-4" to={slug ? `/plugins/${slug}` : '/'}>{slug ? 'Back to Bare Metal' : 'Back to staff portal'}</Link>
+      <Link className="underline underline-offset-4" to={slug ? `/plugins/${slug}` : '/'}>{slug ? 'Back to Servers' : 'Back to staff portal'}</Link>
       {status === 401 && slug && <Link className="underline underline-offset-4" to="/">Return to staff portal</Link>}
       {![401, 403, 404].includes(status) && onRetry && <Button type="secondary" theme="outline" size="small" htmlType="button" onClick={onRetry}>Try again</Button>}
     </div>

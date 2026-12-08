@@ -13,9 +13,9 @@ import './capacity.css';
 /** What a server reserved for a project lacks: an offering to create or extend, or a reason nothing the UI writes would help. */
 export type ReservationFix = Exclude<ReservedOfferingStep, { kind: 'ready' } | { kind: 'unknown' }>;
 
-/** What the page says once Make usable is done. */
+/** What the page says once Open to project is done. */
 export function madeUsable(project: string, offering: string): string {
-  return `${project} can create a Machine with class ${offering}.`;
+  return `${project} can create a Machine from offering ${offering}.`;
 }
 
 /**
@@ -51,7 +51,7 @@ export function MakeUsable({
           labelText="Not usable"
           attention="unavailable"
           reason={`${project} cannot use this server. ${fix.reason}`}
-          next={fix.profiles ? { text: 'Add a profile', to: profilesHref(`/plugins/${slug}`) } : undefined}
+          next={fix.profiles ? { text: 'Add a hardware profile', to: profilesHref(`/plugins/${slug}`) } : undefined}
           testId="fleet-plugin-stranded"
         />
       </span>
@@ -80,7 +80,7 @@ export function MakeUsable({
           disabled={ensure.isPending}
           data-testid="fleet-plugin-make-usable"
           onClick={() => ensure.mutate({ step: fix, capacity }, { onSuccess: () => { onDone?.(madeUsable(project, offering)); onUsable?.(); } })}>
-          {ensure.isPending ? 'Making usable…' : 'Make usable'}
+          {ensure.isPending ? 'Opening…' : 'Open to project'}
         </Button>
       </Tooltip>
     </span>

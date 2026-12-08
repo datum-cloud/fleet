@@ -53,7 +53,7 @@ function host(content: ReactNode, strict = false) {
 }
 
 const kinds: ManagedKind[] = ['Facility', 'Rack', 'Device', 'DeviceClaim', 'Cable'];
-const cases = [...kinds.map(kind => ({ kind, mode: 'create', button: `Create ${kind === 'DeviceClaim' ? 'installation plan' : kind.toLowerCase()}` })),
+const cases = [...kinds.map(kind => ({ kind, mode: 'create', button: `Create ${kind === 'DeviceClaim' ? 'planned slot' : kind.toLowerCase()}` })),
   { kind: 'Facility' as const, mode: 'label', button: 'Edit display name' },
   { kind: 'Device' as const, mode: 'location', button: 'Add reported location' }];
 

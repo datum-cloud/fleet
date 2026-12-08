@@ -1,20 +1,18 @@
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { ButtonGroup } from '@datum-cloud/datum-ui/button-group';
 import { Popover, PopoverContent, PopoverTrigger } from '@datum-cloud/datum-ui/popover';
 import { Box, Building2, Cable, Check, ChevronDown, ClipboardList, Factory, HardDrive, MapPin, Server, Zap } from 'lucide-react';
 import { inventoryDirectoryPath, inventoryReturnSearch } from './inventory-page-title';
-import { CATALOG_KINDS, inventoryGroups, isCatalogKind } from './inventory-groups';
+import { inventoryGroups } from './inventory-groups';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import './physical-inventory.css';
 
-// `short` is the tab label at phone width, where it differs.
 export const sections = [
   { kind: 'Device', title: 'Devices', icon: HardDrive },
-  { kind: 'Site', title: 'Operational sites', short: 'Sites', icon: MapPin },
+  { kind: 'Site', title: 'Sites', icon: MapPin },
   { kind: 'Facility', title: 'Facilities', icon: Building2 },
   { kind: 'Rack', title: 'Racks', icon: Server },
-  { kind: 'DeviceClaim', title: 'Installation plans', icon: ClipboardList },
+  { kind: 'DeviceClaim', title: 'Planned slots', icon: ClipboardList },
   { kind: 'Cable', title: 'Cables', icon: Cable },
   { kind: 'PowerFeed', title: 'Power feeds', icon: Zap },
   { kind: 'Manufacturer', title: 'Manufacturers', icon: Factory },
@@ -82,58 +80,32 @@ function useFrameWidth(nav: RefObject<HTMLElement | null>) {
 }
 
 /**
- * Inventory and Catalog navigation in staff-portal's list style.
- *
- * Inventory: one category switcher (like staff-portal's SectionSwitcher, a
- * datum-ui Popover of plain links grouped by Equipment, Locations and
- * Installation plans), each category with its record count. Catalog: its two
- * categories as a pill toggle (like staff-portal's ViewTabs). The nav renders
- * outside the session boundary; counts appear only once PhysicalInventory has
- * reported them from inside it. On list pages the page frame
- * (`.inventory-list-frame`) lays the nav over the left end of the toolbar row,
- * which reserves `--inventory-switcher-w` for it.
+ * Inventory navigation in staff-portal's list style: one category switcher
+ * (like staff-portal's SectionSwitcher, a datum-ui Popover of plain links
+ * grouped by Equipment, Locations, Planned and Hardware models), each category
+ * with its record count. The nav renders outside the session boundary; counts
+ * appear only once PhysicalInventory has reported them from inside it. On list
+ * pages the page frame (`.inventory-list-frame`) lays the nav over the left
+ * end of the toolbar row, which reserves `--inventory-switcher-w` for it.
  */
-export function InventoryNavigation({ kind, counts: given, scope = 'inventory' }: { kind?: string; counts?: InventoryCounts; scope?: 'inventory' | 'catalog' }) {
+export function InventoryNavigation({ kind, counts: given }: { kind?: string; counts?: InventoryCounts }) {
   const reported = useContext(InventoryCountsContext).counts;
   const counts = given ?? reported;
-  return scope === 'catalog' ? <CatalogNavigation counts={counts} /> : <CategorySwitcher kind={kind} counts={counts} />;
+  return <CategorySwitcher kind={kind} counts={counts} />;
 }
 
 function useCategoryHref(activeKind: string) {
   const { pathname, search } = useLocation();
-  const href = (next: string) => `${inventoryDirectoryPath(pathname, next)}${inventoryReturnSearch(next === activeKind ? search : '', next)}`;
+  const href = (next: string) => `${inventoryDirectoryPath(pathname)}${inventoryReturnSearch(next === activeKind ? search : '', next)}`;
   const current = `${pathname}${search}`;
   return { href, current };
-}
-
-function CatalogNavigation({ counts }: { counts?: InventoryCounts }) {
-  const [params] = useSearchParams();
-  const nav = useRef<HTMLElement>(null);
-  useFrameWidth(nav);
-  const countID = useId();
-  const active = isCatalogKind(params.get('kind')) ? params.get('kind')! : CATALOG_KINDS[0];
-  const { href, current } = useCategoryHref(active);
-  return <nav ref={nav} className="inventory-sections inventory-catalog-toggle" aria-label="Catalog categories">
-    {CATALOG_KINDS.map(kind => <CountWords key={`words-${kind}`} id={`${countID}-${kind}`} count={counts?.[kind]} />)}
-    <ButtonGroup>{CATALOG_KINDS.map(kind => {
-      const section = sections.find(item => item.kind === kind)!;
-      const Icon = section.icon;
-      const target = href(kind);
-      return <Button key={kind} asChild type={kind === active ? 'primary' : 'secondary'} theme={kind === active ? 'light' : 'outline'} size="small">
-        <Link to={target} aria-current={kind === active ? 'page' : undefined} aria-describedby={counts?.[kind] ? `${countID}-${kind}` : undefined}
-          onClick={event => { if (target === current) event.preventDefault(); }}>
-          <Icon size={16} aria-hidden="true" />{section.title}<CountMark count={counts?.[kind]} />
-        </Link>
-      </Button>;
-    })}</ButtonGroup>
-  </nav>;
 }
 
 function CategorySwitcher({ kind, counts }: { kind?: string; counts?: InventoryCounts }) {
   const [params] = useSearchParams();
   const { pathname, search } = useLocation();
   const requested = kind ?? params.get('kind');
-  const active = sections.find(item => item.kind === requested && !isCatalogKind(item.kind)) ?? sections[0];
+  const active = sections.find(item => item.kind === requested) ?? sections[0];
   const { href, current } = useCategoryHref(active.kind);
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);

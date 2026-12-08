@@ -83,7 +83,7 @@ describe('toMachineCapacity', () => {
 });
 
 describe('fixture capacity', () => {
-  it('shows every state the Capacity tab names but retired, which only a retired Device reaches', () => {
+  it('shows every state the Servers page names but retired, which only a retired Device reaches', () => {
     const allocations = FIXTURE_ALLOCATIONS as AllocationRecord[];
     const keys = FIXTURE_CAPACITIES.map((c) => capacityState(withBinding(toMachineCapacity(c), allocations)).key);
     expect(new Set(keys)).toEqual(new Set(['available', 'no-location', 'in-use', 'unknown', 'reserved', 'unhealthy', 'not-ready', 'disabled', 'releasing']));

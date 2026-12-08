@@ -84,9 +84,9 @@ export function SiteOverview({ site, inventory }: { site: PhysicalRecord; invent
       content: !mapped ? <p className="inventory-muted">{unmapped}.</p> : inventory.issues?.Device ? <p>{denied('Device')}.</p> : locatedDevices.length ? <DeviceTable devices={locatedDevices} inventory={readable} label="Devices at linked facilities" model={device => deviceModelLabel(device, inventory)} withFacility={multiple} /> : <p className="inventory-muted">No devices recorded.</p>,
     },
     {
-      id: 'plans', label: 'Installation plans', ...count('DeviceClaim', plans.length, planIncomplete, 'Some locations or related records are unresolved or unavailable'),
-      content: !mapped ? <p className="inventory-muted">{unmapped}.</p> : inventory.issues?.DeviceClaim ? <p>{denied('DeviceClaim')}.</p> : plans.length ? <div className="inventory-scroll"><Table aria-label="Site installation plans" className="inventory-dense-table">
-        <TableHeader><TableRow><TableHead>Plan</TableHead><TableHead>Planned location</TableHead><TableHead>Expected model</TableHead><TableHead>Registered device</TableHead></TableRow></TableHeader>
+      id: 'plans', label: 'Planned slots', ...count('DeviceClaim', plans.length, planIncomplete, 'Some locations or related records are unresolved or unavailable'),
+      content: !mapped ? <p className="inventory-muted">{unmapped}.</p> : inventory.issues?.DeviceClaim ? <p>{denied('DeviceClaim')}.</p> : plans.length ? <div className="inventory-scroll"><Table aria-label="Site planned slots" className="inventory-dense-table">
+        <TableHeader><TableRow><TableHead>Planned slot</TableHead><TableHead>Planned location</TableHead><TableHead>Expected model</TableHead><TableHead>Device</TableHead></TableRow></TableHeader>
         <TableBody>{plans.map(({ slot, rack, placement }) => {
           const height = placement.height ?? 1;
           const units = placement.mount ? `Mount: ${placement.mount}` : placement.position !== undefined ? `U${placement.position}${height > 1 ? `–U${placement.position + height - 1}` : ''}${placement.face ? ` ${placement.face}` : ''}` : undefined;
@@ -99,7 +99,7 @@ export function SiteOverview({ site, inventory }: { site: PhysicalRecord; invent
             <TableCell>{inventory.issues?.Device ? '?' : slot.devices.length ? slot.devices.map((device, index) => <span key={device.metadata.name}>{index > 0 && ', '}{link('Device', device)}</span>) : '—'}</TableCell>
           </TableRow>;
         })}</TableBody>
-      </Table></div> : <p className="inventory-muted">No installation plans recorded.</p>,
+      </Table></div> : <p className="inventory-muted">No planned slots recorded.</p>,
     },
   );
   return <RecordTabs label="Site details" tabs={tabs} />;

@@ -118,7 +118,7 @@ describe('Device page states each fact once', () => {
   it.each(['', '&view=table', '&view=diagram'])('states the port counts once, in the table header (%s)', view => {
     const { container } = show(record('Device', 'example-srv-a01-01', view));
     expect(document.body.textContent?.match(/\d+ ports · /g)).toHaveLength(1);
-    expect(container.querySelector('.inventory-connection-summary')).toHaveTextContent(/^9 ports · 4 recorded · 1 disagree · 4 catalog only$/);
+    expect(container.querySelector('.inventory-connection-summary')).toHaveTextContent(/^9 ports · 4 recorded · 1 disagree · 4 device type only$/);
     // Whatever view the URL names, the page is the picture and the table: there is no diagram.
     expect(connections().getByRole('group', { name: /^Faceplate drawing/ })).toBeInTheDocument();
     expect(connections().getByRole('table')).toBeInTheDocument();
@@ -153,9 +153,9 @@ describe('Device page states each fact once', () => {
     expect(screen.getAllByRole('link', { name: 'Example 1U compute' })).toHaveLength(1);
     expect(container.textContent).not.toMatch(/Shared catalog/);
     const location = screen.getByRole('region', { name: 'Location' });
-    expect(within(location).getByText('Catalog size').nextElementSibling).toHaveTextContent(/^1U · full depth$/);
-    expect(within(location).getByText('Installation plan').nextElementSibling).toHaveTextContent('Installation · A01 U2');
-    expect(container.querySelector('[data-tab="hardware"]')!.textContent).not.toMatch(/Catalog size|Installation plan|Device claim/);
+    expect(within(location).getByText('Device type size').nextElementSibling).toHaveTextContent(/^1U · full depth$/);
+    expect(within(location).getByText('Planned slot').nextElementSibling).toHaveTextContent('Installation · A01 U2');
+    expect(container.querySelector('[data-tab="hardware"]')!.textContent).not.toMatch(/Device type size|Planned slot|Device claim/);
     // Interface MACs sit beside their ports in the component table, not in a tab.
     const table = screen.getByRole('table', { name: /Components/ });
     expect(within(table).getByRole('columnheader', { name: 'MAC address' })).toBeInTheDocument();
@@ -194,7 +194,7 @@ describe('issue banners', () => {
     expect(url().get('tab')).toBe('location');
     view.unmount();
     show(record('Device', 'example-srv-unplaced-01'));
-    expect(within(issues()!).getByText(/Location unknown: no reported placement, and the claim record was not found/)).toBeInTheDocument();
+    expect(within(issues()!).getByText(/Location unknown: no reported placement, and the planned slot was not found/)).toBeInTheDocument();
   });
 
   it('say unreadable cables are unavailable once in the count line, never as zero or free', () => {
@@ -279,7 +279,7 @@ describe('search-first lists', () => {
     expect(position.querySelector('[aria-hidden="true"]')).toHaveTextContent('?');
     const unplaced = within(table).getByRole('link', { name: 'Compute unplaced-01' }).closest('tr')!;
     expect(unplaced).toHaveAttribute('data-attention', 'unavailable');
-    expect(unplaced).toHaveTextContent('Installation plan not found and no placement reported');
+    expect(unplaced).toHaveTextContent('Planned slot not found and no placement reported');
     // Unplaced equipment sorts after everything with a location; racks run top of rack first.
     const names = within(table).getAllByRole('row').slice(1).map(row => within(row).getAllByRole('cell')[0].querySelector('a')!.textContent);
     expect(names.at(-1)).toBe('Compute unplaced-01');

@@ -575,11 +575,11 @@ describe('DeviceConnections', () => {
       { kind: 'DeviceType', metadata: { name: 'example-type', namespace: NS }, spec: { displayName: 'Example type', manufacturerRef: { name: 'example-maker' }, model: 'example-model', componentTemplates: [C('eth0', 'NetworkPort', 'Ethernet 0'), C('console', 'ConsolePort', 'Serial console', undefined, 'RJ45')] } },
     ];
     show(typed, data(undefined, [typed], physical));
-    expect(document.querySelector('.inventory-connection-summary')).toHaveTextContent(/^2 ports · 1 unknown · 1 catalog only$/);
+    expect(document.querySelector('.inventory-connection-summary')).toHaveTextContent(/^2 ports · 1 unknown · 1 device type only$/);
     expect(within(grid()).queryByRole('list', { name: 'Console ports' })).toBeNull();
-    fireEvent.click(within(grid()).getByRole('button', { name: 'Show Console · 1 port, catalog only' }));
+    fireEvent.click(within(grid()).getByRole('button', { name: 'Show Console · 1 port, device type only' }));
     const consoleTile = tile(/^Serial console:/);
-    expect(consoleTile).toHaveAccessibleName('Serial console: Catalog only');
+    expect(consoleTile).toHaveAccessibleName('Serial console: Device type only');
     expect(consoleTile).toHaveAttribute('data-shape', 'rj45');
   });
 
@@ -647,7 +647,7 @@ describe('component table', () => {
   const naming = (inventory: Inventory) => inventory.physical.filter(record => record.kind === 'Cable' && record.spec.lanes?.some(lane => lane.a.deviceRef?.name === 'box-01' || lane.b.deviceRef?.name === 'box-01')).map(record => record.metadata.name);
   const headers = () => within(table()).getAllByRole('columnheader').map(cell => cell.textContent);
 
-  const stateWords = (row: HTMLElement) => cells(row)[3].textContent?.match(/^(?:. )?(Cable recorded|No cable recorded|Records disagree|Peer unavailable|Catalog only|Component recorded)/)?.[1];
+  const stateWords = (row: HTMLElement) => cells(row)[3].textContent?.match(/^(?:. )?(Cable recorded|No cable recorded|Records disagree|Peer unavailable|Device type only|Component recorded)/)?.[1];
 
   it('lists every component once and every Cable that names the Device, unmatched lane ends last', () => {
     const inventory = data(undefined, [box, peers], records);
@@ -660,7 +660,7 @@ describe('component table', () => {
     ]);
     // PSU 1 disagrees: the unmatched omitted-01 names the same feed outlet as pwr-02.
     expect(rows.map(stateWords)).toEqual([
-      'Records disagree', 'Cable recorded', 'Cable recorded', 'Catalog only', 'Component recorded', 'Component recorded', 'Records disagree', 'Records disagree', 'Records disagree',
+      'Records disagree', 'Cable recorded', 'Cable recorded', 'Device type only', 'Component recorded', 'Component recorded', 'Records disagree', 'Records disagree', 'Records disagree',
     ]);
     // Short type words with the connector inline; a breakout is one row, its positions in the peer cell.
     expect(rows.map(row => cells(row)[1].textContent)).toEqual([

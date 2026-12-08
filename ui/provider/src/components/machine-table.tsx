@@ -125,7 +125,7 @@ function matchesSearch(row: ProjectRow, search: string): boolean {
     .includes(needle);
 }
 
-/** What a held server offers in a project's list: Create Machine or Make usable. */
+/** What a held server offers in a project's list: Deliver a machine or Open to project. */
 export type HeldAction = (held: HeldServer) => ReactNode;
 /** A row's server menu, beside its server, or nothing. */
 export type ServerMenuOf = (row: ProjectRow) => ReactNode;
@@ -173,7 +173,7 @@ function columns(base: string, showProject: boolean, href: MachineHref, action?:
       header: 'Server',
       cell: ({ row: { original: row } }) => {
         if (!row.server) return <Muted>—</Muted>;
-        // With its Machine beside it, a held server's Make usable sits with the server; its menu ends the cell.
+        // With its Machine beside it, a held server's Open to project sits with the server; its menu ends the cell.
         const extra = row.name && row.held && action?.(row.held);
         const actions = menu?.(row);
         if (!extra && !actions) return <ServerLink server={row.server} base={base} />;

@@ -27,11 +27,11 @@ const NAME_MESSAGE =
 // console sessions.
 export const editOfferingSchema = z.object({
   displayName: z.string().max(63, 'At most 63 characters.').optional(),
-  allowedProfiles: z.array(z.string(), { error: 'Choose at least one profile.' }).min(1, 'Choose at least one profile.'),
+  allowedProfiles: z.array(z.string(), { error: 'Choose at least one hardware profile.' }).min(1, 'Choose at least one hardware profile.'),
   // "<namespace>/<pool>", chosen from the pools that MachineCapacities carry.
   capacity: z
-    .string({ error: 'Choose a capacity pool.' })
-    .regex(/^[^/]+\/[^/]+$/, 'Choose a capacity pool.'),
+    .string({ error: 'Choose a pool.' })
+    .regex(/^[^/]+\/[^/]+$/, 'Choose a pool.'),
   powerControl: z.boolean().optional(),
   reservedOnly: z.boolean().optional(),
 });
@@ -48,7 +48,7 @@ function ProfileChoices({ profiles, offering }: { profiles: MachineProfile[] | u
   if (!names.length) {
     return (
       <Text as="p" textColor="muted">
-        No profiles yet.
+        No hardware profiles yet.
       </Text>
     );
   }
@@ -91,7 +91,7 @@ function PoolChoices({ capacities, offering }: { capacities: OfferingCapacities;
   if (!pools.length) {
     return (
       <Text as="p" textColor="muted">
-        {capacities === 'unknown' ? 'Capacity could not be read.' : 'No capacity pools yet.'}
+        {capacities === 'unknown' ? 'Capacity could not be read.' : 'No pools yet.'}
       </Text>
     );
   }
@@ -157,10 +157,10 @@ function OfferingFields({ offering, capacities, error }: { offering?: MachineOff
       <Form.Field name="displayName" label="Display name">
         <Form.Input placeholder="e.g. Standard metal" />
       </Form.Field>
-      <Form.Field name="allowedProfiles" label="Profiles" required>
+      <Form.Field name="allowedProfiles" label="Hardware profiles" required>
         <ProfileChoices profiles={profiles} offering={offering} />
       </Form.Field>
-      <Form.Field name="capacity" label="Capacity pool" required>
+      <Form.Field name="capacity" label="Pool" required>
         <PoolChoices capacities={capacities} offering={offering} />
       </Form.Field>
       <Form.Field name="powerControl">
@@ -173,7 +173,7 @@ function OfferingFields({ offering, capacities, error }: { offering?: MachineOff
         <StatePopover
           label={<Info size={13} aria-hidden="true" />}
           labelText="About reserved servers only"
-          reason="A project gets it, with no assignment, while a server in the pool is reserved for it, and can use only those servers."
+          reason="A project gets it, with no access grant, while a server in the pool is reserved for it, and can use only those servers."
           testId="fleet-plugin-offering-reserved-only-help"
         />
       </div>
@@ -224,7 +224,7 @@ export function CreateOfferingDialog({ capacities, onDone }: { capacities: Offer
           defaultValues={{ powerControl: true }}
           onSubmit={async (values) => {
             await mutation.mutateAsync(toRawMachineOffering(values));
-            onDone?.(values.reservedOnly ? `Created ${values.displayName || values.name}. Reserve a server in its pool for a project to sell it.` : `Created ${values.displayName || values.name}. Assign it to a project to sell it.`);
+            onDone?.(values.reservedOnly ? `Created ${values.displayName || values.name}. Reserve a server in its pool for a project to sell it.` : `Created ${values.displayName || values.name}. Grant it to a project to sell it.`);
           }}
           onError={keepOpen}
           loading={mutation.isPending}

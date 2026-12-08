@@ -1,20 +1,15 @@
-// Inventory categories, grouped in the category switcher. Manufacturers and
-// Device types are reference data, not installed equipment, so they live on
-// the separate Catalog page.
+// Inventory categories, grouped in the category switcher as the staff rail
+// groups them: Equipment, Locations, Planned and Hardware models. Hardware
+// models (Manufacturers and Device types) are reference data, not installed
+// equipment, but they live on the Inventory page too; the old Catalog page
+// redirects here.
 export const inventoryGroups = [
   { title: 'Equipment', short: 'Equipment', kinds: ['Device', 'Cable', 'PowerFeed'] },
   { title: 'Locations', short: 'Locations', kinds: ['Site', 'Facility', 'Rack'] },
-  { title: 'Installation plans', short: 'Plans', kinds: ['DeviceClaim'] },
+  { title: 'Planned', short: 'Planned', kinds: ['DeviceClaim'] },
+  { title: 'Hardware models', short: 'Models', kinds: ['Manufacturer', 'DeviceType'] },
 ] as const;
 
-export const CATALOG_KINDS = ['Manufacturer', 'DeviceType'] as const;
-export const catalogGroup = { title: 'Hardware catalog', short: 'Catalog', kinds: CATALOG_KINDS } as const;
-
-export function isCatalogKind(kind: string | null | undefined): boolean {
-  return CATALOG_KINDS.some(item => item === kind);
-}
-
 export function inventoryGroup(kind: string) {
-  if (isCatalogKind(kind)) return catalogGroup;
   return inventoryGroups.find(group => group.kinds.some(item => item === kind)) ?? inventoryGroups[0];
 }

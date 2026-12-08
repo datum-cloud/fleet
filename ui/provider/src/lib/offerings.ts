@@ -95,7 +95,7 @@ export function assignmentStatus(assignment: OfferingAssignment): AssignmentStat
   const raw = (type: string, c: { state: string; reason?: string }) => `${type} ${c.state}${c.reason ? ` (${c.reason})` : ''}`;
   const not = (c: { reason?: string }) => `Not published: ${NOT_PUBLISHED[c.reason ?? ''] ?? (c.reason || 'unknown reason')}`;
   if (observedGeneration === undefined && accepted.state === 'Unknown' && published.state === 'Unknown') {
-    return { type: 'muted', label: 'Not checked yet', reason: "Fleet hasn't checked this assignment yet." };
+    return { type: 'muted', label: 'Not checked yet', reason: "Fleet hasn't checked this access grant yet." };
   }
   if (generation !== undefined && observedGeneration !== undefined && observedGeneration < generation) {
     return { type: 'muted', label: 'Updating', reason: "Fleet hasn't checked the latest change yet." };

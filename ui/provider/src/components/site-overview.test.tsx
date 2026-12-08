@@ -47,7 +47,7 @@ describe('operational Site overview', () => {
     expect(row).toHaveAttribute('data-attention', 'unavailable');
     expect(within(row).getByTitle(/Planned: no placement report/)).toBeInTheDocument();
     expect(screen.queryByText('Location basis')).toBeNull();
-    openTab('Installation plans');
+    openTab('Planned slots');
     expect(screen.getByRole('link', { name: 'Install A' })).toHaveAttribute('href', '/inventory?kind=DeviceClaim&record=plan&namespace=default');
     expect(screen.queryByText(/execution status is not recorded/)).toBeNull();
     expect(screen.queryByText('Related records')).not.toBeInTheDocument();
@@ -72,7 +72,7 @@ describe('operational Site overview', () => {
     expect(screen.getAllByText(/Access denied/).length).toBeGreaterThan(0);
     if (kind === 'Facility') expect(count('Facilities')).toMatchObject({ text: '?', amber: true });
     if (kind === 'Rack' || kind === 'DeviceClaim') expect(count('Devices')).toMatchObject({ text: '0+', amber: true });
-    if (kind !== 'Facility') expect(count({ Rack: 'Racks', Device: 'Devices', DeviceClaim: 'Installation plans' }[kind])).toEqual({ text: '?', note: 'Access denied', amber: true });
+    if (kind !== 'Facility') expect(count({ Rack: 'Racks', Device: 'Devices', DeviceClaim: 'Planned slots' }[kind])).toEqual({ text: '?', note: 'Access denied', amber: true });
   });
 
   it('keeps readable direct device reports with denied claims and marks the result incomplete', () => {
@@ -92,7 +92,7 @@ describe('operational Site overview', () => {
     openTab('Devices');
     expect(screen.queryByRole('link', { name: 'Device A', hidden: true })).not.toBeInTheDocument();
     expect(count('Devices').text).toBe('0+');
-    expect(count('Installation plans').text).toBe('0+');
+    expect(count('Planned slots').text).toBe('0+');
   });
 
   it.each([undefined, '2026-11-22'])('keeps missing/deleting facility membership unresolved (%s)', deletionTimestamp => {
@@ -115,7 +115,7 @@ describe('operational Site overview', () => {
     openTab('Devices');
     expect(screen.getByRole('link', { name: 'Device A' })).toBeInTheDocument();
     expect(count('Devices').text).toBe('1+');
-    expect(count('Installation plans').text).toBe('1+');
+    expect(count('Planned slots').text).toBe('1+');
     expect(screen.queryByText(/Counts do not establish capacity or readiness/)).toBeNull();
   });
 
@@ -145,8 +145,8 @@ describe('operational Site overview', () => {
     expect(within(screen.getByRole('tablist', { name: 'Site details' })).getAllByRole('tab')[0]).toHaveAccessibleName('Facilities 2');
     const facilities = screen.getByRole('table', { name: 'Site facilities' });
     expect(within(facilities).getByRole('cell', { name: 'EXA2' })).toHaveAttribute('title', 'example-colo · PremisesCode');
-    openTab('Installation plans');
-    const rows = within(screen.getByRole('table', { name: 'Site installation plans' })).getAllByRole('row').slice(1);
+    openTab('Planned slots');
+    const rows = within(screen.getByRole('table', { name: 'Site planned slots' })).getAllByRole('row').slice(1);
     expect(rows.map(row => within(row).getAllByRole('cell')[0].textContent)).toEqual(['a-u2', 'a-u20', 'a-u40', 'b-u2']);
     // With several facilities the planned location names the facility.
     expect(within(rows[3]).getByText('Annex · Rack B · U2 front')).toBeInTheDocument();

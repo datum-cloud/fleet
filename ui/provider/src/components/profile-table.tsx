@@ -75,12 +75,12 @@ export function ProfileTable({
       defaultSort={[{ id: 'name', desc: false }]}
       searchFn={matchesSearch}
       className="space-y-6">
-      {profiles.length >= SEARCH_MIN_ROWS && <DataTable.Search placeholder="Search profiles" className="w-full sm:max-w-xs" />}
+      {profiles.length >= SEARCH_MIN_ROWS && <DataTable.Search placeholder="Search hardware profiles" className="w-full sm:max-w-xs" />}
       <ScrollFrame className="fleet-table overflow-hidden rounded-lg border" data-testid="fleet-plugin-profile-table">
         <DataTable.Content
           emptyMessage={
             <Text as="p" textColor="muted" className="py-8 text-center">
-              No profiles match your search.
+              No hardware profiles match your search.
             </Text>
           }
         />

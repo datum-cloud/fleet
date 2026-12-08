@@ -32,7 +32,7 @@ function host(path: string) {
   return { router, principal: (next: string | null) => { principal = next; } };
 }
 
-it.each([['Device', 'device'], ['Cable', 'cable'], ['DeviceClaim', 'installation-plan']])('routes %s creation without expanding the list and preserves filters through history', async (kind, route) => {
+it.each([['Device', 'device'], ['Cable', 'cable'], ['DeviceClaim', 'planned-slot']])('routes %s creation without expanding the list and preserves filters through history', async (kind, route) => {
   const view = host(`?kind=${kind}&q=synthetic&model=Example&location=default%2Fexample-facility`);
   fireEvent.click(await screen.findByRole('button', { name: `Create ${route.replace('-', ' ')}` }));
   await screen.findByLabelText('Record name');
@@ -58,13 +58,14 @@ it.each([['Device', 'device'], ['Cable', 'cable'], ['DeviceClaim', 'installation
   expect(createInventoryRecord).not.toHaveBeenCalled();
 });
 
-it.each(['device', 'cable', 'installation-plan'])('opens a direct %s task with explicit back/cancel and no namespace input', async kind => {
+// installation-plan is the old path of planned-slot and still opens the same task.
+it.each(['device', 'cable', 'planned-slot', 'installation-plan'])('opens a direct %s task with explicit back/cancel and no namespace input', async kind => {
   host(`/create/${kind}?namespace=default`);
   await screen.findByLabelText('Record name');
   expect(screen.getByRole('link', { name: 'Back to inventory' })).toHaveAttribute('href', expect.stringMatching(/^\/plugins\/metal\/inventory\?kind=/));
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
   expect(screen.queryByLabelText(/namespace/i)).not.toBeInTheDocument();
-  expect(categoryTrigger()).toHaveAccessibleName(`Inventory category: ${kind === 'installation-plan' ? 'Installation plans' : kind === 'device' ? 'Devices' : 'Cables'}`);
+  expect(categoryTrigger()).toHaveAccessibleName(`Inventory category: ${kind === 'planned-slot' || kind === 'installation-plan' ? 'Planned slots' : kind === 'device' ? 'Devices' : 'Cables'}`);
 });
 
 it('uses the task kind rather than an unrelated query kind and guards dirty group navigation', async () => {
@@ -73,17 +74,17 @@ it('uses the task kind rather than an unrelated query kind and guards dirty grou
   expect(categoryTrigger()).toHaveAccessibleName('Inventory category: Cables');
   expect(categoryLink('Cables')).toHaveAttribute('href', '/plugins/metal/inventory?kind=Cable&q=retained');
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Private task draft' } });
-  fireEvent.click(categoryLink('Operational sites'));
+  fireEvent.click(categoryLink('Sites'));
   expect(window.confirm).toHaveBeenCalled();
   expect(screen.getByLabelText('Display name')).toHaveValue('Private task draft');
   vi.mocked(window.confirm).mockReturnValue(true);
-  fireEvent.click(categoryLink('Operational sites'));
-  await screen.findByRole('searchbox', { name: 'Search operational sites' });
+  fireEvent.click(categoryLink('Sites'));
+  await screen.findByRole('searchbox', { name: 'Search sites' });
   expect(view.router.state.location.search).toBe('?kind=Site');
   expect(createInventoryRecord).not.toHaveBeenCalled();
 });
 
-it.each(['device', 'cable', 'installation-plan', 'manufacturer', 'facility'])('rejects crafted foreign namespace on %s before loading any inventory', async kind => {
+it.each(['device', 'cable', 'planned-slot', 'manufacturer', 'facility'])('rejects crafted foreign namespace on %s before loading any inventory', async kind => {
   host(`/create/${kind}?namespace=foreign&returnTo=https://example.invalid`);
   await screen.findByText(/only supports default-namespace/);
   expect(useInventory).not.toHaveBeenCalled();

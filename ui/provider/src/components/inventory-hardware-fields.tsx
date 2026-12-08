@@ -43,9 +43,9 @@ export function InventoryHardwareFields({ kind, values, onChange, namespace, cla
     const registered = new Set(devices.map(device => device.spec.claimRef?.name));
     const component = (index: number, change: Partial<PhysicalComponent>) => field('components', components.map((item, position) => position === index ? { ...item, ...change } : item));
     return <>
-      <fieldset><legend>Installation & identity</legend>
+      <fieldset><legend>Planned slot & identity</legend>
         <div className="inventory-field">
-          <Label>Installation plan<FieldSelect required aria-describedby={`${id}-plan`} value={values.claim?.uid ?? ''} onValueChange={value => { const claim = plans.find(item => item.metadata.uid === value); field('claim', claim ? { name: claim.metadata.name, uid: claim.metadata.uid!, resourceVersion: claim.metadata.resourceVersion! } : undefined); }} placeholder="Choose an installation plan"
+          <Label>Planned slot<FieldSelect required aria-describedby={`${id}-plan`} value={values.claim?.uid ?? ''} onValueChange={value => { const claim = plans.find(item => item.metadata.uid === value); field('claim', claim ? { name: claim.metadata.name, uid: claim.metadata.uid!, resourceVersion: claim.metadata.resourceVersion! } : undefined); }} placeholder="Choose a planned slot"
             options={plans.map(claim => {
               // A plan with a device keeps it; marking it here stops a second registration by mistake.
               // Device creation needs the Device collection, so an unmarked plan is known to have none.
@@ -56,11 +56,11 @@ export function InventoryHardwareFields({ kind, values, onChange, namespace, cla
         </div>
         {names}
         <div className="inventory-field">
-          <Label>Catalog model<FieldSelect aria-describedby={`${id}-catalog`} value={models.some(({ model }) => model.metadata.uid === values.catalog?.uid) ? values.catalog?.uid ?? '' : values.catalog ? 'unavailable' : ''} onValueChange={value => {
+          <Label>Hardware model<FieldSelect aria-describedby={`${id}-catalog`} value={models.some(({ model }) => model.metadata.uid === values.catalog?.uid) ? values.catalog?.uid ?? '' : values.catalog ? 'unavailable' : ''} onValueChange={value => {
             const choice = models.find(({ model }) => model.metadata.uid === value);
             field('catalog', choice ? { namespace, name: choice.model.metadata.name, uid: choice.model.metadata.uid!, resourceVersion: choice.model.metadata.resourceVersion!, manufacturer: { name: choice.manufacturer.metadata.name, uid: choice.manufacturer.metadata.uid!, resourceVersion: choice.manufacturer.metadata.resourceVersion! } } : undefined);
-          }} none="No catalog assignment" options={[
-            ...values.catalog && !models.some(({ model }) => model.metadata.uid === values.catalog?.uid) ? [{ value: 'unavailable', disabled: true, label: 'Selected catalog unavailable · clear or refresh' }] : [],
+          }} none="No hardware model" options={[
+            ...values.catalog && !models.some(({ model }) => model.metadata.uid === values.catalog?.uid) ? [{ value: 'unavailable', disabled: true, label: 'Selected hardware model unavailable · clear or refresh' }] : [],
             ...models.map(({ model, manufacturer }) => ({ value: model.metadata.uid!, label: `${catalogLabel(manufacturer, models.map(choice => choice.manufacturer))} · ${catalogLabel(model, models.filter(choice => choice.manufacturer.metadata.name === manufacturer.metadata.name).map(choice => choice.model))}` })),
           ]} /></Label>
           <Hint id={`${id}-catalog`}>Can't be changed later.</Hint>

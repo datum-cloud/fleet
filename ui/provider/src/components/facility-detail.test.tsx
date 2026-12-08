@@ -11,7 +11,7 @@ function show(inventory: Inventory = fixtureInventory(), extra = '') {
 }
 const tabs = () => within(screen.getByRole('tablist', { name: /details$/ }));
 const openTab = (name: string) => fireEvent.click(tabs().getByRole('tab', { name: new RegExp(`^${name}`) }));
-const unracked = () => screen.getByRole('table', { name: 'Equipment without a rack' });
+const unracked = () => screen.getByRole('table', { name: 'Devices without a rack' });
 const rowOf = (table: HTMLElement, name: string) => within(table).getByRole('link', { name }).closest('tr')!;
 
 describe('Facility page', () => {
@@ -21,7 +21,7 @@ describe('Facility page', () => {
     expect(screen.queryByText(/Power & cables|Equipment records|That does not establish/)).toBeNull();
     expect(screen.queryByRole('list', { name: 'Record issues' })).toBeNull();
     const racks = screen.getByRole('table', { name: 'Facility racks' });
-    expect(within(racks).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Rack', 'Height', 'Equipment', 'Power']);
+    expect(within(racks).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Rack', 'Height', 'Devices', 'Power']);
   });
 
   it('states the header facts once: the premises code, a Site link and the location, with no footer extras', () => {
@@ -39,9 +39,9 @@ describe('Facility page', () => {
     expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Device', 'Model', 'Face', 'Depth', 'Ports', 'Power', 'Serial', 'Asset tag', 'Plan']);
     // The fixture's facility-only devices name installation plans that are not recorded.
     for (const name of ['Imported switch 01', 'Compute retired-01']) {
-      const plan = within(rowOf(table, name)).getByText('Plan not found');
+      const plan = within(rowOf(table, name)).getByText('Slot not found');
       expect(plan).toHaveAttribute('data-tone', 'warning');
-      expect(plan.getAttribute('title')).toMatch(/^Installation plan \S+ not found$/);
+      expect(plan.getAttribute('title')).toMatch(/^Planned slot \S+ not found$/);
     }
     expect(screen.queryByText(/Claim details unavailable|Reported placement ·/)).toBeNull();
   });
@@ -51,7 +51,7 @@ describe('Facility page', () => {
     const view = show({ ...inventory, issues: { DeviceClaim: { status: 403 } } }, '&tab=unracked');
     expect(tabs().getByRole('tab', { name: /^Without a rack \?/ })).toBeInTheDocument();
     expect(within(rowOf(unracked(), 'Imported switch 01')).getByText('Unavailable')).toBeInTheDocument();
-    expect(screen.queryByText('Plan not found')).toBeNull();
+    expect(screen.queryByText('Slot not found')).toBeNull();
     view.unmount();
     // Give the imported switch a plan: its row links it.
     const imported = inventory.unboundDevices.find(device => device.spec.displayName === 'Imported switch 01')!;

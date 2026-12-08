@@ -39,7 +39,7 @@ export function useServerLocation(project: string | undefined, location: string 
  * with the reserved-only class, a profile the server fits, and the server's
  * Location. The project's Locations are read when it opens; when the
  * project cannot use that Location the dialog says so and creates nothing.
- * `auto` runs the step once on its own, as after Make usable. A failure
+ * `auto` runs the step once on its own, as after Open to project. A failure
  * stays in the dialog with its reason; nothing is undone.
  */
 export function CreateMachineDialog({
@@ -56,7 +56,7 @@ export function CreateMachineDialog({
   const projectLabel = useProjectLabels([target?.project])(target?.project ?? '');
   const location = useServerLocation(target?.project, target?.location, projectLabel);
   const create = useCreateReservedMachine();
-  // Make usable continues here on its own once the Location is usable; once per opening.
+  // Open to project continues here on its own once the Location is usable; once per opening.
   const started = useRef<string | undefined>(undefined);
   const close = () => {
     create.reset();
@@ -81,7 +81,7 @@ export function CreateMachineDialog({
       <Dialog open={!!target} onOpenChange={(open) => !open && !create.isPending && close()}>
         <Dialog.Content className="fleet-dialog w-full focus:ring-0 focus:outline-none sm:max-w-lg">
           <Form.Root key={key} schema={NOTHING} mode="onSubmit" onSubmit={() => run()} onError={keepOpen} isSubmitting={create.isPending} className="space-y-0">
-            <Dialog.Header title={`Create Machine for ${target?.label ?? ''}`} className="border-b" />
+            <Dialog.Header title={`Deliver a machine to ${target?.label ?? ''}`} className="border-b" />
             <Dialog.Body className="space-y-0">
               <div className="space-y-4 px-5" data-testid="fleet-plugin-create-machine-form">
                 {failure && (
@@ -91,7 +91,7 @@ export function CreateMachineDialog({
                 )}
                 {target && (
                   <Text as="p" className="fleet-register-effect" data-testid="fleet-plugin-create-machine-effect">
-                    {`Creates a Machine in ${projectLabel} with class ${target.offering}, in ${target.location}.`}
+                    {`Creates a Machine in ${projectLabel} from offering ${target.offering}, in ${target.location}.`}
                   </Text>
                 )}
               </div>
@@ -101,7 +101,7 @@ export function CreateMachineDialog({
                 Cancel
               </Form.Button>
               <Form.Submit type="primary" disabled={!!location.problem || !location.settled || create.isPending} loading={create.isPending}>
-                {!location.settled ? 'Reading…' : create.isPending ? 'Creating…' : 'Create'}
+                {!location.settled ? 'Reading…' : create.isPending ? 'Delivering…' : 'Deliver'}
               </Form.Submit>
             </Dialog.Footer>
           </Form.Root>

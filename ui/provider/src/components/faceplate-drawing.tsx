@@ -29,7 +29,7 @@ const px = (mm: number) => `${Math.round(mm * PX_PER_MM * 10) / 10}px`;
 
 /** A module cell (drive bay, fan, accessory port) has no Cable state: it is recorded or catalog only. */
 export type ModuleState = 'recorded' | 'catalog';
-export const moduleStateWords: Record<ModuleState, string> = { recorded: 'Component recorded', catalog: 'Catalog only' };
+export const moduleStateWords: Record<ModuleState, string> = { recorded: 'Component recorded', catalog: 'Device type only' };
 export const moduleStateGlyph: Record<ModuleState, string> = { recorded: '■', catalog: '◇' };
 
 const TYPE_WORDS: Partial<Record<PhysicalComponent['type'], string>> = { Module: 'module', InventoryItem: 'accessory', DeviceBay: 'device bay' };

@@ -31,9 +31,9 @@ export interface CapacityTableRow extends CapacityRow {
   fix?: ReservationFix;
   /** The Device page the name links to, or why there is none. */
   deviceLink?: { linked: true } | { linked: false; reason: string };
-  /** Reserved, usable, and with no Machine bound or waiting: the Machine Create Machine makes. */
+  /** Reserved, usable, and with no Machine bound or waiting: the Machine Deliver a machine makes. */
   machineTarget?: MachineTarget;
-  /** The Machine to create once Make usable has written the offering. */
+  /** The Machine to create once Open to project has written the offering. */
   usableTarget?: MachineTarget;
 }
 
@@ -61,7 +61,7 @@ function Muted({ children }: { children: React.ReactNode }) {
 // the resource name.
 /** Why a capacity's name does not link to a Device page, or undefined when it does. */
 export function noDeviceLinkReason(capacity: Pick<CapacityRow, 'device' | 'namespace'>, deviceKnown: boolean | undefined): string | undefined {
-  if (!capacity.device) return 'Its registration names no Device.';
+  if (!capacity.device) return 'Its sale record names no Device.';
   if (capacity.namespace !== INVENTORY_NAMESPACE) return 'Not in the site inventory.';
   if (deviceKnown === false) return `No Device named ${capacity.device} is in the inventory.`;
   return undefined;
@@ -191,7 +191,7 @@ function ProjectCell({ row, onResult, onCreateMachine }: { row: CapacityTableRow
 }
 
 // Server, State and Project lead: on a phone (fleet-phone-columns) they fill the frame and the rest scroll sideways; the row menu sits in the name cell.
-/** Opens Create Machine for a target; `auto` runs it at once when nothing needs choosing. */
+/** Opens Deliver a machine for a target; `auto` runs it at once when nothing needs choosing. */
 export type CreateMachine = (target: MachineTarget, auto?: boolean) => void;
 
 /** Opens Set Location for a server. */
@@ -225,7 +225,7 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   const { actions, machineTarget } = row;
   const entries: RowAction[] = [];
   if (onSetLocation && actions.setLocation) entries.push({ key: 'set-location', label: 'Set Location…', onSelect: () => onSetLocation(row) });
-  if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Create Machine…', onSelect: () => onCreateMachine(machineTarget) });
+  if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Deliver a machine…', onSelect: () => onCreateMachine(machineTarget) });
   if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
   if (onReserve && actions.change) entries.push({ key: 'change', label: 'Edit reservation…', disabledReason: actions.change.reason, onSelect: () => onReserve(row, 'change') });
   if (onReserve && actions.release) entries.push({ key: 'release', label: 'Release reservation…', disabledReason: actions.release.reason, onSelect: () => onReserve(row, 'release') });
@@ -246,9 +246,9 @@ export function CapacityTable({
   capacities: CapacityTableRow[];
   onDelete: (capacity: CapacityTableRow) => void;
   onReserve?: (capacity: CapacityTableRow, mode: ReservationMode) => void;
-  /** Says what a row's own action (Make usable) did. */
+  /** Says what a row's own action (Open to project) did. */
   onResult?: (result: string) => void;
-  /** Opens Create Machine for a reserved server with none. */
+  /** Opens Deliver a machine for a reserved server with none. */
   onCreateMachine?: CreateMachine;
   /** Opens Set Location for a server without one. */
   onSetLocation?: SetLocation;

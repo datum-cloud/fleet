@@ -50,7 +50,7 @@ it.each([
   // chassis rear, muted, over the same units.
   const far = within(screen.getByRole('list', { name: `${face === 'front' ? 'rear' : 'front'} recorded placements` })).getAllByRole('link');
   expect(far).toHaveLength(1);
-  expect(far[0]).toHaveAccessibleName(new RegExp(`^Review Rear of Server installation · U12 · U${position}–U${position + height - 1} · ${height}U · Claim-derived fallback · mounted ${face} · Full depth \\(recorded on Device\\)`));
+  expect(far[0]).toHaveAccessibleName(new RegExp(`^Review Rear of Server installation · U12 · U${position}–U${position + height - 1} · ${height}U · Planned-slot fallback · mounted ${face} · Full depth \\(recorded on Device\\)`));
   expect(far[0].parentElement).toHaveClass('inventory-rack-plan-far');
   expect(far[0].parentElement).toHaveStyle({ gridRow: row });
 });
@@ -95,7 +95,7 @@ it.each([
   show(placement);
   expect(within(screen.getByRole('list', { name: 'front recorded placements' })).queryByRole('link')).not.toBeInTheDocument();
   expect(within(screen.getByRole('region', { name: 'Rack issues' })).getByRole('link', { name: 'Server installation · U12' })).toHaveAttribute('href', expect.stringContaining('selectedKind=DeviceClaim&selected=rack-01-u12'));
-  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Equipment/ }));
+  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
   // One table: equipment without a usable position reads "No position" and sorts after positioned rows.
   const row = within(screen.getByRole('table', { name: 'Rack equipment' })).getByRole('link', { name: 'Example compute server' }).closest('tr')!;
   expect(within(row).getAllByRole('cell')[0]).toHaveTextContent(/^No position$/);
@@ -103,7 +103,7 @@ it.each([
 it('separates non-unit mounts rather than consuming rack units', () => {
   show({ scope: 'NonRackUnitMount', rackRef: { name: 'rack-01' }, mount: 'left-rail' });
   expect(within(screen.getByRole('list', { name: 'front recorded placements' })).queryByRole('link')).not.toBeInTheDocument();
-  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Equipment/ }));
+  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
   const table = screen.getByRole('table', { name: 'Rack equipment' });
   expect(within(table).getAllByRole('row')[1].querySelector('td')).toHaveTextContent(/^left-rail$/);
 });
@@ -111,9 +111,9 @@ it('does not disguise denied installation collections as empty geometry', () => 
   show(undefined, { DeviceClaim: { status: 403 } });
   expect(screen.getByText(/Installation details unavailable. Rack positions cannot be shown/)).toBeInTheDocument();
   expect(screen.queryByRole('list', { name: 'front recorded placements' })).not.toBeInTheDocument();
-  expect(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: 'Equipment ?' })).toBeInTheDocument();
+  expect(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: 'Devices ?' })).toBeInTheDocument();
   expect(screen.queryByText('Example compute server')).not.toBeInTheDocument();
-  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: 'Equipment ?' }));
+  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: 'Devices ?' }));
   expect(screen.getByText(/This is not an empty rack/)).toBeInTheDocument();
   expect(screen.queryByText('Example compute server')).not.toBeInTheDocument();
 });

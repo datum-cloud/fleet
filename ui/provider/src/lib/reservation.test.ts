@@ -129,7 +129,7 @@ describe('capacityActions', () => {
   it('offers Reserve only on an available server', () => {
     expect(actions(ready)).toEqual({ reserve: {}, delete: {} });
     // Only the blocking clause: the state's reason is in its own popover.
-    expect(actions({ ...ready, allocationPolicy: 'Disabled' }).reserve?.reason).toBe('Disabled');
+    expect(actions({ ...ready, allocationPolicy: 'Disabled' }).reserve?.reason).toBe('Not for sale');
   });
 
   it.each([
@@ -171,7 +171,7 @@ describe('capacityActions', () => {
   it('offers Set Location on a server without one, whose Reserve says why it is unavailable', () => {
     const unplaced = actions({ ...ready, location: undefined });
     expect(unplaced.setLocation).toEqual({});
-    expect(unplaced.reserve?.reason).toBe('No Location');
+    expect(unplaced.reserve?.reason).toBe('Needs location');
     expect(actions(ready).setLocation).toBeUndefined();
     expect(actions({ ...ready, location: undefined, deleting: true }).setLocation).toBeUndefined();
   });

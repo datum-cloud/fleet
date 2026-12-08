@@ -6,7 +6,7 @@
 // gives a Machine of a reserved-only class only servers reserved for its
 // project, and a new Machine only servers in its Location, so that Machine
 // binds to the reserved server. A failure keeps the reservation; the same
-// step runs again from "Create Machine".
+// step runs again from "Deliver a machine".
 //
 // Location: the server's spec.locationRef names it; the Machine names the
 // project's Location of the same name. Nobody chooses it. A server without
@@ -35,7 +35,7 @@ export const MACHINE_NAMESPACE = 'default';
 /** A Machine's name is a DNS label: at most this many characters. */
 const NAME_LIMIT = 63;
 
-/** What one Create Machine step needs. */
+/** What one Deliver a machine step needs. */
 export interface MachineTarget {
   project: string;
   capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'pool' | 'labels'>;
@@ -130,10 +130,10 @@ export function existingMachine({
 }
 
 /**
- * What Create Machine targets on a reserved server, or undefined when it
+ * What Deliver a machine targets on a reserved server, or undefined when it
  * does not apply: not reserved for a project, already bound, its binding
  * unknown, no Location (Set Location comes first), or no reserved-only
- * offering with a profile it fits sells it (Make usable comes first).
+ * offering with a profile it fits sells it (Open to project comes first).
  */
 export function machineTarget(
   capacity: MachineCapacity & { label: string },

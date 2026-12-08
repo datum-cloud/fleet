@@ -47,7 +47,7 @@ export function SetLocationDialog({ capacity, onClose, onDone }: { capacity: Loc
   const reading = live.isPending || locations.isPending;
   const blocked = live.error ? readFailure(live.error).reason
     : locations.error ? `Locations could not be read: ${readFailure(locations.error).reason}.`
-      : locations.data && !usable.length ? 'No Location is ready to place servers in.'
+      : locations.data && !usable.length ? 'No location is ready to place servers in.'
         : live.data && !live.data.resourceVersion ? 'The server was read without a version, so a write cannot be guarded.' : undefined;
   const unchanged = !!location && location === current;
   const failure = write.error && !(write.error instanceof ApiError && write.error.status === 409) ? writeFailure(write.error).reason : undefined;

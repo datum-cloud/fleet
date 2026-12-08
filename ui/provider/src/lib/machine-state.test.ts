@@ -162,7 +162,7 @@ describe('machineState', () => {
     expect(s.next).toBeUndefined();
   });
 
-  it('counts a server named by a Pending allocation as taken, as the Capacity tab shows it Allocating', () => {
+  it('counts a server named by a Pending allocation as taken, as the Servers page shows it Allocating', () => {
     const pending = { ...allocation({ phase: '', machine: 'other', capacity: 'c-1' }) };
     const bound = withBinding(capacity('c-1', 'True'), [pending]);
     expect(state(machine(waiting), { capacities: [bound] }).pool).toEqual({ total: 1, free: 0, reserved: 0, unknown: 0 });
@@ -179,7 +179,7 @@ describe('machineState', () => {
   it('names a project no assignment grants the offering to', () => {
     const elsewhere = assignment({ audience: { kind: 'project', project: 'another-project' } });
     const s = state(machine([c('Accepted', 'False', 'AccessNotGranted')]), { assignments: [elsewhere] });
-    expect(s).toMatchObject({ kind: 'NoGrant', label: 'No offering assigned to this project', next: { text: 'Assign Standard', to: 'offerings' } });
+    expect(s).toMatchObject({ kind: 'NoGrant', label: 'No access grant for this project', next: { text: 'Grant Standard', to: 'offerings' } });
   });
 
   it('counts an assignment to all consumer projects as a grant', () => {
@@ -198,7 +198,7 @@ describe('machineState', () => {
   it('names a profile the grant does not cover', () => {
     expect(state(machine(unpublished, { profile: 'big' })).kind).toBe('ProfileNotOffered');
     const selected = assignment({ profiles: { mode: 'Selected', profiles: ['other'] } });
-    expect(state(machine(unpublished), { offerings: [offering({ allowedProfiles: ['gp', 'other'] })], assignments: [selected] })).toMatchObject({ kind: 'ProfileNotOffered', label: 'Profile not in the offering' });
+    expect(state(machine(unpublished), { offerings: [offering({ allowedProfiles: ['gp', 'other'] })], assignments: [selected] })).toMatchObject({ kind: 'ProfileNotOffered', label: 'Hardware profile not in the offering' });
   });
 
   it('does not call a custom profile unoffered when the grant allows custom profiles', () => {
@@ -211,15 +211,15 @@ describe('machineState', () => {
 
   it("shows the Machine's own reason when the provider side cannot be read", () => {
     const rejected = machine([c('Accepted', 'False', 'AccessNotGranted', 'not granted')]);
-    expect(machineState({ machine: rejected, project: PROJECT })).toMatchObject({ kind: 'Rejected', label: 'Not granted', attention: 'conflict', reason: 'No active assignment gives this project the offering or profile.' });
+    expect(machineState({ machine: rejected, project: PROJECT })).toMatchObject({ kind: 'Rejected', label: 'Not granted', attention: 'conflict', reason: 'No active access grant gives this project the offering or hardware profile.' });
     const pending = machine([c('Bound', 'False', 'MachineClassPending')]);
     expect(machineState({ machine: pending, project: PROJECT })).toMatchObject({ kind: 'Blocked', label: 'Offering not published yet' });
     expect(machineState({ machine: machine(waiting), project: PROJECT })).toMatchObject({ kind: 'Waiting', label: 'Waiting for a server' });
   });
 
   it("shows the Machine's own reason when every provider check passes", () => {
-    expect(state(machine([c('Accepted', 'False', 'PublicationDrift')]))).toMatchObject({ kind: 'Rejected', label: 'Catalogue out of date' });
-    expect(state(machine([c('Bound', 'False', 'MachineProfilePending')]))).toMatchObject({ kind: 'Blocked', label: 'Profile not published yet' });
+    expect(state(machine([c('Accepted', 'False', 'PublicationDrift')]))).toMatchObject({ kind: 'Rejected', label: 'Machine class out of date' });
+    expect(state(machine([c('Bound', 'False', 'MachineProfilePending')]))).toMatchObject({ kind: 'Blocked', label: 'Hardware profile not published yet' });
   });
 
   it('guesses nothing from the provider side while its reads load', () => {
@@ -231,14 +231,14 @@ describe('machineState', () => {
   it('tells a profile that does not exist from one the offering does not grant', () => {
     const unresolved = machine([c('RequestResolved', 'False', 'ProfileNotFound')], { profile: 'big' });
     const profiles = [{ name: 'gp', cpu: '', memory: '', disks: 0, interfaces: 0, spec: { cpu: { architecture: 'amd64', cores: 1 }, memory: { capacity: '1Gi' } } }];
-    expect(state(unresolved, { profiles })).toMatchObject({ kind: 'ProfileMissing', label: 'Profile not found', next: { to: 'profiles' } });
+    expect(state(unresolved, { profiles })).toMatchObject({ kind: 'ProfileMissing', label: 'Hardware profile not found', next: { to: 'profiles' } });
     expect(state(unresolved, { profiles: [...profiles, { ...profiles[0], name: 'big' }] })).toMatchObject({ kind: 'ProfileNotOffered', next: { to: 'offerings', offering: 'standard' } });
     // Granted by the offering but deleted from the provider: it is not published.
     expect(state(machine([c('Accepted', 'False', 'AccessNotGranted')]), { profiles: [] })).toMatchObject({ kind: 'ProfileMissing' });
   });
 
   it('reads RequestResolved before the general reasons', () => {
-    expect(state(machine([c('RequestResolved', 'False', 'ProfileInvalid'), c('Bound', 'False', 'InsufficientCapacity')]))).toMatchObject({ kind: 'Rejected', label: 'Profile invalid' });
+    expect(state(machine([c('RequestResolved', 'False', 'ProfileInvalid'), c('Bound', 'False', 'InsufficientCapacity')]))).toMatchObject({ kind: 'Rejected', label: 'Hardware profile invalid' });
   });
 
   it('skips an assignment Fleet reads as granting nothing', () => {
@@ -297,8 +297,8 @@ describe('the fixture Machines', () => {
       'reserved-02: In use on central1-baremetal-10',
       'reserved-05: In use on central1-baremetal-12',
       'app-01: Running on central1-baremetal-02',
-      'db-01: No offering assigned to this project',
-      'cache-01: Profile not found',
+      'db-01: No access grant for this project',
+      'cache-01: Hardware profile not found',
       'reserved-01: In use on central1-baremetal-09',
       'render-01: Offering suspended',
       'reserved-03: Taken back',

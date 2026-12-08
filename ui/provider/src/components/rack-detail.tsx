@@ -34,7 +34,7 @@ import { EquipmentTable } from './equipment-table';
 
 export const RACK_TABS = [
   { tab: 'elevation', title: 'Elevation' },
-  { tab: 'equipment', title: 'Equipment' },
+  { tab: 'equipment', title: 'Devices' },
   { tab: 'cables', title: 'Cables' },
   { tab: 'power', title: 'Power' },
 ] as const;
@@ -161,14 +161,14 @@ function SelectedPanel({ slot, rack, inventory, phone, onClose }: { slot?: Equip
           slot.placement.face,
           depthLabel(equipmentDepth(slot, inventory)).toLowerCase(),
           device && device.spec.lifecycle && device.spec.lifecycle !== 'Active' ? device.spec.lifecycle : undefined,
-          slot.basis === 'Claim-derived fallback' ? 'planned, no placement report' : undefined,
+          slot.basis === 'Planned-slot fallback' ? 'planned, no placement report' : undefined,
         ].filter(Boolean).join(' · ')}
       </p>
-      {slot.multipleRegistrations && <p className="inventory-note">Multiple registrations · the active device is unknown.</p>}
-      {device ? <DeviceFaceplate device={device} inventory={inventory} /> : devicesDenied ? <p>Device details unavailable.</p> : slot.devices.length > 1 ? <ul>{slot.devices.map(item => <li key={item.metadata.name}><Link to={inventoryHref('Device', item.metadata.namespace, item.metadata.name)}>{displayLabel(item)}</Link></li>)}</ul> : <p className="inventory-muted">No device registration recorded for this installation plan.</p>}
+      {slot.multipleRegistrations && <p className="inventory-note">Multiple devices recorded · the active device is unknown.</p>}
+      {device ? <DeviceFaceplate device={device} inventory={inventory} /> : devicesDenied ? <p>Device details unavailable.</p> : slot.devices.length > 1 ? <ul>{slot.devices.map(item => <li key={item.metadata.name}><Link to={inventoryHref('Device', item.metadata.namespace, item.metadata.name)}>{displayLabel(item)}</Link></li>)}</ul> : <p className="inventory-muted">No device recorded for this planned slot.</p>}
       <p className="inventory-rack-panel-links">
         {device && <Link to={inventoryHref('Device', device.metadata.namespace, device.metadata.name)}>Open device page</Link>}
-        {claim && !inventory.issues?.DeviceClaim && <Link to={inventoryHref('DeviceClaim', claim.metadata.namespace, claim.metadata.name)}>Installation plan</Link>}
+        {claim && !inventory.issues?.DeviceClaim && <Link to={inventoryHref('DeviceClaim', claim.metadata.namespace, claim.metadata.name)}>Planned slot</Link>}
       </p>
     </>}
   </section>;
@@ -178,7 +178,7 @@ function EquipmentTab({ rack, slots, inventory }: { rack: PhysicalRecord; slots:
   const denied = !!inventory.issues?.DeviceClaim && !slots.length;
   return <div className="inventory-equipment-sections">
     {(inventory.issues?.Device || inventory.issues?.DeviceClaim) && <p>Some records are unavailable; equipment counts are incomplete.</p>}
-    {denied ? <p>Installation details unavailable. This is not an empty rack.</p> : slots.length ? <EquipmentTable slots={slots} rack={rack} inventory={inventory} /> : <p className="inventory-muted">No equipment recorded in this rack.</p>}
+    {denied ? <p>Planned slot details unavailable. This is not an empty rack.</p> : slots.length ? <EquipmentTable slots={slots} rack={rack} inventory={inventory} /> : <p className="inventory-muted">No devices recorded in this rack.</p>}
   </div>;
 }
 
@@ -362,7 +362,7 @@ export function RackDetail({ rack, inventory }: { rack: PhysicalRecord; inventor
         {issues.length > 0 && <div className="inventory-rack-issues" role="region" aria-label="Rack issues">
           {issues.map(issue => <p key={`${issue.kind}/${issue.slots.map(slot => slot.key).join('|')}`} className="inventory-banner" data-kind={issue.kind}>
             <span aria-hidden="true" className="inventory-banner-glyph">!</span>
-            <span>{issue.text} {issue.slots.map((slot, index) => <span key={slot.key}>{index > 0 && ', '}<Link to={selectHref(slot)}>{slotName(slot)}</Link>{slot.basis === 'Claim-derived fallback' && ' (claim-derived fallback)'}</span>)}</span>
+            <span>{issue.text} {issue.slots.map((slot, index) => <span key={slot.key}>{index > 0 && ', '}<Link to={selectHref(slot)}>{slotName(slot)}</Link>{slot.basis === 'Planned-slot fallback' && ' (planned-slot fallback)'}</span>)}</span>
           </p>)}
         </div>}
         <div ref={stage} className="inventory-rack-stage" data-view="2d" data-selected={selecting ? '' : undefined} onKeyDown={onStageKey}>

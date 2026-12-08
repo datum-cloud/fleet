@@ -1,6 +1,6 @@
 # Staff physical inventory UI
 
-## Inventory and Catalog navigation (implemented)
+## Inventory navigation (implemented)
 
 List pages follow staff-portal's list style (its Customers page): one toolbar
 row directly on top of a compact sortable table, then the "rows per page ·
@@ -8,14 +8,14 @@ row directly on top of a compact sortable table, then the "rows per page ·
 
 | Page | Navigation | Categories |
 | --- | --- | --- |
-| Inventory | A category switcher (like staff-portal's `SectionSwitcher`): a datum-ui Popover of links grouped by Equipment, Locations and Installation plans | Devices, Cables, Power feeds · Operational sites, Facilities, Racks · Installation plans |
-| Catalog (its own page under Infrastructure in the Operations rail) | A two-option pill toggle (like staff-portal's `ViewTabs`) | Manufacturers, Device types |
+| Inventory | A category switcher (like staff-portal's `SectionSwitcher`): a datum-ui Popover of links grouped by Equipment, Locations, Planned and Hardware models | Devices, Cables, Power feeds · Sites, Facilities, Racks · Planned slots · Manufacturers, Device types |
 
 Manufacturers and Device types are reference descriptions and templates, not
-installed equipment or capacity, so they live on the Catalog page. A record
-link always reaches the page its kind lives on: links are absolute, and a kind
-requested on the other page is redirected there, which keeps old bookmarks and
-relative links working.
+installed equipment or capacity; they are grouped apart as **Hardware models**
+but live on the same Inventory page. Record links are absolute. The old Catalog
+page (`/catalog`) is no longer a rail item: its path stays mounted and
+redirects to `/inventory`, keeping a given `kind`, record and filters and
+opening Manufacturers when no kind is given, so old bookmarks keep working.
 
 - The navigation renders outside the session boundary and is laid over the left
   end of the toolbar row by the page frame (`.inventory-list-frame`); the row
@@ -23,7 +23,7 @@ relative links working.
   (`.inventory-detail-frame`) it is hidden but stays mounted. At phone width it
   sits above the row and the Filter button shows only its icon.
 - Each category carries its count ("Devices 18"): the switcher trigger shows the
-  current one, and the menu and Catalog toggle show every one. A filtered
+  current one, and the menu shows every one. A filtered
   directory shows "shown/total" and a denied collection "?". The count is the
   link's accessible description, never part of its name. `PhysicalInventory`
   reports counts through `InventoryCountsProvider` only after the session
@@ -31,7 +31,7 @@ relative links working.
   render no number.
 - The switcher opens on the current category; arrow keys move between
   categories. Choosing the current category is not a navigation. Devices is the
-  Inventory default and Manufacturers the Catalog default. Directories have no
+  Inventory default. Directories have no
   breadcrumb, visible title or description; an `sr-only` `h1` names the page.
 - The toolbar row: a borderless search (applies as the reader types; Enter
   applies at once), one **Filter** popover for facility and model with
@@ -74,9 +74,9 @@ field or view.
    | Device | The device picture, then the dense component table (see [Device page](#device-page-picture-and-component-table)) |
    | Cable | A one-lane Cable is one line, "Compute a01-01 · eth0 ⟷ Leaf a01 · swp1". More lanes are a table, one line per lane, with an end device (and port) every lane shares named once in its column head. An end another Cable also names is red, naming and linking that Cable, with the reason as tooltip and accessible text. A breakout lane reads "lane 2" after the port; distinct lanes of one port are not a conflict |
    | PowerFeed | The power path: upstream, feed rating and capacity, outlet tiles for the feed and each PDU, then device PSUs (see [Power path](#power-path-and-telemetry-implemented-telemetry-mocked)) |
-   | Facility | None: Racks, Without a rack, Power feeds and Cables tabs (see [Locations and catalog pages](#locations-and-catalog-pages-implemented)) |
+   | Facility | None: Racks, Without a rack, Power feeds and Cables tabs (see [Locations and hardware model pages](#locations-and-hardware-model-pages-implemented)) |
    | Rack | Its elevation |
-   | Site | None: Facilities (unless the header names its one facility), Racks, Devices and Installation plans tabs |
+   | Site | None: Facilities (unless the header names its one facility), Racks, Devices and Planned slots tabs |
    | DeviceType | The faceplate drawn from the model's layout, then a dense component table |
    | Manufacturer | None: Device types and Devices tabs |
    | Claim | Placement, expected hardware (linked to its DeviceType when exactly one readable model matches the manufacturer and model key) and registered devices. A registered device that reports another model is red, with the reason as tooltip and accessible text. No lifecycle badge or registration count; the Planned connections tab appears only when the plan names Cables |
@@ -124,10 +124,10 @@ field or view.
    | Devices | Name, Rack, U, Face, Model, Serial, Asset tag, Power (feeds the PSUs reach) |
    | Cables | Name, Medium, A end, B end, Lanes |
    | Power feeds | Name, Location, Type, Voltage, Breaker, Capacity, Load |
-   | Operational sites | Name, Code, Facilities, Racks, Devices |
+   | Sites | Name, Code, Facilities, Racks, Devices |
    | Facilities | Name, Code, Site, Racks, Devices |
    | Racks | Name, Height, Devices, Used ("12/42U"), Power, Feeds |
-   | Installation plans | Name, Rack, U, Face, Model, Device, State |
+   | Planned slots | Name, Rack, U, Face, Model, Device, State |
    | Manufacturers | Name, Aliases, Device types, Devices |
    | Device types | Name, Manufacturer, Model key, Height, Depth, Ports, Devices |
 
@@ -174,17 +174,17 @@ the exemptions below.
 
 - **Selects.** `FieldSelect` (`ui/provider/src/components/field-select.tsx`)
   wraps the datum-ui Select and takes a plain string value, where `''` means
-  none. A field that can be cleared (the directory filters, Catalog model,
+  none. A field that can be cleared (the directory filters, Hardware model,
   a lane's device, and Facility, Rack, Face and Depth in the location
   correction) lists its clearing choice first: "All facilities", "All
-  models", "All media", "No catalog assignment", "Device or feed",
+  models", "All media", "No hardware model", "Device or feed",
   "Unknown / not recorded" or "Unknown". A required field (Location,
-  Installation plan, Cable medium, a lane's port, a Rack's Facility and the
+  Planned slot, Cable medium, a lane's port, a Rack's Facility and the
   capacity registration's Device) shows its prompt until a choice is made,
   and the prompt is not a choice. Groups (facilities and racks, racks and
   power feeds) keep their headings. A marked option keeps its amber text and
   its reason as its tooltip ("· has device", "· cabled"). An unavailable
-  option, such as an ineligible Device or "Selected catalog unavailable", is
+  option, such as an ineligible Device or "Selected hardware model unavailable", is
   listed but cannot be chosen. The open list may be wider than a narrow
   trigger, up to the screen width less 32 px.
 - **Keyboard.** Enter, Space or an arrow key opens a Select. Arrow keys move
@@ -329,7 +329,7 @@ archives (these are source observations, not authenticated visual acceptance):
   shows the reason as its one line.
 - Display name comes first; the record name follows it as a slug until the
   operator edits it. Hints are one short line under the field they protect:
-  "Can't be changed later" (installation plan, catalog model, plan
+  "Can't be changed later" (planned slot, catalog model, plan
   location), "Real serial or system UUID required. Not an asset tag or
   provider ID", "Physical ports and parts only — no interfaces or IPs" and
   "No credentials or secrets" (evidence). An unreadable reference collection
@@ -409,7 +409,7 @@ exports of Devices, Rack Detail and Cable Plant are retained locally under
 | Front/rear elevation beside equipment | Placement text only | Recorded plan geometry beside equipment; separate unpositioned and non-unit mounts |
 | Device identity and components | Read-only generic details | Hardware registration with typed components; immutable identity preserved in details |
 | Cable plant and endpoints | Generic records | Endpoint columns, medium filter, lane details and typed endpoint creation |
-| Restrained physical forms | Facility/Rack only | Facility, Rack, installation plan, Device and Cable creation with permission checks |
+| Restrained physical forms | Facility/Rack only | Facility, Rack, planned slot, Device and Cable creation with permission checks |
 
 The result follows the actual design's information layout, not its invented
 operational facts. The host sidebar is not duplicated. Phone layouts stack
@@ -418,7 +418,7 @@ pixel identity or completed authenticated staging acceptance.
 
 ## Supported workflows
 
-- Browse Devices, Facilities, Racks, Installation plans (the API's DeviceClaim),
+- Browse Devices, Facilities, Racks, Planned slots (the API's DeviceClaim),
   Cables and Power feeds. Counts are loaded records, not verified hardware.
 - Search recorded values; filter by actual model, facility and cable medium.
   Namespaced detail links, typed references and historical registrations remain.
@@ -445,7 +445,7 @@ pixel identity or completed authenticated staging acceptance.
   plan at a known Facility or Rack (grouped Facilities / Racks) with unknown
   unit position, then separately register a Device with a real serial or
   system UUID and typed components. The Device form starts with the
-  installation plan; a plan that already has a device reads "· has device" in
+  planned slot; a plan that already has a device reads "· has device" in
   amber. Selecting a plan or a catalog model never fills observed identity or
   components. Components are one dense table row each (ID, Name, Type,
   Connector, Positions).
@@ -743,7 +743,7 @@ on this Device. Each link has one of five record states:
 | No cable recorded | ○ | No readable Cable names the position. This means unknown, not free. |
 | Records disagree | ! | Two or more lanes occupy the position or the far port (distinct breakout lanes do not), or a Cable names a component or position that this Device or the peer does not record. Every claiming Cable is shown; the reason ("2 Cable lanes name this position.") is said once. |
 | Peer unavailable | ? | The peer collection is denied, or the named peer record is not in the namespace. A denied peer shows no name, component, position or rating. A missing peer shows only what the Cable records, marked "record not found". |
-| Catalog only | ◇ | A DeviceType template whose id (matched by convention) is not recorded on the Device. |
+| Device type only | ◇ | A DeviceType template whose id (matched by convention) is not recorded on the Device. |
 
 A breakout cable end names a position and, optionally, a breakout lane (see
 [cable ends](../operations/physical-inventory.md#cable-ends)). Ends on
@@ -824,7 +824,7 @@ picture of the device and a dense table of its components. Top to bottom:
    columns.
 
    The table's header row holds the one count line ("9 ports · 4 recorded ·
-   1 disagree · 4 catalog only"), which also describes the table for
+   1 disagree · 4 device type only"), which also describes the table for
    assistive technology. With Cables denied it reads "5 components · Cable
    records are unavailable to you." There is no legend: each state is its
    glyph and words in place, and "· catalog unavailable" joins the count
@@ -864,7 +864,7 @@ the basis, units, height and face ("Reported · U2 · 1U · front"), because
 the header names the facility and rack and depth has its own fact; the
 **Placement report** gives the revision, observation time and "not
 physically verified", with the reason and evidence on a small second line;
-**Installation plan** links the claim the hardware was placed against;
+**Planned slot** links the claim the hardware was placed against;
 **Depth for rack conflicts** is unchanged, followed by the catalog size and
 any recorded size. **Correct location** (or **Add reported location**) sits
 on the Placement row and stays behind its permission check, with the reason
@@ -1048,9 +1048,9 @@ provider project, same queries and 10-second refresh), matched to the Device by
   MachineCapacity already names. Switches, PDUs and patch panels record
   neither and show no capacity strip. The registration form's server picker,
   this strip and the Devices list use the same test.
-- **Capacity.** The Servers tab's own state badge, from the same function
-  (`capacityState`): Available, No Location, Reserved, Allocating, In use,
-  Releasing, Busy (or In service), Disabled, Retired, Not ready, Unhealthy or
+- **Sale.** The Servers page's own state badge, from the same function
+  (`capacityState`): Available, Needs location, Reserved, Allocating, In use,
+  Releasing, Busy (or In service), Not for sale, Retired, Not ready, Unhealthy or
   Unknown. The
   badge is a button that opens a popover, by tap, click or keyboard, with the
   reason, the next step (a hardware step links to the Hardware tab) and,
@@ -1149,8 +1149,8 @@ the DeviceType's template order. Each face's title states its derived rack
 face once ("Rear · rack rear"); when no port has a recorded face, one caption
 reads "Component faces not recorded". `portLayout()` decides grouping for the
 tiles; recorded positions are decided only by `faceplate-layout.ts`. A
-cluster that is entirely catalog only
-is hidden behind a "Show … catalog only" button.
+cluster that is entirely device type only
+is hidden behind a "Show … device type only" button.
 
 The faceplate is the shared `PortFaceplate` component in
 `ui/provider/src/components/device-faceplate.tsx`, which the rack side panel
@@ -1177,7 +1177,7 @@ a generic tile. State never relies on colour:
 | No cable recorded | Empty outline |
 | Records disagree | `!` and a 2 px destructive outline |
 | Peer unavailable | `?` and a dashed outline |
-| Catalog only | Faint dashed outline |
+| Device type only | Faint dashed outline |
 
 The label stays in the foreground colour on disagreeing tiles, because the
 destructive token measures 3.4:1 (dark) to 3.9:1 (light) against the card,
@@ -1234,7 +1234,7 @@ function, `faceGeometry()` in `lib/faceplate-layout.ts`, in millimetres at
   below).
 - **Module cells.** Drive bays, fans and accessory ports (`Module`,
   `InventoryItem`, `DeviceBay`) are drawn with no Cable state. They read
-  "Component recorded" (■) or "Catalog only" (◇, hatched), and they are not
+  "Component recorded" (■) or "Device type only" (◇, hatched), and they are not
   focusable.
 - **The dense rule.** `TEXT_TILE_LIMIT` (12) is one constant, in
   `lib/faceplate-layout.ts`. It is shared by the tile clusters and the drawn
@@ -1262,7 +1262,7 @@ function, `faceGeometry()` in `lib/faceplate-layout.ts`, in millimetres at
   name match only positions the component on the drawing. Record state,
   Cable joins, chassis faces (and so opposite-face checks), the grouped
   tiles and the table still join by id, so a name-matched template still
-  appears there as catalog only. The long-term fix is for the importer to
+  appears there as device type only. The long-term fix is for the importer to
   record each component's template id (gap P7). Changing component ids is
   not the fix, because Cables reference component ids.
 - **Honest labels.** Unknown width is drawn full width and says "Width not
@@ -1395,7 +1395,7 @@ it.
   elevation takes the full width. Below 600 px it is a bottom sheet (`role="dialog"`, non-modal,
   focus on Close). The panel leads with the device's faceplate, then model,
   units, rack face, depth, lifecycle, a count of recorded cable states, and
-  links to the Device page and installation plan. Arrow keys, Home and End
+  links to the Device page and planned slot. Arrow keys, Home and End
   move between elevation entries; Enter selects; Escape closes the panel and
   returns focus to the entry. A selection that is not among the readable
   records for this rack says so without repeating the name.
@@ -1414,7 +1414,7 @@ it.
   of total, the reason in the tooltip), **Power** (the feeds its PSUs reach,
   "?" when unknown, amber for a single feed), and **Serial** and **Asset
   tag** when any row records them. Rows that need checking carry the
-  elevation's red or amber edge. Facility, rack and installation plan are
+  elevation's red or amber edge. Facility, rack and planned slot are
   not repeated per row; the plan is one step away in the side panel.
 - **Cables tab.** One dense table (`Rack cables`), one row per Cable lane
   that reaches a device in this rack, listed once even when both ends are
@@ -1572,9 +1572,11 @@ the Operations menu and the Operations rail. There is no separate plugin rail:
 an earlier draft swapped the whole rail on the plugin's pages, which hid the
 other Operations entries. The entry declares flat `items` that staff-portal is
 to nest under Infrastructure as one level of children, making it a
-collapsible parent that is active and expanded on every plugin page:
-**Servers** (the plugin root), **Machines**, **Inventory**, **Catalog**,
-**Profiles** and **Offerings**. The breadcrumb reads
+collapsible parent that is active and expanded on every plugin page, with
+four children in lifecycle order: **Inventory**, **Servers** (the plugin
+root), **Offerings** and **Machines**. Catalog moved into Inventory as the
+Hardware models group, and Profiles into Offerings as the Hardware profiles
+tab; their old paths stay mounted and redirect. The breadcrumb reads
 `Operations / Infrastructure / <item>`. The contract (item fields, no `children`, host icon
 names, the longest matching path wins, and the root item is active only when
 no other item matches) is in the
@@ -1593,9 +1595,8 @@ right end:
 | --- | --- | --- |
 | Servers | Servers | Register server |
 | Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
-| Profiles | Profiles | Create profile |
-| Offerings | Offerings | Create offering |
-| Inventory, Catalog | Their own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar; Catalog's Manufacturers / Device types toggle |
+| Offerings | Offerings, with tabs Offerings, Access grants and Hardware profiles (`?tab=`) | Create offering, or Create hardware profile on the Hardware profiles tab |
+| Inventory | Its own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar |
 | Create task | Its own record header ("Create device", …) | Back to inventory |
 
 Inventory pages pass no title, so the frame does not double their heading. The
@@ -1706,8 +1707,8 @@ make sure a reserved-only offering sells the server, then write
 
 An offering of that name that already exists counts as created only when it
 is reserved-only and selects the server. A server with no pool, unread
-hardware, or no fitting profile cannot be reserved; the last case links to
-Profiles. The dialog says in one sentence what it does ("Only Alpha can use
+hardware, or no fitting hardware profile cannot be reserved; the last case links to
+Hardware profiles. The dialog says in one sentence what it does ("Only Alpha can use
 this server, and gets a Machine on it."), naming no class or offering, and
 Reserve stays off until a project (and a Location, when the project has
 several) is chosen. When the offering is written and the reservation is not,
@@ -1803,7 +1804,7 @@ warning.
   a Machine of another project still bound to the server as holding it and
   rereads within the same 30-second wait until the old allocation is
   Released; otherwise the result line says "the server was not free in time:
-  Machine <name> still holds it" with Create Machine. A move that leaves the
+  Machine <name> still holds it" with Deliver a machine. A move that leaves the
   Machine running creates none.
 - A reserved Capacity row whose stored choice is take back carries a small
   mark after its project with the reason in a popover; keep is unmarked, and
@@ -1821,7 +1822,7 @@ warning.
   live reads show no Active reserved-only Machine, or the server reserved
   meanwhile, it says nothing would be taken back and stays off. The result is
   "<server> is being taken back from <Machine>."
-- These dialogs, Create Machine and Delete keep the design system's footer
+- These dialogs, Deliver a machine and Delete keep the design system's footer
   order, Cancel then the confirm, and keep them side by side on a phone too
   (the plugin's `.fleet-dialog` CSS), where the stacked footer would put a
   destructive confirm above Cancel.
@@ -1838,7 +1839,7 @@ warning.
   never "Waiting for a server", and its row and page carry no reservation
   menu. A Machine bound again (Bound True) is not taken back, whatever a stale
   Ready still says. It never binds again, so it does not count as the server's Machine
-  for Create Machine. Each such Machine keeps
+  for Deliver a machine. Each such Machine keeps
   its name, so the new Machine takes the first free of the plain name, the
   suffixed name and the suffixed name with `-2` to `-5`.
 - Those Machines stay in the customer's project until the customer deletes
@@ -1878,10 +1879,10 @@ the signed-in staff member, into the customer project:
 The result line says "Reserved <server> for <project> and created Machine
 <name>." If the Machine cannot be created (denied, class not published in
 time, no Location) the reservation is kept, and the line says why and offers
-**Create Machine**, which opens the same step in its own dialog. Create
-Machine is also in the Servers row menu and, in the project view's Machines
+**Deliver a machine**, which opens the same step in its own dialog. Deliver a
+machine is also in the Servers row menu and, in the project view's Machines
 table, in the Machine column of a reserved, usable server with no Machine
-bound or waiting; Make usable
+bound or waiting; Open to project
 continues into it on its own.
 
 **One menu wherever a server shows.** A row of a project's Machines table
@@ -1893,7 +1894,7 @@ project still running on a server now reserved elsewhere never offers that
 reservation's actions, and nothing is offered while the Machine is deleted,
 taken back, or its server's allocation is releasing or unread. The menu has the same
 `capacityMenu()` entries and the same Reserve/Edit/Release/Take back and
-Create Machine dialogs (`server-actions.tsx`, which the Servers tab uses
+Deliver a machine dialogs (`server-actions.tsx`, which the Servers tab uses
 too), without Delete. A Machine with no server, or one taken back, has no
 menu. A write refreshes the capacities as on the Servers tab and then reads
 the project's Machines and the allocations again, so the row and the
@@ -1919,14 +1920,18 @@ those server rows by their Capacity state. The all-projects Machines tab
 lists Machines only.
 
 A server reserved for a project that cannot use it (no reserved-only offering
-with a fitting profile and no Active assignment of an ordinary offering that
-sells it to the project) shows **Make usable** beside the project, in the
+with a fitting hardware profile and no Active access grant of an ordinary
+offering that sells it to the project) shows **Open to project** beside the project, in the
 Servers table and the project view's row for the server. It writes the
 same offering step without a confirmation, since the offering grants only the reservation
 holder; its tooltip says what it writes. When no write would help, a "Not
 usable" popover gives the reason instead.
 
-**Offerings** columns are Name | Capacity | Profiles | Access. A reserved-only
+The Offerings page has three tabs held in `?tab=`: **Offerings** (default),
+**Access grants** (`grants`) and **Hardware profiles** (`profiles`, where the
+old `/profiles` page redirects).
+
+**Offerings** columns are Name | Capacity | Hardware profiles | Access. A reserved-only
 offering, the kind Reserve creates as `<pool>-reserved`, carries a
 "Reservation" mark beside its name and offers no Delete while any server is
 reserved through it, or while capacity is unread: reservations depend on it.
@@ -1934,7 +1939,7 @@ The mark's popover then says so; with no holders Delete is offered and the
 popover says nothing about deletion. It lists the projects that hold it,
 derived from the reserved capacities it selects, and its Capacity cell reads
 `pool · n reserved`. Fleet writes no marker for an offering the UI created,
-so every reserved-only offering is treated alike. A row's Assign, Edit and
+so every reserved-only offering is treated alike. A row's Grant access, Edit and
 Delete are at least 36px targets (44px on touch, `.fleet-offering-actions`). Otherwise Capacity is the
 pool the offering selects as `central-metal · 1 free · 1 reserved of 8`,
 counted by the rule the Machines tab's Waiting state uses
@@ -1951,10 +1956,10 @@ changes, and then replaces it with exactly the pool label. Both forms have a
 "Reserved servers only" checkbox that sets or removes
 `capacity.reservedOnly`.
 
-**Assignments** sit below the offerings, one row per MachineOfferingAssignment:
-Offering | Project | Profiles | State | Status. Project is "All consumer
+**Access grants** is its own tab, one row per MachineOfferingAssignment:
+Offering | Project | Hardware profiles | State | Status. Project is "All consumer
 projects" or the "organization / project" label, with the project name as the
-tooltip. Profiles is "All" or the selected names. Status is one badge that
+tooltip. Hardware profiles is "All" or the selected names. Status is one badge that
 opens a popover with the condition's message:
 
 | Badge | When |
@@ -1968,7 +1973,7 @@ opens a popover with the condition's message:
 | Pending · n/m (amber), Conflict · n/m (red), No projects | `Published=False` by reason |
 | Unknown | `Published` is Unknown or absent |
 
-Assign, Profiles and Suspend or Resume open dialogs; the Suspend and Resume
+Grant access, Hardware profiles and Suspend or Resume open dialogs; the Suspend and Resume
 dialog states its effect in one sentence. A failed write stays in the dialog
 with its error, and a finished one says what it did in one line above the
 tables. A new assignment is named
@@ -2062,7 +2067,7 @@ signed commit and a PR against `feat/manual-inventory-records`, not a merge,
 deployment or live mutation. Authenticated staging integration, including host
 principal changes and proxy enforcement, remains a release acceptance check.
 
-## Locations and catalog pages (implemented)
+## Locations and hardware model pages (implemented)
 
 Site, Facility, Manufacturer and DeviceType pages carry no caveat sentences or
 issue banners: counts on tabs show unknown (`?`) and incomplete (amber `N+`)
@@ -2075,7 +2080,7 @@ collections, with the reason in the tooltip.
   table: Device | Rack · U (Location, naming the facility, when the devices
   span several) | Model | Serial | Asset tag | Lifecycle; a planned-only or
   unknown location has an amber edge, the reason in its tooltip.
-  **Installation plans** is Plan | Planned location | Expected model |
+  **Planned slots** is Plan | Planned location | Expected model |
   Registered device, sorted by rack, then unit.
 - **Facility.** The header is the premises code (provider and identifier
   type in the tooltip), Site links and the geographic location reference.
@@ -2108,7 +2113,7 @@ with the Facility's **Without a rack** tab.
 ### Operational Site membership
 
 Site detail shows linked Facilities, equipment recorded at those premises,
-and installation plans. Facility links use `Site.spec.facilityRefs` in the same
+and planned slots. Facility links use `Site.spec.facilityRefs` in the same
 namespace, never display names or provider codes. Shared/duplicate Facility links
 and device/rack records are deduplicated; equipment is **at linked facilities**,
 not assigned to the Site. Counts grant no eligibility, capacity or readiness.

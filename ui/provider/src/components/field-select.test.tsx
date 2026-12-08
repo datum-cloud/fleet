@@ -39,7 +39,7 @@ it('disables a filter that has no handler', () => {
 function RequiredPlan({ onSubmit }: { onSubmit: () => void }) {
   const [plan, setPlan] = useState('');
   return <InventoryForm onSubmit={onSubmit} message="">
-    <Label>Installation plan<FieldSelect required aria-describedby="plan-hint" value={plan} onValueChange={setPlan} placeholder="Choose an installation plan" options={[{ value: 'plan-uid', label: 'Plan A' }, { value: 'taken-uid', label: 'Plan B · has device', attention: true, hint: 'A device is already registered to this plan' }]} /></Label>
+    <Label>Planned slot<FieldSelect required aria-describedby="plan-hint" value={plan} onValueChange={setPlan} placeholder="Choose an installation plan" options={[{ value: 'plan-uid', label: 'Plan A' }, { value: 'taken-uid', label: 'Plan B · has device', attention: true, hint: 'A device is already registered to this plan' }]} /></Label>
     <small id="plan-hint">Can't be changed later.</small>
     <button type="submit">Save</button>
   </InventoryForm>;
@@ -48,26 +48,26 @@ function RequiredPlan({ onSubmit }: { onSubmit: () => void }) {
 it('reports an empty required Select against its trigger and clears the report once chosen', () => {
   const onSubmit = vi.fn();
   render(<RequiredPlan onSubmit={onSubmit} />);
-  const plan = screen.getByRole('combobox', { name: 'Installation plan' });
+  const plan = screen.getByRole('combobox', { name: 'Planned slot' });
   expect(plan).toHaveAccessibleDescription("Can't be changed later.");
   expect(plan).toHaveTextContent('Choose an installation plan');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(onSubmit).not.toHaveBeenCalled();
-  const report = screen.getByRole('button', { name: /^Installation plan: / });
+  const report = screen.getByRole('button', { name: /^Planned slot: / });
   expect(plan).toHaveAttribute('aria-invalid', 'true');
   expect(plan).toHaveAccessibleDescription(report.textContent!);
   fireEvent.click(report);
   expect(plan).toHaveFocus();
   chooseValue(plan, 'plan-uid');
   expect(plan).not.toHaveAttribute('aria-invalid');
-  expect(screen.queryByRole('button', { name: /^Installation plan: / })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Planned slot: / })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(onSubmit).toHaveBeenCalledTimes(1);
 });
 
 it('keeps option hints, amber marking and the placeholder out of the choices', () => {
   render(<RequiredPlan onSubmit={vi.fn()} />);
-  const options = selectOptions(screen.getByRole('combobox', { name: 'Installation plan' }));
+  const options = selectOptions(screen.getByRole('combobox', { name: 'Planned slot' }));
   expect(options.map(option => option.value)).toEqual(['plan-uid', 'taken-uid']);
   expect(options[1].element).toHaveClass('inventory-option-attention');
   expect(options[1].title).toBe('A device is already registered to this plan');

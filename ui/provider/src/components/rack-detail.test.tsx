@@ -34,7 +34,7 @@ describe('rack page tabs', () => {
     expect(within(tabs).getByRole('tab', { name: 'Elevation' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('list', { name: 'front recorded placements' })).toBeInTheDocument();
 
-    fireEvent.click(within(tabs).getByRole('tab', { name: /^Equipment\b/ }));
+    fireEvent.click(within(tabs).getByRole('tab', { name: /^Devices\b/ }));
     expect(search().get('tab')).toBe('equipment');
     expect(screen.queryByRole('list', { name: 'front recorded placements' })).not.toBeInTheDocument();
     // One dense table, top of rack first; non-unit mounts sort last and read as their mount.
@@ -81,7 +81,7 @@ describe('tab counts', () => {
   const tabs = () => within(screen.getByRole('tablist', { name: 'Rack views' }));
   it('puts each related-record count on its tab, with no separate count strip', () => {
     open(RACK());
-    expect(tabs().getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Elevation', 'Equipment 10', 'Cables 21', 'Power 2']);
+    expect(tabs().getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Elevation', 'Devices 10', 'Cables 21', 'Power 2']);
     expect(screen.queryByRole('navigation', { name: 'Related records' })).not.toBeInTheDocument();
     fireEvent.click(tabs().getByRole('tab', { name: /^Cables/ }));
     expect(search().get('tab')).toBe('cables');
@@ -146,7 +146,7 @@ describe('device selection', () => {
     // One line of facts under the title, then the faceplate; no field grid or state counts.
     const plate = within(panel).getByRole('region', { name: 'Faceplate' });
     const facts = panel.querySelector('.inventory-rack-panel-facts')!;
-    expect(facts).toHaveTextContent(/^Example Compute Co. Example 1U compute · U2 · 1U · front · full depth \(catalog\)$/);
+    expect(facts).toHaveTextContent(/^Example Compute Co. Example 1U compute · U2 · 1U · front · full depth \(device type\)$/);
     expect(facts.compareDocumentPosition(plate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel.querySelector('.inventory-rack-panel-fields, [aria-label="Ports and cables"]')).toBeNull();
     // The model records a layout, so the panel draws it: ports on the chassis
@@ -154,7 +154,7 @@ describe('device selection', () => {
     const rear = within(plate).getByRole('group', { name: 'Rear · rack rear face' });
     expect(within(rear).getByRole('button', { name: /^PSU 1: / })).toHaveTextContent('PSU 1');
     const front = within(plate).getByRole('group', { name: 'Front · rack front face' });
-    expect(within(front).getByRole('img', { name: 'Bay 7, module, Catalog only' })).toBeInTheDocument();
+    expect(within(front).getByRole('img', { name: 'Bay 7, module, Device type only' })).toBeInTheDocument();
     expect(within(plate).getByRole('group', { name: 'Not on the faceplate' })).toHaveTextContent('Serial console');
     // Lifecycle shows only when it is not Active; the drawing carries each port's state.
     expect(within(panel).queryByText('Active')).toBeNull();
@@ -248,7 +248,7 @@ describe('device selection', () => {
     expect(within(plate).queryByText(/^(Front|Rear)$/)).not.toBeInTheDocument();
     expect(within(plate).getByRole('group', { name: 'Component faces not recorded · Power' })).toHaveTextContent('PSU 1');
     // A catalog-only template is a tile, styled and named as such.
-    expect(within(plate).getByRole('button', { name: /^Serial console: Catalog only/ })).toHaveAttribute('data-state', 'catalog');
+    expect(within(plate).getByRole('button', { name: /^Serial console: Device type only/ })).toHaveAttribute('data-state', 'catalog');
   });
 });
 

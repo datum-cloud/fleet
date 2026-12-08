@@ -48,14 +48,12 @@ describe('Infrastructure nav entry', () => {
     expect({ id: nav.id, title: nav.title, icon: nav.icon, path: nav.path }).toEqual({ id: 'infrastructure', title: 'Infrastructure', icon: 'server', path: '' });
   });
 
-  it('lists the pages in rail order, as flat leaves', () => {
+  it('lists the four pages in lifecycle order, as flat leaves', () => {
     expect(nav.items).toEqual([
-      { id: 'servers', title: 'Servers', icon: 'server', path: '' },
-      { id: 'machines', title: 'Machines', icon: 'cpu', path: 'machines' },
       { id: 'inventory', title: 'Inventory', icon: 'boxes', path: 'inventory' },
-      { id: 'catalog', title: 'Catalog', icon: 'layers', path: 'catalog' },
-      { id: 'profiles', title: 'Profiles', icon: 'settings', path: 'profiles' },
+      { id: 'servers', title: 'Servers', icon: 'server', path: '' },
       { id: 'offerings', title: 'Offerings', icon: 'package', path: 'offerings' },
+      { id: 'machines', title: 'Machines', icon: 'cpu', path: 'machines' },
     ]);
   });
 
@@ -71,5 +69,16 @@ describe('Infrastructure nav entry', () => {
       expect(pagePaths, item.id).toContain(item.path);
       if (item.icon !== undefined) expect(HOST_ICONS, item.id).toContain(item.icon);
     }
+  });
+});
+
+// Catalog and Profiles left the rail, but links to them keep working: their
+// pages stay mounted and redirect to where they moved.
+describe('moved pages', () => {
+  const pages = manifest.extensions.filter((extension) => extension.type === 'portal.page/platform').map((extension) => extension.properties as { path: string; component: { $codeRef: string } });
+
+  it('keeps the old Catalog and Profiles paths mounted', () => {
+    expect(pages).toContainEqual({ path: 'catalog', component: { $codeRef: 'HardwareCatalog' } });
+    expect(pages).toContainEqual({ path: 'profiles', component: { $codeRef: 'MachineProfileList' } });
   });
 });

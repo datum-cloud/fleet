@@ -468,7 +468,7 @@ function ConnectionsView({ device, inventory, href, ports, traffic, overview }: 
   // The one count line. Unreadable Cables make every connection unknown, never zero.
   const summary = cablesDenied
     ? <>{rows.length} {rows.length === 1 ? 'component' : 'components'} · <span className="inventory-muted">Cable records are unavailable to you.</span></>
-    : <>{portsWord(tiles.length)}{tiles.length > 0 && <> · <TileSummary tiles={tiles} /></>}{join.catalog === 'unavailable' && <span className="inventory-muted"> · catalog unavailable</span>}</>;
+    : <>{portsWord(tiles.length)}{tiles.length > 0 && <> · <TileSummary tiles={tiles} /></>}{join.catalog === 'unavailable' && <span className="inventory-muted"> · device type unavailable</span>}</>;
 
   return (
     <section className="inventory-connections" aria-labelledby={headingID}>

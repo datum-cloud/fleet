@@ -84,7 +84,7 @@ export function CreateProfileDialog({ onDone }: { onDone?: (result: string) => v
         className="w-full sm:w-auto"
         onClick={() => setOpenAndReset(true)}>
         <Icon icon={PlusIcon} className="size-4" />
-        Create profile
+        Create hardware profile
       </Button>
       <ConformAdapter>
         <Form.Dialog
@@ -92,13 +92,13 @@ export function CreateProfileDialog({ onDone }: { onDone?: (result: string) => v
           showHeaderClose={false}
           open={open}
           onOpenChange={setOpenAndReset}
-          title="Create a machine profile"
-          description="Hardware requirements an offering can include. A profile can't be changed after it is created."
+          title="Create a hardware profile"
+          description="Hardware requirements an offering can include. A hardware profile can't be changed after it is created."
           schema={profileFormSchema}
           defaultValues={{ architecture: 'amd64' }}
           onSubmit={async (values) => {
             await mutation.mutateAsync(toRawMachineProfile(values));
-            onDone?.(`Created profile ${values.name}.`);
+            onDone?.(`Created hardware profile ${values.name}.`);
           }}
           onError={keepOpen}
           loading={mutation.isPending}
@@ -140,7 +140,7 @@ export function CreateProfileDialog({ onDone }: { onDone?: (result: string) => v
             <Form.Field
               name="minGpus"
               label="Minimum GPUs"
-              description="Leave blank for a profile without GPUs.">
+              description="Leave blank for a hardware profile without GPUs.">
               <Form.Input type="number" inputMode="numeric" />
             </Form.Field>
             <Form.Field name="gpuVendor" label="GPU vendor">

@@ -108,7 +108,8 @@ describe('federated page CSS', () => {
       const page = manifest.exposes.find(expose => expose.name === name);
       return (await Promise.all(page!.assets.css.sync.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
     };
-    for (const name of ['CapacityList', 'MachineList', 'MachineProfileList', 'MachineOfferingList', 'DeviceInventoryList', 'InventoryCreatePage', 'HardwareCatalog']) {
+    // MachineProfileList and HardwareDevice type only redirect to Offerings and Inventory, so they draw no page.
+    for (const name of ['CapacityList', 'MachineList', 'MachineOfferingList', 'DeviceInventoryList', 'InventoryCreatePage']) {
       const css = await cssOf(name);
       // The heading with the page's action at the right end of the same row; the host rail is the navigation, so no tab or menu styles ship.
       expect(css, name).toMatch(/\.fleet-page-head \{[^}]*display:flex/);

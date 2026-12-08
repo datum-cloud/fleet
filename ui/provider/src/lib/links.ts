@@ -1,5 +1,5 @@
 // Addresses of the plugin's views, so every page links to a Machine, a
-// project, a server's capacity or a Device the same way. `base` is the
+// project, a server's sale record or a Device the same way. `base` is the
 // plugin's mount path, `/plugins/<slug>`.
 
 export const machinesHref = (base: string) => `${base}/machines`;
@@ -11,7 +11,7 @@ export const projectHref = (base: string, project: string) => `${base}/machines?
 export const machineHref = (base: string, project: string, namespace: string, name: string) =>
   `${projectHref(base, project)}&namespace=${encodeURIComponent(namespace)}&machine=${encodeURIComponent(name)}`;
 
-/** The Capacity tab, optionally narrowed to one pool. */
+/** The Servers page, optionally narrowed to one pool. */
 export const capacityHref = (base: string, pool?: string) => (pool ? `${base}?pool=${encodeURIComponent(pool)}` : base);
 
 /** A Device's inventory record. */
@@ -24,26 +24,26 @@ export const deviceHardwareHref = (base: string, namespace: string, name: string
 /** The staff portal's own page for a customer project, outside the plugin's base path. */
 export const customerProjectHref = (project: string) => `/customers/projects/${encodeURIComponent(project)}`;
 
-/** The Offerings tab, optionally narrowed to one offering and its assignments. */
+/** The Offerings page, optionally narrowed to one offering and its access grants. */
 export const offeringHref = (base: string, offering?: string) => (offering ? `${base}/offerings?offering=${encodeURIComponent(offering)}` : `${base}/offerings`);
 
-/** The Offerings tab narrowed to the offerings that sell one capacity pool. */
+/** The Offerings page narrowed to the offerings that sell one pool. */
 export const offeringsForPoolHref = (base: string, pool: string) => `${base}/offerings?pool=${encodeURIComponent(pool)}`;
 
-/** The Profiles tab. */
-export const profilesHref = (base: string) => `${base}/profiles`;
+/** The Offerings page's Hardware profiles tab. */
+export const profilesHref = (base: string) => `${base}/offerings?tab=profiles`;
 
-/** The Devices list narrowed to servers not registered as capacity, where each can be registered. */
+/** The Devices list narrowed to servers with no sale record, where each can be registered. */
 export const unregisteredServersHref = (base: string) => `${base}/inventory?kind=Device&capacity=not-capacity`;
 
 /**
- * The project's own Bare Metal page in the staff portal: the plugin's
+ * The project's own Machines page in the staff portal: the plugin's
  * project-scoped mount, `/customers/projects/<project>/plugins/<slug>`.
  * `base` is the plugin's `/plugins/<slug>`, so the slug is the one the host
  * mounted this page under.
  */
 export const projectMachinesHref = (base: string, project: string) => `${customerProjectHref(project)}${base}`;
 
-/** One Machine on its project's own Bare Metal page. */
+/** One Machine on its project's own Machines page. */
 export const projectMachineHref = (base: string, project: string, namespace: string, name: string) =>
   `${projectMachinesHref(base, project)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;

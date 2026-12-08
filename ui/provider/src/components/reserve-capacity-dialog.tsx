@@ -221,7 +221,7 @@ export function releaseChoiceResult(server: string, reclaim: boolean, takenFrom?
 /** Why the offering step keeps a reservation from being written, or undefined when it does not. */
 export function stepBlock(step: ReservedOfferingStep, reads: { offerings?: unknown; profiles?: unknown }): { reason: string; profiles?: boolean } | undefined {
   if (reads.offerings) return { reason: `Offerings could not be read: ${readFailure(reads.offerings).reason}.` };
-  if (reads.profiles) return { reason: `Profiles could not be read: ${readFailure(reads.profiles).reason}.` };
+  if (reads.profiles) return { reason: `Hardware profiles could not be read: ${readFailure(reads.profiles).reason}.` };
   if (step.kind === 'unknown') return { reason: 'Reading offerings…' };
   if (step.kind === 'blocked') return { reason: step.reason, profiles: step.profiles };
   return undefined;
@@ -273,7 +273,7 @@ export function reservationPlan(
  * A new reservation then creates the project's Machine on the server
  * (createReservedMachine), in the server's Location; when the project cannot
  * use that Location the dialog says so and writes nothing, and when the step
- * fails the reservation stays, and the page says so with Create Machine to
+ * fails the reservation stays, and the page says so with Deliver a machine to
  * try again.
  * The capacity is read again when the dialog opens, and Save stays off until
  * that read answers with a version; the write is guarded by it. When the
@@ -535,7 +535,7 @@ export function ReserveCapacityDialog({
                   <Alert variant="destructive" data-testid="fleet-plugin-reserve-blocked">
                     <AlertDescription>
                       {failure ?? (readError ? readFailure(readError).reason : notice)}
-                      {!failure && !readError && !plan.blocked && offeringBlock?.profiles && <> <Link className="fleet-link" to={profilesHref(`/plugins/${slug}`)}>Add a profile</Link></>}
+                      {!failure && !readError && !plan.blocked && offeringBlock?.profiles && <> <Link className="fleet-link" to={profilesHref(`/plugins/${slug}`)}>Add a hardware profile</Link></>}
                     </AlertDescription>
                   </Alert>
                 )}

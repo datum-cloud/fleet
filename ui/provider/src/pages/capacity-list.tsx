@@ -45,7 +45,7 @@ export default function CapacityList() {
   const capacities = namespace ? all?.filter((c) => c.namespace === namespace) : all;
   const [deleting, setDeleting] = useState<CapacityTableRow>();
   const { result, show, clear: clearResult } = useResult();
-  // Reserve, Edit, Release, Take back and Create Machine: the same menu and dialogs as a project's Machines and a Machine's page.
+  // Reserve, Edit, Release, Take back and Deliver a machine: the same menu and dialogs as a project's Machines and a Machine's page.
   const server = useServerActions({ show, clear: clearResult });
   // The Machine bound to each server comes from the provider's allocations.
   const allocations = useMachineAllocations(!!capacities?.length);
@@ -58,7 +58,7 @@ export default function CapacityList() {
   const devicesRead = useCapacityDevices(!!capacities?.some((capacity) => capacity.device && capacity.namespace === INVENTORY_NAMESPACE));
   const devices = devicesRead.devices;
   const projectLabel = useProjectLabels(bound?.flatMap((capacity) => [capacity.reservedFor, capacity.machineProject]) ?? []);
-  // A reserved server with no Machine bound offers Create Machine unless its
+  // A reserved server with no Machine bound offers Deliver a machine unless its
   // project already has one waiting on the class: those projects' Machines are read.
   const unbound = useMemo(() => [...new Set((bound ?? []).filter((c) => c.reservedFor && !c.machine && !c.bindingUnknown).map((c) => c.reservedFor!))], [bound]);
   const projectMachines = useProjectsMachines(allocations.data ? unbound : []);
@@ -104,7 +104,7 @@ export default function CapacityList() {
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
   return (
-    <FleetPage title="Servers" testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until allocation is enabled.'); void refetch(); }} />}>
+    <FleetPage title="Servers" testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} />}>
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (

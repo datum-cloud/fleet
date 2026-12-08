@@ -8,7 +8,7 @@ import DeviceInventoryList from '../pages/device-inventory-list';
 import HardwareCatalog from '../pages/hardware-catalog';
 import { categoryLink, categoryMenu, categoryNavigation, categoryTrigger, chooseCategory, switchCategory } from '../test/inventory-category';
 import { fixturePhysicalClaims, fixturePhysicalDevices, fixturePhysicalRecords } from '../lib/fixtures';
-import { inventoryGroups, isCatalogKind } from './inventory-groups';
+import { inventoryGroups } from './inventory-groups';
 import { sections } from './inventory-navigation';
 
 beforeEach(() => vi.stubGlobal('confirm', vi.fn(() => true)));
@@ -61,19 +61,19 @@ function host(query = '', management = false) {
 
 it('keeps the switcher DOM through host checks, reuses collections, and preserves detail/back/forward URLs', async () => {
   const view = host('?kind=Site');
-  await screen.findByRole('searchbox', { name: 'Search operational sites' });
+  await screen.findByRole('searchbox', { name: 'Search sites' });
   expect(view.collections).toHaveBeenCalledTimes(9);
   const navigation = categoryNavigation();
   const trigger = categoryTrigger(navigation);
   // Wait for the loaded page: until then the search box belongs to the loading shell.
   await screen.findByRole('table');
-  const search = screen.getByRole('searchbox', { name: 'Search operational sites' });
+  const search = screen.getByRole('searchbox', { name: 'Search sites' });
   view.hold();
   chooseCategory('Facilities', navigation);
   // A same-user presentation navigation keeps the page on screen while the host checks: no placeholder, no rebuild.
   await waitFor(() => expect(view.router.state.navigation.state).toBe('loading'));
   expect(screen.queryByText('Checking inventory access…')).not.toBeInTheDocument();
-  expect(screen.getByRole('searchbox', { name: 'Search operational sites' })).toBe(search);
+  expect(screen.getByRole('searchbox', { name: 'Search sites' })).toBe(search);
   expect(categoryNavigation()).toBe(navigation);
   expect(categoryTrigger(navigation)).toBe(trigger);
   expect(screen.queryByTestId('fleet-plugin-loading')).not.toBeInTheDocument();
@@ -86,7 +86,7 @@ it('keeps the switcher DOM through host checks, reuses collections, and preserve
   await act(async () => { await view.router.navigate(-1); });
   await screen.findByRole('searchbox', { name: 'Search facilities' });
   await act(async () => { await view.router.navigate(-1); });
-  await screen.findByRole('searchbox', { name: 'Search operational sites' });
+  await screen.findByRole('searchbox', { name: 'Search sites' });
   await act(async () => { await view.router.navigate(1); });
   await screen.findByRole('searchbox', { name: 'Search facilities' });
   expect(categoryNavigation()).toBe(navigation);
@@ -98,23 +98,17 @@ it('keeps the switcher DOM through host checks, reuses collections, and preserve
   view.router.dispose();
 });
 
-it.each([['Manufacturers', 'Search manufacturers'], ['Device types', 'Search device types']])('keeps the Catalog %s toggle mounted and reuses authorized collections', async (title, search) => {
-  const view = host(title === 'Manufacturers' ? '?kind=DeviceType' : '?kind=Manufacturer');
-  await screen.findByRole('searchbox', { name: title === 'Manufacturers' ? 'Search device types' : 'Search manufacturers' });
-  expect(view.router.state.location.pathname).toBe('/plugins/metal/catalog');
-  const navigation = screen.getByRole('navigation', { name: 'Catalog categories' });
-  const link = within(navigation).getByRole('link', { name: title });
-  view.hold();
-  fireEvent.click(link);
-  await waitFor(() => expect(view.router.state.navigation.state).toBe('loading'));
-  expect(screen.queryByText('Checking inventory access…')).not.toBeInTheDocument();
-  expect(within(navigation).getByRole('link', { name: title })).toBe(link);
-  expect(view.collections).toHaveBeenCalledTimes(9);
-  await view.release();
-  await screen.findByRole('searchbox', { name: search });
-  expect(screen.getByRole('navigation', { name: 'Catalog categories' })).toBe(navigation);
-  expect(within(navigation).getByRole('link', { name: title })).toHaveAttribute('aria-current', 'page');
-  expect(view.collections).toHaveBeenCalledTimes(9);
+it.each([
+  ['', 'Manufacturers', '?kind=Manufacturer'],
+  ['?kind=DeviceType', 'Device types', '?kind=DeviceType'],
+  ['?kind=DeviceType&q=gp', 'Device types', '?kind=DeviceType&q=gp'],
+])('redirects an old Catalog link %s to Hardware models on Inventory', async (query, title, search) => {
+  const view = host();
+  await waitFor(() => expect(screen.getByRole('searchbox')).toBeEnabled());
+  await act(async () => { await view.router.navigate(`/plugins/metal/catalog${query}`); });
+  await waitFor(() => expect(view.router.state.location.pathname).toBe('/plugins/metal/inventory'));
+  expect(view.router.state.location.search).toBe(search);
+  await waitFor(() => expect(categoryTrigger()).toHaveAccessibleName(`Inventory category: ${title}`));
   expect(view.writes).not.toHaveBeenCalled();
   view.router.dispose();
 });
@@ -198,18 +192,14 @@ it('counts the filtered directory on its category', async () => {
   view.router.dispose();
 });
 
-it.each(sections)('shows the current $kind category for a direct bookmark, on the page it belongs to', async section => {
+it.each(sections)('shows the current $kind category for a direct bookmark on Inventory', async section => {
   const view = host(`?kind=${section.kind}`);
   await waitFor(() => expect(screen.getByRole('searchbox')).toBeEnabled());
-  if (isCatalogKind(section.kind)) {
-    expect(view.router.state.location.pathname).toBe('/plugins/metal/catalog');
-    expect(within(screen.getByRole('navigation', { name: 'Catalog categories' })).getByRole('link', { name: section.title })).toHaveAttribute('aria-current', 'page');
-  } else {
-    expect(categoryTrigger()).toHaveAccessibleName(`Inventory category: ${section.title}`);
-    const menu = categoryMenu();
-    expect(within(menu).getAllByRole('list').map(list => document.getElementById(list.getAttribute('aria-labelledby')!)?.textContent)).toEqual(inventoryGroups.map(group => group.title));
-    expect(within(menu).getAllByRole('link').filter(link => link.getAttribute('aria-current') === 'page').map(link => link.textContent?.replace(/\d+$/, ''))).toEqual([section.title]);
-  }
+  expect(view.router.state.location.pathname).toBe('/plugins/metal/inventory');
+  expect(categoryTrigger()).toHaveAccessibleName(`Inventory category: ${section.title}`);
+  const menu = categoryMenu();
+  expect(within(menu).getAllByRole('list').map(list => document.getElementById(list.getAttribute('aria-labelledby')!)?.textContent)).toEqual(inventoryGroups.map(group => group.title));
+  expect(within(menu).getAllByRole('link').filter(link => link.getAttribute('aria-current') === 'page').map(link => link.textContent?.replace(/\d+$/, ''))).toEqual([section.title]);
   expect(screen.queryAllByRole('tablist').filter(list => list.closest('nav'))).toHaveLength(0);
   expect(view.collections).toHaveBeenCalledTimes(9);
   view.router.dispose();
@@ -221,8 +211,7 @@ it('defaults to Devices and switches to every category without extra collection 
   const navigation = categoryNavigation();
   const trigger = categoryTrigger(navigation);
   expect(trigger).toHaveAccessibleName('Inventory category: Devices');
-  const inventorySections = sections.filter(section => !isCatalogKind(section.kind));
-  for (const section of [...inventorySections.slice(1), inventorySections[0]]) {
+  for (const section of [...sections.slice(1), sections[0]]) {
     // Wait for the committed page, not router.state: the router updates React in a transition.
     await switchCategory(section.title, navigation);
     expect(view.router.state.location.search).toBe(`?kind=${section.kind}`);
@@ -254,7 +243,7 @@ it('opens the switcher on the current category and moves between categories with
   fireEvent.keyDown(within(menu).getByRole('link', { name: 'Cables' }), { key: 'ArrowUp' });
   expect(devices).toHaveFocus();
   fireEvent.keyDown(devices, { key: 'ArrowUp' });
-  expect(within(menu).getByRole('link', { name: 'Installation plans' })).toHaveFocus();
+  expect(within(menu).getByRole('link', { name: 'Device types' })).toHaveFocus();
   fireEvent.click(within(menu).getByRole('link', { name: 'Racks' }));
   await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search racks' })).toBeEnabled());
   expect(screen.queryByRole('dialog', { name: 'Inventory categories' })).not.toBeInTheDocument();
@@ -276,13 +265,13 @@ it('restores search and filters with detail, group, Back and Forward presentatio
   await waitFor(() => expect(screen.getByRole('searchbox')).toHaveValue('Example'));
   openFilters();
   expect(selectedValue(screen.getByRole('combobox', { name: 'Filter by facility' }))).toBe('default/example-facility');
-  chooseCategory('Operational sites');
-  await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search operational sites' })).toBeEnabled());
+  chooseCategory('Sites');
+  await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search sites' })).toBeEnabled());
   await act(async () => { await view.router.navigate(-1); });
   expect(screen.getByRole('searchbox')).toHaveValue('Example');
   expect(new URLSearchParams(view.router.state.location.search).get('model')).toBe('Example');
   await act(async () => { await view.router.navigate(1); });
-  expect(categoryTrigger()).toHaveAccessibleName('Inventory category: Operational sites');
+  expect(categoryTrigger()).toHaveAccessibleName('Inventory category: Sites');
   expect(view.collections).toHaveBeenCalledTimes(9);
   expect(view.writes).not.toHaveBeenCalled();
   view.router.dispose();
@@ -315,7 +304,7 @@ it.each(['principal', 'logout', 'denial', 'unknown-query'])('replaces private da
     if (transition === 'principal') view.principal('staff-b');
     if (transition === 'logout') view.principal(null);
     if (transition === 'unknown-query') act(() => { void view.router.navigate('?kind=Device&scope=other'); });
-    else chooseCategory('Operational sites', navigation);
+    else chooseCategory('Sites', navigation);
     await waitFor(() => expect(view.router.state.navigation.state).toBe('loading'));
     expect(screen.getByRole('navigation', { name: 'Inventory categories' })).toBe(navigation);
     await view.release();

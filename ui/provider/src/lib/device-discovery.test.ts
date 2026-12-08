@@ -58,7 +58,7 @@ describe('discovery currency, by the rule Fleet applies to capacity', () => {
     expect(discoveryCause(device({ conditions: [cond('Reachable', 'False', 'ConnectFailed')] }), NOW).label).toBe('BMC unreachable');
     expect(discoveryCause(device({ conditions: ok, ...current('2026-05-31T21:00:00Z') }), NOW).next).toBe('Retry discovery');
     const caughtUp = discoveryCause(device({ conditions: ok, ...current('2026-05-31T23:58:00Z') }), NOW);
-    expect(caughtUp.reason).toBe("The Device's hardware read is current (2 min ago), but Fleet's capacity check still reports it old.");
+    expect(caughtUp.reason).toBe("The Device's hardware read is current (2 min ago), but Fleet's health check still reports it old.");
     expect(caughtUp.next).toBeUndefined();
   });
 });

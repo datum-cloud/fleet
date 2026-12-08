@@ -38,20 +38,21 @@ describe('directory header', () => {
     expect(cables).toHaveAccessibleDescription('Count unknown: this collection is unavailable');
   });
 
-  it('names the plans section "Installation plans" everywhere, with no tab rows', () => {
+  it('names the plans section "Planned slots" everywhere, with no tab rows', () => {
     const { container } = show('?kind=DeviceClaim');
-    expect(categoryTrigger()).toHaveAccessibleName('Inventory category: Installation plans');
-    expect(screen.getByRole('heading', { level: 1, name: 'Installation plans' })).toBeInTheDocument();
-    expect(table('Installation plans')).toBeInTheDocument();
+    expect(categoryTrigger()).toHaveAccessibleName('Inventory category: Planned slots');
+    expect(screen.getByRole('heading', { level: 1, name: 'Planned slots' })).toBeInTheDocument();
+    expect(table('Planned slots')).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/Claims & registrations/);
     expect(screen.queryAllByRole('tablist')).toHaveLength(0);
   });
 
-  it('keeps Manufacturers and Device types out of the inventory switcher; the Catalog page toggles them', () => {
+  it('groups Manufacturers and Device types as Hardware models in the inventory switcher', () => {
     show('?kind=Device');
     const menu = categoryMenu();
-    expect(within(menu).queryByRole('link', { name: 'Manufacturers' })).toBeNull();
-    expect(within(menu).queryByRole('link', { name: 'Device types' })).toBeNull();
+    const group = within(menu).getByRole('list', { name: 'Hardware models' });
+    expect(within(group).getAllByRole('link').map(link => link.textContent?.replace(/\d+$/, ''))).toEqual(['Manufacturers', 'Device types']);
+    expect(menu.textContent).not.toMatch(/Catalog|Installation plans|Operational sites/);
   });
 });
 
@@ -82,10 +83,10 @@ describe('directory columns', () => {
       Device: ['Devices', ['Name', 'Rack', 'U', 'Face', 'Model', 'Serial', 'Asset tag', 'Power feed']],
       Cable: ['Cables', ['Name', 'Medium', 'A end', 'B end', 'Lanes']],
       PowerFeed: ['Power feeds', ['Name', 'Location', 'Type', 'Voltage', 'Breaker', 'Capacity', 'Load']],
-      Site: ['Operational sites', ['Name', 'Code', 'Facilities', 'Racks', 'Devices']],
+      Site: ['Sites', ['Name', 'Code', 'Facilities', 'Racks', 'Devices']],
       Facility: ['Facilities', ['Name', 'Code', 'Site', 'Racks', 'Devices']],
       Rack: ['Racks', ['Name', 'Height', 'Devices', 'Used', 'Power', 'Feeds']],
-      DeviceClaim: ['Installation plans', ['Name', 'Rack', 'U', 'Face', 'Model', 'Device', 'State']],
+      DeviceClaim: ['Planned slots', ['Name', 'Rack', 'U', 'Face', 'Model', 'Device', 'State']],
       Manufacturer: ['Manufacturers', ['Name', 'Aliases', 'Device types', 'Devices']],
       DeviceType: ['Device types', ['Name', 'Manufacturer', 'Model key', 'Height', 'Depth', 'Ports', 'Devices']],
     };
@@ -106,7 +107,7 @@ describe('directory columns', () => {
 
   it('resolves an installation plan model through the catalog', () => {
     show('?kind=DeviceClaim');
-    expect(cell('Installation · A01 U2', 'Model', 'Installation plans')).toHaveTextContent(/^Example 1U compute$/);
+    expect(cell('Installation · A01 U2', 'Model', 'Planned slots')).toHaveTextContent(/^Example 1U compute$/);
     expect(screen.queryByText(/example-compute EX-C1/)).not.toBeInTheDocument();
   });
 
@@ -160,7 +161,7 @@ describe('directory columns', () => {
     slot.devices = [...slot.devices, twin];
     show('?kind=DeviceClaim', inventory);
     const name = slot.claim.spec.displayName!;
-    expect(cell(name, 'Device', 'Installation plans')).toHaveTextContent('2 devices');
+    expect(cell(name, 'Device', 'Planned slots')).toHaveTextContent('2 devices');
     expect(row(name)).toHaveAttribute('data-attention', 'conflict');
   });
 });

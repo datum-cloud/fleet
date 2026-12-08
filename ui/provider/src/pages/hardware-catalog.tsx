@@ -1,6 +1,8 @@
-import { InventoryPage } from './device-inventory-list';
+import { Navigate, useLocation } from 'react-router';
+import { catalogRedirect } from '../lib/redirects';
 
-/** The Catalog page: Manufacturers and Device types, the reference data installed equipment points at. */
+/** The old Catalog page: Hardware models now live on Inventory, so its address redirects there. */
 export default function HardwareCatalog() {
-  return <InventoryPage scope="catalog" />;
+  const { pathname, search } = useLocation();
+  return <Navigate replace to={catalogRedirect(pathname, search)} />;
 }
