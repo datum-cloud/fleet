@@ -22,6 +22,7 @@ stage: alpha
   - [Failures and retry](#failures-and-retry)
   - [The seed on the installed disk](#the-seed-on-the-installed-disk)
   - [Keeping the first-boot report working](#keeping-the-first-boot-report-working)
+  - [cloud-init warnings](#cloud-init-warnings)
   - [Where the bytes exist](#where-the-bytes-exist)
   - [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on)
 - [Production readiness review questionnaire](#production-readiness-review-questionnaire)
@@ -327,6 +328,7 @@ status:
     bootstrap:
       result: done
       errors: 0
+      warnings: 0
       scrubbed: true
       reportedAt: "2026-12-09T15:11:40Z"
 ```
@@ -605,8 +607,9 @@ has no service in between to read the Secret for it. That the coordinator
 can read every Secret in the provider project is accepted.
 
 - **Role change.** `fleet.datumapis.com-device-coordinator` gains
-  `core.miloapis.com/secrets.get` and
-  `fleet.datumapis.com/sealedpayloads.create`. It gets `get` only: it reads
+  `core.miloapis.com/secrets.get`,
+  `fleet.datumapis.com/sealedpayloads.create` and, for warning events,
+  `core.miloapis.com/events.create`. On Secrets it gets `get` only: it reads
   one Secret by name, through to the API server, and keeps no cache of
   Secrets. It gets no `list`, `watch` or write.
 - **A tested rule changes on purpose.**
@@ -663,8 +666,8 @@ before the coordinator's new permission is bound there:
   `status.resolvedBootstrap`. Custody's record is the authority; the status
   is its copy.
 - **What reached the disk.** Evidence holds the digest the installer
-  verified on disk, cloud-init's result with an error count, and whether the
-  seed was scrubbed. Never error text.
+  verified on disk, cloud-init's result with an error count and warning
+  counts, and whether the seed was scrubbed. Never error or warning text.
 - **Who wrote the content.** The platform's API audit log for the Secret.
   The write that produced `secretResourceVersion` is the one that set the
   installed content.
@@ -767,7 +770,8 @@ In the frozen contract, `internal/httpsboot/install_contract.go`:
   raised from 8 KiB to 192 KiB and for the open request from 16 KiB to
   208 KiB.
 - `InstallerStatus.bootstrap`, the digest verified on disk.
-- A bootstrap result route beside the report route, and its record in
+- A bootstrap result route beside the report route, carrying the result,
+  `scrubbed` and the bounded warning counts, and its record in
   `WindowStatus`.
 - `bootstrap` printed as `[redacted]` under every `fmt` verb and `slog`, as
   the report token is.
@@ -972,6 +976,144 @@ What Fleet cannot prevent, and how it ends:
   the user's own installation `Succeeded`. The token works for one window,
   from the pinned source address, and reaches nothing else.
 
+### cloud-init warnings
+
+A warning from cloud-init does not fail the installation. It is shown as an
+event on the installation and counted in its status.
+
+#### What is a failure and what is a warning
+
+Fleet draws the line where cloud-init draws it.
+
+- **Failure.** cloud-init's own `errors`: `v1.errors` in
+  `/run/cloud-init/result.json`, or any stage's `errors` in
+  `/run/cloud-init/status.json`. One or more gives the result `error`, and
+  the installation ends `BootstrapFailed`.
+- **Warning.** Everything cloud-init files under a stage's
+  `recoverable_errors` in `status.json`, whatever its level. cloud-init
+  itself still reports the run as done, in a degraded state. That covers
+  warnings, deprecations and schema problems, including a cloud-config it
+  could not parse and skipped.
+- **Severity.** The level cloud-init filed the entry under, lowercased:
+  `warning`, `deprecated`, `error` or `critical`. A level Fleet does not
+  know counts as `warning`.
+- **Older cloud-init, with no `recoverable_errors`.** The unit counts the
+  `WARNING` and `DEPRECATED` lines of this boot in
+  `/var/log/cloud-init.log`, by the stage whose start line precedes them.
+  It reads levels and stage names only.
+- **Not measured.** If neither source can be read, the report carries no
+  warnings field and the status omits `warnings`. An omitted count means
+  unknown, never zero.
+
+Which of these the image's cloud-init provides is version dependent and is
+on the hardware validation list.
+
+#### What travels
+
+Warnings ride the bootstrap result post: installed OS to boot endpoint, to
+the site worker in the window status, to the control plane in the result's
+evidence.
+
+Only three things are sent for each entry: a severity, a stage and a count.
+No message text, no module name, no key name.
+
+- **Why nothing more.** cloud-init's warning messages quote configuration:
+  a schema warning names the offending key and may show its value. No
+  filter can reliably remove a secret from free text, so no free text is
+  sent.
+- **How it is ensured.** Not by trusting the server. The endpoint and
+  custody accept a severity from the four above, a stage from cloud-init's
+  four (`init-local`, `init`, `modules-config`, `modules-final`) and an
+  integer. Every field is from a closed set, so there is nowhere for
+  content to ride, even from a server whose root posts its own report.
+- **Bounds.** At most 16 entries, one for each severity and stage. Each
+  count stops at 999, which then reads as "999 or more". The post is at
+  most 1 KiB. All 16 entries fit in custody's 4 KiB evidence limit
+  (`evidenceLimit` in `internal/custody/kinds.go`).
+- **What is dropped.** The text of every warning, and counts above 999. A
+  post whose warnings do not validate is refused with 400; the unit then
+  posts the result once more without them, so a bad warnings list never
+  costs the installation its result.
+
+The user reads the text where it is safe to keep it: in
+`/var/log/cloud-init.log` on the server.
+
+#### What the user sees
+
+The status keeps the counts, so they outlive the events:
+
+```yaml
+status:
+  phase: Succeeded
+  evidence:
+    bootstrap:
+      result: done
+      errors: 0
+      warnings: 3
+      warningCounts:
+        - severity: warning
+          stage: modules-config
+          count: 2
+        - severity: deprecated
+          stage: init
+          count: 1
+      scrubbed: true
+      reportedAt: "2026-12-09T15:11:40Z"
+```
+
+The coordinator also writes one Event for each severity present, so at most
+four for an installation:
+
+- `type`: `Warning`
+- `reason`: `CloudInitWarning`
+- `involvedObject`: the `DeviceInstallation`, by name and UID
+- `reportingComponent`: `fleet-coordinator`
+- `message`: built by the coordinator from the counts, in a fixed form
+
+```text
+$ datumctl describe deviceinstallation server-example-install-x7k2p
+...
+Events:
+  Type     Reason            Age   From               Message
+  ----     ------            ----  ----               -------
+  Warning  CloudInitWarning  2m    fleet-coordinator  cloud-init reported 2 warnings on first boot (modules-config: 2); the installation is not affected; read /var/log/cloud-init.log on the server
+  Warning  CloudInitWarning  2m    fleet-coordinator  cloud-init reported 1 deprecation on first boot (init: 1); the installation is not affected; read /var/log/cloud-init.log on the server
+```
+
+- **No duplicates.** Each Event has a fixed name: the installation's name
+  and the severity. A coordinator that repeats the write finds the Event
+  there and leaves it. The number of warnings is in the message; the
+  Event's own `count` stays 1.
+- **A failed run too.** An installation that ends `BootstrapFailed` gets
+  the same events for its warnings.
+- **Without result reporting.** If the first version ships with
+  `bootstrap.result: unknown`, nothing reports warnings: there are no
+  events and no `warnings` field.
+
+#### Who emits the events
+
+- **Nothing in Fleet emits a control plane event today.** No Go code under
+  `cmd` or `internal` uses an event recorder. The only event permission in
+  `config` is the site's, for its leader-election Lease
+  (`config/site/identity/site.yaml`).
+- **The coordinator emits these.** It accepts the result, and it is the one
+  writer of operation status. It writes them when it copies the evidence to
+  the status.
+- **A direct create, not a recorder.** A recorder folds repeats together in
+  memory, which a coordinator restart would lose. A fixed name does it in
+  the API.
+- **Permission.** `fleet.datumapis.com-device-coordinator` gains
+  `core.miloapis.com/events.create`. Milo `v0.36.9` declares events as the
+  protected resource `core-event`
+  (`config/protected-resources/core/event.yaml` in that module).
+- **Reading them** needs event read in the project, which Milo's
+  `core-reader` holds and Fleet's operations viewer does not. A viewer
+  without it still sees the counts in the status.
+- **Activity conventions.** This repository defines no activity policy and
+  no event conventions to follow; its documents mention the platform's
+  Activity service only as an audit of API requests. Describing these
+  events to that service is a follow-up.
+
 ### Where the bytes exist
 
 | Place | Form | Who can read | Until |
@@ -1038,7 +1180,8 @@ enabled:
   errors.
 - A cloud-config that is not valid YAML is skipped with a warning and may
   still end with no error. `done` therefore means cloud-init finished with
-  no recorded error, not that every key was applied.
+  no recorded error, not that every key was applied. Fleet reports such a
+  skip as a warning, where this cloud-init version records one.
 - `hostname` or `fqdn` in user-data overrides `local-hostname`.
 - A `network:` section in user-data changes nothing.
 - After the scrub, with the seed's `user-data` emptied and the instance's
@@ -1047,6 +1190,12 @@ enabled:
   error.
 - The list of files under `/var/lib/cloud/instance` that hold user-data on
   this cloud-init version, including a rendered Jinja template.
+- Whether this cloud-init version writes `recoverable_errors` in
+  `status.json`, under which level names, and for which problems. If it does
+  not, that its log has a stable level field and a start line for each
+  stage.
+- That a cloud-config it cannot parse is recorded as a warning by one of
+  those two sources.
 
 ## Production readiness review questionnaire
 
@@ -1120,6 +1269,10 @@ Settled by the product owner. Each is reflected in the sections above.
 7. **The hostname defaults to the Device's name,** for every installation.
 8. **The user-data is scrubbed from the disk after first boot,** by Fleet's
    own unit, once cloud-init has finished.
+9. **cloud-init warnings do not fail the installation.** They are shown as
+   `CloudInitWarning` events on the installation and counted in its status,
+   as counts by severity and stage and never as text. See
+   [cloud-init warnings](#cloud-init-warnings).
 
 ## Accepted trade-offs
 
@@ -1156,7 +1309,8 @@ These follow from decisions already made and are not open.
   API object, and sits in the endpoint's memory for each open window.
 - `Succeeded` now waits for cloud-init, so a long package install can use
   up the 60-minute deadline.
-- `done` does not prove every key applied on older cloud-init.
+- `done` does not prove every key applied. A cloud-config that cloud-init
+  skipped shows as a warning event, not a failure.
 - The content pin lives in custody's snapshot, not in the operation's spec,
   so the site reads the sealed reference from a second place.
 - The coordinator holds a digest key, and losing it breaks every pin.
@@ -1302,15 +1456,10 @@ Recommended follow-up, in its own change:
 
 ## Open design questions
 
-1. **Should a warning from cloud-init fail the installation?** Recommend no.
-   Older cloud-init logs a cloud-config it cannot parse as a warning and
-   ends with no error, so `done` can hide an ignored configuration. Treat
-   that as a known limit of the first version, and add a check of the
-   cloud-config when the installation is requested later.
-2. **Who holds the staff installation role, and Secret read, in staging and
+1. **Who holds the staff installation role, and Secret read, in staging and
    production?** Recommend naming the groups before the role ships, since
    the same people will read user-data.
-3. **Could the staff path drop the per-installation sealed copy?** The idea:
+2. **Could the staff path drop the per-installation sealed copy?** The idea:
    record the digest at admission, read the user's Secret again at delivery,
    and refuse on a mismatch. The customer path would keep its copy.
    - **What the code allows.** The courier is part of the coordinator and
@@ -1401,14 +1550,17 @@ follow the first version.
    - Each item under
      [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on).
    The outcome decides whether step 9 is in the first version.
-9. **cloud-init result reporting (target).** The result route and its record
-   in the window status; the unit's ordering before `cloud-config.service`,
+9. **cloud-init result reporting and warnings (target).** The result route,
+   with warning counts, and its record in the window status; the
+   coordinator's `CloudInitWarning` events and its event permission; the unit's ordering before `cloud-config.service`,
    bounded first attempt and result post with `scrubbed`; the worker's wait
    and the `BootstrapFailed` and `BootstrapUnconfirmed` outcomes; custody's
    proof that the result is `done`. *Staging, on hardware:* invalid YAML,
    and record what cloud-init reports; `runcmd` that exits non-zero ends
-   `BootstrapFailed`; `power_state` power off ends `BootstrapUnconfirmed`
-   with `firstBoot`; a run that powers off in `runcmd` still yields a
+   `BootstrapFailed`; a deprecated key and an unparseable cloud-config each
+   end `Succeeded` with a warning count and one event, and the event and
+   status hold no text from the user-data; `power_state` power off ends
+   `BootstrapUnconfirmed` with `firstBoot`; a run that powers off in `runcmd` still yields a
    first-boot report.
 10. **Documents.** Update the HTTPS install operations guide, the install
     contract and the images and bootstrap status page.
