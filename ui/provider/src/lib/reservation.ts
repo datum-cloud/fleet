@@ -99,9 +99,10 @@ export async function capacityDevices(): Promise<Device[]> {
  * The inventory Devices by record name, to name the capacity they back and
  * to say why discovery of one fails. One list read, cached and not polled.
  * Until it loads, or when it cannot be read, the map is empty, `loaded` is
- * false, and capacity keeps its resource name.
+ * false, and capacity keeps its resource name. `list` is the Devices as read,
+ * and `failed` says the read was refused or failed.
  */
-export function useCapacityDevices(enabled: boolean): { devices: Map<string, Device>; loaded: boolean } {
+export function useCapacityDevices(enabled: boolean): { devices: Map<string, Device>; loaded: boolean; list?: Device[]; failed: boolean } {
   const devices = useQuery({
     queryKey: [PLUGIN_ID, 'capacity-devices', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
     queryFn: capacityDevices,
@@ -112,7 +113,7 @@ export function useCapacityDevices(enabled: boolean): { devices: Map<string, Dev
   });
   const data = devices.data;
   const map = useMemo(() => new Map((data ?? []).map((device) => [device.metadata.name, device])), [data]);
-  return { devices: map, loaded: !!data };
+  return { devices: map, loaded: !!data, list: data, failed: devices.isError };
 }
 
 export interface AllocationRecord {

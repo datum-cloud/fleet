@@ -169,10 +169,13 @@ describe('CapacityList', () => {
     expect(screen.getByTestId('fleet-plugin-error')).toBeInTheDocument();
   });
 
-  it('shows one line when no server is registered yet, with Register server in the tab row as the action', () => {
+  it('shows one line when no server is registered yet, with Register server in the tab row as the action', async () => {
+    // No sale record and no server Device: the empty line waits for the Device list.
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { items: [] } })));
     mockResult({ data: [] });
     renderPage();
-    const empty = screen.getByTestId('fleet-plugin-capacity-empty');
+    const empty = await screen.findByTestId('fleet-plugin-capacity-empty');
+    vi.unstubAllGlobals();
     expect(empty.tagName).toBe('P');
     expect(empty).toHaveTextContent(/^No servers registered yet$/);
     expect(screen.getByTestId('fleet-plugin-capacity-list').querySelector('img')).toBeNull();
@@ -516,7 +519,7 @@ describe('CapacityList names', () => {
   it('says why a capacity name is not a link', async () => {
     mockResult({ data: [{ ...base, name: 'unbacked', device: undefined }] });
     renderPage();
-    fireEvent.click(within(row(screen.getByTestId('fleet-plugin-capacity-table'), 'unbacked')).getByRole('button', { name: /^No Device page: / }));
+    fireEvent.click(within(row(screen.getByTestId('fleet-plugin-capacity-table'), 'unbacked')).getByRole('button', { name: /^No device record: / }));
     expect(await screen.findByTestId('fleet-plugin-capacity-no-device-popover')).toHaveTextContent('Its sale record names no Device.');
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
   });
@@ -524,7 +527,7 @@ describe('CapacityList names', () => {
   it('says plainly that capacity outside the inventory has no Device page', async () => {
     mockResult({ data: [{ ...base, name: 'elsewhere' }] });
     renderPage();
-    fireEvent.click(within(row(screen.getByTestId('fleet-plugin-capacity-table'), 'elsewhere')).getByRole('button', { name: /^No Device page: / }));
+    fireEvent.click(within(row(screen.getByTestId('fleet-plugin-capacity-table'), 'elsewhere')).getByRole('button', { name: /^No device record: / }));
     expect(await screen.findByTestId('fleet-plugin-capacity-no-device-popover')).toHaveTextContent(/^Not in the site inventory\.$/);
   });
 
@@ -1253,11 +1256,12 @@ describe('CapacityList names', () => {
   it('adds a Location column only when the listed servers span more than one Location, a server without one counting as its own', async () => {
     respond();
     const columns = () => within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('columnheader').map((th) => th.textContent);
-    const first = renderPageWith([registered, { ...registered, name: 'example-capacity-b' }]);
+    // The second server names a Device the inventory does not hold, so it is a row of its own.
+    const first = renderPageWith([registered, { ...registered, name: 'example-capacity-b', device: 'example-missing-device' }]);
     await screen.findAllByRole('link', { name: /Example server 01/ });
     expect(columns()).not.toContain('Location');
     first.unmount();
-    renderPageWith([registered, { ...registered, name: 'example-capacity-b', location: undefined }]);
+    renderPageWith([registered, { ...registered, name: 'example-capacity-b', device: 'example-missing-device', location: undefined }]);
     await screen.findAllByRole('link', { name: /Example server 01/ });
     expect(columns()).toContain('Location');
   });
@@ -2277,13 +2281,116 @@ describe('CapacityList names', () => {
     expect(remove.mock.calls[0][0]).toMatchObject({ name: CAPACITY2, namespace: 'default', device: DEVICE2 });
   });
 
+  describe('one row per physical server', () => {
+    // Synthetic fixture: a Device with a sale record, a server Device with
+    // none (it records a BMC endpoint), a switch with neither, and a sale
+    // record that names no Device.
+    const UNSOLD = 'example-unsold-server';
+    const unsold = { metadata: { name: UNSOLD, namespace: 'default', uid: '0a1b2c3d-0000-4000-8000-000000000003', resourceVersion: '4' }, spec: { displayName: 'Example server 02', claimRef: { name: 'plan-2' }, identity: { model: 'example-2u', serial: 'EX-SN-0002', systemUUID: '0a1b2c3d-0000-4000-8000-0000000000aa' }, bmc: { endpoint: 'https://192.0.2.12' } } };
+    const SWITCH = { metadata: { name: 'example-switch', namespace: 'default', uid: '0a1b2c3d-0000-4000-8000-000000000004' }, spec: { displayName: 'Example switch', claimRef: { name: 'plan-3' }, identity: { model: 'example-switch' } } };
+    const orphan = { ...base, name: 'example-orphan-capacity', namespace: 'default', device: undefined };
+    const servers = () => within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByTestId('fleet-plugin-capacity-name').map((cell) => cell.textContent);
+
+    it('lists each physical server once: with its sale record, without one, and a sale record with no Device flagged', async () => {
+      respond({ extraDevices: [unsold, SWITCH] });
+      mockResult({ data: [registered, orphan] });
+      renderPage();
+      const table = screen.getByTestId('fleet-plugin-capacity-table');
+      await within(table).findByRole('link', { name: 'Example server 02' });
+      expect(servers().sort()).toEqual(['Example server 01', 'Example server 02', 'example-orphan-capacity']);
+      // The Device with a sale record is one row, named by its Device, with its sale actions.
+      expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
+      expect(await menuActions('Example server 01')).toEqual(['Edit reservation…', 'Release reservation…', 'Delete…']);
+      // The server Device with no sale record: its Devices-list state, registered from its Device page, and no row action.
+      const unsoldRow = row(table, 'Example server 02');
+      const state = within(unsoldRow).getByTestId('fleet-plugin-capacity-state');
+      expect(state).toHaveTextContent(/^No sale record$/);
+      expect(state).toHaveAttribute('data-state', 'not-capacity');
+      expect(within(unsoldRow).queryByTestId('fleet-plugin-row-menu')).toBeNull();
+      fireEvent.click(state);
+      expect(within(await screen.findByTestId('fleet-plugin-capacity-state-popover')).getByRole('link', { name: 'Register server' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${UNSOLD}&namespace=default`);
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      // The sale record with no Device says so on its row.
+      expect(within(row(table, 'example-orphan-capacity')).getByRole('button', { name: /^No device record: Its sale record names no Device\.$/ })).toBeInTheDocument();
+      // A switch is not a server.
+      expect(within(table).queryByText('Example switch')).toBeNull();
+    });
+
+    it('shows a Device two sale records name once, as Unknown naming both', async () => {
+      mockResult({ data: [registered, { ...registered, name: 'example-capacity-dup' }] });
+      renderPage();
+      const table = screen.getByTestId('fleet-plugin-capacity-table');
+      await within(table).findByRole('link', { name: 'Example server 01' });
+      expect(servers()).toEqual(['Example server 01']);
+      const state = within(row(table, 'Example server 01')).getByTestId('fleet-plugin-capacity-state');
+      expect(state).toHaveAccessibleName(`Unknown: 2 sale records name this Device: ${CAPACITY}, example-capacity-dup.`);
+    });
+
+    it('lists sale records alone, and says so, when the Devices cannot be read', async () => {
+      respond({ devices: 'denied', extraDevices: [unsold] });
+      mockResult({ data: [registered, orphan] });
+      renderPage();
+      expect(await screen.findByTestId('fleet-plugin-capacity-devices-unread')).toHaveTextContent('Devices could not be read, so servers without a sale record are not listed.');
+      expect(servers().sort()).toEqual([CAPACITY, 'example-orphan-capacity']);
+    });
+
+    it('narrows to one server from the address, as the Devices list links, and filters servers with no sale record by state', async () => {
+      respond({ extraDevices: [unsold] });
+      mockResult({ data: [registered, orphan] });
+      const { unmount } = renderPage(`/plugins/metal-datumapis-com?server=device:default/${UNSOLD}`);
+      await screen.findByRole('link', { name: 'Example server 02' });
+      expect(servers()).toEqual(['Example server 02']);
+      unmount();
+      renderPage(`/plugins/metal-datumapis-com?server=device:default/${DEVICE}`);
+      await screen.findByRole('link', { name: 'Example server 01' });
+      expect(servers()).toEqual(['Example server 01']);
+      fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
+      await screen.findByRole('link', { name: 'Example server 02' });
+      expect(servers()).toHaveLength(3);
+      expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by state' })).map((o) => o.text)).toContain('No sale record');
+    });
+
+    it('opens only the Device a link names when a sale record with no Device has the same name', async () => {
+      // Device default/node-a is a server with no sale record. A sale record
+      // also called node-a names a Device the inventory does not hold.
+      const nodeA = { ...unsold, metadata: { ...unsold.metadata, name: 'node-a', uid: '0a1b2c3d-0000-4000-8000-000000000005' }, spec: { ...unsold.spec, displayName: 'Example node A' } };
+      const sameName = { ...base, name: 'node-a', namespace: 'default', device: 'example-other-device' };
+      respond({ extraDevices: [nodeA] });
+      mockResult({ data: [registered, sameName] });
+      const { unmount } = renderPage('/plugins/metal-datumapis-com?server=device:default/node-a');
+      await screen.findByRole('link', { name: 'Example node A' });
+      expect(servers()).toEqual(['Example node A']);
+      unmount();
+      // The sale record keeps a link of its own, which never opens the Device.
+      const second = renderPage('/plugins/metal-datumapis-com?server=capacity:default/node-a');
+      await waitFor(() => expect(servers()).toEqual(['node-a']));
+      // A bare name, as the first version of the link wrote it, opens neither.
+      second.unmount();
+      renderPage('/plugins/metal-datumapis-com?server=node-a');
+      await waitFor(() => expect(screen.getByTestId('fleet-plugin-capacity-no-match')).toBeInTheDocument());
+    });
+
+    it('finds a server with no sale record by search, applied after the typing pause', async () => {
+      respond({ extraDevices: [unsold] });
+      mockResult({ data: [registered, orphan] });
+      renderPage();
+      await screen.findByRole('link', { name: 'Example server 02' });
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'server 02' } });
+      expect(servers()).toHaveLength(3);
+      await waitFor(() => expect(servers()).toHaveLength(1));
+      expect(servers()).toEqual(['Example server 02']);
+    });
+  });
+
   it('names capacity that records no Device incarnation by its own name', async () => {
-    // The pinned row shows once the Device list has answered.
-    mockResult({ data: [registered, { ...registered, name: 'example-capacity-01', deviceUID: undefined }] });
+    // A second Device with the same display name; its sale record records no incarnation.
+    const OTHER = 'importer-0123456789abcdef0456';
+    respond({ extraDevices: [deviceRecord(OTHER, '0a1b2c3d-0000-4000-8000-000000000002')] });
+    mockResult({ data: [registered, { ...registered, name: 'example-capacity-01', device: OTHER, deviceUID: undefined }] });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     await within(table).findByRole('link', { name: 'Example server 01' });
-    expect(within(table).getByRole('link', { name: 'example-capacity-01' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${DEVICE}&namespace=default`);
+    expect(within(table).getByRole('link', { name: 'example-capacity-01' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${OTHER}&namespace=default`);
     expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
   });
 });

@@ -19,6 +19,7 @@ import { inventoryHref, rackPlacements } from './inventory-location';
 import { rackIssues } from './rack-detail';
 import type { BadgeType } from './status-badge';
 import type { DeviceUsage } from '../lib/device-capacity';
+import { deviceServerKey } from '../lib/links';
 
 export type Attention = 'conflict' | 'unavailable';
 /** A state the cell explains on tap, click or Enter: the reason, the next step and the raw conditions. */
@@ -26,7 +27,9 @@ export interface CellExplain { reason: string; next?: string; detail?: string[];
   /** The next step is done on this Device's page: on its Hardware & management tab when `tab` says so. */
   nextOn?: { namespace: string; name: string; tab?: 'hardware' };
   /** A held server whose evidence has a problem: a warning mark after the badge. */
-  warning?: boolean }
+  warning?: boolean;
+  /** The server's typed key (deviceServerKey): the cell links to its row on the Servers page. */
+  server?: string }
 export interface Cell { text: string; to?: string; title?: string; attention?: Attention; numeric?: boolean; muted?: boolean; badge?: BadgeType; explain?: CellExplain;
   /** Shown while a read answers; it alone does not bring an optional column into view. */
   pending?: boolean }
@@ -88,6 +91,7 @@ export function powerFeedCell(device: Device, inventory: Inventory): Cell | unde
  * The Sale cell: a state badge for a server, empty for anything else and
  * while capacity is read. A next step is done on the Device's own page: a
  * capacity state's on its Hardware & management tab, registration on the page.
+ * The cell links to the server on the Servers page, where it is listed once.
  */
 export function capacityCell(usage: DeviceUsage | undefined, device?: { namespace: string; name: string }): Cell | undefined {
   if (!usage) return undefined;
@@ -95,7 +99,7 @@ export function capacityCell(usage: DeviceUsage | undefined, device?: { namespac
   if (usage.kind === 'unreadable') return unrecorded(`Sale state unreadable · ${usage.reason}`);
   const { label, reason, next, raw, tone, state } = usage.usage;
   const nextOn = next && device ? { ...device, ...(state && { tab: 'hardware' as const }) } : undefined;
-  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: raw ? [raw] : undefined, ...(nextOn && { nextOn }), ...(state?.warning && { warning: true }) } };
+  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: raw ? [raw] : undefined, ...(nextOn && { nextOn }), ...(state?.warning && { warning: true }), ...(device && { server: deviceServerKey(device.namespace, device.name) }) } };
 }
 
 export function directoryRows(entries: Entry[], inventory: Inventory, telemetry: TelemetryContextValue, usage?: (device: Device) => DeviceUsage | undefined): Map<Entry, DirectoryRow> {
