@@ -767,7 +767,7 @@ func TestPublicWindowRoutesNeedOnlyTheToken(t *testing.T) {
 	if got := call(f.public, http.MethodPut, EvidenceWindowPath(key), otherSource, data, true); got.code != http.StatusOK {
 		t.Fatalf("a source nobody configured could not open a window with the token: %d %s", got.code, got.body)
 	}
-	oversized := bytes.Repeat([]byte("x"), MaxOpenRequestBytes+2)
+	oversized := bytes.Repeat([]byte("x"), MaxBootstrapOpenRequestBytes+2)
 	for _, authorization := range bearers {
 		for _, attempt := range []struct {
 			method, path string

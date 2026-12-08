@@ -8,9 +8,11 @@ worker, the installer and the installed OS are frozen in
 `internal/httpsboot/install_contract.go`. No endpoint, worker, installer or
 site serves an install yet; those land in later slices built on this one.
 
-The frozen contract has changed once, on purpose: the window no longer
-carries a source address. [No source address lists](#no-source-address-lists)
-says what changed and why.
+The frozen contract has changed twice, on purpose. The window no longer
+carries a source address: [No source address lists](#no-source-address-lists)
+says what changed and why. The config and the installer status gained the
+fields cloud-init configuration needs, accepted and not yet used:
+[Fields for cloud-init configuration](#fields-for-cloud-init-configuration).
 
 ## What changes for staff
 
@@ -355,6 +357,93 @@ What the binding rests on:
   one, and the report must carry the admitted UUID, disk serial and image
   digest.
 
+## Fields for cloud-init configuration
+
+The [cloud-init design](../enhancements/install-cloud-init/README.md) adds
+four optional fields. This change teaches them to every strict decoder: the
+boot endpoint, the installer and the site worker all accept them. Nothing
+sends them yet and nothing acts on them, so no installation changes.
+
+Two constraints bind the later steps:
+
+- **Rollout order.** An older decoder refuses an unknown field. The
+  endpoint and the installer must run this build before any worker sends a
+  new config field. The site worker must run it before any installer posts
+  a status carrying a bootstrap digest: an older worker's strict window
+  status decoder would refuse that status in the middle of an install.
+- **The site store must not hold the bytes.** The worker stores its window
+  record, which holds the whole open request, as JSON in the site store.
+  Redaction covers printing and logging, not that marshal. The step that
+  attaches bootstrap data to the open request must keep the data and the
+  salt out of the stored record, which holds the digest only.
+
+```json
+{
+  "version": "fleet.datumapis.com/install-config/v1",
+  "operation": "<window key>",
+  "systemUUID": "f4ae43d8-9887-01df-d311-debf4ad6466b",
+  "hostname": "server-example",
+  "targetDisk": {
+    "serial": "S5XXNA0R123456",
+    "minBytes": 8589934592
+  },
+  "image": {
+    "url": "https://cloud.debian.org/images/cloud/bookworm/<build>/debian-12-generic-amd64-<build>.raw",
+    "digest": "sha256:<hex>"
+  },
+  "report": {
+    "url": "https://192.0.2.152/boot/v1/report/<window key>",
+    "token": "<64 hex>",
+    "expires": "2026-12-05T13:00:00Z"
+  },
+  "trustPEM": "<boot root>",
+  "bootstrap": {
+    "digest": "sha256:<hex>",
+    "salt": "<32 bytes, base64>",
+    "data": "<sealed payload encoding, base64>"
+  }
+}
+```
+
+The installer's `written` status may carry the digest it verified on disk:
+
+```json
+{
+  "state": "written",
+  "bootstrap": "sha256:<hex>"
+}
+```
+
+| Field | Rule | Refused with |
+|---|---|---|
+| `hostname` | Optional. Lowercase labels of `a-z`, `0-9` and `-`, each 1 to 63 characters that start and end with a letter or digit, joined by dots, at most 253 in all | `the install config hostname is not lowercase dot-separated labels of letters, digits and hyphens, at most 63 characters each and 253 in all` |
+| `report.expires` | Optional. An RFC 3339 time, the report window's end. A burn-in config carries none | `the install config report expiry is not an RFC 3339 time`; `the burn-in config report carries no expiry` |
+| `bootstrap.digest` | `sha256:<64 lowercase hex>`. Its form only: nothing recomputes it yet | `the install config bootstrap digest is not sha256:<hex>` |
+| `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
+| `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |
+| Installer status `bootstrap` | `sha256:<64 lowercase hex>`, on `written` only. A burn-in status carries none | `only a written installer status names a bootstrap digest`; `an installer status bootstrap digest is sha256:<hex>`; `a burn-in status names no bootstrap digest` |
+
+Limits. A body is refused over its limit, never truncated, with `the body is
+over <limit> bytes`:
+
+| Body | Without `bootstrap` | With `bootstrap` |
+|---|---|---|
+| `config.json`, as the installer decodes it and as the contract validates it | 8 KiB (8192) | 192 KiB (196608) |
+| Window open request, as the endpoint reads and decodes it | 16 KiB (16384) | 208 KiB (212992) |
+| Installer status | 256 bytes | 256 bytes |
+
+The endpoint reads an open request up to 208 KiB, then refuses one with no
+`bootstrap` that is over 16 KiB, so a request without bootstrap data keeps
+its old limit. The largest valid bootstrap data, 96 KiB, is 128 KiB in
+base64, which leaves the rest of the config its 8 KiB inside 192 KiB.
+
+Redaction. `BootstrapConfig` prints and logs as `[redacted]` under every
+`fmt` verb and through `slog`, on its own, as a pointer, and inside
+`InstallConfig` and `OpenRequest`. A redacted config marshals the field as
+`"bootstrap":"[redacted]"`, so `slog`'s JSON handler does not carry the
+bytes either. JSON marshaling of the value itself carries the bytes, as the
+wire needs. The JSON-handler caveat below applies to wrappers.
+
 ## The frozen interfaces
 
 `internal/httpsboot/install_contract.go` holds types, routes, limits and
@@ -367,7 +456,7 @@ without reading each other.
 | Next script | endpoint → iPXE | `NextPrefix`, `NextPath`, `ParseNextPath`, `NextScript` |
 | Window files | endpoint → iPXE, installer | `WindowPrefix`, `WindowPath`, `ParseWindowPath`, `WindowKernel`, `WindowInitrd`, `WindowConfig`, `WindowStatusFile` |
 | Kernel command line | iPXE → installer | `CmdlineConfig`, `CmdlineMAC`, `ParseCmdline` |
-| `config.json` | worker → endpoint → installer | `InstallConfig`, `InstallConfigVersion`, `ValidateRendered`, `WithStatus`, `Validate`, `DecodeInstallConfig` |
+| `config.json` | worker → endpoint → installer | `InstallConfig`, `BootstrapConfig`, `InstallConfigVersion`, `ValidateRendered`, `WithStatus`, `Validate`, `DecodeInstallConfig`, `ValidHostname`, `MaxBootstrapInstallConfigBytes`, `MaxBootstrapOpenRequestBytes`, `MaxBootstrapDataBytes`, `BootstrapSaltBytes` |
 | Installer status | installer → endpoint | `InstallerStatus`, `InstallerStarted`, `InstallerWritten`, `InstallerFailed`, `DecodeInstallerStatus` |
 | First-boot report | installed OS → endpoint → worker | `InstallReport`, `ReceivedReport`, `ReportPrefix`, `ReportURL`, `DecodeInstallReport`, `Received`, `Repeats`, `Report*` outcomes |
 | Worker's check | worker | `ReportExpectation`, `WindowStatus.VerifyReport` |
@@ -376,7 +465,9 @@ without reading each other.
 
 `ReportConfig`, `InstallConfig`, `OpenRequest` and `InstallReport` print
 and log the report token as `[redacted]` under every `fmt` verb and through
-`slog`, as values or pointers; JSON still carries it. The redaction covers
+`slog`, as values or pointers; JSON still carries it. `InstallConfig` and
+`OpenRequest` print and log their bootstrap data as `[redacted]` the same
+way. The redaction covers
 these types only. A wrapper struct, slice or map holding one of them, logged
 through `slog`'s JSON handler, is marshaled as JSON and carries the token,
 so never JSON-log such a value.
