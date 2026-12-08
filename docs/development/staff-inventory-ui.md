@@ -2017,6 +2017,24 @@ offering of the same name grants no old audience; its confirmation shows how
 many go with it. The first failed assignment delete stops it, keeps the
 offering, and keeps the dialog open with the error.
 
+### Server test and Device role (proposed)
+
+`Device.spec.role` (server, network, power or passive; see
+[Device role](../operations/physical-inventory.md#device-role)) is now in the
+API. The UI still decides "is this a server" from evidence, in three places,
+and does not read the role yet. Each should switch as follows in a later
+slice:
+
+| Place | Today | With role |
+| --- | --- | --- |
+| `isServer` (`provider/src/lib/capacity-registration.ts:127`): the registration picker (`:170`), the empty-picker message (`create-capacity-dialog.tsx:48`) | A BMC endpoint is recorded, or a MachineCapacity names the Device | `role == server`. A Device with no role keeps today's test. A Device with another role is never a server, even with a BMC |
+| `sameModelAsServer` (`provider/src/lib/device-capacity.ts:188`), used by `deviceUsage` (`:202`) | A Device of the same model as a listed server, with no BMC, is a server that needs one | Only for Devices with no role. A `server` Device without a BMC gets the same "Record its BMC endpoint" step directly |
+| `deviceUsage` (`device-capacity.ts:199`): the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | `role == server`, or no role and the tests above |
+
+A Device a MachineCapacity names still shows its capacity whatever its role,
+so a mistaken role cannot hide a server that is sold. The Servers list itself
+reads MachineCapacities and does not change.
+
 ## Deliberate gaps and decisions
 
 | Interaction | Remaining boundary |
@@ -2026,7 +2044,7 @@ offering, and keeps the dialog open with the error.
 | PowerFeed creation; component or endpoint edits | API kinds exist, but these forms are not implemented. Existing records remain browsable; no dead action buttons |
 | Online/active/connected badges, occupancy/free units | No verified evidence projection; never infer health/readiness from inventory |
 | Power utilization | Views accept observed telemetry through `TelemetrySource`; only `none` (every build) and a fixture-only mock exist. The real source is [proposed](inventory-telemetry.md) |
-| Device role/primary IP, cages/maps/address, cable length/color | No matching authoritative fields in the present contract |
+| Device role in the UI; primary IP, cages/maps/address, cable length/color | The role is in the API but not shown or used yet ([above](#server-test-and-device-role-proposed)); the rest have no matching authoritative fields in the present contract |
 | Hosted infrastructure, circuit/service CRUD, provisioning | Out of scope; networking, IPAM, routing and billing remain with their owners |
 | Cross-object consistency and endpoint exclusivity | Prerequisite re-reads are not backend transactions/reservations; operators must review duplicates and changed references |
 | Allocation-only servers in synthetic mode | The UI cannot see allocation-only servers in synthetic mode, so it may show them as free |
