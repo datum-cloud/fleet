@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/projectdiscovery"
@@ -61,4 +62,25 @@ func Authorize(ctx context.Context, project Project, actor authenticationv1.User
 // in the inventory namespace.
 func inventoryAccess(verb string, version schema.GroupVersion, resource, name string) authorizationv1.ResourceAttributes {
 	return authorizationv1.ResourceAttributes{Verb: verb, Group: version.Group, Version: version.Version, Resource: resource, Namespace: InventoryNamespace, Name: name}
+}
+
+// Review reports whether the caller may do what the attributes describe in
+// the named provider project. It implements creatorwebhook.Reviewer with the
+// service's project client. An error means the review could not be made.
+func (handler *Handler) Review(ctx context.Context, name string, actor authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) (bool, error) {
+	if !slices.Contains(handler.Projects, name) {
+		return false, errors.New("the project is outside the provider scope")
+	}
+	project, err := handler.Resolve(ctx, name)
+	if err != nil || !project.Identity.Valid() || project.Identity.RouteName != name {
+		return false, errors.New("provider project lifetime is unavailable")
+	}
+	switch err := handler.Authorize(ctx, project, actor, attributes); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrAuthorizationUnavailable):
+		return false, err
+	default:
+		return false, nil
+	}
 }

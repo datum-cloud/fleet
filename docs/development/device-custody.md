@@ -45,6 +45,9 @@ marked **implemented and verified**, **implemented and inert**, or
 - **The creator webhook** (`internal/custody/creatorwebhook`) admits a create
   only when `spec.creator` is the authenticated caller's username, plus its UID
   when the caller has one, and an update only when the creator is unchanged.
+  A `DeviceInstallation` create that sets `spec.bootstrapSecretRef` also needs
+  the caller to be able to get every Secret in the namespace; see
+  [Naming a bootstrap Secret](#naming-a-bootstrap-secret).
 - **The capacity projector** is a pure function that derives `Prepared`,
   `Healthy` and `Available`. [Capacity status](#capacity-status) wires it.
 
@@ -642,7 +645,7 @@ Each decision lists the open point from the implementation brief it settles.
   evaluate admission policies stored in a project. The webhook reads the
   original caller from the admission request, with the project in Milo's
   extras, and refuses a caller outside the configured provider projects. It
-  reads nothing else and keeps no state.
+  keeps no state, and reads nothing else except for the one review below.
 - The existing `fleet-registration` server serves the webhook on its own
   path, `/validate-operation-creator`. It shares that server because the caller,
   the transport and the provider-project scope are the same, and the handler
@@ -654,6 +657,48 @@ Each decision lists the open point from the implementation brief it settles.
   alone. Any other creator is staff. IAM decides which staff may create which
   kind, and the API server has already authorized the create. No identity is
   hard-coded.
+
+### Naming a bootstrap Secret
+
+Step 6 of the proposed cloud-init install enhancement
+([#406](https://github.com/datum-cloud/fleet/pull/406)). A `DeviceInstallation` may name a Secret in its own namespace in
+`spec.bootstrapSecretRef`, with a required `name` and an optional `digest`. The
+CRD checks the name's form and the digest's (`sha256:` and 64 lowercase hex
+digits), and keeps the reference immutable with the rest of the spec.
+
+- **The create check.** For a create that sets the field, the creator webhook
+  runs a SubjectAccessReview for the caller's username, UID, groups and extras:
+  `get` on `secrets` in the installation's namespace, with no resource name.
+  Only a caller who may read every Secret there passes. A grant on one Secret
+  is not enough, because the coordinator will read the Secret by name later,
+  and a Secret deleted and created again under that name in between would
+  otherwise hand the caller content they could never read.
+- **The reviewer.** `fleet-registration` serves the webhook, and its
+  registration handler is the reviewer: it resolves the provider project and
+  sends the review with the project credential it already uses for
+  registration's reviews, which holds SubjectAccessReview create. `Authorize`
+  takes every resource attribute from its caller, version and namespace
+  included.
+- **Fail closed.** A review that cannot be made, a project that does not
+  resolve, or a handler with no reviewer refuses the create.
+- **Standalone.** The standalone creator policy makes the same check with the
+  CEL authorizer.
+- **Where it does not run.** Synthetic staging and the multi-plane local Milo
+  register no creator webhook, so nothing checks the caller there. Custody's
+  refusal below is what holds there.
+- **Not yet admitted.** Custody refuses every installation that names a Secret
+  until the coordinator can resolve one: a staff installation with
+  `BootstrapUnsupported`, "this Fleet build does not install from a bootstrap
+  Secret yet; create the installation without bootstrapSecretRef"; any other
+  requester with `BootstrapUnsupported`, "only a staff installation names a
+  bootstrap Secret"; and an installation that also sets `spec.bootstrap` with
+  `ServiceInstallInputs`, "an installation names a bootstrap Secret or a
+  sealed payload, not both". The HTTPS install worker also refuses one, with
+  `BootstrapUnsupported`.
+- **Not verified against Milo.** That Milo's authorizer answers a review with
+  no resource name as "every Secret in the project", denying the holder of a
+  grant on one Secret, was not run. The tests run Kubernetes RBAC in a real
+  API server, which does.
 
 ### Admission
 
