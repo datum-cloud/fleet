@@ -5,12 +5,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -36,7 +38,7 @@ func TestStandaloneCreatorPolicyAgainstAPIServer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = environment.Stop() })
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{ops.AddToScheme, admissionregistrationv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{ops.AddToScheme, admissionregistrationv1.AddToScheme, rbacv1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -121,6 +123,62 @@ func TestStandaloneCreatorPolicyAgainstAPIServer(t *testing.T) {
 				t.Fatalf("refused: %v", err)
 			}
 			if !test.allowed && !apierrors.IsInvalid(err) {
+				t.Fatalf("not refused by the policy: %v", err)
+			}
+		})
+	}
+
+	// An installation that names a bootstrap Secret needs get on every
+	// Secret in its namespace, as the webhook's review asks.
+	grant := func(name string, rule rbacv1.PolicyRule, subjects ...rbacv1.Subject) {
+		if err := admin.Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Rules: []rbacv1.PolicyRule{rule}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}, Subjects: subjects}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	group := func(name string) rbacv1.Subject {
+		return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: "Group", Name: name}
+	}
+	grant("installation-operator", rbacv1.PolicyRule{APIGroups: []string{ops.GroupVersion.Group}, Resources: []string{"deviceinstallations"}, Verbs: []string{"create"}}, group("installers"))
+	grant("secret-reader", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}, group("fleet-install-operators"))
+	grant("one-secret-reader", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"edge-worker-cloud-init"}, Verbs: []string{"get"}}, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: "User", Name: "single"})
+	installer := func(name string, groups ...string) client.Client {
+		cfg := rest.CopyConfig(config)
+		cfg.Impersonate = rest.ImpersonationConfig{UserName: name, UID: name + "-uid", Groups: append([]string{"installers"}, groups...)}
+		api, err := client.New(cfg, client.Options{Scheme: scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return api
+	}
+	install := func(name string, ref *ops.BootstrapSecretReference) *ops.DeviceInstallation {
+		return &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{GenerateName: "server-example-install-", Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope:  ops.OperationEnvelope{Creator: ops.Creator{Username: name, UID: name + "-uid"}, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "service"}}},
+			Image:              ops.ImageInput{Name: "fleet-installer", Digest: "sha256:" + strings.Repeat("a", 64), FirmwareModes: []string{"UEFI"}},
+			BootstrapSecretRef: ref, BootInterface: "eno1", TargetDisks: []string{"serial:S5XXNA0R123456"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
+		}}
+	}
+	named := &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
+	denied := `the creator needs get on every Secret in namespace "default" to name one on an installation; a grant on one Secret is not enough; ask for Secret read across the project`
+	for name, test := range map[string]struct {
+		caller  client.Client
+		creator string
+		ref     *ops.BootstrapSecretReference
+		allowed bool
+	}{
+		"a reader of every Secret through a group": {installer("member", "fleet-install-operators"), "member", named, true},
+		"a reader of that one Secret":              {installer("single"), "single", named, false},
+		"a caller with no Secret read":             {installer("nobody"), "nobody", named, false},
+		"a caller naming no Secret":                {installer("nobody"), "nobody", nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := test.caller.Create(ctx, install(test.creator, test.ref), client.DryRunAll)
+			if test.allowed && err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if !test.allowed && (!apierrors.IsForbidden(err) || !strings.Contains(err.Error(), denied)) {
 				t.Fatalf("not refused by the policy: %v", err)
 			}
 		})

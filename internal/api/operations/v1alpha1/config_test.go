@@ -137,6 +137,12 @@ func TestCRDContract(t *testing.T) {
 	if len(bootstrap.Properties) != 2 || bootstrap.Properties["ref"].Type != "string" || bootstrap.Properties["digest"].Pattern == "" {
 		t.Fatalf("bootstrap = %+v", bootstrap.Properties)
 	}
+	// A bootstrap Secret is named, with an optional pin of the same form, and
+	// never carried.
+	secretRef := crds["DeviceInstallation"].Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["bootstrapSecretRef"]
+	if len(secretRef.Properties) != 2 || secretRef.Properties["name"].Pattern == "" || secretRef.Properties["digest"].Pattern != bootstrap.Properties["digest"].Pattern || !slices.Equal(secretRef.Required, []string{"name"}) {
+		t.Fatalf("bootstrapSecretRef = %+v", secretRef)
+	}
 	// Every operation kind repeats the same envelope and shared status, so a
 	// field the coordinator writes, such as status.admission, is never pruned
 	// from one kind.

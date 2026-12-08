@@ -79,7 +79,8 @@ func assignmentRequests(ctx context.Context, reader client.Reader, offeringName 
 // writer of MachineOfferingAssignment status. It runs on events alone: the
 // assignment itself, its offering, provider profiles, and the consumer
 // catalog objects and Namespaces whose delivery it reports.
-func setupAssignmentStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, providerProject controller.ProjectIdentity) error {
+func setupAssignmentStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
+	providerProject := options.ProviderProject
 	reader := provider.GetClient()
 	every := func(ctx context.Context, offeringName string) []AssignmentRequest {
 		return assignmentRequests(ctx, reader, offeringName)
@@ -111,7 +112,7 @@ func setupAssignmentStatus(mgr mcmanager.Manager, projects *manager.Projects, pr
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
-		Complete(AssignmentStatus{Projects: projects, Provider: reader, ProviderProject: providerProject})
+		Complete(verifiedPublication(options, AssignmentStatus{Projects: projects, Provider: reader, ProviderProject: providerProject}))
 }
 
 func assignmentEvents(fn func(context.Context, client.Object) []AssignmentRequest) handler.TypedEventHandler[client.Object, AssignmentRequest] {
@@ -170,15 +171,15 @@ func (r AssignmentStatus) Reconcile(ctx context.Context, request AssignmentReque
 	} else if err != nil {
 		return reconcile.Result{}, err
 	}
-	status := r.evaluate(ctx, assignment)
+	status, err := r.evaluate(ctx, assignment)
 	if assignmentStatusEqual(assignment.Status, status) {
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, err
 	}
 	assignment.Status = status
-	return reconcile.Result{}, r.Provider.Status().Update(ctx, assignment)
+	return reconcile.Result{}, errors.Join(err, r.Provider.Status().Update(ctx, assignment))
 }
 
-func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.MachineOfferingAssignment) providerv1.MachineOfferingAssignmentStatus {
+func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.MachineOfferingAssignment) (providerv1.MachineOfferingAssignmentStatus, error) {
 	status := providerv1.MachineOfferingAssignmentStatus{ObservedGeneration: assignment.Generation, Conditions: append([]metav1.Condition(nil), assignment.Status.Conditions...)}
 	set := func(kind string, value metav1.ConditionStatus, reason, message string) {
 		apiMeta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: kind, Status: value, ObservedGeneration: assignment.Generation, Reason: reason, Message: message})
@@ -192,7 +193,7 @@ func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.M
 		set(providerv1.ConditionRevoked, metav1.ConditionUnknown, "OfferingUnreadable", message)
 		set(providerv1.ConditionPublished, metav1.ConditionUnknown, "OfferingUnreadable", message)
 		status.Delivery = assignment.Status.Delivery
-		return status
+		return status, err
 	}
 
 	switch missing := unofferedProfiles(offered, assignment); {
@@ -231,18 +232,20 @@ func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.M
 	switch {
 	case revoked:
 		set(providerv1.ConditionPublished, metav1.ConditionFalse, "Revoked", "The assignment contributes no access, so it publishes nothing.")
-		return status
+		return status, nil
 	case len(audience) == 0:
 		set(providerv1.ConditionPublished, metav1.ConditionFalse, providerv1.ReasonNoEligibleProjects, "No engaged consumer project is in the assignment's audience.")
-		return status
+		return status, nil
 	}
 	var unknown, conflicted, pending []string
+	var retry error
 	for _, runtime := range audience {
-		result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime.Binding.Client, offered, contribution)
+		result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime, offered, contribution)
 		name := string(runtime.Binding.ClusterName)
 		switch {
 		case err != nil:
 			unknown = append(unknown, name)
+			retry = errors.Join(retry, err)
 		case result == deliveryConflict:
 			conflicted = append(conflicted, name)
 		case result == deliveryPending:
@@ -261,7 +264,7 @@ func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.M
 	default:
 		set(providerv1.ConditionPublished, metav1.ConditionTrue, "Published", "Every eligible project holds the granted class and profiles.")
 	}
-	return status
+	return status, retry
 }
 
 type deliveryResult int
@@ -276,10 +279,14 @@ const (
 // contributes: the offering's class, owned by the publisher for this
 // offering incarnation, resolved and listing every contributed profile, and
 // each contributed profile's protected copy.
-func delivered(ctx context.Context, provider client.Client, providerProject controller.ProjectIdentity, consumer client.Client, offered *providerv1.MachineOffering, contribution offering.Grant) (deliveryResult, error) {
-	if consumer == nil {
+func delivered(ctx context.Context, provider client.Client, providerProject controller.ProjectIdentity, runtime *manager.ProjectRuntime, offered *providerv1.MachineOffering, contribution offering.Grant) (deliveryResult, error) {
+	if runtime == nil || runtime.Binding.Client == nil || runtime.Verifier == nil {
 		return deliveryPending, manager.ErrEventWiringUnavailable
 	}
+	if err := runtime.Verifier.VerifyProject(ctx, runtime.Binding.Project); err != nil {
+		return deliveryPending, err
+	}
+	consumer := runtime.Binding.Client
 	class := &fleetv1.MachineClass{}
 	if err := consumer.Get(ctx, client.ObjectKey{Name: offered.Name}, class); apierrors.IsNotFound(err) {
 		return deliveryPending, nil
@@ -290,6 +297,14 @@ func delivered(ctx context.Context, provider client.Client, providerProject cont
 		return deliveryConflict, nil
 	}
 	if !sourceResolved(class) || (contribution.Custom && !class.Status.ResolvedClass.ProfilePolicy.CustomProfiles.Enabled) {
+		return deliveryPending, nil
+	}
+	resolved := class.Status.ResolvedClass
+	revision, err := publicationRevision(providerProject, offered, *resolved)
+	if err != nil {
+		return deliveryPending, err
+	}
+	if revision != class.Status.EvaluatedRevision || !reflect.DeepEqual(resolved.Access, offered.Spec.Access) {
 		return deliveryPending, nil
 	}
 	listed := map[string]bool{}

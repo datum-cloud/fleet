@@ -334,6 +334,39 @@ func TestAdmissionPreconditions(t *testing.T) {
 		e.requireUntouched(federated.Name, fedFence)
 	})
 
+	t.Run("a bootstrap Secret is refused by name for every requester", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-secret"); err != nil {
+			t.Fatal(err)
+		}
+		fence := e.custody(device.Name).Spec.Fence
+		ref := &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
+		provider := func(request string, bootstrap *ops.SealedInput) *ops.DeviceInstallation {
+			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-secret", request), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: ops.DeviceInstallationSpec{
+				OperationEnvelope: envelope(device, providerUser, allocated("alloc-secret")),
+				Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, Bootstrap: bootstrap, BootstrapSecretRef: ref, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
+			}}
+			e.create(operation)
+			return operation
+		}
+		secretOnly := provider("request-1", nil)
+		both := provider("request-2", &ops.SealedInput{Ref: "sealed-example", Digest: imageDigest})
+		e.settle(device.Name)
+		for _, test := range []struct {
+			operation       *ops.DeviceInstallation
+			reason, message string
+		}{
+			{secretOnly, ReasonBootstrapUnsupported, "only a staff installation names a bootstrap Secret"},
+			{both, ReasonServiceInstallInputs, "an installation names a bootstrap Secret or a sealed payload, not both"},
+		} {
+			if status := e.requirePhase(test.operation, ops.PhaseFailed, test.reason); status.Message != test.message {
+				t.Fatalf("%s: message = %q", test.operation.Name, status.Message)
+			}
+		}
+		e.requireUntouched(device.Name, fence)
+	})
+
 	t.Run("a boot address must still be bound to its claim", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()

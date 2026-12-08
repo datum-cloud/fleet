@@ -2,9 +2,10 @@
 
 [Implementation status](README.md) · [Configuration](../../config/README.md#offerings-and-access)
 
-**Implemented and verified** by unit tests and by tests against a real API
-server with the simulator site, in synthetic staging only. No production
-manager serves it, and no run in a live environment exercises it yet.
+Catalog publication can run in [physical-only staging](../operations/site-execution.md#routing-a-providers-physical-devices)
+without customer acquisition. Local tests cover publication without a simulator;
+acquisition is tested against an API server with the simulator site. Neither
+is a production admission path or evidence of a live physical installation.
 
 ## API
 

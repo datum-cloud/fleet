@@ -9,6 +9,7 @@ import (
 	"go.datum.net/fleet/internal/controller"
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -37,16 +38,16 @@ func TestWebhookJudgesOnlyTheConfiguredProject(t *testing.T) {
 			return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "elsewhere", UID: "project-elsewhere"}, Client: misrouted}, nil
 		}
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "datum-cloud", UID: "project-1"}, Client: api.admin}, nil
-	}, Authorize: func(ctx context.Context, project Project, actor authenticationv1.UserInfo, verb, group, resource, name string) error {
+	}, Authorize: func(ctx context.Context, project Project, actor authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) error {
 		if values := actor.Extra[iam.ParentNameExtraKey]; len(values) != 1 || values[0] != "datum-cloud" {
-			t.Errorf("SubjectAccessReview for %s was attempted for project %v", resource, values)
+			t.Errorf("SubjectAccessReview for %s was attempted for project %v", attributes.Resource, values)
 			return context.Canceled
 		}
 		if mismatched.Load() {
-			t.Errorf("SubjectAccessReview for %s was attempted after a mismatched route", resource)
+			t.Errorf("SubjectAccessReview for %s was attempted after a mismatched route", attributes.Resource)
 			return context.Canceled
 		}
-		return Authorize(ctx, project, actor, verb, group, resource, name)
+		return Authorize(ctx, project, actor, attributes)
 	}})
 	operator := api.actor("operator", "system:masters")
 	registered := api.registration(registeredDevice)

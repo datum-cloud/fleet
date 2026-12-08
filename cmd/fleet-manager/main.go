@@ -38,6 +38,7 @@ const leaseName = "fleet-manager.fleet.datumapis.com"
 type managerFlags struct {
 	configPath, leaderElectionNamespace string
 	physicalConfig                      string
+	physicalCatalog                     bool
 
 	syntheticStaging                                     bool
 	syntheticProviderURL, syntheticTokenFile             string
@@ -49,6 +50,7 @@ type managerFlags struct {
 
 func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
+	flags.BoolVar(&f.physicalCatalog, "physical-catalog-publication", false, "publish the physical staging provider's granted catalog without synthetic customer lifecycle handlers (requires --physical-site-config)")
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
@@ -70,6 +72,9 @@ var errFlags = errors.New("invalid fleet-manager flags")
 func (f *managerFlags) validate() error {
 	if f.configPath == "" || f.leaderElectionNamespace == "" {
 		return errors.Join(errFlags, errors.New("--config and --leader-election-namespace are required"))
+	}
+	if f.physicalCatalog && (f.physicalConfig == "" || f.syntheticStaging) {
+		return errors.Join(errFlags, errors.New("--physical-catalog-publication requires --physical-site-config without --synthetic-staging"))
 	}
 	if !f.syntheticStaging {
 		if f.syntheticProviderProjectName != "" || f.syntheticTokenFile != "" || f.syntheticCoordinatorCertDir != "" || f.syntheticReleaseCertDir != "" || f.syntheticProjectorCertDir != "" || f.syntheticEnrollmentFile != "" {
@@ -158,23 +163,23 @@ func main() {
 			}
 		}
 		must(mgr.GetLocalManager().Add(manager.RunnableFunc(loop.Run)))
-		if flags.syntheticStaging {
-			must(mgr.GetLocalManager().Add(manager.RunnableFunc(discover)))
-			// Every engaged consumer project is served and published into
-			// according to the provider's assignments; the provider project
-			// itself is never served as a consumer.
+		if flags.syntheticStaging || flags.physicalCatalog {
 			providerCluster, err := ctrlcluster.New(providerConfig, func(options *ctrlcluster.Options) {
 				options.Scheme = scheme
 				options.Cache = eventmanager.ProjectCacheOptions()
 			})
 			must(err)
-			template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
-			setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifierFor(providerProject)
-			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ProviderProject: providerProject}))
-			// Removing or moving a reservation under a Reclaim policy releases
-			// the Machine bound through it, from provider objects alone.
-			must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
-			setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, template)
+			verifier := verifierFor(providerProject)
+			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ProviderProject: providerProject, ProviderVerifier: verifier}))
+			if flags.syntheticStaging {
+				must(mgr.GetLocalManager().Add(manager.RunnableFunc(discover)))
+				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
+				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
+				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
+				setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, template)
+			} else {
+				must(mgr.GetLocalManager().Add(providerCluster))
+			}
 		}
 	}
 	must(eventmanager.Setup(ctx, mgr, projects, setupOptions))

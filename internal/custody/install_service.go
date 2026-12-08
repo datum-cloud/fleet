@@ -23,6 +23,10 @@ const ServiceInstallationDeadline = 60 * time.Minute
 // one target disk named by serial.
 const ReasonServiceInstallInputs = "ServiceInstallInputs"
 
+// NoBootstrapSecretYet is the refusal for an installation that names a
+// bootstrap Secret while this build cannot resolve one.
+const NoBootstrapSecretYet = "this Fleet build does not install from a bootstrap Secret yet; create the installation without bootstrapSecretRef"
+
 // FirstBootClockSkew is how far the boot endpoint's clock may run ahead of
 // the coordinator's when it stamps the first-boot report.
 const FirstBootClockSkew = time.Minute
@@ -97,6 +101,10 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 	switch {
 	case spec.Bootstrap != nil:
 		return refuse(ReasonServiceInstallInputs, "a staff installation carries no bootstrap data")
+	case spec.BootstrapSecretRef != nil:
+		// Resolving and sealing the Secret is not built yet, so naming one is
+		// refused before anything is read or sent.
+		return refuse(ReasonBootstrapUnsupported, NoBootstrapSecretYet)
 	case spec.Delivery != (ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}):
 		return refuse(ReasonServiceInstallInputs, "a staff installation is delivered by network boot only")
 	case spec.BootNetwork != nil:

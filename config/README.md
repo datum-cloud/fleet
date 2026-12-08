@@ -639,8 +639,9 @@ fail-closed lifecycle scaffold, not an allocation service.
 Provider inventory, MachineOfferings, MachineOfferingAssignments,
 MachineProfiles, project-specific role bindings, quota grants, and service
 entitlements are environment or provider state. They are not installed by the
-production roots. The synthetic overlay publishes what assignments grant; it is
-not a production catalog publisher. In
+production roots. The synthetic overlay and the opt-in
+[physical-only staging publisher](../docs/operations/site-execution.md#routing-a-providers-physical-devices)
+publish the granted catalog; neither provides production admission. In
 particular, the proposal's `ServiceConfiguration.spec.provisioning` example is
 explicitly incomplete and source-project-specific, so this bundle does not
 invent a publication source or claim that authorization integration exists.

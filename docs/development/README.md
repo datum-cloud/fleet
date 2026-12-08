@@ -481,6 +481,8 @@ watch controller cannot recover the original `user.Info` or atomically capture
 it after object creation, so this increment does not fabricate that authority
 with annotations or controller credentials.
 
+The [physical-only staging publisher](../operations/site-execution.md#routing-a-providers-physical-devices)
+can publish classes and profiles without composing a customer allocation handler.
 The opt-in `--synthetic-staging` mode is a temporary acceptance boundary. It
 accepts only networkless claims whose power is unset or `Off`, places each on
 capacity in the Machine's own Location,

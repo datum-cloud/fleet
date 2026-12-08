@@ -245,10 +245,15 @@ type DeviceInstallationSpec struct {
 	// The Installation this fulfills is in the name, which hashes the
 	// Installation's UID, so a retried create collides and a same-name
 	// Installation gets a new operation.
-	Image         ImageInput   `json:"image"`
-	Bootstrap     *SealedInput `json:"bootstrap,omitempty"`
-	BootInterface string       `json:"bootInterface"`
-	TargetDisks   []string     `json:"targetDisks"`
+	Image     ImageInput   `json:"image"`
+	Bootstrap *SealedInput `json:"bootstrap,omitempty"`
+	// BootstrapSecretRef names the cloud-init Secret a staff installation
+	// installs from, in the installation's namespace. The coordinator, not
+	// the requester, reads and seals it. An installation sets at most one of
+	// Bootstrap and BootstrapSecretRef.
+	BootstrapSecretRef *BootstrapSecretReference `json:"bootstrapSecretRef,omitempty"`
+	BootInterface      string                    `json:"bootInterface"`
+	TargetDisks        []string                  `json:"targetDisks"`
 	// BootNetwork is the provisioning address for the network boot. It is
 	// required at a site whose DHCP is synchronized and refused elsewhere.
 	// A virtual media installation never carries one.
@@ -359,6 +364,15 @@ type DownloadInput struct {
 type SealedInput struct {
 	Ref    string `json:"ref"`
 	Digest string `json:"digest"`
+}
+
+// BootstrapSecretReference names a Secret of type
+// fleet.datumapis.com/cloud-init by its local name. Digest, when set, pins
+// the keyed digest an earlier installation recorded for that Secret's
+// content; admission refuses any other content.
+type BootstrapSecretReference struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest,omitempty"`
 }
 
 // SealedPayload is the sealed store: one copy of a customer's bootstrap

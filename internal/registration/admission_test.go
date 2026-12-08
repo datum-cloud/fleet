@@ -14,6 +14,7 @@ import (
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -40,7 +41,7 @@ func fixture(t *testing.T) (*Handler, *inventory.Device) {
 	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device).Build()
 	return &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "provider", UID: "project-1"}, Client: api}, nil
-	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, string, string, string, string) error {
+	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, authorizationv1.ResourceAttributes) error {
 		return nil
 	}}, device
 }
@@ -92,7 +93,7 @@ func TestRegistrationAllowsLiveEligibleDeviceWithoutEffects(t *testing.T) {
 func TestRegistrationIdentifiesTheCallerByUsername(t *testing.T) {
 	handler, device := fixture(t)
 	var reviewed []authenticationv1.UserInfo
-	handler.Authorize = func(_ context.Context, _ Project, actor authenticationv1.UserInfo, _, _, _, _ string) error {
+	handler.Authorize = func(_ context.Context, _ Project, actor authenticationv1.UserInfo, _ authorizationv1.ResourceAttributes) error {
 		reviewed = append(reviewed, actor)
 		return nil
 	}
@@ -166,16 +167,16 @@ func TestRegistrationNegatives(t *testing.T) {
 			handler.Resolve = func(context.Context, string) (Project, error) { return Project{}, errors.New("deleting") }
 		},
 		"capacity permission revoked": func(handler *Handler, _ *inventory.Device, _ *admission.Request) {
-			handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, _, resource, _ string) error {
-				if resource == "machinecapacities" {
+			handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) error {
+				if attributes.Resource == "machinecapacities" {
 					return errors.New("denied")
 				}
 				return nil
 			}
 		},
 		"device permission revoked": func(handler *Handler, _ *inventory.Device, _ *admission.Request) {
-			handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, _, resource, _ string) error {
-				if resource == "devices" {
+			handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) error {
+				if attributes.Resource == "devices" {
 					return errors.New("denied")
 				}
 				return nil
@@ -227,7 +228,7 @@ func TestUnauthorizedCallerCannotProbeDeviceExistence(t *testing.T) {
 	if err := providerClient(t, handler).Delete(context.Background(), device); err != nil {
 		t.Fatal(err)
 	}
-	handler.Authorize = func(context.Context, Project, authenticationv1.UserInfo, string, string, string, string) error {
+	handler.Authorize = func(context.Context, Project, authenticationv1.UserInfo, authorizationv1.ResourceAttributes) error {
 		return errors.New("current get permission on devices is required")
 	}
 	response := handler.Handle(context.Background(), registrationRequest(t, device))

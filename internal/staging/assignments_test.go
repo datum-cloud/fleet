@@ -16,13 +16,24 @@ import (
 
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/manager"
 )
 
-func reconcileAssignment(t *testing.T, provider client.Client, projects lookup, name string) *providerv1.MachineOfferingAssignment {
+func checkReconcileError(t *testing.T, got error, expected []error) {
 	t.Helper()
-	if _, err := (AssignmentStatus{Projects: projects, Provider: provider, ProviderProject: catalogProvider}).Reconcile(context.Background(), AssignmentRequest{Name: name}); err != nil {
-		t.Fatal(err)
+	var want error
+	if len(expected) != 0 {
+		want = expected[0]
 	}
+	if !errors.Is(got, want) {
+		t.Fatalf("reconcile error = %v, want %v", got, want)
+	}
+}
+
+func reconcileAssignment(t *testing.T, provider client.Client, projects lookup, name string, expected ...error) *providerv1.MachineOfferingAssignment {
+	t.Helper()
+	_, err := (AssignmentStatus{Projects: projects, Provider: provider, ProviderProject: catalogProvider}).Reconcile(context.Background(), AssignmentRequest{Name: name})
+	checkReconcileError(t, err, expected)
 	var current providerv1.MachineOfferingAssignment
 	if err := provider.Get(context.Background(), client.ObjectKey{Name: name}, &current); err != nil {
 		t.Fatal(err)
@@ -71,6 +82,51 @@ func TestAssignmentStatusReportsDeliveryToItsAudience(t *testing.T) {
 	}
 }
 
+func TestDeliveryStatusRequiresCurrentConsumerIdentity(t *testing.T) {
+	provider := reservedCatalog(t, consumerA.RouteName, entitled("default", "standard", []string{"small"}))
+	runtime, consumer := engaged(t, consumerA)
+	projects := lookup{"consumer-a": runtime}
+	publishFor(t, provider, consumer, consumerA)
+	assertAssignment(t, reconcileAssignment(t, provider, projects, "default"), providerv1.ConditionPublished, metav1.ConditionTrue, "Published")
+	if grants := reconcileOffering(t, provider, projects, "dedicated").Status.Reservations; len(grants) != 1 || grants[0].Published != metav1.ConditionTrue {
+		t.Fatalf("initial reservations = %+v", grants)
+	}
+	runtime.Binding.Client = interceptor.NewClient(consumer.(client.WithWatch), interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		t.Fatal("read catalog before consumer identity verification")
+		return nil
+	}})
+	for _, scenario := range []string{"missing verifier", "replacement UID"} {
+		t.Run(scenario, func(t *testing.T) {
+			runtime.Verifier = nil
+			if scenario == "replacement UID" {
+				replacement := consumerA
+				replacement.UID = "replacement"
+				runtime.Verifier = accept(replacement)
+			}
+			wantErr := manager.ErrEventWiringUnavailable
+			if scenario == "replacement UID" {
+				wantErr = manager.ErrProjectIdentityUnavailable
+			}
+			for range 2 {
+				assignment := reconcileAssignment(t, provider, projects, "default", wantErr)
+				assertAssignment(t, assignment, providerv1.ConditionPublished, metav1.ConditionUnknown, "DeliveryUnknown")
+				if assignment.Status.Delivery.PublishedProjects != 0 {
+					t.Fatalf("delivery = %+v", assignment.Status.Delivery)
+				}
+				if grants := reconcileOffering(t, provider, projects, "dedicated", wantErr).Status.Reservations; len(grants) != 1 || grants[0].Published != metav1.ConditionUnknown || grants[0].Reason != reasonDeliveryUnknown {
+					t.Fatalf("reservations = %+v", grants)
+				}
+			}
+		})
+	}
+	runtime.Binding.Client = consumer
+	runtime.Verifier = accept(consumerA)
+	assertAssignment(t, reconcileAssignment(t, provider, projects, "default"), providerv1.ConditionPublished, metav1.ConditionTrue, "Published")
+	if grants := reconcileOffering(t, provider, projects, "dedicated").Status.Reservations; len(grants) != 1 || grants[0].Published != metav1.ConditionTrue {
+		t.Fatalf("recovered reservations = %+v", grants)
+	}
+}
+
 // Suspension and a missing offering revoke; profiles the offering does not
 // support are not Accepted; a conflicting customer object is reported.
 func TestAssignmentStatusReportsRevocationValidityAndConflicts(t *testing.T) {
@@ -114,7 +170,7 @@ func TestAssignmentStatusIsUnknownWithoutEvidence(t *testing.T) {
 		return c.Get(ctx, key, obj, opts...)
 	}})
 	a, _ := engaged(t, consumerA)
-	got := reconcileAssignment(t, provider, lookup{"consumer-a": a}, "one")
+	got := reconcileAssignment(t, provider, lookup{"consumer-a": a}, "one", unreadable)
 	for _, kind := range []string{providerv1.ConditionAccepted, providerv1.ConditionRevoked, providerv1.ConditionPublished} {
 		assertAssignment(t, got, kind, metav1.ConditionUnknown, "OfferingUnreadable")
 	}
@@ -123,7 +179,7 @@ func TestAssignmentStatusIsUnknownWithoutEvidence(t *testing.T) {
 		return unreadable
 	}}).Build()
 	a.Binding.Client = refused
-	got = reconcileAssignment(t, base, lookup{"consumer-a": a}, "one")
+	got = reconcileAssignment(t, base, lookup{"consumer-a": a}, "one", unreadable)
 	assertAssignment(t, got, providerv1.ConditionPublished, metav1.ConditionUnknown, "DeliveryUnknown")
 }
 

@@ -26,7 +26,7 @@ func (handler *Handler) completeUUID(ctx context.Context, request admission.Requ
 	if err != nil || !project.Identity.Valid() || project.Identity.RouteName != name {
 		return admission.Denied("provider identity unavailable")
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, "completeuuid", inventory.GroupVersion.Group, "devices", request.Name); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("completeuuid", inventory.GroupVersion, "devices", request.Name)); err != nil {
 		return admission.Denied(err.Error())
 	}
 	var live inventory.Device
