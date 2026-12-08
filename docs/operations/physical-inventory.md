@@ -37,9 +37,9 @@ where facts came from on its own labels and annotations.
 | Aspect | State |
 | --- | --- |
 | CRDs and Go types | Implemented in `config/components/inventory` and `internal/api/inventory/v1alpha1`. |
-| Home | Milo. `config/milo` registers six CRDs, six ProtectedResources and three IAM roles. Management and synthetic-staging overlays install none of them. |
-| Staff portal | Six-kind hardware directory in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
-| Tests | Unit tests run API-server schema, list-type and CEL validation offline for the six kinds, including pruning of retired fields. IAM tests check ProtectedResource and role shape and that no metal role grants inventory access. Plugin tests cover browse/detail, partial placement, reconciliation, restricted, pagination and empty states. |
+| Home | Milo. `config/milo` registers ten CRDs, ten ProtectedResources and five IAM roles (viewer, editor, manager, importer and discoverer). Management and synthetic-staging overlays install none of them. |
+| Staff portal | Nine-kind hardware directory (every inventory kind except PowerPanel) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
+| Tests | Unit tests run API-server schema, list-type and CEL validation offline for the inventory kinds, including pruning of retired fields. IAM tests check ProtectedResource and role shape and that no metal role grants inventory access. Plugin tests cover browse/detail, partial placement, reconciliation, restricted, pagination and empty states. |
 | Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
 | Hardware qualification | None. Spec holds operator-entered facts. Device status holds what a BMC reported, compared with spec; BMC discovery is not qualified on vendor hardware. |
 
@@ -63,7 +63,7 @@ namespace resolves by name. Nothing checks that reference yet.
 
 ## Where the records live
 
-Milo is the single home. All six kinds are namespaced objects in the
+Milo is the single home. All ten kinds are namespaced objects in the
 **provider project's** control plane, in the same namespace as the
 MachineCapacities they will back. No copy exists on the Fleet management
 cluster, and no controller syncs them anywhere.

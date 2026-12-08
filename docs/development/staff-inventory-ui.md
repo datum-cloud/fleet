@@ -477,7 +477,7 @@ additive contract and ordinary authorized corrections, including first reports
 on existing Devices. Immutable identity and claim binding remain intact.
 
 The existing `fleet.datumapis.com-inventory-manager` role inherits the viewer and
-adds create/update/patch for six kinds, project-wide. The UI uses
+adds create/update/patch for all ten kinds, project-wide. The UI uses
 SelfSubjectAccessReviews and the signed-in principal's API request, never group
 names or staff membership. The answer that enables a Create or Edit control is
 checked once per kind and verb, shared by every record of that kind, and reused

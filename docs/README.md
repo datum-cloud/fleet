@@ -9,8 +9,8 @@ recover after failures.
 
 The customer-facing machine service is **Bare Metal**, with alpha APIs at
 `metal.datumapis.com`. Fleet's physical infrastructure APIs use
-`fleet.datumapis.com`; the internal execution handoff between management and cells uses
-`coordination.fleet.datumapis.com`. See the
+`fleet.datumapis.com`; the internal execution handoff between
+management and cells uses `coordination.fleet.datumapis.com`. See the
 [API boundaries](architecture/README.md#api-boundaries) for resource ownership and the
 implementation status of each group.
 
