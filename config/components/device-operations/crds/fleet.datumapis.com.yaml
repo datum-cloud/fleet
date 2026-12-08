@@ -375,6 +375,19 @@ spec:
                 required:
                 - ref
                 - digest
+              bootstrapSecretRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                  digest:
+                    type: string
+                    pattern: ^sha256:[0-9a-f]{64}$
+                required:
+                - name
               bootInterface:
                 type: string
                 minLength: 1

@@ -10,6 +10,7 @@ import (
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
@@ -98,8 +99,8 @@ func TestCapacityCannotLeaveDisabledForInactiveDevice(t *testing.T) {
 	t.Run("caller without Device read learns nothing", func(t *testing.T) {
 		handler, device := fixture(t)
 		setLifecycle(t, handler, device, inventory.DeviceRetired)
-		handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, _, resource, _ string) error {
-			if resource == "devices" {
+		handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) error {
+			if attributes.Resource == "devices" {
 				return errors.New("get permission on devices is required")
 			}
 			return nil

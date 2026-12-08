@@ -179,6 +179,14 @@ func DeviceInstallationKind() Kind {
 		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceInstallation).Spec.BootInterface },
 		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			installation := admission.Operation.(*ops.DeviceInstallation)
+			if installation.Spec.BootstrapSecretRef != nil {
+				if installation.Spec.Bootstrap != nil {
+					return refuse(ReasonServiceInstallInputs, "an installation names a bootstrap Secret or a sealed payload, not both")
+				}
+				if !serviceInstallation(installation) {
+					return refuse(ReasonBootstrapUnsupported, "only a staff installation names a bootstrap Secret")
+				}
+			}
 			if serviceInstallation(installation) {
 				if refusal := checkServiceInstallation(ctx, admission); refusal != nil {
 					return refusal

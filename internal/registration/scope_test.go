@@ -9,6 +9,7 @@ import (
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -34,7 +35,7 @@ func TestUnmarkedCapacityIsNotGoverned(t *testing.T) {
 	handler := &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
 		t.Error("unmarked capacity resolved the provider project")
 		return Project{}, errors.New("unavailable")
-	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, string, string, string, string) error {
+	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, authorizationv1.ResourceAttributes) error {
 		t.Error("unmarked capacity was authorized against Devices")
 		return errors.New("unavailable")
 	}}

@@ -138,6 +138,32 @@ func TestServiceInstallation(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 	})
 
+	t.Run("a staff install that names a bootstrap Secret is stored and refused until Secrets are resolved", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		named := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) {
+			spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
+		})
+		pinned := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) {
+			spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init", Digest: imageDigest}
+		})
+		both := e.serviceInstallation(device, func(spec *ops.DeviceInstallationSpec) {
+			spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
+			spec.Bootstrap = &ops.SealedInput{Ref: "sealed-example", Digest: imageDigest}
+		})
+		e.settle(device.Name)
+		for _, operation := range []*ops.DeviceInstallation{named, pinned} {
+			if status := e.requirePhase(operation, ops.PhaseFailed, ReasonBootstrapUnsupported); status.Message != NoBootstrapSecretYet {
+				t.Fatalf("message = %q", status.Message)
+			}
+		}
+		if status := e.requirePhase(both, ops.PhaseFailed, ReasonServiceInstallInputs); status.Message != "an installation names a bootstrap Secret or a sealed payload, not both" {
+			t.Fatalf("message = %q", status.Message)
+		}
+		e.requireUntouched(device.Name, fence)
+	})
+
 	t.Run("an input outside the staff shape is refused before custody changes", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
@@ -389,8 +415,11 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 		mutate func(*ops.DeviceInstallationSpec)
 		reason string
 	}{
-		"the one shape":    {func(*ops.DeviceInstallationSpec) {}, ""},
-		"bootstrap data":   {func(s *ops.DeviceInstallationSpec) { s.Bootstrap = &ops.SealedInput{Ref: "seed", Digest: imageDigest} }, ReasonServiceInstallInputs},
+		"the one shape":  {func(*ops.DeviceInstallationSpec) {}, ""},
+		"bootstrap data": {func(s *ops.DeviceInstallationSpec) { s.Bootstrap = &ops.SealedInput{Ref: "seed", Digest: imageDigest} }, ReasonServiceInstallInputs},
+		"a bootstrap Secret": {func(s *ops.DeviceInstallationSpec) {
+			s.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
+		}, ReasonBootstrapUnsupported},
 		"virtual media":    {func(s *ops.DeviceInstallationSpec) { s.Delivery = ops.DeliveryInput{Method: ops.DeliveryVirtualMedia} }, ReasonServiceInstallInputs},
 		"a boot network":   {func(s *ops.DeviceInstallationSpec) { s.BootNetwork = &ops.BootNetworkInput{Address: "192.0.2.5"} }, ReasonServiceInstallInputs},
 		"no firmware mode": {func(s *ops.DeviceInstallationSpec) { s.Image.FirmwareModes = nil }, ReasonServiceInstallInputs},

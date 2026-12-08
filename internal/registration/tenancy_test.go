@@ -9,6 +9,7 @@ import (
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,9 +41,9 @@ func tripwire(t *testing.T, why string) client.Client {
 }
 
 // tripwireAuthorize fails the test if a SubjectAccessReview is attempted.
-func tripwireAuthorize(t *testing.T, why string) func(context.Context, Project, authenticationv1.UserInfo, string, string, string, string) error {
-	return func(_ context.Context, _ Project, _ authenticationv1.UserInfo, _, _, resource, _ string) error {
-		t.Errorf("%s: SubjectAccessReview for %s was attempted", why, resource)
+func tripwireAuthorize(t *testing.T, why string) func(context.Context, Project, authenticationv1.UserInfo, authorizationv1.ResourceAttributes) error {
+	return func(_ context.Context, _ Project, _ authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) error {
+		t.Errorf("%s: SubjectAccessReview for %s was attempted", why, attributes.Resource)
 		return context.Canceled
 	}
 }

@@ -63,6 +63,12 @@ spec:
       message: spec.creator must be the authenticated caller's username, and UID when it has one
     - expression: "request.operation != 'UPDATE' || object.spec.creator == oldObject.spec.creator"
       message: spec.creator cannot change
+    # The creator webhook's Secret review: an installation that names a
+    # bootstrap Secret needs get on every Secret in its namespace, asked with
+    # no resource name, so a grant on one Secret is not enough.
+    - expression: "request.operation != 'CREATE' || !has(object.spec.bootstrapSecretRef) || authorizer.group('').resource('secrets').namespace(request.namespace).check('get').allowed()"
+      messageExpression: "'the creator needs get on every Secret in namespace \"' + request.namespace + '\" to name one on an installation; a grant on one Secret is not enough; ask for Secret read across the project'"
+      reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -29,6 +29,7 @@ import (
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -71,9 +72,10 @@ type Handler struct {
 	// searched across all of it.
 	Projects []string
 	Resolve  func(context.Context, string) (Project, error)
-	// Authorize runs a SubjectAccessReview for the caller: verb, group,
-	// resource and object name.
-	Authorize func(ctx context.Context, project Project, actor authenticationv1.UserInfo, verb, group, resource, name string) error
+	// Authorize runs a SubjectAccessReview for the caller with the given
+	// attributes. It returns ErrAuthorizationUnavailable when the review
+	// cannot be made, and another error when the caller is not allowed.
+	Authorize func(ctx context.Context, project Project, actor authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) error
 	// Cleaning resolves a cleaning policy name to its digest. It returns
 	// capacity.ErrUnresolved for a name that does not resolve. Nil reads the
 	// policy in the request’s provider project and namespace.
@@ -240,10 +242,10 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 	if err != nil || !project.Identity.Valid() || project.Identity.RouteName != name {
 		return errors.New("provider project lifetime is unavailable")
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, "update", metal.GroupVersion.Group, "machinecapacities", next.Name); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("update", metal.GroupVersion, "machinecapacities", next.Name)); err != nil {
 		return err
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, "get", inventory.GroupVersion.Group, "devices", next.Spec.DeviceRef.Name); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", next.Spec.DeviceRef.Name)); err != nil {
 		return err
 	}
 	device := &inventory.Device{}
@@ -321,10 +323,10 @@ func (handler *Handler) evaluateDelete(ctx context.Context, name string, request
 	if err != nil || !project.Identity.Valid() || project.Identity.RouteName != name {
 		return errors.New("provider project lifetime is unavailable")
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, "delete", metal.GroupVersion.Group, "machinecapacities", registered.Name); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("delete", metal.GroupVersion, "machinecapacities", registered.Name)); err != nil {
 		return err
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, "get", inventory.GroupVersion.Group, "devices", registered.Spec.DeviceRef.Name); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", registered.Spec.DeviceRef.Name)); err != nil {
 		return err
 	}
 	device := &inventory.Device{}
@@ -407,10 +409,10 @@ func (handler *Handler) evaluate(ctx context.Context, name string, request admis
 	}
 	// Authorize before reading the Device so an unauthorized caller cannot
 	// learn whether it exists.
-	if err := handler.Authorize(ctx, project, request.UserInfo, "create", metal.GroupVersion.Group, "machinecapacities", ""); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("create", metal.GroupVersion, "machinecapacities", "")); err != nil {
 		return err
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, "get", inventory.GroupVersion.Group, "devices", capacity.Spec.DeviceRef.Name); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", capacity.Spec.DeviceRef.Name)); err != nil {
 		return err
 	}
 	device := &inventory.Device{}
