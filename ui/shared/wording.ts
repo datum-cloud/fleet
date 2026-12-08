@@ -26,7 +26,10 @@ export interface StageWords {
   customer: null;
 }
 
-/** The nine stages in lifecycle order. A server is in exactly one. */
+/**
+ * The nine stages in lifecycle order. A server is in exactly one. The server
+ * summary API (fleet#395) names the same stages; keep the two lists in step.
+ */
 export const STAGES: readonly StageWords[] = [
   { key: 'planned', staff: 'Planned', means: 'A planned slot exists; no hardware is recorded.', customer: null },
   { key: 'received', staff: 'Received', means: 'A device with a serial or system UUID is recorded.', customer: null },
@@ -38,8 +41,6 @@ export const STAGES: readonly StageWords[] = [
   { key: 'releasing', staff: 'Releasing', means: 'The server is being taken back and wiped.', customer: null },
   { key: 'retired', staff: 'Retired', means: 'The device is retired.', customer: null },
 ];
-
-export const STAGE_WORD: Record<StageKey, string> = Object.fromEntries(STAGES.map((s) => [s.key, s.staff])) as Record<StageKey, string>;
 
 // ---- Server health: separate from the stage ----
 
