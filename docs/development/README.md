@@ -703,8 +703,11 @@ reserved and has no writer.
 No metal role grants inventory access.
 
 The staff portal plugin's Inventory tab pages through the nine kinds with Go
-types and shows physical relationships and components. Multiple historical bindings remain ambiguous rather than being
-resolved by edit time. The primary workflow is [manual entry and review](../operations/physical-inventory.md#manually-record-a-small-installation)
+types and shows physical relationships and components. Authorized staff can
+also create Facility, Rack, Device, Cable and DeviceClaim records and edit
+their display names; see the [staff inventory UI](staff-inventory-ui.md). Multiple
+historical bindings remain ambiguous rather than being resolved by edit time.
+The primary workflow is [manual entry and review](../operations/physical-inventory.md#manually-record-a-small-installation)
 through the existing Flux writer. Fleet reads no external inventory source; a
 separate writer that copies records in uses the same API and validation. Unit
 tests run API-server validation offline, including pruning of retired fields,
