@@ -238,6 +238,59 @@ func TestOfferingStatusListsTheProjectsReservationsReach(t *testing.T) {
 	}
 }
 
+func TestCatalogDeliveryWaitsForCurrentOfferingAccess(t *testing.T) {
+	ctx := context.Background()
+	provider := reservedCatalog(t, consumerA.RouteName, assigned("grant", "dedicated", consumerA.RouteName, []string{"small"}))
+	runtime, consumer := engaged(t, consumerA)
+	projects := lookup{"consumer-a": runtime}
+	publishFor(t, provider, consumer, consumerA)
+	check := func(status metav1.ConditionStatus, reason string) {
+		t.Helper()
+		assertAssignment(t, reconcileAssignment(t, provider, projects, "grant"), providerv1.ConditionPublished, status, reason)
+		grants := reconcileOffering(t, provider, projects, "dedicated").Status.Reservations
+		if len(grants) != 1 || grants[0].Published != status || grants[0].Reason != reason {
+			t.Fatalf("reservation delivery = %+v; want %s/%s", grants, status, reason)
+		}
+	}
+	check(metav1.ConditionTrue, reasonPublished)
+	key := client.ObjectKey{Name: "dedicated"}
+	offered := &providerv1.MachineOffering{}
+	if err := provider.Get(ctx, key, offered); err != nil {
+		t.Fatal(err)
+	}
+	offered.Generation++
+	if err := provider.Update(ctx, offered); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionFalse, reasonPublicationPending)
+	publishFor(t, provider, consumer, consumerA)
+	check(metav1.ConditionTrue, reasonPublished)
+	if err := provider.Get(ctx, key, offered); err != nil {
+		t.Fatal(err)
+	}
+	offered.Generation++
+	offered.Spec.Access.PowerControl = !offered.Spec.Access.PowerControl
+	if err := provider.Update(ctx, offered); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionFalse, reasonPublicationPending)
+	class := &fleetv1.MachineClass{}
+	if err := consumer.Get(ctx, key, class); err != nil {
+		t.Fatal(err)
+	}
+	revision, err := publicationRevision(catalogProvider, offered, *class.Status.ResolvedClass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	class.Status.EvaluatedRevision = revision
+	if err := consumer.Status().Update(ctx, class); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionFalse, reasonPublicationPending)
+	publishFor(t, provider, consumer, consumerA)
+	check(metav1.ConditionTrue, reasonPublished)
+}
+
 // An unreadable catalog is Unknown, never Published, and unreadable
 // reservations write nothing and are retried.
 func TestOfferingStatusIsUnknownWithoutEvidence(t *testing.T) {

@@ -297,6 +297,14 @@ func delivered(ctx context.Context, provider client.Client, providerProject cont
 	if !sourceResolved(class) || (contribution.Custom && !class.Status.ResolvedClass.ProfilePolicy.CustomProfiles.Enabled) {
 		return deliveryPending, nil
 	}
+	resolved := class.Status.ResolvedClass
+	revision, err := publicationRevision(providerProject, offered, *resolved)
+	if err != nil {
+		return deliveryPending, err
+	}
+	if revision != class.Status.EvaluatedRevision || !reflect.DeepEqual(resolved.Access, offered.Spec.Access) {
+		return deliveryPending, nil
+	}
 	listed := map[string]bool{}
 	for _, profile := range class.Status.ResolvedClass.ProfilePolicy.AllowedProfiles {
 		listed[profile.Name] = true
