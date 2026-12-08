@@ -327,7 +327,7 @@ func (c BurnInConfig) validate(served bool) error {
 	case !ValidSecret(c.Report.Token):
 		return errors.New("httpsboot: the burn-in config report token is not 64 lowercase hex characters")
 	case c.Report.Expires != "":
-		return errors.New("httpsboot: the burn-in config report names no expiry")
+		return errors.New("httpsboot: the burn-in config report carries no expiry")
 	}
 	report, err := url.Parse(c.Report.URL)
 	if !plainHTTPS(c.Report.URL) || strings.Contains(c.Report.URL, "%") || err != nil || report.Scheme != "https" || report.Port() != "" || report.RawQuery != "" || report.Fragment != "" || report.User != nil {
