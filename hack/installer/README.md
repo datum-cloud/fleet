@@ -59,7 +59,14 @@ hack/installer/build-installer /tmp/root.pem /tmp/installer   # builds twice, co
 
 `/init` loads every driver the hardware asks for, brings up only the NIC
 whose permanent MAC is `fleet.mac`, takes a DHCP lease, and runs
-`fleet-install run`. In order, and before anything is written:
+`fleet-install run`. `udhcpc` stays in the background and renews the lease
+for the whole install. Its hook keeps the first address and route, since
+the endpoint pins the window to that source; a renewal only refreshes the
+resolvers, and never to an empty list. A lease that is lost, or renewed to
+another address, is marked in `/run/fleet-dhcp/lost` with the address left
+in place, and `fleet-install` refuses with `dhcp-lease-lost` before the
+download, before each resume, and before the write.
+`hack/installer/test-udhcpc-hook` tests the hook. In order, and before anything is written:
 
 1. Fetch `config.json` once, trusting only the baked boot root, and decode
    it strictly. Post `started`. Every status goes out under the baked root.
@@ -76,6 +83,12 @@ whose permanent MAC is `fleet.mac`, takes a DHCP lease, and runs
    memory and the image fits the disk. Download the image into a tmpfs
    sized for it, from the public mirror with the system CA bundle and no
    transfer compression, and refuse unless its sha256 equals the digest.
+   An image host that is a name is refused with `image-dns-no-resolver`
+   before any request when `/etc/resolv.conf` lists no nameserver. A body
+   cut short is resumed with `Range` from the URL the first request ended
+   at, up to 8 requests in all, 2 to 30 seconds apart, inside the 30-minute
+   download budget; see
+   [installer failure codes](../../docs/operations/https-install.md#installer-failure-codes).
 7. Refuse if the target or one of its partitions is a member of something
    larger (any `*_member` type such as `LVM2_member`, `linux_raid_member`,
    `zfs_member`, `isw_raid_member`, `ddf_raid_member`, and

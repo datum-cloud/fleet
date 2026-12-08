@@ -482,6 +482,45 @@ and drops its journal. A site that follows a branch is rolled by every
 build of it, with nothing that holds the roll back for a running install:
 see [a build published during an operation](#a-build-published-during-an-operation).
 
+### Installer failure codes
+
+The installer posts one code with `failed`, and the `Failed` message reads
+`the installer failed before writing the disk: <code>`. The full error,
+which may hold URLs, is printed only on the server's console. The codes
+for the image download:
+
+| Code | What failed | Where to look |
+| --- | --- | --- |
+| `image-dns-no-resolver` | The image host is a name and the boot DHCP lease carried no DNS servers, so `/etc/resolv.conf` is empty. Refused before any request | The boot network's DHCP options |
+| `image-dns-failed` | A resolver was configured and the lookup failed | Outbound DNS from the boot network |
+| `image-connect-failed` | No TCP connection to the image host or a redirect target | Outbound HTTPS from the boot network |
+| `image-tls-failed` | The TLS handshake failed, including a certificate the system CA bundle does not trust | An intercepting proxy, or the mirror's certificate |
+| `image-redirect-refused` | A redirect to a non-https URL, or more than 5 | The image URL |
+| `image-request-failed` | The connection was made and dropped before an answer | The mirror, or a middlebox on the path |
+| `image-http-status` | The mirror answered something other than 200, or a resume was refused for good | The image URL |
+| `image-body-cut-first-quarter`, `-second-`, `-third-`, `-fourth-quarter` | The body kept being cut short after every resume; the quarter is how far the furthest attempt got | The path to the mirror, or a middlebox that cuts long transfers |
+| `image-source-changed` | A resume came back as another object: another length, another `ETag` or `Last-Modified`, or a range not asked for | The mirror replaced the image mid-download |
+| `image-stage-failed` | The image could not be written to, or read back from, its RAM staging file | The installer's console |
+| `image-digest-mismatch` | The whole staged image is not the pinned SHA-256 | The image reference |
+| `image-size-unknown`, `image-too-large`, `insufficient-memory` | Unchanged | |
+| `dhcp-lease-lost` | The boot NIC's lease was lost or renewed to another address, before the write | The DHCP server or relay's renewals |
+
+A body cut short is resumed with a `Range` request, sent to the URL the
+first request ended at after its redirects, so it reaches the server whose
+validators were kept. Up to 8 requests go out in all, 2, 4, 8, 16 and then
+30 seconds apart, inside the image client's 30-minute budget, which an
+uninterrupted download had before. A resume names the first answer's strong
+`ETag`, or a `Last-Modified` that counts as strong, in `If-Range`. A `206` is
+taken only for exactly the remaining bytes of the same length; a `200`, from
+a server that ignores the range or whose object changed, restarts from the
+first byte at the same length. Only the size and SHA-256 of the whole staged
+file decide whether it is kept.
+
+Each code passes the status contract's `[a-z-]{1,32}` check, which is the
+only check the endpoint and the site make, so an older endpoint or site
+passes a new code through unchanged. The site already refuses an installer
+whose digest is not the one its build was published with.
+
 ## Configuring a site
 
 A hardware site with none of the settings below runs exactly as before and
@@ -562,6 +601,14 @@ the removed `--config-file` flag stops and names the flag; see
 Before the first install on a server, turn Secure Boot off. The worker
 enrolls the boot root and powers the server off
 [itself](#preparing-the-server).
+
+The boot network must give the installer what a download needs. Its DHCP
+must hand out DNS servers when the image URL names a host, and keep
+renewing the lease for the length of an install; the installer keeps its
+first address and fails with `dhcp-lease-lost` if the lease goes. The site
+must let the boot network send DNS and outbound HTTPS to the image host and
+to every host it redirects to. See
+[installer failure codes](#installer-failure-codes).
 
 ## The boot endpoint
 
