@@ -138,6 +138,8 @@ export interface ServerStateView {
   operation?: string;
   /** When the summary was computed. */
   computedAt?: string;
+  /** Fleet's summary was read and is fresh. False when it is missing, unreadable or stale: nothing here then says the server is idle. */
+  current: boolean;
 }
 
 /**
@@ -179,7 +181,7 @@ export function serverState(
   { missing = 'none', projectLabel, now = Date.now() }: { missing?: MissingSummary; projectLabel?: (project: string) => string; now?: number } = {}
 ): ServerStateView {
   const summary = status?.status;
-  if (!summary) return { stageLabel: '—', health: 'Unknown', label: HEALTH_LABEL.Unknown, tone: HEALTH_TONE.Unknown, reason: MISSING[missing], raw: [] };
+  if (!summary) return { stageLabel: '—', health: 'Unknown', label: HEALTH_LABEL.Unknown, tone: HEALTH_TONE.Unknown, reason: MISSING[missing], raw: [], current: false };
   let reason = summary.summary || `${STAGE_LABEL[summary.stage] ?? summary.stage}.`;
   if (projectLabel) {
     const projects = [summary.heldBy.project, summary.reservedFor?.kind === 'Project' ? summary.reservedFor.name : undefined].filter((p): p is string => !!p);
@@ -203,6 +205,7 @@ export function serverState(
     ...(summary.heldBy.allocationPhase && { allocationPhase: summary.heldBy.allocationPhase }),
     ...(summary.operation && { operation: `${summary.operation.kind} ${summary.operation.name}` }),
     computedAt: summary.computedAt,
+    current: true,
   };
   const age = now - Date.parse(summary.computedAt);
   if (!(age <= SUMMARY_MAX_AGE_MS)) {
@@ -214,6 +217,7 @@ export function serverState(
       reason: Number.isFinite(age) ? `Fleet last summarised this server ${ageWords(age)} ago, so its state now is not known.` : 'Fleet’s summary of this server has no computed time.',
       next: undefined,
       raw: [`Last summary: ${reason}`, ...raw],
+      current: false,
     };
   }
   return view;
