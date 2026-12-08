@@ -185,11 +185,10 @@ func TestReservationChangesRequestTheProjectsTheyMove(t *testing.T) {
 	}
 }
 
-func reconcileOffering(t *testing.T, provider client.Client, projects lookup, name string) *providerv1.MachineOffering {
+func reconcileOffering(t *testing.T, provider client.Client, projects lookup, name string, expected ...error) *providerv1.MachineOffering {
 	t.Helper()
-	if _, err := (OfferingStatus{Projects: projects, Provider: provider, ProviderProject: catalogProvider}).Reconcile(context.Background(), OfferingRequest{Name: name}); err != nil {
-		t.Fatal(err)
-	}
+	_, err := (OfferingStatus{Projects: projects, Provider: provider, ProviderProject: catalogProvider}).Reconcile(context.Background(), OfferingRequest{Name: name})
+	checkReconcileError(t, err, expected)
 	current := &providerv1.MachineOffering{}
 	if err := provider.Get(context.Background(), client.ObjectKey{Name: name}, current); err != nil {
 		t.Fatal(err)
@@ -301,7 +300,7 @@ func TestOfferingStatusIsUnknownWithoutEvidence(t *testing.T) {
 	}}).Build()
 	a, _ := engaged(t, consumerA)
 	a.Binding.Client = refused
-	got := reconcileOffering(t, provider, lookup{"consumer-a": a}, "dedicated")
+	got := reconcileOffering(t, provider, lookup{"consumer-a": a}, "dedicated", unreadable)
 	if want := []providerv1.ReservationGrant{{Project: "consumer-a", Published: metav1.ConditionUnknown, Reason: reasonDeliveryUnknown}}; !reflect.DeepEqual(got.Status.Reservations, want) {
 		t.Fatalf("status = %+v", got.Status)
 	}

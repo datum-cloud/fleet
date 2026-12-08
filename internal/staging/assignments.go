@@ -171,15 +171,15 @@ func (r AssignmentStatus) Reconcile(ctx context.Context, request AssignmentReque
 	} else if err != nil {
 		return reconcile.Result{}, err
 	}
-	status := r.evaluate(ctx, assignment)
+	status, err := r.evaluate(ctx, assignment)
 	if assignmentStatusEqual(assignment.Status, status) {
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, err
 	}
 	assignment.Status = status
-	return reconcile.Result{}, r.Provider.Status().Update(ctx, assignment)
+	return reconcile.Result{}, errors.Join(err, r.Provider.Status().Update(ctx, assignment))
 }
 
-func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.MachineOfferingAssignment) providerv1.MachineOfferingAssignmentStatus {
+func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.MachineOfferingAssignment) (providerv1.MachineOfferingAssignmentStatus, error) {
 	status := providerv1.MachineOfferingAssignmentStatus{ObservedGeneration: assignment.Generation, Conditions: append([]metav1.Condition(nil), assignment.Status.Conditions...)}
 	set := func(kind string, value metav1.ConditionStatus, reason, message string) {
 		apiMeta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: kind, Status: value, ObservedGeneration: assignment.Generation, Reason: reason, Message: message})
@@ -193,7 +193,7 @@ func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.M
 		set(providerv1.ConditionRevoked, metav1.ConditionUnknown, "OfferingUnreadable", message)
 		set(providerv1.ConditionPublished, metav1.ConditionUnknown, "OfferingUnreadable", message)
 		status.Delivery = assignment.Status.Delivery
-		return status
+		return status, err
 	}
 
 	switch missing := unofferedProfiles(offered, assignment); {
@@ -232,18 +232,20 @@ func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.M
 	switch {
 	case revoked:
 		set(providerv1.ConditionPublished, metav1.ConditionFalse, "Revoked", "The assignment contributes no access, so it publishes nothing.")
-		return status
+		return status, nil
 	case len(audience) == 0:
 		set(providerv1.ConditionPublished, metav1.ConditionFalse, providerv1.ReasonNoEligibleProjects, "No engaged consumer project is in the assignment's audience.")
-		return status
+		return status, nil
 	}
 	var unknown, conflicted, pending []string
+	var retry error
 	for _, runtime := range audience {
 		result, err := delivered(ctx, r.Provider, r.ProviderProject, runtime, offered, contribution)
 		name := string(runtime.Binding.ClusterName)
 		switch {
 		case err != nil:
 			unknown = append(unknown, name)
+			retry = errors.Join(retry, err)
 		case result == deliveryConflict:
 			conflicted = append(conflicted, name)
 		case result == deliveryPending:
@@ -262,7 +264,7 @@ func (r AssignmentStatus) evaluate(ctx context.Context, assignment *providerv1.M
 	default:
 		set(providerv1.ConditionPublished, metav1.ConditionTrue, "Published", "Every eligible project holds the granted class and profiles.")
 	}
-	return status
+	return status, retry
 }
 
 type deliveryResult int
