@@ -255,7 +255,7 @@ type InstallConfig struct {
 	// Bootstrap is the sealed user-data for the installed OS's seed. The
 	// endpoint refuses an open whose bootstrap digest does not match. The
 	// worker sends it for an installation that names a bootstrap Secret and
-	// never stores it; no installer writes it yet.
+	// never stores it; the installer writes it to the seed.
 	Bootstrap *BootstrapConfig `json:"bootstrap,omitempty"`
 }
 

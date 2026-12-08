@@ -61,7 +61,7 @@ type seedFile struct {
 // NoCloud seed that names the host and brings up the boot NIC with DHCP,
 // the datasource file that limits cloud-init to that seed, and the
 // first-boot report with its config.
-func seedFiles(config httpsboot.InstallConfig, bootMAC string) ([]seedFile, error) {
+func seedFiles(config httpsboot.InstallConfig, bootMAC string, userData []byte) ([]seedFile, error) {
 	if !httpsboot.ValidHostname(config.Hostname) {
 		return nil, errors.New("the config's hostname is not a valid hostname")
 	}
@@ -74,11 +74,13 @@ func seedFiles(config httpsboot.InstallConfig, bootMAC string) ([]seedFile, erro
 	if config.Hostname != "" {
 		metaData += fmt.Sprintf("local-hostname: %q\n", config.Hostname)
 	}
-	userData := "#cloud-config\n{}\n"
+	if userData == nil {
+		userData = []byte(defaultUserData)
+	}
 	networkConfig := fmt.Sprintf("version: 2\nethernets:\n  boot:\n    match:\n      macaddress: %q\n    dhcp4: true\n", bootMAC)
 	return []seedFile{
 		{path.Join(seedDir, "meta-data"), 0o644, []byte(metaData)},
-		{path.Join(seedDir, "user-data"), 0o600, []byte(userData)},
+		{userDataPath, 0o600, userData},
 		{path.Join(seedDir, "network-config"), 0o644, []byte(networkConfig)},
 		{datasourcePath, 0o644, []byte(datasourceConfig)},
 		{reportConfigPath, 0o600, append(report, '\n')},
@@ -88,7 +90,7 @@ func seedFiles(config httpsboot.InstallConfig, bootMAC string) ([]seedFile, erro
 }
 
 // mountRoot mounts the installed root partition at TargetDir.
-func (in *Installer) mountRoot(ctx context.Context, target disk, image stagedImage) error {
+func (in *Installer) mountRoot(ctx context.Context, target disk, image stagedImage, options ...string) error {
 	if err := in.reverify(target); err != nil {
 		return err
 	}
@@ -96,7 +98,8 @@ func (in *Installer) mountRoot(ctx context.Context, target disk, image stagedIma
 		return refuse(CodeSeed, err)
 	}
 	device := "/dev/" + target.PartitionName(image.Layout.Root.Number)
-	if _, err := in.Run.Run(ctx, "mount", "-t", "ext4", device, in.TargetDir); err != nil {
+	args := append(append([]string{"-t", "ext4"}, options...), device, in.TargetDir)
+	if _, err := in.Run.Run(ctx, "mount", args...); err != nil {
 		return refuse(CodeSeed, err)
 	}
 	in.rootMounted = true
@@ -113,8 +116,8 @@ func (in *Installer) unmountRoot(ctx context.Context) error {
 
 // seed mounts the installed root partition and adds the seed files and
 // the enabled report unit.
-func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, bootMAC string, target disk, image stagedImage) (err error) {
-	files, err := seedFiles(config, bootMAC)
+func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, bootMAC string, userData []byte, target disk, image stagedImage) (err error) {
+	files, err := seedFiles(config, bootMAC, userData)
 	if err != nil {
 		return refuse(CodeSeed, err)
 	}
@@ -134,6 +137,12 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 	if _, err := root.Stat("etc/debian_version"); err != nil {
 		return refuse(CodeSeed, fmt.Errorf("the installed root has no /etc/debian_version: %w", err))
 	}
+	if userData != nil {
+		if _, err := root.Stat(cloudInitPath); err != nil {
+			return refuse(CodeBootstrapNoCloudInit, fmt.Errorf("the installed root has no /%s: %w", cloudInitPath, err))
+		}
+	}
+	in.bootstrapSeeded = userData != nil
 	for _, f := range files {
 		if err := root.MkdirAll(path.Dir(f.name), 0o755); err != nil {
 			return refuse(CodeSeed, err)
@@ -163,7 +172,8 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 }
 
 // removeReport deletes the report config, which holds the token, and the
-// unit's enabling link from the mounted root, and confirms both are gone.
+// unit's enabling link from the mounted root, confirms both are gone, and
+// replaces user-data with the empty default when it holds bootstrap data.
 func (in *Installer) removeReport() error {
 	root, err := os.OpenRoot(in.TargetDir)
 	if err != nil {
@@ -180,6 +190,9 @@ func (in *Installer) removeReport() error {
 		if _, err := root.Lstat(name); !os.IsNotExist(err) {
 			return fmt.Errorf("%s is still present: %v", name, err)
 		}
+	}
+	if in.bootstrapSeeded {
+		return clearUserData(root)
 	}
 	return nil
 }
