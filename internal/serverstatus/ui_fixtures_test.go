@@ -1,0 +1,115 @@
+package serverstatus
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files from the projector")
+
+// uiFixtures is where the staff UI keeps the preview's records and the
+// summaries derived from them.
+var uiFixtures = filepath.Join("..", "..", "ui", "provider", "src", "lib", "server-status-fixtures")
+
+// TestUIFixtures derives the staff UI preview's server summaries with the
+// projector's own Inputs and Derive, so the preview shows what Fleet would
+// write for its records and no UI code computes a verdict. inputs.json is
+// written by the UI's server-status-fixtures.test.ts; summaries.json is the
+// result the preview serves. Run with -update after changing either side.
+func TestUIFixtures(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(uiFixtures, "inputs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in struct {
+		Now        time.Time
+		Namespaces []struct {
+			Namespace   string
+			Devices     []inventory.Device
+			Capacities  []metal.MachineCapacity
+			Allocations []metal.MachineAllocation
+		}
+	}
+	if err := json.Unmarshal(data, &in); err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Namespaces) == 0 {
+		t.Fatal("inputs.json lists no namespaces")
+	}
+	out := ops.ServerStatusList{TypeMeta: metav1.TypeMeta{APIVersion: ops.GroupVersion.String(), Kind: "ServerStatusList"}}
+	for _, ns := range in.Namespaces {
+		reader := &listReader{devices: ns.Devices, capacities: ns.Capacities, allocations: ns.Allocations}
+		p := &Projector{Reader: reader, Namespace: ns.Namespace, Now: func() time.Time { return in.Now }}
+		inputs, err := p.Inputs(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, server := range inputs {
+			status := Derive(server)
+			status.StageSince = &status.ComputedAt
+			out.Items = append(out.Items, ops.ServerStatus{
+				TypeMeta:   metav1.TypeMeta{APIVersion: ops.GroupVersion.String(), Kind: "ServerStatus"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Namespace, Name: server.Name, Labels: map[string]string{ManagedByLabel: ManagedByValue}},
+				Status:     status,
+			})
+		}
+	}
+	got, err := json.MarshalIndent(out, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	path := filepath.Join(uiFixtures, "summaries.json")
+	if *update {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("%s is out of date: run go test ./internal/serverstatus -run TestUIFixtures -update", path)
+	}
+}
+
+// listReader serves the projector's lists from memory, in one namespace.
+type listReader struct {
+	devices     []inventory.Device
+	capacities  []metal.MachineCapacity
+	allocations []metal.MachineAllocation
+}
+
+func (r *listReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return fmt.Errorf("the projector only lists")
+}
+
+func (r *listReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	switch list := list.(type) {
+	case *inventory.DeviceList:
+		list.Items = r.devices
+	case *metal.MachineCapacityList:
+		list.Items = r.capacities
+	case *metal.MachineAllocationList:
+		list.Items = r.allocations
+	case *ops.DeviceCustodyList, *ops.ServerStatusList:
+	default:
+		return fmt.Errorf("unexpected list %T", list)
+	}
+	return nil
+}
