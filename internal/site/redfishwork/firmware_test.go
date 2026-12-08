@@ -38,8 +38,10 @@ const (
 // applies the pending values, reports again and rebuilds BootOptions,
 // listing the HTTP boot option only when the setting is on. A power on into
 // firmware setup consumes the override and reports nothing. A power off
-// before a report stops it. Every field is read and written under the
-// diagBMC's lock.
+// before a report stops it. The self tests advance one step per read of the
+// BootOptions, which every round of a wait makes, while the server is on,
+// not with time, so what a wait sees does not depend on how fast the
+// machine runs. Every field is read and written under the diagBMC's lock.
 type fakeFirmware struct {
 	current, pending map[string]json.RawMessage
 	// option is whether the last applying power-on self test listed the
@@ -75,13 +77,17 @@ type fakeFirmware struct {
 	// stall report and leave it pending. optionFirst lists the HTTP boot
 	// option at the first report, before the setting reads applied.
 	silent, discard, stall, optionFirst bool
-	// reportDelay is how long after a power on the BIOS first reports; it
-	// applies at twice that.
-	reportDelay time.Duration
-	// outage makes the BMC unreachable for that long from reportDelay after
-	// a power on, as when it restarts itself.
-	outage time.Duration
-	down   bool
+	// reportAfter is the read of the BootOptions after a power on at which
+	// the BIOS first reports; it applies at twice that.
+	reportAfter int
+	// outage makes the BMC answer that many requests with 503 from the
+	// first report, as when it restarts itself. down is set while it does,
+	// and downFor counts the requests left.
+	outage  int
+	down    bool
+	downFor int
+	// selfTest is the power on in progress, as post set it up.
+	selfTest selfTest
 	// boot counts power ons, so a report scheduled for an earlier one is
 	// dropped.
 	boot int
@@ -102,7 +108,7 @@ func readFixture(t *testing.T, name string) []byte {
 
 func newFakeFirmware(t *testing.T) *fakeFirmware {
 	current := map[string]json.RawMessage{"NWSK000": json.RawMessage(`"NWSK000Enabled"`), "NWSK001": json.RawMessage(`"NWSK001Enabled"`), fwAttribute: json.RawMessage(fwDisabled)}
-	return &fakeFirmware{current: current, pending: clone(current), etag: 100, biosETag: 1, reportDelay: 20 * time.Millisecond, registry: readFixture(t, "ami-bios-registry-network-stack.json")}
+	return &fakeFirmware{current: current, pending: clone(current), etag: 100, biosETag: 1, reportAfter: 2, registry: readFixture(t, "ami-bios-registry-network-stack.json")}
 }
 
 func clone(m map[string]json.RawMessage) map[string]json.RawMessage {
@@ -130,27 +136,44 @@ func (f *fakeFirmware) post(d *diagBMC) {
 	if f.onPost != nil {
 		f.onPost()
 	}
-	if f.outage > 0 {
-		f.later(d, boot, f.reportDelay, func() {
-			f.down = true
-			time.AfterFunc(f.outage, func() {
-				d.mu.Lock()
-				f.down = false
-				d.mu.Unlock()
-			})
-		})
-	}
-	if setup || f.silent {
+	f.selfTest = selfTest{boot: boot, report: f.reportAfter, outage: f.outage, silent: setup || f.silent}
+}
+
+// selfTest is one power on's script: the read of the BootOptions at which
+// the BIOS reports, the outage that starts there, and whether it reports at
+// all.
+type selfTest struct {
+	boot, reads, report, outage int
+	silent                      bool
+}
+
+// tick advances the power on in progress by one read of the BootOptions. A
+// server that is off, or on from another power on, advances nothing. The
+// caller holds the lock.
+func (f *fakeFirmware) tick(d *diagBMC) {
+	run := &f.selfTest
+	if run.boot == 0 || run.boot != f.boot {
 		return
 	}
-	f.later(d, boot, f.reportDelay, func() {
+	d.lab.mu.Lock()
+	on := d.power == "On"
+	d.lab.mu.Unlock()
+	if !on {
+		return
+	}
+	run.reads++
+	if run.outage > 0 && run.reads == run.report {
+		f.down, f.downFor = true, run.outage
+	}
+	switch {
+	case run.silent:
+	case run.reads == run.report:
 		f.reports++
 		f.biosETag++
 		if f.optionFirst {
 			f.option = true
 		}
-	})
-	f.later(d, boot, 2*f.reportDelay, func() {
+	case run.reads == 2*run.report:
 		f.reports++
 		f.biosETag++
 		if f.stall {
@@ -169,22 +192,18 @@ func (f *fakeFirmware) post(d *diagBMC) {
 		if f.onApply != nil {
 			f.onApply()
 		}
-	})
+	}
 }
 
-// later runs step, under the lock, after delay, if the server is still on
-// from the same power on.
-func (f *fakeFirmware) later(d *diagBMC, boot int, delay time.Duration, step func()) {
-	time.AfterFunc(delay, func() {
-		d.lab.mu.Lock()
-		on := d.power == "On"
-		d.lab.mu.Unlock()
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if on && f.boot == boot {
-			step()
-		}
-	})
+// finish runs the power on in progress to its end, as the reads of a worker
+// that stopped watching it would have.
+func (f *fakeFirmware) finish(d *diagBMC) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for range 2 * f.selfTest.report {
+		f.tick(d)
+	}
+	f.down, f.downFor = false, 0
 }
 
 // system adds the Bios and BootOptions links and the override targets the
@@ -202,7 +221,15 @@ func (f *fakeFirmware) system(doc, boot map[string]any) {
 func (f *fakeFirmware) serve(d *diagBMC, w http.ResponseWriter, r *http.Request) bool {
 	p := strings.TrimSuffix(r.URL.Path, "/")
 	d.mu.Lock()
+	if r.Method == http.MethodGet && p == systemPath+"/BootOptions" {
+		f.tick(d)
+	}
 	down := f.down
+	if down && f.downFor > 0 {
+		if f.downFor--; f.downFor == 0 {
+			f.down = false
+		}
+	}
 	d.mu.Unlock()
 	if down {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -316,8 +343,16 @@ func newFirmwareRun(t *testing.T) (*installRun, *fakeFirmware) {
 	r.bmc.fw = fw
 	r.worker.FirmwareApply = 2 * time.Second
 	r.worker.ShutdownWait = 20 * time.Millisecond
+	r.clock = stepClock(firmwareTick)
+	r.worker.Now = r.clock
+	r.restartSite()
 	return r, fw
 }
+
+// firmwareTick is how far the firmware tests' clock moves at each reading:
+// the 2-second wait passes after about 200 polls and a 300ms one after 30,
+// however slowly the machine runs. The journal is stamped on the same clock.
+const firmwareTick = 10 * time.Millisecond
 
 func TestHTTPSInstallPreparesTheFirmware(t *testing.T) {
 	r, fw := newFirmwareRun(t)
@@ -364,7 +399,10 @@ func TestHTTPSInstallCyclesForAnIncompleteCertificate(t *testing.T) {
 		t.Fatalf("%+v", result)
 	}
 	_, _, posts, writes := fw.state(r.bmc.diagBMC)
-	if posts != 3 || writes != 0 || fw.incomplete {
+	r.bmc.mu.Lock()
+	incomplete := fw.incomplete
+	r.bmc.mu.Unlock()
+	if posts != 3 || writes != 0 || incomplete {
 		t.Fatalf("%d power ons, %d BIOS writes", posts, writes)
 	}
 	if result.Message != "It powered the server on once with no boot override for its firmware to apply the setting, and off again, before the install" {
@@ -477,7 +515,7 @@ func TestHTTPSInstallFirmwareNotReady(t *testing.T) {
 	}{
 		"the BIOS reported nothing": {func(f *fakeFirmware) { f.silent = true },
 			after + "its BIOS reported nothing to the BMC: " + setting + " is still pending, not applied"},
-		"the BIOS reported nothing and the BMC was down": {func(f *fakeFirmware) { f.silent, f.outage = true, 60*time.Millisecond },
+		"the BIOS reported nothing and the BMC was down": {func(f *fakeFirmware) { f.silent, f.outage = true, 6 },
 			after + "its BIOS reported nothing to the BMC: " + setting + " is still pending, not applied; the BMC could not be read in "},
 		"the BIOS reported and left the write pending": {func(f *fakeFirmware) { f.stall = true },
 			after + "its BIOS reported to the BMC while " + setting + " stayed pending, not applied"},
@@ -794,7 +832,7 @@ func TestApplyWatch(t *testing.T) {
 // is left on until it does.
 func TestHTTPSInstallWaitsForTheSettingNotOnlyTheOption(t *testing.T) {
 	r, fw := newFirmwareRun(t)
-	fw.optionFirst, fw.reportDelay = true, 50*time.Millisecond
+	fw.optionFirst = true
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("%+v", result)
@@ -808,7 +846,7 @@ func TestHTTPSInstallWaitsForTheSettingNotOnlyTheOption(t *testing.T) {
 // read again until the firmware is ready.
 func TestHTTPSInstallFirmwareWaitOutlastsABMCOutage(t *testing.T) {
 	r, fw := newFirmwareRun(t)
-	fw.reportDelay, fw.outage = 40*time.Millisecond, 100*time.Millisecond
+	fw.outage = 6
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("%+v", result)
@@ -825,9 +863,12 @@ func TestFakeFirmwareSetupBootAppliesNothing(t *testing.T) {
 	r.bmc.mu.Lock()
 	fw.pending[fwAttribute] = json.RawMessage(fwEnabled)
 	r.bmc.set("Once", "BiosSetup", nil)
+	r.bmc.lab.mu.Lock()
+	r.bmc.lab.power = "On"
+	r.bmc.lab.mu.Unlock()
 	fw.post(r.bmc.diagBMC)
 	r.bmc.mu.Unlock()
-	time.Sleep(4 * fw.reportDelay)
+	fw.finish(r.bmc.diagBMC)
 	r.bmc.mu.Lock()
 	defer r.bmc.mu.Unlock()
 	if fw.reports != 0 || string(fw.current[fwAttribute]) != fwDisabled || r.bmc.enabled != "Disabled" {
@@ -919,10 +960,10 @@ func TestHTTPSInstallRestartBeforeThePowerOn(t *testing.T) {
 // server down the normal way and powers it on again to apply it.
 func TestHTTPSInstallRestartDuringTheWait(t *testing.T) {
 	r, fw := newFirmwareRun(t)
-	fw.reportDelay = 300 * time.Millisecond
+	fw.reportAfter = 1000
 	r.interrupt(t, func(stop func()) { fw.onPost = stop })
 	r.bmc.mu.Lock()
-	fw.onPost = nil
+	fw.onPost, fw.reportAfter = nil, 2
 	r.bmc.mu.Unlock()
 	result, _ := r.run(t)
 	_, resets := r.bootRequests()
@@ -971,13 +1012,9 @@ func TestHTTPSInstallSupersededFirmwarePreparationSendsNothing(t *testing.T) {
 	if opens, _ := r.endpoint.counts(); opens != 0 {
 		t.Fatal("a window was opened")
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if setting, option, _, _ := fw.state(r.bmc.diagBMC); setting == fwEnabled && option {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the firmware never applied the setting")
-		}
+	fw.finish(r.bmc.diagBMC)
+	if setting, option, _, _ := fw.state(r.bmc.diagBMC); setting != fwEnabled || !option {
+		t.Fatal("the firmware never applied the setting")
 	}
 	r.bmc.mu.Lock()
 	fw.onPost = nil
@@ -998,6 +1035,11 @@ func TestHTTPSBurnInPreparesTheFirmware(t *testing.T) {
 	fw := newFakeFirmware(t)
 	r.bmc.fw = fw
 	r.worker.Boot.FirmwareApply = 2 * time.Second
+	clock := stepClock(firmwareTick)
+	r.worker.Boot.Now = clock
+	r.runner.Store = site.NewStore(clock)
+	r.runner.Results = site.NewResults(r.runner.Store)
+	r.bmc.store = r.runner.Store
 	result, evidence := r.run(t)
 	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningPassed {
 		t.Fatalf("%+v", result)
