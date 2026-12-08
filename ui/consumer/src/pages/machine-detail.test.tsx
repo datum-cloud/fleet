@@ -3,7 +3,7 @@ import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from '../lib/fixtures';
 import { toCatalog, toMachineDetail, type RawMachine } from '../types';
-import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { MACHINE_WORDS, POWER_REQUEST_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -74,7 +74,7 @@ async function typeAndConfirm(button: string, name: string) {
 
 describe('MachineDetail power', () => {
   const example = FIXTURE_MACHINES[0];
-  const withPower = (intent: 'On' | 'Off' | undefined, observed: 'On' | 'Off'): RawMachine => ({
+  const withPower = (intent: 'On' | 'Off' | undefined, observed: 'On' | 'Off' | 'Unknown'): RawMachine => ({
     ...example,
     spec: { ...example.spec, ...(intent && { powerState: intent }) },
     status: { ...example.status, power: { state: observed } },
@@ -105,22 +105,38 @@ describe('MachineDetail power', () => {
     expect(screen.getByTestId('fleet-plugin-power')).toHaveAttribute('aria-label', 'off, requested on');
   });
 
-  it('tells the customer how to ask again when a request is not reported', async () => {
+  // Requested On, reported Off is the normal wait while a server starts.
+  it('shows a requested state not reported yet as pending, never as a failure', async () => {
     mockResult({ data: toMachineDetail(withPower('On', 'Off')) });
     renderPage();
+    const note = screen.getByTestId('fleet-plugin-power-request');
+    expect(note).toHaveAttribute('data-state', 'pending');
+    expect(note).toHaveTextContent(`${POWER_REQUEST_WORDS.pending.customer}. ${POWER_REQUEST_WORDS.pending.sentence}`);
+    expect(screen.getAllByTestId('fleet-plugin-power-button')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Power off' }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent(
-      "Power on was requested and isn't reported yet. Fleet doesn't repeat a request that failed, so to ask again, power the machine off and then on."
-    );
+    expect(dialog).toHaveTextContent(POWER_REQUEST_WORDS.pending.sentence);
+    expect(dialog).not.toHaveTextContent(/failed|ask again|unknown/i);
   });
 
-  it('adds no retry hint when the request matches the report', async () => {
-    mockResult({ data: toMachineDetail(withPower('On', 'On')) });
+  it('shows reported power Unknown as unknown, never as a state to power to', async () => {
+    mockResult({ data: toMachineDetail(withPower('On', 'Unknown')) });
     renderPage();
+    expect(screen.getByTestId('fleet-plugin-power-request')).toHaveAttribute('data-state', 'unknown');
     fireEvent.click(screen.getByRole('button', { name: 'Power off' }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog).not.toHaveTextContent('was requested');
+    expect(dialog).toHaveTextContent(POWER_REQUEST_WORDS.unknown.sentence);
+    expect(dialog).not.toHaveTextContent(/power the machine unknown|ask again/i);
+  });
+
+  it('offers Power on and Power off to ask again once a request is confirmed failed', async () => {
+    powerMock.mockResolvedValue();
+    mockResult({ data: { ...toMachineDetail(withPower('On', 'Off')), powerFailed: true } });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-power-request')).toHaveTextContent(POWER_REQUEST_WORDS.failed.sentence);
+    expect(screen.getAllByTestId('fleet-plugin-power-button').map((b) => b.textContent)).toEqual(['Power on', 'Power off']);
+    await typeAndConfirm('Power on', 'example');
+    expect(powerMock).toHaveBeenLastCalledWith({ name: 'example', state: 'On' });
   });
 
   it('keeps the dialog open and explains a forbidden power change', async () => {

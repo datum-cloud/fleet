@@ -11,6 +11,7 @@ import type {
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
   MACHINE_STEP_WORDS,
+  type PowerRequestKey,
   MACHINE_WORDS,
   REASON_WORDS,
   STEP_STATE_WORDS,
@@ -38,6 +39,13 @@ export interface Machine {
   powerIntent?: 'On' | 'Off';
   /** Observed power state (status); absent until reported. */
   powerObserved?: 'On' | 'Off' | 'Unknown';
+  /**
+   * True when Fleet reports the last power request failed. Nothing sets it
+   * yet: the Machine carries no failure signal, and the provider's
+   * DevicePowerOperation that records one is not readable from a customer
+   * project. The page keeps the retry wording for when Fleet exposes it.
+   */
+  powerFailed?: boolean;
   /** Requested CPU pinned in status.requestedHardware; absent until resolved. */
   cpu?: string;
   /** Requested memory pinned in status.requestedHardware; absent until resolved. */
@@ -366,4 +374,23 @@ export function formatElapsed(ms: number): string {
   if (h < 24) return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
   const d = Math.floor(h / 24);
   return h % 24 ? `${d} d ${h % 24} h` : `${d} d`;
+}
+
+// ---- Power requests ----
+
+/**
+ * Where the Machine's power request stands, when there is anything to say:
+ * failed when Fleet reports it, unknown when the reported power is Unknown,
+ * pending while a requested state is not reported yet. A request that is
+ * still on its way is the normal case, never a failure.
+ */
+export function powerRequest(
+  machine: Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>
+): PowerRequestKey | undefined {
+  if (machine.powerFailed) return 'failed';
+  if (machine.powerObserved === 'Unknown') return 'unknown';
+  if (machine.powerIntent !== undefined && machine.powerObserved !== undefined && machine.powerIntent !== machine.powerObserved) {
+    return 'pending';
+  }
+  return undefined;
 }

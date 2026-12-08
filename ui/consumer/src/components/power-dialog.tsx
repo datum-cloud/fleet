@@ -1,15 +1,16 @@
 import { ConfirmDeleteDialog } from './confirm-delete-dialog';
-import { POWER_WORDS } from '../../../shared/wording';
+import { POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
 import type { PowerState } from '../../../shared/fleet-api';
 import { ApiError, useSetMachinePower } from '../lib/api';
-import type { Machine } from '../types';
+import { powerRequest, type Machine } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
+import { Text } from '@datum-cloud/datum-ui/typography';
 import { PowerIcon, PowerOffIcon } from 'lucide-react';
 import { useParams } from 'react-router';
 
-type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved'>;
+type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>;
 
 /**
  * The power a customer can ask for next: Off when the machine is on or was
@@ -20,23 +21,18 @@ export function nextPower(machine: PowerInput): PowerState {
   return (machine.powerIntent ?? machine.powerObserved) === 'On' ? 'Off' : 'On';
 }
 
+// What the new request does, then where the current one stands, if anywhere.
+function description(state: PowerState, power: PowerInput | undefined): string {
+  const key = power && powerRequest(power);
+  return key ? `${DESCRIPTION[state]} ${POWER_REQUEST_WORDS[key].sentence}` : DESCRIPTION[state];
+}
+
 const DESCRIPTION: Record<PowerState, string> = {
   Off: "The server turns off without a guest shutdown, and stays off until you turn it on. Anything running on it stops.",
   On: 'The server turns on and stays on until you turn it off.',
 };
 
-// Fleet doesn't repeat a power request that failed for the same generation,
-// so asking again means changing the request first.
-function retryHint({ powerIntent, powerObserved }: PowerInput): string {
-  if (powerIntent === undefined || powerObserved === undefined || powerIntent === powerObserved) return '';
-  const asked = POWER_WORDS[powerIntent].customer.toLowerCase();
-  const other = POWER_WORDS[powerObserved].customer.toLowerCase();
-  return ` Power ${asked} was requested and isn't reported yet. Fleet doesn't repeat a request that failed, so to ask again, power the machine ${other} and then ${asked}.`;
-}
-
-/** The header button that opens a PowerDialog. */
-export function PowerButton({ machine, onClick }: { machine: PowerInput; onClick: () => void }) {
-  const next = nextPower(machine);
+function PowerButton({ state, onClick }: { state: PowerState; onClick: () => void }) {
   return (
     <Button
       type="quaternary"
@@ -44,10 +40,43 @@ export function PowerButton({ machine, onClick }: { machine: PowerInput; onClick
       size="xs"
       htmlType="button"
       data-testid="fleet-plugin-power-button"
-      icon={<Icon icon={next === 'Off' ? PowerOffIcon : PowerIcon} size={12} />}
+      icon={<Icon icon={state === 'Off' ? PowerOffIcon : PowerIcon} size={12} />}
       onClick={onClick}>
-      Power {POWER_WORDS[next].customer.toLowerCase()}
+      Power {POWER_WORDS[state].customer.toLowerCase()}
     </Button>
+  );
+}
+
+/**
+ * The header buttons that open a PowerDialog: the one next power state, or
+ * both when Fleet reports the last request failed, so the customer chooses
+ * the state to ask for again.
+ */
+export function PowerButtons({ machine, onPower }: { machine: PowerInput; onPower: (state: PowerState) => void }) {
+  const states: PowerState[] = powerRequest(machine) === 'failed' ? ['On', 'Off'] : [nextPower(machine)];
+  return (
+    <>
+      {states.map((state) => (
+        <PowerButton key={state} state={state} onClick={() => onPower(state)} />
+      ))}
+    </>
+  );
+}
+
+/** Where the power request stands, in one line for the machine's page. */
+export function PowerRequestNote({ machine }: { machine: PowerInput }) {
+  const key = powerRequest(machine);
+  if (!key) return null;
+  const { customer, sentence } = POWER_REQUEST_WORDS[key];
+  return (
+    <Text
+      as="p"
+      textColor="muted"
+      className="text-right text-xs"
+      data-testid="fleet-plugin-power-request"
+      data-state={key}>
+      {customer}. {sentence}
+    </Text>
   );
 }
 
@@ -63,7 +92,7 @@ export function PowerDialog({
   /** The machine to power on or off; the dialog is closed when absent. */
   name: string | undefined;
   state: PowerState;
-  /** The machine's requested and reported power, for the retry hint. */
+  /** The machine's requested and reported power, to say where a request stands. */
   power?: PowerInput;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -91,7 +120,7 @@ export function PowerDialog({
       open={!!name}
       onOpenChange={onOpenChange}
       title={`Power ${word} ${name ?? ''}?`}
-      description={DESCRIPTION[state] + (power ? retryHint(power) : '')}
+      description={description(state, power)}
       confirmLabel={`Power ${word}`}
       confirmValue={name ?? ''}
       confirmType={state === 'Off' ? 'danger' : 'primary'}

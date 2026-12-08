@@ -94,6 +94,20 @@ that is not releasing. The page then shows the requested power in amber until
 Fleet reports it. In fixture mode the reported power follows a few seconds
 later.
 
+Under the status chip, and in the power dialog, the page says where a power
+request stands, in words from `POWER_REQUEST_WORDS` in the shared wording
+table:
+
+- **Power change pending** while a requested state is not reported yet. That
+  is the normal wait while a server changes state, never a failure.
+- **Power state unknown** when Fleet reports the power as `Unknown`.
+- **Power request failed** only when Fleet reports the request failed. The
+  page then offers both Power on and Power off, because Fleet never repeats
+  a failed request for the same Machine generation. Nothing reports a failure
+  to a customer project yet: the Machine has no failure field or condition,
+  and the provider's DevicePowerOperation that records one is not readable
+  there. Until Fleet exposes one, this state does not show.
+
 **Reinstall** is not offered until the Installation successor API exists, and
 **Console** not until the brokered session API exists
 (`docs/enhancements/metal-cli`).

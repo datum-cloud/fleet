@@ -1,7 +1,7 @@
 import { Fact, Facts } from '../components/fact';
 import { Dot, MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
-import { PowerButton, PowerDialog, nextPower } from '../components/power-dialog';
+import { PowerButtons, PowerDialog, PowerRequestNote } from '../components/power-dialog';
 import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { ApiError, useCatalog, useMachine } from '../lib/api';
@@ -189,8 +189,9 @@ function Overview({ machine }: { machine: MachineDetailModel }) {
     <section
       className="fleet-band flex flex-col gap-4 rounded-xl px-5 pt-5 pb-6 md:px-7"
       data-testid="fleet-plugin-machine-overview">
-      <div className="flex justify-end">
+      <div className="flex flex-col items-end gap-1.5">
         <MachineStatusChip machine={machine} power tooltip={reported || undefined} />
+        <PowerRequestNote machine={machine} />
       </div>
       <div className="fleet-flow">
         <RequestCard machine={machine} />
@@ -327,7 +328,7 @@ export default function MachineDetail() {
         !machine.deletingSince && (
           <div className="flex items-center gap-2">
             {canPower(machine, offerings) && (
-              <PowerButton machine={machine} onClick={() => setPowering(nextPower(machine))} />
+              <PowerButtons machine={machine} onPower={setPowering} />
             )}
             <Button
               type="danger"

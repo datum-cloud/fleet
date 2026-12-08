@@ -147,6 +147,39 @@ export const POWER_WORDS: Record<PowerWordKey, MachineWords> = {
   Unknown: { staff: 'Unknown', customer: 'Unknown' },
 };
 
+/**
+ * Where a power request stands when the requested and reported power do not
+ * simply agree. `pending` is the normal wait while a server changes state;
+ * `unknown` is a server whose power Fleet cannot read right now; `failed` is
+ * a request Fleet reports as failed. Only `failed` tells the customer to ask
+ * again: Fleet never repeats a failed request for the same Machine
+ * generation, so asking again means choosing a power state.
+ */
+export type PowerRequestKey = 'pending' | 'unknown' | 'failed';
+
+export interface PowerRequestWords extends MachineWords {
+  /** One or two sentences for the customer's machine page and power dialog. */
+  sentence: string;
+}
+
+export const POWER_REQUEST_WORDS: Record<PowerRequestKey, PowerRequestWords> = {
+  pending: {
+    staff: 'Power change pending',
+    customer: 'Power change pending',
+    sentence: "The server hasn't reported the requested power yet. This is normal while it changes state.",
+  },
+  unknown: {
+    staff: 'Power state unknown',
+    customer: 'Power state unknown',
+    sentence: "Fleet can't read the server's power right now, so it can't say whether the server is on or off.",
+  },
+  failed: {
+    staff: 'Power request failed',
+    customer: 'Power request failed',
+    sentence: "The last power request failed, and Fleet doesn't repeat it. Choose Power on or Power off to ask again.",
+  },
+};
+
 // ---- Machine progress: the customer's steps ----
 
 /**

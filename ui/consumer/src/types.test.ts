@@ -3,6 +3,7 @@ import {
   elapsedMs,
   formatElapsed,
   machineSteps,
+  powerRequest,
   isSettling,
   machinePhase,
   reasonText,
@@ -336,5 +337,22 @@ describe('reasonText', () => {
 
   it('falls back with no tooltip when there is no reason', () => {
     expect(reasonText(undefined, 'In progress')).toEqual({ word: 'In progress', tooltip: undefined });
+  });
+});
+
+describe('powerRequest', () => {
+  it('reads an unreported request as pending, Unknown as unknown, and only a reported failure as failed', () => {
+    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Off' })).toBe('pending');
+    expect(powerRequest({ powerIntent: 'Off', powerObserved: 'On' })).toBe('pending');
+    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Unknown' })).toBe('unknown');
+    expect(powerRequest({ powerObserved: 'Unknown' })).toBe('unknown');
+    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Off', powerFailed: true })).toBe('failed');
+    expect(powerRequest({ powerIntent: 'On', powerObserved: 'On' })).toBeUndefined();
+    expect(powerRequest({ powerObserved: 'Off' })).toBeUndefined();
+    expect(powerRequest({ powerIntent: 'On' })).toBeUndefined();
+  });
+
+  it('never reads a failure from the wire: the Machine carries no failure signal yet', () => {
+    expect(toMachine(FIXTURE_MACHINES[3]).powerFailed).toBeUndefined();
   });
 });
