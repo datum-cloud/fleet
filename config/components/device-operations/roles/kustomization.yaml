@@ -10,5 +10,6 @@ resources:
   - device-commissioning-plan-author.yaml
   - device-commissioning-plan-approver.yaml
   - capacity-projector.yaml
+  - server-status-viewer.yaml
   - power-operator.yaml
   - power-requester.yaml

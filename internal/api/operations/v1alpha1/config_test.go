@@ -73,8 +73,8 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 
 func TestCRDContract(t *testing.T) {
 	crds := loadCRDs(t)
-	if len(crds) != 3+len(operationKinds)+len(planKinds) || crds["DeviceCustody"] == nil || crds["CleaningPolicy"] == nil || crds["SealedPayload"] == nil {
-		t.Fatalf("got %d CRDs, want DeviceCustody, CleaningPolicy, SealedPayload, the operation kinds and the plan kinds", len(crds))
+	if len(crds) != 4+len(operationKinds)+len(planKinds) || crds["DeviceCustody"] == nil || crds["CleaningPolicy"] == nil || crds["SealedPayload"] == nil || crds["ServerStatus"] == nil {
+		t.Fatalf("got %d CRDs, want DeviceCustody, CleaningPolicy, SealedPayload, ServerStatus, the operation kinds and the plan kinds", len(crds))
 	}
 	for kind, crd := range crds {
 		version := crd.Spec.Versions[0]
@@ -90,6 +90,12 @@ func TestCRDContract(t *testing.T) {
 			spec := properties["spec"]
 			if version.Subresources != nil || len(spec.XValidations) == 0 || spec.XValidations[0].Rule != "self == oldSelf" {
 				t.Fatal("SealedPayload must be immutable and have no status")
+			}
+		} else if kind == "ServerStatus" {
+			// A derived summary: everything is in status, no spec, and no
+			// status subresource, because only the projector writes it.
+			if version.Subresources != nil || properties["spec"].Type != "" || len(properties["status"].Properties) == 0 {
+				t.Fatal("ServerStatus is a status-only summary with no subresource")
 			}
 		} else if kind == "DeviceCustody" {
 			// Custody keeps its fields in spec, like a Lease.
@@ -263,7 +269,9 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-installation-requester": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"sealedpayloads", "create"), p(group+"deviceinstallations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...),
 			p(group+"devices", read...), p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-capacity-projector": slices.Concat(p(group+"cleaningpolicies", "get"), p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), p(group+"devices", read...), p(group+"devicecustodies", read...),
-			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
+			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...),
+			p("metal.datumapis.com/machineallocations", read...), p(group+"serverstatuses", "get", "list", "watch", "create", "update", "delete")),
+		"fleet.datumapis.com-server-status-viewer":  p(group+"serverstatuses", read...),
 		"fleet.datumapis.com-device-wipe-requester": slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 	}
 	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{secretRead}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
@@ -297,6 +305,10 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		for _, permission := range actual {
 			parts := strings.SplitN(strings.TrimPrefix(permission, group), ".", 2)
 			resource, verb := parts[0], parts[1]
+			// Only the capacity projector writes server summaries.
+			if resource == "serverstatuses" && !slices.Contains(read, verb) && name != "fleet.datumapis.com-capacity-projector" {
+				t.Fatalf("%s writes server summaries: %s", name, permission)
+			}
 			// Only the coordinator writes custody or operation status; the
 			// projector writes only capacity status.
 			if name == "fleet.datumapis.com-capacity-projector" && strings.HasPrefix(permission, "metal.datumapis.com/machinecapacities.") {
@@ -324,6 +336,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	// release kind. Staff power does not read MachineAllocations.
 	for staff, own := range map[string]string{
 		"fleet.datumapis.com-device-operations-viewer":           "",
+		"fleet.datumapis.com-server-status-viewer":               "",
 		"fleet.datumapis.com-device-power-operator":              group + "devicepoweroperations.create",
 		"fleet.datumapis.com-device-commissioning-operator":      group + "devicecommissionings.create",
 		"fleet.datumapis.com-device-commissioning-plan-author":   group + "devicecommissioningplans.create",
