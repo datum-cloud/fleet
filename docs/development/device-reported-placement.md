@@ -51,7 +51,7 @@ dispatch, but a referenced object can subsequently change.
 
 ## Authorization and UI
 
-The existing manager role grants create/update/patch for six inventory kinds
+The existing manager role grants create/update/patch for all ten inventory kinds
 project-wide; this change adds **no privilege**, delete/status or hardware grant.
 It does not introduce owner or namespace isolation. Managed-field/Flux markers
 are a UI exclusion for GitOps-owned records, not server authorization.

@@ -385,7 +385,7 @@ Local, uncommitted implementation on `0b6c8977227157575d388a42aac127769258f998`
 (PR95 merged into `feat/manual-inventory-records`). This phase does not publish,
 deploy, change IAM membership, or change inventory ownership.
 The [provider plugin](../../ui/provider/README.md) remains the existing staff-portal
-Module Federation remote. The implemented six-kind API, not the broader
+Module Federation remote. The implemented inventory API, not the broader
 [inventory proposal](../proposals/fleet-management/inventory.md), bounds the UI.
 
 ## Native Pencil comparison

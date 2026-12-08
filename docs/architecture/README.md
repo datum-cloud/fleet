@@ -75,7 +75,8 @@ but remain provider- or service-owned. Membership in the customer service's API
 group does not make every resource customer-accessible. Protected allocation
 custody lives on `DeviceCustody`, one per Device, and an allocation's private
 facts live on its MachineAllocation. The earlier Secret-backed custody records
-are deleted; see [Device custody and operations](../development/device-custody.md).
+are deleted; see
+[Device custody and operations](../development/device-custody.md).
 
 Device identifies hardware, MachineCapacity offers its capacity, Machine is the
 customer's durable handle, MachineAllocation identifies the exclusive binding,
@@ -133,8 +134,9 @@ switch configuration, and routing. A coordination reference is neither a
 customer source-use grant nor independent provider execution authority.
 
 The coordination CRDs, the coordinator's handoff writer and the cell site
-process run in the opt-in [multi-plane acceptance harness](../operations/multiplane.md),
-with actual Karmada delivery. No production overlay installs this federation
+process run in the opt-in
+[multi-plane acceptance harness](../operations/multiplane.md), with actual
+Karmada delivery. No production overlay installs this federation
 topology. Standalone namespaces are project stand-ins; synthetic staging is a
 test mode. Neither establishes production federation or hardware readiness. See
 the [implementation status](../development/README.md).
