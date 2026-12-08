@@ -10,6 +10,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -32,20 +33,32 @@ func NewHandler(authority string, projects []string, root client.Client, templat
 	}, Authorize: Authorize}
 }
 
+// ErrAuthorizationUnavailable means a SubjectAccessReview could not be made,
+// so nothing is known about the caller's permission.
+var ErrAuthorizationUnavailable = errors.New("current registration authorization is unavailable")
+
 // Authorize evaluates the caller's own permission with a SubjectAccessReview
-// carrying the caller's username, UID when present, groups and extras. The service's
-// credentials evaluate the review; they never stand in for the caller.
-func Authorize(ctx context.Context, project Project, actor authenticationv1.UserInfo, verb, group, resource, name string) error {
+// carrying the caller's username, UID when present, groups and extras. The
+// caller supplies every resource attribute, including the API version and
+// namespace. The service's credentials evaluate the review; they never stand
+// in for the caller.
+func Authorize(ctx context.Context, project Project, actor authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) error {
 	extra := map[string]authorizationv1.ExtraValue{}
 	for key, values := range actor.Extra {
 		extra[key] = authorizationv1.ExtraValue(append([]string(nil), values...))
 	}
-	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: actor.Username, UID: actor.UID, Groups: append([]string(nil), actor.Groups...), Extra: extra, ResourceAttributes: &authorizationv1.ResourceAttributes{Group: group, Resource: resource, Version: "v1alpha1", Namespace: InventoryNamespace, Verb: verb, Name: name}}}
+	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: actor.Username, UID: actor.UID, Groups: append([]string(nil), actor.Groups...), Extra: extra, ResourceAttributes: &attributes}}
 	if err := project.Client.Create(ctx, review); err != nil {
-		return errors.New("current registration authorization is unavailable")
+		return ErrAuthorizationUnavailable
 	}
 	if !review.Status.Allowed || review.Status.Denied || review.Status.EvaluationError != "" {
-		return fmt.Errorf("current %s permission on %s is required", verb, resource)
+		return fmt.Errorf("current %s permission on %s is required", attributes.Verb, attributes.Resource)
 	}
 	return nil
+}
+
+// inventoryAccess is the attributes registration reviews: a verb on a kind
+// in the inventory namespace.
+func inventoryAccess(verb string, version schema.GroupVersion, resource, name string) authorizationv1.ResourceAttributes {
+	return authorizationv1.ResourceAttributes{Verb: verb, Group: version.Group, Version: version.Version, Resource: resource, Namespace: InventoryNamespace, Name: name}
 }
