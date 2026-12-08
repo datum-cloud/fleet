@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PhysicalInventory } from './physical-inventory';
+import { SEARCH_DELAY_MS } from '../lib/use-search-draft';
 import { categoryMenu, categoryNavigation, categoryTrigger, chooseCategory } from '../test/inventory-category';
 import { openFilters } from '../test/field-select';
 import { toInventory } from '../inventory';
@@ -101,6 +102,18 @@ describe('hardware directory', () => {
     // Only the popover's Clear filters remains, disabled until a filter is set.
     expect(screen.getByRole('button', { name: 'Clear filters' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Filter' })).toBeInTheDocument();
+  });
+
+  it('drops search text not yet applied when Clear filters runs before the pause', async () => {
+    const facility = fixturePhysicalRecords.find(record => record.kind === 'Facility')!;
+    browse(`?kind=Device&location=${facility.metadata.namespace}/${facility.metadata.name}&model=no-such-model`);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search devices' }), { target: { value: 'no-such-serial' } });
+    fireEvent.click(within(screen.getByTestId('fleet-plugin-inventory-empty')).getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getByRole('searchbox', { name: 'Search devices' })).toHaveValue('');
+    // The keystroke typed before Clear does not come back after the pause.
+    await act(() => new Promise(resolve => setTimeout(resolve, SEARCH_DELAY_MS + 50)));
+    expect(screen.getByRole('searchbox', { name: 'Search devices' })).toHaveValue('');
+    expect(screen.getByRole('link', { name: 'Example compute server' })).toBeInTheDocument();
   });
 
   it('searches identity and resets the filter when navigating categories', () => {

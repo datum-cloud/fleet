@@ -98,7 +98,9 @@ export default function CapacityList() {
     },
     [deletion.reset, clearResult]
   );
-  const clear = () => setFilters({ search: '', project: '', pool: '', state: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>);
+  // Clear remounts the search box, so it drops any text not yet applied.
+  const [clears, setClears] = useState(0);
+  const clear = () => { setClears((count) => count + 1); setFilters({ search: '', project: '', pool: '', state: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>); };
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
   return (
@@ -122,7 +124,7 @@ export default function CapacityList() {
 
       {!isLoading && !error && rows && rows.length > 0 && shown && (
         <>
-          <CapacityToolbar rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
+          <CapacityToolbar searchKey={clears} rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
           <CapacityTable capacities={shown} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} />
         </>
       )}
