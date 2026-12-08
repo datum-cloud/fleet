@@ -370,6 +370,32 @@ Network attachment needs a recorded switch interface. A server interface
 cabled to a breakout lane is reported as attachment unknown, because which
 switch interface carries a lane is the switch's configuration.
 
+## Device role
+
+`Device.spec.role` says what the asset is for:
+
+| Role | For |
+| --- | --- |
+| `server` | A host Fleet can qualify and sell, with or without a BMC recorded yet |
+| `network` | Switches, routers, firewalls and console servers |
+| `power` | PDUs and other power distribution |
+| `passive` | Unpowered rack equipment: patch panels, cable managers, blanking panels |
+
+The role is optional and mutable. Unset means nobody has said; a writer that
+cannot tell leaves it unset rather than guessing. Admission rejects any other
+value. `kubectl get devices` shows it as the **Role** column, and it is a field
+selector:
+
+```sh
+kubectl get devices -n <inventory-namespace> --field-selector spec.role=power
+kubectl get devices -n <inventory-namespace> --field-selector spec.role=   # no role yet
+```
+
+The role is a typed field rather than a label so admission can check it and
+the field selector can use it. Registration does not read it yet: a capacity
+still needs the identity and BMC checks in
+[capacity registration](../development/inventory-capacity-registration.md), not a role.
+
 ## Replacing hardware
 
 To replace the hardware, create a new Device with its own name and identity

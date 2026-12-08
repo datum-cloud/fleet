@@ -99,7 +99,27 @@ type DeviceSpec struct {
 	// Decommissioning to move to Retired, which is terminal. Only an Active
 	// Device can back new capacity.
 	Lifecycle DeviceLifecycle `json:"lifecycle,omitempty"`
+	// Role is what the asset is for: server, network, power or passive. It is
+	// optional and mutable; unset means nobody has said. A writer that cannot
+	// tell leaves it unset rather than guessing. It is a field selector.
+	Role DeviceRole `json:"role,omitempty"`
 }
+
+// DeviceRole is what a Device is for.
+type DeviceRole string
+
+const (
+	// DeviceRoleServer is a host Fleet can qualify and sell, with or without a
+	// BMC recorded yet.
+	DeviceRoleServer DeviceRole = "server"
+	// DeviceRoleNetwork is a switch, router, firewall or console server.
+	DeviceRoleNetwork DeviceRole = "network"
+	// DeviceRolePower is a PDU, ATS or other power distribution unit.
+	DeviceRolePower DeviceRole = "power"
+	// DeviceRolePassive is unpowered rack equipment: a patch panel, cable
+	// manager or blanking panel.
+	DeviceRolePassive DeviceRole = "passive"
+)
 
 // DeviceLifecycle is the service state of a Device.
 type DeviceLifecycle string
