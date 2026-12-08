@@ -2017,7 +2017,8 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
 1. **Contract, accepted everywhere and used nowhere.** `InstallConfig`'s
    `hostname`, `bootstrap` and `report.expires`, the installer status
    field, the raised limits and the redaction, with the contract document.
-   `report.expires` is an optional RFC 3339 time, the report window's end. Every strict
+   `report.expires` is an optional RFC 3339 time, the report window's end.
+   Every strict
    decoder learns the new fields in this step: the boot endpoint, the
    installer and the site worker. Nothing sends them yet. *Staging:* deploy
    the endpoint, the site and the installer build; an install with no
@@ -2043,7 +2044,8 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
    and the unit takes its limit from it. It posts
    no cloud-init result in this step, because the result route does not
    exist until step 13: at the end of cloud-init it disables cloud-init,
-   scrubs, and removes `report.json`. This changes the first-boot report's unit, so an
+   scrubs, and removes `report.json`. This changes the first-boot report's
+   unit, so an
    installation with no Secret is tested again. *Staging:* the simulated
    acceptance; an install with no Secret still reports; with one, the
    user-data and cloud-init's copies are gone, a reboot runs nothing, a
