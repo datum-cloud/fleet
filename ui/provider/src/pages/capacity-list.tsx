@@ -1,3 +1,4 @@
+import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { CreateCapacityDialog } from '../components/create-capacity-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
@@ -128,7 +129,9 @@ export default function CapacityList() {
       <ResultNote result={result} onDismiss={clearResult} />
 
       {!isLoading && !error && !namespace && devicesRead.failed && (
-        <p className="fleet-empty-line" data-testid="fleet-plugin-capacity-devices-unread">Devices could not be read, so servers without a sale record are not listed.</p>
+        <Alert variant="warning" data-testid="fleet-plugin-capacity-devices-unread">
+          <AlertDescription>Devices could not be read, so servers without a sale record are not listed.</AlertDescription>
+        </Alert>
       )}
 
       {isEmpty && (
