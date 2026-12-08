@@ -312,7 +312,7 @@ func TestBurnInRefusesInstallBootstrapFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	config.Report.Expires = "2026-12-05T13:00:00Z"
-	if err := config.ValidateRendered(); err == nil || !strings.Contains(err.Error(), "names no expiry") {
+	if err := config.ValidateRendered(); err == nil || !strings.Contains(err.Error(), "carries no expiry") {
 		t.Fatalf("a burn-in config carried a report expiry: %v", err)
 	}
 	request := openRequest(t)
@@ -371,5 +371,24 @@ func TestBootstrapNeverPrinted(t *testing.T) {
 	}
 	if config.Bootstrap.hidden || len(config.Bootstrap.Data) == 0 {
 		t.Fatal("printing the config changed its bootstrap data")
+	}
+}
+
+func TestValidateKeepsTheSmallLimitWithoutBootstrap(t *testing.T) {
+	for _, size := range []int{MaxInstallConfigBytes, 64 << 10, MaxBootstrapInstallConfigBytes - 1024} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			config := renderedConfig(t)
+			config.Image.URL = "https://cloud.debian.org/" + strings.Repeat("a", size)
+			want := fmt.Sprintf("the install config is over %d bytes", MaxInstallConfigBytes)
+			if err := config.validate(false); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("rendered: err %v, want %q", err, want)
+			}
+			if err := config.WithStatus(contractEndpoint, contractCap).Validate(); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("served: err %v, want %q", err, want)
+			}
+			if err := withBootstrap(t, config, 256).WithStatus(contractEndpoint, contractCap).Validate(); size < MaxBootstrapInstallConfigBytes-2048 && err != nil {
+				t.Errorf("the same config with bootstrap data was refused: %v", err)
+			}
+		})
 	}
 }
