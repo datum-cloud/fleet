@@ -9,7 +9,7 @@ of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 1,048 sentence tests that cover every rule. No Milo
+every policy and runs 1,322 sentence tests that cover every rule. No Milo
 applies the policies yet, and until Milo records request and response bodies
 for Fleet's API groups, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
@@ -142,8 +142,9 @@ Every rule requires no `dryRun=` in the request URI, and a status code below
 and dry-run requests too and a matched rule always records an activity. A
 refused request's response is a Status with no `spec`, so a rule that reads the
 object cannot match one. Milo omits the `RequestReceived` audit stage, so every
-write event carries both fields. Each tested request is also run as a dry run
-and as a refused request, and neither may record an activity.
+write event carries both fields. Each tested request is also run as a dry run,
+as a refused request and, for an update, against the status subresource, and
+none may record an activity.
 
 A rule that reads the object requires `has(audit.responseObject.spec)`, and a
 later rule describes the same change from `audit.objectRef` alone, because

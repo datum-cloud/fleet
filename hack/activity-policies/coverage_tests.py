@@ -108,17 +108,28 @@ def t(name, kind, a, rule=None, summary=None, no_match=False):
         dry = dict(a, requestURI=uri + ("&" if "?" in uri else "?") + "dryRun=All")
         tests.append({"name": f"{name}, as a dry run", "policy": policy_name(kind), "audit": dry, "exp_no_match": True})
         refused = dict(a, responseStatus={"code": 422},
-                       responseObject={"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 422})
+                       responseObject={"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422})
         tests.append({"name": f"{name}, refused", "policy": policy_name(kind), "audit": refused, "exp_no_match": True})
+        # The same update sent to the status subresource describes nothing.
+        if a["verb"] in ("update", "patch") and "subresource" not in a["objectRef"]:
+            status = dict(a, objectRef=dict(a["objectRef"], subresource="status"), requestURI=a["requestURI"].replace("?", "/status?", 1)
+                          if "?" in a["requestURI"] else a["requestURI"] + "/status")
+            tests.append({"name": f"{name}, sent to status", "policy": policy_name(kind), "audit": status, "exp_no_match": True})
 
 
 def negatives(kind, name):
     for verb in ("create", "patch", "update", "delete"):
         for code in (422,):
             t(f"{kind} {verb} refused with {code} is not a change", kind, audit(kind, verb, name, code=code,
-              resp={"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": code}), no_match=True)
+              resp={"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": code}), no_match=True)
         t(f"{kind} dry-run {verb} is not a change", kind, audit(kind, verb, name, uri_query="?dryRun=All"), no_match=True)
     t(f"{kind} status write by a person is not described", kind, audit(kind, "patch", name, sub="status"), no_match=True)
+    t(f"{kind} status write by a person with a body is not described", kind, audit(kind, "patch", name, sub="status",
+      req={"spec": {"allocationPolicy": "Enabled", "lifecycle": "Retired", "lanes": [], "state": "Suspended", "powerState": "Off",
+                    "locationRef": None, "reservedFor": None}},
+      resp=obj(kind, name, {"deviceRef": {"name": "srv2-rk01-dfw3"}, "allocationPolicy": "Enabled", "lifecycle": "Retired", "lanes": [],
+                            "state": "Suspended", "powerState": "Off", "machineOfferingRef": {"name": "o"},
+                            "audience": {"projectRef": {"name": "p"}}})), no_match=True)
 
 
 def shapes(kind, name, update_summary, delete_summary):
@@ -160,6 +171,25 @@ for kind, word, name, nbtype in inventory:
     t(f"{kind} imported without its mapping annotation", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
       resp=obj(kind, name, {}, labels=labels, generation=1)),
       "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+    t(f"{kind} imported without its type label", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
+      resp=obj(kind, name, {}, labels={k: v for k, v in labels.items() if k != "netbox.miloapis.com/type"}, annotations=ann, generation=1)),
+      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+    t(f"{kind} imported with other annotations only", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
+      resp=obj(kind, name, {}, labels=labels, annotations={"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}, generation=1)),
+      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+    t(f"{kind} updated by the importer with other annotations only", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
+      resp=obj(kind, name, {}, labels=labels, annotations={"netbox.miloapis.com/observed-at": "2026-12-08T00:00:00Z"}, generation=2)),
+      no_match=True)
+    t(f"{kind} refused importer write, metadata level", kind, audit(kind, "patch", name, user=NB_USER, code=409, uri_query=FM), no_match=True)
+    t(f"{kind} updated by the importer without its type label", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
+      resp=obj(kind, name, {}, labels={k: v for k, v in labels.items() if k != "netbox.miloapis.com/type"}, annotations=ann, generation=2)),
+      no_match=True)
+    t(f"{kind} status write by the importer is not described", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM, sub="status",
+      resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=2)), no_match=True)
+    t(f"{kind} status write by the importer, metadata level", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM, sub="status"),
+      no_match=True)
+    t(f"{kind} status write answered 201 by the importer is not described", kind, audit(kind, "patch", name, user=NB_USER, code=201,
+      uri_query=FM, sub="status", resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)), no_match=True)
     t(f"{kind} create confirmation by the importer", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
       resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)), no_match=True)
     if kind != "Cable":
@@ -324,6 +354,8 @@ for kind, word, spec, request, result in ops:
       resp=obj(kind, name, staff_spec, labels=dev_uid, status={"admission": {"fence": 3}})), no_match=True)
     t(f"{kind} metadata-level status write is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR), no_match=True)
     t(f"{kind} spec is immutable, so an update is not described", kind, audit(kind, "patch", name), no_match=True)
+    t(f"{kind} status write whose response has no status is not described", kind, audit(kind, "patch", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, staff_spec, labels=dev_uid)), no_match=True)
     t(f"{kind} finalizer write with a body is not described", kind, audit(kind, "update", name, user=COORDINATOR,
       req=obj(kind, name, staff_spec, labels=dev_uid), resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Succeeded"})),
       no_match=True)

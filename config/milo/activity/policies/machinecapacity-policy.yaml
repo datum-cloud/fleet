@@ -182,7 +182,6 @@ spec:
     - name: create-with-body
       match: >-
         audit.verb == 'create'
-        && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
         && has(audit.objectRef.name)
@@ -202,7 +201,6 @@ spec:
     - name: create
       match: >-
         audit.verb == 'create'
-        && !has(audit.objectRef.subresource)
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
         && has(audit.objectRef.name)
@@ -214,7 +212,7 @@ spec:
     - name: create-generated
       match: >-
         audit.verb == 'create'
-        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.metadata)
       summary: >-
@@ -225,7 +223,6 @@ spec:
     - name: delete
       match: >-
         audit.verb == 'delete'
-        && !has(audit.objectRef.subresource)
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-

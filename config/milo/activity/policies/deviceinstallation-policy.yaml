@@ -35,7 +35,6 @@ spec:
     - name: request-by-staff
       match: >-
         audit.verb == 'create'
-        && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
         && has(audit.responseObject.metadata.labels)
@@ -54,7 +53,6 @@ spec:
     - name: request-for-allocation
       match: >-
         audit.verb == 'create'
-        && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
         && has(audit.responseObject.metadata.labels)
@@ -73,7 +71,6 @@ spec:
     - name: request
       match: >-
         audit.verb == 'create'
-        && !has(audit.objectRef.subresource)
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-
@@ -84,7 +81,6 @@ spec:
     - name: delete
       match: >-
         audit.verb == 'delete'
-        && !has(audit.objectRef.subresource)
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-
@@ -102,6 +98,7 @@ spec:
         && has(audit.responseObject.spec)
         && has(audit.responseObject.metadata.labels)
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Succeeded'
       summary: >-
@@ -121,6 +118,7 @@ spec:
         && has(audit.responseObject.spec)
         && has(audit.responseObject.metadata.labels)
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Failed'
       summary: >-
@@ -143,6 +141,7 @@ spec:
         && has(audit.responseObject.spec)
         && has(audit.responseObject.metadata.labels)
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Cancelled'
       summary: >-
@@ -163,6 +162,7 @@ spec:
         && audit.verb in ['update', 'patch']
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
+        && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase in ['Succeeded', 'Failed', 'Cancelled']
       summary: >-

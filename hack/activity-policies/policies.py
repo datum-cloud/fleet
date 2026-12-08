@@ -76,11 +76,14 @@ def device(name, uid=False):
 
 
 def rule(name, match, summary, comment=None):
-    # A refused request's response is a Status, with no spec and no labels, so
-    # a rule that requires the object never matches one: it needs no status
-    # code check.
-    if BODY in match or SOURCED[0] in match:
+    # A refused request's response is a Status: it has metadata, but no spec
+    # and no labels, so a rule that requires either never matches one and
+    # needs no status code check.
+    if BODY in match or SOURCED[1] in match:
         match = [m for m in match if m != OK[0]]
+    # Status is updated or patched; nothing creates or deletes it.
+    if CREATE in match or DELETE in match:
+        match = [m for m in match if m != MAIN]
     return {"name": name, "match": match, "summary": summary, "comment": comment}
 
 
@@ -263,14 +266,14 @@ for kind, word, comment, request, result in ops:
              f"{WHO_ANY} requested {article} {word}{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}",
              "A staff request uses generateName, so without bodies it has no name."),
         rule("delete", [DELETE, MAIN, *OK], f"{WHO_ANY} deleted {word} {DELETED}"),
-        rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
+        rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
              f"{result} succeeded",
              "The custody coordinator writes status once per phase; only the final phase\nis described."),
-        rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
+        rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
              f"{result} failed{FAILURE}"),
-        rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
+        rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
              f"{result} was cancelled{FAILURE}"),
-        rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status.phase)",
+        rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)",
                                           f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
              f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
     ]
