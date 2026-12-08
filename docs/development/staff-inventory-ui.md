@@ -1067,8 +1067,8 @@ provider project, same queries and 10-second refresh), matched to the Device by
   capacity's namespace and pool; one whose selector narrows further says so in
   its tooltip. A reserved-only offering is listed only while the server is
   reserved, since it sells nothing else.
-- **Not capacity.** A server no MachineCapacity names reads "Not capacity";
-  the Capacity filter's option for it is "Not registered as capacity".
+- **No sale record.** A server no MachineCapacity names reads "No sale
+  record", and so does the Sale filter's option for it.
   When the registration form's own check (`ineligibleReason`) passes, the strip
   offers **Register server**, which opens the registration form with this
   Device preselected from the form's own fresh read. Otherwise it lists what to
@@ -1084,8 +1084,8 @@ servers, empty for other Devices, and a muted dash with the reason when
 capacity is unreadable. Beside a server's badge an arrow link, **Open on
 Servers**, opens the Servers page narrowed to that server
 (`?server=<Device>`), where each physical server is listed once, joined to its
-sale record. The Filter adds **Capacity**: all servers, each state the Servers
-tab names, in its order, and Not registered as capacity; it is kept in the URL
+sale record. The Filter adds **Sale**: all servers, each state the Servers
+tab names, in its order, and No sale record; it is kept in the URL
 as `capacity=` like the other filters. While capacity cannot be
 read the filter is disabled with the reason beside it and hides no rows, and a
 reason shared by every listed Device is worked out from the whole list, not
