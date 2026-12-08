@@ -79,7 +79,8 @@ func assignmentRequests(ctx context.Context, reader client.Reader, offeringName 
 // writer of MachineOfferingAssignment status. It runs on events alone: the
 // assignment itself, its offering, provider profiles, and the consumer
 // catalog objects and Namespaces whose delivery it reports.
-func setupAssignmentStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, providerProject controller.ProjectIdentity) error {
+func setupAssignmentStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
+	providerProject := options.ProviderProject
 	reader := provider.GetClient()
 	every := func(ctx context.Context, offeringName string) []AssignmentRequest {
 		return assignmentRequests(ctx, reader, offeringName)
@@ -111,7 +112,7 @@ func setupAssignmentStatus(mgr mcmanager.Manager, projects *manager.Projects, pr
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
-		Complete(AssignmentStatus{Projects: projects, Provider: reader, ProviderProject: providerProject})
+		Complete(verifiedPublication(options, AssignmentStatus{Projects: projects, Provider: reader, ProviderProject: providerProject}))
 }
 
 func assignmentEvents(fn func(context.Context, client.Object) []AssignmentRequest) handler.TypedEventHandler[client.Object, AssignmentRequest] {

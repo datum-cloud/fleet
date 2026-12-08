@@ -47,6 +47,24 @@ func TestRemovedSingleProjectFlagsAreRejected(t *testing.T) {
 	}
 }
 
+func TestPhysicalCatalogRequiresPhysicalRouteWithoutSyntheticIntegration(t *testing.T) {
+	physical := []string{"--physical-site-config=route.yaml", "--physical-catalog-publication"}
+	if err := parse(t, append(required, physical...)...); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range [][]string{
+		{"--physical-catalog-publication"},
+		append(physical, "--synthetic-provider-project-name=elsewhere"),
+		append(physical, "--synthetic-staging", "--synthetic-provider-project-name=provider",
+			"--synthetic-provider-token-file=/t", "--synthetic-site-enrollment-file=/e",
+			"--synthetic-coordinator-client-cert-dir=/c", "--synthetic-projector-client-cert-dir=/p", "--synthetic-release-client-cert-dir=/r"),
+	} {
+		if err := parse(t, append(required, invalid...)...); !errors.Is(err, errFlags) {
+			t.Fatalf("accepted ambiguous catalog flags %v: %v", invalid, err)
+		}
+	}
+}
+
 func TestSyntheticFlagsRequireAndScopeStaging(t *testing.T) {
 	if err := parse(t, append(required, "--synthetic-provider-project-name=provider-project")...); !errors.Is(err, errFlags) {
 		t.Fatalf("synthetic flag without --synthetic-staging: %v", err)

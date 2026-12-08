@@ -84,7 +84,8 @@ func reservedOnlyRequests(ctx context.Context, reader client.Reader) []OfferingR
 // of MachineOffering status. It runs on events alone: the offering itself,
 // reservation changes on provider MachineCapacities, provider profiles, and
 // the consumer catalog objects and Namespaces whose delivery it reports.
-func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, providerProject controller.ProjectIdentity) error {
+func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
+	providerProject := options.ProviderProject
 	reader := provider.GetClient()
 	consumerEvents := func(name multicluster.ClusterName, _ ctrlcluster.Cluster) handler.TypedEventHandler[client.Object, OfferingRequest] {
 		return offeringEvents(func(ctx context.Context, _ client.Object) []OfferingRequest {
@@ -109,7 +110,7 @@ func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, prov
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), providerEvents, reservationChange)).
-		Complete(OfferingStatus{Projects: projects, Provider: reader, ProviderProject: providerProject})
+		Complete(verifiedPublication(options, OfferingStatus{Projects: projects, Provider: reader, ProviderProject: providerProject}))
 }
 
 func offeringEvents(fn func(context.Context, client.Object) []OfferingRequest) handler.TypedEventHandler[client.Object, OfferingRequest] {
