@@ -207,12 +207,14 @@ Machine reads **In use**; API phase names stay in popovers.
   See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).
 - **Machines** (`machines`) lists every Machine in every consumer project,
   bound or not: its project ("organization / project"), one state in staff
-  words (an allocation-only binding reads **In use**; one waiting reads
-  "Waiting for a server"), the bound server (linked to its Device) and its
+  words from the shared wording table (an installed binding reads **Ready**,
+  an allocation-only binding **Allocated, not provisioned**, one waiting
+  "Waiting for capacity"), with the customer's word beside it when it
+  differs, the bound server (linked to its Device) and its
   age; offering and profile are not columns. The state comes from the Machine's own conditions first (including
   `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider` on Bound
   or Ready, "Taken back" with Fleet's message in its popover, no next step and
-  never "Waiting for a server", and `RequestResolved`), and only
+  never "Waiting for capacity", and `RequestResolved`), and only
   for an unbound Machine whose own reasons say nothing more, from the provider
   side: no offering of that name, no access grant opening it to the project
   (or, for a reserved-only offering, no server reserved for it), every
@@ -727,3 +729,11 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   envelope; `proxyFetch` returns its `data`.
 - `ui/shared/` holds code both plugins use. It must not import packages,
   because each plugin resolves dependencies from its own `node_modules`.
+- `ui/shared/wording.ts` is the one staff and customer wording table: the
+  nine server stages, health words, the customer availability words (D17,
+  not shown yet), the machine words and the reason words, each with its
+  staff and customer word. `machineWordKey()` picks a Machine's word from
+  its own conditions, and both plugins call it. `src/wording.test.tsx` walks
+  every fixture in `ui/shared/wording-fixtures.ts` through both plugins and
+  fails when a phase reads differently on staff and customer pages; it lives
+  here because the staff view model needs this plugin's packages.

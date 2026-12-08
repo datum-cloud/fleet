@@ -43,7 +43,7 @@ export function MachinesEmptyState({
           aria-labelledby={startersId}
           className="border-border flex w-full flex-col gap-3 border-t pt-6 text-left">
           <Eyebrow className="text-foreground">
-            <span id={startersId}>Start from a profile</span>
+            <span id={startersId}>Start from a hardware profile</span>
           </Eyebrow>
           {offerings.length > 0 ? (
             <ProfileGrid offerings={offerings} onDeploy={onDeploy} />

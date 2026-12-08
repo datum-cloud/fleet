@@ -9,6 +9,7 @@ import type {
   MachineProfile as RawMachineProfile,
 } from '../../shared/fleet-api';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
+import { MACHINE_WORDS, REASON_WORDS, machineWordKey, type MachineWordKey } from '../../shared/wording';
 
 export type { Condition, RawMachine };
 export type RawMachineList = List<RawMachine>;
@@ -19,6 +20,8 @@ export interface Machine {
   name: string;
   phase: MachinePhase;
   phaseReason?: string;
+  /** The shared machine word (ui/shared/wording.ts): what the status reads on every page. */
+  word: MachineWordKey;
   machineClass: string;
   machineProfile: string;
   location: string;
@@ -34,63 +37,40 @@ export interface Machine {
   /** Every interface address Fleet reports, in interface order. */
   addresses: string[];
   createdAt?: string;
-  /** Accepted but no capacity bound yet: the common Pending case. */
-  waitingForCapacity: boolean;
 }
 
 // Ready is 'ok', drawn in a neutral colour: green is kept for verified
 // state, which the consumer UI has none of.
 export type StatusTone = 'ok' | 'warning' | 'danger' | 'muted';
 
-/** The label and colour a Machine's phase shows as, in the list and on its page. */
-export function machineStatus(machine: Pick<Machine, 'phase' | 'waitingForCapacity'>): {
-  tone: StatusTone;
-  label: string;
-} {
-  switch (machine.phase) {
-    case 'Ready':
-      return { tone: 'ok', label: 'Ready' };
-    case 'Bound':
-      return { tone: 'warning', label: 'Preparing' };
-    case 'Releasing':
-      return { tone: 'muted', label: 'Releasing' };
-    case 'Rejected':
-      return { tone: 'danger', label: 'Rejected' };
-    default:
-      return machine.waitingForCapacity
-        ? { tone: 'warning', label: 'Waiting for capacity' }
-        : { tone: 'muted', label: 'Pending' };
-  }
+const WORD_TONE: Record<MachineWordKey, StatusTone> = {
+  pending: 'muted',
+  waiting: 'warning',
+  preparing: 'warning',
+  ready: 'ok',
+  allocated: 'ok',
+  releasing: 'muted',
+  'release-unproven': 'muted',
+  reclaimed: 'muted',
+  rejected: 'danger',
+};
+
+/**
+ * The label and colour a Machine's status shows as, in the list and on its
+ * page. The label is the customer word from the shared wording table, so it
+ * matches the word staff pages show beside theirs.
+ */
+export function machineStatus(machine: Pick<Machine, 'word'>): { tone: StatusTone; label: string } {
+  return { tone: WORD_TONE[machine.word], label: MACHINE_WORDS[machine.word].customer };
 }
 
 // ---- Customer words for Fleet's condition reasons ----
 
 // Condition messages are written for operators and can describe other
 // tenants' capacity ("…allocated to another consumer"), so the consumer UI
-// never renders one. Known reasons map to a short word; any other reason
-// shows a generic word, with the reason itself only in a tooltip.
-const REASON_WORDS: Record<string, string> = {
-  SyntheticFixtureAccepted: 'Accepted',
-  ExclusiveBinding: 'Dedicated to you',
-  MachineAllocationCommitted: 'Dedicated to you',
-  InsufficientCapacity: 'Waiting for capacity',
-  NoAttachmentsRequired: 'No network requested',
-  AttachmentsVerified: 'Connected',
-  NetworkPending: 'Connecting',
-  NetworkNotAvailableInLocation: 'Network not offered here',
-  AddressFamilyNotCarried: 'Address type not offered',
-  PoweredOffHandoff: 'Handed over',
-  SyntheticHandoffReady: 'Handed over',
-  ProfileNotAllowed: 'Profile not offered',
-  ProfileNotFound: 'Profile not offered',
-  ProfileInvalid: 'Profile not offered',
-  ProfileUnsupported: 'Profile not offered',
-  QuotaPending: 'Checking quota',
-  QuotaDenied: 'Over quota',
-  AuthorizationUnavailable: "Couldn't check access",
-  DependenciesPending: 'In progress',
-  CleanupBlocked: 'Release delayed',
-};
+// never renders one. Known reasons map to a short word from the shared
+// wording table; any other reason shows a generic word, with the reason
+// itself only in a tooltip.
 
 // A Kubernetes reason is one CamelCase token. Anything else may be message
 // text, so it is never shown, not even in a tooltip.
@@ -104,7 +84,8 @@ export interface ReasonText {
 
 /** The customer word for a condition reason; `fallback` when it has none. */
 export function reasonText(reason: string | undefined, fallback: string): ReasonText {
-  if (reason && REASON_WORDS[reason]) return { word: REASON_WORDS[reason] };
+  const word = reason ? REASON_WORDS[reason]?.customer : undefined;
+  if (word) return { word };
   return { word: fallback, tooltip: reason && REASON_TOKEN.test(reason) ? reason : undefined };
 }
 
@@ -125,7 +106,9 @@ export function machinePhase(
 
 export function toMachine(raw: RawMachine): Machine {
   const conditions = raw.status?.conditions ?? [];
-  const { phase, reason } = machinePhase(conditions, !!raw.metadata.deletionTimestamp);
+  const deleting = !!raw.metadata.deletionTimestamp;
+  const { phase, reason } = machinePhase(conditions, deleting);
+  const word = machineWordKey(conditions, deleting);
   // Listings show what was requested, never a guess: an unresolved request
   // stays blank rather than falling back to the profile or allocation.
   const requested = raw.status?.requestedHardware;
@@ -142,7 +125,7 @@ export function toMachine(raw: RawMachine): Machine {
     memory: requested?.memory.capacity,
     addresses: (raw.status?.network?.interfaces ?? []).flatMap((i) => (i.addresses ?? []).map((a) => a.address)),
     createdAt: raw.metadata.creationTimestamp,
-    waitingForCapacity: phase === 'Pending' && isConditionTrue(conditions, 'Accepted'),
+    word,
   };
 }
 

@@ -7,7 +7,7 @@ project's machines. It is a Module Federation remote: the portal fetches
 list; the layout follows network-services-operator's NLB pages.
 
 - **Machines** (the mount root) lists the project's Machines: name, status,
-  profile, power and creation time. The profile's pinned cores and memory are
+  hardware profile, power and creation time. The profile's pinned cores and memory are
   in its tooltip. An **Address** column (the first interface address, the rest
   behind "+N") appears only when some Machine has an address, and **Location**
   only when the Machines are in more than one location. Search matches the
@@ -28,6 +28,12 @@ list; the layout follows network-services-operator's NLB pages.
   step still to come. The network card leads with each interface's addresses
   and marks an interface that isn't ready in amber.
 
+Status words come from the shared staff and customer wording table in
+`ui/shared/wording.ts`, so a Machine reads the same here as the customer word
+on the staff Machines page: Pending, Waiting for capacity, Preparing, Ready,
+Releasing, Taken back or Rejected. A Machine Fleet bound without installing
+it (allocation-only) reads Ready, with its observed power beside it.
+
 Status colours: amber for "check this" and red for a rejected request or an
 unusable class. Ready is drawn in a neutral colour, never green.
 
@@ -36,8 +42,8 @@ unusable class. Ready is drawn in a neutral colour, never green.
 Fleet's condition messages are written for operators and can describe other
 tenants' capacity, so the plugin never renders them: `toMachineDetail` drops
 them, and conditions other than the four lifecycle ones are dropped too. Each
-known condition reason maps to a short word in `src/types.ts`
-(`reasonText`), for example `InsufficientCapacity` → "Waiting for capacity".
+known condition reason maps to a short customer word in the shared wording
+table (`ui/shared/wording.ts`, read by `reasonText` in `src/types.ts`), for example `InsufficientCapacity` → "Waiting for capacity".
 An unmapped reason shows a generic word ("Done", "In progress", "Not
 accepted"), with the reason itself in a tooltip only when it is a single
 CamelCase token; anything else could be message text and is not shown at all.

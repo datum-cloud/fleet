@@ -163,18 +163,20 @@ describe('MachineList', () => {
     expect(screen.queryByRole('tablist')).toBeNull();
   });
 
-  it('speaks of Servers, Machines, Projects and Pools, and reads an allocation-only Machine as In use', async () => {
+  it('speaks of Servers, Machines, Projects and Pools, and reads an allocation-only Machine as allocated, not provisioned', async () => {
     renderPage();
     const table = await screen.findByTestId('fleet-plugin-machine-table');
-    await waitFor(() => expect(within(machineRow(table, 'reserved-02')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^In use$/));
+    await waitFor(() => expect(within(machineRow(table, 'reserved-02')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Allocated, not provisioned \(customer sees Ready\)$/));
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(
       ['Machine', 'State', 'Project', 'Server', 'Age'].map((name) => expect.stringMatching(new RegExp(`^${name}`)))
     );
     const states = selectOptions(screen.getByRole('combobox', { name: 'State' })).map((o) => o.text);
-    expect(states).toContain('In use');
-    // No API phase or plumbing word in the page's own text; popovers may carry them.
-    expect(screen.getByTestId('fleet-plugin-machine-list').textContent).not.toMatch(/\bBound\b|capacity|Customer|Class\b/i);
-    expect(states.join(' ')).not.toMatch(/\bBound\b|capacity/i);
+    expect(states).toContain('Allocated, not provisioned');
+    // No API phase or plumbing word in the page's own text; popovers may carry them. The shared
+    // machine words ("Waiting for capacity") and the customer's word beside a state are agreed copy.
+    const own = (screen.getByTestId('fleet-plugin-machine-list').textContent ?? '').replace(/\(customer sees [^)]*\)|Waiting for capacity/g, '');
+    expect(own).not.toMatch(/\bBound\b|capacity|Customer|Class\b/i);
+    expect(states.join(' ').replace('Waiting for capacity', '')).not.toMatch(/\bBound\b|capacity/i);
   });
 
   it('lists Machines alone, without the servers reserved for projects', async () => {
@@ -198,7 +200,7 @@ describe('MachineList', () => {
     expect(within(web).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha&namespace=default&machine=web-01`);
     expect(within(web).getByRole('link', { name: 'Example Org / Alpha' })).toHaveAttribute('href', `${MACHINES}?project=example-project-alpha`);
     // The server has its own column, so the state does not repeat it.
-    await waitFor(() => expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Running$/));
+    await waitFor(() => expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Ready$/));
     // The server is named by its Device and links to it, as on the Servers page.
     await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`));
     // Offering and profile are plumbing: neither is a column, nor in the row's text.
@@ -206,7 +208,7 @@ describe('MachineList', () => {
     expect(web).not.toHaveTextContent('general-purpose-24c-128g');
     expect(within(table).queryByRole('columnheader', { name: /Offering|Profile/ })).toBeNull();
     // The reason is the state's accessible name; the raw conditions open with it, never in the row.
-    expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Running: Bound to its server and handed over.');
+    expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Ready: Bound to its server and handed over.');
     expect(table).not.toHaveTextContent('SyntheticHandoffReady');
     fireEvent.click(within(web).getByTestId('fleet-plugin-machine-state'));
     const popover = await screen.findByTestId('fleet-plugin-machine-state-popover');
@@ -214,7 +216,7 @@ describe('MachineList', () => {
     expect(popover).toHaveTextContent('Ready: True · SyntheticHandoffReady');
     expect(popover.querySelector('details')).not.toHaveAttribute('open');
 
-    expect(within(machineRow(table, 'batch-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for a server · no servers in pool');
+    expect(within(machineRow(table, 'batch-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for capacity · no servers in pool');
     expect(within(machineRow(table, 'db-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('No access grant for this project');
     expect(within(machineRow(table, 'cache-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Hardware profile not found');
     expect(within(machineRow(table, 'render-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Offering suspended');
@@ -295,7 +297,7 @@ describe('Machine detail', () => {
     renderPage(`${MACHINES}?project=example-project-alpha&namespace=default&machine=web-01`);
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
     expect(within(detail).getByRole('heading', { name: 'web-01' })).toBeInTheDocument();
-    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Running$/));
+    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Ready$/));
     const facts = within(detail).getByLabelText('Machine');
     // The allocation id is not a primary fact: it sits with the conditions, behind a disclosure closed by default.
     expect(facts).not.toHaveTextContent('allocation-web-01');
@@ -325,8 +327,8 @@ describe('Machine detail', () => {
   it('says what to do next for a Machine waiting on an empty pool', async () => {
     renderPage(`${MACHINES}?project=example-project-alpha&namespace=default&machine=batch-01`);
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
-    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for a server · no servers in pool'));
-    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Waiting for a server · no servers in pool: No server is registered in gpu-metal. Next: Unregistered servers');
+    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Waiting for capacity · no servers in pool'));
+    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAccessibleName('Waiting for capacity · no servers in pool: No server is registered in gpu-metal. Next: Unregistered servers');
     // The next step goes somewhere real: the Devices list narrowed to servers not registered as capacity.
     expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/inventory?kind=Device&capacity=not-capacity`);
     expect(within(detail).queryByText('Power')).toBeNull();
@@ -345,7 +347,7 @@ describe('Machine detail', () => {
     await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Open Hardware profiles'));
     expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/offerings?tab=profiles`);
     // The conditions agree with the state: the profile is not found, never "not published yet".
-    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Hardware profile not found$/);
+    expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Hardware profile not found \(customer sees Pending\)$/);
     const conditions = within(detail).getByTestId('fleet-plugin-machine-conditions');
     const [reason] = within(conditions).getAllByRole('button', { name: /^Hardware profile not found: / });
     expect(detail).not.toHaveTextContent('not published yet');
@@ -357,7 +359,7 @@ describe('Machine detail', () => {
   it('reads a deleted Machine whose release is unproven as release not confirmed', async () => {
     renderPage(`${MACHINES}?project=example-project-alpha&namespace=default&machine=old-01`);
     const detail = await screen.findByTestId('fleet-plugin-machine-detail');
-    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Release not confirmed$/));
+    await waitFor(() => expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Release not confirmed \(customer sees Releasing\)$/));
     expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAttribute('data-kind', 'ReleaseUnproven');
     // The next step opens the server it holds.
     expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Open central1-baremetal-08');
@@ -517,7 +519,7 @@ describe('Project view', () => {
     // A Machine and its server (here on a shared offering) are one row, with the Machine's state alone.
     const web = machineRow(table, 'web-01');
     await waitFor(() => expect(within(web).getByRole('link', { name: 'Compute a01-01' })).toBeInTheDocument());
-    expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Running$/);
+    expect(within(web).getByTestId('fleet-plugin-machine-state')).toHaveTextContent(/^Ready$/);
     expect(within(web).queryByTestId('fleet-plugin-capacity-state')).toBeNull();
     expect(within(table).getAllByText('Compute a01-01')).toHaveLength(1);
     expect(within(machineRow(table, 'old-01')).getByTestId('fleet-plugin-machine-state')).toHaveTextContent('Release not confirmed');

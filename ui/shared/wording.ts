@@ -1,0 +1,208 @@
+// Shared by ui/consumer and ui/provider. Keep this directory free of package
+// imports: each plugin has its own node_modules, and a bare import here would
+// not resolve from either.
+//
+// One wording table for staff and customer pages (asset-clarity proposal §2,
+// §3b "Same words on both sides", slice 8). Every entry names the staff word
+// and the customer word side by side. A customer word is coarse: it never
+// names a server, a pool, another tenant or a count (decision D17). `null`
+// means customers never see that state at all.
+
+import { findCondition, type Condition } from './conditions';
+
+// ---- Server lifecycle: the nine stages ----
+
+export type StageKey = 'planned' | 'received' | 'racked' | 'reachable' | 'qualified' | 'offered' | 'in-use' | 'releasing' | 'retired';
+
+export interface StageWords {
+  key: StageKey;
+  staff: string;
+  /** What the stage means, in one line, for help text and tooltips. */
+  means: string;
+  /**
+   * Customers never see a server's stage. An offered server only adds to the
+   * coarse availability word of its class and location (AVAILABILITY_WORDS).
+   */
+  customer: null;
+}
+
+/** The nine stages in lifecycle order. A server is in exactly one. */
+export const STAGES: readonly StageWords[] = [
+  { key: 'planned', staff: 'Planned', means: 'A planned slot exists; no hardware is recorded.', customer: null },
+  { key: 'received', staff: 'Received', means: 'A device with a serial or system UUID is recorded.', customer: null },
+  { key: 'racked', staff: 'Racked', means: 'Placement and cables are recorded.', customer: null },
+  { key: 'reachable', staff: 'Reachable', means: 'BMC discovery read the hardware and its key is approved.', customer: null },
+  { key: 'qualified', staff: 'Qualified', means: 'Qualification passed under the current approved plan.', customer: null },
+  { key: 'offered', staff: 'Offered', means: 'For sale, and an active offering draws from its pool.', customer: null },
+  { key: 'in-use', staff: 'In use', means: 'An allocation is active.', customer: null },
+  { key: 'releasing', staff: 'Releasing', means: 'The server is being taken back and wiped.', customer: null },
+  { key: 'retired', staff: 'Retired', means: 'The device is retired.', customer: null },
+];
+
+export const STAGE_WORD: Record<StageKey, string> = Object.fromEntries(STAGES.map((s) => [s.key, s.staff])) as Record<StageKey, string>;
+
+// ---- Server health: separate from the stage ----
+
+export type HealthKey = 'ok' | 'needs-action' | 'unknown';
+
+/** Health is a staff word only; Unknown is never counted as OK or as failed. */
+export const HEALTH_WORDS: Record<HealthKey, { staff: string; customer: null }> = {
+  ok: { staff: 'OK', customer: null },
+  'needs-action': { staff: 'Needs action', customer: null },
+  unknown: { staff: 'Unknown', customer: null },
+};
+
+// ---- Availability: the customer's coarse word per class and location ----
+
+/**
+ * D17: customers see one of these per machine class and location, never a
+ * count. Nothing computes it yet: the word comes from the server summary
+ * (slice 11) and shows on the Deploy dialog (slice P6).
+ */
+export const AVAILABILITY_WORDS = ['Available', 'Limited', 'Waiting list'] as const;
+export type AvailabilityWord = (typeof AVAILABILITY_WORDS)[number];
+
+// ---- Machines: the customer's handle on one server ----
+
+export type MachineWordKey =
+  | 'pending'
+  | 'waiting'
+  | 'preparing'
+  | 'ready'
+  | 'allocated'
+  | 'releasing'
+  | 'release-unproven'
+  | 'reclaimed'
+  | 'rejected';
+
+export interface MachineWords {
+  /** The word on staff pages, before any detail ("Waiting for capacity · 0 free of 2"). */
+  staff: string;
+  /** The word on customer pages. Staff pages show it beside theirs. */
+  customer: string;
+}
+
+export const MACHINE_WORDS: Record<MachineWordKey, MachineWords> = {
+  pending: { staff: 'Pending', customer: 'Pending' },
+  waiting: { staff: 'Waiting for capacity', customer: 'Waiting for capacity' },
+  preparing: { staff: 'Preparing', customer: 'Preparing' },
+  ready: { staff: 'Ready', customer: 'Ready' },
+  // Fleet bound the server without installing or powering it (Ready reason
+  // AllocationOnly). The customer's machine is handed over; the power the
+  // customer pages show beside it is the observed one.
+  allocated: { staff: 'Allocated, not provisioned', customer: 'Ready' },
+  releasing: { staff: 'Releasing', customer: 'Releasing' },
+  // Fleet could not show the server was clean; that stays a staff detail.
+  'release-unproven': { staff: 'Release not confirmed', customer: 'Releasing' },
+  reclaimed: { staff: 'Taken back', customer: 'Taken back' },
+  rejected: { staff: 'Rejected', customer: 'Rejected' },
+};
+
+/** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
+export const RECLAIMED_REASON = 'ReclaimedByProvider';
+
+/**
+ * The Machine's Bound or Ready condition that says its server was taken back,
+ * if one does: any status but True. A Machine bound again (Bound True) is not
+ * taken back, whatever a stale Ready still says.
+ */
+export function reclaimedCondition(conditions: Condition[]): Condition | undefined {
+  if (findCondition(conditions, 'Bound')?.status === 'True') return undefined;
+  return ['Bound', 'Ready']
+    .map((type) => findCondition(conditions, type))
+    .find((c) => c && c.status !== 'True' && c.reason === RECLAIMED_REASON);
+}
+
+/**
+ * Which machine word a Machine's own conditions call for. Both plugins call
+ * this, so a phase reads the same on staff and customer pages. Only an
+ * explicit True moves a Machine forward; a deleted Machine stays listed,
+ * held by Fleet's finalizer, until release and cleanup complete.
+ */
+export function machineWordKey(conditions: Condition[], deleting = false): MachineWordKey {
+  const ready = findCondition(conditions, 'Ready');
+  if (deleting) return ready?.reason === 'ReleaseUnproven' ? 'release-unproven' : 'releasing';
+  // Final: a Machine whose server was taken back is never bound again.
+  if (reclaimedCondition(conditions)) return 'reclaimed';
+  const accepted = findCondition(conditions, 'Accepted');
+  if (accepted?.status === 'False') return 'rejected';
+  if (ready?.status === 'True') return 'ready';
+  if (findCondition(conditions, 'Bound')?.status === 'True') return ready?.reason === 'AllocationOnly' ? 'allocated' : 'preparing';
+  return accepted?.status === 'True' ? 'waiting' : 'pending';
+}
+
+// ---- Reasons Fleet writes on a Machine ----
+
+export interface ReasonWords {
+  /** Staff: a short label and one sentence. */
+  staff?: { label: string; sentence: string };
+  /**
+   * Customer: a short word. Absent when the reason has no customer word, and
+   * the customer page shows its phase word instead.
+   */
+  customer?: string;
+}
+
+/**
+ * Plain words for the reasons Fleet writes on a Machine
+ * (internal/staging/handler.go, internal/requestedhardware,
+ * internal/allocation/network.go). Condition messages are written for
+ * operators and can describe other tenants' capacity, so customer pages show
+ * only the customer word, never a message.
+ */
+export const REASON_WORDS: Record<string, ReasonWords> = {
+  // Request and access
+  SyntheticFixtureAccepted: { customer: 'Accepted' },
+  AccessNotGranted: { staff: { label: 'Not granted', sentence: 'No active access grant gives this project the offering or hardware profile.' } },
+  AuthorizationUnavailable: { customer: "Couldn't check access" },
+  QuotaPending: { customer: 'Checking quota' },
+  QuotaDenied: { customer: 'Over quota' },
+  DependenciesPending: { customer: 'In progress' },
+  // Publication
+  MachineClassPending: { staff: { label: 'Offering not published yet', sentence: "The offering is not published to the project's machine classes yet." } },
+  MachineProfilePending: { staff: { label: 'Hardware profile not published yet', sentence: 'The hardware profile is not published to the project yet.' } },
+  SourceMachineProfilePending: { staff: { label: 'Hardware profile not published yet', sentence: "The provider's hardware profile behind it is not published yet." } },
+  PublicationPending: { staff: { label: 'Publishing', sentence: 'The offering is being published to the project.' } },
+  PublicationDrift: { staff: { label: 'Machine class out of date', sentence: "The project's copy of the offering differs from the provider's." } },
+  UnresolvedPublication: { staff: { label: 'Machine class unreadable', sentence: "Fleet could not match the project's offering to the provider's." } },
+  // Hardware profile
+  RequestedHardwareConflict: { staff: { label: 'Hardware request changed', sentence: 'The hardware the Machine asks for changed after it was accepted.' } },
+  ProfileNotAllowed: { customer: 'Hardware profile not offered' },
+  ProfileNotFound: { customer: 'Hardware profile not offered' },
+  ProfileUnsupported: { customer: 'Hardware profile not offered' },
+  ProfileInvalid: {
+    staff: { label: 'Hardware profile invalid', sentence: 'The hardware profile the Machine asks for does not name exact hardware.' },
+    customer: 'Hardware profile not offered',
+  },
+  ProfileDeleting: { staff: { label: 'Hardware profile being deleted', sentence: 'The hardware profile the Machine asks for is being deleted.' } },
+  // Capacity and custody
+  InsufficientCapacity: {
+    staff: { label: MACHINE_WORDS.waiting.staff, sentence: 'No free server fits the request.' },
+    customer: MACHINE_WORDS.waiting.customer,
+  },
+  ExclusiveBinding: { customer: 'Dedicated to you' },
+  MachineAllocationCommitted: { customer: 'Dedicated to you' },
+  CustodyLost: { staff: { label: 'Server custody lost', sentence: 'Fleet no longer holds the server this Machine was given.' } },
+  [RECLAIMED_REASON]: {
+    staff: { label: MACHINE_WORDS.reclaimed.staff, sentence: "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again." },
+    customer: MACHINE_WORDS.reclaimed.customer,
+  },
+  CleanupBlocked: { customer: 'Release delayed' },
+  // Network
+  NoAttachmentsRequired: { customer: 'No network requested' },
+  AttachmentsVerified: { customer: 'Connected' },
+  NetworkPending: {
+    staff: { label: 'Network pending', sentence: 'The network attachment is being programmed.' },
+    customer: 'Connecting',
+  },
+  NetworkNotAvailableInLocation: { customer: 'Network not offered here' },
+  AddressFamilyNotCarried: { customer: 'Address type not offered' },
+  NetworkAttachmentUnsupported: { staff: { label: 'Network not supported', sentence: "The server's site cannot attach the requested network." } },
+  NetworkUseNotAuthorized: { staff: { label: 'Network not permitted', sentence: 'The project may not use the requested network.' } },
+  NetworkNotReady: { staff: { label: 'Network not ready', sentence: 'The requested network is not ready.' } },
+  AttachmentPointUnknown: { staff: { label: 'Network port unknown', sentence: "Fleet does not know which switch port the server's interface uses." } },
+  NetworkConfigurationChanged: { staff: { label: 'Network changed', sentence: 'The network configuration changed and is being applied again.' } },
+  // Hand-over
+  PoweredOffHandoff: { customer: 'Handed over' },
+  SyntheticHandoffReady: { customer: 'Handed over' },
+};

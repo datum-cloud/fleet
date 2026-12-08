@@ -59,7 +59,7 @@ describe('machineState', () => {
       allocations: [allocation()],
       serverLabel: (cap) => `Server ${cap?.name}`,
     });
-    expect(s).toMatchObject({ kind: 'Running', label: 'Running on Server c-1', short: 'Running', attention: undefined });
+    expect(s).toMatchObject({ kind: 'Running', label: 'Ready on Server c-1', short: 'Ready', attention: undefined });
     expect(s.capacity?.name).toBe('c-1');
     expect(s.allocation?.metadata.name).toBe('alloc-c-1');
     // Plain names first, then the condition as Fleet wrote it.
@@ -68,10 +68,10 @@ describe('machineState', () => {
 
   it('reads an allocation-only binding as in use, and an unready one as preparing', () => {
     const bound = [c('Bound', 'True', 'MachineAllocationActive')];
-    expect(state(machine([...bound, c('Ready', 'False', 'AllocationOnly')]), { allocations: [allocation()] })).toMatchObject({ kind: 'Bound', label: 'In use on c-1', short: 'In use' });
+    expect(state(machine([...bound, c('Ready', 'False', 'AllocationOnly')]), { allocations: [allocation()] })).toMatchObject({ kind: 'Bound', label: 'Allocated, not provisioned on c-1', short: 'Allocated, not provisioned' });
     expect(state(machine([...bound, c('Ready', 'False', 'InstallPending')]), { allocations: [allocation()] })).toMatchObject({ kind: 'Preparing', label: 'Preparing on c-1', attention: 'unavailable' });
     expect(state(machine(waiting), { allocations: [allocation()] })).toMatchObject({ kind: 'Preparing', label: 'Binding to c-1', short: 'Binding' });
-    expect(state(machine(waiting))).toMatchObject({ short: 'Waiting for a server · 0 free of 1' });
+    expect(state(machine(waiting))).toMatchObject({ short: 'Waiting for capacity · 0 free of 1' });
   });
 
   it('reads a Machine whose server the provider took back as Taken back, with Fleet\'s message and no step to bind it again', () => {
@@ -87,7 +87,7 @@ describe('machineState', () => {
     expect(done.next).toBeUndefined();
     expect(isReclaimed(machine(reclaimed))).toBe(true);
     expect(isReclaimed(machine(waiting))).toBe(false);
-    // Accepted, with only the reason on Bound and an Unknown status: still taken back, never Waiting for a server.
+    // Accepted, with only the reason on Bound and an Unknown status: still taken back, never Waiting for capacity.
     const unknown = state(machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'Unknown', 'ReclaimedByProvider')]), { capacities: [capacity('c-1', 'True', { reservedFor: PROJECT })] });
     expect(unknown).toMatchObject({ kind: 'Reclaimed', label: 'Taken back' });
     expect(unknown.label).not.toMatch(/Waiting/);
@@ -114,7 +114,7 @@ describe('machineState', () => {
     const said = 'No matching server is currently available in Location "loc".';
     const elsewhere = [capacity('c-1', 'True', { location: 'other-loc' }), capacity('c-2', 'True', { location: undefined })];
     const s = state(machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'False', 'InsufficientCapacity', said)]), { capacities: elsewhere });
-    expect(s).toMatchObject({ kind: 'Waiting', label: 'Waiting for a server · 0 free of 2', reason: said });
+    expect(s).toMatchObject({ kind: 'Waiting', label: 'Waiting for capacity · 0 free of 2', reason: said });
     // Without a message the UI's own words stand.
     expect(state(machine([c('Bound', 'False', 'InsufficientCapacity')]), { capacities: elsewhere }).reason).toBe('No free server fits the request.');
   });
@@ -128,13 +128,13 @@ describe('machineState', () => {
       capacity('c-5', 'True', { namespace: 'other' }),
     ];
     const s = state(machine(waiting), { capacities });
-    expect(s).toMatchObject({ kind: 'Waiting', label: 'Waiting for a server · 1 free · 1 reserved of 3', attention: 'unavailable', pool: { free: 1, reserved: 1, total: 3 } });
+    expect(s).toMatchObject({ kind: 'Waiting', label: 'Waiting for capacity · 1 free · 1 reserved of 3', attention: 'unavailable', pool: { free: 1, reserved: 1, total: 3 } });
     expect(s.next).toBeUndefined();
     const none = state(machine(waiting), { capacities: capacities.slice(0, 2) });
-    expect(none).toMatchObject({ label: 'Waiting for a server · 0 free · 1 reserved of 2', next: { text: 'See servers in pool-a', to: 'capacity', pool: 'pool-a' } });
+    expect(none).toMatchObject({ label: 'Waiting for capacity · 0 free · 1 reserved of 2', next: { text: 'See servers in pool-a', to: 'capacity', pool: 'pool-a' } });
     expect(none.reason).toBe('Every otherwise free server in pool-a is reserved for another project.');
     // An empty pool outside the inventory namespace still leads to the servers not registered as capacity.
-    expect(state(machine(waiting), { capacities: [] })).toMatchObject({ label: 'Waiting for a server · no servers in pool', next: { text: 'Unregistered servers', to: 'register' } });
+    expect(state(machine(waiting), { capacities: [] })).toMatchObject({ label: 'Waiting for capacity · no servers in pool', next: { text: 'Unregistered servers', to: 'register' } });
     expect(state(machine(waiting), { capacities: [], offerings: [offering({ capacityNamespace: 'default' })] }).next).toEqual({ text: 'Register a server', to: 'register' });
   });
 
@@ -151,13 +151,13 @@ describe('machineState', () => {
     const elsewhere = capacity('c-2', 'True', { labels: { 'fleet.datumapis.com/capacity-pool': 'pool-a', rack: 'r2' } });
     expect(poolFor(narrow, [inRack, elsewhere], PROJECT)).toEqual({ total: 1, free: 1, reserved: 0, unknown: 0 });
     expect(poolFor(narrow, [inRack, elsewhere], PROJECT)).toEqual(offeringPoolCounts(narrow, [inRack, elsewhere], { project: PROJECT }));
-    expect(state(machine(waiting), { offerings: [narrow], capacities: [elsewhere] }).label).toBe('Waiting for a server · no servers in pool');
+    expect(state(machine(waiting), { offerings: [narrow], capacities: [elsewhere] }).label).toBe('Waiting for capacity · no servers in pool');
   });
 
   it('never counts a server free while its allocation binding is unknown, and says why', () => {
     const unread = withBinding(capacity('c-1', 'True'), undefined);
     const s = state(machine(waiting), { capacities: [unread], bindingError: 'Permission denied (403)' });
-    expect(s).toMatchObject({ kind: 'Waiting', label: 'Waiting for a server · ? free of 1', pool: { free: 0, unknown: 1 } });
+    expect(s).toMatchObject({ kind: 'Waiting', label: 'Waiting for capacity · ? free of 1', pool: { free: 0, unknown: 1 } });
     expect(s.reason).toBe('Free servers in pool-a cannot be counted: allocations could not be read (Permission denied (403)).');
     expect(s.next).toBeUndefined();
   });
@@ -211,21 +211,21 @@ describe('machineState', () => {
 
   it("shows the Machine's own reason when the provider side cannot be read", () => {
     const rejected = machine([c('Accepted', 'False', 'AccessNotGranted', 'not granted')]);
-    expect(machineState({ machine: rejected, project: PROJECT })).toMatchObject({ kind: 'Rejected', label: 'Not granted', attention: 'conflict', reason: 'No active access grant gives this project the offering or hardware profile.' });
+    expect(machineState({ machine: rejected, project: PROJECT })).toMatchObject({ kind: 'Rejected', label: 'Rejected · Not granted', attention: 'conflict', reason: 'No active access grant gives this project the offering or hardware profile.' });
     const pending = machine([c('Bound', 'False', 'MachineClassPending')]);
     expect(machineState({ machine: pending, project: PROJECT })).toMatchObject({ kind: 'Blocked', label: 'Offering not published yet' });
-    expect(machineState({ machine: machine(waiting), project: PROJECT })).toMatchObject({ kind: 'Waiting', label: 'Waiting for a server' });
+    expect(machineState({ machine: machine(waiting), project: PROJECT })).toMatchObject({ kind: 'Waiting', label: 'Waiting for capacity' });
   });
 
   it("shows the Machine's own reason when every provider check passes", () => {
-    expect(state(machine([c('Accepted', 'False', 'PublicationDrift')]))).toMatchObject({ kind: 'Rejected', label: 'Machine class out of date' });
+    expect(state(machine([c('Accepted', 'False', 'PublicationDrift')]))).toMatchObject({ kind: 'Rejected', label: 'Rejected · Machine class out of date' });
     expect(state(machine([c('Bound', 'False', 'MachineProfilePending')]))).toMatchObject({ kind: 'Blocked', label: 'Hardware profile not published yet' });
   });
 
   it('guesses nothing from the provider side while its reads load', () => {
     const elsewhere = assignment({ audience: { kind: 'project', project: 'another-project' } });
     expect(state(machine([]), { assignments: [elsewhere], loading: true })).toMatchObject({ kind: 'Checking' });
-    expect(state(machine([c('Accepted', 'False', 'AccessNotGranted')]), { assignments: [elsewhere], loading: true })).toMatchObject({ kind: 'Rejected', label: 'Not granted' });
+    expect(state(machine([c('Accepted', 'False', 'AccessNotGranted')]), { assignments: [elsewhere], loading: true })).toMatchObject({ kind: 'Rejected', label: 'Rejected · Not granted' });
   });
 
   it('tells a profile that does not exist from one the offering does not grant', () => {
@@ -238,7 +238,7 @@ describe('machineState', () => {
   });
 
   it('reads RequestResolved before the general reasons', () => {
-    expect(state(machine([c('RequestResolved', 'False', 'ProfileInvalid'), c('Bound', 'False', 'InsufficientCapacity')]))).toMatchObject({ kind: 'Rejected', label: 'Hardware profile invalid' });
+    expect(state(machine([c('RequestResolved', 'False', 'ProfileInvalid'), c('Bound', 'False', 'InsufficientCapacity')]))).toMatchObject({ kind: 'Rejected', label: 'Rejected · Hardware profile invalid' });
   });
 
   it('skips an assignment Fleet reads as granting nothing', () => {
@@ -291,15 +291,15 @@ describe('the fixture Machines', () => {
       fixtureProjectMachines(project).map((m) => `${m.metadata.name}: ${machineState({ machine: m, project, offerings, assignments, capacities, profiles, allocations: FIXTURE_ALLOCATIONS }).label}`)
     );
     expect(labels).toEqual([
-      'web-01: Running on device-synthetic-example-srv-a01-01',
+      'web-01: Ready on device-synthetic-example-srv-a01-01',
       'old-01: Release not confirmed on central1-baremetal-08',
-      'batch-01: Waiting for a server · no servers in pool',
-      'reserved-02: In use on central1-baremetal-10',
-      'reserved-05: In use on central1-baremetal-12',
-      'app-01: Running on central1-baremetal-02',
+      'batch-01: Waiting for capacity · no servers in pool',
+      'reserved-02: Allocated, not provisioned on central1-baremetal-10',
+      'reserved-05: Allocated, not provisioned on central1-baremetal-12',
+      'app-01: Ready on central1-baremetal-02',
       'db-01: No access grant for this project',
       'cache-01: Hardware profile not found',
-      'reserved-01: In use on central1-baremetal-09',
+      'reserved-01: Allocated, not provisioned on central1-baremetal-09',
       'render-01: Offering suspended',
       'reserved-03: Taken back',
       'reserved-04: Taken back',
@@ -347,9 +347,9 @@ describe('reserved-only offerings', () => {
 
   it("counts only the project's reserved servers while it waits", () => {
     const s = state(machine(waiting), { offerings: [reservedOnly], assignments: [], capacities: [mine, theirs, free] });
-    expect(s.label).toBe('Waiting for a server · 1 free of 1');
+    expect(s.label).toBe('Waiting for capacity · 1 free of 1');
     const none = state(machine(waiting), { offerings: [reservedOnly], assignments: [], capacities: [theirs, free] });
-    expect(none.label).toBe('Waiting for a server · none reserved');
+    expect(none.label).toBe('Waiting for capacity · none reserved');
     expect(none.reason).toBe('No server in pool-a is reserved for this project.');
     expect(none.next).toEqual({ text: 'See servers in pool-a', to: 'capacity', pool: 'pool-a' });
   });
