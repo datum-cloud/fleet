@@ -122,87 +122,128 @@ def shapes(kind, name, update_summary, delete_summary):
 
 # ---- inventory -----------------------------------------------------------
 inventory = [
-    ("Device", "device", "srv2-rk01-dfw3", "srv2.rk01.dfw3", "dcim.devices"),
-    ("DeviceClaim", "planned slot", "nb-slot-12", "rk01 U12", "dcim.devices"),
-    ("Site", "site", "dfw", "Dallas", "dcim.regions"),
-    ("Facility", "facility", "dfw3", "DFW3", "dcim.sites"),
-    ("Rack", "rack", "rk01-dfw3", "rk01", "dcim.racks"),
-    ("PowerPanel", "power panel", "pp-a-dfw3", "Panel A", "dcim.power-panels"),
-    ("PowerFeed", "power feed", "pf-a1-dfw3", "Feed A1", "dcim.power-feeds"),
-    ("Manufacturer", "manufacturer", "dell", "Dell", "dcim.manufacturers"),
-    ("DeviceType", "device type", "dell-r650", "PowerEdge R650", "dcim.device-types"),
-    ("Cable", "cable", "c-srv2-ipmi", "srv2 IPMI", "dcim.cables"),
+    ("Device", "device", "srv2-rk01-dfw3", "dcim.devices"),
+    ("DeviceClaim", "planned slot", "nb-slot-12", "dcim.devices"),
+    ("Site", "site", "dfw", "dcim.regions"),
+    ("Facility", "facility", "dfw3", "dcim.sites"),
+    ("Rack", "rack", "rk01-dfw3", "dcim.racks"),
+    ("PowerPanel", "power panel", "pp-a-dfw3", "dcim.power-panels"),
+    ("PowerFeed", "power feed", "pf-a1-dfw3", "dcim.power-feeds"),
+    ("Manufacturer", "manufacturer", "dell", "dcim.manufacturers"),
+    ("DeviceType", "device type", "dell-r650", "dcim.device-types"),
+    ("Cable", "cable", "c-srv2-ipmi", "dcim.cables"),
 ]
-for kind, word, name, display, nbtype in inventory:
+NB_USER = "system:netbox-provider@netbox.miloapis.com"
+FM = "?fieldManager=netbox-provider&force=false"
+for kind, word, name, nbtype in inventory:
     labels = {"netbox.miloapis.com/source": "datum-infra", "netbox.miloapis.com/type": nbtype, "netbox.miloapis.com/id": "42"}
     ann = {"netbox.miloapis.com/mapping-revision": "r1"}
-    fm = "?fieldManager=netbox-provider&force=false"
-    nb_user = "system:netbox-provider@netbox.miloapis.com"
-    t(f"{kind} imported", kind, audit(kind, "patch", name, user=nb_user, code=201, uri_query=fm,
+    t(f"{kind} imported", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
       resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)),
       "import-create", f"netbox-provider imported {word} {name} from NetBox ({nbtype} #42, mapping r1)")
-    t(f"{kind} updated by the importer", kind, audit(kind, "patch", name, user=nb_user, uri_query=fm,
+    t(f"{kind} imported, metadata level", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM),
+      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+    t(f"{kind} updated by the importer", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
       resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=2)),
       "import-update", f"netbox-provider updated {word} {name} from NetBox ({nbtype} #42, mapping r1)")
-    t(f"{kind} create confirmation by the importer", kind, audit(kind, "patch", name, user=nb_user, uri_query=fm,
+    t(f"{kind} updated by the importer, metadata level", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM),
+      "import-update-without-body", f"netbox-provider updated {word} {name} from NetBox")
+    t(f"{kind} create confirmation by the importer", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
       resp=obj(kind, name, {}, labels=labels, annotations=ann, generation=1)), no_match=True)
-    spec = {"displayName": display}
-    expected_create = f"alice@example.com added {word} {display}: {REASON}"
-    if kind == "Cable":
-        spec["lanes"] = [{"id": "1", "a": {"deviceRef": {"name": "srv2-rk01-dfw3"}, "componentID": "ipmi"},
-                          "b": {"powerFeedRef": {"name": "pf-a1-dfw3"}, "componentID": "outlet-3"}}]
-        expected_create = f"alice@example.com added cable {display} between srv2-rk01-dfw3 ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}"
-    t(f"{kind} added by staff", kind, audit(kind, "create", None, req=with_reason(obj(kind, name, spec)), resp=obj(kind, name, spec)),
-      "create", expected_create)
+    if kind != "Cable":
+        t(f"{kind} added by staff", kind, audit(kind, "create", name, req=with_reason(obj(kind, name, {})), resp=obj(kind, name, {})),
+          "create", f"alice@example.com added {word} {name}: {REASON}")
     t(f"{kind} deleted by staff", kind, audit(kind, "delete", name), "delete", f"alice@example.com deleted {word} {name}")
+    t(f"{kind} create with generateName and no body is not described", kind, audit(kind, "create", None), no_match=True)
+    t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, f"{name}-x7k2p", {})),
+      "create-generated", f"alice@example.com added {word} {name}-x7k2p")
     t(f"{kind} changed by staff", kind, audit(kind, "patch", name, req=with_reason({"metadata": {"labels": {"a": "b"}}}),
-      resp=obj(kind, name, spec)), "update", f"alice@example.com changed {word} {display}: {REASON}")
+      resp=obj(kind, name, {})), "update", f"alice@example.com changed {word} {name}: {REASON}")
     t(f"{kind} metadata-level change", kind, audit(kind, "update", name), "update", f"alice@example.com changed {word} {name}")
     t(f"{kind} written by a Fleet controller", kind, audit(kind, "patch", name, user="system:control@fleet.datumapis.com"), no_match=True)
+    t(f"{kind} JSON Patch body", kind, audit(kind, "patch", name, req=[{"op": "replace", "path": "/spec/x", "value": 1}],
+      resp=obj(kind, name, {})), "update", f"alice@example.com changed {word} {name}")
+    t(f"{kind} delete returning Status", kind, audit(kind, "delete", name, req={"kind": "DeleteOptions", "apiVersion": "v1"},
+      resp={"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": name}}), "delete",
+      f"alice@example.com deleted {word} {name}")
     negatives(kind, name)
-t("Device retired", "Device", audit("Device", "patch", "srv2-rk01-dfw3", req=with_reason({"spec": {"lifecycle": "Retired"}}),
-  resp=obj("Device", "srv2-rk01-dfw3", {"displayName": "srv2.rk01.dfw3", "lifecycle": "Retired"})),
-  "lifecycle", f"alice@example.com retired device srv2.rk01.dfw3: {REASON}")
-t("Device decommissioning", "Device", audit("Device", "patch", "srv2-rk01-dfw3", req={"spec": {"lifecycle": "Decommissioning"}},
-  resp=obj("Device", "srv2-rk01-dfw3", {"lifecycle": "Decommissioning"})),
-  "lifecycle", "alice@example.com started decommissioning device srv2-rk01-dfw3")
-t("Device back in service", "Device", audit("Device", "patch", "srv2-rk01-dfw3",
-  req=[{"op": "replace", "path": "/spec/lifecycle", "value": "Active"}],
-  resp=obj("Device", "srv2-rk01-dfw3", {"lifecycle": "Active"})),
-  "lifecycle", "alice@example.com returned device srv2-rk01-dfw3 to service")
-for kind, word, name, *_ in inventory:
-    shapes(kind, name, f"alice@example.com changed {word} {name}", f"alice@example.com deleted {word} {name}")
+
+dev = "srv2-rk01-dfw3"
+t("Device retired", "Device", audit("Device", "patch", dev, req=with_reason({"spec": {"lifecycle": "Retired"}}),
+  resp=obj("Device", dev, {"lifecycle": "Retired"})), "retire", f"alice@example.com retired device {dev}: {REASON}")
+t("Device decommissioning", "Device", audit("Device", "patch", dev, req={"spec": {"lifecycle": "Decommissioning"}},
+  resp=obj("Device", dev, {"lifecycle": "Decommissioning"})), "decommission", f"alice@example.com started decommissioning device {dev}")
+t("Device back in service by JSON Patch", "Device", audit("Device", "patch", dev,
+  req=[{"op": "replace", "path": "/spec/lifecycle", "value": "Active"}], resp=obj("Device", dev, {"lifecycle": "Active"})),
+  "return-to-service", f"alice@example.com returned device {dev} to service")
+t("Device lifecycle by Fleet is not described", "Device", audit("Device", "patch", dev, user="system:control@fleet.datumapis.com",
+  req={"spec": {"lifecycle": "Retired"}}, resp=obj("Device", dev, {"lifecycle": "Retired"})), no_match=True)
+
+cable = "c-srv2-ipmi"
+one_lane = {"lanes": [{"id": "1", "a": {"deviceRef": {"name": dev}, "componentID": "ipmi"},
+                       "b": {"powerFeedRef": {"name": "pf-a1-dfw3"}, "componentID": "outlet-3"}}]}
+two_lanes = {"lanes": [{"id": str(i), "a": {"deviceRef": {"name": "pp-a01"}, "componentID": "rear", "position": i},
+                        "b": {"deviceRef": {"name": "pp-b01"}, "componentID": "rear", "position": i}} for i in (1, 2)]}
+t("Cable added with one lane", "Cable", audit("Cable", "create", cable, req=with_reason(obj("Cable", cable, one_lane)),
+  resp=obj("Cable", cable, one_lane)), "create-one-lane",
+  f"alice@example.com added cable {cable} between {dev} ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}")
+t("Cable added with two lanes", "Cable", audit("Cable", "create", "trunk-a01-b01", resp=obj("Cable", "trunk-a01-b01", two_lanes)),
+  "create-lanes", "alice@example.com added cable trunk-a01-b01 with 2 lanes")
+t("Cable added, metadata level", "Cable", audit("Cable", "create", cable), "create", f"alice@example.com added cable {cable}")
+t("Cable added by Fleet", "Cable", audit("Cable", "create", cable, user="system:control@fleet.datumapis.com"), "create",
+  f"Fleet added cable {cable}")
+t("Cable added by another system identity", "Cable", audit("Cable", "create", cable, user="system:serviceaccount:milo-system:importer"),
+  "create", f"system:serviceaccount:milo-system:importer added cable {cable}")
+t("Cable trunk reconnected", "Cable", audit("Cable", "patch", "trunk-a01-b01", req={"spec": two_lanes},
+  resp=obj("Cable", "trunk-a01-b01", two_lanes)), "reconnect", "alice@example.com reconnected cable trunk-a01-b01 with 2 lanes")
 
 # ---- sale settings -------------------------------------------------------
-cap = "srv2-rk01-dfw3"
-capspec = {"deviceRef": {"name": cap}, "allocationPolicy": "Disabled", "cleaningPolicyRef": {"name": ""}, "reclaimPolicy": "Retain"}
-t("MachineCapacity created off sale", "MachineCapacity", audit("MachineCapacity", "create", None, resp=obj("MachineCapacity", cap, capspec)),
-  "create", f"alice@example.com created the sale settings of server {cap}, off sale")
+cap = "device-9a3f7d10-0000-4000-8000-000000000002"
+capspec = {"deviceRef": {"name": dev}, "allocationPolicy": "Disabled", "cleaningPolicyRef": {"name": ""}, "reclaimPolicy": "Retain"}
+on_sale = dict(capspec, allocationPolicy="Enabled")
+t("MachineCapacity created off sale", "MachineCapacity", audit("MachineCapacity", "create", cap, resp=obj("MachineCapacity", cap, capspec)),
+  "create-with-body", f"alice@example.com created the sale settings of server {dev}, off sale")
+t("MachineCapacity created for sale by Fleet", "MachineCapacity", audit("MachineCapacity", "create", cap,
+  user="system:control@fleet.datumapis.com", resp=obj("MachineCapacity", cap, on_sale)),
+  "create-with-body", f"Fleet created the sale settings of server {dev}, for sale")
+t("MachineCapacity created, metadata level", "MachineCapacity", audit("MachineCapacity", "create", cap), "create",
+  f"alice@example.com created sale settings {cap}")
 t("MachineCapacity deleted", "MachineCapacity", audit("MachineCapacity", "delete", cap), "delete",
-  f"alice@example.com deleted the sale settings of server {cap}")
+  f"alice@example.com deleted sale settings {cap}")
+t("MachineCapacity put up for sale outside a pool", "MachineCapacity", audit("MachineCapacity", "patch", cap,
+  req={"spec": {"allocationPolicy": "Enabled"}}, resp=obj("MachineCapacity", cap, on_sale)),
+  "put-up-for-sale", f"alice@example.com put server {dev} up for sale")
+t("MachineCapacity put up for sale by JSON Patch", "MachineCapacity", audit("MachineCapacity", "patch", cap,
+  req=[{"op": "replace", "path": "/spec/allocationPolicy", "value": "Enabled"}],
+  resp=obj("MachineCapacity", cap, on_sale, labels={"fleet.datumapis.com/capacity-pool": "dfw3-general"})),
+  "put-up-for-sale-in-pool", f"alice@example.com put server {dev} up for sale in pool dfw3-general")
 t("MachineCapacity reserved", "MachineCapacity", audit("MachineCapacity", "patch", cap,
   req={"spec": {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}},
   resp=obj("MachineCapacity", cap, dict(capspec, reservedFor={"name": "acme-prod"}))),
-  "reservation", f"alice@example.com reserved server {cap} for project acme-prod")
+  "reserve", f"alice@example.com reserved server {dev} for project acme-prod")
 t("MachineCapacity reservation ended", "MachineCapacity", audit("MachineCapacity", "patch", cap,
   req={"spec": {"reservedFor": None}}, resp=obj("MachineCapacity", cap, capspec)),
-  "reservation", f"alice@example.com ended the reservation of server {cap}")
+  "end-reservation", f"alice@example.com ended the reservation of server {dev}")
 t("MachineCapacity location cleared", "MachineCapacity", audit("MachineCapacity", "patch", cap,
   req={"spec": {"locationRef": None}}, resp=obj("MachineCapacity", cap, capspec)),
-  "location", f"alice@example.com set the location of server {cap} to none")
+  "location", f"alice@example.com set the location of server {dev} to none")
 t("MachineCapacity changed with a full update", "MachineCapacity", audit("MachineCapacity", "update", cap,
-  req=obj("MachineCapacity", cap, dict(capspec, allocationPolicy="Enabled")), resp=obj("MachineCapacity", cap, dict(capspec, allocationPolicy="Enabled"))),
-  "update", f"alice@example.com changed the sale settings of server {cap}")
+  req=obj("MachineCapacity", cap, on_sale), resp=obj("MachineCapacity", cap, on_sale)),
+  "update-with-body", f"alice@example.com changed the sale settings of server {dev}")
+t("MachineCapacity sale change by Fleet is not described", "MachineCapacity", audit("MachineCapacity", "patch", cap,
+  user="system:control@fleet.datumapis.com", req={"spec": {"allocationPolicy": "Disabled"}}, resp=obj("MachineCapacity", cap, capspec)),
+  no_match=True)
 negatives("MachineCapacity", cap)
 
 # ---- allocation ----------------------------------------------------------
 alloc = "alloc-8f2c1"
+dev_uid = {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
 allocspec = {"consumerRef": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"},
-             "machineRef": {"namespace": "default", "name": "web-1"}, "deviceRef": {"name": cap},
+             "machineRef": {"namespace": "default", "name": "web-1"}, "deviceRef": {"name": dev},
              "machineCapacityRef": {"namespace": NS, "name": cap}}
 t("MachineAllocation created by Fleet", "MachineAllocation", audit("MachineAllocation", "create", alloc, user="system:control@fleet.datumapis.com",
-  resp=obj("MachineAllocation", alloc, allocspec, labels={"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"})),
-  "create", f"Fleet allocated server {cap} to machine web-1 in project acme-prod")
+  resp=obj("MachineAllocation", alloc, allocspec, labels=dev_uid)),
+  "allocate", f"Fleet allocated server {dev} to machine web-1 in project acme-prod")
 t("MachineAllocation metadata-level create", "MachineAllocation", audit("MachineAllocation", "create", alloc, user="system:control@fleet.datumapis.com"),
   "create", f"Fleet created allocation {alloc}")
 t("MachineAllocation deleted by Fleet", "MachineAllocation", audit("MachineAllocation", "delete", alloc, user="system:fleet-release-controller@fleet.datumapis.com"),
@@ -214,60 +255,79 @@ t("MachineAllocation status is not described", "MachineAllocation", audit("Machi
 negatives("MachineAllocation", alloc)
 
 # ---- operations ----------------------------------------------------------
-dev_uid = {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
 service = {"serviceRequest": {"reason": REASON}}
+for_alloc = {"allocationRef": {"name": alloc}}
 ops = [
-    ("DeviceWipe", "wipe", {"deviceRef": {"name": cap}, "authority": {"allocationRef": {"name": alloc}}, "policy": {"name": "nist-clear"}, "step": 1},
-     "system:fleet-release-controller@fleet.datumapis.com",
-     f"Fleet started wiping server {cap} under cleaning policy nist-clear for allocation {alloc}", "Wipe of server {s} {o}"),
-    ("DeviceInstallation", "install run", {"deviceRef": {"name": cap}, "authority": {"allocationRef": {"name": alloc}}, "image": {"name": "debian-13"}},
-     "system:control@fleet.datumapis.com",
-     f"Fleet started an install run on server {cap} with image debian-13 for allocation {alloc}", "Install run on server {s} {o}"),
-    ("DeviceCommissioning", "qualification run", {"deviceRef": {"name": cap}, "authority": service, "plan": {"name": "burnin-v3"}},
-     ALICE, f"alice@example.com started qualifying server {cap} under plan burnin-v3: {REASON}", "Qualification of server {s} {o}"),
-    ("DevicePowerOperation", "power operation", {"deviceRef": {"name": cap}, "authority": service, "action": "ForceOff"},
-     ALICE, f"alice@example.com asked to force off server {cap}: {REASON}", "Force off of server {s} {o}"),
+    ("DeviceWipe", "wipe", {"deviceRef": {"name": dev}, "policy": {"name": "nist-clear"}, "step": 1},
+     f"started wiping server {dev} under cleaning policy nist-clear", "Wipe of server {s} {o}"),
+    ("DeviceInstallation", "install run", {"deviceRef": {"name": dev}, "image": {"name": "debian-13"}},
+     f"started an install run on server {dev} with image debian-13", "Install run on server {s} {o}"),
+    ("DeviceCommissioning", "qualification run", {"deviceRef": {"name": dev}, "plan": {"name": "burnin-v3"}},
+     f"started qualifying server {dev} under plan burnin-v3", "Qualification of server {s} {o}"),
+    ("DevicePowerOperation", "power operation", {"deviceRef": {"name": dev}, "action": "ForceOff"},
+     f"asked to force off server {dev}", "Force off of server {s} {o}"),
 ]
-for kind, word, spec, user, req_sentence, result in ops:
-    name = f"{cap}-{kind.lower()}-abcde"
-    t(f"{kind} requested", kind, audit(kind, "create", None, user=user, resp=obj(kind, name, spec, labels=dev_uid)), "request", req_sentence)
+FLEET_USER = "system:fleet-release-controller@fleet.datumapis.com"
+COORDINATOR = "system:fleet-custody-coordinator@fleet.datumapis.com"
+for kind, word, spec, request, result in ops:
+    name = f"{dev}-{kind.lower()}-abcde"
+    staff_spec = dict(spec, authority=service)
+    fleet_spec = dict(spec, authority=for_alloc)
+    t(f"{kind} requested by staff", kind, audit(kind, "create", None, resp=obj(kind, name, staff_spec, labels=dev_uid)),
+      "request-by-staff", f"alice@example.com {request}: {REASON}")
+    t(f"{kind} requested for an allocation", kind, audit(kind, "create", None, user=FLEET_USER, resp=obj(kind, name, fleet_spec, labels=dev_uid)),
+      "request-for-allocation", f"Fleet {request} for allocation {alloc}")
     article = "an" if word[0] in "aeiou" else "a"
-    t(f"{kind} metadata-level request with a name", kind, audit(kind, "create", name, user=ALICE), "request-fallback",
+    t(f"{kind} metadata-level request with a name", kind, audit(kind, "create", name), "request",
+      f"alice@example.com requested {article} {word} {name}")
+    t(f"{kind} metadata-level request with generateName", kind, audit(kind, "create", None), "request",
+      f"alice@example.com requested {article} {word}")
+    t(f"{kind} request without the device-uid label", kind, audit(kind, "create", name, resp=obj(kind, name, staff_spec)), "request",
       f"alice@example.com requested {article} {word} {name}")
     t(f"{kind} deleted", kind, audit(kind, "delete", name), "delete", f"alice@example.com deleted {word} {name}")
-    for phase, outcome in (("Succeeded", "succeeded"), ("Failed", "failed: synthetic failure"), ("Cancelled", "was cancelled: synthetic failure")):
-        t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user="system:fleet-custody-coordinator@fleet.datumapis.com",
-          resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure"})),
-          "result", result.format(s=cap, o=outcome))
-    t(f"{kind} failure without a message gives its reason", kind, audit(kind, "update", name, sub="status",
-      user="system:fleet-custody-coordinator@fleet.datumapis.com",
-      resp=obj(kind, name, spec, status={"phase": "Failed", "reason": "DeadlineExceeded"})),
-      "result", result.format(s=cap, o="failed: DeadlineExceeded"))
+    for phase, rule_name, outcome in (("Succeeded", "succeeded", "succeeded"), ("Failed", "failed", "failed: synthetic failure"),
+                                      ("Cancelled", "cancelled", "was cancelled: synthetic failure")):
+        t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure"})),
+          rule_name, result.format(s=dev, o=outcome))
+    t(f"{kind} failure without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded"})),
+      "failed", result.format(s=dev, o="failed: DeadlineExceeded"))
+    t(f"{kind} cancellation without a message or reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, fleet_spec, labels=dev_uid, status={"phase": "Cancelled"})),
+      "cancelled", result.format(s=dev, o="was cancelled"))
+    t(f"{kind} failed for a wrong device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, staff_spec, status={"phase": "Failed", "reason": "DeviceIdentityMismatch",
+                                               "message": "the device-uid label does not match the Device"})),
+      "ended-without-device-uid", result.format(s=dev, o="failed: the device-uid label does not match the Device"))
     for phase in ("Admitted", "Dispatched", "Verifying"):
-        t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status",
-          user="system:fleet-custody-coordinator@fleet.datumapis.com", resp=obj(kind, name, spec, status={"phase": phase})), no_match=True)
-    t(f"{kind} metadata-level status write is not described", kind, audit(kind, "update", name, sub="status",
-      user="system:fleet-custody-coordinator@fleet.datumapis.com"), no_match=True)
+        t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase})), no_match=True)
+    t(f"{kind} admission write without a phase is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, staff_spec, labels=dev_uid, status={"admission": {"fence": 3}})), no_match=True)
+    t(f"{kind} metadata-level status write is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR), no_match=True)
     t(f"{kind} spec is immutable, so an update is not described", kind, audit(kind, "patch", name), no_match=True)
     negatives(kind, name)
 
 # ---- plans, custody, policies -------------------------------------------
-t("DeviceCommissioningPlan proposed", "DeviceCommissioningPlan", audit("DeviceCommissioningPlan", "create", None,
+t("DeviceCommissioningPlan proposed", "DeviceCommissioningPlan", audit("DeviceCommissioningPlan", "create", "burnin-v3",
   resp=obj("DeviceCommissioningPlan", "burnin-v3", {})), "create", "alice@example.com proposed qualification plan burnin-v3")
-t("DeviceCommissioningPlanApproval created", "DeviceCommissioningPlanApproval", audit("DeviceCommissioningPlanApproval", "create", None,
+t("DeviceCommissioningPlanApproval created", "DeviceCommissioningPlanApproval", audit("DeviceCommissioningPlanApproval", "create", "burnin-v3-approval",
   user="bob@example.com", resp=obj("DeviceCommissioningPlanApproval", "burnin-v3-approval", {"planRef": {"name": "burnin-v3", "generation": 1}})),
-  "create", "bob@example.com approved qualification plan burnin-v3")
+  "approve", "bob@example.com approved qualification plan burnin-v3")
+t("DeviceCommissioningPlanApproval created, metadata level", "DeviceCommissioningPlanApproval",
+  audit("DeviceCommissioningPlanApproval", "create", "burnin-v3-approval", user="bob@example.com"),
+  "create", "bob@example.com added qualification plan approval burnin-v3-approval")
 t("DeviceCommissioningPlanApproval withdrawn", "DeviceCommissioningPlanApproval", audit("DeviceCommissioningPlanApproval", "delete", "burnin-v3-approval"),
   "delete", "alice@example.com withdrew qualification plan approval burnin-v3-approval")
 t("DeviceCommissioningPlanApproval is immutable", "DeviceCommissioningPlanApproval", audit("DeviceCommissioningPlanApproval", "patch", "burnin-v3-approval"),
   no_match=True)
-t("DeviceCustody created", "DeviceCustody", audit("DeviceCustody", "create", cap, user="system:fleet-custody-coordinator@fleet.datumapis.com",
-  resp=obj("DeviceCustody", cap, {"deviceRef": {"name": cap}})), "create", f"Fleet created the custody record of server {cap}")
-t("DeviceCustody rewritten by the coordinator is not described", "DeviceCustody", audit("DeviceCustody", "update", cap,
-  user="system:fleet-custody-coordinator@fleet.datumapis.com"), no_match=True)
-t("DeviceCustody deleted", "DeviceCustody", audit("DeviceCustody", "delete", cap), "delete", f"alice@example.com deleted the custody record of server {cap}")
-t("DeviceCustody changed by a person", "DeviceCustody", audit("DeviceCustody", "patch", cap), "update",
-  f"alice@example.com changed the custody record of server {cap}")
+t("DeviceCustody created", "DeviceCustody", audit("DeviceCustody", "create", dev, user=COORDINATOR,
+  resp=obj("DeviceCustody", dev, {"deviceRef": {"name": dev}})), "create", f"Fleet created the custody record of server {dev}")
+t("DeviceCustody rewritten by the coordinator is not described", "DeviceCustody", audit("DeviceCustody", "update", dev, user=COORDINATOR), no_match=True)
+t("DeviceCustody deleted", "DeviceCustody", audit("DeviceCustody", "delete", dev), "delete", f"alice@example.com deleted the custody record of server {dev}")
+t("DeviceCustody changed by a person", "DeviceCustody", audit("DeviceCustody", "patch", dev), "update",
+  f"alice@example.com changed the custody record of server {dev}")
 
 simple = [
     ("DeviceCommissioningPlan", "qualification plan", "burnin-v3"),
@@ -278,7 +338,7 @@ simple = [
 ]
 for kind, word, name in simple:
     if kind != "DeviceCommissioningPlan":
-        t(f"{kind} added", kind, audit(kind, "create", None, req=with_reason(obj(kind, name, {})), resp=obj(kind, name, {})), "create",
+        t(f"{kind} added", kind, audit(kind, "create", name, req=with_reason(obj(kind, name, {})), resp=obj(kind, name, {})), "create",
           f"alice@example.com added {word} {name}: {REASON}")
     t(f"{kind} deleted", kind, audit(kind, "delete", name), "delete", f"alice@example.com deleted {word} {name}")
     t(f"{kind} changed", kind, audit(kind, "patch", name), "update", f"alice@example.com changed {word} {name}")
@@ -290,18 +350,20 @@ t("MachineClass published by Fleet", "MachineClass", audit("MachineClass", "crea
 # ---- access grants ------------------------------------------------------
 grant = "general-purpose-acme-prod"
 gspec = {"machineOfferingRef": {"name": "general-purpose"}, "audience": {"projectRef": {"name": "acme-prod"}}, "state": "Active"}
-t("MachineOfferingAssignment to one project", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "create", None,
+t("MachineOfferingAssignment to one project", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "create", grant,
   req=with_reason(obj("MachineOfferingAssignment", grant, gspec)), resp=obj("MachineOfferingAssignment", grant, gspec)),
-  "create", f"alice@example.com gave project acme-prod access to offering general-purpose: {REASON}")
-t("MachineOfferingAssignment to every entitled project", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "create", None,
+  "grant", f"alice@example.com gave project acme-prod access to offering general-purpose: {REASON}")
+t("MachineOfferingAssignment to every entitled project", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "create", "general-purpose-all",
   resp=obj("MachineOfferingAssignment", "general-purpose-all", dict(gspec, audience={"entitledProjects": {"enabled": True}}))),
-  "create", "alice@example.com gave every entitled project access to offering general-purpose")
+  "grant", "alice@example.com gave every entitled project access to offering general-purpose")
+t("MachineOfferingAssignment created, metadata level", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "create", grant),
+  "create", f"alice@example.com added access grant {grant}")
 t("MachineOfferingAssignment suspended", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "patch", grant,
   req={"spec": {"state": "Suspended"}}, resp=obj("MachineOfferingAssignment", grant, dict(gspec, state="Suspended"))),
-  "state", f"alice@example.com suspended the access of project acme-prod to offering general-purpose (access grant {grant})")
+  "suspend", f"alice@example.com suspended the access of project acme-prod to offering general-purpose (access grant {grant})")
 t("MachineOfferingAssignment resumed", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "patch", grant,
   req={"spec": {"state": "Active"}}, resp=obj("MachineOfferingAssignment", grant, gspec)),
-  "state", f"alice@example.com resumed the access of project acme-prod to offering general-purpose (access grant {grant})")
+  "resume", f"alice@example.com resumed the access of project acme-prod to offering general-purpose (access grant {grant})")
 t("MachineOfferingAssignment revoked", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "delete", grant), "delete",
   f"alice@example.com revoked access grant {grant}")
 t("MachineOfferingAssignment changed", "MachineOfferingAssignment", audit("MachineOfferingAssignment", "patch", grant,
@@ -312,23 +374,38 @@ negatives("MachineOfferingAssignment", grant)
 # ---- consumer kinds -----------------------------------------------------
 CUST = "carol@example.com"
 mspec = {"machineClassRef": {"name": "general-purpose"}, "machineProfileRef": {"name": "c3-large"}, "locationRef": {"name": "us-central-1"}}
-t("Machine created by a customer", "Machine", audit("Machine", "create", None, user=CUST, resp=obj("Machine", "web-1", mspec)), "create",
-  f"{CUST} created machine web-1 in us-central-1")
+t("Machine created by a customer", "Machine", audit("Machine", "create", "web-1", user=CUST, resp=obj("Machine", "web-1", mspec)),
+  "create-with-body", f"{CUST} created machine web-1 in us-central-1")
+t("Machine created, metadata level", "Machine", audit("Machine", "create", "web-1", user=CUST), "create", f"{CUST} created machine web-1")
 t("Machine turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "Off"}},
-  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "power", f"{CUST} turned machine web-1 off")
+  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
 t("Machine turned on", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "On"}},
-  resp=obj("Machine", "web-1", dict(mspec, powerState="On"))), "power", f"{CUST} turned machine web-1 on")
+  resp=obj("Machine", "web-1", dict(mspec, powerState="On"))), "turn-on", f"{CUST} turned machine web-1 on")
 t("Machine deleted", "Machine", audit("Machine", "delete", "web-1", user=CUST), "delete", f"{CUST} deleted machine web-1")
 t("Machine changed", "Machine", audit("Machine", "patch", "web-1", user=CUST), "update", f"{CUST} changed machine web-1")
 t("Machine status from Fleet is not described", "Machine", audit("Machine", "update", "web-1", sub="status",
   user="system:control@fleet.datumapis.com"), no_match=True)
 negatives("Machine", "web-1")
 ispec = {"machineRef": {"name": "web-1"}, "imageRef": {"name": "debian-13"}}
-t("Installation requested by a customer", "Installation", audit("Installation", "create", None, user=CUST, resp=obj("Installation", "web-1-install-1", ispec)),
-  "create", f"{CUST} asked to install image debian-13 on machine web-1 (OS install web-1-install-1)")
+t("Installation requested by a customer", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", ispec)),
+  "create-with-body", f"{CUST} asked to install image debian-13 on machine web-1 (OS install web-1-install-1)")
+t("Installation requested, metadata level", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST),
+  "create", f"{CUST} added OS install web-1-install-1")
 t("Installation deleted", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST), "delete", f"{CUST} deleted OS install web-1-install-1")
 t("Installation changed", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST), "update", f"{CUST} changed OS install web-1-install-1")
 negatives("Installation", "web-1-install-1")
+
+
+# ---- creates with generateName -------------------------------------------
+for kind, word in [("MachineCapacity", "sale settings"), ("MachineAllocation", "allocation"),
+                   ("DeviceCommissioningPlan", "qualification plan"), ("DeviceCommissioningPlanApproval", "qualification plan approval"),
+                   ("DeviceCustody", "custody record"), ("CleaningPolicy", "cleaning policy"), ("MachineOffering", "offering"),
+                   ("MachineOfferingAssignment", "access grant"), ("MachineProfile", "hardware profile"),
+                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install")]:
+    t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, "generated-x7k2p", {})),
+      "create-generated", f"alice@example.com added {word} generated-x7k2p")
+    t(f"{kind} created with generateName, metadata level", kind, audit(kind, "create", None), no_match=True)
 
 
 # ---- emit YAML ----------------------------------------------------------

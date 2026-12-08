@@ -3,6 +3,17 @@
 # Written by hack/activity-policies/policies.py; do not edit by hand.
 #
 # Manufacturers and device types are the hardware models.
+# netbox-provider's rules come first; every later rule is a person's or Fleet's.
+#
+# Rules are tried in order and the first match wins. The activity processor
+# sees failed and dry-run requests too, so every rule requires a code below 300
+# and no dryRun. Milo records request and response bodies only at the
+# RequestResponse audit level: a rule that reads the object requires
+# has(audit.responseObject.spec), and a later rule describes the same change
+# from its name alone. A reason is read from the change-reason annotation in
+# the request, so a later write cannot inherit an old one; a JSON Patch request
+# is a list, hence its type check. Fleet's controllers authenticate as
+# system:<name>@fleet.datumapis.com and read as "Fleet".
 apiVersion: activity.miloapis.com/v1alpha1
 kind: ActivityPolicy
 metadata:
@@ -12,18 +23,118 @@ spec:
     apiGroup: fleet.datumapis.com
     kind: Manufacturer
   auditRules:
+    # netbox-provider writes by server-side apply, so its create is a patch
+    # answered 201. It always writes its labels and annotations together.
     - name: import-create
-      match: "has(audit.requestURI) && audit.requestURI.matches('[?&]fieldManager=netbox-provider(&|$)') && audit.verb in ['create', 'patch'] && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun=')) && audit.responseStatus.code == 201"
-      summary: "netbox-provider imported manufacturer {{ link((has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }} from NetBox{{ (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.labels) && 'netbox.miloapis.com/type' in audit.responseObject.metadata.labels && 'netbox.miloapis.com/id' in audit.responseObject.metadata.labels) ? ' (' + audit.responseObject.metadata.labels['netbox.miloapis.com/type'] + ' #' + audit.responseObject.metadata.labels['netbox.miloapis.com/id'] + ((has(audit.responseObject.metadata) && has(audit.responseObject.metadata.annotations) && 'netbox.miloapis.com/mapping-revision' in audit.responseObject.metadata.annotations) ? ', mapping ' + audit.responseObject.metadata.annotations['netbox.miloapis.com/mapping-revision'] : '') + ')' : '' }}"
+      match: >-
+        audit.requestURI.contains('fieldManager=netbox-provider')
+        && audit.responseStatus.code == 201
+        && has(audit.responseObject.metadata)
+        && has(audit.responseObject.metadata.labels)
+        && 'netbox.miloapis.com/id' in audit.responseObject.metadata.labels
+      summary: >-
+        netbox-provider imported manufacturer
+        {{ link(audit.objectRef.name, audit.objectRef) }} from NetBox
+        ({{ audit.responseObject.metadata.labels['netbox.miloapis.com/type'] }}
+        #{{ audit.responseObject.metadata.labels['netbox.miloapis.com/id'] }}, mapping
+        {{
+        audit.responseObject.metadata.annotations['netbox.miloapis.com/mapping-revision']
+        }})
+
+    - name: import-create-without-body
+      match: >-
+        audit.requestURI.contains('fieldManager=netbox-provider')
+        && audit.responseStatus.code == 201
+      summary: >-
+        netbox-provider imported manufacturer
+        {{ link(audit.objectRef.name, audit.objectRef) }} from NetBox
+
+    # After a create, netbox-provider writes once more to record its digest. The
+    # generation is still 1 then, so that write is not described.
     - name: import-update
-      match: "has(audit.requestURI) && audit.requestURI.matches('[?&]fieldManager=netbox-provider(&|$)') && audit.verb in ['update', 'patch'] && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun=')) && !(has(audit.responseObject.metadata) && has(audit.responseObject.metadata.generation) && audit.responseObject.metadata.generation == 1 && audit.responseStatus.code == 200)"
-      summary: "netbox-provider updated manufacturer {{ link((has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }} from NetBox{{ (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.labels) && 'netbox.miloapis.com/type' in audit.responseObject.metadata.labels && 'netbox.miloapis.com/id' in audit.responseObject.metadata.labels) ? ' (' + audit.responseObject.metadata.labels['netbox.miloapis.com/type'] + ' #' + audit.responseObject.metadata.labels['netbox.miloapis.com/id'] + ((has(audit.responseObject.metadata) && has(audit.responseObject.metadata.annotations) && 'netbox.miloapis.com/mapping-revision' in audit.responseObject.metadata.annotations) ? ', mapping ' + audit.responseObject.metadata.annotations['netbox.miloapis.com/mapping-revision'] : '') + ')' : '' }}"
+      match: >-
+        audit.requestURI.contains('fieldManager=netbox-provider')
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.metadata)
+        && has(audit.responseObject.metadata.labels)
+        && 'netbox.miloapis.com/id' in audit.responseObject.metadata.labels
+        && audit.responseObject.metadata.generation > 1
+      summary: >-
+        netbox-provider updated manufacturer
+        {{ link(audit.objectRef.name, audit.objectRef) }} from NetBox
+        ({{ audit.responseObject.metadata.labels['netbox.miloapis.com/type'] }}
+        #{{ audit.responseObject.metadata.labels['netbox.miloapis.com/id'] }}, mapping
+        {{
+        audit.responseObject.metadata.annotations['netbox.miloapis.com/mapping-revision']
+        }})
+
+    - name: import-update-without-body
+      match: >-
+        audit.requestURI.contains('fieldManager=netbox-provider')
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && !has(audit.responseObject.metadata)
+      summary: >-
+        netbox-provider updated manufacturer
+        {{ link(audit.objectRef.name, audit.objectRef) }} from NetBox
+
     - name: create
-      match: "!(has(audit.requestURI) && audit.requestURI.matches('[?&]fieldManager=netbox-provider(&|$)')) && audit.verb == 'create' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
-      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} added manufacturer {{ link((has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }}{{ (type(audit.requestObject) == map && has(audit.requestObject.metadata) && type(audit.requestObject.metadata) == map && has(audit.requestObject.metadata.annotations) && type(audit.requestObject.metadata.annotations) == map && 'fleet.datumapis.com/change-reason' in audit.requestObject.metadata.annotations && type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']) == string && audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'] != '') ? ': ' + audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'] : (type(audit.requestObject) == list && audit.requestObject.exists(op, type(op) == map && has(op.path) && op.path == '/metadata/annotations/fleet.datumapis.com~1change-reason' && has(op.value) && type(op.value) == string && op.value != '')) ? ': ' + audit.requestObject.filter(op, type(op) == map && has(op.path) && op.path == '/metadata/annotations/fleet.datumapis.com~1change-reason' && has(op.value) && type(op.value) == string && op.value != '')[0].value : '' }}"
+      match: >-
+        audit.verb == 'create'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        added manufacturer {{ link(audit.objectRef.name, audit.objectRef) }}{{
+        type(audit.requestObject) == map && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations) &&
+        'fleet.datumapis.com/change-reason' in audit.requestObject.metadata.annotations
+        ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}
+
+    # A create with generateName is named only in the response.
+    - name: create-generated
+      match: >-
+        audit.verb == 'create'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.metadata)
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        added manufacturer
+        {{ link(audit.responseObject.metadata.name, audit.responseObject) }}
+
     - name: delete
-      match: "audit.verb == 'delete' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
-      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} deleted manufacturer {{ (has(audit.objectRef.name) ? audit.objectRef.name : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : 'a new record') }}"
+      match: >-
+        audit.verb == 'delete'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        deleted manufacturer {{ audit.objectRef.name }}
+
+    # Fleet's own writes, such as finalizers, are not described.
     - name: update
-      match: "!(has(audit.requestURI) && audit.requestURI.matches('[?&]fieldManager=netbox-provider(&|$)')) && !actor.startsWith('system:') && audit.verb in ['update', 'patch'] && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
-      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} changed manufacturer {{ link((has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }}{{ (type(audit.requestObject) == map && has(audit.requestObject.metadata) && type(audit.requestObject.metadata) == map && has(audit.requestObject.metadata.annotations) && type(audit.requestObject.metadata.annotations) == map && 'fleet.datumapis.com/change-reason' in audit.requestObject.metadata.annotations && type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']) == string && audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'] != '') ? ': ' + audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'] : (type(audit.requestObject) == list && audit.requestObject.exists(op, type(op) == map && has(op.path) && op.path == '/metadata/annotations/fleet.datumapis.com~1change-reason' && has(op.value) && type(op.value) == string && op.value != '')) ? ': ' + audit.requestObject.filter(op, type(op) == map && has(op.path) && op.path == '/metadata/annotations/fleet.datumapis.com~1change-reason' && has(op.value) && type(op.value) == string && op.value != '')[0].value : '' }}"
+      match: >-
+        !actor.startsWith('system:')
+        && audit.verb in ['update', 'patch']
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+      summary: >-
+        {{ link(actor, actorRef) }} changed manufacturer {{ link(audit.objectRef.name,
+        audit.objectRef) }}{{ type(audit.requestObject) == map
+        && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations) &&
+        'fleet.datumapis.com/change-reason' in audit.requestObject.metadata.annotations
+        ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}

@@ -3,8 +3,17 @@
 # Written by hack/activity-policies/policies.py; do not edit by hand.
 #
 # A DeviceInstallation is the install run behind a customer's OS install.
-# Status is written once per phase by the custody coordinator; only the
-# final phase is described.
+# An operation's spec is immutable, so only its request and result are described.
+#
+# Rules are tried in order and the first match wins. The activity processor
+# sees failed and dry-run requests too, so every rule requires a code below 300
+# and no dryRun. Milo records request and response bodies only at the
+# RequestResponse audit level: a rule that reads the object requires
+# has(audit.responseObject.spec), and a later rule describes the same change
+# from its name alone. A reason is read from the change-reason annotation in
+# the request, so a later write cannot inherit an old one; a JSON Patch request
+# is a list, hence its type check. Fleet's controllers authenticate as
+# system:<name>@fleet.datumapis.com and read as "Fleet".
 apiVersion: activity.miloapis.com/v1alpha1
 kind: ActivityPolicy
 metadata:
@@ -14,15 +23,149 @@ spec:
     apiGroup: fleet.datumapis.com
     kind: DeviceInstallation
   auditRules:
+    # The Device link carries the UID from the device-uid label. The coordinator
+    # fails an operation without one; the last rule describes that result.
+    - name: request-by-staff
+      match: >-
+        audit.verb == 'create'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.metadata.labels)
+        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.spec.authority.serviceRequest)
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        started {{ link('an install run', audit.responseObject) }} on server {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} with
+        image {{ audit.responseObject.spec.image.name }}:
+        {{ audit.responseObject.spec.authority.serviceRequest.reason }}
+
+    - name: request-for-allocation
+      match: >-
+        audit.verb == 'create'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.metadata.labels)
+        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        started {{ link('an install run', audit.responseObject) }} on server {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} with
+        image {{ audit.responseObject.spec.image.name }} for allocation
+        {{ audit.responseObject.spec.authority.allocationRef.name }}
+
+    # A staff request uses generateName, so without bodies it has no name.
     - name: request
-      match: "audit.verb == 'create' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun=')) && has(audit.responseObject.spec) && has(audit.responseObject.spec.deviceRef)"
-      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} started {{ link('an install run', (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }} on server {{ link((has(audit.responseObject.spec) && has(audit.responseObject.spec.deviceRef) && has(audit.responseObject.spec.deviceRef.name) ? audit.responseObject.spec.deviceRef.name : 'a server'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.labels) && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels) ? {'apiGroup': 'fleet.datumapis.com', 'kind': 'Device', 'namespace': (has(audit.objectRef.namespace) ? audit.objectRef.namespace : ''), 'name': (has(audit.responseObject.spec) && has(audit.responseObject.spec.deviceRef) && has(audit.responseObject.spec.deviceRef.name) ? audit.responseObject.spec.deviceRef.name : 'a server'), 'uid': audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']} : {'apiGroup': 'fleet.datumapis.com', 'kind': 'Device', 'namespace': (has(audit.objectRef.namespace) ? audit.objectRef.namespace : ''), 'name': (has(audit.responseObject.spec) && has(audit.responseObject.spec.deviceRef) && has(audit.responseObject.spec.deviceRef.name) ? audit.responseObject.spec.deviceRef.name : 'a server')}) }}{{ has(audit.responseObject.spec) && has(audit.responseObject.spec.image) && has(audit.responseObject.spec.image.name) ? ' with image ' + audit.responseObject.spec.image.name : '' }}{{ has(audit.responseObject.spec) && has(audit.responseObject.spec.authority) && has(audit.responseObject.spec.authority.serviceRequest) && has(audit.responseObject.spec.authority.serviceRequest.reason) ? ': ' + audit.responseObject.spec.authority.serviceRequest.reason : has(audit.responseObject.spec) && has(audit.responseObject.spec.authority) && has(audit.responseObject.spec.authority.allocationRef) && has(audit.responseObject.spec.authority.allocationRef.name) ? ' for allocation ' + audit.responseObject.spec.authority.allocationRef.name : '' }}"
-    - name: request-fallback
-      match: "audit.verb == 'create' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
-      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} requested an install run{{ (has(audit.objectRef.name) || has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name)) ? ' ' + link((has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) : '' }}"
+      match: >-
+        audit.verb == 'create'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        requested an install run{{ has(audit.objectRef.name)
+        ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}
+
     - name: delete
-      match: "audit.verb == 'delete' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
-      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} deleted install run {{ (has(audit.objectRef.name) ? audit.objectRef.name : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : 'a new record') }}"
-    - name: result
-      match: "has(audit.objectRef.subresource) && audit.objectRef.subresource == 'status' && audit.verb in ['update', 'patch'] && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun=')) && has(audit.responseObject.status) && has(audit.responseObject.status.phase) && audit.responseObject.status.phase in ['Succeeded', 'Failed', 'Cancelled'] && has(audit.responseObject.spec) && has(audit.responseObject.spec.deviceRef)"
-      summary: "{{ link('Install run', (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }} on server {{ link((has(audit.responseObject.spec) && has(audit.responseObject.spec.deviceRef) && has(audit.responseObject.spec.deviceRef.name) ? audit.responseObject.spec.deviceRef.name : 'a server'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.labels) && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels) ? {'apiGroup': 'fleet.datumapis.com', 'kind': 'Device', 'namespace': (has(audit.objectRef.namespace) ? audit.objectRef.namespace : ''), 'name': (has(audit.responseObject.spec) && has(audit.responseObject.spec.deviceRef) && has(audit.responseObject.spec.deviceRef.name) ? audit.responseObject.spec.deviceRef.name : 'a server'), 'uid': audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']} : {'apiGroup': 'fleet.datumapis.com', 'kind': 'Device', 'namespace': (has(audit.objectRef.namespace) ? audit.objectRef.namespace : ''), 'name': (has(audit.responseObject.spec) && has(audit.responseObject.spec.deviceRef) && has(audit.responseObject.spec.deviceRef.name) ? audit.responseObject.spec.deviceRef.name : 'a server')}) }} {{ audit.responseObject.status.phase == 'Succeeded' ? 'succeeded' : audit.responseObject.status.phase == 'Cancelled' ? 'was cancelled' : 'failed' }}{{ audit.responseObject.status.phase != 'Succeeded' && has(audit.responseObject.status) && has(audit.responseObject.status.message) && audit.responseObject.status.message != '' ? ': ' + audit.responseObject.status.message : audit.responseObject.status.phase != 'Succeeded' && has(audit.responseObject.status) && has(audit.responseObject.status.reason) && audit.responseObject.status.reason != '' ? ': ' + audit.responseObject.status.reason : '' }}"
+      match: >-
+        audit.verb == 'delete'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        deleted install run {{ audit.objectRef.name }}
+
+    # The custody coordinator writes status once per phase; only the final phase
+    # is described.
+    - name: succeeded
+      match: >-
+        audit.objectRef.subresource == 'status'
+        && audit.verb in ['update', 'patch']
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.metadata.labels)
+        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.status.phase)
+        && audit.responseObject.status.phase == 'Succeeded'
+      summary: >-
+        {{ link('Install run', audit.responseObject) }} on server {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
+        succeeded
+
+    - name: failed
+      match: >-
+        audit.objectRef.subresource == 'status'
+        && audit.verb in ['update', 'patch']
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.metadata.labels)
+        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.status.phase)
+        && audit.responseObject.status.phase == 'Failed'
+      summary: >-
+        {{ link('Install run', audit.responseObject) }} on server {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
+        failed{{ has(audit.responseObject.status.message)
+        ? ': ' + audit.responseObject.status.message
+        : has(audit.responseObject.status.reason)
+        ? ': ' + audit.responseObject.status.reason : '' }}
+
+    - name: cancelled
+      match: >-
+        audit.objectRef.subresource == 'status'
+        && audit.verb in ['update', 'patch']
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.metadata.labels)
+        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.status.phase)
+        && audit.responseObject.status.phase == 'Cancelled'
+      summary: >-
+        {{ link('Install run', audit.responseObject) }} on server {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} was
+        cancelled{{ has(audit.responseObject.status.message)
+        ? ': ' + audit.responseObject.status.message
+        : has(audit.responseObject.status.reason)
+        ? ': ' + audit.responseObject.status.reason : '' }}
+
+    - name: ended-without-device-uid
+      match: >-
+        audit.objectRef.subresource == 'status'
+        && audit.verb in ['update', 'patch']
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.status.phase)
+        && audit.responseObject.status.phase in ['Succeeded', 'Failed', 'Cancelled']
+      summary: >-
+        {{ link('Install run', audit.responseObject) }} on server
+        {{ audit.responseObject.spec.deviceRef.name }} {{ {'Succeeded': 'succeeded',
+        'Failed': 'failed', 'Cancelled':
+        'was cancelled'}[audit.responseObject.status.phase] }}{{
+        has(audit.responseObject.status.message)
+        ? ': ' + audit.responseObject.status.message
+        : has(audit.responseObject.status.reason)
+        ? ': ' + audit.responseObject.status.reason : '' }}

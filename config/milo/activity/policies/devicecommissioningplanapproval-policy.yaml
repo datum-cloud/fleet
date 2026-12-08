@@ -3,6 +3,16 @@
 # Written by hack/activity-policies/policies.py; do not edit by hand.
 #
 # An approval lets a qualification plan run. It is immutable.
+#
+# Rules are tried in order and the first match wins. The activity processor
+# sees failed and dry-run requests too, so every rule requires a code below 300
+# and no dryRun. Milo records request and response bodies only at the
+# RequestResponse audit level: a rule that reads the object requires
+# has(audit.responseObject.spec), and a later rule describes the same change
+# from its name alone. A reason is read from the change-reason annotation in
+# the request, so a later write cannot inherit an old one; a JSON Patch request
+# is a list, hence its type check. Fleet's controllers authenticate as
+# system:<name>@fleet.datumapis.com and read as "Fleet".
 apiVersion: activity.miloapis.com/v1alpha1
 kind: ActivityPolicy
 metadata:
@@ -12,9 +22,54 @@ spec:
     apiGroup: fleet.datumapis.com
     kind: DeviceCommissioningPlanApproval
   auditRules:
+    - name: approve
+      match: >-
+        audit.verb == 'create'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        approved qualification plan {{ audit.responseObject.spec.planRef.name }}
+
     - name: create
-      match: "audit.verb == 'create' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
-      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} approved qualification plan {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.planRef) && has(audit.responseObject.spec.planRef.name) ? audit.responseObject.spec.planRef.name : link((has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }}"
+      match: >-
+        audit.verb == 'create'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        added qualification plan approval {{ link(audit.objectRef.name, audit.objectRef)
+        }}{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations) &&
+        'fleet.datumapis.com/change-reason' in audit.requestObject.metadata.annotations
+        ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}
+
+    # A create with generateName is named only in the response.
+    - name: create-generated
+      match: >-
+        audit.verb == 'create'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.metadata)
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        added qualification plan approval
+        {{ link(audit.responseObject.metadata.name, audit.responseObject) }}
+
     - name: delete
-      match: "audit.verb == 'delete' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
-      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} withdrew qualification plan approval {{ (has(audit.objectRef.name) ? audit.objectRef.name : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : 'a new record') }}"
+      match: >-
+        audit.verb == 'delete'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+      summary: >-
+        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
+        withdrew qualification plan approval {{ audit.objectRef.name }}

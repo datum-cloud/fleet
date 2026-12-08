@@ -5,6 +5,7 @@
 # Every input is a synthetic Milo audit event. "Full" inputs carry request and
 # response bodies, as Milo records them at the RequestResponse audit level;
 # "metadata-level" inputs carry none, as Milo records Fleet's groups today.
+# A registered server's sale settings are named device-<Device UID>.
 policy_files:
   - ../../config/milo/activity/policies
 
@@ -51,7 +52,7 @@ tests:
           action: PowerCycle
           expectedSystemUUID: 4c4c4544-0000-4000-8000-000000000003
     exp_policy: fleet.datumapis.com-devicepoweroperation
-    exp_rule: request
+    exp_rule: request-by-staff
     exp_summary: "alice@example.com asked to power-cycle server srv2-rk01-dfw3: Clear a stuck PCIe device"
     exp_change_source: human
     exp_links:
@@ -103,13 +104,14 @@ tests:
         status:
           phase: Succeeded
     exp_policy: fleet.datumapis.com-devicepoweroperation
-    exp_rule: result
+    exp_rule: succeeded
     exp_summary: "Power cycle of server srv2-rk01-dfw3 succeeded"
     exp_change_source: system
 
   - name: a refused power cycle says why
     audit:
       verb: update
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/srv2-rk01-dfw3-power-x7k2p/status
       user:
         username: system:fleet-custody-coordinator@fleet.datumapis.com
       objectRef:
@@ -124,6 +126,8 @@ tests:
         metadata:
           name: srv2-rk01-dfw3-power-x7k2p
           namespace: default
+          labels:
+            fleet.datumapis.com/device-uid: 9a3f7d10-0000-4000-8000-000000000002
         spec:
           deviceRef:
             name: srv2-rk01-dfw3
@@ -132,12 +136,13 @@ tests:
           phase: Failed
           reason: BMCKeyChanged
           message: the BMC presented a key that is not approved
-    exp_rule: result
+    exp_rule: failed
     exp_summary: "Power cycle of server srv2-rk01-dfw3 failed: the BMC presented a key that is not approved"
 
   - name: a power operation still running writes no sentence
     audit:
       verb: update
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/srv2-rk01-dfw3-power-x7k2p/status
       user:
         username: system:fleet-custody-coordinator@fleet.datumapis.com
       objectRef:
@@ -152,6 +157,8 @@ tests:
         metadata:
           name: srv2-rk01-dfw3-power-x7k2p
           namespace: default
+          labels:
+            fleet.datumapis.com/device-uid: 9a3f7d10-0000-4000-8000-000000000002
         spec:
           deviceRef:
             name: srv2-rk01-dfw3
@@ -163,6 +170,7 @@ tests:
   - name: power on that Fleet asks for on a customer's behalf names the allocation
     audit:
       verb: create
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/srv2-rk01-dfw3-power-on-7
       user:
         username: system:control@fleet.datumapis.com
       objectRef:
@@ -176,6 +184,8 @@ tests:
         metadata:
           name: srv2-rk01-dfw3-power-on-7
           namespace: default
+          labels:
+            fleet.datumapis.com/device-uid: 9a3f7d10-0000-4000-8000-000000000002
         spec:
           deviceRef:
             name: srv2-rk01-dfw3
@@ -183,13 +193,14 @@ tests:
             allocationRef:
               name: alloc-8f2c1
           action: "On"
-    exp_rule: request
+    exp_rule: request-for-allocation
     exp_summary: "Fleet asked to power on server srv2-rk01-dfw3 for allocation alloc-8f2c1"
     exp_change_source: system
 
   - name: metadata-level power request still names the actor
     audit:
       verb: create
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations
       user:
         username: alice@example.com
       objectRef:
@@ -198,12 +209,13 @@ tests:
         namespace: default
       responseStatus:
         code: 201
-    exp_rule: request-fallback
+    exp_rule: request
     exp_summary: "alice@example.com requested a power operation"
 
   - name: a refused power request is not a change
     audit:
       verb: create
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations
       user:
         username: alice@example.com
       objectRef:
@@ -250,7 +262,7 @@ tests:
               a: {deviceRef: {name: srv2-rk01-dfw3}, componentID: eth0, position: 1}
               b: {deviceRef: {name: sw1-rk01-dfw3}, componentID: Ethernet12, position: 1}
     exp_policy: fleet.datumapis.com-cable
-    exp_rule: reroute
+    exp_rule: reconnect-one-lane
     exp_summary: "alice@example.com reconnected cable c-srv2-eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12: Moved to a spare switch port after port 11 failed"
     exp_change_source: human
     exp_links:
@@ -262,20 +274,13 @@ tests:
         kind: Cable
         namespace: default
         name: c-srv2-eth0
-      - marker: srv2-rk01-dfw3
-        apiGroup: fleet.datumapis.com
-        kind: Device
-        namespace: default
-        name: srv2-rk01-dfw3
-      - marker: sw1-rk01-dfw3
-        apiGroup: fleet.datumapis.com
-        kind: Device
-        namespace: default
-        name: sw1-rk01-dfw3
 
-  - name: a reason sent as a JSON Patch operation is read too
+  # A JSON Patch request is a list of operations; the reason is read only from
+  # a merge or apply patch, so this change reads without one.
+  - name: a reason sent as a JSON Patch operation is not read
     audit:
       verb: patch
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-eth0
       user:
         username: alice@example.com
       objectRef:
@@ -298,12 +303,13 @@ tests:
             - id: "1"
               a: {deviceRef: {name: srv2-rk01-dfw3}, componentID: eth0}
               b: {deviceRef: {name: sw1-rk01-dfw3}, componentID: Ethernet12}
-    exp_rule: reroute
-    exp_summary: "alice@example.com reconnected cable c-srv2-eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12: Port 11 failed"
+    exp_rule: reconnect-one-lane
+    exp_summary: "alice@example.com reconnected cable c-srv2-eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12"
 
   - name: a trunk cable is described by its lane count
     audit:
       verb: patch
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/trunk-a01-b01
       user:
         username: alice@example.com
       objectRef:
@@ -327,12 +333,13 @@ tests:
           lanes:
             - {id: "1", a: {deviceRef: {name: pp-a01}, componentID: rear, position: 1}, b: {deviceRef: {name: pp-b01}, componentID: rear, position: 1}}
             - {id: "2", a: {deviceRef: {name: pp-a01}, componentID: rear, position: 2}, b: {deviceRef: {name: pp-b01}, componentID: rear, position: 2}}
-    exp_rule: reroute
-    exp_summary: "alice@example.com reconnected cable Trunk A01 to B01 with 2 lanes"
+    exp_rule: reconnect
+    exp_summary: "alice@example.com reconnected cable trunk-a01-b01 with 2 lanes"
 
   - name: metadata-level cable change names the actor and the cable
     audit:
       verb: patch
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/cables/c-srv2-eth0
       user:
         username: alice@example.com
       objectRef:
@@ -468,20 +475,21 @@ tests:
       responseStatus:
         code: 200
     exp_policy: fleet.datumapis.com-device
-    exp_rule: import-update
+    exp_rule: import-update-without-body
     exp_summary: "netbox-provider updated device srv2-rk01-dfw3 from NetBox"
 
   # ---- Put up for sale ---------------------------------------------------
   - name: staff put a server up for sale with a reason
     audit:
       verb: patch
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002
       user:
         username: alice@example.com
       objectRef:
         apiGroup: metal.datumapis.com
         resource: machinecapacities
         namespace: default
-        name: srv2-rk01-dfw3
+        name: device-9a3f7d10-0000-4000-8000-000000000002
       responseStatus:
         code: 200
       requestObject:
@@ -495,7 +503,7 @@ tests:
         apiVersion: metal.datumapis.com/v1alpha1
         kind: MachineCapacity
         metadata:
-          name: srv2-rk01-dfw3
+          name: device-9a3f7d10-0000-4000-8000-000000000002
           namespace: default
           labels:
             fleet.datumapis.com/capacity-pool: dfw3-general
@@ -508,30 +516,25 @@ tests:
           locationRef:
             name: us-central-1
     exp_policy: metal.datumapis.com-machinecapacity
-    exp_rule: put-up-for-sale
+    exp_rule: put-up-for-sale-in-pool
     exp_summary: "alice@example.com put server srv2-rk01-dfw3 up for sale in pool dfw3-general: Qualified after the PSU swap"
     exp_change_source: human
     exp_links:
       - marker: alice@example.com
         kind: user
         name: alice@example.com
-      - marker: srv2-rk01-dfw3
-        apiGroup: fleet.datumapis.com
-        kind: Device
-        namespace: default
-        name: srv2-rk01-dfw3
-        uid: 9a3f7d10-0000-4000-8000-000000000002
 
   - name: staff take a server off sale
     audit:
       verb: patch
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002
       user:
         username: alice@example.com
       objectRef:
         apiGroup: metal.datumapis.com
         resource: machinecapacities
         namespace: default
-        name: srv2-rk01-dfw3
+        name: device-9a3f7d10-0000-4000-8000-000000000002
       responseStatus:
         code: 200
       requestObject:
@@ -539,7 +542,7 @@ tests:
           allocationPolicy: Disabled
       responseObject:
         metadata:
-          name: srv2-rk01-dfw3
+          name: device-9a3f7d10-0000-4000-8000-000000000002
           namespace: default
         spec:
           deviceRef:
@@ -551,13 +554,14 @@ tests:
   - name: a later edit of a server on sale does not read as putting it up again
     audit:
       verb: patch
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002
       user:
         username: alice@example.com
       objectRef:
         apiGroup: metal.datumapis.com
         resource: machinecapacities
         namespace: default
-        name: srv2-rk01-dfw3
+        name: device-9a3f7d10-0000-4000-8000-000000000002
       responseStatus:
         code: 200
       requestObject:
@@ -566,7 +570,7 @@ tests:
             name: us-central-1
       responseObject:
         metadata:
-          name: srv2-rk01-dfw3
+          name: device-9a3f7d10-0000-4000-8000-000000000002
           namespace: default
         spec:
           deviceRef:
@@ -580,21 +584,23 @@ tests:
   - name: metadata-level sale change still names the actor and the server
     audit:
       verb: patch
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002
       user:
         username: alice@example.com
       objectRef:
         apiGroup: metal.datumapis.com
         resource: machinecapacities
         namespace: default
-        name: srv2-rk01-dfw3
+        name: device-9a3f7d10-0000-4000-8000-000000000002
       responseStatus:
         code: 200
     exp_rule: update
-    exp_summary: "alice@example.com changed the sale settings of server srv2-rk01-dfw3"
+    exp_summary: "alice@example.com changed sale settings device-9a3f7d10-0000-4000-8000-000000000002"
 
   - name: the capacity projector's status writes are not changes
     audit:
       verb: update
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status
       user:
         username: system:fleet-capacity-projector@fleet.datumapis.com
       objectRef:
@@ -602,7 +608,7 @@ tests:
         resource: machinecapacities
         subresource: status
         namespace: default
-        name: srv2-rk01-dfw3
+        name: device-9a3f7d10-0000-4000-8000-000000000002
       responseStatus:
         code: 200
     exp_no_match: true
@@ -610,6 +616,7 @@ tests:
   - name: a Fleet controller's metadata write on a Device is not a change
     audit:
       verb: patch
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3
       user:
         username: system:control@fleet.datumapis.com
       objectRef:

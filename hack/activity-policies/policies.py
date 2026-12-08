@@ -4,13 +4,11 @@
 
 Usage: hack/activity-policies/policies.py <output directory>
 
-The policies repeat long CEL guards in every rule: only 2xx, non-dry-run writes
-count, and every field is checked for presence and type before it is read,
-because an audit rule that errors sends the event to the processor's
-dead-letter queue. Writing them from one place keeps those guards identical.
-The YAML in config/milo/activity/policies is what ships and what reviewers
-read; hack/validate-activity-policies.sh fails when it differs from this
-script's output. See docs/development/activity-policies.md.
+The 26 policies share a handful of guards and phrases. Writing them from one
+place keeps those identical; the YAML in config/milo/activity/policies is what
+ships and what reviewers read. hack/validate-activity-policies.sh fails when
+the YAML differs from this script's output. See
+docs/development/activity-policies.md.
 """
 import json
 import os
@@ -19,319 +17,415 @@ import sys
 R = "audit.responseObject"
 Q = "audit.requestObject"
 
-# ---- match guards -------------------------------------------------------
-OK = ("has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300"
-      " && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))")
+# ---- match conditions ----------------------------------------------------
+# The activity processor evaluates every audit event, failed and dry-run ones
+# included, and a matched rule always records an activity, so each rule
+# repeats these two conditions. Milo's audit policy omits the RequestReceived
+# stage, so every write event carries responseStatus and requestURI.
+OK = ["audit.responseStatus.code < 300", "!audit.requestURI.contains('dryRun=')"]
 MAIN = "!has(audit.objectRef.subresource)"
-STATUS = "has(audit.objectRef.subresource) && audit.objectRef.subresource == 'status'"
-IMPORTER = "has(audit.requestURI) && audit.requestURI.matches('[?&]fieldManager=netbox-provider(&|$)')"
-NOT_IMPORTER = "!(" + IMPORTER + ")"
+STATUS = "audit.objectRef.subresource == 'status'"
 HUMAN = "!actor.startsWith('system:')"
 CREATE = "audit.verb == 'create'"
 DELETE = "audit.verb == 'delete'"
 WRITE = "audit.verb in ['update', 'patch']"
 PATCH = "audit.verb == 'patch'"
-# The importer's second write after a create only records the applied digest
-# annotation; a CRD with a status subresource keeps generation 1 for it.
-CONFIRM = (f"has({R}.metadata) && has({R}.metadata.generation) && {R}.metadata.generation == 1"
-           " && audit.responseStatus.code == 200")
+# Milo records request and response bodies only at the RequestResponse audit
+# level. Rules that read the object require it; a later rule reads only
+# objectRef, so the policy still describes the change without bodies.
+BODY = f"has({R}.spec)"
+NAMED = "has(audit.objectRef.name)"
+IMPORTER = "audit.requestURI.contains('fieldManager=netbox-provider')"
+SOURCED = [f"has({R}.metadata)", f"has({R}.metadata.labels)", f"'netbox.miloapis.com/id' in {R}.metadata.labels"]
+DEVICE_UID = [f"has({R}.metadata.labels)", f"'fleet.datumapis.com/device-uid' in {R}.metadata.labels"]
 
 
-def has_r(*path):
-    """has() chain on the response object, guarding each level is a map."""
-    parts, cur = [], R
-    for p in path:
-        parts.append(f"has({cur}.{p})")
-        cur = f"{cur}.{p}"
-    return " && ".join(parts)
-
-
-def touches(*path):
-    """The request body itself sets this field: a merge or apply patch names
-    it, or a JSON Patch operation's path starts with it."""
-    m, cur = [f"type({Q}) == map"], Q
-    for i, p in enumerate(path):
-        m.append(f"has({cur}.{p})")
-        cur = f"{cur}.{p}"
-        if i < len(path) - 1:
-            m.append(f"type({cur}) == map")
-    pointer = "/" + "/".join(path)
-    lst = (f"type({Q}) == list && {Q}.exists(op, type(op) == map && has(op.path) && type(op.path) == string"
-           f" && (op.path == '{pointer}' || op.path.startsWith('{pointer}/')))")
-    return "((" + " && ".join(m) + ") || (" + lst + "))"
+def touches(field):
+    """The request itself sets spec.<field>: a merge or apply patch names it,
+    or a JSON Patch operation's path starts with it."""
+    return (f"(type({Q}) == map ? has({Q}.spec) && has({Q}.spec.{field})"
+            f" : {Q}.exists(op, op.path.startsWith('/spec/{field}')))")
 
 
 # ---- summary fragments ---------------------------------------------------
-ACTOR = ("{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet'"
-         " : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }}")
-
-NAME = (f"({has_r('spec')} && type({R}.spec) == map && has({R}.spec.displayName) && type({R}.spec.displayName) == string"
-        f" && {R}.spec.displayName != '' ? {R}.spec.displayName"
-        f" : {has_r('metadata', 'name')} ? {R}.metadata.name"
-        " : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record')")
-OBJNAME = ("(has(audit.objectRef.name) ? audit.objectRef.name"
-           f" : {has_r('metadata', 'name')} ? {R}.metadata.name : 'a new record')")
-REF = f"({has_r('metadata', 'name')} ? {R} : audit.objectRef)"
-HAS_NAME = f"(has(audit.objectRef.name) || {has_r('metadata', 'name')})"
-NS = "(has(audit.objectRef.namespace) ? audit.objectRef.namespace : '')"
-
-
-def link(text, ref=REF):
-    return f"link({text}, {ref})"
-
-
+WHO = "{{ link(actor, actorRef) }}"
+# Fleet's controllers authenticate as system:<name>@fleet.datumapis.com.
+WHO_ANY = "{{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}"
+NAME = "{{ link(audit.objectRef.name, audit.objectRef) }}"
+DELETED = "{{ audit.objectRef.name }}"
 REASON_KEY = "fleet.datumapis.com/change-reason"
-REASON_POINTER = "/metadata/annotations/fleet.datumapis.com~1change-reason"
 _ann = f"{Q}.metadata.annotations"
-_map_reason = (f"type({Q}) == map && has({Q}.metadata) && type({Q}.metadata) == map"
-               f" && has({_ann}) && type({_ann}) == map && '{REASON_KEY}' in {_ann}"
-               f" && type({_ann}['{REASON_KEY}']) == string && {_ann}['{REASON_KEY}'] != ''")
-_op = (f"type(op) == map && has(op.path) && op.path == '{REASON_POINTER}' && has(op.value)"
-       " && type(op.value) == string && op.value != ''")
-_list_reason = f"type({Q}) == list && {Q}.exists(op, {_op})"
-# The reason travels in the request that makes the change, never read back
-# from the stored object, so a later write cannot inherit an old reason.
-REASON = ("{{ (" + _map_reason + ") ? ': ' + " + f"{_ann}['{REASON_KEY}']"
-          + " : (" + _list_reason + ") ? ': ' + " + f"{Q}.filter(op, {_op})[0].value" + " : '' }}")
-
+REASON = (f"{{{{ type({Q}) == map && has({Q}.metadata) && has({_ann}) && '{REASON_KEY}' in {_ann}"
+          f" ? ': ' + {_ann}['{REASON_KEY}'] : '' }}}}")
 L = f"{R}.metadata.labels"
 A = f"{R}.metadata.annotations"
-SOURCE = ("{{ (" + f"{has_r('metadata', 'labels')} && 'netbox.miloapis.com/type' in {L} && 'netbox.miloapis.com/id' in {L}"
-          + ") ? ' (' + " + f"{L}['netbox.miloapis.com/type'] + ' #' + {L}['netbox.miloapis.com/id']"
-          + f" + (({has_r('metadata', 'annotations')} && 'netbox.miloapis.com/mapping-revision' in {A})"
-          + f" ? ', mapping ' + {A}['netbox.miloapis.com/mapping-revision'] : '') + ')' : '' }}}}")
+SOURCE = (f" ({{{{ {L}['netbox.miloapis.com/type'] }}}} #{{{{ {L}['netbox.miloapis.com/id'] }}}},"
+          f" mapping {{{{ {A}['netbox.miloapis.com/mapping-revision'] }}}})")
 
 
-def device_link(name_expr, uid_label=None, uid_annotation=None):
-    base = f"{{'apiGroup': 'fleet.datumapis.com', 'kind': 'Device', 'namespace': {NS}, 'name': {name_expr}}}"
-    for src, key in ((L, uid_label), (A, uid_annotation)):
-        if key:
-            holder = "labels" if src == L else "annotations"
-            cond = f"{has_r('metadata', holder)} && '{key}' in {src}"
-            with_uid = (f"{{'apiGroup': 'fleet.datumapis.com', 'kind': 'Device', 'namespace': {NS},"
-                        f" 'name': {name_expr}, 'uid': {src}['{key}']}}")
-            return f"link({name_expr}, ({cond}) ? {with_uid} : {base})"
-    return f"link({name_expr}, {base})"
+def device(name, uid=False):
+    """Link a Device named in the object's spec; with uid, carry the UID from
+    the object's device-uid label so the History tab finds the activity by
+    the Device's UID."""
+    ref = (f"{{'apiGroup': 'fleet.datumapis.com', 'kind': 'Device',"
+           f" 'namespace': audit.objectRef.namespace, 'name': {name}"
+           + (f", 'uid': {L}['fleet.datumapis.com/device-uid']" if uid else "") + "}")
+    return f"{{{{ link({name}, {ref}) }}}}"
 
 
-def rule(name, match, summary):
-    return {"name": name, "match": " && ".join(match) if isinstance(match, list) else match, "summary": summary}
+def rule(name, match, summary, comment=None):
+    return {"name": name, "match": match, "summary": summary, "comment": comment}
 
 
-def generic(word, *, create=True, update=True, human_updates_only=True, delete=True, importer=False,
-            create_summary=None, update_summary=None, delete_summary=None, specific=()):
-    rules = []
-    if importer:
-        rules.append(rule("import-create", [IMPORTER, "audit.verb in ['create', 'patch']", MAIN, OK,
-                                            "audit.responseStatus.code == 201"],
-                          f"netbox-provider imported {word} {{{{ {link(NAME)} }}}} from NetBox{SOURCE}"))
-        rules.append(rule("import-update", [IMPORTER, WRITE, MAIN, OK, f"!({CONFIRM})"],
-                          f"netbox-provider updated {word} {{{{ {link(NAME)} }}}} from NetBox{SOURCE}"))
-    gate = [NOT_IMPORTER] if importer else []
+def crud(word, *, create=True, update=True, specific=(), before_create=(), create_summary=None,
+         delete_summary=None, update_summary=None):
+    # A create with generateName has no objectRef.name; only the response
+    # names it, so the create rules that read the name require one.
+    rules = list(specific) + [dict(r, match=r["match"] + [NAMED]) for r in before_create]
     if create:
-        rules.append(rule("create", gate + [CREATE, MAIN, OK],
-                          create_summary or f"{ACTOR} added {word} {{{{ {link(NAME)} }}}}{REASON}"))
-    if delete:
-        rules.append(rule("delete", [DELETE, MAIN, OK],
-                          delete_summary or f"{ACTOR} deleted {word} {{{{ {OBJNAME} }}}}"))
-    rules.extend(specific)
+        rules.append(rule("create", [CREATE, MAIN, *OK, NAMED], create_summary or f"{WHO_ANY} added {word} {NAME}{REASON}"))
+        rules.append(rule("create-generated", [CREATE, MAIN, *OK, f"has({R}.metadata)"],
+                          f"{WHO_ANY} added {word} {{{{ link({R}.metadata.name, {R}) }}}}",
+                          "A create with generateName is named only in the response."))
+    rules.append(rule("delete", [DELETE, MAIN, *OK], delete_summary or f"{WHO_ANY} deleted {word} {DELETED}"))
     if update:
-        m = gate + ([HUMAN] if human_updates_only else []) + [WRITE, MAIN, OK]
-        rules.append(rule("update", m, update_summary or f"{ACTOR} changed {word} {{{{ {link(NAME)} }}}}{REASON}"))
+        rules.append(rule("update", [HUMAN, WRITE, MAIN, *OK],
+                          update_summary or f"{WHO} changed {word} {NAME}{REASON}",
+                          "Fleet's own writes, such as finalizers, are not described."))
     return rules
 
 
-def policy(group, kind, comment, audit_rules):
-    return {"group": group, "kind": kind, "comment": comment, "rules": audit_rules}
+def imported(word):
+    return [
+        rule("import-create", [IMPORTER, "audit.responseStatus.code == 201", *SOURCED],
+             f"netbox-provider imported {word} {NAME} from NetBox{SOURCE}",
+             "netbox-provider writes by server-side apply, so its create is a patch\n"
+             "answered 201. It always writes its labels and annotations together."),
+        rule("import-create-without-body", [IMPORTER, "audit.responseStatus.code == 201"],
+             f"netbox-provider imported {word} {NAME} from NetBox"),
+        rule("import-update", [IMPORTER, MAIN, *OK, *SOURCED, f"{R}.metadata.generation > 1"],
+             f"netbox-provider updated {word} {NAME} from NetBox{SOURCE}",
+             "After a create, netbox-provider writes once more to record its digest. The\n"
+             "generation is still 1 then, so that write is not described."),
+        rule("import-update-without-body", [IMPORTER, MAIN, *OK, f"!has({R}.metadata)"],
+             f"netbox-provider updated {word} {NAME} from NetBox"),
+    ]
+
+
+def policy(group, kind, comment, rules):
+    return {"group": group, "kind": kind, "comment": comment, "rules": rules}
 
 
 FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider.metal.datumapis.com"
 policies = []
 
-# ---- inventory (importable) ----------------------------------------------
-LIFECYCLE = f"{R}.spec.lifecycle"
-device_lifecycle = rule(
-    "lifecycle", [NOT_IMPORTER, PATCH, MAIN, OK, touches("spec", "lifecycle"), has_r("spec", "lifecycle")],
-    f"{ACTOR} {{{{ {LIFECYCLE} == 'Retired' ? 'retired device ' + {link(NAME)}"
-    f" : {LIFECYCLE} == 'Decommissioning' ? 'started decommissioning device ' + {link(NAME)}"
-    f" : {LIFECYCLE} == 'Active' ? 'returned device ' + {link(NAME)} + ' to service'"
-    f" : 'set the lifecycle of device ' + {link(NAME)} + ' to ' + string({LIFECYCLE}) }}}}{REASON}")
+# ---- inventory -------------------------------------------------------------
+LIFE = f"{R}.spec.lifecycle"
+lifecycle = [
+    rule("retire", [HUMAN, PATCH, MAIN, *OK, touches("lifecycle"), BODY, f"{LIFE} == 'Retired'"],
+         f"{WHO} retired device {NAME}{REASON}"),
+    rule("decommission", [HUMAN, PATCH, MAIN, *OK, touches("lifecycle"), BODY, f"{LIFE} == 'Decommissioning'"],
+         f"{WHO} started decommissioning device {NAME}{REASON}"),
+    rule("return-to-service", [HUMAN, PATCH, MAIN, *OK, touches("lifecycle"), BODY, f"{LIFE} == 'Active'"],
+         f"{WHO} returned device {NAME} to service{REASON}"),
+]
+
+LANE = f"{R}.spec.lanes[0]"
+
+
+def end(side):
+    e = f"{LANE}.{side}"
+    return f"{{{{ (has({e}.deviceRef) ? {e}.deviceRef.name : 'power feed ' + {e}.powerFeedRef.name) + ' ' + {e}.componentID }}}}"
+
+
+ENDS = f" between {end('a')} and {end('b')}"
+LANES = f" with {{{{ string(size({R}.spec.lanes)) }}}} lanes"
+cable_reconnect = [
+    rule("reconnect-one-lane", [HUMAN, PATCH, MAIN, *OK, touches("lanes"), BODY, f"size({R}.spec.lanes) == 1"],
+         f"{WHO} reconnected cable {NAME}{ENDS}{REASON}",
+         "A lane end names a Device or a PowerFeed, and a component on it."),
+    rule("reconnect", [HUMAN, PATCH, MAIN, *OK, touches("lanes"), BODY],
+         f"{WHO} reconnected cable {NAME}{LANES}{REASON}"),
+]
+cable_create = [
+    rule("create-one-lane", [CREATE, MAIN, *OK, BODY, f"size({R}.spec.lanes) == 1"],
+         f"{WHO_ANY} added cable {NAME}{ENDS}{REASON}"),
+    rule("create-lanes", [CREATE, MAIN, *OK, BODY], f"{WHO_ANY} added cable {NAME}{LANES}{REASON}"),
+]
 
 inventory = [
-    ("Device", "device", "A Device is any physical item with identity: server, switch, PDU or patch panel.", [device_lifecycle]),
-    ("DeviceClaim", "planned slot", "A DeviceClaim is a planned slot: a rack position before hardware arrives.", []),
-    ("Site", "site", "A Site is a group of facilities.", []),
-    ("Facility", "facility", "A Facility is a building or data-centre hall.", []),
-    ("Rack", "rack", "A Rack holds devices in a facility.", []),
-    ("PowerPanel", "power panel", "A PowerPanel is the electrical panel power feeds come from.", []),
-    ("PowerFeed", "power feed", "A PowerFeed is one circuit that powers devices in a rack.", []),
-    ("Manufacturer", "manufacturer", "Manufacturers and device types are the hardware models.", []),
-    ("DeviceType", "device type", "Manufacturers and device types are the hardware models.", []),
+    ("Device", "device", "A Device is any physical item with identity: server, switch, PDU or patch panel.", lifecycle, ()),
+    ("DeviceClaim", "planned slot", "A DeviceClaim is a planned slot: a rack position before hardware arrives.", (), ()),
+    ("Site", "site", "A Site is a group of facilities.", (), ()),
+    ("Facility", "facility", "A Facility is a building or data-centre hall.", (), ()),
+    ("Rack", "rack", "A Rack holds devices in a facility.", (), ()),
+    ("PowerPanel", "power panel", "A PowerPanel is the electrical panel power feeds come from.", (), ()),
+    ("PowerFeed", "power feed", "A PowerFeed is one circuit that powers devices in a rack.", (), ()),
+    ("Manufacturer", "manufacturer", "Manufacturers and device types are the hardware models.", (), ()),
+    ("DeviceType", "device type", "Manufacturers and device types are the hardware models.", (), ()),
+    ("Cable", "cable", "A Cable joins device components; a change to its lanes is a reconnection.", cable_reconnect, cable_create),
 ]
+for kind, word, comment, specific, before_create in inventory:
+    policies.append(policy(FLEET, kind, comment + "\nnetbox-provider's rules come first; every later rule is a person's or Fleet's.",
+                           imported(word) + crud(word, specific=specific, before_create=before_create)))
 
-# Cable: name both ends of a single-lane cable, count a trunk's lanes.
-def end(e):
-    dev = f"{e}.deviceRef.name"
-    return (f"(has({e}.deviceRef) && has({e}.deviceRef.name) ? {device_link(dev)} + ' ' + {e}.componentID"
-            f" : has({e}.powerFeedRef) && has({e}.powerFeedRef.name) ? 'power feed ' + {e}.powerFeedRef.name + ' ' + {e}.componentID"
-            f" : {e}.componentID)")
-
-LANES = f"{R}.spec.lanes"
-CABLE_ENDS = ("{{ (" + f"{has_r('spec', 'lanes')} && type({LANES}) == list && size({LANES}) == 1"
-              f" && has({LANES}[0].a) && has({LANES}[0].a.componentID) && has({LANES}[0].b) && has({LANES}[0].b.componentID)"
-              + ") ? ' between ' + " + end(f"{LANES}[0].a") + " + ' and ' + " + end(f"{LANES}[0].b")
-              + f" : ({has_r('spec', 'lanes')} && type({LANES}) == list && size({LANES}) > 1)"
-              + f" ? ' with ' + string(size({LANES})) + ' lanes' : '' }}}}")
-cable_specific = [rule("reroute", [NOT_IMPORTER, PATCH, MAIN, OK, touches("spec", "lanes")],
-                       f"{ACTOR} reconnected cable {{{{ {link(NAME)} }}}}{CABLE_ENDS}{REASON}")]
-inventory.append(("Cable", "cable", "A Cable joins device components; a change to its lanes is a reconnection.", cable_specific))
-
-for kind, word, comment, specific in inventory:
-    rules = generic(word, importer=True, specific=specific)
-    if kind == "Cable":
-        rules = generic(word, importer=True, specific=specific,
-                        create_summary=f"{ACTOR} added cable {{{{ {link(NAME)} }}}}{CABLE_ENDS}{REASON}")
-    policies.append(policy(FLEET, kind, comment, rules))
-
-# ---- sale record ---------------------------------------------------------
-CAP_DEV_NAME = f"({has_r('spec', 'deviceRef', 'name')} ? {R}.spec.deviceRef.name : {OBJNAME})"
-CAP_DEV = device_link(CAP_DEV_NAME, uid_annotation="fleet.datumapis.com/registration-device-uid")
-POOL = ("{{ (" + f"{has_r('metadata', 'labels')} && 'fleet.datumapis.com/capacity-pool' in {L}"
-        + ") ? ' in pool ' + " + f"{L}['fleet.datumapis.com/capacity-pool'] : '' }}}}")
+# ---- sale settings ---------------------------------------------------------
+SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
+POOL_KEY = "fleet.datumapis.com/capacity-pool"
+IN_POOL = [f"has({L})", f"'{POOL_KEY}' in {L}"]
 ALLOC = f"{R}.spec.allocationPolicy"
 cap_specific = [
-    rule("put-up-for-sale", [PATCH, MAIN, OK, touches("spec", "allocationPolicy"), has_r("spec", "allocationPolicy"), f"{ALLOC} == 'Enabled'"],
-         f"{ACTOR} put server {{{{ {CAP_DEV} }}}} up for sale{POOL}{REASON}"),
-    rule("take-off-sale", [PATCH, MAIN, OK, touches("spec", "allocationPolicy"), has_r("spec", "allocationPolicy"), f"{ALLOC} == 'Disabled'"],
-         f"{ACTOR} took server {{{{ {CAP_DEV} }}}} off sale{REASON}"),
-    rule("location", [PATCH, MAIN, OK, touches("spec", "locationRef")],
-         f"{ACTOR} set the location of server {{{{ {CAP_DEV} }}}} to {{{{ {has_r('spec', 'locationRef', 'name')} ? {R}.spec.locationRef.name : 'none' }}}}{REASON}"),
-    rule("reservation", [PATCH, MAIN, OK, touches("spec", "reservedFor")],
-         f"{ACTOR} {{{{ {has_r('spec', 'reservedFor', 'name')} ? 'reserved server ' + {CAP_DEV} + ' for project ' + {R}.spec.reservedFor.name"
-         f" : 'ended the reservation of server ' + {CAP_DEV} }}}}{REASON}"),
+    rule("put-up-for-sale-in-pool", [HUMAN, PATCH, MAIN, *OK, touches("allocationPolicy"), BODY, f"{ALLOC} == 'Enabled'", *IN_POOL],
+         f"{WHO} put server {SERVER} up for sale in pool {{{{ {L}['{POOL_KEY}'] }}}}{REASON}"),
+    rule("put-up-for-sale", [HUMAN, PATCH, MAIN, *OK, touches("allocationPolicy"), BODY, f"{ALLOC} == 'Enabled'"],
+         f"{WHO} put server {SERVER} up for sale{REASON}"),
+    rule("take-off-sale", [HUMAN, PATCH, MAIN, *OK, touches("allocationPolicy"), BODY, f"{ALLOC} == 'Disabled'"],
+         f"{WHO} took server {SERVER} off sale{REASON}"),
+    rule("location", [HUMAN, PATCH, MAIN, *OK, touches("locationRef"), BODY],
+         f"{WHO} set the location of server {SERVER} to {{{{ has({R}.spec.locationRef) ? {R}.spec.locationRef.name : 'none' }}}}{REASON}"),
+    rule("reserve", [HUMAN, PATCH, MAIN, *OK, touches("reservedFor"), BODY, f"has({R}.spec.reservedFor)"],
+         f"{WHO} reserved server {SERVER} for project {{{{ {R}.spec.reservedFor.name }}}}{REASON}"),
+    rule("end-reservation", [HUMAN, PATCH, MAIN, *OK, touches("reservedFor"), BODY],
+         f"{WHO} ended the reservation of server {SERVER}{REASON}"),
+    rule("update-with-body", [HUMAN, WRITE, MAIN, *OK, BODY],
+         f"{WHO} changed the sale settings of server {SERVER}{REASON}"),
 ]
 policies.append(policy(METAL, "MachineCapacity",
-    "A MachineCapacity is a server's sale settings. Staff say \"put up for sale\" and\n# \"take off sale\", never \"enable allocation\".",
-    generic("sale settings", specific=cap_specific,
-            create_summary=f"{ACTOR} created the sale settings of server {{{{ {CAP_DEV} }}}}{{{{ {has_r('spec', 'allocationPolicy')} && {ALLOC} == 'Enabled' ? ', for sale' : ', off sale' }}}}{REASON}",
-            delete_summary=f"{ACTOR} deleted the sale settings of server {{{{ {OBJNAME} }}}}",
-            update_summary=f"{ACTOR} changed the sale settings of server {{{{ {CAP_DEV} }}}}{REASON}")))
+    "A MachineCapacity is a server's sale settings. Staff say \"put up for sale\" and\n"
+    "\"take off sale\", never \"enable allocation\". A registered capacity is named\n"
+    "device-<Device UID>, so sentences name the server from spec.deviceRef.",
+    crud("sale settings", specific=cap_specific,
+         before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
+                             f"{WHO_ANY} created the sale settings of server {SERVER},"
+                             f" {{{{ {ALLOC} == 'Enabled' ? 'for sale' : 'off sale' }}}}{REASON}")],
+         create_summary=f"{WHO_ANY} created sale settings {NAME}",
+         delete_summary=f"{WHO_ANY} deleted sale settings {DELETED}",
+         update_summary=f"{WHO} changed sale settings {NAME}")))
 
-# ---- allocation ----------------------------------------------------------
-AL_DEV_NAME = f"({has_r('spec', 'deviceRef', 'name')} ? {R}.spec.deviceRef.name : 'a server')"
-AL_DEV = device_link(AL_DEV_NAME, uid_label="fleet.datumapis.com/device-uid")
+# ---- allocation ------------------------------------------------------------
 policies.append(policy(METAL, "MachineAllocation",
-    "A MachineAllocation binds one Machine to one server. Fleet creates and deletes it;\n# status writes are not described here.",
-    generic("allocation", update=True,
-            create_summary=(f"{ACTOR} {{{{ {has_r('spec', 'machineRef', 'name')} && {has_r('spec', 'consumerRef', 'name')}"
-                            f" ? 'allocated server ' + {AL_DEV} + ' to machine ' + {R}.spec.machineRef.name + ' in project ' + {R}.spec.consumerRef.name"
-                            f" : 'created allocation ' + {link(NAME)} }}}}"),
-            update_summary=f"{ACTOR} changed allocation {{{{ {link(NAME)} }}}}{REASON}")))
+    "A MachineAllocation binds one Machine to one server. Fleet creates and deletes it;\n"
+    "its status is rewritten as Fleet observes the server and is not described.",
+    crud("allocation", before_create=[
+        rule("allocate", [CREATE, MAIN, *OK, BODY, *DEVICE_UID],
+             f"{WHO_ANY} allocated server {device(f'{R}.spec.deviceRef.name', uid=True)}"
+             f" to machine {{{{ {R}.spec.machineRef.name }}}} in project {{{{ {R}.spec.consumerRef.name }}}}",
+             "The Device link carries the UID from the device-uid label.")],
+        create_summary=f"{WHO_ANY} created allocation {NAME}")))
 
-# ---- operations ----------------------------------------------------------
-OP_DEV_NAME = f"({has_r('spec', 'deviceRef', 'name')} ? {R}.spec.deviceRef.name : 'a server')"
-OP_DEV = device_link(OP_DEV_NAME, uid_label="fleet.datumapis.com/device-uid")
-OP_REASON = ("{{ " + f"{has_r('spec', 'authority', 'serviceRequest', 'reason')}"
-             f" ? ': ' + {R}.spec.authority.serviceRequest.reason"
-             f" : {has_r('spec', 'authority', 'allocationRef', 'name')} ? ' for allocation ' + {R}.spec.authority.allocationRef.name : ''" + " }}")
-PHASE = f"{R}.status.phase"
-ENDED = f"{has_r('status', 'phase')} && {PHASE} in ['Succeeded', 'Failed', 'Cancelled']"
-OUTCOME = ("{{ " + f"{PHASE} == 'Succeeded' ? 'succeeded' : {PHASE} == 'Cancelled' ? 'was cancelled' : 'failed'" + " }}"
-           "{{ " + f"{PHASE} != 'Succeeded' && {has_r('status', 'message')} && {R}.status.message != '' ? ': ' + {R}.status.message"
-           f" : {PHASE} != 'Succeeded' && {has_r('status', 'reason')} && {R}.status.reason != '' ? ': ' + {R}.status.reason : ''" + " }}")
-
+# ---- operations ------------------------------------------------------------
+OP_SERVER = device(f"{R}.spec.deviceRef.name", uid=True)
+FAILURE = (f"{{{{ has({R}.status.message) ? ': ' + {R}.status.message"
+           f" : has({R}.status.reason) ? ': ' + {R}.status.reason : '' }}}}")
 ACTION = f"{R}.spec.action"
-POWER_VERB = (f"({ACTION} == 'On' ? 'power on' : {ACTION} == 'ForceOff' ? 'force off' : {ACTION} == 'ForceRestart' ? 'force-restart'"
-              f" : {ACTION} == 'PowerCycle' ? 'power-cycle' : 'send ' + {ACTION} + ' to')")
-POWER_NOUN = (f"({ACTION} == 'On' ? 'Power on' : {ACTION} == 'ForceOff' ? 'Force off' : {ACTION} == 'ForceRestart' ? 'Force restart'"
-              f" : {ACTION} == 'PowerCycle' ? 'Power cycle' : {ACTION})")
-
+POWER_VERB = (f"{{'On': 'power on', 'ForceOff': 'force off', 'ForceRestart': 'force-restart',"
+              f" 'PowerCycle': 'power-cycle'}}[{ACTION}]")
+POWER_NOUN = (f"{{'On': 'Power on', 'ForceOff': 'Force off', 'ForceRestart': 'Force restart',"
+              f" 'PowerCycle': 'Power cycle'}}[{ACTION}]")
+STAFF = f"has({R}.spec.authority.serviceRequest)"
+STAFF_REASON = f": {{{{ {R}.spec.authority.serviceRequest.reason }}}}"
+FOR_ALLOCATION = f" for allocation {{{{ {R}.spec.authority.allocationRef.name }}}}"
 ops = [
     ("DevicePowerOperation", "power operation",
-     "A DevicePowerOperation sends one power command to a server's BMC. Staff create it\n# with a reason; Fleet creates it from a Machine's power intent.",
-     [rule("request", [CREATE, MAIN, OK, has_r("spec", "action")],
-           f"{ACTOR} asked to {{{{ {link(POWER_VERB)} }}}} server {{{{ {OP_DEV} }}}}{OP_REASON}"),
-      rule("result", [STATUS, WRITE, OK, ENDED, has_r("spec", "action")],
-           f"{{{{ {link(POWER_NOUN)} }}}} of server {{{{ {OP_DEV} }}}} {OUTCOME}")]),
-    ("DeviceWipe", "wipe",
-     "A DeviceWipe erases a released server's disks under its cleaning policy.",
-     [rule("request", [CREATE, MAIN, OK, has_r("spec", "deviceRef")],
-           f"{ACTOR} started {{{{ {link(chr(39) + 'wiping' + chr(39))} }}}} server {{{{ {OP_DEV} }}}}"
-           f"{{{{ {has_r('spec', 'policy', 'name')} ? ' under cleaning policy ' + {R}.spec.policy.name : '' }}}}{OP_REASON}"),
-      rule("result", [STATUS, WRITE, OK, ENDED, has_r("spec", "deviceRef")],
-           f"{{{{ {link(chr(39) + 'Wipe' + chr(39))} }}}} of server {{{{ {OP_DEV} }}}} {OUTCOME}")]),
-    ("DeviceInstallation", "install run",
-     "A DeviceInstallation is the install run behind a customer's OS install.",
-     [rule("request", [CREATE, MAIN, OK, has_r("spec", "deviceRef")],
-           f"{ACTOR} started {{{{ {link(chr(39) + 'an install run' + chr(39))} }}}} on server {{{{ {OP_DEV} }}}}"
-           f"{{{{ {has_r('spec', 'image', 'name')} ? ' with image ' + {R}.spec.image.name : '' }}}}{OP_REASON}"),
-      rule("result", [STATUS, WRITE, OK, ENDED, has_r("spec", "deviceRef")],
-           f"{{{{ {link(chr(39) + 'Install run' + chr(39))} }}}} on server {{{{ {OP_DEV} }}}} {OUTCOME}")]),
+     "A DevicePowerOperation sends one power command to a server's BMC. Staff create it\n"
+     "with a reason; Fleet creates it from a Machine's power intent.",
+     f"asked to {{{{ link({POWER_VERB}, {R}) }}}} server {OP_SERVER}",
+     f"{{{{ link({POWER_NOUN}, {R}) }}}} of server {OP_SERVER}"),
+    ("DeviceWipe", "wipe", "A DeviceWipe erases a released server's disks under its cleaning policy.",
+     f"started {{{{ link('wiping', {R}) }}}} server {OP_SERVER} under cleaning policy {{{{ {R}.spec.policy.name }}}}",
+     f"{{{{ link('Wipe', {R}) }}}} of server {OP_SERVER}"),
+    ("DeviceInstallation", "install run", "A DeviceInstallation is the install run behind a customer's OS install.",
+     f"started {{{{ link('an install run', {R}) }}}} on server {OP_SERVER} with image {{{{ {R}.spec.image.name }}}}",
+     f"{{{{ link('Install run', {R}) }}}} on server {OP_SERVER}"),
     ("DeviceCommissioning", "qualification run",
-     "A DeviceCommissioning qualifies a server under an approved plan. Staff say\n# \"qualify\"; the API says \"commission\".",
-     [rule("request", [CREATE, MAIN, OK, has_r("spec", "deviceRef")],
-           f"{ACTOR} started {{{{ {link(chr(39) + 'qualifying' + chr(39))} }}}} server {{{{ {OP_DEV} }}}}"
-           f"{{{{ {has_r('spec', 'plan', 'name')} ? ' under plan ' + {R}.spec.plan.name : '' }}}}{OP_REASON}"),
-      rule("result", [STATUS, WRITE, OK, ENDED, has_r("spec", "deviceRef")],
-           f"{{{{ {link(chr(39) + 'Qualification' + chr(39))} }}}} of server {{{{ {OP_DEV} }}}} {OUTCOME}")]),
+     "A DeviceCommissioning qualifies a server under an approved plan. Staff say\n\"qualify\"; the API says \"commission\".",
+     f"started {{{{ link('qualifying', {R}) }}}} server {OP_SERVER} under plan {{{{ {R}.spec.plan.name }}}}",
+     f"{{{{ link('Qualification', {R}) }}}} of server {OP_SERVER}"),
 ]
-for kind, word, comment, specific in ops:
-    # Operations are immutable after create: only requests and results.
-    rules = [specific[0], rule("request-fallback", [CREATE, MAIN, OK],
-                                     f"{ACTOR} requested {'an' if word[0] in 'aeiou' else 'a'} {word}"
-                                     f"{{{{ {HAS_NAME} ? ' ' + {link(NAME)} : '' }}}}"),
-             rule("delete", [DELETE, MAIN, OK], f"{ACTOR} deleted {word} {{{{ {OBJNAME} }}}}"), specific[1]]
-    policies.append(policy(FLEET, kind, comment + "\n# Status is written once per phase by the custody coordinator; only the\n# final phase is described.", rules))
+PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
+for kind, word, comment, request, result in ops:
+    result_plain = result.replace(OP_SERVER, PLAIN_SERVER)
+    article = "an" if word[0] in "aeiou" else "a"
+    rules = [
+        rule("request-by-staff", [CREATE, MAIN, *OK, BODY, *DEVICE_UID, STAFF], f"{WHO_ANY} {request}{STAFF_REASON}",
+             "The Device link carries the UID from the device-uid label. The coordinator\n"
+             "fails an operation without one; the last rule describes that result."),
+        rule("request-for-allocation", [CREATE, MAIN, *OK, BODY, *DEVICE_UID], f"{WHO_ANY} {request}{FOR_ALLOCATION}"),
+        rule("request", [CREATE, MAIN, *OK],
+             f"{WHO_ANY} requested {article} {word}{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}",
+             "A staff request uses generateName, so without bodies it has no name."),
+        rule("delete", [DELETE, MAIN, *OK], f"{WHO_ANY} deleted {word} {DELETED}"),
+        rule("succeeded", [STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
+             f"{result} succeeded",
+             "The custody coordinator writes status once per phase; only the final phase\nis described."),
+        rule("failed", [STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
+             f"{result} failed{FAILURE}"),
+        rule("cancelled", [STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
+             f"{result} was cancelled{FAILURE}"),
+        rule("ended-without-device-uid", [STATUS, WRITE, *OK, BODY, f"has({R}.status.phase)",
+                                          f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
+             f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
+    ]
+    policies.append(policy(FLEET, kind, comment + "\nAn operation's spec is immutable, so only its request and result are described.", rules))
 
 policies.append(policy(FLEET, "DeviceCommissioningPlan", "A qualification plan says what qualifying a server runs.",
-    generic("qualification plan", create_summary=f"{ACTOR} proposed qualification plan {{{{ {link(NAME)} }}}}{REASON}")))
+    crud("qualification plan", create_summary=f"{WHO_ANY} proposed qualification plan {NAME}{REASON}")))
 policies.append(policy(FLEET, "DeviceCommissioningPlanApproval", "An approval lets a qualification plan run. It is immutable.",
-    generic("qualification plan approval", update=False,
-            create_summary=f"{ACTOR} approved qualification plan {{{{ {has_r('spec', 'planRef', 'name')} ? {R}.spec.planRef.name : {link(NAME)} }}}}",
-            delete_summary=f"{ACTOR} withdrew qualification plan approval {{{{ {OBJNAME} }}}}")))
+    crud("qualification plan approval", update=False,
+         before_create=[rule("approve", [CREATE, MAIN, *OK, BODY],
+                             f"{WHO_ANY} approved qualification plan {{{{ {R}.spec.planRef.name }}}}")],
+         delete_summary=f"{WHO_ANY} withdrew qualification plan approval {DELETED}")))
 policies.append(policy(FLEET, "DeviceCustody",
-    "DeviceCustody records who holds a server. The coordinator rewrites it for every\n# operation, which the operation kinds already describe, so only people's\n# changes and the record's creation and deletion appear here.",
-    generic("custody record", create_summary=f"{ACTOR} created the custody record of server {{{{ {link(NAME)} }}}}",
-            delete_summary=f"{ACTOR} deleted the custody record of server {{{{ {OBJNAME} }}}}",
-            update_summary=f"{ACTOR} changed the custody record of server {{{{ {link(NAME)} }}}}{REASON}")))
-policies.append(policy(FLEET, "CleaningPolicy", "A CleaningPolicy says how a released server is wiped.", generic("cleaning policy")))
+    "DeviceCustody records who holds a server and has the server's name. The custody\n"
+    "coordinator rewrites it for every operation, which the operation kinds already\n"
+    "describe, so only people's changes and its creation and deletion appear here.",
+    crud("custody record", create_summary=f"{WHO_ANY} created the custody record of server {NAME}",
+         delete_summary=f"{WHO_ANY} deleted the custody record of server {DELETED}",
+         update_summary=f"{WHO} changed the custody record of server {NAME}{REASON}")))
+policies.append(policy(FLEET, "CleaningPolicy", "A CleaningPolicy says how a released server is wiped.", crud("cleaning policy")))
 
-# ---- offerings and grants ----------------------------------------------
-AUD = (f"({has_r('spec', 'audience', 'projectRef', 'name')} ? 'project ' + {R}.spec.audience.projectRef.name"
-       f" : 'every entitled project')")
-OFFER = f"({has_r('spec', 'machineOfferingRef', 'name')} ? {R}.spec.machineOfferingRef.name : 'an offering')"
-STATE = f"{R}.spec.state"
-policies.append(policy(PROVIDER, "MachineOffering", "An offering is a product staff sell from a pool of servers.", generic("offering")))
+# ---- offerings and grants --------------------------------------------------
+AUDIENCE = (f"{{{{ has({R}.spec.audience.projectRef) ? 'project ' + {R}.spec.audience.projectRef.name"
+            f" : 'every entitled project' }}}}")
+OFFER = f"{{{{ {R}.spec.machineOfferingRef.name }}}}"
+GRANT = f"(access grant {NAME})"
+policies.append(policy(PROVIDER, "MachineOffering", "An offering is a product staff sell from a pool of servers.", crud("offering")))
 policies.append(policy(PROVIDER, "MachineOfferingAssignment",
     "A MachineOfferingAssignment is an access grant: the right to buy an offering.",
-    generic("access grant",
-            create_summary=f"{ACTOR} gave {{{{ {AUD} }}}} access to offering {{{{ {OFFER} }}}}{REASON}",
-            delete_summary=f"{ACTOR} revoked access grant {{{{ {OBJNAME} }}}}",
-            specific=[rule("state", [PATCH, MAIN, OK, touches("spec", "state"), has_r("spec", "state")],
-                           f"{ACTOR} {{{{ {STATE} == 'Suspended' ? 'suspended' : 'resumed' }}}} the access of {{{{ {AUD} }}}}"
-                           f" to offering {{{{ {OFFER} }}}} ({{{{ {link(chr(39) + 'access grant ' + chr(39) + ' + ' + NAME)} }}}}){REASON}")])))
-policies.append(policy(METAL, "MachineProfile", "A hardware profile is hardware a customer can ask for.", generic("hardware profile")))
+    crud("access grant",
+         specific=[
+             rule("suspend", [HUMAN, PATCH, MAIN, *OK, touches("state"), BODY, f"{R}.spec.state == 'Suspended'"],
+                  f"{WHO} suspended the access of {AUDIENCE} to offering {OFFER} {GRANT}{REASON}"),
+             rule("resume", [HUMAN, PATCH, MAIN, *OK, touches("state"), BODY, f"{R}.spec.state == 'Active'"],
+                  f"{WHO} resumed the access of {AUDIENCE} to offering {OFFER} {GRANT}{REASON}"),
+         ],
+         before_create=[rule("grant", [CREATE, MAIN, *OK, BODY],
+                             f"{WHO_ANY} gave {AUDIENCE} access to offering {OFFER}{REASON}")],
+         delete_summary=f"{WHO_ANY} revoked access grant {DELETED}")))
+policies.append(policy(METAL, "MachineProfile", "A hardware profile is hardware a customer can ask for.", crud("hardware profile")))
 policies.append(policy(METAL, "MachineClass",
-    "A machine class is the customer's view of an offering, published into each project.",
-    generic("machine class")))
+    "A machine class is the customer's view of an offering, published into each project.", crud("machine class")))
 
-# ---- consumer kinds ------------------------------------------------------
-POWER = f"{R}.spec.powerState"
+# ---- consumer kinds --------------------------------------------------------
 policies.append(policy(METAL, "Machine",
-    "A Machine is the customer's handle on one server, in the customer's project, so\n# these sentences use customer words only.",
-    generic("machine",
-            create_summary=(f"{ACTOR} created machine {{{{ {link(NAME)} }}}}"
-                            f"{{{{ {has_r('spec', 'locationRef', 'name')} ? ' in ' + {R}.spec.locationRef.name : '' }}}}{REASON}"),
-            specific=[rule("power", [PATCH, MAIN, OK, touches("spec", "powerState"), has_r("spec", "powerState")],
-                           f"{ACTOR} turned machine {{{{ {link(NAME)} }}}} {{{{ {POWER} == 'Off' ? 'off' : 'on' }}}}{REASON}")])))
+    "A Machine is the customer's handle on one server, in the customer's project, so\n"
+    "these sentences use customer words only.",
+    crud("machine",
+         specific=[
+             rule("turn-off", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY, f"{R}.spec.powerState == 'Off'"],
+                  f"{WHO} turned machine {NAME} off{REASON}"),
+             rule("turn-on", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY, f"{R}.spec.powerState == 'On'"],
+                  f"{WHO} turned machine {NAME} on{REASON}"),
+         ],
+         before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
+                             f"{WHO_ANY} created machine {NAME} in {{{{ {R}.spec.locationRef.name }}}}{REASON}")],
+         create_summary=f"{WHO_ANY} created machine {NAME}{REASON}")))
 policies.append(policy(METAL, "Installation", "An Installation is a customer's OS install on a Machine.",
-    generic("OS install",
-            create_summary=(f"{ACTOR} asked to install {{{{ {has_r('spec', 'imageRef', 'name')} ? 'image ' + {R}.spec.imageRef.name : 'an image' }}}}"
-                            f" on machine {{{{ {has_r('spec', 'machineRef', 'name')} ? {R}.spec.machineRef.name : 'unknown' }}}}"
-                            f" ({{{{ {link(chr(39) + 'OS install ' + chr(39) + ' + ' + NAME)} }}}})"))))
+    crud("OS install",
+         before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
+                             f"{WHO_ANY} asked to install image {{{{ {R}.spec.imageRef.name }}}} on machine"
+                             f" {{{{ {R}.spec.machineRef.name }}}} (OS install {NAME})")])))
 
 
-# ---- write ---------------------------------------------------------------
+# ---- write -----------------------------------------------------------------
+WIDTH = 88
+
+
+def operator_split(text):
+    """Split CEL text before each " && ", " ? " and " : " outside string
+    literals. Joining the parts with single spaces gives the text back."""
+    parts, start, quoted, i = [], 0, False, 0
+    while i < len(text):
+        if text[i] == "'":
+            quoted = not quoted
+        elif not quoted:
+            for op in (" && ", " ? ", " : "):
+                if text.startswith(op, i):
+                    parts.append(text[start:i])
+                    start = i + 1
+                    break
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def space_split(text):
+    """Split CEL text at spaces outside string literals."""
+    parts, word, quoted = [], "", False
+    for c in text:
+        if c == "'":
+            quoted = not quoted
+        if c == " " and not quoted:
+            parts.append(word)
+            word = ""
+        else:
+            word += c
+    parts.append(word)
+    return parts
+
+
+def wrap(text, width):
+    """Fold text at single spaces, preferring spaces outside {{ }} blocks. A
+    YAML folded scalar turns each line break back into one space, so the
+    value is unchanged."""
+    assert "  " not in text and not text.startswith(" ") and "\n" not in text, text
+    words, word, depth, i = [], "", 0, 0
+    while i < len(text):
+        two = text[i:i + 2]
+        if two in ("{{", "}}"):
+            depth += 1 if two == "{{" else -1
+            word += two
+            i += 2
+            continue
+        if text[i] == " " and depth == 0:
+            words.append(word)
+            word = ""
+        else:
+            word += text[i]
+        i += 1
+    words.append(word)
+    pieces = []
+    for w in words:
+        # A template block too long for a line breaks before its operators,
+        # and only then at other spaces.
+        pieces.extend([w] if len(w) <= width else
+                      [q for part in operator_split(w) for q in ([part] if len(part) <= width else space_split(part))])
+    return fill(pieces, width)
+
+
+def fill(pieces, width):
+    lines, line = [], ""
+    for w in pieces:
+        if line and len(line) + 1 + len(w) > width:
+            lines.append(line)
+            line = w
+        else:
+            line = f"{line} {w}" if line else w
+    lines.append(line)
+    return lines
+
+
+def scalar(key, value, indent):
+    pad = " " * indent
+    if isinstance(value, list):
+        text = " && ".join(value)
+        if indent + len(key) + 4 + len(text) <= WIDTH:
+            return f"{pad}{key}: {json.dumps(text)}\n"
+        # One condition per line. Each line starts with && or the first
+        # condition, never with a space, so folding keeps the value.
+        lines = []
+        for i, cond in enumerate(value):
+            text = ("&& " if i else "") + cond
+            if len(text) <= WIDTH - indent - 2:
+                lines.append(text)
+            else:
+                lines.extend(fill(operator_split(text), WIDTH - indent - 2))
+        return f"{pad}{key}: >-\n" + "".join(f"{pad}  {line}\n" for line in lines)
+    if indent + len(key) + 4 + len(value) <= WIDTH:
+        return f"{pad}{key}: {json.dumps(value)}\n"
+    return f"{pad}{key}: >-\n" + "".join(f"{pad}  {line}\n" for line in wrap(value, WIDTH - indent - 2))
+
+
 KUSTOMIZATION = """\
 # SPDX-License-Identifier: AGPL-3.0-only
 #
@@ -355,28 +449,62 @@ labels:
 resources:
 """
 
+HEADER = """\
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Written by hack/activity-policies/policies.py; do not edit by hand.
+#
+{comment}
+#
+# Rules are tried in order and the first match wins. The activity processor
+# sees failed and dry-run requests too, so every rule requires a code below 300
+# and no dryRun. Milo records request and response bodies only at the
+# RequestResponse audit level: a rule that reads the object requires
+# has(audit.responseObject.spec), and a later rule describes the same change
+# from its name alone. A reason is read from the change-reason annotation in
+# the request, so a later write cannot inherit an old one; a JSON Patch request
+# is a list, hence its type check. Fleet's controllers authenticate as
+# system:<name>@fleet.datumapis.com and read as "Fleet".
+"""
 
-def main(out):
+
+def render(p):
+    comment = "\n".join("# " + line for line in p["comment"].strip().split("\n"))
+    out = HEADER.format(comment=comment)
+    out += "apiVersion: activity.miloapis.com/v1alpha1\nkind: ActivityPolicy\nmetadata:\n"
+    out += f"  name: {p['group']}-{p['kind'].lower()}\n"
+    out += f"spec:\n  resource:\n    apiGroup: {p['group']}\n    kind: {p['kind']}\n  auditRules:\n"
+    for i, r in enumerate(p["rules"]):
+        if i:
+            out += "\n"
+        if r["comment"]:
+            out += "".join(f"    # {line}\n" for line in r["comment"].split("\n"))
+        out += f"    - name: {r['name']}\n"
+        out += scalar("match", r["match"], 6)
+        out += scalar("summary", r["summary"], 6)
+    return out
+
+
+def main(out, expected=None):
+    """Write the policies to out; with expected, also write every rule's
+    match and summary as JSON, for checking that the YAML folds back to it."""
     os.makedirs(out, exist_ok=True)
-    files = []
+    files, values = [], {}
     for p in policies:
         name = f"{p['kind'].lower()}-policy.yaml"
         files.append(name)
         with open(os.path.join(out, name), "w") as f:
-            f.write("# SPDX-License-Identifier: AGPL-3.0-only\n#\n")
-            f.write("# Written by hack/activity-policies/policies.py; do not edit by hand.\n#\n")
-            f.write("# " + p["comment"].strip() + "\n")
-            f.write("apiVersion: activity.miloapis.com/v1alpha1\nkind: ActivityPolicy\nmetadata:\n")
-            f.write(f"  name: {p['group']}-{p['kind'].lower()}\n")
-            f.write(f"spec:\n  resource:\n    apiGroup: {p['group']}\n    kind: {p['kind']}\n  auditRules:\n")
-            for r in p["rules"]:
-                f.write(f"    - name: {r['name']}\n      match: {json.dumps(r['match'])}\n")
-                f.write(f"      summary: {json.dumps(r['summary'])}\n")
+            f.write(render(p))
+        values[f"{p['group']}-{p['kind'].lower()}"] = [
+            {"name": r["name"], "match": " && ".join(r["match"]), "summary": r["summary"]} for r in p["rules"]]
     with open(os.path.join(out, "kustomization.yaml"), "w") as f:
         f.write(KUSTOMIZATION + "".join(f"  - {name}\n" for name in files))
+    if expected:
+        with open(expected, "w") as f:
+            json.dump(values, f, indent=1)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
-    main(sys.argv[1])
+    main(*sys.argv[1:])

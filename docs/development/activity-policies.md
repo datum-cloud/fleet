@@ -9,7 +9,7 @@ of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 443 sentence tests that cover every rule. No Milo
+every policy and runs 546 sentence tests that cover every rule. No Milo
 applies the policies yet, and until Milo records request and response bodies
 for Fleet's API groups, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
@@ -27,7 +27,7 @@ for Fleet's API groups, only the shorter sentences below appear. See
 | netbox-provider imports a record | `netbox-provider imported cable nb-cable-380 from NetBox (dcim.cables #380, mapping staging-full-10)` |
 | netbox-provider changes a record | `netbox-provider updated cable nb-cable-380 from NetBox (dcim.cables #380, mapping staging-full-10)` |
 | Fleet allocates a server | `Fleet allocated server srv2-rk01-dfw3 to machine web-1 in project acme-prod` |
-| Staff retire a Device | `alice@example.com retired device srv2.rk01.dfw3: <reason>` |
+| Staff retire a Device | `alice@example.com retired device srv2-rk01-dfw3: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
 | A customer turns a machine off | `carol@example.com turned machine web-1 off` |
 
@@ -36,7 +36,8 @@ holds these cases with their full audit events.
 [`coverage.test.yaml`](../../test/activity-policies/coverage.test.yaml) holds
 one case for every rule, and the requests no rule may describe.
 
-Words follow the proposal's vocabulary: a MachineCapacity is a server's *sale
+Records are named by their object name, not their display name. Words follow
+the proposal's vocabulary: a MachineCapacity is a server's *sale
 settings*, a DeviceClaim a *planned slot*, a MachineOfferingAssignment an
 *access grant*, a DeviceCommissioning a *qualification*. Sentences in a
 customer's project (Machine, Installation) use customer words only.
@@ -44,9 +45,9 @@ customer's project (Machine, Installation) use customer words only.
 ### Who
 
 People appear by their username, linked. Fleet's controllers authenticate as
-`system:<name>@fleet.datumapis.com` and read as **Fleet**; netbox-provider reads
-as **netbox-provider**; any other system identity reads as **System**. The
-Activity record keeps the full identity in `spec.actor`.
+`system:<name>@fleet.datumapis.com` and read as **Fleet**; netbox-provider's
+writes read as **netbox-provider**. Any other identity appears by its username.
+The Activity record keeps the full identity in `spec.actor`.
 
 ### Why
 
@@ -55,10 +56,10 @@ staff must give, or the allocation it serves.
 
 Any other write can carry a reason in the annotation
 `fleet.datumapis.com/change-reason`, **in the same request** that makes the
-change: a merge or apply patch that sets it, or a JSON Patch `add` or `replace`
-operation on `/metadata/annotations/fleet.datumapis.com~1change-reason`. The
-policies read it only from the request body, never from the stored object, so a
-later write never inherits an old reason. A write without one reads without
+change: a create, or a merge or apply patch that sets it. A JSON Patch request
+carries no reason the policies read. The policies read it only from the request
+body, never from the stored object, so a later write never inherits an old
+reason. A write without one reads without
 the `: <reason>` suffix. This is a **proposed contract**: today no Fleet writer
 sends the annotation. Put up for sale (slice 7) and bulk actions (slice P3)
 should send it, and P3 should put its request ID in it.
@@ -73,28 +74,32 @@ should send it, and P3 should put its request ID in it.
   is rewritten as controllers observe it and is not described; describing it
   needs controller events (proposal §5, Activity).
 - Fleet controllers' own writes to the main resource of a record, such as
-  finalizers, labels and custody rewrites. Fleet's creates and deletes are
-  described.
+  finalizers, labels, custody rewrites, or a lifecycle or sale change. Only
+  people's changes are described; Fleet's creates and deletes are described
+  too.
+- A create with `generateName` when Milo records no bodies, because the request
+  names nothing.
 - netbox-provider's second write after each create, which records only its
   applied digest. It is recognised because the record's generation is still 1;
   an importer write that changes only labels on a record whose spec never
-  changed is left out with it.
+  changed is left out with it, and so is the write that releases a record
+  another writer created.
 - `MachineAssignment` (fleet#313), which is not merged; add its policy with
   slice R1. `SealedPayload`, `MachineImage` and `MachineImagePublication`
   have no policy.
 
 ## How the History tab finds a server's changes
 
-An Activity names its own resource, and its links name the server. Each link
-to a Device carries the Device's UID when the record states it: the
-`fleet.datumapis.com/device-uid` label on operations and allocations, and the
-`fleet.datumapis.com/registration-device-uid` annotation on sale settings the
-portal registered. ActivityQuery adds linked UIDs to `spec.relatedUIDs`, so one
-filter finds a server's operations, allocations and sale changes:
+An Activity names its own resource, and an operation's or allocation's links
+name the server with the Device's UID, from the `fleet.datumapis.com/device-uid`
+label. ActivityQuery adds linked UIDs to `spec.relatedUIDs`. A registered
+server's sale settings are named `device-<Device UID>`. So one filter finds a
+server's changes, operations, allocations and sale changes:
 
 ```text
 '<device uid>' in spec.relatedUIDs
   || (spec.resource.kind == 'Device' && spec.resource.name == '<device name>')
+  || (spec.resource.kind == 'MachineCapacity' && spec.resource.name == 'device-<device uid>')
 ```
 
 A Cable names Devices only by name, so its sentences carry no Device UID. The
@@ -126,10 +131,26 @@ Device and filtering on their names.
    entry for bare-metal Fleet; its `fleet` is a former name of the Kubernetes
    service.
 
+## Reading the policies
+
+Rules are tried in order and the first match wins, so each policy lists its
+most specific rules first: netbox-provider's writes, then a person's named
+action (put up for sale, retire), then the plain create, delete and change.
+
+Every rule repeats two conditions, a status code below 300 and no `dryRun=` in
+the request URI, because the activity processor evaluates failed and dry-run
+requests too and a matched rule always records an activity. Milo omits the
+`RequestReceived` audit stage, so every write event carries both fields.
+
+A rule that reads the object requires `has(audit.responseObject.spec)`, and a
+later rule describes the same change from `audit.objectRef` alone, because
+Milo records bodies only at the `RequestResponse` audit level. A field is
+checked with `has()` only where it can be absent, because an audit rule that
+errors sends the event to the dead-letter queue.
+
 ## Changing the policies
 
-The YAML repeats long guards in every rule, because a rule that errors sends
-the audit event to the activity processor's dead-letter queue. Edit
+The policies share their guards and phrases. Edit
 [`hack/activity-policies/policies.py`](../../hack/activity-policies/policies.py)
 and
 [`coverage_tests.py`](../../hack/activity-policies/coverage_tests.py), not the
