@@ -1,0 +1,375 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Cases for config/milo/insights/policies/machinecapacity-policy.yaml. Each
+# object's conditions are a set custody.ProjectCapacity writes. Synthetic data.
+policy: "fleet-server-sale"
+cases:
+  - name: "server for sale and available raises nothing"
+    fires: []
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-ok"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Enabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "True"
+            reason: "Commissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "True"
+            reason: "EvidenceCurrent"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "True"
+            reason: "Available"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "server in use raises nothing"
+    fires: []
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-used"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Enabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "True"
+            reason: "Commissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "True"
+            reason: "EvidenceCurrent"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "False"
+            reason: "Held"
+            message: "the holder is Allocation"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "capacity not yet projected raises nothing"
+    fires: []
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-new"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Disabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+  - name: "qualified and healthy but not for sale"
+    fires:
+      - "server-ready-not-for-sale"
+    messages:
+      server-ready-not-for-sale: "Server srv2-rk01-dfw3 is qualified and healthy but not for sale"
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-idle"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Disabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "True"
+            reason: "Commissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "True"
+            reason: "EvidenceCurrent"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "False"
+            reason: "AllocationDisabled"
+            message: "the allocation policy is not enabled"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "not qualified and not for sale raises nothing"
+    fires: []
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-unq"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Disabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "False"
+            reason: "NotCommissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "False"
+            reason: "NotPrepared"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "False"
+            reason: "NotHealthy"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "for sale without a Location"
+    fires:
+      - "server-for-sale-without-location"
+    messages:
+      server-for-sale-without-location: "Server srv2-rk01-dfw3 is for sale but has no Location"
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-noloc"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Enabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "True"
+            reason: "Commissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "True"
+            reason: "EvidenceCurrent"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "True"
+            reason: "Available"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "not for sale without a Location raises only ready-not-for-sale"
+    fires:
+      - "server-ready-not-for-sale"
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-noloc-off"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Disabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "True"
+            reason: "Commissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "True"
+            reason: "EvidenceCurrent"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "False"
+            reason: "AllocationDisabled"
+            message: "the allocation policy is not enabled"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "discovery not current"
+    fires:
+      - "discovery-stale"
+    messages:
+      discovery-stale: "Fleet has no current hardware read for server srv2-rk01-dfw3"
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-stale"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Enabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "True"
+            reason: "Commissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "False"
+            reason: "DiscoveryNotCurrent"
+            message: "discovery evidence is missing or old"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "False"
+            reason: "NotHealthy"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "identity changed since qualification"
+    fires:
+      - "identity-changed"
+    messages:
+      identity-changed: "Server srv2-rk01-dfw3 no longer matches what qualification recorded"
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-ident"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Enabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "True"
+            reason: "Commissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "False"
+            reason: "IdentityChanged"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "False"
+            reason: "NotHealthy"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "last qualification failed"
+    fires:
+      - "commissioning-failed"
+    messages:
+      commissioning-failed: "The last qualification of server srv2-rk01-dfw3 failed"
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-failed"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Disabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "False"
+            reason: "CommissioningFailed"
+            message: "the latest commissioning failed in its BurnIn phase"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "False"
+            reason: "NotPrepared"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "False"
+            reason: "NotHealthy"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "cleaning policy Unknown raises nothing"
+    fires: []
+    object:
+      apiVersion: "metal.datumapis.com/v1alpha1"
+      kind: "MachineCapacity"
+      metadata:
+        name: "srv-cleaning"
+        namespace: "fleet-system"
+      spec:
+        deviceRef:
+          name: "srv2-rk01-dfw3"
+        allocationPolicy: "Enabled"
+        cleaningPolicyRef:
+          name: "standard-wipe"
+        reclaimPolicy: "Retain"
+        locationRef:
+          name: "us-central-1"
+      status:
+        conditions:
+          - type: "Prepared"
+            status: "True"
+            reason: "Commissioned"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Healthy"
+            status: "True"
+            reason: "EvidenceCurrent"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Available"
+            status: "Unknown"
+            reason: "CleaningPolicyUnknown"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"

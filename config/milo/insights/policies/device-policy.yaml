@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# What BMC discovery found wrong with a server's management controller. Each
+# rule reads one condition that BMC discovery writes on Device status
+# (internal/bmcdiscovery/status.go). An Unknown condition raises nothing: a
+# failed attempt that discovery will retry is not reported as a failure.
+#
+# Only Devices with a BMC endpoint are evaluated, and Retired Devices are
+# skipped. Test cases: test/insight-policies/device.test.yaml.
+apiVersion: insights.miloapis.com/v1alpha1
+kind: InsightPolicy
+metadata:
+  name: fleet-devices
+spec:
+  selector:
+    apiVersion: fleet.datumapis.com/v1alpha1
+    kind: Device
+    matchExpression: >-
+      has(object.spec.bmc) && has(object.spec.bmc.endpoint) && object.spec.bmc.endpoint != '' &&
+      (!has(object.spec.lifecycle) || object.spec.lifecycle != 'Retired')
+  insightNamePrefix: fleet
+  rules:
+    - name: bmc-key-unapproved
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'Authenticated' && c.status == 'False' &&
+        has(c.reason) && c.reason == 'PinNotApproved')
+      severity: warning
+      category: security
+      messageTemplate: >-
+        Server {{ has(object.spec.displayName) && object.spec.displayName != '' ? object.spec.displayName : object.metadata.name }}
+        has a BMC key nobody has approved
+      descriptionTemplate: >-
+        Discovery reached the BMC at {{ object.spec.bmc.endpoint }} but sent no
+        credential, because no one has approved the key it presented. Its
+        SHA-256 digest is
+        {{ has(object.status.discovery) && has(object.status.discovery.tls) ? object.status.discovery.tls.publicKeySHA256 : 'not recorded' }}.
+        Next: check that digest out of band, then approve it as
+        tlsPublicKeySHA256 in the server's credential Secret, following the BMC
+        key approval runbook. Until then the server cannot be qualified.
+    - name: bmc-key-changed
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'Authenticated' && c.status == 'False' &&
+        has(c.reason) && c.reason == 'PinMismatch')
+      severity: critical
+      category: security
+      messageTemplate: >-
+        Server {{ has(object.spec.displayName) && object.spec.displayName != '' ? object.spec.displayName : object.metadata.name }}
+        presented a BMC key other than the approved one
+      descriptionTemplate: >-
+        The BMC at {{ object.spec.bmc.endpoint }} presented a key whose SHA-256
+        digest is
+        {{ has(object.status.discovery) && has(object.status.discovery.tls) ? object.status.discovery.tls.publicKeySHA256 : 'not recorded' }},
+        which is not the approved pin, so discovery sent no credential. The
+        BMC may have been replaced or reset, or another host may hold its
+        address. Next: find out why the key changed before you approve the
+        new digest.
+    - name: bmc-key-shared
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'PublicKeyUnique' && c.status == 'False')
+      severity: critical
+      category: security
+      messageTemplate: >-
+        Server {{ has(object.spec.displayName) && object.spec.displayName != '' ? object.spec.displayName : object.metadata.name }}
+        shares its BMC key with another Device
+      descriptionTemplate: >-
+        Another Device's BMC presented the same key, so the key does not
+        identify one BMC. Two records may name the same BMC, or two BMCs share
+        a factory key. Next: compare the Devices named in the PublicKeyUnique
+        condition and remove the duplicate record or replace the key.
+    - name: discovery-failing
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'Discovered' && c.status == 'False' &&
+        has(c.reason) && !(c.reason in ['PinNotApproved', 'PinMismatch']))
+      severity: warning
+      category: health
+      messageTemplate: >-
+        Discovery cannot read server
+        {{ has(object.spec.displayName) && object.spec.displayName != '' ? object.spec.displayName : object.metadata.name }}
+      descriptionTemplate: >-
+        BMC discovery could not read the server
+        ({{ object.status.conditions.filter(c, c.type == 'Discovered')[0].reason }}):
+        {{ has(object.status.conditions.filter(c, c.type == 'Discovered')[0].message) ? object.status.conditions.filter(c, c.type == 'Discovered')[0].message : 'no message' }}.
+        Earlier observations are kept. Next: fix the BMC endpoint or the
+        credential Secret, then retry discovery.
+    - name: bmc-unreachable
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'Reachable' && c.status == 'False' &&
+        has(c.reason) && c.reason == 'ConnectFailed')
+      severity: warning
+      category: health
+      messageTemplate: >-
+        The BMC of server
+        {{ has(object.spec.displayName) && object.spec.displayName != '' ? object.spec.displayName : object.metadata.name }}
+        did not answer
+      descriptionTemplate: >-
+        The last discovery attempt completed no TLS handshake with
+        {{ object.spec.bmc.endpoint }}. Discovery retries with backoff and keeps
+        earlier observations. Next: check the BMC's power, cabling and
+        management network address.
+    - name: identity-mismatch
+      condition: >-
+        has(object.status) && has(object.status.conditions) &&
+        object.status.conditions.exists(c, c.type == 'IdentityMatched' && c.status == 'False')
+      severity: warning
+      category: inventory
+      messageTemplate: >-
+        Server {{ has(object.spec.displayName) && object.spec.displayName != '' ? object.spec.displayName : object.metadata.name }}
+        does not match its record
+      descriptionTemplate: >-
+        The hardware behind the BMC does not report the identity on the Device
+        record: {{ object.status.conditions.filter(c, c.type == 'IdentityMatched')[0].reason }}.
+        Fleet never corrects the record. Next: check whether the record names
+        the wrong BMC or the hardware was swapped; a swapped server is a new
+        Device.

@@ -1,0 +1,871 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Cases for config/milo/insights/policies/device-policy.yaml. Each object's
+# conditions are a set BMC discovery writes. Synthetic data: RFC 5737
+# addresses and made-up serials and digests.
+policy: "fleet-devices"
+cases:
+  - name: "healthy server raises nothing"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-ok"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-ok"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-OK"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "True"
+            reason: "CredentialAccepted"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "True"
+            reason: "InventoryRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "True"
+            reason: "Matched"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "new Device before its first discovery raises nothing"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-new"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-new"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-NEW"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+  - name: "switch without a BMC is not selected"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "sw1"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-sw1"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SW1"
+        displayName: "sw1.rk01.dfw3"
+  - name: "unapproved BMC key"
+    fires:
+      - "bmc-key-unapproved"
+    messages:
+      bmc-key-unapproved: "Server srv2.rk01.dfw3 has a BMC key nobody has approved"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-pin"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-pin"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-PIN"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "False"
+            reason: "PinNotApproved"
+            message: "the observed public key is in status.discovery.tls; verify it out of band and approve it as tlsPublicKeySHA256 in the credential Secret; no credential was sent"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "False"
+            reason: "PinNotApproved"
+            message: "the observed public key is in status.discovery.tls; verify it out of band and approve it as tlsPublicKeySHA256 in the credential Secret"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "Unknown"
+            reason: "NotObserved"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "unapproved BMC key on a Device with no display name or digest"
+    fires:
+      - "bmc-key-unapproved"
+    messages:
+      bmc-key-unapproved: "Server srv-pin-2 has a BMC key nobody has approved"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-pin-2"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-pin-2"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-PIN-2"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "False"
+            reason: "PinNotApproved"
+            message: "the observed public key is in status.discovery.tls; verify it out of band and approve it as tlsPublicKeySHA256 in the credential Secret; no credential was sent"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "False"
+            reason: "PinNotApproved"
+            message: "the observed public key is in status.discovery.tls; verify it out of band and approve it as tlsPublicKeySHA256 in the credential Secret"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "Unknown"
+            reason: "NotObserved"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+  - name: "retired Device with an unapproved key is not selected"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-retired"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-retired"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-RETIRED"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+        lifecycle: "Retired"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "False"
+            reason: "PinNotApproved"
+            message: "the observed public key is in status.discovery.tls; verify it out of band and approve it as tlsPublicKeySHA256 in the credential Secret; no credential was sent"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "False"
+            reason: "PinNotApproved"
+            message: "the observed public key is in status.discovery.tls; verify it out of band and approve it as tlsPublicKeySHA256 in the credential Secret"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "Unknown"
+            reason: "NotObserved"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "decommissioning Device is still selected"
+    fires:
+      - "bmc-key-unapproved"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-decom"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-decom"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-DECOM"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+        lifecycle: "Decommissioning"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "False"
+            reason: "PinNotApproved"
+            message: "the observed public key is in status.discovery.tls; verify it out of band and approve it as tlsPublicKeySHA256 in the credential Secret; no credential was sent"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "False"
+            reason: "PinNotApproved"
+            message: "the observed public key is in status.discovery.tls; verify it out of band and approve it as tlsPublicKeySHA256 in the credential Secret"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "Unknown"
+            reason: "NotObserved"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "BMC key changed"
+    fires:
+      - "bmc-key-changed"
+    messages:
+      bmc-key-changed: "Server srv2.rk01.dfw3 presented a BMC key other than the approved one"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-mismatch"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-mismatch"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-MISMATCH"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "True"
+            reason: "Matched"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "False"
+            reason: "PinMismatch"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "False"
+            reason: "PinMismatch"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "BMC key shared with another Device"
+    fires:
+      - "bmc-key-shared"
+    messages:
+      bmc-key-shared: "Server srv2.rk01.dfw3 shares its BMC key with another Device"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-shared"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-shared"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-SHARED"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "True"
+            reason: "CredentialAccepted"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "True"
+            reason: "InventoryRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "True"
+            reason: "Matched"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "False"
+            reason: "SharedPublicKey"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "credential rejected"
+    fires:
+      - "discovery-failing"
+    messages:
+      discovery-failing: "Discovery cannot read server srv2.rk01.dfw3"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-cred"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-cred"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-CRED"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "True"
+            reason: "Matched"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "False"
+            reason: "CredentialRejected"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "False"
+            reason: "CredentialRejected"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "invalid BMC endpoint"
+    fires:
+      - "discovery-failing"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-endpoint"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-endpoint"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-ENDPOINT"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "IdentityMatched"
+            status: "True"
+            reason: "Matched"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Reachable"
+            status: "False"
+            reason: "EndpointInvalid"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "Unknown"
+            reason: "NotAttempted"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "False"
+            reason: "EndpointInvalid"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "inventory read denied"
+    fires:
+      - "discovery-failing"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-denied"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-denied"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-DENIED"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "True"
+            reason: "Matched"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "Unknown"
+            reason: "InventoryAccessDenied"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "False"
+            reason: "InventoryAccessDenied"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "BMC did not answer"
+    fires:
+      - "bmc-unreachable"
+    messages:
+      bmc-unreachable: "The BMC of server srv2.rk01.dfw3 did not answer"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-down"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-down"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-DOWN"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "IdentityMatched"
+            status: "True"
+            reason: "Matched"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Reachable"
+            status: "False"
+            reason: "ConnectFailed"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "Unknown"
+            reason: "NotAttempted"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "Unknown"
+            reason: "Unreachable"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "an interrupted read is Unknown and raises nothing"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-unknown"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-unknown"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-UNKNOWN"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "True"
+            reason: "Matched"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "Unknown"
+            reason: "ReadFailed"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "Unknown"
+            reason: "ReadFailed"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "identity mismatch"
+    fires:
+      - "identity-mismatch"
+    messages:
+      identity-mismatch: "Server srv2.rk01.dfw3 does not match its record"
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-swap"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-swap"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-SWAP"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "True"
+            reason: "CredentialAccepted"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "True"
+            reason: "InventoryRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "False"
+            reason: "SerialMismatch"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+  - name: "an observation from another endpoint is Unknown and raises nothing"
+    fires: []
+    object:
+      apiVersion: "fleet.datumapis.com/v1alpha1"
+      kind: "Device"
+      metadata:
+        name: "srv-moved"
+        namespace: "fleet-system"
+        generation: 1
+      spec:
+        claimRef:
+          name: "slot-srv-moved"
+        identity:
+          model: "Example 1U"
+          serial: "SYN-SRV-MOVED"
+        displayName: "srv2.rk01.dfw3"
+        bmc:
+          endpoint: "https://192.0.2.10:443"
+      status:
+        observedGeneration: 1
+        conditions:
+          - type: "Reachable"
+            status: "True"
+            reason: "ServiceRootRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Authenticated"
+            status: "True"
+            reason: "CredentialAccepted"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "Discovered"
+            status: "True"
+            reason: "InventoryRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "PublicKeyUnique"
+            status: "True"
+            reason: "Unique"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "ResetTypesRead"
+            status: "True"
+            reason: "ResetTypesRead"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+          - type: "IdentityMatched"
+            status: "Unknown"
+            reason: "StaleObservation"
+            message: "synthetic"
+            lastTransitionTime: "2026-12-01T00:00:00Z"
+        discovery:
+          lastAttemptAt: "2026-12-01T00:00:00Z"
+          lastAttemptEndpoint: "https://192.0.2.10:443"
+          tls:
+            observedAt: "2026-12-01T00:00:00Z"
+            endpoint: "https://192.0.2.10:443"
+            publicKeySHA256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"

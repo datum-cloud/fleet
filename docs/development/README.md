@@ -705,6 +705,14 @@ tests run API-server validation offline, including pruning of retired fields,
 and check IAM. No deployment of this physical extension, physical verification, concurrent
 reservation, deletion safety, adoption or new hardware-effect path is established.
 
+## Insight policies
+
+[Insight policies](insight-policies.md) are **implemented and tested
+offline**: three InsightPolicies in `config/milo/insights/policies` flag
+unapproved or changed BMC keys, failing or stale discovery, servers ready but
+not for sale, failed or overdue qualifications, and servers for sale without
+a Location. No Milo serves the Insights API yet, so nothing applies them.
+
 ## Build, test, and run
 
 Run the implemented checks from the repository root:
@@ -729,6 +737,9 @@ go test -race ./...
 ```
 
 `task test:envtest` runs the same command.
+
+`go test ./test/insight-policies/` validates the InsightPolicies and runs their
+fixture cases; see [changing the policies](insight-policies.md#changing-the-policies).
 
 For an isolated local simulator site, create a synthetic token file and a
 synthetic enrollment, and keep the default loopback listener:

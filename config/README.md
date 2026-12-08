@@ -62,6 +62,14 @@ contracts charge, as billing ServicePricings for `metal.datumapis.com`. Staging'
 on `config/milo`; production doesn't, so production has no Bare Metal prices.
 A price change is a new `-v2` pricing, since a ServicePricing can't be changed.
 
+`config/milo/insights/policies` holds Fleet's InsightPolicies, which raise an
+Insight in the provider project when a server needs staff attention, such as
+a BMC key nobody has approved or a ready server that is not for sale. It is a
+separate root for the same Milo control plane: `config/milo` does not include
+it, because no Datum Milo serves `insights.miloapis.com` yet, and Fleet's CRDs
+and webhooks must not wait for that API. See
+[Insight policies](../docs/development/insight-policies.md).
+
 `config/components/inventory` registers the operator-written `DeviceClaim` and
 `Device` kinds of `fleet.datumapis.com` in Milo: their CRDs, ProtectedResources,
 and inventory viewer, editor, manager, importer and discoverer roles. The production `config/milo` and isolated
