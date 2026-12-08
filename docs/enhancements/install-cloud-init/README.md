@@ -560,6 +560,7 @@ Who can do what:
 - **Name a Secret on an installation:** the requester must also be able to
   `get` that Secret. The new role does not grant it; a requester who uses
   Secrets holds Secret read from another role, such as Milo's `core-reader`.
+  See [Who holds the roles](#who-holds-the-roles).
 - **See what was installed:** the operations viewer reads installations, so
   it sees the Secret's name, UID, resourceVersion and keyed digest, and
   nothing else.
@@ -567,6 +568,135 @@ Who can do what:
 Mutability moves authority to whoever may edit the Secret. They decide what
 runs as root on every server later installed by that name. A caller that
 must not be affected by another person's edit pins the digest.
+
+#### Who holds the roles
+
+The design creates two powers, so there are two staff groups. The group
+names below are proposals. Neither group exists today.
+
+- **Install operators** (proposed `fleet-install-operators`). The staff who
+  run servers day to day, the same people who would hold the power and
+  commissioning operator roles. They hold:
+  - `fleet.datumapis.com-device-installation-operator`
+  - Milo's `core-reader`, for Secret read in the install project
+- **Config authors** (proposed `fleet-install-config-authors`). They hold
+  Milo's `core-editor`, which writes Secrets and inherits `core-reader`.
+  They hold no install role. This is the stronger power: they decide what
+  runs as root on every server later installed from a Secret.
+
+How the groups are used:
+
+- **Staging.** Both groups may have the same members.
+- **Production.** The groups are kept separate, so no one person can both
+  change what runs as root and install it. Operators pin the digest of a
+  config that was reviewed.
+- **First members.** Each group starts with one member, Scot Wells, in every
+  environment. With the same single member in both groups, the production
+  separation is not in effect. It takes effect when a second person joins
+  either group and the two groups stop sharing a member. Splitting the
+  groups is a named follow-up, not a blocker.
+- **A dedicated install project.** The install project is the provider
+  project: a `bootstrapSecretRef` names a Secret beside the installation.
+  It holds no Secret other than cloud-init ones, and no workload of another
+  team. Secret access is per kind, so anything else kept there is readable
+  by both groups and by the coordinator. The review before rollout checks
+  this.
+- **Groups, not people, and in Git.** Roles are bound to the groups, never
+  to an individual, and the bindings are checked in.
+- **Not in this repository.** Fleet defines the roles. The groups, their
+  members and the `PolicyBinding`s are deployment wiring. They belong to
+  the repository of the environment that deploys Fleet; for Datum that is
+  the infra repository.
+
+An example of the three bindings. Names in angle brackets are placeholders:
+
+```yaml
+apiVersion: iam.miloapis.com/v1alpha1
+kind: PolicyBinding
+metadata:
+  name: fleet-install-operators-install
+  namespace: <binding namespace>
+spec:
+  roleRef:
+    name: fleet.datumapis.com-device-installation-operator
+    namespace: <namespace Fleet's roles are installed in>
+  subjects:
+    - kind: Group
+      name: fleet-install-operators
+      namespace: <group namespace>
+      uid: <UID of the Group>
+  resourceSelector:
+    resourceRef:
+      apiGroup: resourcemanager.miloapis.com
+      kind: Project
+      name: <install project>
+      uid: <UID of the Project>
+---
+apiVersion: iam.miloapis.com/v1alpha1
+kind: PolicyBinding
+metadata:
+  name: fleet-install-operators-secret-read
+  namespace: <binding namespace>
+spec:
+  roleRef:
+    name: core-reader
+    namespace: <namespace Milo's roles are installed in>
+  subjects:
+    - kind: Group
+      name: fleet-install-operators
+      namespace: <group namespace>
+      uid: <UID of the Group>
+  resourceSelector:
+    resourceRef:
+      apiGroup: resourcemanager.miloapis.com
+      kind: Project
+      name: <install project>
+      uid: <UID of the Project>
+---
+apiVersion: iam.miloapis.com/v1alpha1
+kind: PolicyBinding
+metadata:
+  name: fleet-install-config-authors-secret-write
+  namespace: <binding namespace>
+spec:
+  roleRef:
+    name: core-editor
+    namespace: <namespace Milo's roles are installed in>
+  subjects:
+    - kind: Group
+      name: fleet-install-config-authors
+      namespace: <group namespace>
+      uid: <UID of the Group>
+  resourceSelector:
+    resourceRef:
+      apiGroup: resourcemanager.miloapis.com
+      kind: Project
+      name: <install project>
+      uid: <UID of the Project>
+```
+
+What was checked, in Milo `v0.36.9`:
+
+- **Verified.** A subject of kind `Group` that is not a `system:` group
+  must carry `name`, `namespace` and `uid`; a validation rule on `Subject`
+  refuses it otherwise (`pkg/apis/iam/v1alpha1/policybinding_types.go`).
+  `Group` and `GroupMembership` are Milo kinds. `core-reader` holds
+  `secrets.get`, `list` and `watch`; `core-editor` inherits it and adds
+  `secrets.create`, `update`, `patch` and `delete` (`config/roles`).
+- **A consequence.** The binding carries the Group's UID, so the Group must
+  exist before its bindings are written, and a Group that is deleted and
+  made again needs its bindings updated.
+- **Wider than Secrets.** Milo ships no role that holds only Secret
+  permissions. Both core roles also cover the other core kinds, such as
+  ConfigMaps. A narrower role would be a new role in the deploying
+  repository.
+- **Not verified.** That a binding on the Project reaches the Secrets and
+  installations under it; this is the same inference as for the
+  coordinator, below. Which namespaces hold the bindings, the groups and
+  the roles in a Datum environment. Whether either group or any binding
+  exists in a live environment. Milo's own sample for a group binding uses
+  a `targetRef` field that the pinned type does not have, so the sample was
+  not used for the selector.
 
 #### The requester must be able to read the Secret
 
@@ -653,7 +783,9 @@ before the coordinator's new permission is bound there:
 
 - list the Secrets that exist, and move out any the coordinator should not
   be able to read;
-- list who holds Secret read, since they will read user-data.
+- list who holds Secret read, since they will read user-data;
+- confirm the project holds no Secret other than install Secrets, since
+  both staff groups read every Secret in it.
 
 #### Audit
 
@@ -1273,6 +1405,19 @@ Settled by the product owner. Each is reflected in the sections above.
    `CloudInitWarning` events on the installation and counted in its status,
    as counts by severity and stage and never as text. See
    [cloud-init warnings](#cloud-init-warnings).
+10. **The per-installation sealed copy stays for staff installations.**
+    Reading the user's Secret again at delivery was considered and refused.
+    It would remove one of three at-rest copies; the hub and cell copies
+    remain. The courier reads the payload on every pass
+    (`Courier.Deliver` in `internal/delivery/delivery.go`), so an edit at
+    any point in an installation would fail it, and "an installation in
+    flight is unaffected by an edit" would no longer hold. Encrypting the
+    sealed copies addresses the exposure on all three.
+11. **Two staff groups hold the roles: install operators and config
+    authors.** Separate in production, bound as groups, with bindings kept
+    in the deploying environment's repository. Both start with one member,
+    so the production separation is not yet in effect. See
+    [Who holds the roles](#who-holds-the-roles).
 
 ## Accepted trade-offs
 
@@ -1456,31 +1601,8 @@ Recommended follow-up, in its own change:
 
 ## Open design questions
 
-1. **Who holds the staff installation role, and Secret read, in staging and
-   production?** Recommend naming the groups before the role ships, since
-   the same people will read user-data.
-2. **Could the staff path drop the per-installation sealed copy?** The idea:
-   record the digest at admission, read the user's Secret again at delivery,
-   and refuse on a mismatch. The customer path would keep its copy.
-   - **What the code allows.** The courier is part of the coordinator and
-     uses its client (`internal/delivery/delivery.go`), so it could read the
-     Secret. The first delivery follows admission within seconds: the
-     coordinator "dispatches an admitted install at once", and the worker
-     refuses one that starts more than two minutes after admission
-     (`HTTPSInstallStartBy` in `internal/site/redfishwork/httpsinstall.go`).
-   - **What it would not remove.** The hub and cell copies. The payload
-     still crosses federation as a `MachineAllocationPayload`, so only the
-     provider project's copy and its sweep go away.
-   - **What it would cost.** `Courier.Deliver` reads the payload on every
-     pass while the operation runs, not once. As written, an edit at any
-     point in a 60-minute installation would fail later passes, not only an
-     edit in the first seconds. Delivery would have to become once per
-     admission, and a hub that lost its copy could not be given it again.
-     "An installation in flight is unaffected by an edit" would no longer
-     hold.
-   - **Recommendation: no.** It removes one of three at-rest copies and
-     gives up the property that makes editing in place safe. Encrypting the
-     sealed copies addresses the exposure on all three.
+None. Each question raised during review is recorded under
+[Decisions](#decisions).
 
 ## Implementation plan
 
@@ -1522,8 +1644,12 @@ follow the first version.
    rejected at create; a wrong type, a missing Secret and a wrong pin are
    each refused with their message; no `SealedPayload` remains after any of
    them.
-7. **Rollout: review, then carry payloads to the hardware cell.** A person
-   reviews the Secrets and Secret readers in the staging provider project.
+7. **Rollout: review, groups, then carry payloads to the hardware cell.** In
+   the deploying environment's repository, not this one. A person reviews
+   the Secrets and Secret readers in the staging provider project, and
+   confirms it holds no Secret other than install Secrets. Then create the two
+   groups, each with its one first member, and check in their bindings.
+   Production gets the same steps before its first installation by name.
    Then bind the coordinator's permission, provision the digest key, and
    replace `fixtureSeeds` with a hub and cell setting, on in staging only.
    *Staging:* a synthetic Secret's content reaches the site; the payload
@@ -1571,6 +1697,9 @@ Follow-ups after the first version:
   `MachineAllocationPayload` on the provider project, the hub and the cell.
 - Moving the customer path onto the Fleet contract.
 - Resolving `spec.image.digest` at admission.
+- Split the groups: once a second person joins either group in production,
+  remove the shared member from one of them, so the separation between
+  writing a config and installing it takes effect.
 
 ## Infrastructure needed
 
@@ -1578,5 +1707,7 @@ Follow-ups after the first version:
   environment's secret manager.
 - The coordinator's Secret read, bound in each provider project after its
   review.
+- The two staff groups, their members and their bindings, in each
+  environment's own repository.
 - The hub and cell setting that carries bootstrap payloads, enabled per
   environment.
