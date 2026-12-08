@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { activeCustomers, bindingPhase, capacityActions, projectLabel, ReservationError, reserveCapacity, reserveWithOffering, withBinding } from './reservation';
 import { fixtureCapacities } from './fixtures';
 import { ApiError } from './api';
-import { stateOf } from '../test/server-status';
+import { stateOf, summary } from '../test/server-status';
+import { serverState } from './server-status';
 import { PROVIDER_PROJECT } from './api';
 import { FIXTURE_CAPACITIES } from './fixtures';
 import { toMachineCapacity } from '../types';
@@ -148,6 +149,27 @@ describe('capacityActions', () => {
     expect(actions(held, stateOf({ stage: 'InUse', heldBy: { type: 'Customer', allocationPhase: 'Pending' } })).delete?.reason).toBe('Being allocated');
     expect(actions(held, stateOf({ stage: 'Qualified', heldBy: { type: 'Service' } })).delete?.reason).toBe('Fleet is working on it');
     expect(actions(held, stateOf({ stage: 'Qualified', operation: { kind: 'DeviceCommissioning', name: 'c-1' } })).delete?.reason).toBe('Fleet is working on it');
+  });
+
+  it('never offers Delete on a server in use when Fleet\'s summary is missing, denied or stale', () => {
+    const missing = serverState(undefined, { missing: 'unreadable' });
+    const stale = serverState(summary({ name: 'a' }, { stage: 'Offered' }, Date.now() - 10 * 60_000));
+    for (const state of [missing, stale]) {
+      // The allocations the page read still say a Machine holds it.
+      expect(actions({ ...held, machine: 'example-db', machinePhase: 'Active' }, state).delete?.reason).toBe('A Machine uses it');
+      expect(actions({ ...held, machine: 'example-db', machinePhase: 'Pending' }, state).delete?.reason).toBe('Being allocated');
+      expect(actions({ ...held, machine: 'example-db', machinePhase: 'Releasing' }, state).delete?.reason).toBe('Being wiped');
+      expect(actions({ ...held, bindingUnknown: true }, state).delete?.reason).toBe('Allocations could not be read');
+      // Nothing shows it idle either, so Delete waits, as Reserve does.
+      expect(actions(held, state).delete?.reason).toBe('Its state is not known');
+      expect(actions(held, state).reserve?.reason).toBeDefined();
+    }
+    // A current summary decides when the page could not read allocations: the projector read them.
+    expect(actions({ ...held, bindingUnknown: true }, offered).delete).toEqual({});
+    expect(actions({ ...held, bindingUnknown: true }, inUse).delete?.reason).toBe('A Machine uses it');
+    // A Machine the allocations name wins over a current summary that has not caught up.
+    expect(actions({ ...held, machine: 'example-db', machinePhase: 'Active' }, offered).delete?.reason).toBe('A Machine uses it');
+    expect(actions(held, offered).delete).toEqual({});
   });
 
   it('offers Take server back only on an unreserved server still running an Active Machine a reservation bound', () => {

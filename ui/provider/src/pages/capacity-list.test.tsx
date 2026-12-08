@@ -1007,6 +1007,17 @@ describe('CapacityList names', () => {
     expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Released the reservation of Example server 01.');
   });
 
+  it('keeps Delete off for a server a Machine uses when Fleet\'s summaries cannot be read', async () => {
+    respond({ allocations: [allocation] });
+    mockResult({ data: [{ ...registered, registrationProtected: undefined, reservedFor: undefined, available: { state: 'False', reason: 'Held', message: 'the holder is Allocation' } }] });
+    mockSummaries(undefined, new ApiError(403, 'forbidden'));
+    renderPage();
+    await screen.findByLabelText('example-db in Example Org / Edge');
+    expect(await menuActions('Example server 01')).toEqual(['Reserve… (disabled)', 'Delete… (disabled)']);
+    const menu = await openMenu('Example server 01');
+    expect(within(menu).getByRole('menuitem', { name: /^Delete/ })).toHaveTextContent('A Machine uses it');
+  });
+
   it('does not offer Reserve on a server a Machine uses, and says why', async () => {
     respond({ allocations: [allocation] });
     mockResult({ data: [{ ...registered, reservedFor: undefined, available: { state: 'False', reason: 'Held', message: 'the holder is Allocation' } }] });
