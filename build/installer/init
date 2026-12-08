@@ -1,8 +1,9 @@
 #!/bin/busybox sh
 # The HTTPS OS installer's /init. It loads drivers, brings up only the NIC
-# whose permanent MAC the boot script named, with DHCP, and runs
-# fleet-install. fleet-install powers the server off once the install is
-# written; on any failure this halts and leaves the reason on the console.
+# whose permanent MAC the boot script named, with DHCP, keeps the lease
+# renewed, and runs fleet-install. fleet-install powers the server off once
+# the install is written; on any failure this halts and leaves the reason on
+# the console.
 # Tracing stays off: the console must never carry the report token.
 export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 /bin/busybox mkdir -p /dev /proc /sys /run /tmp
@@ -67,7 +68,10 @@ if [ -z "$iface" ]; then
 fi
 /bin/busybox ip link set lo up
 /bin/busybox ip link set "$iface" up
-/bin/busybox udhcpc -i "$iface" -s /usr/share/fleet-install/udhcpc -n -q -t 20 -T 3 || halt "no DHCP lease on $iface ($mac)"
+# Without -q udhcpc stays in the background once it holds a lease and renews
+# it for the whole install; the hook keeps the first address and marks a
+# lost lease for fleet-install.
+/bin/busybox udhcpc -i "$iface" -s /usr/share/fleet-install/udhcpc -n -t 20 -T 3 || halt "no DHCP lease on $iface ($mac)"
 echo "fleet-install: $iface ($mac) $(/bin/busybox ip -4 -o addr show dev "$iface" | /bin/busybox awk '{print $4}')"
 
 fleet-install run || halt "the install stopped"

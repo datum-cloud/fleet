@@ -1,21 +1,60 @@
 #!/bin/busybox sh
-# udhcpc's hook in the installer: apply the lease to the one boot NIC.
+# udhcpc's hook in the installer and the burn-in: apply the lease to the one
+# boot NIC. udhcpc stays in the background and renews the lease for the
+# whole run. The boot endpoint pins a window to the address the server
+# first booted from, so once bound the address and route never change: a
+# renewal only refreshes the resolvers, and a lease that is lost or renewed
+# to another address is recorded in $state/lost, which fleet-install
+# refuses on, while the address stays so the failure can still be posted.
+# The FLEET_DHCP_* variables exist for hack/installer/test-udhcpc-hook.
 # shellcheck disable=SC2154 # udhcpc sets interface, ip, mask, router and dns.
+bb=${FLEET_DHCP_BUSYBOX:-/bin/busybox}
+state=${FLEET_DHCP_STATE:-/run/fleet-dhcp}
+resolv=${FLEET_DHCP_RESOLV:-/etc/resolv.conf}
+
+lost() {
+  $bb mkdir -p "$state"
+  [ -e "$state/lost" ] || echo "$1" > "$state/lost"
+  echo "fleet-dhcp: lease lost on $interface: $1; keeping $($bb cat "$state/address")"
+}
+
+resolvers() {
+  : > "$resolv.new"
+  for server in $dns; do
+    echo "nameserver $server" >> "$resolv.new"
+  done
+  $bb mv -f "$resolv.new" "$resolv"
+}
+
 case "$1" in
   deconfig)
-    /bin/busybox ip -4 addr flush dev "$interface"
+    if [ -e "$state/address" ]; then
+      lost deconfig
+    else
+      $bb ip -4 addr flush dev "$interface"
+    fi
+    ;;
+  leasefail|nak)
+    [ -e "$state/address" ] && lost "$1"
     ;;
   bound|renew)
-    /bin/busybox ip -4 addr flush dev "$interface"
-    /bin/busybox ip -4 addr add "$ip/${mask:-24}" dev "$interface"
-    for router in $router; do
-      /bin/busybox ip -4 route replace default via "$router" dev "$interface"
-      break
-    done
-    : > /etc/resolv.conf
-    for server in $dns; do
-      echo "nameserver $server" >> /etc/resolv.conf
-    done
+    if [ -e "$state/address" ]; then
+      if [ "$ip/${mask:-24}" != "$($bb cat "$state/address")" ]; then
+        lost "$1 to another address"
+      elif [ -n "$dns" ]; then
+        resolvers
+      fi
+    else
+      $bb ip -4 addr flush dev "$interface"
+      $bb ip -4 addr add "$ip/${mask:-24}" dev "$interface"
+      for router in $router; do
+        $bb ip -4 route replace default via "$router" dev "$interface"
+        break
+      done
+      resolvers
+      $bb mkdir -p "$state"
+      echo "$ip/${mask:-24}" > "$state/address"
+    fi
     ;;
 esac
 exit 0
