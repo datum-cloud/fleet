@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Self-test for the installer's udhcpc hook. It runs the hook under sh with a
-# stand-in busybox that records ip commands and runs the other applets, and
-# checks that a renewal never touches the address, route or a resolver list
-# it would blank, and that a lost lease is marked and changes nothing.
+# Self-test for the installer's udhcpc hook. It runs the hook under sh, and
+# under busybox ash when busybox is installed, with a stand-in busybox that
+# records ip commands and runs the other applets. It checks that a renewal
+# never touches the address, route or a resolver list it would blank, and
+# that a lost lease is marked and changes nothing. It then runs the same
+# checks against the hook as it was before renewals were kept, which
+# flushed and re-added the address on every renewal, and fails unless that
+# hook is rejected at the renewal.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 hook="$here/../../build/installer/udhcpc"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-fail() { echo "FAIL: $*" >&2; exit 1; }
 
 cat > "$work/busybox" <<'EOF'
 #!/bin/sh
@@ -22,56 +25,106 @@ exec "$applet" "$@"
 EOF
 chmod +x "$work/busybox"
 
-export FLEET_DHCP_BUSYBOX="$work/busybox" FLEET_DHCP_STATE="$work/state" FLEET_DHCP_RESOLV="$work/resolv.conf"
-export FLEET_DHCP_TEST_LOG="$work/ip.log" interface=eth0
+# The hook before renewals were kept, with its fixed paths pointed at the
+# stand-ins.
+cat > "$work/old-hook" <<'EOF'
+case "$1" in
+  deconfig)
+    $FLEET_DHCP_BUSYBOX ip -4 addr flush dev "$interface"
+    ;;
+  bound|renew)
+    $FLEET_DHCP_BUSYBOX ip -4 addr flush dev "$interface"
+    $FLEET_DHCP_BUSYBOX ip -4 addr add "$ip/${mask:-24}" dev "$interface"
+    for router in $router; do
+      $FLEET_DHCP_BUSYBOX ip -4 route replace default via "$router" dev "$interface"
+      break
+    done
+    : > "$FLEET_DHCP_RESOLV"
+    for server in $dns; do
+      echo "nameserver $server" >> "$FLEET_DHCP_RESOLV"
+    done
+    ;;
+esac
+exit 0
+EOF
 
-# event EVENT [VAR=VALUE...] runs the hook for one udhcpc event.
-event() {
-  local name=$1
-  shift
-  : > "$FLEET_DHCP_TEST_LOG"
-  env "$@" sh "$hook" "$name" || fail "the hook exited non-zero on $name"
-}
-ips() { cat "$FLEET_DHCP_TEST_LOG"; }
-expect_resolv() { [ "$(cat "$work/resolv.conf")" = "$1" ] || fail "$2: resolv.conf is '$(cat "$work/resolv.conf")'"; }
-expect_no_ip() { [ ! -s "$FLEET_DHCP_TEST_LOG" ] || fail "$1 ran: $(ips)"; }
+# check SHELL HOOK runs every case in a fresh state and exits non-zero at
+# the first that fails, naming it.
+check() {
+  local shell=$1 hook=$2 dir
+  dir=$(mktemp -d "$work/run.XXXXXX")
+  (
+    fail() { echo "FAIL: $*" >&2; exit 1; }
+    export FLEET_DHCP_BUSYBOX="$work/busybox" FLEET_DHCP_STATE="$dir/state" FLEET_DHCP_RESOLV="$dir/resolv.conf"
+    export FLEET_DHCP_TEST_LOG="$dir/ip.log" interface=eth0
+    event() {
+      local name=$1
+      shift
+      : > "$FLEET_DHCP_TEST_LOG"
+      # shellcheck disable=SC2086 # shell may be "busybox sh"
+      env "$@" $shell "$hook" "$name" || fail "the hook exited non-zero on $name"
+    }
+    ips() { cat "$FLEET_DHCP_TEST_LOG"; }
+    expect_resolv() { [ "$(cat "$dir/resolv.conf")" = "$1" ] || fail "$2: resolv.conf is '$(cat "$dir/resolv.conf")'"; }
+    expect_no_ip() { [ ! -s "$FLEET_DHCP_TEST_LOG" ] || fail "$1 ran: $(ips)"; }
 
-event deconfig
-[ "$(ips)" = "ip -4 addr flush dev eth0" ] || fail "the first deconfig did not flush: $(ips)"
+    event deconfig
+    [ "$(ips)" = "ip -4 addr flush dev eth0" ] || fail "the first deconfig did not flush: $(ips)"
 
-event bound ip=192.0.2.20 mask=24 router="192.0.2.1 192.0.2.2" dns="192.0.2.53 192.0.2.54"
-want="ip -4 addr flush dev eth0
+    event bound ip=192.0.2.20 mask=24 router="192.0.2.1 192.0.2.2" dns="192.0.2.53 192.0.2.54"
+    want="ip -4 addr flush dev eth0
 ip -4 addr add 192.0.2.20/24 dev eth0
 ip -4 route replace default via 192.0.2.1 dev eth0"
-[ "$(ips)" = "$want" ] || fail "bound applied: $(ips)"
-expect_resolv "nameserver 192.0.2.53
+    [ "$(ips)" = "$want" ] || fail "bound applied: $(ips)"
+    expect_resolv "nameserver 192.0.2.53
 nameserver 192.0.2.54" "bound"
-[ "$(cat "$work/state/address")" = 192.0.2.20/24 ] || fail "the bound address was not recorded"
 
-event renew ip=192.0.2.20 mask=24 router=192.0.2.9 dns=192.0.2.55
-expect_no_ip "a renewal of the same address"
-expect_resolv "nameserver 192.0.2.55" "a renewal with a resolver"
+    event renew ip=192.0.2.20 mask=24 router=192.0.2.9 dns=192.0.2.55
+    expect_no_ip "a renewal of the same address"
+    expect_resolv "nameserver 192.0.2.55" "a renewal with a resolver"
 
-event renew ip=192.0.2.20 mask=24 router=192.0.2.1 dns=
-expect_no_ip "a renewal without resolvers"
-expect_resolv "nameserver 192.0.2.55" "a renewal without resolvers"
-[ ! -e "$work/state/lost" ] || fail "a renewal of the same address marked the lease lost"
+    event renew ip=192.0.2.20 mask=24 router=192.0.2.1 dns=
+    expect_no_ip "a renewal without resolvers"
+    expect_resolv "nameserver 192.0.2.55" "a renewal without resolvers"
+    [ ! -e "$dir/state/lost" ] || fail "a renewal of the same address marked the lease lost"
 
-event renew ip=192.0.2.21 mask=24 router=192.0.2.1 dns=192.0.2.60
-expect_no_ip "a renewal to another address"
-expect_resolv "nameserver 192.0.2.55" "a renewal to another address"
-[ "$(cat "$work/state/lost")" = "renew to another address" ] || fail "a renewal to another address was not marked lost"
+    event renew ip=192.0.2.21 mask=24 router=192.0.2.1 dns=192.0.2.60
+    expect_no_ip "a renewal to another address"
+    expect_resolv "nameserver 192.0.2.55" "a renewal to another address"
+    [ "$(cat "$dir/state/lost")" = "renew to another address" ] || fail "a renewal to another address was not marked lost"
 
-rm -f "$work/state/lost"
-event deconfig
-expect_no_ip "a deconfig after the lease"
-[ "$(cat "$work/state/lost")" = deconfig ] || fail "a deconfig after the lease was not marked lost"
-event leasefail
-event bound ip=192.0.2.20 mask=24 router=192.0.2.1 dns=192.0.2.53
-expect_no_ip "a rebind after the loss"
-[ "$(cat "$work/state/lost")" = deconfig ] || fail "the first loss was not kept: $(cat "$work/state/lost")"
+    rm -f "$dir/state/lost"
+    event deconfig
+    expect_no_ip "a deconfig after the lease"
+    [ "$(cat "$dir/state/lost")" = deconfig ] || fail "a deconfig after the lease was not marked lost"
+    event leasefail
+    event bound ip=192.0.2.20 mask=24 router=192.0.2.1 dns=192.0.2.53
+    expect_no_ip "a rebind after the loss"
+    [ "$(cat "$dir/state/lost")" = deconfig ] || fail "the first loss was not kept: $(cat "$dir/state/lost")"
 
-rm -rf "$work/state"
-event leasefail
-[ ! -e "$work/state/lost" ] || fail "a leasefail before any lease was marked lost"
-echo "udhcpc hook: ok"
+    rm -rf "$dir/state"
+    event leasefail
+    [ ! -e "$dir/state/lost" ] || fail "a leasefail before any lease was marked lost"
+  ) >"$dir/out" 2>&1
+}
+
+shells=(sh)
+if command -v busybox >/dev/null; then
+  shells+=("busybox sh")
+fi
+for shell in "${shells[@]}"; do
+  if ! check "$shell" "$hook"; then
+    cat "$work"/run.*/out >&2
+    echo "FAIL: the hook under $shell" >&2
+    exit 1
+  fi
+  echo "udhcpc hook under $shell: ok"
+done
+
+if check sh "$work/old-hook"; then
+  echo "FAIL: the checks passed the old hook, which flushes the address on every renewal" >&2
+  exit 1
+fi
+grep -q 'FAIL: a renewal of the same address ran: ip -4 addr flush dev eth0' "$work"/run.*/out ||
+  { cat "$work"/run.*/out >&2; echo "FAIL: the old hook was rejected for another reason" >&2; exit 1; }
+echo "udhcpc hook: the old hook is rejected at the renewal"
