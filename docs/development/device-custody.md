@@ -746,8 +746,8 @@ no sealed store call, no snapshot field and no status field.
   Secret `fleet-bootstrap-digest-key`, key `key`. A missing or unusable file
   is no key: the manager starts, logs the file and, for a usable key, its ID,
   and never the key. Replacing the key takes a restart.
-- **Not granted yet.** The coordinator role holds no `secrets.get` and no
-  `sealedpayloads.create`; step 8 adds them.
+- **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
+  and `sealedpayloads.create`, and no other verb on Secrets.
 
 ### Admission
 
@@ -885,8 +885,9 @@ remains.
   MachineAllocations, so it does not see which customer holds a server.
 - Bootstrap data lives in the [sealed store](machine-images.md). Only the
   coordinator role can read it, the installation requester can only create
-  it, and no role reads a Secret or a bootstrap payload. A test walks every
-  role the repository ships to check this.
+  it, and only the coordinator reads a Secret, with `get` alone, to resolve
+  a staff installation's bootstrap Secret. A test walks every role the
+  repository ships to check this.
 
 ### Other decisions
 
