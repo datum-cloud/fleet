@@ -2040,7 +2040,8 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
    writes `local-hostname`, the `99-fleet-datasource.cfg` file and the
    `0600` seed. The installer also copies `report.expires` into
    `report.json` when the config carries it (`internal/osinstall/seed.go`).
-   No worker sends it until step 4, so until then the file has none. *Staging:* the simulated acceptance, then one hardware
+   No worker sends it until step 4, so until then the file has none.
+   *Staging:* the simulated acceptance, then one hardware
    install with no Secret: the hostname is the Device's name, and the
    first-boot report still arrives.
 3. **Installer: bootstrap data.** Digest check, cloud-init check, read back,
