@@ -4,6 +4,7 @@
 // verdict and only formats it: no page derives a server's state from its
 // conditions any more.
 
+import { useEffect, useState } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import type { List, ObjectMeta } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllProvider } from './api';
@@ -90,8 +91,28 @@ const toneOf = (summary: NonNullable<RawServerStatus['status']>): CapacityTone =
  * How old a summary may be before it reads Unknown. The projector rewrites an
  * unchanged summary once a minute (refreshAfter in projector.go); twice that
  * leaves room for a slow pass without showing a stopped projector's last word.
+ * Age is the viewer's clock less computedAt, so it assumes the browser's clock
+ * is within about a minute of the API server's: a clock far ahead reads every
+ * server Unknown, one far behind hides a stopped projector for longer.
  */
 export const SUMMARY_MAX_AGE_MS = 2 * 60_000;
+
+/** How often a page re-reads the clock, so a summary turns Unknown when it ages even if no read changes it. */
+export const SUMMARY_CLOCK_MS = 15_000;
+
+/**
+ * The time the page judges summaries against. It ticks on its own: a stopped
+ * projector leaves the polled data unchanged, so nothing else would re-render
+ * the page when its summaries pass SUMMARY_MAX_AGE_MS.
+ */
+export function useSummaryClock(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), SUMMARY_CLOCK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
 
 /** A server's summary as the pages show it. */
 export interface ServerStateView {

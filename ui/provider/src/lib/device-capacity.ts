@@ -10,7 +10,7 @@ import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { CAPACITY_TONE_BADGE, type BadgeType } from '../components/status-badge';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { type ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from './api';
-import { HEALTH_LABEL, STAGE_LABEL, STAGE_ORDER, indexServerStatuses, missingFrom, serverState, summaryForDevice, fetchServerStatuses, SERVER_STATUS_QUERY_KEY, type MissingSummary, type ServerHealth, type ServerStage, type ServerStateView, type ServerStatusIndex } from './server-status';
+import { HEALTH_LABEL, STAGE_LABEL, STAGE_ORDER, indexServerStatuses, missingFrom, serverState, summaryForDevice, fetchServerStatuses, useSummaryClock, SERVER_STATUS_QUERY_KEY, type MissingSummary, type ServerHealth, type ServerStage, type ServerStateView, type ServerStatusIndex } from './server-status';
 import { ineligibleReason, isServer } from './capacity-registration';
 import { plannedState } from './capacity-state';
 import { effectiveFunction } from './hardware-catalog';
@@ -129,6 +129,8 @@ export interface DeviceCapacityRead {
   /** Fleet's summaries by Device, and why one is missing when it is. */
   summaries?: ServerStatusIndex;
   summariesMissing?: MissingSummary;
+  /** The time summaries are judged against (useSummaryClock). */
+  summariesNow?: number;
   pending: boolean;
   refetch: () => void;
 }
@@ -184,6 +186,7 @@ export function useDeviceCapacity(enabled: boolean): DeviceCapacityRead {
   const offerings = useQuery<MachineOffering[], ApiError>({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], queryFn: readOfferings, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
   const summaries = useQuery({ queryKey: SERVER_STATUS_QUERY_KEY, queryFn: readSummaries, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
   const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
+  const now = useSummaryClock();
   const data = capacities.data;
   const bindings = allocations.data;
   const byDevice = useMemo(() => data && capacitiesByDevice(data, bindings), [data, bindings]);
@@ -196,6 +199,7 @@ export function useDeviceCapacity(enabled: boolean): DeviceCapacityRead {
     offeringsError: offerings.error,
     summaries: summaryIndex,
     summariesMissing: missingFrom(summaries),
+    summariesNow: now,
     pending: enabled && capacities.isPending,
     refetch: () => void capacities.refetch(),
   };
@@ -226,7 +230,7 @@ const MODELS_UNREAD = 'Hardware models could not be read, so whether this Device
 const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet qualifies a server and checks its health through its management controller.' };
 
 /** `types` are the listed hardware models; undefined means they could not be read. */
-export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'bySlot' | 'error' | 'pending' | 'summaries' | 'summariesMissing'>, listed: Device[], context: { projectLabel?: (project: string) => string }, types: PhysicalRecord[] | undefined): DeviceUsage | undefined {
+export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'bySlot' | 'error' | 'pending' | 'summaries' | 'summariesMissing' | 'summariesNow'>, listed: Device[], context: { projectLabel?: (project: string) => string }, types: PhysicalRecord[] | undefined): DeviceUsage | undefined {
   const capacities = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name) ?? [] : [];
   // A Device at a planned capacity's slot is that capacity's arrival, attached from the Servers page, never registered on its own.
   const planned = !capacities.length && device.metadata.namespace === INVENTORY_NAMESPACE ? read.bySlot?.get(device.spec.claimRef?.name ?? '') : undefined;
@@ -245,7 +249,7 @@ export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDe
   // Admission allows one capacity per Device; Fleet's summary says when more than one names it.
   const [capacity] = capacities;
   const summary = read.summaries && summaryForDevice(read.summaries, device);
-  return { kind: 'capacity', capacity, usage: capacityUsage(serverState(summary, { missing: read.summariesMissing ?? 'pending', projectLabel: context.projectLabel })) };
+  return { kind: 'capacity', capacity, usage: capacityUsage(serverState(summary, { missing: read.summariesMissing ?? 'pending', projectLabel: context.projectLabel, now: read.summariesNow })) };
 }
 
 /** The usage the list's badge and filter use: undefined for a non-server, or while unread. */

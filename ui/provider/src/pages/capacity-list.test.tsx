@@ -268,6 +268,22 @@ describe('CapacityList', () => {
     expect(within(row(table, 'central1-baremetal-02')).getByTestId('fleet-plugin-capacity-stage')).toHaveTextContent('—');
   });
 
+  it('turns a summary Unknown once it ages, even when the polled data does not change', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const capacities = FIXTURE_CAPACITIES.slice(0, 1).map(toMachineCapacity);
+      mockResult({ data: capacities });
+      mockSummaries([summary(capacities[0], { stage: 'Offered', summary: 'Free for any project with an offering for its pool.' })]);
+      renderPage();
+      const health = () => within(row(screen.getByTestId('fleet-plugin-capacity-table'), 'central1-baremetal-01')).getByTestId('fleet-plugin-capacity-state');
+      expect(health()).toHaveTextContent('OK');
+      act(() => { vi.advanceTimersByTime(3 * 60_000); });
+      expect(health()).toHaveAttribute('aria-label', 'Unknown: Fleet last summarised this server 3 min ago, so its state now is not known.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads every server Unknown when the summaries cannot be read, and offers no Reserve', async () => {
     mockResult({ data: FIXTURE_CAPACITIES.slice(0, 1).map(toMachineCapacity) });
     mockSummaries(undefined, new ApiError(403, 'forbidden'));

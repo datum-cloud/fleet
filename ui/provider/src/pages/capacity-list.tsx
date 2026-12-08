@@ -18,7 +18,7 @@ import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, slotPlace, useCapacityDevices, useCapacitySlots, useHardwareModels, useProjectLabels, withBinding, type SlotRecords } from '../lib/reservation';
 import { joinServers } from '../lib/server-list';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
-import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, type MissingSummary, type RawServerStatus } from '../lib/server-status';
+import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, type MissingSummary, type RawServerStatus } from '../lib/server-status';
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
@@ -62,6 +62,7 @@ export default function CapacityList() {
   const summaries = useServerStatuses(!!capacities);
   const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
   const missing = missingFrom(summaries);
+  const now = useSummaryClock();
   // One row per physical server: the Devices that are servers, each joined to
   // its sale record, then sale records no listed Device backs. Rows are named
   // by their Device and projects by their organization; until those reads
@@ -85,12 +86,12 @@ export default function CapacityList() {
         if (!capacity && slot) return plannedSlotRow(slot, slotRecords);
         // A Device's summary is named after it; Fleet reports more than one sale record for it there too.
         const summary = (listed && summaryForDevice(summaryIndex, listed)) || (capacity && summaryForCapacity(summaryIndex, capacity));
-        if (!capacity) return unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel);
+        if (!capacity) return unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel, now);
         const device = listed ?? (capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined);
         const place: SlotPlace | undefined = slot && { claim: slot, ...slotPlace(slot, slotRecords) };
         // A planned capacity has no Device, so no summary: its Delivered condition is its state. An attached one is its Device's summary.
         const plannedView = capacity.planned ? plannedState(capacity) : undefined;
-        const served = serverState(summary, { missing, projectLabel });
+        const served = serverState(summary, { missing, projectLabel, now });
         // A second server recorded at an attached server's slot: the state stands, with Fleet's message.
         const contested = !capacity.planned && capacity.delivered?.reason === 'SlotContested' && capacity.delivered.message;
         const state = plannedView ? plannedRowState(plannedView) : contested ? { ...served, reason: `${served.reason} ${contested}` } : served;
@@ -118,7 +119,7 @@ export default function CapacityList() {
           usableTarget: capacity.reservedFor && capacity.location && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
         };
       }),
-    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing]
+    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing, now]
   );
   const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.stage, filters.health, filters.planned, filters.server]);
   // Hardware models say which Devices and planned slots are servers; until they are read, none of those is known not to be.
@@ -207,10 +208,10 @@ export default function CapacityList() {
  * registration, its stage from Fleet's summary when one was written, and no
  * row action until it is registered.
  */
-function unregisteredRow(device: Device, listed: Device[], summary: RawServerStatus | undefined, missing: MissingSummary, projectLabel: (project: string) => string): CapacityTableRow {
+function unregisteredRow(device: Device, listed: Device[], summary: RawServerStatus | undefined, missing: MissingSummary, projectLabel: (project: string) => string, now: number): CapacityTableRow {
   const usage = notCapacity(registrationSteps(device, listed));
   const unknown = { state: 'Unknown' as const };
-  const state = serverState(summary, { missing, projectLabel });
+  const state = serverState(summary, { missing, projectLabel, now });
   return {
     name: device.metadata.name,
     namespace: device.metadata.namespace,
