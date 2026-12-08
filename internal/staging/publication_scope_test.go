@@ -180,6 +180,19 @@ func TestEngagedPublisherScopesWritesToTheVerifiedProject(t *testing.T) {
 	}
 }
 
+func TestCatalogPublicationStopsWhenProviderLifetimeChanges(t *testing.T) {
+	consumer, local := engaged(t, consumerA)
+	current := catalogProvider
+	options := PublisherOptions{ProviderProject: catalogProvider, ProviderVerifier: manager.ProjectVerifierFunc(func(ctx context.Context, expected controller.ProjectIdentity) error {
+		return accept(current).VerifyProject(ctx, expected)
+	})}
+	publish := verifiedPublication(options, EngagedPublisher{Projects: lookup{"consumer-a": consumer}, Provider: providerCatalog(t, entitled("default", "standard", nil)), Options: options})
+	current.UID = "replacement-uid"
+	if _, err := publish.Reconcile(context.Background(), request("consumer-a")); !errors.Is(err, manager.ErrProjectIdentityUnavailable) || published(t, local) != 0 {
+		t.Fatalf("published from a replaced provider: %v", err)
+	}
+}
+
 // The staging handler serves every engaged consumer under its own identity
 // and client, and never the provider project.
 func TestConsumerHandlersServeEveryConsumerButTheProvider(t *testing.T) {
