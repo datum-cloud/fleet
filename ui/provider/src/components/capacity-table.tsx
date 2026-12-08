@@ -167,10 +167,10 @@ function HealthCell({ row }: { row: ShownRow }) {
 // The stage as a word, then its health: one column, so the phone layout keeps Server, Stage and Project together.
 function StageCell({ row }: { row: ShownRow }) {
   return (
-    <span className="fleet-stage-cell">
-      <span data-testid="fleet-plugin-capacity-stage">{row.state.stageLabel}</span>
+    <>
+      <Text data-testid="fleet-plugin-capacity-stage">{row.state.stageLabel}</Text>{' '}
       <HealthCell row={row} />
-    </span>
+    </>
   );
 }
 

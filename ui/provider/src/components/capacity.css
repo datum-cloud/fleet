@@ -155,4 +155,3 @@
   .field-select-content [data-slot="select-item"],.fleet-name-cell .fleet-state-trigger { min-height:44px; }
   .fleet-name-cell .fleet-state-trigger { min-width:44px; }
 }
-.fleet-stage-cell { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }

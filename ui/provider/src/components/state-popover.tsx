@@ -8,6 +8,7 @@
 // and keyboard.
 
 import { Popover, PopoverContent, PopoverTrigger } from '@datum-cloud/datum-ui/popover';
+import { Text } from '@datum-cloud/datum-ui/typography';
 import { TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -112,7 +113,7 @@ export function StatePopover({ label, labelText, badge, attention, reason, reaso
  */
 export function ServerStateBadge({ state, nextTo, testId, show = 'stage' }: { state: ServerStateView; nextTo?: string; testId?: string; show?: 'stage' | 'health' }) {
   const label = show === 'health' ? state.label : serverBadgeLabel(state);
-  const extra = state.heldBy && state.heldBy !== 'None' ? <p className="fleet-state-held">Held by: {state.heldBySummary ?? state.heldBy}</p> : undefined;
+  const extra = state.heldBy && state.heldBy !== 'None' ? <Text as="p">Held by: {state.heldBySummary ?? state.heldBy}</Text> : undefined;
   return (
     <StatePopover
       label={label}
