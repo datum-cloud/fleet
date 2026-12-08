@@ -728,8 +728,6 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not boot in UEFI mode")
 	case settings.URIState == redfish.URIAbsent:
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri")
-	case settings.OverrideTarget == "BiosSetup":
-		return installRecord{}, refuse(ReasonUnsupportedTarget, "a BiosSetup boot override Fleet did not set is pending, continuous or with an HTTP boot URI; nothing was sent. Clear it before "+k.as().purpose)
 	case settings.OverrideEnabled != "Disabled" || (settings.OverrideTarget != "None" && settings.OverrideTarget != "") || !settings.CarriesNoURI():
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "another boot override or HTTP boot URI is pending")
 	case len(settings.AllowedTargets) > 0 && !slices.Contains(settings.AllowedTargets, "UefiHttp"):
@@ -905,16 +903,6 @@ func (k HTTPSInstall) powerOff(ctx context.Context, work *site.Work) error {
 
 // powerOffAs is powerOff journaled as the step name.
 func (k HTTPSInstall) powerOffAs(ctx context.Context, work *site.Work, name string) error {
-	return k.powerOffGuarded(ctx, work, name, nil)
-}
-
-// errPowerGuard is a power off powerOffGuarded did not send, because the
-// boot settings read just before it no longer met its guard.
-var errPowerGuard = errors.New("the boot settings no longer meet the power off's guard; it was not sent")
-
-// powerOffGuarded is powerOffAs that, when guard is set, reads the boot
-// settings just before the first reset and sends nothing unless they meet it.
-func (k HTTPSInstall) powerOffGuarded(ctx context.Context, work *site.Work, name string, guard func(redfish.BootSettings) bool) error {
 	connection, flow := conn(work), k.as()
 	graceful, force := contains(connection.System.ResetTypes, "GracefulShutdown"), contains(connection.System.ResetTypes, "ForceOff")
 	payload := powerOffPayload{SentAt: k.now().UTC(), Graceful: graceful, Force: force}
@@ -938,15 +926,6 @@ func (k HTTPSInstall) powerOffGuarded(ctx context.Context, work *site.Work, name
 		Send: func(ctx context.Context) error {
 			if off, err := k.awaitOff(ctx, work, 0); off || errors.Is(err, redfish.ErrIdentity) {
 				return err
-			}
-			if guard != nil {
-				settings, err := connection.BMC.BootSettings(ctx, connection.System)
-				if err != nil {
-					return err
-				}
-				if !guard(settings) {
-					return errPowerGuard
-				}
 			}
 			if graceful {
 				// Only a 4xx, or a reset type the BMC stopped offering,
@@ -977,9 +956,6 @@ func (k HTTPSInstall) powerOffGuarded(ctx context.Context, work *site.Work, name
 			}
 			return err
 		}})
-	if errors.Is(err, errPowerGuard) {
-		return err
-	}
 	if err != nil {
 		return &site.Cause{Message: "the server was powered on and the worker could not show it powered off; it may be shutting down or off", Err: err}
 	}
