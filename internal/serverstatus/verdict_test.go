@@ -1,0 +1,423 @@
+package serverstatus
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"testing"
+	"time"
+
+	api "go.datum.net/fleet/internal/api"
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+var now = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+const (
+	deviceName   = "example-server-1"
+	capacityName = "example-capacity-1"
+	namespace    = "default"
+	endpoint     = "https://192.0.2.10"
+)
+
+func cond(kind string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
+	return metav1.Condition{Type: kind, Status: status, Reason: reason, Message: message, ObservedGeneration: 1}
+}
+
+// A Device BMC discovery read ten minutes ago, every condition True.
+func newDevice(mods ...func(*inventory.Device)) *inventory.Device {
+	d := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: deviceName, Namespace: namespace, UID: types.UID("example-uid-1"), Generation: 1}}
+	d.Spec.DisplayName = "srv1.rk01.example"
+	d.Spec.Identity = inventory.DeviceIdentity{Model: "example-model", Serial: "EXAMPLE-SERIAL-1", SystemUUID: "00000000-0000-4000-8000-000000000001"}
+	d.Spec.BMC = &inventory.BMC{Endpoint: endpoint}
+	for _, kind := range discoveryOrder {
+		d.Status.Conditions = append(d.Status.Conditions, cond(kind, metav1.ConditionTrue, "Observed", ""))
+	}
+	read := metav1.NewTime(now.Add(-10 * time.Minute))
+	d.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: read}, TLS: &inventory.ObservedTLS{Endpoint: endpoint, PublicKeySHA256: "example-digest"}}
+	for _, mod := range mods {
+		mod(d)
+	}
+	return d
+}
+
+func undiscovered(d *inventory.Device) { d.Status = inventory.DeviceStatus{} }
+
+func racked(d *inventory.Device) {
+	position := 12.0
+	d.Spec.ReportedPlacement = &inventory.ReportedPlacement{FacilityRef: &inventory.LocalReference{Name: "example-facility"}, RackRef: &inventory.LocalReference{Name: "example-rack"}, Position: &position}
+}
+
+func failing(kind, reason string) func(*inventory.Device) {
+	return func(d *inventory.Device) {
+		apiMeta.SetStatusCondition(&d.Status.Conditions, cond(kind, metav1.ConditionFalse, reason, ""))
+	}
+}
+
+var (
+	preparedTrue  = cond(custody.ConditionPrepared, metav1.ConditionTrue, "Commissioned", "")
+	healthyTrue   = cond(custody.ConditionHealthy, metav1.ConditionTrue, "EvidenceCurrent", "")
+	availableTrue = cond(custody.ConditionAvailable, metav1.ConditionTrue, "Available", "")
+	notPrepared   = cond(custody.ConditionHealthy, metav1.ConditionFalse, "NotPrepared", "")
+	notHealthy    = cond(custody.ConditionAvailable, metav1.ConditionFalse, "NotHealthy", "")
+)
+
+func prep(reason string) metav1.Condition {
+	return cond(custody.ConditionPrepared, metav1.ConditionFalse, reason, "")
+}
+func health(reason string) metav1.Condition {
+	return cond(custody.ConditionHealthy, metav1.ConditionFalse, reason, "")
+}
+func avail(reason string) metav1.Condition {
+	return cond(custody.ConditionAvailable, metav1.ConditionFalse, reason, "")
+}
+func held(holder ops.HolderType) metav1.Condition {
+	return cond(custody.ConditionAvailable, metav1.ConditionFalse, "Held", "the holder is "+string(holder))
+}
+
+func newCapacity(conditions ...metav1.Condition) metal.MachineCapacity {
+	c := metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: capacityName, Namespace: namespace, Labels: map[string]string{PoolLabel: "example-pool"}}}
+	c.Spec = metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: deviceName}, AllocationPolicy: "Enabled", LocationRef: &metal.LocalReference{Name: "example-location"}}
+	c.Status.Conditions = conditions
+	return c
+}
+
+func ready() metal.MachineCapacity { return newCapacity(preparedTrue, healthyTrue, availableTrue) }
+
+func newAllocation(phase string, conditions ...metav1.Condition) metal.MachineAllocation {
+	a := metal.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "example-allocation", Namespace: namespace, Labels: map[string]string{deviceUIDLabel: "example-uid-1"}}}
+	a.Spec.ConsumerRef = api.TypedReference{APIGroup: ProjectGroup, Kind: "Project", Name: "example-project"}
+	a.Spec.MachineRef = metal.AllocatedMachineReference{Namespace: "default", Name: "example-machine"}
+	a.Spec.MachineCapacityRef = metal.NamespacedReference{Namespace: namespace, Name: capacityName}
+	a.Spec.DeviceRef = metal.AllocatedDeviceReference{Name: deviceName}
+	a.Status.Phase = phase
+	a.Status.Conditions = conditions
+	return a
+}
+
+func holding(holder ops.HolderType) *ops.DeviceCustodySpec {
+	return &ops.DeviceCustodySpec{Holder: ops.Holder{Type: holder}}
+}
+
+func inputs(device *inventory.Device, capacities ...metal.MachineCapacity) Inputs {
+	return Inputs{Name: deviceName, Device: device, Capacities: capacities, Custody: holding(ops.HolderNone), Now: now}
+}
+
+type want struct {
+	stage  ops.ServerStage
+	health ops.ServerHealth
+	reason string
+	next   string
+	held   ops.ServerHolderType
+}
+
+func check(t *testing.T, got ops.ServerStatusStatus, w want) {
+	t.Helper()
+	if got.Stage != w.stage {
+		t.Errorf("stage = %s, want %s", got.Stage, w.stage)
+	}
+	if got.Health != w.health {
+		t.Errorf("health = %s, want %s", got.Health, w.health)
+	}
+	if len(got.Reasons) == 0 || got.Reasons[0].Reason != w.reason {
+		t.Errorf("reasons = %+v, want first %s", got.Reasons, w.reason)
+	}
+	if w.next != "" && got.Next != w.next {
+		t.Errorf("next = %q, want %q", got.Next, w.next)
+	}
+	if w.held != "" && got.HeldBy.Type != w.held {
+		t.Errorf("heldBy = %+v, want %s", got.HeldBy, w.held)
+	}
+	if got.Summary == "" || got.ComputedAt.Time != now {
+		t.Errorf("summary %q computedAt %v", got.Summary, got.ComputedAt)
+	}
+}
+
+// emitted collects every reason code a case produced, so the coverage test
+// can prove each code has a case.
+var emitted = map[string]bool{}
+
+// stages collects every stage a case reached.
+var stages = map[ops.ServerStage]bool{}
+
+func run(t *testing.T, name string, in Inputs, w want) ops.ServerStatusStatus {
+	t.Helper()
+	var got ops.ServerStatusStatus
+	t.Run(name, func(t *testing.T) {
+		got = Derive(in)
+		for _, r := range got.Reasons {
+			emitted[r.Reason] = true
+		}
+		stages[got.Stage] = true
+		check(t, got, w)
+	})
+	return got
+}
+
+func TestEveryStage(t *testing.T) {
+	unidentified := newDevice(undiscovered, func(d *inventory.Device) {
+		d.Spec.Identity = inventory.DeviceIdentity{Model: "example-model", Unidentified: true, UnidentifiedReason: "not read yet"}
+	})
+	run(t, "Planned: no hardware identity", inputs(unidentified), want{stage: ops.StagePlanned, health: ops.HealthNeedsAction, reason: "DeviceUnidentified"})
+	orphan := inputs(nil, ready())
+	got := run(t, "Planned: a sale record with no Device", orphan, want{stage: ops.StagePlanned, health: ops.HealthNeedsAction, reason: "Available", next: "Record the Device in inventory"})
+	if got.Reasons[1].Reason != "NoInventoryRecord" || got.DeviceRef != nil || got.DisplayName != deviceName {
+		t.Errorf("orphan capacity = %+v", got)
+	}
+	run(t, "Received", inputs(newDevice(undiscovered)), want{stage: ops.StageReceived, health: ops.HealthOK, reason: "DiscoveryPending", next: "Wait for discovery, or retry it"})
+	got = run(t, "Racked", inputs(newDevice(undiscovered, racked)), want{stage: ops.StageRacked, health: ops.HealthOK, reason: "DiscoveryPending"})
+	if got.Placement == nil || got.Placement.Rack != "example-rack" || got.Placement.Facility != "example-facility" || *got.Placement.Position != 12 {
+		t.Errorf("placement = %+v", got.Placement)
+	}
+	run(t, "Reachable", inputs(newDevice(racked)), want{stage: ops.StageReachable, health: ops.HealthOK, reason: "NotRegistered", next: "Qualify the server", held: ops.HeldByNoOne})
+	run(t, "Reachable: registered, not qualified", inputs(newDevice(), newCapacity(prep("NotCommissioned"), notPrepared, notHealthy)), want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: "NotCommissioned", next: "Qualify the server"})
+	run(t, "Qualified: not for sale", inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, avail("AllocationDisabled"))), want{stage: ops.StageQualified, health: ops.HealthOK, reason: "AllocationDisabled", next: "Put up for sale"})
+	got = run(t, "Offered", inputs(newDevice(), ready()), want{stage: ops.StageOffered, health: ops.HealthOK, reason: "Available", held: ops.HeldByNoOne})
+	if !got.ForSale || got.Location != "example-location" || got.Pool != "example-pool" || got.MachineCapacityRef.Name != capacityName || got.DisplayName != "srv1.rk01.example" {
+		t.Errorf("offered = %+v", got)
+	}
+	reserved := inputs(newDevice(), ready())
+	reserved.Reservation = &Reservation{Consumer: api.TypedReference{APIGroup: ProjectGroup, Kind: "Project", Name: "example-project"}, Source: "MachineCapacity"}
+	got = run(t, "Offered: reserved", reserved, want{stage: ops.StageOffered, health: ops.HealthOK, reason: "Reserved"})
+	if got.ReservedFor == nil || got.ReservedFor.Name != "example-project" || got.ReservationSource != "MachineCapacity" || got.Summary != "Only example-project can use this server." {
+		t.Errorf("reserved = %+v", got)
+	}
+	inUse := inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderAllocation)))
+	inUse.Custody, inUse.Allocations = holding(ops.HolderAllocation), []metal.MachineAllocation{newAllocation(metal.AllocationActive)}
+	got = run(t, "InUse", inUse, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse", held: ops.HeldByCustomer})
+	if got.HeldBy.Project != "example-project" || got.HeldBy.Summary != "example-project" || got.HeldBy.Machine.Name != "example-machine" || got.HeldBy.AllocationPhase != metal.AllocationActive {
+		t.Errorf("held by = %+v", got.HeldBy)
+	}
+	releasing := inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderRelease)))
+	releasing.Custody, releasing.Allocations = holding(ops.HolderRelease), []metal.MachineAllocation{newAllocation(metal.AllocationReleasing)}
+	run(t, "Releasing", releasing, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Releasing", held: ops.HeldByRelease})
+	retired := inputs(newDevice(func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceRetired }), newCapacity(preparedTrue, healthyTrue, avail("DeviceNotActive")))
+	run(t, "Retired", retired, want{stage: ops.StageRetired, health: ops.HealthOK, reason: "DeviceNotActive"})
+
+	// Every stage has a case above.
+	for _, stage := range ops.ServerStages {
+		if !stages[stage] {
+			t.Errorf("no case reaches stage %s", stage)
+		}
+	}
+	if len(ops.ServerStages) != 9 {
+		t.Fatalf("%d stages, want nine", len(ops.ServerStages))
+	}
+}
+
+func TestEveryHealthReason(t *testing.T) {
+	d := newDevice
+	// Prepared False.
+	for reason, next := range map[string]string{
+		"DeviceUnidentified": "Record its serial number and system UUID", "DeviceReplaced": "Register the new Device", "NotCommissioned": "Qualify the server",
+		"CommissioningFailed": "Check the qualification result, then qualify again", "NoCurrentPlan": "Approve a qualification plan for it",
+		"PlanAmbiguous": "Leave one plan that applies", "PlanChanged": "Qualify the server again",
+	} {
+		run(t, "Prepared "+reason, inputs(d(), newCapacity(prep(reason), notPrepared, notHealthy)), want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: reason, next: next})
+	}
+	run(t, "Prepared unworded", inputs(d(), newCapacity(prep(""), notPrepared, notHealthy)), want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: "NotPrepared"})
+	// Healthy False.
+	run(t, "Healthy IdentityChanged", inputs(d(), newCapacity(preparedTrue, health("IdentityChanged"), notHealthy)), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: "IdentityChanged", next: "Check the hardware, then qualify again"})
+	run(t, "Healthy DiscoveryNotCurrent without a Device", inputs(nil, newCapacity(preparedTrue, health("DiscoveryNotCurrent"), notHealthy)), want{stage: ops.StagePlanned, health: ops.HealthNeedsAction, reason: "DiscoveryNotCurrent", next: "Retry discovery"})
+	run(t, "Healthy unworded", inputs(d(), newCapacity(preparedTrue, health(""), notHealthy)), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: "NotHealthy"})
+	// Stale discovery explained from the Device, as discoveryCause does.
+	stale := func(mods ...func(*inventory.Device)) Inputs {
+		return inputs(newDevice(mods...), newCapacity(preparedTrue, health("DiscoveryNotCurrent"), notHealthy))
+	}
+	for reason, mod := range map[string]func(*inventory.Device){
+		"BMCUnreachable":    failing(inventory.ConditionReachable, "ConnectFailed"),
+		"BMCKeyNotApproved": failing(inventory.ConditionAuthenticated, "PinNotApproved"),
+		"BMCKeyChanged":     failing(inventory.ConditionAuthenticated, "PinMismatch"),
+		"BMCAuthFailed":     failing(inventory.ConditionAuthenticated, "Unauthorized"),
+		"BMCNotRead":        failing(inventory.ConditionDiscovered, "ReadFailed"),
+		"IdentityMismatch":  failing(inventory.ConditionIdentityMatched, "SerialDiffers"),
+		"BMCKeyShared":      failing(inventory.ConditionPublicKeyUnique, "Shared"),
+		"BMCNotRecorded":    func(d *inventory.Device) { d.Spec.BMC = nil },
+		"IdentityNotChecked": func(d *inventory.Device) {
+			d.Generation = 2
+		},
+		"DiscoveryStale": func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(now.Add(-3 * time.Hour))
+		},
+		"BMCKeyNotRecorded": func(d *inventory.Device) { d.Status.Discovery.TLS = nil },
+		"CheckPending":      func(*inventory.Device) {},
+	} {
+		run(t, "Discovery "+reason, stale(mod), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: reason})
+	}
+	got := run(t, "Discovery not read", stale(func(d *inventory.Device) { d.Status.Discovery.Inventory = nil }), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: "BMCNotRead", next: "Retry discovery"})
+	if got.Summary != "Fleet has no hardware read from the management controller." {
+		t.Errorf("summary = %q", got.Summary)
+	}
+	// The same causes on a Device with no sale record.
+	run(t, "Unregistered BMC key not approved", inputs(newDevice(failing(inventory.ConditionAuthenticated, "PinNotApproved"))), want{stage: ops.StageReceived, health: ops.HealthNeedsAction, reason: "BMCKeyNotApproved", next: "Approve the BMC key"})
+	run(t, "Unregistered stale", inputs(newDevice(racked, func(d *inventory.Device) { d.Status.Discovery.TLS = nil })), want{stage: ops.StageRacked, health: ops.HealthNeedsAction, reason: "BMCKeyNotRecorded"})
+	dup := inputs(newDevice())
+	dup.Duplicate = true
+	run(t, "Unregistered duplicate", dup, want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: "IdentityConflict"})
+	run(t, "Unregistered decommissioning", inputs(newDevice(func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning })), want{stage: ops.StageRetired, health: ops.HealthOK, reason: "DeviceNotActive"})
+
+	// Available False.
+	for reason, w := range map[string]want{
+		"CustodyMissing":           {stage: ops.StageQualified, health: ops.HealthNeedsAction},
+		"IdentityConflict":         {stage: ops.StageQualified, health: ops.HealthNeedsAction, next: "Resolve the duplicate Device"},
+		"CleaningPolicyUnresolved": {stage: ops.StageQualified, health: ops.HealthNeedsAction, next: "Set a cleaning policy that exists"},
+		"DeviceNotActive":          {stage: ops.StageQualified, health: ops.HealthOK},
+	} {
+		w.reason = reason
+		run(t, "Available "+reason, inputs(d(), newCapacity(preparedTrue, healthyTrue, avail(reason))), w)
+	}
+	run(t, "Available CleaningPolicyUnknown", inputs(d(), newCapacity(preparedTrue, healthyTrue, cond(custody.ConditionAvailable, metav1.ConditionUnknown, "CleaningPolicyUnknown", ""))), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "CleaningPolicyUnknown"})
+	run(t, "Available NotHealthy with healthy evidence", inputs(d(), newCapacity(preparedTrue, healthyTrue, notHealthy)), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: "NotHealthy"})
+	run(t, "Available unworded", inputs(d(), newCapacity(preparedTrue, healthyTrue, avail("SomethingNew"))), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "NotAllocatable"})
+	run(t, "Available unreported", inputs(d(), newCapacity(preparedTrue, healthyTrue)), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "AvailabilityUnknown"})
+	noLocation := ready()
+	noLocation.Spec.LocationRef = nil
+	run(t, "No Location", inputs(d(), noLocation), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: "NoLocation", next: "Set its Location"})
+	deleting := ready()
+	deleting.DeletionTimestamp = &metav1.Time{Time: now}
+	run(t, "Sale record deleting", inputs(d(), deleting), want{stage: ops.StageQualified, health: ops.HealthOK, reason: "CapacityDeleting"})
+	disabled := ready()
+	disabled.Spec.AllocationPolicy = "Disabled"
+	run(t, "Available True but not for sale", inputs(d(), disabled), want{stage: ops.StageQualified, health: ops.HealthOK, reason: "AllocationDisabled", next: "Put up for sale"})
+
+	// Holders without an allocation record.
+	for holder, w := range map[ops.HolderType]want{
+		ops.HolderRelease:    {stage: ops.StageReleasing, health: ops.HealthOK, reason: "Releasing", held: ops.HeldByRelease},
+		ops.HolderService:    {stage: ops.StageQualified, health: ops.HealthOK, reason: "InService", held: ops.HeldByService},
+		ops.HolderRetired:    {stage: ops.StageRetired, health: ops.HealthOK, reason: "Retired", held: ops.HeldByRetired},
+		ops.HolderNone:       {stage: ops.StageQualified, health: ops.HealthOK, reason: "OperationRunning", held: ops.HeldByNoOne},
+		ops.HolderAllocation: {stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse", held: ops.HeldByCustomer},
+		"Somethingelse":      {stage: ops.StageQualified, health: ops.HealthOK, reason: "Held", held: ops.HeldByNoOne},
+	} {
+		in := inputs(d(), newCapacity(preparedTrue, healthyTrue, held(holder)))
+		in.Custody = holding(holder)
+		run(t, "Held by "+string(holder), in, w)
+	}
+	// Without custody, the holder comes from the projector's message.
+	noCustody := inputs(d(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderService)))
+	noCustody.Custody = nil
+	run(t, "Held, read from the message", noCustody, want{stage: ops.StageQualified, health: ops.HealthOK, reason: "InService", held: ops.HeldByNoOne})
+	operation := inputs(d(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderNone)))
+	operation.Custody = &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, ActiveOperation: &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DevicePowerOperation", Name: "example-power"}, Phase: "Running", AdmittedAt: metav1.NewTime(now)}}
+	got = run(t, "Operation running", operation, want{stage: ops.StageQualified, health: ops.HealthOK, reason: "OperationRunning"})
+	if got.Operation == nil || got.Operation.Name != "example-power" || got.Operation.Deadline != nil {
+		t.Errorf("operation = %+v", got.Operation)
+	}
+
+	// Allocations.
+	bound := func(allocations ...metal.MachineAllocation) Inputs {
+		in := inputs(d(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderAllocation)))
+		in.Custody, in.Allocations = holding(ops.HolderAllocation), allocations
+		return in
+	}
+	run(t, "Allocating", bound(newAllocation("")), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "Allocating", held: ops.HeldByCustomer})
+	run(t, "Allocation phase unknown", bound(newAllocation("Strange")), want{stage: ops.StageInUse, health: ops.HealthUnknown, reason: "AllocationPhaseUnknown"})
+	run(t, "Reclaiming", bound(newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionTrue, "Releasing", ""))), want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Reclaiming", held: ops.HeldByRelease})
+	got = run(t, "Reclaim refused", bound(newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionFalse, "ReleaseUnproven", ""))), want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse"})
+	if got.Reasons[1].Reason != "ReclaimRefused" {
+		t.Errorf("reasons = %+v", got.Reasons)
+	}
+	second := newAllocation(metal.AllocationActive)
+	second.Name = "example-allocation-2"
+	run(t, "Two allocations, custody holds", bound(newAllocation(metal.AllocationActive), second), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
+	ambiguous := bound(newAllocation(metal.AllocationActive), second)
+	ambiguous.Capacities[0].Status.Conditions[2] = availableTrue
+	ambiguous.Custody = holding(ops.HolderNone)
+	run(t, "Two allocations", ambiguous, want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "AllocationsAmbiguous"})
+	released := bound(newAllocation(metal.AllocationReleased))
+	released.Capacities[0].Status.Conditions[2] = availableTrue
+	released.Custody = holding(ops.HolderNone)
+	run(t, "A Released allocation is history", released, want{stage: ops.StageOffered, health: ops.HealthOK, reason: "Available", held: ops.HeldByNoOne})
+	otherIncarnation := newAllocation(metal.AllocationActive)
+	otherIncarnation.Labels[deviceUIDLabel] = "example-uid-0"
+	run(t, "An allocation for another incarnation", bound(otherIncarnation), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse", held: ops.HeldByCustomer})
+	// In use with stale evidence: keeps its stage, needs action.
+	stalled := bound(newAllocation(metal.AllocationActive))
+	stalled.Capacities[0].Status.Conditions[1] = health("DiscoveryNotCurrent")
+	stalled.Device = newDevice(failing(inventory.ConditionReachable, "ConnectFailed"))
+	got = run(t, "In use, BMC unreachable", stalled, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: "Check the BMC address and its network"})
+	if got.Reasons[1].Reason != "BMCUnreachable" || got.Summary != "Used by example-machine in example-project; Fleet cannot reach the server's management controller." {
+		t.Errorf("stale in use = %+v", got)
+	}
+	namespaced := newAllocation(metal.AllocationActive)
+	namespaced.Spec.ConsumerRef = api.TypedReference{Kind: "Namespace", Name: "example-tenant"}
+	got = run(t, "Namespace consumer", bound(namespaced), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse", held: ops.HeldByCustomer})
+	if got.HeldBy.Project != "" || got.HeldBy.Summary != "Namespace example-tenant" {
+		t.Errorf("held by = %+v", got.HeldBy)
+	}
+
+	// Unreported conditions are never OK.
+	run(t, "Not checked", inputs(d(), newCapacity()), want{stage: ops.StageReachable, health: ops.HealthUnknown, reason: "NotChecked"})
+	run(t, "Check incomplete", inputs(d(), newCapacity(preparedTrue, cond(custody.ConditionHealthy, metav1.ConditionUnknown, "", ""), availableTrue)), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "CheckIncomplete"})
+	two := inputs(d(), ready(), ready())
+	two.Capacities[1].Name = "example-capacity-2"
+	run(t, "Two sale records", two, want{stage: ops.StageReachable, health: ops.HealthUnknown, reason: "CapacityAmbiguous", next: "Delete all but one sale record"})
+	run(t, "No records", Inputs{Name: deviceName, Now: now}, want{stage: ops.StagePlanned, health: ops.HealthUnknown, reason: "NoRecords"})
+}
+
+// TestReasonCoverage runs every case and fails when a reason code Derive can
+// write has none.
+func TestReasonCoverage(t *testing.T) {
+	TestEveryStage(t)
+	TestEveryHealthReason(t)
+	source, err := os.ReadFile("verdict.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := map[string]bool{}
+	for _, pattern := range []string{`reason: "(\w+)"`, `f\.reason, f\.message, f\.next = "(\w+)"`, `stale\("(\w+)"`, `withCode\(\w+, "(\w+)"\)`, `^\t"(\w+)": +\{state:`} {
+		for _, match := range regexp.MustCompile("(?m)"+pattern).FindAllStringSubmatch(string(source), -1) {
+			codes[match[1]] = true
+		}
+	}
+	var missing []string
+	for code := range codes {
+		if !emitted[code] {
+			missing = append(missing, code)
+		}
+	}
+	sort.Strings(missing)
+	if len(codes) < 40 || len(missing) > 0 {
+		t.Errorf("%d codes; no case emits %v", len(codes), missing)
+	}
+}
+
+// The verdict has wording for every reason the capacity projector writes, read
+// from its source so a new reason fails here until it has words.
+func TestWordingForEveryProjectorReason(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "custody", "capacity.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := KnownReasons()
+	written := map[string][]string{}
+	for _, match := range regexp.MustCompile(`(?:no|condition)\((Condition\w+), (?:metav1\.Condition\w+, )?("?\w+"?)`).FindAllStringSubmatch(string(source), -1) {
+		kind := map[string]string{"ConditionPrepared": custody.ConditionPrepared, "ConditionHealthy": custody.ConditionHealthy, "ConditionAvailable": custody.ConditionAvailable}[match[1]]
+		reason := match[2]
+		switch reason {
+		case "ReasonPlanAmbiguous":
+			reason = custody.ReasonPlanAmbiguous
+		case "ReasonNoCurrentPlan":
+			reason = custody.ReasonNoCurrentPlan
+		}
+		written[kind] = append(written[kind], regexp.MustCompile(`"`).ReplaceAllString(reason, ""))
+	}
+	if len(written) != 3 {
+		t.Fatalf("read %v from capacity.go", written)
+	}
+	for kind, reasons := range written {
+		for _, reason := range reasons {
+			if !slices.Contains(known[kind], reason) {
+				t.Errorf("%s reason %s has no wording", kind, reason)
+			}
+		}
+	}
+}

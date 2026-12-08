@@ -1,0 +1,237 @@
+package serverstatus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// ManagedByLabel marks every ServerStatus the projector writes. The projector
+// deletes only labelled summaries.
+const (
+	ManagedByLabel = "app.kubernetes.io/managed-by"
+	ManagedByValue = "fleet-server-status-projector"
+)
+
+// Reservations says which consumer each server is reserved for. Today it is
+// read from MachineCapacity.spec.reservedFor (CapacityReservations). When
+// MachineAssignment (fleet#313) lands, an implementation that lists
+// assignments replaces it, and Derive does not change.
+type Reservations interface {
+	// Reservations returns the reservation of each server in the namespace,
+	// by MachineCapacity name. The capacities are the namespace's, already
+	// read.
+	Reservations(ctx context.Context, namespace string, capacities []metal.MachineCapacity) (map[string]Reservation, error)
+}
+
+// CapacityReservations reads reservations from MachineCapacity.spec.reservedFor.
+type CapacityReservations struct{}
+
+func (CapacityReservations) Reservations(_ context.Context, _ string, capacities []metal.MachineCapacity) (map[string]Reservation, error) {
+	out := map[string]Reservation{}
+	for _, c := range capacities {
+		if c.Spec.ReservedFor != nil && c.Spec.ReservedFor.Name != "" {
+			out[c.Name] = Reservation{Consumer: *c.Spec.ReservedFor, Source: "MachineCapacity"}
+		}
+	}
+	return out, nil
+}
+
+// Projector writes one ServerStatus per server in its namespace. A server is
+// a Device with a BMC endpoint, a Device a MachineCapacity names, or the
+// Device name a MachineCapacity references when that Device is missing.
+type Projector struct {
+	// Reader reads the provider project; Writer writes ServerStatus with
+	// the projector's identity.
+	Reader client.Reader
+	Writer client.Client
+	// Namespace is the Device namespace.
+	Namespace string
+	// Reservations defaults to CapacityReservations.
+	Reservations Reservations
+	// DiscoveryMaxAge defaults to the coordinator's default.
+	DiscoveryMaxAge time.Duration
+	Now             func() time.Time
+}
+
+func (p *Projector) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// Inputs reads the inputs of every server in the namespace, each list once.
+// A list that cannot be read fails the whole pass: a summary is never
+// derived from a partial read.
+func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
+	var devices inventory.DeviceList
+	if err := p.Reader.List(ctx, &devices); err != nil {
+		return nil, fmt.Errorf("list Devices: %w", err)
+	}
+	var capacities metal.MachineCapacityList
+	if err := p.Reader.List(ctx, &capacities, client.InNamespace(p.Namespace)); err != nil {
+		return nil, fmt.Errorf("list MachineCapacities: %w", err)
+	}
+	var custodies ops.DeviceCustodyList
+	if err := p.Reader.List(ctx, &custodies, client.InNamespace(p.Namespace)); err != nil {
+		return nil, fmt.Errorf("list DeviceCustodies: %w", err)
+	}
+	var allocations metal.MachineAllocationList
+	if err := p.Reader.List(ctx, &allocations, client.InNamespace(p.Namespace)); err != nil {
+		return nil, fmt.Errorf("list MachineAllocations: %w", err)
+	}
+	reservations := p.Reservations
+	if reservations == nil {
+		reservations = CapacityReservations{}
+	}
+	reserved, err := reservations.Reservations(ctx, p.Namespace, capacities.Items)
+	if err != nil {
+		return nil, fmt.Errorf("read reservations: %w", err)
+	}
+
+	now := p.now()
+	servers := map[string]*Inputs{}
+	server := func(name string) *Inputs {
+		if servers[name] == nil {
+			servers[name] = &Inputs{Name: name, Now: now, DiscoveryMaxAge: p.DiscoveryMaxAge}
+		}
+		return servers[name]
+	}
+	byName := map[string]*inventory.Device{}
+	for index := range devices.Items {
+		device := &devices.Items[index]
+		if device.Namespace != p.Namespace {
+			continue
+		}
+		byName[device.Name] = device
+		if device.Spec.BMC != nil && strings.TrimSpace(device.Spec.BMC.Endpoint) != "" {
+			server(device.Name).Device = device
+		}
+	}
+	for _, c := range capacities.Items {
+		in := server(c.Spec.DeviceRef.Name)
+		in.Device = byName[c.Spec.DeviceRef.Name]
+		in.Capacities = append(in.Capacities, c)
+		if r, ok := reserved[c.Name]; ok {
+			in.Reservation = &r
+		}
+	}
+	custodyByName := map[string]*ops.DeviceCustody{}
+	for index := range custodies.Items {
+		custodyByName[custodies.Items[index].Name] = &custodies.Items[index]
+	}
+	out := make([]Inputs, 0, len(servers))
+	for _, in := range servers {
+		in.Allocations = allocations.Items
+		if in.Device != nil {
+			if state := custodyByName[in.Device.Name]; state != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && state.DeletionTimestamp.IsZero() {
+				in.Custody = &state.Spec
+			}
+			in.Duplicate = duplicate(in.Device, devices.Items)
+		}
+		out = append(out, *in)
+	}
+	slices.SortFunc(out, func(a, b Inputs) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// duplicate ports capacity.Duplicate over an already read list.
+func duplicate(device *inventory.Device, devices []inventory.Device) bool {
+	aliases := inventory.Aliases(device)
+	for index := range devices {
+		other := &devices[index]
+		if other.UID == device.UID {
+			continue
+		}
+		for _, alias := range inventory.Aliases(other) {
+			if slices.Contains(aliases, alias) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ProjectAll derives every server's summary and writes the ones that changed.
+// It deletes summaries it wrote for servers that no longer exist.
+func (p *Projector) ProjectAll(ctx context.Context) error {
+	inputs, err := p.Inputs(ctx)
+	if err != nil {
+		return err
+	}
+	var existing ops.ServerStatusList
+	if err := p.Reader.List(ctx, &existing, client.InNamespace(p.Namespace)); err != nil {
+		return fmt.Errorf("list ServerStatuses: %w", err)
+	}
+	current := map[string]*ops.ServerStatus{}
+	for index := range existing.Items {
+		current[existing.Items[index].Name] = &existing.Items[index]
+	}
+	var failed error
+	seen := map[string]bool{}
+	for _, in := range inputs {
+		seen[in.Name] = true
+		if err := p.write(ctx, in.Name, current[in.Name], Derive(in)); err != nil && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", in.Name, err))
+		}
+	}
+	for name, status := range current {
+		if seen[name] || status.Labels[ManagedByLabel] != ManagedByValue {
+			continue
+		}
+		if err := p.Writer.Delete(ctx, status, client.Preconditions{UID: &status.UID, ResourceVersion: &status.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			failed = errors.Join(failed, fmt.Errorf("delete %s: %w", name, err))
+		}
+	}
+	return failed
+}
+
+// write creates or updates one summary. It keeps StageSince while the stage
+// is unchanged, and skips the write when nothing but ComputedAt would change
+// and the stored summary is younger than refreshAfter.
+func (p *Projector) write(ctx context.Context, name string, stored *ops.ServerStatus, next ops.ServerStatusStatus) error {
+	next.StageSince = &next.ComputedAt
+	if stored == nil {
+		status := &ops.ServerStatus{
+			TypeMeta:   metav1.TypeMeta{APIVersion: ops.GroupVersion.String(), Kind: "ServerStatus"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: name, Labels: map[string]string{ManagedByLabel: ManagedByValue}},
+			Status:     next,
+		}
+		return p.Writer.Create(ctx, status)
+	}
+	if stored.Status.Stage == next.Stage && stored.Status.StageSince != nil {
+		next.StageSince = stored.Status.StageSince
+	}
+	if unchanged(stored.Status, next) && next.ComputedAt.Sub(stored.Status.ComputedAt.Time) < refreshAfter {
+		return nil
+	}
+	updated := stored.DeepCopy()
+	updated.Status = next
+	if updated.Labels == nil {
+		updated.Labels = map[string]string{}
+	}
+	updated.Labels[ManagedByLabel] = ManagedByValue
+	return p.Writer.Update(ctx, updated)
+}
+
+// refreshAfter bounds how old ComputedAt may get on an unchanged summary, so
+// a reader can tell a live projector from a stopped one without a write on
+// every pass.
+const refreshAfter = time.Minute
+
+func unchanged(a, b ops.ServerStatusStatus) bool {
+	a.ComputedAt, b.ComputedAt = metav1.Time{}, metav1.Time{}
+	return apiequality.Semantic.DeepEqual(a, b)
+}
