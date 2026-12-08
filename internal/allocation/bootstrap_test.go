@@ -88,7 +88,13 @@ func TestBootstrapReachesTheServerAndEveryCopyIsDeleted(t *testing.T) {
 	}
 
 	// A pass that delivers the active operation tells the site to keep its
-	// payload. A pass that fails to deliver any Device sweeps nothing.
+	// payload. A pass that fails to deliver any Device sweeps nothing. The
+	// site is not handed the work until both are checked: a simulator that
+	// finished the install would leave nothing to deliver, and that pass
+	// would rightly sweep.
+	e.site.mu.Lock()
+	e.site.holdDeliver = true
+	e.site.mu.Unlock()
 	_ = e.loop.Pass(e.ctx)
 	if kept, _ := e.site.lastSweep(); !slices.Contains(kept, operation.Name) {
 		t.Fatalf("the active operation's payload was not kept: %v", kept)
@@ -102,7 +108,7 @@ func TestBootstrapReachesTheServerAndEveryCopyIsDeleted(t *testing.T) {
 		t.Fatal("a pass that failed to deliver swept payloads")
 	}
 	e.site.mu.Lock()
-	e.site.failDeliver = false
+	e.site.failDeliver, e.site.holdDeliver = false, false
 	e.site.mu.Unlock()
 
 	e.until("the installation succeeds", func() bool {
