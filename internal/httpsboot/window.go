@@ -452,6 +452,10 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "the window request does not validate", http.StatusBadRequest)
 		return
 	}
+	if bootstrap := request.Config.Bootstrap; bootstrap != nil && !bootstrap.Matches() {
+		http.Error(w, "the window config's bootstrap data does not match its digest", http.StatusBadRequest)
+		return
+	}
 	kind, image, trust := request.kind(), i.options.Installer, request.Config.TrustPEM
 	if kind == WindowKindBurnIn {
 		if image, trust = i.options.BurnIn, request.BurnIn.TrustPEM; image == nil {
