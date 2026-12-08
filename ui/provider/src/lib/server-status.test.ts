@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { summary } from '../test/server-status';
+import { fixtureServerStatuses, FIXTURE_NOW } from './server-status-fixtures';
+import { indexServerStatuses, serverState, STAGE_ORDER, SUMMARY_MAX_AGE_MS, summaryForCapacity, summaryForDevice } from './server-status';
+
+const NOW = Date.parse('2026-12-08T12:00:00Z');
+const labels = (name: string) => ({ 'example-project': 'Example Org / Example Project' })[name] ?? name;
+
+describe('serverState', () => {
+  it('shows the summary as written: stage, health, reason, next step and reason codes', () => {
+    const view = serverState(summary({ name: 'srv' }, { stage: 'Qualified', health: 'NeedsAction', summary: 'It has no Location, so no Machine can be given it.', next: 'Set its Location', reasons: [{ reason: 'NoLocation', message: 'It has no Location, so no Machine can be given it.' }] }, NOW), { now: NOW });
+    expect(view).toMatchObject({ stage: 'Qualified', stageLabel: 'Qualified', health: 'NeedsAction', label: 'Needs action', tone: 'attention', reason: 'It has no Location, so no Machine can be given it.', next: 'Set its Location', raw: ['NoLocation: It has no Location, so no Machine can be given it.'] });
+  });
+
+  it('colours only a server anyone can buy now green; one in use or reserved stays grey', () => {
+    expect(serverState(summary({ name: 'a' }, { stage: 'Offered' }, NOW), { now: NOW }).tone).toBe('positive');
+    expect(serverState(summary({ name: 'a' }, { stage: 'Offered', reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'p' } }, NOW), { now: NOW }).tone).toBe('neutral');
+    expect(serverState(summary({ name: 'a' }, { stage: 'InUse' }, NOW), { now: NOW })).toMatchObject({ tone: 'neutral', stageLabel: 'In use' });
+  });
+
+  it('names projects by their labels, as the summary carries resource names only', () => {
+    const view = serverState(summary({ name: 'a' }, { stage: 'InUse', summary: 'Used by web-01 in example-project.', heldBy: { type: 'Customer', summary: 'example-project', project: 'example-project', allocationPhase: 'Active' } }, NOW), { now: NOW, projectLabel: labels });
+    expect(view).toMatchObject({ reason: 'Used by web-01 in Example Org / Example Project.', heldBy: 'Customer', heldBySummary: 'Example Org / Example Project', allocationPhase: 'Active' });
+  });
+
+  it('reads a summary the projector has not refreshed as Unknown, keeping its stage and last word as detail', () => {
+    const old = summary({ name: 'a' }, { stage: 'Offered', summary: 'Free for any project with an offering for its pool.' }, NOW - SUMMARY_MAX_AGE_MS - 60_000);
+    expect(serverState(old, { now: NOW })).toMatchObject({ stage: 'Offered', health: 'Unknown', tone: 'attention', reason: 'Fleet last summarised this server 3 min ago, so its state now is not known.', raw: ['Last summary: Free for any project with an offering for its pool.'] });
+    expect(serverState(old, { now: NOW }).next).toBeUndefined();
+  });
+
+  it('says why there is no summary, never reading a server as fine without one', () => {
+    expect(serverState(undefined, { missing: 'pending' })).toMatchObject({ stageLabel: '—', health: 'Unknown', reason: 'Fleet’s server summary has not been read yet.' });
+    expect(serverState(undefined, { missing: 'unreadable' }).reason).toBe('Fleet’s server summaries could not be read.');
+    expect(serverState(undefined).reason).toBe('Fleet has not written a summary for this server yet.');
+  });
+});
+
+describe('indexServerStatuses', () => {
+  it('finds a summary by its sale record and by its Device, in their namespace', () => {
+    const one = summary({ name: 'capacity-1', namespace: 'default', device: 'device-1' }, { stage: 'Offered' });
+    const index = indexServerStatuses([one]);
+    expect(summaryForCapacity(index, { namespace: 'default', name: 'capacity-1' })).toBe(one);
+    expect(summaryForCapacity(index, { namespace: 'other', name: 'capacity-1' })).toBeUndefined();
+    expect(summaryForDevice(index, { metadata: { namespace: 'default', name: 'device-1' } })).toBe(one);
+  });
+});
+
+describe('preview summaries', () => {
+  it('read as fresh whenever the preview loads', () => {
+    const now = Date.parse(FIXTURE_NOW) + 30 * 86_400_000;
+    const statuses = fixtureServerStatuses(now);
+    expect(statuses.length).toBeGreaterThan(0);
+    expect(statuses.every((s) => serverState(s, { now }).health === s.status!.health)).toBe(true);
+  });
+
+  it('reach the stages the preview is there to show', () => {
+    const stages = new Set(fixtureServerStatuses().map((s) => s.status!.stage));
+    expect(STAGE_ORDER.filter((stage) => stages.has(stage))).toEqual(['Planned', 'Racked', 'Reachable', 'Qualified', 'Offered', 'InUse', 'Releasing', 'Retired']);
+  });
+});
