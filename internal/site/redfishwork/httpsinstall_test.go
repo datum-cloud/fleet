@@ -671,6 +671,47 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	}
 }
 
+// The installer's config names the host after the Device when every label
+// of the Device's name is a hostname label, and otherwise names none; the
+// install succeeds either way.
+func TestHTTPSInstallSendsTheDeviceNameAsHostname(t *testing.T) {
+	long := strings.Repeat("a", 64)
+	cases := []struct {
+		name   string
+		device string
+		want   string
+	}{
+		{"a Device name that is a hostname", "server-example-001", "server-example-001"},
+		{"a dotted Device name", "server-example-001.rack-4", "server-example-001.rack-4"},
+		{"labels of 63 characters", strings.Repeat("a", 63) + "." + strings.Repeat("b", 63), strings.Repeat("a", 63) + "." + strings.Repeat("b", 63)},
+		{"a single label over 63 characters", long, ""},
+		{"a later label over 63 characters", "server-example-001." + long, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newInstallRun(t)
+			deadline := r.work.Deadline
+			spec := staffInstallSpec()
+			spec.DeviceRef.Name = c.device
+			r.reassign(t, spec)
+			r.work.Deadline = deadline
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			r.endpoint.mu.Lock()
+			request := r.endpoint.requests[r.bmc.key]
+			r.endpoint.mu.Unlock()
+			if request.Config.Hostname != c.want {
+				t.Fatalf("config hostname %q; want %q", request.Config.Hostname, c.want)
+			}
+			if request.Config.Report.Expires != "" {
+				t.Fatalf("config report expires %q; no worker sends it yet", request.Config.Report.Expires)
+			}
+		})
+	}
+}
+
 // A BMC that reports no override mode at rest, and allows UEFI, passes the
 // check and the prepare, is armed in UEFI mode, and is restored with the
 // empty string its BMC accepts, even when it reports its full manufacturer
