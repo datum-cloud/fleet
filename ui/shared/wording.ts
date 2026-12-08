@@ -28,7 +28,8 @@ export interface StageWords {
 
 /**
  * The nine stages in lifecycle order. A server is in exactly one. The server
- * summary API (fleet#395) names the same stages; keep the two lists in step.
+ * summary API (internal/serverstatus) names the same stages; keep the two
+ * lists in step.
  */
 export const STAGES: readonly StageWords[] = [
   { key: 'planned', staff: 'Planned', means: 'A planned slot exists; no hardware is recorded.', customer: null },
@@ -57,8 +58,8 @@ export const HEALTH_WORDS: Record<HealthKey, { staff: string; customer: null }> 
 
 /**
  * D17: customers see one of these per machine class and location, never a
- * count. Nothing computes it yet: the word comes from the server summary
- * (slice 11) and shows on the Deploy dialog (slice P6).
+ * count. Nothing computes it yet: the word will come from the server summary
+ * and show on the Deploy dialog.
  */
 export const AVAILABILITY_WORDS = ['Available', 'Limited', 'Waiting list'] as const;
 export type AvailabilityWord = (typeof AVAILABILITY_WORDS)[number];
