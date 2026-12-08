@@ -484,7 +484,7 @@ func (k HTTPSInstall) serverChanges(work *site.Work, unsent unsentWrites) string
 	if !unsent.root {
 		note(flow.enrollRoot, "enrolled the boot root")
 	}
-	did = append(did, k.firmwareChanges(work, unsent.setting)...)
+	did = append(did, k.firmwareChanges(work, unsent)...)
 	if len(did) == 0 {
 		return ""
 	}
@@ -728,6 +728,9 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not boot in UEFI mode")
 	case settings.URIState == redfish.URIAbsent:
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri")
+	// A BiosSetup target, armed or already consumed by a boot into firmware
+	// setup, is refused like any other until a person sets the override to
+	// Disabled with target None.
 	case settings.OverrideEnabled != "Disabled" || (settings.OverrideTarget != "None" && settings.OverrideTarget != "") || !settings.CarriesNoURI():
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "another boot override or HTTP boot URI is pending")
 	case len(settings.AllowedTargets) > 0 && !slices.Contains(settings.AllowedTargets, "UefiHttp"):

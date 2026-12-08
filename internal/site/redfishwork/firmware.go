@@ -24,13 +24,14 @@ type firmwareSteps struct {
 	// enable writes the IPv4 HTTP boot setting to the BIOS settings
 	// object. applyOn powers the server on with no boot override, so its
 	// firmware applies the setting in a normal power-on self test, and
-	// applyOff forces it off once the setting reads applied.
-	enable, applyOn, applyOff string
+	// applyOff forces it off once the setting reads applied. undoOff
+	// forces off, after a failure, a server the worker powered on.
+	enable, applyOn, applyOff, undoOff string
 }
 
 func firmwareStepsOf(prefix string) firmwareSteps {
 	return firmwareSteps{plan: prefix + "-firmware-plan", enable: prefix + "-http-boot-enable",
-		applyOn: prefix + "-firmware-power-on", applyOff: prefix + "-firmware-power-off"}
+		applyOn: prefix + "-firmware-power-on", applyOff: prefix + "-firmware-power-off", undoOff: prefix + "-firmware-undo-off"}
 }
 
 // firmwareApply bounds how long the worker waits, after it powered the
@@ -308,9 +309,13 @@ func (k HTTPSInstall) firmwareWait(resetTypes []string, record installRecord) ti
 func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware firmwarePlan, unsent *unsentWrites) (err error) {
 	flow, connection := k.as(), conn(work)
 	steps := flow.firmware
+	// sent is a power on this worker sent. With a power on journaled done,
+	// it is what lets the undo power the server off.
+	var sent bool
 	defer func() {
 		if err != nil && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
-			err = k.firmwareUndo(ctx, work, err)
+			entry, begun, _ := journalEntry(work, steps.applyOn)
+			err = k.firmwareUndo(ctx, work, err, sent || (begun && entry.State == site.StepDone))
 		}
 	}()
 	if firmware.Enroll {
@@ -344,17 +349,26 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 		}
 	}
 	// A server found on is powered off before the power on that applies
-	// the setting. Once that power on is journaled, a server that reads on
-	// is its own.
+	// the setting, only while its boot settings are still the ones the plan
+	// read: a resumed worker, which read nothing since the plan, may find a
+	// person has booted it into firmware setup. Once that power on is
+	// journaled, a server that reads on is its own.
 	if !poweredOn {
+		settings, err := connection.BMC.BootSettings(ctx, connection.System)
+		if err != nil {
+			return &site.Cause{Message: "the boot settings could not be read before the server was powered off; nothing more was sent", Err: err}
+		}
+		if settingsDigest(settings) != firmware.Baseline {
+			return refuse(ReasonUnsupportedTarget, "the boot settings changed after they were read, as when a person boots the server into firmware setup; nothing more was sent")
+		}
 		if err := k.powerOff(ctx, work); err != nil {
 			return err
 		}
 	}
-	if err := k.applyPowerOn(ctx, work, firmware); err != nil {
+	if err := k.applyPowerOn(ctx, work, firmware, &sent, &unsent.powerOn); err != nil {
 		return err
 	}
-	if err := k.awaitFirmware(ctx, work, firmware); err != nil {
+	if err := k.awaitFirmware(ctx, work, firmware, poweredOn); err != nil {
 		return err
 	}
 	if err := work.Step(ctx, k.forceOffStep(work, steps.applyOff)); err != nil {
@@ -378,18 +392,27 @@ var errOverrideArmed = errors.New("the boot settings changed or the server power
 // applyPowerOn powers the server on with no boot override, after a read
 // that shows it off with the boot settings the plan read, so firmware runs a
 // normal power-on self test, the one that applies staged BIOS settings.
-func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmware firmwarePlan) error {
+// sent is set once it sends the reset, and unsent when it knows it sent
+// none.
+func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmware firmwarePlan, sent, unsent *bool) error {
 	connection := conn(work)
 	on := func(power redfish.Power) bool { return power.State == "On" }
-	err := work.Step(ctx, site.Step{Name: k.as().firmware.applyOn, Payload: powerOnPayload{SentAt: k.now().UTC()},
+	_, replay, err := journalEntry(work, k.as().firmware.applyOn)
+	if err != nil {
+		return err
+	}
+	err = work.Step(ctx, site.Step{Name: k.as().firmware.applyOn, Payload: powerOnPayload{SentAt: k.now().UTC()},
 		Send: func(ctx context.Context) error {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
 			if err != nil {
+				*unsent = true
 				return fmt.Errorf("%w: %w", redfish.ErrNotSent, err)
 			}
 			if settings.PowerState != "Off" || settingsDigest(settings) != firmware.Baseline || !redfish.Cleared(settings) {
+				*unsent = true
 				return errOverrideArmed
 			}
+			*sent = true
 			if err := connection.Reset(ctx, "On"); err != nil {
 				return err
 			}
@@ -422,6 +445,10 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 		return refuse(ReasonUnsupportedTarget, "the boot settings changed, a boot override was armed or the server powered on after they were read; the power on that applies the setting was not sent")
 	case errors.Is(err, redfish.ErrNotSent):
 		return &site.Cause{Message: "the boot settings could not be read before the power on that applies the setting; it was not sent", Err: err}
+	case replay && !*sent:
+		return unproven("an earlier attempt journaled the power on that applies the setting, and the server does not read on; whether it was sent is unknown", err)
+	case !*sent:
+		return err
 	}
 	return unproven("the power on that applies the setting was sent and was not observed", err)
 }
@@ -430,8 +457,11 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 // reads it made and how many the BMC failed, and whether the BIOS reported
 // to the BMC, by a change to the current attributes or their ETag.
 type applyWatch struct {
-	rounds, failed     int
-	read, reported     bool
+	rounds, failed int
+	read, reported bool
+	// late is a first read of the Bios taken after a failed read or by a
+	// resumed worker, so it may already hold what the BIOS reported.
+	late               bool
 	etag               string
 	value              json.RawMessage
 	pending            bool
@@ -465,7 +495,7 @@ func (w applyWatch) unreachable() string {
 // list the HTTP boot option for the boot NIC and no boot certificate is
 // reported out of sync. A BMC that cannot be read, as while it restarts
 // itself, is read again at the next poll.
-func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmware firmwarePlan) error {
+func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmware firmwarePlan, resumed bool) error {
 	connection := conn(work)
 	start, ok := work.JournaledAt(k.as().firmware.applyOn)
 	if !ok {
@@ -475,7 +505,7 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 	if now := k.now(); end.After(now.Add(k.firmwareApply())) {
 		end = now.Add(k.firmwareApply())
 	}
-	watch := applyWatch{applied: firmware.Attribute == ""}
+	watch := applyWatch{applied: firmware.Attribute == "", late: resumed}
 	for {
 		watch.rounds++
 		failed := false
@@ -483,7 +513,7 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 			if bios, err := connection.BMC.Bios(ctx, connection.System); err == nil {
 				watch.bios(firmware, bios)
 			} else {
-				failed = true
+				failed, watch.late = true, watch.late || !watch.read
 			}
 		}
 		if options, err := connection.BMC.BootOptions(ctx, connection.System); err == nil {
@@ -515,6 +545,8 @@ func (k HTTPSInstall) applyObserved(firmware firmwarePlan, watch applyWatch) str
 	switch {
 	case !watch.applied && !watch.read:
 		return after + ", and the BMC could not be read to show " + firmware.setting() + " applied"
+	case !watch.applied && !watch.reported && watch.pending && (watch.etag == "" || watch.late):
+		return after + ", and Fleet could not tell whether its BIOS reported to the BMC: " + firmware.setting() + " is still pending, not applied"
 	case !watch.applied && !watch.reported && watch.pending:
 		return after + ", and its BIOS reported nothing to the BMC: " + firmware.setting() + " is still pending, not applied"
 	case !watch.applied && watch.pending:
@@ -559,34 +591,42 @@ func (k HTTPSInstall) forceOffStep(work *site.Work, name string) site.Step {
 		}}
 }
 
-// firmwareUndo ends a preparation that failed: it forces off a server it
-// powered on. A worker that lost its fence sends nothing. The setting, once
-// written, stays written; the run's message says so.
-func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, cause error) error {
-	steps := k.as().firmware
-	if _, powered, _ := journalEntry(work, steps.applyOn); !powered {
+// firmwareUndo ends a preparation that failed. When powered, the worker
+// powered the server on, and a server that reads on is forced off; anything
+// else is left as it is. A worker that lost its fence sends nothing. The
+// setting, once written, stays written; the run's message says so.
+func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, cause error, powered bool) error {
+	if !powered {
 		return cause
 	}
+	noun := k.as().noun
 	if superseded(work) {
-		return appendCauseOf(k.as().noun, ctx, cause, "a newer operation holds the Device, so this worker sent the server nothing more: it may still be on, which the next install or burn-in powers off")
+		return appendCauseOf(noun, ctx, cause, "a newer operation holds the Device, so this worker sent the server nothing more: it may still be on, which the next install or burn-in powers off")
 	}
-	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), powerOffObserve+4*site.BMCRequestTimeout)
+	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), powerOffObserve+5*site.BMCRequestTimeout)
 	defer cancel()
-	if work.Step(undo, k.forceOffStep(work, steps.applyOff)) == nil {
-		return appendCauseOf(k.as().noun, ctx, cause, "the server was powered off again")
+	power, err := conn(work).Observe(undo)
+	switch {
+	case err != nil:
+		return appendCauseOf(noun, ctx, cause, "the server's power could not be read, and it may still be on")
+	case power.State == "Off":
+		return appendCauseOf(noun, ctx, cause, "the server reads off")
 	}
-	return appendCauseOf(k.as().noun, ctx, cause, "the server could not be shown powered off and may still be on")
+	if work.Step(undo, k.forceOffStep(work, k.as().firmware.undoOff)) == nil {
+		return appendCauseOf(noun, ctx, cause, "the server was powered off again")
+	}
+	return appendCauseOf(noun, ctx, cause, "the server could not be shown powered off and may still be on")
 }
 
 // unsentWrites are the writes to the server a run knows the BMC did not
-// take: the boot root's enrollment and the HTTP boot setting. A failure's
-// message does not name them as changes.
-type unsentWrites struct{ root, setting bool }
+// take: the boot root's enrollment, the HTTP boot setting and the power on
+// that applies it. A failure's message does not name them as changes.
+type unsentWrites struct{ root, setting, powerOn bool }
 
 // firmwareChanges says what the preparation changed, for a failure's
 // message, in the words serverChanges uses: a step journaled done was done
 // and one journaled but not done may have been.
-func (k HTTPSInstall) firmwareChanges(work *site.Work, settingUnsent bool) []string {
+func (k HTTPSInstall) firmwareChanges(work *site.Work, unsent unsentWrites) []string {
 	steps := k.as().firmware
 	var did []string
 	note := func(step, done string) {
@@ -605,8 +645,11 @@ func (k HTTPSInstall) firmwareChanges(work *site.Work, settingUnsent bool) []str
 	}
 	var firmware firmwarePlan
 	_ = json.Unmarshal(entry.Payload, &firmware)
-	if !settingUnsent {
+	if !unsent.setting {
 		note(steps.enable, "turned on "+firmware.setting()+firmware.fromTo())
+	}
+	if unsent.powerOn {
+		return did
 	}
 	if firmware.Pending {
 		note(steps.applyOn, "applied an earlier write turning on "+firmware.setting()+firmware.fromTo())

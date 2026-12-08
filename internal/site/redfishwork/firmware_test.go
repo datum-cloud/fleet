@@ -17,6 +17,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site"
 )
 
 const (
@@ -86,6 +87,8 @@ type fakeFirmware struct {
 	boot int
 	// writeHook runs, under the lock, after a BIOS PATCH the BMC took.
 	writeHook func()
+	// onSystem runs, under the lock, on each System document served.
+	onSystem func(doc, boot map[string]any)
 }
 
 func readFixture(t *testing.T, name string) []byte {
@@ -190,6 +193,9 @@ func (f *fakeFirmware) system(doc, boot map[string]any) {
 	doc["Bios"] = map[string]string{"@odata.id": systemPath + "/Bios"}
 	boot["BootOptions"] = map[string]string{"@odata.id": systemPath + "/BootOptions"}
 	boot["BootSourceOverrideTarget@Redfish.AllowableValues"] = []string{"None", "Pxe", "Hdd", "UefiHttp", "BiosSetup"}
+	if f.onSystem != nil {
+		f.onSystem(doc, boot)
+	}
 }
 
 // serve answers the firmware's resources and reports whether it did.
@@ -505,15 +511,205 @@ func TestHTTPSInstallFirmwareNotReady(t *testing.T) {
 	}
 }
 
-// A boot override armed after the plan read the boot settings stops the
-// power on that applies the setting: nothing more is sent.
+// stepState is the last journaled state of the run's step, or "" when it
+// is not journaled.
+func (r *installRun) stepState(name string) site.StepState {
+	entries, _ := r.runner.Store.Journal(device)
+	var state site.StepState
+	for _, entry := range entries {
+		if entry.Operation == r.work.Key() && entry.Step == name {
+			state = entry.State
+		}
+	}
+	return state
+}
+
+// intoSetup leaves the server on in firmware setup, as a person does. The
+// caller holds the lock.
+func (r *installRun) intoSetup() {
+	r.bmc.set("Disabled", "BiosSetup", nil)
+	r.bmc.lab.mu.Lock()
+	r.bmc.lab.power = "On"
+	r.bmc.lab.mu.Unlock()
+}
+
+// A person who boots the server into firmware setup after the plan read the
+// boot settings stops the preparation before the power off: nothing more is
+// sent, on a first run and on a resumed one.
+func TestHTTPSInstallFirmwareRereadsBeforeThePowerOff(t *testing.T) {
+	const refusal = "the boot settings changed after they were read, as when a person boots the server into firmware setup; nothing more was sent"
+	t.Run("first run", func(t *testing.T) {
+		r, fw := newFirmwareRun(t)
+		fw.writeHook = r.intoSetup
+		result, _ := r.run(t)
+		_, resets := r.bootRequests()
+		if result.Phase != ops.PhaseFailed || len(resets) != 0 || r.bmc.power() != "On" || !strings.HasPrefix(result.Message, refusal) {
+			t.Fatalf("%+v after resets %v", result, resets)
+		}
+	})
+	t.Run("resumed", func(t *testing.T) {
+		r, fw := newFirmwareRun(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		var once sync.Once
+		fw.writeHook = func() { once.Do(cancel) }
+		if _, err := r.runWith(ctx); err == nil {
+			t.Fatal("a stopped worker stored a result")
+		}
+		r.bmc.mu.Lock()
+		fw.writeHook = nil
+		r.intoSetup()
+		r.bmc.mu.Unlock()
+		result, _ := r.run(t)
+		_, resets := r.bootRequests()
+		if result.Phase != ops.PhaseFailed || len(resets) != 0 || r.bmc.power() != "On" || !strings.HasPrefix(result.Message, refusal) {
+			t.Fatalf("%+v after resets %v", result, resets)
+		}
+	})
+}
+
+// A server that reads on, or whose boot settings changed, when the power on
+// that applies the setting is about to be sent refuses it, and the failure
+// does not power off a server the worker never powered on.
 func TestHTTPSInstallFirmwarePowerOnRereadsTheBootSettings(t *testing.T) {
+	for name, change := range map[string]func(r *installRun, doc, boot map[string]any){
+		"powered on": func(r *installRun, doc, _ map[string]any) {
+			r.bmc.lab.mu.Lock()
+			r.bmc.lab.power = "On"
+			r.bmc.lab.mu.Unlock()
+			doc["PowerState"] = "On"
+		},
+		"override armed": func(r *installRun, _, boot map[string]any) {
+			r.bmc.set("Once", "Pxe", nil)
+			boot["BootSourceOverrideEnabled"], boot["BootSourceOverrideTarget"] = "Once", "Pxe"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, fw := newFirmwareRun(t)
+			var once sync.Once
+			fw.onSystem = func(doc, boot map[string]any) {
+				if r.stepState(installFlow.firmware.applyOn) == site.StepIntended {
+					once.Do(func() { change(r, doc, boot) })
+				}
+			}
+			result, _ := r.run(t)
+			_, resets := r.bootRequests()
+			if result.Phase != ops.PhaseFailed || len(resets) != 0 || !strings.HasPrefix(result.Message, "the boot settings changed, a boot override was armed or the server powered on after they were read") {
+				t.Fatalf("%+v after resets %v", result, resets)
+			}
+			if name == "powered on" && r.bmc.power() != "On" {
+				t.Fatal("the failure powered off a server the worker never powered on")
+			}
+			if strings.Contains(result.Message, "powered the server on") {
+				t.Fatalf("message %q", result.Message)
+			}
+		})
+	}
+}
+
+// A worker resumed during the wait cannot tell whether the BIOS reported
+// before its first read, so it does not say the BIOS reported nothing.
+func TestHTTPSInstallResumedWaitCannotTellWhetherTheBIOSReported(t *testing.T) {
 	r, fw := newFirmwareRun(t)
-	fw.writeHook = func() { r.bmc.set("Once", "Pxe", nil) }
+	r.worker.FirmwareApply = 300 * time.Millisecond
+	fw.silent = true
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	fw.onPost = func() { once.Do(cancel) }
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	r.bmc.mu.Lock()
+	fw.onPost = nil
+	r.bmc.mu.Unlock()
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "and Fleet could not tell whether its BIOS reported to the BMC") {
+		t.Fatalf("%+v", result)
+	}
+}
+
+// A failure after the worker powered the server off again says what the
+// undo observed: a server that reads off is sent nothing, and one that reads
+// on is forced off.
+func TestHTTPSInstallFirmwareUndoObservesThePower(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(r *installRun, doc, boot map[string]any)
+		resets []string
+		note   string
+	}{
+		"reads off": {
+			change: func(r *installRun, _, boot map[string]any) {
+				r.bmc.set("Once", "Pxe", nil)
+				boot["BootSourceOverrideEnabled"], boot["BootSourceOverrideTarget"] = "Once", "Pxe"
+			},
+			resets: []string{"On", "ForceOff"},
+			note:   "; the server reads off; ",
+		},
+		"reads on": {
+			change: func(r *installRun, doc, _ map[string]any) {
+				r.bmc.lab.mu.Lock()
+				r.bmc.lab.power = "On"
+				r.bmc.lab.mu.Unlock()
+				doc["PowerState"] = "On"
+			},
+			resets: []string{"On", "ForceOff", "ForceOff"},
+			note:   "; the server was powered off again; ",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, fw := newFirmwareRun(t)
+			var once sync.Once
+			fw.onSystem = func(doc, boot map[string]any) {
+				if r.stepState(installFlow.firmware.applyOff) == site.StepDone {
+					once.Do(func() { test.change(r, doc, boot) })
+				}
+			}
+			result, _ := r.run(t)
+			_, resets := r.bootRequests()
+			if result.Phase != ops.PhaseFailed || !slices.Equal(resets, test.resets) || r.bmc.power() != "Off" || !strings.Contains(result.Message, test.note) {
+				t.Fatalf("%+v after resets %v", result, resets)
+			}
+		})
+	}
+}
+
+// A worker stopped after it journaled the power on that applies the setting
+// and before it sent it leaves the server off. Its resumption cannot tell
+// whether the power on was sent and fails, sending nothing; the next
+// operation applies the setting.
+func TestHTTPSInstallStopBetweenJournalAndPowerOn(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	newer := assignment(r.bmc.lab, "DeviceInstallation", "staff", 2, r.spec)
+	newer.Snapshot, newer.Deadline = r.work.Snapshot, r.work.Deadline
+	r.bmc.key = httpsboot.WindowKey(newer.Key())
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	fw.onSystem = func(_, _ map[string]any) {
+		if r.stepState(installFlow.firmware.applyOn) == site.StepIntended {
+			once.Do(func() { fw.down = true; cancel() })
+		}
+	}
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	r.bmc.mu.Lock()
+	fw.onSystem, fw.down = nil, false
+	r.bmc.mu.Unlock()
 	result, _ := r.run(t)
 	_, resets := r.bootRequests()
-	if result.Phase != ops.PhaseFailed || len(resets) != 0 || !strings.HasPrefix(result.Message, "the boot settings changed, a boot override was armed or the server powered on after they were read") {
+	if result.Phase != ops.PhaseFailed || len(resets) != 0 || r.bmc.power() != "Off" || !strings.HasPrefix(result.Message, "an earlier attempt journaled the power on that applies the setting, and the server does not read on") {
 		t.Fatalf("%+v after resets %v", result, resets)
+	}
+	if err := r.runner.Store.Raise(device, 2); err != nil {
+		t.Fatal(err)
+	}
+	r.work = newer
+	result, _ = r.run(t)
+	_, resets = r.bootRequests()
+	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "ForceOff", "On", "On"}) {
+		t.Fatalf("the next operation: %+v after resets %v", result, resets)
+	}
+	if setting, _, _, writes := fw.state(r.bmc.diagBMC); setting != fwEnabled || writes != 1 {
+		t.Fatalf("setting %s, %d BIOS writes", setting, writes)
 	}
 }
 
@@ -542,13 +738,36 @@ func TestApplyWatch(t *testing.T) {
 	if !watch.applied {
 		t.Fatalf("applied: %+v", watch)
 	}
+	const unknown = "and Fleet could not tell whether its BIOS reported to the BMC"
+	for name, test := range map[string]struct {
+		watch applyWatch
+		etag  string
+	}{
+		"no ETag":           {},
+		"a late first read": {watch: applyWatch{late: true}, etag: "1"},
+	} {
+		watch := test.watch
+		watch.bios(plan, read(fwDisabled, fwEnabled, test.etag))
+		watch.bios(plan, read(fwDisabled, fwEnabled, test.etag))
+		if watch.reported || watch.applied {
+			t.Fatalf("%s: %+v", name, watch)
+		}
+		if message := (HTTPSInstall{}).applyObserved(plan, watch); !strings.Contains(message, unknown) {
+			t.Fatalf("%s: %q", name, message)
+		}
+	}
+	silent := applyWatch{}
+	silent.bios(plan, read(fwDisabled, fwEnabled, "1"))
+	if message := (HTTPSInstall{}).applyObserved(plan, silent); !strings.Contains(message, "and its BIOS reported nothing to the BMC") {
+		t.Fatalf("an unchanged ETag: %q", message)
+	}
 }
 
 // Firmware that lists the HTTP boot option before the setting reads applied
 // is left on until it does.
 func TestHTTPSInstallWaitsForTheSettingNotOnlyTheOption(t *testing.T) {
 	r, fw := newFirmwareRun(t)
-	fw.optionFirst = true
+	fw.optionFirst, fw.reportDelay = true, 50*time.Millisecond
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("%+v", result)
