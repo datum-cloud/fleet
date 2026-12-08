@@ -51,11 +51,12 @@ Before any evaluation, record a read-only baseline:
    source; let Flux be the only API writer. No external inventory access, bulk conversion,
    discovery, or sync is needed. No capacity, billing, IPAM,
    routing, provisioning, hardware, customer-release or status changes are allowed.
-6. Verify authorized staff can browse all six kinds, typed components, relationships,
-   partial placement and historical bindings. Confirm consumer identities cannot
-   read them and inventory roles cannot write status. Test denied and missing
-   references without treating them as empty or ready. Verify before/after immutable
-   bindings and capacity references privately, including across reconciliation retries.
+6. Verify authorized staff can browse the nine kinds the portal shows, typed
+   components, relationships, partial placement and historical bindings. Confirm
+   consumer identities cannot read them and inventory roles cannot write status.
+   Test denied and missing references without treating them as empty or ready.
+   Verify before/after immutable bindings and capacity references privately,
+   including across reconciliation retries.
 7. Stop on mismatches, unknown execution or authorization failures. Record these as
    unknown/failed acceptance, not readiness. Even successful acceptance establishes
    only manual recordkeeping and restricted browsing, not qualification or eligibility.

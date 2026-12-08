@@ -87,11 +87,12 @@ installed assets.
 
 The allocation APIs now use `metal.datumapis.com/v1alpha1`. Milo registers the
 Bare Metal service as `metal`; entitlement and location-availability readers use
-that reference. Physical Device references use `fleet.datumapis.com`; that group
-implements only a minimal, operator-written `DeviceClaim` and `Device` today. The
-[API architecture](../architecture/README.md) documents the proposed coordination group,
-control-plane placement, and rollout constraints. Group renaming does not migrate
-stored allocations or establish live acceptance.
+that reference. Physical Device references use `fleet.datumapis.com`, which
+holds the operator-written physical inventory kinds and the device-operations
+kinds. The [API boundaries](../architecture/README.md#api-boundaries) table
+lists every packaged kind, including the coordination group, with control-plane
+placement and rollout constraints. Group renaming does not migrate stored
+allocations or establish live acceptance.
 
 ## Allocation API migration
 
@@ -680,25 +681,33 @@ compatibility promise.
 
 ## Physical inventory subset
 
-`internal/api/inventory/v1alpha1` defines Facility, Rack, DeviceClaim, Device,
-Cable and PowerFeed records. Each DeviceClaim is an observational installation
-claim with typed, immutable placement, and Cable records are the only topology
-authority; no move or replacement handover is automated. Records live
-in the provider project in Milo. `config/components/inventory` holds their
-CRDs, ProtectedResources, and the `fleet.datumapis.com-inventory-viewer` and
-`-editor` roles. Only `config/milo` includes it.
+`internal/api/inventory/v1alpha1` defines Manufacturer, DeviceType, Site,
+Facility, Rack, PowerFeed, Cable, DeviceClaim and Device records. The tenth
+inventory CRD, PowerPanel, has a CRD and roles but no Go type. Each
+DeviceClaim is an observational installation claim with typed, immutable
+placement, and Cable records are the only topology authority; no move or
+replacement handover is automated. Records live in the provider project in
+Milo. `config/components/inventory` holds their CRDs, ProtectedResources, and
+the `fleet.datumapis.com-inventory-viewer`, `-editor`, `-manager`, `-importer`
+and `-discoverer` roles. `config/milo` and `config/milo-synthetic` include it;
+`config/inventory` and `config/standalone` install the CRDs only.
 
 Records carry no attribution fields: resource audit logs record who changed a
 record and `metadata.creationTimestamp` records when it was created. CEL requires
 a Device serial or system UUID, or the explicit `identity.unidentified` marker
 with a reason and neither, and keeps a Device's `claimRef` and identity immutable,
 rejects duplicate or ambiguous MACs, and accepts only credential-free `https`
-BMC endpoints. Status is a reserved subresource with no fields and no writer.
+BMC endpoints. Device status has one writer, read-only
+[BMC discovery](../operations/bmc-discovery.md); every other kind's status is
+reserved and has no writer.
 No metal role grants inventory access.
 
-The staff portal plugin's read-only Inventory tab pages through all six kinds,
-shows physical relationships and components. Multiple historical bindings remain ambiguous rather than being
-resolved by edit time. The primary workflow is [manual entry and review](../operations/physical-inventory.md#manually-record-a-small-installation)
+The staff portal plugin's Inventory tab pages through the nine kinds with Go
+types and shows physical relationships and components. Authorized staff can
+also create Facility, Rack, Device, Cable and DeviceClaim records and edit
+their display names; see the [staff inventory UI](staff-inventory-ui.md). Multiple
+historical bindings remain ambiguous rather than being resolved by edit time.
+The primary workflow is [manual entry and review](../operations/physical-inventory.md#manually-record-a-small-installation)
 through the existing Flux writer. Fleet reads no external inventory source; a
 separate writer that copies records in uses the same API and validation. Unit
 tests run API-server validation offline, including pruning of retired fields,

@@ -1,8 +1,8 @@
 # Datum Metal and Fleet
 
 Bare Metal is Datum's customer-facing machine service at `metal.datumapis.com`.
-Fleet manages physical infrastructure at `fleet.datumapis.com`; the intended
-internal handoff API uses `coordination.fleet.datumapis.com`.
+Fleet manages physical infrastructure at `fleet.datumapis.com`; the internal
+handoff API between management and cells uses `coordination.fleet.datumapis.com`.
 
 Fleet manages owned and rented infrastructure. It tracks equipment, allocates
 machines, installs operating systems, and supports managed clusters and node

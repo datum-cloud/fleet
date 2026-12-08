@@ -355,7 +355,7 @@ provider project, names projects as the Servers page does, and needs
 projects, so a project the staff member holds no role in reads Unreadable. A customer
 project's Bare Metal page needs the same, but reads Machines in that project
 alone. The Inventory page needs list access to
-the six physical kinds and observational Sites in `fleet.datumapis.com`, which
+the inventory kinds in `fleet.datumapis.com`, which
 `fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
 access. The Devices list and Device page also read `machinecapacities`,
 `machineallocations` and `machineofferings` in the provider project for each
@@ -645,7 +645,7 @@ and Device type links, which redirect to Catalog; Back and Forward restore
 filters. See the
 [implemented navigation](../../docs/development/staff-inventory-ui.md#inventory-and-catalog-navigation-implemented).
 
-The Inventory page loads all six physical inventory collections with API pagination.
+The Inventory page loads the physical inventory collections with API pagination.
 Counts describe loaded records, not capacity or verified equipment. Unknown
 occupancy, power budgets, and ambiguous bindings stay unknown. Contextual help
 explains these boundaries; there is no report picker, sync, or hardware action.
@@ -672,7 +672,7 @@ while the harness looks right. Such states are restated in the plugin's own
 scoped CSS (`.fleet-switch`), and a production-bundle test checks the Capacity
 page's shipped CSS for them. Inventory-specific CSS is scoped under
 `.fleet-inventory` and shipped with the existing remote. No second app or host
-navigation is introduced. Fixture mode includes all six inventory kinds with
+navigation is introduced. Fixture mode includes inventory records with
 explicitly synthetic identities and no verified state (see [Fixture mode](#fixture-mode)).
 
 - The local harness pins react-router 8.5.3 and shares it with

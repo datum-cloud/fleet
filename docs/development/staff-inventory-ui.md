@@ -385,7 +385,7 @@ Local, uncommitted implementation on `0b6c8977227157575d388a42aac127769258f998`
 (PR95 merged into `feat/manual-inventory-records`). This phase does not publish,
 deploy, change IAM membership, or change inventory ownership.
 The [provider plugin](../../ui/provider/README.md) remains the existing staff-portal
-Module Federation remote. The implemented six-kind API, not the broader
+Module Federation remote. The implemented inventory API, not the broader
 [inventory proposal](../proposals/fleet-management/inventory.md), bounds the UI.
 
 ## Native Pencil comparison
@@ -477,7 +477,7 @@ additive contract and ordinary authorized corrections, including first reports
 on existing Devices. Immutable identity and claim binding remain intact.
 
 The existing `fleet.datumapis.com-inventory-manager` role inherits the viewer and
-adds create/update/patch for six kinds, project-wide. The UI uses
+adds create/update/patch for all ten kinds, project-wide. The UI uses
 SelfSubjectAccessReviews and the signed-in principal's API request, never group
 names or staff membership. The answer that enables a Create or Edit control is
 checked once per kind and verb, shared by every record of that kind, and reused

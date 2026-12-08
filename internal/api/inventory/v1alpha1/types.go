@@ -1,6 +1,8 @@
-// Package v1alpha1 holds the six observational physical inventory kinds in
-// fleet.datumapis.com. A DeviceClaim describes one planned installation by
-// typed placement without accepting it.
+// Package v1alpha1 holds the observational physical inventory kinds in
+// fleet.datumapis.com: Manufacturer, DeviceType, Site, Facility, Rack,
+// PowerFeed, Cable, DeviceClaim and Device. PowerPanel, the tenth inventory
+// CRD in config/components/inventory/crds, has no Go type here. A DeviceClaim
+// describes one planned installation by typed placement without accepting it.
 //
 // All are operator-written records. Registering a Device authorizes no
 // hardware effect and creates or changes no MachineCapacity. Device status has
