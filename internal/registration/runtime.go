@@ -52,8 +52,16 @@ func Authorize(ctx context.Context, project Project, actor authenticationv1.User
 	if err := project.Client.Create(ctx, review); err != nil {
 		return ErrAuthorizationUnavailable
 	}
-	if !review.Status.Allowed || review.Status.Denied || review.Status.EvaluationError != "" {
-		return fmt.Errorf("current %s permission on %s is required", attributes.Verb, attributes.Resource)
+	denied := fmt.Errorf("current %s permission on %s is required", attributes.Verb, attributes.Resource)
+	switch {
+	case review.Status.Denied:
+		return denied
+	case review.Status.EvaluationError != "":
+		// The authorizer could not finish, so the answer says nothing about
+		// the caller. It refuses all the same.
+		return ErrAuthorizationUnavailable
+	case !review.Status.Allowed:
+		return denied
 	}
 	return nil
 }

@@ -96,6 +96,22 @@ func TestAuthorizeSendsTheCallersAttributes(t *testing.T) {
 	if *sent.Spec.ResourceAttributes != attributes || sent.Spec.User != actor.Username || sent.Spec.UID != actor.UID || len(sent.Spec.Groups) != 1 || sent.Spec.Extra["example"][0] != "value" {
 		t.Fatalf("review = %+v", sent.Spec)
 	}
+	for name, status := range map[string]authorizationv1.SubjectAccessReviewStatus{
+		"an evaluation error":              {EvaluationError: "webhook authorizer timed out"},
+		"allowed with an evaluation error": {Allowed: true, EvaluationError: "one authorizer failed"},
+		"denied with an evaluation error":  {Denied: true, EvaluationError: "one authorizer failed"},
+		"not allowed":                      {},
+	} {
+		answered := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{Create: func(_ context.Context, _ client.WithWatch, object client.Object, _ ...client.CreateOption) error {
+			object.(*authorizationv1.SubjectAccessReview).Status = status
+			return nil
+		}}).Build()
+		err := Authorize(context.Background(), Project{Client: answered}, actor, attributes)
+		unavailable := status.EvaluationError != "" && !status.Denied
+		if err == nil || errors.Is(err, ErrAuthorizationUnavailable) != unavailable {
+			t.Fatalf("%s: err = %v, want unavailable %v", name, err, unavailable)
+		}
+	}
 	failing := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
 		return errors.New("connection refused")
 	}}).Build()
