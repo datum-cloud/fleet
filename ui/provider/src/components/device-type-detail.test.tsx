@@ -17,6 +17,9 @@ const heads = (table: HTMLElement) => within(table).getAllByRole('columnheader')
 describe('DeviceType page', () => {
   it('draws the faceplate from the model layout with every port catalog only and nothing cabled', () => {
     show('example-server-1u');
+    expect(screen.getByRole('heading', { name: 'Model component templates' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Devices of this type' })).toHaveAttribute('href', expect.stringContaining('tab=devices'));
+    expect(screen.queryByText('Installed hardware · MachineCapacity')).toBeNull();
     const drawing = screen.getByRole('group', { name: /^Model faceplate\./ });
     expect(within(drawing).getByRole('group', { name: 'Front face' })).toBeInTheDocument();
     expect(within(drawing).getByRole('group', { name: 'Rear face' })).toBeInTheDocument();

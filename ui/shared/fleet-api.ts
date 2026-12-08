@@ -58,6 +58,7 @@ export interface LabelSelector {
 // ---- Observed hardware (MachineCapacity status and Machine allocatedHardware) ----
 
 export interface Hardware {
+  firmware?: { bootMode?: string };
   cpu?: { architecture?: string; model?: string; sockets?: number; cores?: number; threads?: number };
   memory?: { capacity?: string };
   /** Omitted when empty, so an absent list does not prove there are no GPUs. */
@@ -380,6 +381,7 @@ export interface ObservedManager {
 }
 
 export interface ObservedSystem {
+  storage?: { drives?: ObservedDrive[] };
   id: string;
   uuid?: string;
   manufacturer?: string;
@@ -391,6 +393,18 @@ export interface ObservedSystem {
   /** The ComputerSystem.Reset types the BMC advertises, read but never invoked. */
   resetTypes?: string[];
   resetTypesObserved?: boolean;
+}
+
+export interface ObservedDrive {
+  id: string;
+  serialNumber?: string;
+  model?: string;
+  firmware?: string;
+  protocol?: string;
+  mediaType?: string;
+  capacityBytes?: number;
+  encryptionStatus?: string;
+  inVolume?: boolean;
 }
 
 export interface ObservedNetworkInterface {

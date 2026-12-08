@@ -21,10 +21,10 @@ function Url() {
 }
 
 /** The page with capacity already read (seeded), or with every capacity read answering `status`. */
-function show(query: string, status?: number, inventory = fixtureInventory()) {
+function show(query: string, status?: number, inventory = fixtureInventory(), capacities = FIXTURE_INVENTORY_CAPACITIES) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   if (status === undefined) {
-    client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
+    client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], capacities.map(toMachineCapacity));
     client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
     client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
   }
@@ -41,6 +41,56 @@ const url = () => new URLSearchParams(screen.getByTestId('url').textContent ?? '
 
 beforeEach(() => vi.stubGlobal('confirm', vi.fn(() => true)));
 afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('Device installed hardware', () => {
+  const capacity = FIXTURE_INVENTORY_CAPACITIES[0];
+  const route = record(capacity.spec.deviceRef.name);
+  const region = () => screen.getByRole('region', { name: 'Installed hardware · MachineCapacity' });
+
+  it('opens the hardware tab from the header and keeps inventory counts and sources separate', () => {
+    const inventory = structuredClone(fixtureInventory());
+    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === capacity.spec.deviceRef.name)!;
+    device.spec.unmappedMACAddresses = ['00:00:5e:00:53:fe'];
+    const observation = device.status!.discovery!.inventory!;
+    observation.systems![0].storage = { drives: [{ id: 'bay-1', model: 'Example drive', protocol: 'SAS', mediaType: 'SSD', capacityBytes: 123456, firmware: 'EX-1', serialNumber: 'EX-SERIAL', encryptionStatus: 'Encrypted', inVolume: true }] };
+    observation.systems!.push({ id: 'empty', storage: {} }, { id: 'unknown' });
+    show(route, undefined, inventory, [{ ...capacity, status: { hardware: {
+      cpu: { model: 'Example CPU', sockets: 2, cores: 24, threads: 48, architecture: 'amd64' }, memory: { capacity: '128Gi' }, firmware: { bootMode: 'UEFI' },
+      gpus: [{ name: 'gpu-1', vendor: 'Example', model: 'G1', memory: '8Gi' }], disks: [{ name: 'logical-a', capacity: '1Ti', media: 'SSD', interface: 'NVMe' }, { name: 'logical-b' }], interfaces: [{ name: 'net-1', speed: '1Gbps', type: 'Ethernet' }],
+    } } }]);
+    fireEvent.click(screen.getByRole('link', { name: 'Installed hardware & MAC addresses' }));
+    for (const [label, value] of [['Sockets', '2'], ['Total cores', '24'], ['Threads', '48'], ['Memory capacity', '128Gi'], ['Firmware boot mode', 'UEFI']]) {
+      expect(within(region()).getByText(label).nextElementSibling).toHaveTextContent(value);
+    }
+    expect(within(region()).getByRole('heading', { name: 'Capacity disks · 2' })).toBeVisible();
+    expect(within(region()).getByRole('table', { name: 'GPUs' })).toHaveTextContent('gpu-1ExampleG18Gi');
+    expect(within(region()).getByRole('table', { name: 'Capacity interfaces' })).toHaveTextContent('net-1Ethernet1Gbps');
+    expect(region()).not.toHaveTextContent('EX-SERIAL');
+    const drives = screen.getByRole('region', { name: 'Physical drives · BMC discovery' });
+    expect(drives).toHaveTextContent('bay-1EX-SERIALExample driveEX-1SASSSD123,456EncryptedYes');
+    expect(drives).toHaveTextContent('System empty drives · 0None reported');
+    expect(drives).toHaveTextContent('System unknown drivesNot reported');
+    expect(screen.getByText('Recorded MAC addresses without an interface').nextElementSibling).toHaveTextContent('00:00:5e:00:53:fe');
+  });
+
+  it.each([
+    ['multiple', [capacity, { ...capacity, metadata: { ...capacity.metadata, name: 'another-record' } }], 'Multiple capacities'],
+    ['missing UID', [{ ...capacity, metadata: { ...capacity.metadata, annotations: {} } }], 'does not verify'],
+    ['replaced device', [{ ...capacity, metadata: { ...capacity.metadata, annotations: { 'fleet.datumapis.com/registration-device-uid': 'former' } } }], 'does not verify'],
+    ['other namespace', [{ ...capacity, metadata: { ...capacity.metadata, namespace: 'other' } }], 'No matching'],
+    ['unobserved', [{ ...capacity, status: {} }], 'No hardware reported'],
+  ] as const)('does not attribute hardware for %s', (_, capacities, message) => {
+    show(`${route}&tab=hardware`, undefined, fixtureInventory(), [...capacities]);
+    expect(region()).toHaveTextContent(message);
+    expect(region()).not.toHaveTextContent('128Gi');
+  });
+
+  it('reports denied capacity reads without hiding the separate Device observation', async () => {
+    show(`${route}&tab=hardware`, 403);
+    expect(await within(region()).findByText('Permission denied (403)')).toBeVisible();
+    expect(screen.getByRole('table', { name: 'Host NICs' })).toBeVisible();
+  });
+});
 
 describe('Device page: capacity strip', () => {
   it('shows a server in use in the Servers page\'s words: state, pool, Machine and the offering that sells its pool', () => {

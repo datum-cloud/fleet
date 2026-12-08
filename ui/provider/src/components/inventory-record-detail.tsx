@@ -19,7 +19,8 @@ import { DeviceConnections } from './device-connections';
 import type { ComponentHighlight } from './device-faceplate';
 import { FaceplateDrawing, modelDrawingModel } from './faceplate-drawing';
 import { DeviceTable, facilityRackCount, FacilityRacks, FacilityUnrackedEquipment, unrackedCount } from './inventory-location';
-import { FactSection, Facts, RecordSummary, SmallTable, SummaryParts, type FactItem, type RecordIssue, type RecordTab, type SummaryBadge } from './inventory-record-layout';
+import { FactSection, Facts, RecordSummary, SmallTable, SummaryParts, TabLink, type FactItem, type RecordIssue, type RecordTab, type SummaryBadge } from './inventory-record-layout';
+import { InstalledHardware, ObservedDrives } from './device-installed-hardware';
 import { observedDisagrees, type TelemetryContextValue } from '../lib/telemetry';
 import { feedPath } from '../lib/power-paths';
 import { DeviceDrawFact, PowerFeedPath, UPSTREAM_INLINE_LIMIT, upstreamWords } from './power-feed-path';
@@ -125,6 +126,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
       <BmcChip device={device} />
     </dl>
     <DeviceUsage device={device} devices={helpers.entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : [])} />
+    <TabLink tab="hardware">Installed hardware &amp; MAC addresses</TabLink>
   </>;
 
   const shape = catalog?.model.spec.modelShape;
@@ -163,17 +165,19 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
     },
     {
       id: 'hardware', label: 'Hardware & management', content: <>
-        <FactSection title="Hardware">
+        <InstalledHardware device={device} />
+        <ObservedDrives device={device} />
+        <FactSection title="Device identity & network interfaces">
           <Facts items={[
             // The identity table states the recorded model and system UUID once discovery has read a System.
             { label: 'Reported model', value: !compared && catalog && modelLabel(device.spec.identity) },
             { label: 'System UUID', value: !compared && device.spec.identity.systemUUID },
-            { label: 'MAC addresses without an interface', value: device.spec.unmappedMACAddresses?.join(', ') },
+            { label: 'Recorded MAC addresses without an interface', value: device.spec.unmappedMACAddresses?.join(', ') },
           ]} />
           <IdentityComparison device={device} />
           {/* Interfaces that match a component show their MAC in the component table; the NIC comparison lists every spec interface. */}
           {nicsObserved ? <NicComparison device={device} />
-            : !!unplaced.length && <SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={unplaced.map(iface => [iface.name, iface.macAddress ?? 'Not recorded'])} />}
+            : !!unplaced.length && <><h5>Recorded interfaces without chassis components</h5><SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={unplaced.map(iface => [iface.name, iface.macAddress ?? 'Not recorded'])} /></>}
         </FactSection>
         {(device.spec.bmc || device.spec.providerHostRef || observed) && <FactSection title="Management">
           <Facts items={[
@@ -469,7 +473,7 @@ export function deviceTypeDetail(model: PhysicalRecord, helpers: DetailHelpers):
   const tabs: RecordTab[] = [
     { id: 'devices', label: 'Devices', count: inventory.issues?.Device ? '?' : devices.length, content: inventory.issues?.Device ? <p>Device records unavailable.</p> : devices.length ? <DeviceTable devices={devices} inventory={inventory} label="Devices of this type" withFacility={new Set(devices.flatMap(device => { const at = devicePlacement(device, inventory); const facility = at && placementFacility(at.placement, namespace, inventory); return facility ? [facility] : []; })).size > 1} /> : <p className="inventory-muted">No devices of this type.</p> },
   ];
-  return { summary, issues: [], primary: <ModelComponents model={model} href={helpers.href} />, tabs };
+  return { summary, issues: [], primary: <><h3>Model component templates</h3><p>For installed hardware and MAC addresses, open a device in <TabLink tab="devices">Devices of this type</TabLink>.</p><ModelComponents model={model} href={helpers.href} /></>, tabs };
 }
 
 // ---- DeviceClaim ----

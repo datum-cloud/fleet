@@ -840,6 +840,26 @@ in Hardware & management. Once BMC discovery has read the host NICs, a
 recorded MAC that no host NIC reports is amber, with "No host NIC reports
 this MAC address" as its tooltip and accessible text.
 
+**Installed hardware.** The Device header links directly to Hardware & management.
+Capacity inventory comes only from `MachineCapacity.status.hardware`: exactly one
+capacity in the inventory namespace must reference this Device by name and its
+registration annotation must match the Device UID. A missing record or observation,
+unreadable collection, ambiguous reference or unverified incarnation is not an
+empty hardware inventory. The Redfish commissioning collector counts processors as
+sockets and sums their cores; the capacity projector also carries memory capacity,
+disk names and sizes, interface names and speeds, and boot mode when available.
+Threads, GPUs, disk media/bus and interface type are displayed if supplied, not
+inferred. Counts are per reported list, never a combined chassis or disk count.
+
+Read-only BMC discovery separately reports physical drive identities and attributes
+per Redfish System in `Device.status.discovery.inventory`, with the observation's
+own timestamp and endpoint. Missing storage is unknown; a reported empty storage
+collection means zero reported drives. Capacity disk names are not joined to drive
+IDs or serials. Capacity interfaces do not carry MAC addresses. Host NICs, manager
+NICs, recorded interface MACs and unmapped recorded MACs retain their sources.
+DeviceType detail shows model component templates and links to its Devices tab:
+installed hardware is a fact about an individual Device, never inferred from a type.
+
 **Highlight.** Hovering or focusing a row outlines that component in the
 picture, and hovering or focusing a picture port (or hovering a drawn
 module) outlines its row. Both use a `--ring` outline, not colour alone,
@@ -872,7 +892,8 @@ as its tooltip. Its dialog is two columns: Facility | Rack, Position |
 Height, Face | Depth, then Mount, then Observed at | Evidence and the
 reason. Observed at is a date-time picker (see [Form controls](#form-controls-implemented)). Choosing a rack sets its facility; changing the facility clears a
 rack outside it. Hardware & management groups its
-facts into titled sections of label/value rows: **Hardware** (the reported
+facts into the installed hardware and physical drives sections described above,
+**Device identity & network interfaces** (the reported
 model when a catalog model is assigned, system UUID, MAC addresses without
 an interface, and a small table of interfaces that match no component) and
 **Management** (management endpoint and provider host), plus small tables

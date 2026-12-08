@@ -125,13 +125,13 @@ export function NicComparison({ device }: { device: Device }) {
     const names = specNamesFor(device, address);
     return names.length ? <span className="inventory-muted" title={`spec.interfaces records this MAC address on ${names.join(', ')}`}> · {names.join(', ')}</span> : null;
   });
-  const observedTable = nics.length ? <SmallTable label="Host NICs" head={observed.head} rows={observed.rows} /> : <p className="inventory-muted">No host NICs reported</p>;
+  const observedTable = nics.length ? <div><h5>Host interfaces · BMC discovery</h5><SmallTable label="Host NICs" head={observed.head} rows={observed.rows} /></div> : <p className="inventory-muted">No host NICs reported</p>;
   if (!spec.length) return observedTable;
   return <div className="inventory-discovery-pair">
-    <SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={spec.map(iface => [
+    <div><h5>Recorded interfaces without chassis components</h5><SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={spec.map(iface => [
       iface.name,
       iface.macAddress ? <span className="inventory-numeric"><Marked tone={unseen.has(iface.name) ? 'warning' : undefined} reason={unseen.get(iface.name)}>{iface.macAddress}</Marked></span> : <span className="inventory-muted">Not recorded</span>,
-    ])} />
+    ])} /></div>
     {observedTable}
   </div>;
 }
@@ -155,6 +155,6 @@ export function BmcComparison({ device }: { device: Device }) {
   const nicTable = nicRows(nics);
   return <>
     {!!shown.length && <SmallTable label="BMC" head={shown.map(([head]) => head)} rows={rowsFor.map(manager => shown.map(([, value]) => value(manager)))} />}
-    {!!nics.length && <SmallTable label="BMC NICs" head={nicTable.head.map(head => head === 'System' ? 'Manager' : head)} rows={nicTable.rows} />}
+    {!!nics.length && <><h5>Management interfaces · BMC discovery</h5><SmallTable label="BMC NICs" head={nicTable.head.map(head => head === 'System' ? 'Manager' : head)} rows={nicTable.rows} /></>}
   </>;
 }

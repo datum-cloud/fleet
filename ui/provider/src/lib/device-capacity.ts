@@ -145,16 +145,20 @@ export function offeringsFor(capacity: Pick<MachineCapacity, 'namespace' | 'pool
   return offerings.filter(offering => inOfferingPool(capacity, offering) && (!offering.reservedOnly || reserved));
 }
 
+export function useInventoryCapacities(enabled: boolean) {
+  const readCapacities = useInventoryRead(fetchMachineCapacities);
+  return useQuery<MachineCapacity[], ApiError>({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], queryFn: readCapacities, enabled, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
+}
+
 /**
  * Capacity, allocations and offerings for the inventory pages. A denied or
  * failed capacity read is reported, never thrown: the inventory page renders
  * without it.
  */
 export function useDeviceCapacity(enabled: boolean): DeviceCapacityRead {
-  const readCapacities = useInventoryRead(fetchMachineCapacities);
+  const capacities = useInventoryCapacities(enabled);
   const readAllocations = useInventoryRead(allocationRecords);
   const readOfferings = useInventoryRead(fetchMachineOfferings);
-  const capacities = useQuery<MachineCapacity[], ApiError>({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], queryFn: readCapacities, enabled, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
   const backed = enabled && !!capacities.data?.some(capacity => capacity.namespace === INVENTORY_NAMESPACE);
   const allocations = useQuery({ queryKey: [PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], queryFn: readAllocations, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
   const offerings = useQuery<MachineOffering[], ApiError>({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], queryFn: readOfferings, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
