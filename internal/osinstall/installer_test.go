@@ -80,11 +80,13 @@ func TestInstallWritesSeedsAndBootsTheTargetOnly(t *testing.T) {
 	modes := map[string]os.FileMode{
 		"etc/fleet":             0o700 | os.ModeDir,
 		"etc/fleet/report.json": 0o600,
-		"usr/local/libexec/fleet-first-boot-report": 0o755,
-		"etc/systemd/system/" + reportUnitName:      0o644,
-		"var/lib/cloud/seed/nocloud/meta-data":      0o644,
-		"var/lib/cloud/seed/nocloud/user-data":      0o644,
-		"var/lib/cloud/seed/nocloud/network-config": 0o644,
+		"usr/local/libexec/fleet-first-boot-report":     0o755,
+		"etc/systemd/system/" + reportUnitName:          0o644,
+		"var/lib/cloud/seed/nocloud":                    0o700 | os.ModeDir,
+		"var/lib/cloud/seed/nocloud/meta-data":          0o644,
+		"var/lib/cloud/seed/nocloud/user-data":          0o600,
+		"var/lib/cloud/seed/nocloud/network-config":     0o644,
+		"etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg": 0o644,
 	}
 	for name, mode := range modes {
 		info, err := os.Stat(filepath.Join(f.target, name))
@@ -105,6 +107,70 @@ func TestInstallWritesSeedsAndBootsTheTargetOnly(t *testing.T) {
 	}
 	if f.configGets != 1 {
 		t.Fatalf("config fetched %d times", f.configGets)
+	}
+}
+
+// Every installation names its host after the Device when the worker sends
+// a hostname, limits cloud-init to the seed, keeps user-data root-only, and
+// carries the report window's end into report.json when the config has one.
+func TestInstallSeedsHostnameAndDatasource(t *testing.T) {
+	cases := []struct {
+		name         string
+		hostname     string
+		expires      string
+		wantMetaData string
+	}{
+		{"a Device name that is a hostname", "server-example-001", "2026-12-05T13:00:00Z",
+			"instance-id: fleet-" + operation + "\nlocal-hostname: \"server-example-001\"\n"},
+		{"a dotted Device name", "server-example-001.rack-4", "",
+			"instance-id: fleet-" + operation + "\nlocal-hostname: \"server-example-001.rack-4\"\n"},
+		{"no hostname sent", "", "", "instance-id: fleet-" + operation + "\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.config.Hostname = c.hostname
+			f.config.Report.Expires = c.expires
+			if err := f.run(); err != nil {
+				t.Fatalf("install: %v\n%s", err, f.log.String())
+			}
+			if want := []httpsboot.InstallerStatus{{State: httpsboot.InstallerStarted}, {State: httpsboot.InstallerWritten}}; fmt.Sprint(f.statuses) != fmt.Sprint(want) {
+				t.Fatalf("statuses %v; want %v", f.statuses, want)
+			}
+			read := func(name string) (string, os.FileMode) {
+				t.Helper()
+				full := filepath.Join(f.target, name)
+				data, err := os.ReadFile(full)
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(full)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data), info.Mode()
+			}
+			if got, mode := read(seedDir + "/meta-data"); got != c.wantMetaData || mode != 0o644 {
+				t.Errorf("meta-data %q mode %v; want %q mode 0644", got, mode, c.wantMetaData)
+			}
+			if got, mode := read(seedDir + "/user-data"); got != "#cloud-config\n{}\n" || mode != 0o600 {
+				t.Errorf("user-data %q mode %v; want the empty cloud-config, mode 0600", got, mode)
+			}
+			if info, err := os.Stat(filepath.Join(f.target, seedDir)); err != nil || info.Mode() != 0o700|os.ModeDir {
+				t.Errorf("seed directory %v, %v; want mode 0700", info, err)
+			}
+			if got, mode := read("etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg"); got != "datasource_list:\n  - NoCloud\n" || mode != 0o644 {
+				t.Errorf("datasource file %q mode %v; want NoCloud only, mode 0644", got, mode)
+			}
+			raw, _ := read(reportConfigPath)
+			var report map[string]any
+			if err := json.Unmarshal([]byte(raw), &report); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := report["expires"]; c.expires == "" && ok || c.expires != "" && got != c.expires {
+				t.Errorf("report.json expires %v (present %v); want %q", got, ok, c.expires)
+			}
+		})
 	}
 }
 
@@ -272,6 +338,12 @@ func TestConfigRefusalsPostNothingAndWriteNothing(t *testing.T) {
 		{"status on another capability", func(f *fixture) []byte {
 			c := f.config
 			c.Status = &httpsboot.StatusConfig{URL: "https://" + endpointIP + httpsboot.WindowPath(strings.Repeat("d", 64), httpsboot.WindowStatusFile)}
+			data, _ := json.Marshal(c)
+			return data
+		}},
+		{"hostname with a label over 63 characters", func(f *fixture) []byte {
+			c := f.config
+			c.Hostname = strings.Repeat("a", 64)
 			data, _ := json.Marshal(c)
 			return data
 		}},

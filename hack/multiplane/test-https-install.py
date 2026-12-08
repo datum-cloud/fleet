@@ -3,6 +3,7 @@
 cause: a Failed install with another negative's message, or with the right
 message but the wrong evidence, must not pass. Never contacts a cluster."""
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -261,6 +262,189 @@ with tempfile.TemporaryDirectory() as work:
         else:
             failures.append('partition reader accepted a short copy')
 
+# The seed every installation writes: the host named after a Device whose
+# name is a hostname, no host for one whose name is not, the datasource file
+# and the modes.
+LONG_DEVICE = 'server-example-001.' + 'a' * 64
+
+
+def seed(device, **change):
+    meta = 'instance-id: fleet-0123456789abcdef\n'
+    if steps.expected_hostname(device):
+        meta += 'local-hostname: "%s"\n' % device
+    out = {path: {'mode': mode} for path, mode in steps.SEED_MODES.items()}
+    out[steps.SEED_DIR + '/meta-data']['data'] = meta
+    out[steps.DATASOURCE]['data'] = steps.DATASOURCE_CONFIG
+    for path, entry in change.items():
+        out[path] = dict(out[path], **entry)
+    return out
+
+
+check('the disk probe and the steps read the same seed',
+      disk.SEED_DIR == steps.SEED_DIR and disk.DATASOURCE == steps.DATASOURCE and set(disk.SEED_FILES) == set(steps.SEED_MODES)
+      and set(disk.SEED_CONTENT) == {steps.SEED_DIR + '/meta-data', steps.DATASOURCE})
+for device, want in ((steps.DEVICE, steps.DEVICE), ('server-example-001.rack-4', 'server-example-001.rack-4'),
+                     ('a' * 63 + '.' + 'b' * 63, 'a' * 63 + '.' + 'b' * 63), ('a' * 64, None), (LONG_DEVICE, None),
+                     ('Server-01', None), ('-server', None), ('server..01', None), ('', None)):
+    check('the hostname for %r is %r' % (device, want), steps.expected_hostname(device) == want)
+for device in (steps.DEVICE, LONG_DEVICE):
+    check('the seed for %r passes' % device, steps.seed_problems(seed(device), device) == [])
+check('the acceptance Device is a hostname', steps.expected_hostname(steps.DEVICE) == steps.DEVICE)
+check('verify checks the target disk\'s seed against the Device', "seed_files(s, TARGET['uefiDisk'])" in inspect.getsource(steps.verify)
+      and 'seed_problems(seed, DEVICE)' in inspect.getsource(steps.verify))
+meta = steps.SEED_DIR + '/meta-data'
+for name, device, bad in (
+        ('no host for a Device that is a hostname', steps.DEVICE, seed(LONG_DEVICE)),
+        ('a host for a Device that is not a hostname', LONG_DEVICE, seed(LONG_DEVICE, **{meta: {'data': 'instance-id: fleet-0123456789abcdef\nlocal-hostname: "%s"\n' % LONG_DEVICE}})),
+        ('a truncated host for a Device that is not a hostname', LONG_DEVICE, seed(LONG_DEVICE, **{meta: {'data': 'instance-id: fleet-0123456789abcdef\nlocal-hostname: "server-example-001"\n'}})),
+        ('another host', steps.DEVICE, seed(steps.DEVICE, **{meta: {'data': 'instance-id: fleet-0123456789abcdef\nlocal-hostname: "debian"\n'}})),
+        ('an unquoted host', steps.DEVICE, seed(steps.DEVICE, **{meta: {'data': 'instance-id: fleet-0123456789abcdef\nlocal-hostname: %s\n' % steps.DEVICE}})),
+        ('no instance-id', steps.DEVICE, seed(steps.DEVICE, **{meta: {'data': 'local-hostname: "%s"\n' % steps.DEVICE}})),
+        ('empty meta-data', steps.DEVICE, seed(steps.DEVICE, **{meta: {'data': ''}})),
+        ('user-data readable by all', steps.DEVICE, seed(steps.DEVICE, **{steps.SEED_DIR + '/user-data': {'mode': '0644'}})),
+        ('a seed directory others can list', steps.DEVICE, seed(steps.DEVICE, **{steps.SEED_DIR: {'mode': '0755'}})),
+        ('a meta-data mode that changed', steps.DEVICE, seed(steps.DEVICE, **{meta: {'mode': '0600'}})),
+        ('a network-config mode that changed', steps.DEVICE, seed(steps.DEVICE, **{steps.SEED_DIR + '/network-config': {'mode': '0600'}})),
+        ('a datasource file mode that changed', steps.DEVICE, seed(steps.DEVICE, **{steps.DATASOURCE: {'mode': '0600'}})),
+        ('a datasource file with a network source', steps.DEVICE, seed(steps.DEVICE, **{steps.DATASOURCE: {'data': 'datasource_list:\n  - NoCloud\n  - Ec2\n'}})),
+        ('no datasource file', steps.DEVICE, {k: v for k, v in seed(steps.DEVICE).items() if k != steps.DATASOURCE}),
+        ('no Debian root', steps.DEVICE, None)):
+    check('the seed check rejects ' + name, steps.seed_problems(bad, device) != [])
+
+stat_ok = 'Inode: 12   Type: regular    Mode:  0600   Flags: 0x80000\n'
+check('debugfs mode for a file', disk.stat_mode(subprocess.CompletedProcess([], 0, stat_ok, banner), path) == '0600')
+check('debugfs mode for a directory',
+      disk.stat_mode(subprocess.CompletedProcess([], 0, 'Inode: 13   Type: directory    Mode:  0700   Flags: 0x80000\n', banner), path) == '0700')
+for name, result in (('a missing file', subprocess.CompletedProcess([], 0, '', banner + missing)),
+                     ('no mode', subprocess.CompletedProcess([], 0, 'Inode: 12   Type: regular\n', banner)),
+                     ('a lookup error', subprocess.CompletedProcess([], 0, '', banner + path + ': Input/output error while looking up inode\n'))):
+    try:
+        disk.stat_mode(result, path)
+    except RuntimeError:
+        pass
+    else:
+        failures.append('debugfs mode accepted ' + name)
+
+with tempfile.TemporaryDirectory() as work:
+    image = pathlib.Path(work) / 'disk'
+    image.write_bytes(bytes(1080) + b'\x53\xef' + bytes(966))
+    modes = {disk.SEED_DIR: '0700', disk.SEED_DIR + '/meta-data': '0644', disk.SEED_DIR + '/user-data': '0600',
+             disk.SEED_DIR + '/network-config': '0644', disk.DATASOURCE: '0644'}
+
+    def seed_run(cat_error=''):
+        def run(command, **kwargs):
+            if command[0] == 'dd':
+                destination = next(arg[3:] for arg in command if arg.startswith('of='))
+                pathlib.Path(destination).write_bytes(image.read_bytes())
+                return subprocess.CompletedProcess(command, 0, '', '')
+            verb, target = command[3].split(' ', 1)
+            if verb == 'stat':
+                mode = modes.get(target, '0644')
+                return subprocess.CompletedProcess(command, 0, 'Inode: 12   Type: regular    Mode:  %s   Flags: 0x80000\n' % mode, banner)
+            if target == disk.SEED_DIR + '/user-data':
+                failures.append('the seed probe read user-data')
+            return subprocess.CompletedProcess(command, 0, 'content of %s\n' % target, banner + cat_error)
+        return run
+
+    with mock.patch.object(disk.subprocess, 'run', side_effect=seed_run()):
+        got = disk.seed_files(str(image), 0, 2048)
+    check('the seed probe reads each mode', {k: v['mode'] for k, v in got.items()} == modes)
+    check('the seed probe reads only meta-data and the datasource file',
+          {k for k, v in got.items() if 'data' in v} == {disk.SEED_DIR + '/meta-data', disk.DATASOURCE})
+    with mock.patch.object(disk.subprocess, 'run', side_effect=seed_run('read failed\n')):
+        try:
+            disk.seed_files(str(image), 0, 2048)
+        except RuntimeError:
+            pass
+        else:
+            failures.append('the seed probe accepted a failed read')
+
+# The first boot, read from the disk: Fleet's datasource file sorts last,
+# cloud-init ran from NoCloud with no error, and the hostname is the Device's.
+BOOTED = {'cloudCfgD': ['01_debian_cloud.cfg', '05_logging.cfg', '90_dpkg.cfg', '99-fleet-datasource.cfg', 'README'], 'dsIdentifyCfg': False,
+          'datasourceList': {}, 'hostname': steps.DEVICE, 'instanceID': 'fleet-0123456789abcdef',
+          'result': {'datasource': 'DataSourceNoCloud [seed=/var/lib/cloud/seed/nocloud][dsmode=net]', 'errors': 0},
+          'status': {'datasource': 'nocloud', 'stageErrors': {'init-local': 0, 'init': 0, 'modules-config': 0, 'modules-final': 0}, 'recoverableErrors': False}}
+check('a first boot from the seed passes', steps.booted_problems(BOOTED, steps.DEVICE) == [])
+check('a Device that is not a hostname keeps the image\'s hostname', steps.booted_problems(dict(BOOTED, hostname='debian'), LONG_DEVICE) == [])
+for name, bad in (
+        ('a config sorting after the datasource file', dict(BOOTED, cloudCfgD=BOOTED['cloudCfgD'] + ['99_zz.cfg'])),
+        ('no datasource file', dict(BOOTED, cloudCfgD=['90_dpkg.cfg'])),
+        ('no result yet', dict(BOOTED, result=None)),
+        ('another datasource', dict(BOOTED, result={'datasource': 'DataSourceEc2Local', 'errors': 0})),
+        ('cloud-init errors', dict(BOOTED, result=dict(BOOTED['result'], errors=1))),
+        ('a stage error', dict(BOOTED, status=dict(BOOTED['status'], stageErrors=dict(BOOTED['status']['stageErrors'], init=1)))),
+        ('no status', dict(BOOTED, status=None)),
+        ('another instance-id', dict(BOOTED, instanceID='iid-datasource-none')),
+        ('the image\'s hostname', dict(BOOTED, hostname='debian')),
+        ('no Debian root', None)):
+    check('the first-boot check rejects ' + name, steps.booted_problems(bad, steps.DEVICE) != [])
+lines = steps.booted_lines(seed(steps.DEVICE), BOOTED)
+check('verify prints the seed and the image\'s cloud.cfg.d', any(l.startswith('verify: seed: cloud.cfg.d ') and '90_dpkg.cfg' in l for l in lines)
+      and any('local-hostname: "%s"' % steps.DEVICE in l for l in lines) and all(l.startswith('verify: ') for l in lines))
+check('verify prints a state it could not read', len(steps.booted_lines(None, None)) == len(lines))
+check('verify waits for the first boot and checks it', "booted_problems(booted, DEVICE)" in inspect.getsource(steps.verify)
+      and "await_booted(s, TARGET['uefiDisk'])" in inspect.getsource(steps.verify))
+
+with tempfile.TemporaryDirectory() as work:
+    image = pathlib.Path(work) / 'disk'
+    image.write_bytes(bytes(1080) + b'\x53\xef' + bytes(966))
+    files = {'/etc/debian_version': '12\n', '/etc/cloud/cloud.cfg': 'datasource_list: [ NoCloud, None ]\n',
+             '/etc/cloud/cloud.cfg.d/90_dpkg.cfg': '# dpkg\ndatasource_list: [ NoCloud, Ec2 ]\n',
+             disk.DATASOURCE: 'datasource_list:\n  - NoCloud\n', '/etc/hostname': steps.DEVICE + '\n',
+             '/var/lib/cloud/data/instance-id': 'fleet-0123456789abcdef\n',
+             '/var/lib/cloud/data/result.json': '{"v1": {"datasource": "DataSourceNoCloud", "errors": ["secret text"]}}',
+             '/var/lib/cloud/data/status.json': '{"v1": {"datasource": "nocloud", "init": {"errors": []}, "modules-final": {"errors": [], "recoverable_errors": {"WARNING": ["secret"]}}}}'}
+    calls = []
+
+    def booted_run(command, **kwargs):
+        calls.append(command[0])
+        if command[0] == 'dd':
+            destination = next(arg[3:] for arg in command if arg.startswith('of='))
+            pathlib.Path(destination).write_bytes(image.read_bytes())
+            return subprocess.CompletedProcess(command, 0, '', '')
+        if command[0] == 'e2fsck':
+            return subprocess.CompletedProcess(command, 1, '', '')
+        verb, target = command[3].split(' ', 1)
+        if verb == 'ls':
+            return subprocess.CompletedProcess(command, 0, '/2/040755/0/0/./1024/\n/2/040755/0/0/../1024/\n/20/100644/0/0/90_dpkg.cfg/40/\n'
+                                               '/21/100644/0/0/99-fleet-datasource.cfg/30/\n/22/100644/0/0/README/9/\n', banner)
+        if target not in files:
+            return subprocess.CompletedProcess(command, 0, '', banner + target + ': File not found by ext2_lookup \n')
+        if verb == 'stat':
+            return subprocess.CompletedProcess(command, 0, 'Inode: 12   Type: regular    Mode:  0644   Flags: 0x80000\n', banner)
+        return subprocess.CompletedProcess(command, 0, files[target], banner)
+
+    with mock.patch.object(disk.subprocess, 'run', side_effect=booted_run):
+        got = disk.booted_state(str(image), 0, 2048)
+    check('the first-boot probe replays the journal before it reads', calls[:2] == ['dd', 'e2fsck'])
+    check('the first-boot probe lists cloud.cfg.d', got['cloudCfgD'] == ['90_dpkg.cfg', '99-fleet-datasource.cfg', 'README'])
+    check('the first-boot probe records which configs set datasource_list',
+          got['datasourceList'] == {'/etc/cloud/cloud.cfg': ['datasource_list: [ NoCloud, None ]'],
+                                    '/etc/cloud/cloud.cfg.d/90_dpkg.cfg': ['datasource_list: [ NoCloud, Ec2 ]'], disk.DATASOURCE: ['datasource_list:']})
+    check('the first-boot probe reads the hostname and instance-id', got['hostname'] == steps.DEVICE and got['instanceID'] == 'fleet-0123456789abcdef')
+    check('the first-boot probe counts errors without their text',
+          got['result'] == {'datasource': 'DataSourceNoCloud', 'errors': 1} and 'secret' not in json.dumps(got))
+    check('the first-boot probe reads stage errors and notes recoverable errors',
+          got['status'] == {'datasource': 'nocloud', 'stageErrors': {'init': 0, 'modules-final': 0}, 'recoverableErrors': True})
+    check('the first-boot probe notes no ds-identify.cfg', got['dsIdentifyCfg'] is False)
+    del files['/var/lib/cloud/data/result.json']
+    with mock.patch.object(disk.subprocess, 'run', side_effect=booted_run):
+        check('the first-boot probe reports no result before the final stage', disk.booted_state(str(image), 0, 2048)['result'] is None)
+
+    def failed_replay(command, **kwargs):
+        if command[0] == 'e2fsck':
+            return subprocess.CompletedProcess(command, 8, '', 'operational error')
+        return booted_run(command, **kwargs)
+
+    with mock.patch.object(disk.subprocess, 'run', side_effect=failed_replay):
+        try:
+            disk.booted_state(str(image), 0, 2048)
+        except RuntimeError:
+            pass
+        else:
+            failures.append('the first-boot probe read a copy whose journal it could not replay')
+
 with tempfile.TemporaryDirectory() as work:
     state = pathlib.Path(work)
     (state / 'cell-admin.yaml').touch()
@@ -290,7 +474,7 @@ with tempfile.TemporaryDirectory() as work:
         check('preflight records only the failed runtime check', len(missing_tools) == bool(expected_exit))
         runtime_calls = [call.args[1:] for call in runtime.call_args_list]
         check('preflight checks every disk-probe dependency',
-              all('command -v ' + tool in runtime_calls[0][2] for tool in ('python3', 'debugfs', 'dd', 'mkfs.ext4', 'curl')))
+              all('command -v ' + tool in runtime_calls[0][2] for tool in ('python3', 'debugfs', 'e2fsck', 'dd', 'mkfs.ext4', 'curl')))
         probe_calls = [command for command in runtime_calls if command[0] == 'python3']
         check('preflight skips probe only when a tool is missing', len(probe_calls) == (0 if tools_exit else 1))
         if probe_calls:
