@@ -25,8 +25,10 @@ stage: alpha
   - [Where the bytes exist](#where-the-bytes-exist)
   - [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on)
 - [Production readiness review questionnaire](#production-readiness-review-questionnaire)
+- [Accepted trade-offs](#accepted-trade-offs)
 - [Drawbacks](#drawbacks)
 - [Alternatives](#alternatives)
+- [Related ergonomics](#related-ergonomics)
 - [Open design questions](#open-design-questions)
 - [Implementation plan](#implementation-plan)
 - [Infrastructure needed](#infrastructure-needed)
@@ -43,8 +45,11 @@ installs their keys and packages, writes their files and runs their scripts.
 The installation reaches `Succeeded` only when cloud-init finished without
 error.
 
-- The user writes one reusable `BootstrapConfig` and names it, with its
-  digest, on each `DeviceInstallation`.
+- The user writes one reusable `BootstrapConfig`, edits it in place like a
+  ConfigMap, and names it on each `DeviceInstallation`. No digest is needed.
+- At admission Fleet resolves the name to exact content, pins everything
+  after that to its digest, and shows the digest in the installation's
+  status.
 - Fleet carries the bytes unchanged from the API to the installed disk and
   proves, by digest, that the installer wrote exactly what was admitted.
 - Fleet keeps its own boot NIC networking and first-boot report outside the
@@ -67,7 +72,9 @@ its own post-install tooling.
   with no Fleet-specific schema over it.
 - Everything flows through the control plane API. Nothing is configured per
   device or per site.
-- One configuration serves many installations.
+- One configuration serves many installations, and can be edited in place.
+- A request needs only the configuration's name. The status shows exactly
+  what was installed.
 - Treat the configuration as a secret from the API to the disk.
 - A broken or hostile configuration cannot turn a failed install into a
   `Succeeded` one, and cannot reach another operation's data.
@@ -86,7 +93,7 @@ Out of scope for the first version, and deferred:
 - **Binary user-data** such as gzip. User-data is UTF-8 text. A multipart
   document can carry base64 parts.
 - **A per-configuration `use` permission.** See
-  [open question 4](#open-design-questions).
+  [open question 3](#open-design-questions).
 - **Linting user-data** at create time.
 - **Images that are not Debian with cloud-init.** The installer already
   refuses a root with no `/etc/debian_version`.
@@ -174,6 +181,10 @@ plane and the site, and the wrong object for a user to write:
 
 - A staff member installs twenty servers from one configuration that creates
   an admin user, installs an SSH key and joins each server to a cluster.
+- They rotate the SSH key by editing the configuration. Servers installed
+  afterwards get the new key, and an install already running is unaffected.
+- Automation installs only the content a person reviewed, and is refused if
+  the configuration changed since.
 - A staff member reads one installation and sees whether the OS booted and
   whether their configuration applied.
 - A viewer of operations sees which configuration an installation used and
@@ -198,13 +209,15 @@ plane and the site, and the wrong object for a user to write:
 
 ### The API a user sees
 
-The user creates a `BootstrapConfig` in the provider project:
+The user creates a `BootstrapConfig` in the provider project. It behaves like
+a ConfigMap or a Secret: they edit it in place, and the next installation
+picks up the new content.
 
 ```yaml
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: BootstrapConfig
 metadata:
-  name: edge-worker-v1
+  name: edge-worker
   namespace: default
 spec:
   cloudInit:
@@ -228,23 +241,8 @@ spec:
         - systemctl enable --now chrony
 ```
 
-They read back its digest:
-
-```yaml
-status:
-  digest: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
-  salt: 3q2+7wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-  userDataBytes: 412
-  conditions:
-    - type: Ready
-      status: "True"
-      reason: Sealed
-      message: the configuration is sealed and can be named by an installation
-      lastTransitionTime: "2026-12-09T15:00:00Z"
-```
-
-They name it on each installation. Every other field is the staff install's
-existing shape:
+They name it on an installation. A name is all the reference needs. Every
+other field is the staff install's existing shape:
 
 ```yaml
 apiVersion: fleet.datumapis.com/v1alpha1
@@ -271,8 +269,7 @@ spec:
       - name: os
         reference: https://cloud.debian.org/images/cloud/bookworm/<build>/debian-12-generic-amd64-<build>.raw@sha256:<hex>
   bootstrapConfigRef:
-    name: edge-worker-v1
-    digest: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
+    name: edge-worker
   bootInterface: eno1
   targetDisks:
     - serial:S5XXNA0R123456
@@ -280,11 +277,18 @@ spec:
     method: NetworkBoot
 ```
 
-A successful installation reads:
+The installation's status says exactly what was installed. Fleet resolves
+the name once, at admission, and writes what it found:
 
 ```yaml
 status:
   phase: Succeeded
+  resolvedBootstrap:
+    name: edge-worker
+    uid: 6f1d2c3b-4a59-4e68-9f70-8192a3b4c5d6
+    generation: 3
+    digest: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
+    resolvedAt: "2026-12-09T15:04:10Z"
   evidence:
     installerVerifiedBootstrap: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
     firstBoot:
@@ -300,6 +304,9 @@ status:
       reportedAt: "2026-12-09T15:11:40Z"
 ```
 
+`resolvedBootstrap` appears as soon as the installation is admitted, before
+anything is sent to the server.
+
 One whose configuration failed reads:
 
 ```yaml
@@ -309,22 +316,73 @@ status:
   message: the OS is installed and reported its first boot; cloud-init ended with 2 errors; read /var/log/cloud-init.log on the server
 ```
 
-Rules:
+#### Pinning exact content
 
-- **Reference, not inline.** The installation carries a name and a digest.
-  The bytes never enter an operation, its status, custody or a journal.
-- **The digest is required.** It pins the content, so deleting a
-  configuration and creating another under the same name cannot change an
-  installation. It is the same salted digest the sealed store uses.
-- **The digest is computed by the coordinator**, with a salt it generates,
-  over the same encoding `internal/sealed` uses. A user never computes it.
-- **Immutable.** A `BootstrapConfig` spec never changes. A change is a new
-  object under a new name, as with images.
+A caller that wants "this exact content or refuse", such as automation that
+promotes a reviewed configuration, adds the optional digest:
+
+```yaml
+  bootstrapConfigRef:
+    name: edge-worker
+    digest: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
+```
+
+If the configuration's content at admission has another digest, the
+installation ends `Failed` with `BootstrapDigestMismatch` and nothing is
+sent.
+
+Two places give the digest:
+
+- **An earlier installation's `status.resolvedBootstrap.digest`.** Anyone who
+  can read installations can read it. This is the promotion flow: install
+  one server by name, check it, then pin the digest it used for the rest.
+- **The configuration's own status**, for a holder of the author role:
+
+```yaml
+metadata:
+  generation: 3
+status:
+  observedGeneration: 3
+  digest: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
+  salt: 3q2+7wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+  userDataBytes: 412
+  conditions:
+    - type: Ready
+      status: "True"
+      reason: Valid
+      message: the next installation that names this configuration can use it
+      observedGeneration: 3
+      lastTransitionTime: "2026-12-09T15:00:00Z"
+```
+
+The digest is current only when `status.observedGeneration` equals
+`metadata.generation`. After an edit, the status is stale until the
+coordinator's next pass; a reader waits for the two to match.
+
+#### Rules
+
+- **Reference, not inline.** The installation carries a name. The bytes
+  never enter an operation, its status, custody or a journal.
+- **Resolved once, at admission.** The content, its digest, and the
+  configuration's UID and generation are fixed in one step. Everything after
+  admission is pinned to that digest.
+- **Mutable.** An edit changes what the next admitted installation gets. An
+  installation already admitted is unaffected: it holds its own sealed copy.
+- **Same content, same digest.** The coordinator gives each configuration
+  one salt, kept for its lifetime. The digest is
+  `sha256(salt || encoded data)`, in the encoding `internal/sealed` uses, so
+  an edit changes it and reverting the edit restores it. A user never
+  computes it.
+- **Admission does not trust the status.** It computes the digest from the
+  spec it read, so a stale `status.digest` cannot pin the wrong content.
+- **Deleting a configuration** does not affect an admitted installation. A
+  later installation that names it is refused `BootstrapNotFound`. One
+  created again under the same name has a new UID and a new salt, so an old
+  pinned digest never matches it.
 - **Same namespace.** The reference is a local name in the installation's
   namespace, the provider project. There is no cross-project reference.
-- **Reusable.** Any number of installations may name one configuration.
-  Deleting it does not affect an admitted installation, which holds its own
-  sealed copy.
+- **Reusable.** Any number of installations may name one configuration, at
+  whatever content it holds when each is admitted.
 - **`spec.cloudInit` is a union with one member** today, so another format
   can be added without changing this one.
 - **`spec.bootstrap` is unchanged.** It stays the sealed reference only the
@@ -338,14 +396,18 @@ Refused by the API server at create or update of a `BootstrapConfig`:
   minimum-length errors.
 - `spec.cloudInit.userData` longer than 65536 characters: the schema's
   maximum-length error.
-- Any change to `spec`: `a bootstrap config never changes`.
 
-Reported on the `BootstrapConfig` as `Ready=False`:
+Reported on the `BootstrapConfig` as `Ready=False`, for the generation in
+the condition's `observedGeneration`:
 
 | Reason | Message |
 | --- | --- |
 | `BootstrapInvalid` | `userData is <n> bytes; the limit is 65536` |
 | `BootstrapInvalid` | `userData holds too many characters that need escaping` |
+
+An edit can make a configuration that installations already use invalid.
+Admission checks the content itself, so the next installation is refused
+whether or not the condition has caught up.
 
 An installation that cannot use its configuration ends `Failed` with nothing
 sent to the server:
@@ -355,21 +417,27 @@ sent to the server:
 | `ServiceInstallInputs` | coordinator | `a staff installation names a BootstrapConfig, never a sealed payload` |
 | `ServiceInstallInputs` | coordinator | `an installation names a BootstrapConfig or a sealed payload, not both` |
 | `BootstrapUnsupported` | coordinator | `only a staff installation names a BootstrapConfig` |
-| `BootstrapNotFound` | coordinator | `no BootstrapConfig "edge-worker-v1" in this namespace` |
-| `BootstrapInvalid` | coordinator | `BootstrapConfig "edge-worker-v1" is not Ready: <condition message>` |
-| `BootstrapUnavailable` | coordinator | `BootstrapConfig "edge-worker-v1" does not have the pinned digest` |
+| `BootstrapNotFound` | coordinator | `no BootstrapConfig "edge-worker" in this namespace` |
+| `BootstrapInvalid` | coordinator | `BootstrapConfig "edge-worker" is invalid: <one of the two messages above>` |
+| `BootstrapDigestMismatch` | coordinator | `BootstrapConfig "edge-worker" is at sha256:<current>, not the pinned sha256:<pinned>` |
+| `BootstrapUnavailable` | coordinator | `the sealed bootstrap payload cannot be read` |
 | `BootstrapUnsupported` | coordinator | `a site serving the Device cannot receive bootstrap data` |
 | `BootstrapUnsupported` | worker | `this site's installer build takes no bootstrap data` |
 | `InputMismatch` | site | `the bootstrap payload was not delivered` |
 | `InputMismatch` | site | `the bootstrap payload does not match the admitted digest` |
 
+A configuration the coordinator cannot read for a passing reason refuses
+nothing: the installation stays `Pending` and is checked again, as a staff
+installation already does when its allocations cannot be read, until the
+five-minute staff expiry cancels it.
+
 The reasons `BootstrapUnavailable`, `BootstrapUnsupported` and
-`InputMismatch` exist today, with the coordinator's site message in
+`InputMismatch` exist today, with the coordinator's two messages in
 `internal/custody/kinds.go` and both `InputMismatch` messages in
 `internal/site/payload.go`. `BootstrapNotFound` and `BootstrapInvalid` exist
-in `internal/sealed/sealed.go` for the customer path. Every other message is
-new. Failures after the server boots are in
-[Failures and retry](#failures-and-retry).
+in `internal/sealed/sealed.go` for the customer path.
+`BootstrapDigestMismatch` and every other message are new. Failures after
+the server boots are in [Failures and retry](#failures-and-retry).
 
 ### Per-device values and templating
 
@@ -395,26 +463,32 @@ No shipped role lets a person create a `DeviceInstallation`: of the roles in
 `deviceinstallations.create`. This design adds the staff role it needs.
 
 New `ProtectedResource` `fleet.datumapis.com-bootstrapconfig`, parented to
-the Project, with `list`, `get`, `watch`, `create` and `delete`, and no
-`update` or `patch`.
+the Project, with `list`, `get`, `watch`, `create`, `update`, `patch` and
+`delete`.
 
 Roles:
 
-- **`fleet.datumapis.com-bootstrap-config-author`** (new): create, get,
-  list, watch and delete `BootstrapConfig`. Holders can read stored
-  user-data. See [open question 1](#open-design-questions).
+- **`fleet.datumapis.com-bootstrap-config-author`** (new): create, read,
+  edit and delete `BootstrapConfig`. Editing in place needs read, so holders
+  can read stored user-data.
 - **`fleet.datumapis.com-device-installation-operator`** (new): create
-  `DeviceInstallation`, and inherit the operations viewer. It cannot read a
-  `BootstrapConfig`. Its holder gets a name and digest from an author.
+  `DeviceInstallation`, and inherit the operations viewer. It cannot read or
+  list a `BootstrapConfig`; its holder is told the name.
 - **`fleet.datumapis.com-device-coordinator`** (changed): get, list and
   watch `BootstrapConfig`, write its status, and create `SealedPayload`.
 - **`fleet.datumapis.com-device-operations-viewer`** (unchanged): reads
-  installations, so it sees the name and the salted digest, and nothing
-  else.
+  installations, so it sees the name and the resolved salted digest, and
+  nothing else.
 
 Who may attach a configuration: anyone who may create a staff installation in
-the project, for any `BootstrapConfig` in that project whose digest they
-hold. The project is one trust domain in the first version.
+the project, for any `BootstrapConfig` in that project, by name. The project
+is one trust domain in the first version.
+
+Mutability moves authority to the author role. Whoever may edit a
+configuration decides what runs as root on every server later installed by
+that name. Treat the author role as at least as powerful as the installation
+operator role. A caller that must not be affected by another person's edit
+pins the digest.
 
 Existing admission still applies, in order:
 
@@ -433,67 +507,118 @@ reads `SealedPayload`.
 
 Recorded for audit:
 
-- The installation's immutable spec: creator, `serviceRequest.reason`, and
-  the configuration's name and salted digest.
-- Custody's active operation: creator and input digest, which covers the
-  reference.
-- Evidence: the digest the installer verified on disk, and cloud-init's
-  result with an error count. Never error text.
-- API audit logs for `BootstrapConfig`, `SealedPayload` and
-  `MachineAllocationPayload` at metadata level, never request bodies.
+- **The request.** The installation's immutable spec: creator,
+  `serviceRequest.reason`, the configuration's name, and the pinned digest
+  if the caller set one.
+- **What was resolved.** Custody's active operation records the
+  configuration's UID, generation and salted digest in its admission
+  snapshot, with the admission time. The coordinator copies them to
+  `status.resolvedBootstrap`. Custody's record is the authority; the status
+  is its copy.
+- **What reached the disk.** Evidence holds the digest the installer
+  verified on disk, and cloud-init's result with an error count. Never error
+  text.
+- **Who wrote the content.** API audit logs for `BootstrapConfig`,
+  `SealedPayload` and `MachineAllocationPayload`, at metadata level and never
+  with request bodies. The last write to the configuration before
+  `resolvedAt` is the one that produced the resolved generation.
+
+The audit trail identifies the content by digest. It does not keep the
+content: see [Accepted trade-offs](#accepted-trade-offs).
 
 ### The data path
 
-1. **Create.** The author creates a `BootstrapConfig`. The API server
-   applies the schema and stores it.
-2. **Seal.** The coordinator generates a 32-byte salt, encodes the user-data
-   as `internal/sealed` does, and writes `status.salt`, `status.digest` and
-   `Ready`. The digest is `sha256(salt || encoded data)`.
+1. **Write.** The author creates or edits a `BootstrapConfig`. The API
+   server applies the schema and stores it.
+2. **Report.** On each pass the coordinator gives a configuration without a
+   salt a random 32-byte one, once, in `status.salt`. For each generation it
+   then writes `status.digest`, `status.observedGeneration` and `Ready`.
+   This status is for readers; admission does not depend on it.
 3. **Request.** A staff member creates the `DeviceInstallation` with the
-   name and digest.
-4. **Admit.** The coordinator reads the configuration through to the API
-   server and recomputes the digest from the stored salt and spec.
-   **Digest check 1:** it must equal the pinned digest. It then creates a
-   `SealedPayload` for the operation with the same salt, data and digest,
-   named `sealed.Name(operation, digest)`, and only then updates custody.
-   Custody's input digest covers the reference.
-5. **Deliver.** The courier reads the `SealedPayload`. **Digest check 2**
-   (`internal/delivery/delivery.go`). It hands the payload to the site
-   beside the assignment, never inside it. The site derives the payload's
-   name and digest from the admitted inputs, not from the transport.
-6. **Receive.** The site runner reads the payload. **Digest check 3**
-   (`Payload.Matches` in `internal/site/payload.go`), before anything is
-   sent.
+   configuration's name, and a digest only if they want to pin.
+4. **Admit.** One step fixes the content:
+   1. The coordinator reads the configuration once, through to the API
+      server. That one object, with its spec, salt, UID and generation, is
+      the snapshot. The coordinator does not read it again for this
+      admission.
+   2. If it has no salt yet, the coordinator writes one and admits on a
+      later pass.
+   3. It validates the user-data and computes
+      `sha256(salt || encoded data)`. If the reference pins a digest, the
+      two must be equal, or the installation is refused
+      `BootstrapDigestMismatch`.
+   4. It creates the operation's `SealedPayload` from the snapshot, named
+      `sealed.Name(operation, digest)`.
+   5. It updates custody. That one write admits the operation and records
+      the digest, UID and generation in the admission snapshot. It is the
+      commit point.
+5. **Deliver.** The courier reads the `SealedPayload` and recomputes its
+   digest. **Check 1** (`internal/delivery/delivery.go`). It hands the
+   payload to the site beside the assignment, never inside it. The
+   assignment carries custody's snapshot, and the site takes the payload's
+   name and digest from that, not from the transport.
+6. **Receive.** The site runner reads the payload and recomputes its digest.
+   **Check 2** (`Payload.Matches` in `internal/site/payload.go`), before
+   anything is sent.
 7. **Open the window.** The worker adds `bootstrap` (digest, salt, data) to
    the installer config in the window open request. The window record it
    keeps in the site store holds the digest only. The endpoint recomputes
-   the digest, **digest check 4**, and refuses the open with 400 on a
-   mismatch.
+   the digest, **check 3**, and refuses the open with 400 on a mismatch.
 8. **Fetch.** The server boots the installer, which fetches `config.json`
    once over HTTPS with the pinned boot root. The endpoint drops its copy as
    it serves it.
 9. **Verify.** The installer recomputes the digest from the salt and data.
-   **Digest check 5**, before the image is downloaded or any disk is
-   opened for writing.
+   **Check 4**, before the image is downloaded or any disk is opened for
+   writing.
 10. **Write.** The installer writes the image as today, mounts the root,
     confirms cloud-init is present, and writes the seed.
 11. **Read back.** The installer unmounts the root, mounts it read-only and
-    compares `user-data` on disk with what it holds. **Digest check 6.** It
-    posts `written` with the salted digest, and powers off.
-12. **Gate the disk boot.** The worker powers the disk on only if the
-    installer's status carries exactly the admitted digest.
-13. **First boot.** cloud-init reads the seed. The Fleet unit posts the
+    compares `user-data` on disk with what it holds. **Check 5.** It posts
+    `written` with the salted digest, and powers off. The worker powers the
+    disk on only if that status carries exactly the admitted digest.
+12. **First boot.** cloud-init reads the seed. The Fleet unit posts the
     first-boot report as today.
-14. **Result.** The Fleet unit waits for cloud-init to finish and posts the
+13. **Result.** The Fleet unit waits for cloud-init to finish and posts the
     bootstrap result.
-15. **Finish.** The worker returns evidence and closes the window. Custody
+14. **Finish.** The worker returns evidence and closes the window. Custody
     accepts `Succeeded` only if `installerVerifiedBootstrap` equals the
-    pinned digest and the result is `done`. **Digest check 7.**
-16. **Clean up.** The site deletes its payload when the result is stored
+    digest in its own admission snapshot and the result is `done`.
+    **Check 6.**
+15. **Clean up.** The site deletes its payload when the result is stored
     (`dropPayload` in `internal/site/payload.go`). The coordinator's sweep
-    deletes the `SealedPayload`, and the hub its transport copy.
+    deletes the `SealedPayload`, and the hub its transport copy. No copy of
+    the installed content remains in Fleet.
 
-Contract changes this needs, all in `internal/httpsboot/install_contract.go`:
+#### An edit that races an admission
+
+- **The admitted content is the object read in step 4.1.** An edit stored
+  before that read is included. An edit stored after it is not, and waits
+  for the next installation.
+- **Nothing is read twice,** so the digest, the sealed copy and the recorded
+  generation always describe the same bytes.
+- **The custody write decides.** If it fails, nothing was admitted. The next
+  pass starts again from a fresh read and may resolve newer content, under a
+  new payload name. The earlier copy is named by no admitted operation and
+  is swept.
+- **The user can always tell which side of the edit they got:**
+  `status.resolvedBootstrap.generation` and `digest` say so. A caller that
+  cannot accept either answer pins the digest.
+
+#### Why the pin is in custody and not the spec
+
+An operation's spec is immutable and written by the requester, who no longer
+knows the digest. Today the site trusts a sealed reference because it comes
+from the admitted inputs (`Assignment.Sealed` in `internal/site/payload.go`).
+The resolved digest is instead recorded where the coordinator records what
+admission saw: the Device snapshot's bounded `extra` fields
+(`SnapshotExtra` in `internal/custody/registry.go`), which the assignment
+already carries to the site (`Assignment.Snapshot` in
+`internal/site/runner.go`). Custody's input digest still covers the spec,
+which holds the name and any pinned digest.
+
+#### Changes this needs
+
+In the frozen contract, `internal/httpsboot/install_contract.go`:
 
 - `InstallConfig.bootstrap`, with the limits for a config that carries one
   raised from 8 KiB to 192 KiB and for the open request from 16 KiB to
@@ -507,14 +632,20 @@ Contract changes this needs, all in `internal/httpsboot/install_contract.go`:
 The decoders are strict, so an older installer, endpoint or worker refuses a
 newer peer before any BMC write, as with earlier contract changes.
 
-Control-plane changes:
+In the control plane:
 
 - `SealedPayload.spec.allocationName` becomes optional.
-- The sweep (`unneeded` in `internal/sealed/sealed.go`) treats an operation
-  whose `bootstrapConfigRef` derives the payload's name as naming it. Today
-  it compares only `spec.bootstrap.ref` and would delete the copy.
-- `Assignment.Sealed()` derives the sealed reference from
-  `bootstrapConfigRef` and the operation name.
+- The installation kind's `SnapshotExtra` records the resolved digest, UID
+  and generation, and `OperationStatus` gains `resolvedBootstrap`.
+- `Assignment.Sealed()` derives the sealed reference from the snapshot's
+  digest and the operation name when the inputs name a `BootstrapConfig`.
+- The sweep (`unneeded` in `internal/sealed/sealed.go`) keeps a payload
+  whose operation is not yet admitted, or whose admitted digest derives the
+  payload's name. Today it compares only `spec.bootstrap.ref` and would
+  delete the copy.
+- The evidence check in `internal/custody/kinds.go` compares
+  `installerVerifiedBootstrap` with the snapshot's digest. Today it reads
+  only `spec.bootstrap.digest`.
 - `fixtureSeeds` on the hub and the cell becomes a deployment setting. See
   [Infrastructure needed](#infrastructure-needed).
 
@@ -555,9 +686,11 @@ Retry:
 - **A finished installation is never retried in place.** The user creates a
   new one. It gets a new name, a new sealed copy and a new `instance-id`,
   and may name the same `BootstrapConfig`.
-- **Admission is idempotent.** A coordinator that crashed after creating the
-  sealed copy finds it under the derived name and verifies it. A copy whose
-  operation was never admitted is swept.
+- **Admission commits once.** A coordinator that crashed after creating the
+  sealed copy and before the custody write starts again from a fresh read of
+  the configuration. If the content is unchanged it finds the same copy
+  under the same derived name and verifies it. If it changed, it writes a
+  new copy and the old one is swept.
 - **Delivery repeats safely.** The courier sends the same payload under the
   same derived name on every pass.
 - **The config is single use.** The installer retries the fetch only when no
@@ -623,7 +756,7 @@ What Fleet cannot prevent, and how it ends:
 
 | Place | Form | Who can read | Until |
 | --- | --- | --- | --- |
-| `BootstrapConfig` in the provider project | Plain, in the API store | Author role, coordinator | The author deletes it |
+| `BootstrapConfig` in the provider project | Plain, in the API store | Author role, coordinator | The author edits or deletes it; no earlier content is kept |
 | `SealedPayload` in the provider project | Plain, with its salt | Coordinator only | The operation ends and the sweep runs |
 | `MachineAllocationPayload` on the hub, and the Karmada Work that wraps it | Plain | Hub and Karmada identities | The coordinator answers the result |
 | `MachineAllocationPayload` on the cell | Plain | The site, by name only | The hub's copy is deleted |
@@ -636,7 +769,7 @@ What Fleet cannot prevent, and how it ends:
 
 - **Encrypted today:** every hop in transit. Nothing at rest; that is listed
   as not implemented in `docs/development/machine-images.md` and is a gate
-  for real secrets. See [open question 2](#open-design-questions).
+  for real secrets. See [open question 1](#open-design-questions).
 - **Never stored outside the table:** the bytes, the salt, or an unsalted
   hash. Not in an operation, custody, an assignment, a handoff, the site
   store or journal, a window status, an event, a delivery record or
@@ -649,7 +782,7 @@ What Fleet cannot prevent, and how it ends:
   them. A user who wants them gone deletes them from `runcmd`.
 - **Trust that remains:** the boot endpoint holds the plain bytes and relays
   the installer's status, as it already does for the image digest and the
-  report token. The pinned digest protects every hop before it.
+  report token. The admitted digest protects every hop before it.
 
 ### cloud-init behaviour this design relies on
 
@@ -690,15 +823,39 @@ enabled:
 
 ### How are failures recovered?
 
-- Fix the configuration under a new name and create a new installation.
+- Edit the configuration and create a new installation.
 - A server left running after `BootstrapFailed` can be repaired by hand or
   reinstalled.
 
 ### What must upgrades preserve?
 
 - The endpoint, the site and the installer move together, as today.
-- A `BootstrapConfig` digest never changes once written. A change to the
-  sealed encoding needs a new digest scheme, not a recomputation.
+- A configuration keeps its salt, and equal content keeps its digest. A
+  change to the sealed encoding changes every digest and breaks every pin,
+  so it needs a new digest scheme, not a recomputation.
+- An installation admitted before an upgrade keeps the digest custody
+  recorded for it.
+
+## Accepted trade-offs
+
+These follow from decisions already made and are not open.
+
+- **Fleet does not keep what it installed.** The per-installation sealed
+  copy is deleted when the installation ends. After a configuration is
+  edited or deleted, an older installation's status still shows the digest,
+  UID and generation it used, and those bytes can no longer be retrieved
+  from Fleet. Someone who needs the old content keeps it in their own
+  version control; the digest lets a holder of the configuration's salt check
+  which revision was installed, for as long as the configuration exists.
+- **The same name can install different content on different days.** That is
+  what editing in place means. The installation's status records which
+  content it got, and a caller who needs one exact content pins the digest.
+- **An author's edit reaches other people's later installations.** The
+  author role carries that authority.
+- **Authors can read every configuration in the project.** Editing in place
+  needs read.
+- **A digest cannot be compared across configurations.** Each has its own
+  salt, and one created again under an old name gets a new one.
 
 ## Drawbacks
 
@@ -707,7 +864,8 @@ enabled:
 - `Succeeded` now waits for cloud-init, so a long package install can use
   up the 60-minute deadline.
 - `done` does not prove every key applied on older cloud-init.
-- Config authors can read every configuration in the project.
+- The content pin lives in custody's snapshot, not in the operation's spec,
+  so the site reads the sealed reference from a second place.
 
 ## Alternatives
 
@@ -722,54 +880,92 @@ enabled:
 - **A config drive partition.** Rejected for now. The installer writes a
   fixed, digest-pinned raw image and checks the partition table for
   collisions; adding a partition changes what was verified and needs a
-  filesystem tool in the installer. The seed directory already works on the
-  proven path. It becomes useful for images whose root is not writable ext4.
+  filesystem tool in the installer. The seed directory is already what the
+  installer writes. A config drive becomes useful for images whose root is
+  not writable ext4.
 - **Serve a network datasource from the boot endpoint after first boot.**
   Rejected. The endpoint would hold the bytes across the reboot instead of
   until the config is served, a restart would boot the server unconfigured,
   and the installed OS would depend on the endpoint and on working network
   before it has any configuration.
+- **An immutable configuration with a required digest.** This design's first
+  draft. Rejected by the product owner: every change needed a new name and
+  every request a digest lookup, for a guarantee most callers do not need.
+  The optional digest keeps it for those who do.
+- **Keep the per-installation copy, or a history of revisions, for audit.**
+  Rejected. It would keep secrets at rest for as long as the installation
+  record lives, in a store with no encryption at rest yet.
+- **Read the configuration at delivery instead of copying it at admission.**
+  Rejected. With a mutable object the site could receive content newer than
+  what was admitted, and deleting the configuration would break an
+  installation in flight.
+- **Trust `status.digest` at admission.** Rejected. It lags an edit, so an
+  installation could be pinned to the digest of content it did not get.
+- **A fresh salt for every edit or every installation.** Rejected. A pinned
+  digest could then never match, and equal content would not show as equal.
+- **Put the resolved digest in the operation's spec.** Rejected. The spec is
+  the requester's immutable request; a webhook that rewrote it would need to
+  read the configuration, and only the coordinator may.
 - **A Kubernetes Secret as the user's object,** as the customer path uses.
   Rejected for staff. Milo grants per kind, never per namespace, so a role
   that reads this Secret in the provider project reads every Secret there.
 - **Let the user create the `SealedPayload`.** Rejected. Its name needs the
   operation's generated name, it requires an allocation, and it is swept
   with its operation.
-- **A write-only configuration with a client-computed digest.** Rejected for
-  the first version. The author could not read status, list what exists or
-  get the digest without reproducing the server's encoding.
-- **Pin by UID instead of digest.** Rejected. The site could not verify the
-  bytes it receives against the admitted inputs.
 - **An unsalted `sha256` of the user-data.** Rejected. The digest is visible
   to every viewer and would let them test guesses of a low-entropy secret
   offline.
 - **Fleet-side templating.** Rejected. Rendered bytes would differ per
-  device, so no stored digest could prove what reached the disk. cloud-init
-  already templates.
+  device, so no admitted digest could prove what reached the disk.
+  cloud-init already templates.
 - **One report, sent after cloud-init finishes.** Rejected. A configuration
   that powers off or breaks the network would look the same as an OS that
   never booted.
 - **Deliver Fleet's report through vendor-data.** Rejected. User-data can
   disable vendor-data.
 
+## Related ergonomics
+
+This design does not change `spec.image.digest`. The same question applies
+to it, and the recommendation is a follow-up.
+
+- **What it is today.** The digest of the installer's `SHA256SUMS`. The
+  worker accepts exactly one value, its own build's, and refuses any other
+  with "the installation names installer ... and this site's build boots
+  ..." (`internal/site/redfishwork/httpsinstall.go`). The requester looks it
+  up for every build.
+- **Recommendation: resolve it at admission too, and keep it as an optional
+  pin.** The requester is not choosing anything: only one value can succeed.
+  Requiring it is a lookup per build, and it fails good requests whenever a
+  site rolls between the lookup and the install. A caller who wants "the
+  build I tested or refuse" keeps the pin.
+- **What the follow-up needs.** The coordinator does not know a site's
+  build today; only the site and the endpoint do. Each site would publish
+  its installer digest, admission would snapshot it as it will the bootstrap
+  digest, and the status would show the resolved value.
+- **Not the OS image.** The `os` download's `@sha256` digest stays required.
+  It names content on a public mirror, and the digest is the only thing the
+  installer trusts about it.
+
 ## Open design questions
 
 Each needs a product or security decision. The recommendation follows.
 
-1. **May config authors read back stored user-data?** Recommend yes for the
-   first version, with authoring a separate role from installing. If
-   security requires write-only, add a readable receipt kind that carries
-   only the digest and conditions.
-2. **Is encryption at rest required before real secrets are used?**
+1. **Is encryption at rest required before real secrets are used?**
    Recommend yes, on the provider project, the hub and the cell, with audit
    logging at metadata level. Staging validation with synthetic user-data
    may run before it.
-3. **Should a failed or unconfirmed cloud-init run end the installation
+2. **Should a failed or unconfirmed cloud-init run end the installation
    `Failed`?** Recommend yes. The repository's rule is that an uncertain
    result is not readiness, and the evidence still shows the OS booted.
-4. **Is a per-configuration `use` permission needed?** Recommend no for the
-   first version: one provider project is one trust domain. Add it together
-   with the image-use check, which is also not implemented.
+3. **Is a per-configuration `use` permission needed?** By-name references
+   make any configuration in the project usable by any installation
+   operator. Recommend no for the first version: one provider project is
+   one trust domain. Add it together with the image-use check, which is also
+   not implemented.
+4. **Should some environments require the pinned digest?** Recommend no in
+   the API. An environment that wants reviewed content only can enforce it
+   in the automation that creates installations.
 5. **Should users supply `network-config`?** Recommend no. Route network
    intent through the host networking enhancement, and leave scripts in
    user-data as the escape hatch.
@@ -784,21 +980,24 @@ Each needs a product or security decision. The recommendation follows.
    store.
 9. **Should a warning from cloud-init fail the installation?** Recommend no.
    Add a create-time lint for cloud-config later.
-10. **Who holds the new staff installation role in staging and production?**
-    Recommend naming the groups before the role ships.
+10. **Who holds the author and staff installation roles in staging and
+    production?** Recommend naming the groups before the roles ship.
 
 ## Implementation plan
 
 Each step is one reviewable change. Steps 1 to 8 ship dark: the worker and
 custody keep refusing until step 9.
 
-1. **`BootstrapConfig` kind, protected resource and roles.** CRD, the two
-   new roles, the coordinator's new permissions, the extended role test.
-   *Staging:* an author creates one; an update is refused; a viewer token
-   and an installation operator token get 403 on read.
-2. **Coordinator seals configurations.** Salt, digest, `Ready`, the size
-   conditions. *Staging:* create a valid and an oversized configuration and
-   read both statuses.
+1. **`BootstrapConfig` kind, protected resource and roles.** A mutable CRD
+   with a status subresource, the two new roles, the coordinator's new
+   permissions, the extended role test. *Staging:* an author creates and
+   edits one; a viewer token and an installation operator token get 403 on
+   read.
+2. **Coordinator reports on configurations.** The one-time salt, and per
+   generation the digest, `observedGeneration` and `Ready`. *Staging:*
+   create a configuration, edit it and read a new digest at the new
+   generation; revert it and read the first digest again; make it oversized
+   and read `Ready=False`.
 3. **Contract.** The `bootstrap` config field, the installer status field,
    the result route, limits and redaction, as types and validators only,
    with the contract document. *Staging:* none; unit tests.
@@ -812,29 +1011,42 @@ custody keep refusing until step 9.
 6. **Boot endpoint.** Accept and serve the larger config, recompute the
    digest, take the result, show it in the window status. *Staging:* deploy
    the endpoint; an install with no configuration still succeeds.
-7. **Site worker.** Accept `bootstrapConfigRef`, attach the payload at the
-   open, gate the disk boot on the installer's digest, wait for the result,
-   return evidence, declare the new reasons. *Staging:* the simulated
-   acceptance end to end with a fixture payload.
-8. **Custody and the sealed store.** The spec field, the admission checks,
-   the sealed copy, the sweep rule, optional `allocationName`, the evidence
-   proof. *Staging:* an installation with a configuration is refused
-   `BootstrapUnsupported`, and no `SealedPayload` remains afterwards.
+7. **Site worker.** Accept `bootstrapConfigRef`, read the sealed reference
+   from the snapshot, attach the payload at the open, gate the disk boot on
+   the installer's digest, wait for the result, return evidence, declare the
+   new reasons. *Staging:* the simulated acceptance end to end with a
+   fixture payload.
+8. **Custody and the sealed store.** The spec field with its optional
+   digest, resolution at admission, the snapshot fields and
+   `status.resolvedBootstrap`, the sealed copy, the sweep rule, optional
+   `allocationName`, the evidence proof. Tests cover an edit between the
+   read and the custody write, a failed custody write followed by an edit,
+   and a delete after admission. *Staging:* an installation by name shows
+   `resolvedBootstrap` and is refused `BootstrapUnsupported`; one with a
+   wrong pin is refused `BootstrapDigestMismatch`; no `SealedPayload`
+   remains after either.
 9. **Carry payloads to the hardware cell.** Replace `fixtureSeeds` with a
    hub and cell setting, on in staging only. *Staging:* a synthetic
    configuration reaches the site; the payload objects are gone once the
    installation ends.
 10. **Hardware validation in the Dallas staging lab,** on the two MSI
     CX171-S4056 servers with the Debian 12 generic image:
-    - Positive: a user, a key, a package, a file and a `runcmd`; SSH in with
-      the key; the hostname is the Device's name; the result is `done`.
+    - Positive, by name only: a user, a key, a package, a file and a
+      `runcmd`; SSH in with the key; the hostname is the Device's name; the
+      result is `done`; the status shows the resolved digest and generation.
     - One configuration on both servers, with a Jinja hostname line.
+    - Edit the configuration, install again, and see the new generation and
+      digest on the new installation and the old ones unchanged on the
+      first.
+    - Edit the configuration while an installation is in flight: the server
+      gets the content its status names.
+    - Pin the first installation's digest after the edit:
+      `BootstrapDigestMismatch`, nothing sent.
+    - Delete the configuration after admission: the install completes.
     - Invalid YAML, and record what cloud-init reports.
     - `runcmd` that exits non-zero: `BootstrapFailed`.
     - `power_state` power off: `BootstrapUnconfirmed`, with `firstBoot`.
     - `bootcmd` that takes the boot NIC down: no first-boot report.
-    - The configuration deleted after admission: the install completes.
-    - A wrong pinned digest: `BootstrapUnavailable`, nothing sent.
     - Each item under
       [cloud-init behaviour this design relies on](#cloud-init-behaviour-this-design-relies-on).
 11. **Documents.** Update the HTTPS install operations guide, the install
