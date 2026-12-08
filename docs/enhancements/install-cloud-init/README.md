@@ -1698,6 +1698,14 @@ Settled by the product owner. Each is reflected in the sections above.
     in the deploying environment's repository. Both start with one member,
     so the production separation is not yet in effect. See
     [Who holds the roles](#who-holds-the-roles).
+12. **A configuration that reboots before cloud-init ends is reported
+    `BootstrapUnconfirmed`.** `package_reboot_if_required` and a `reboot`
+    in a script restart the server part way through. Fleet reports that as
+    `interrupted` and will not report `done` for a run it did not see
+    whole. The server is installed and running either way. Adding up counts
+    across boots was considered and refused: it still misses a module
+    running at the moment of the reboot. A reboot as the last step, with
+    `power_state`, is supported and succeeds.
 
 ## Accepted trade-offs
 
@@ -1727,8 +1735,7 @@ These follow from decisions already made and are not open.
 - **cloud-init runs once and is then switched off.** Nothing in user-data
   runs on a later boot.
 - **A configuration that reboots before cloud-init ends cannot succeed.** It
-  ends `BootstrapUnconfirmed`; see
-  [Open design questions](#open-design-questions).
+  ends `BootstrapUnconfirmed`; see [Decisions](#decisions).
 - **A digest cannot be compared across Secrets.** Each has its own salt, and
   one created again under an old name gets a new one.
 
@@ -1887,22 +1894,8 @@ Recommended follow-up, in its own change:
 
 ## Open design questions
 
-One, raised by this revision. The rest are recorded under
+None. Each question raised during review is recorded under
 [Decisions](#decisions).
-
-1. **Should a configuration that reboots part way through cloud-init be
-   able to succeed?** `package_reboot_if_required` and a `reboot` in a
-   script restart the server before cloud-init ends. The design reports
-   that as `interrupted` and ends the installation `BootstrapUnconfirmed`,
-   because what cloud-init recorded before the reboot may be lost and Fleet
-   will not report `done` for a run it did not see whole. The server is
-   installed and running either way.
-   - **The other choice.** Add up counts across boots, which needs the
-     unit to save cloud-init's partial status as it is stopped, and still
-     misses a module that was running at that moment.
-   - **Recommendation: keep `BootstrapUnconfirmed`** for the first version
-     and say so to users. A reboot as the last step, with `power_state`, is
-     supported and succeeds.
 
 ## Implementation plan
 
