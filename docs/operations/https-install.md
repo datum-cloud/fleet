@@ -92,10 +92,15 @@ applied setting and the HTTP boot option 5 minutes 51 seconds after the
 power on.
 
 **The installed OS may begin to boot before the power off.** The firmware
-goes on to boot the disk once the setting applies, and the worker forces the
-server off at its next poll, so the OS on the disk may run for a few
-seconds. An install overwrites that disk. A burn-in does not, and the forced
-power off is what a power cut at boot does to that OS.
+goes on to boot once the setting applies, and the worker forces the server
+off at its next poll, so the OS on the disk may run for a few seconds. When
+the setting never applies, the OS runs for up to the full 10-minute wait
+before the forced power off. An install overwrites that disk. A burn-in
+does not, and the forced power off is what a power cut does to that OS.
+
+**The power on follows the server's own boot order.** With no override, a
+server whose boot order puts a network entry first may boot whatever the
+site's network serves it during the wait, not the disk.
 
 The worker forces the server off rather than asking it to shut down: an OS
 a few seconds into its boot rarely answers, and a graceful request would add
@@ -112,7 +117,9 @@ When the 10 minutes end without the firmware ready, the worker forces the
 server off and fails the install, saying what the BMC showed:
 
 - the BIOS reported nothing to the BMC, the setting still pending: the
-  current attributes and their ETag never changed;
+  current attributes and their ETag never changed. When the BMC serves no
+  ETag, or the first read came only after a failed one or a restart, the
+  message says Fleet could not tell whether the BIOS reported;
 - the BIOS reported, and the setting stayed pending or reads another value;
 - the setting reads applied, and no HTTP boot option is listed for the boot
   NIC;
@@ -127,6 +134,12 @@ a failure or a restart after the write leaves it, is found as the only
 pending change, with exactly the setting's enabled value. The worker sends
 no second write and goes on to the power on. Any other pending BIOS change
 refuses the preparation.
+
+**A setting that never applies is tried again on every operation.** Each
+failure leaves the write pending, and the next install or burn-in adopts it,
+powers the server on and waits the full 10 minutes again. Nothing caps the
+retries; a person turns the setting on by hand, or stops sending operations
+to the Device.
 
 The worker finds the setting by what the BMC's BIOS attribute registry says
 about it, never by a vendor's attribute name. Exactly one attribute may
@@ -163,7 +176,9 @@ override, so a site restart or a newer operation leaves at most a server
 that is on, with the write pending or applied. The next install or burn-in
 adopts a pending write, powers a running server off the normal way, and
 powers it on again only if the boot options and the BIOS still show it
-needs to.
+needs to. A resumed worker reads the boot settings again before its first
+power change, and stops, sending nothing, if they are not the ones the plan
+read, as when a person has booted the server into firmware setup.
 
 ### Preparing the server
 
@@ -282,7 +297,11 @@ root and the System. It has sent no write:
   sha256:… and this site's build boots sha256:…`;
 - the BMC reports no power state, or the server is powered on and the BMC
   offers neither `GracefulShutdown` nor `ForceOff`;
-- a boot override or an HTTP boot URI is already pending;
+- a boot override or an HTTP boot URI is already pending. That includes a
+  `BiosSetup` target in any state, armed or already consumed by a boot into
+  firmware setup: clear it by hand by setting `BootSourceOverrideEnabled` to
+  `Disabled` and `BootSourceOverrideTarget` to `None`, with the `If-Match` of
+  a fresh read of the System;
 - the system cannot be armed in UEFI mode or does not offer `UefiHttp`. The
   BMC's `BootSourceOverrideMode` is the override's mode: `Legacy` refuses,
   `UEFI` passes, and no mode passes only when the BMC lists `UEFI` in
@@ -343,13 +362,18 @@ whose outcome the worker could not see is named as "may have".
   nothing.
 
 A failure while the worker prepares the firmware, before the window opens,
-forces off a server the preparation powered on. The setting and the root are
-not undone. The message names the setting, what the worker did and what it
+reads the power of a server the preparation powered on and forces it off if
+it reads on. The message says whether it read off, was powered off again,
+or could not be read and may still be on. A server the worker did not power
+on is left as it is. The setting and the root are not undone. The message names the setting, what the worker did and what it
 may have done, for example that it may have turned the setting on when the
 BMC's answer to the write was lost. A BMC that refuses the write with a 4xx
 changed nothing, and the message says so. A worker superseded by a newer
 operation for the Device sends nothing more, and the next install or burn-in
-powers the server off the normal way if it is still on.
+powers the server off the normal way if it is still on. **A worker stopped
+from outside, by a site shutdown or a newer operation, skips this undo**: a
+server it powered on may stay on, with its OS running, until the next
+operation for the Device powers it off. Only a passed deadline runs it.
 
 A firmware preparation that succeeded and an install that then fails for
 another reason, such as a window the endpoint refuses, leaves the setting on

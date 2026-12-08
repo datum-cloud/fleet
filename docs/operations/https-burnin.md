@@ -188,8 +188,15 @@ taken a boot certificate yet, the worker prepares the firmware first, with
 `netburnin-` steps that match an
 [install's](https-install.md#preparing-the-firmware), and leaves the setting
 on. They power the server on once with no boot override, so the OS on its
-disk may begin to boot for a few seconds before the worker forces it off; a
-burn-in does not overwrite that disk. Those steps take from 17 minutes 35
+disk may begin to boot for a few seconds before the worker forces it off,
+and for up to the full 10-minute wait when the setting never applies; a
+burn-in does not overwrite that disk. The power on follows the server's own
+boot order, so one that puts a network entry first may boot whatever the
+site's network serves it. A setting that never applies is tried again, with
+another power on and 10-minute wait, by every later operation; nothing caps
+the retries. A worker stopped from outside, by a site shutdown or a newer
+operation, skips the undo, so a server it powered on may stay on until the
+next operation for the Device powers it off. Those steps take from 17 minutes 35
 seconds to 25 minutes 30 seconds at their bound, counting preparing the
 server, and the deadline does not grow for them, so the worker refuses,
 with nothing sent, a run whose deadline no longer leaves them, the run and
