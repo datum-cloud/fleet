@@ -7,7 +7,7 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import type { List, ObjectMeta } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllProvider } from './api';
-import type { CapacityTone, ConsumerRef } from './capacity-state';
+import type { CapacityTone, ConsumerRef, PlannedStateView } from './capacity-state';
 import { useInventoryRead } from './inventory-read';
 
 const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
@@ -238,4 +238,13 @@ export function useServerStatuses(enabled = true): UseQueryResult<RawServerStatu
 /** Why a summary is missing, from the read's own state. */
 export function missingFrom(read: Pick<UseQueryResult<unknown, unknown>, 'data' | 'error'>): MissingSummary {
   return read.error ? 'unreadable' : read.data ? 'none' : 'pending';
+}
+
+/**
+ * The state a row of a planned slot shows. A planned slot has no Device and
+ * no ServerStatus: its badge is the slot's own state (plannedState), in the
+ * Planned stage, and no health to read.
+ */
+export function plannedRowState(view: PlannedStateView): ServerStateView {
+  return { stageLabel: STAGE_LABEL.Planned, health: 'Unknown', label: view.label, tone: view.tone, reason: view.reason, ...(view.next && { next: view.next }), raw: view.raw ? [view.raw] : [] };
 }

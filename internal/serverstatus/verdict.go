@@ -3,10 +3,11 @@
 // the Device, its MachineCapacity and that capacity's Prepared, Healthy and
 // Available conditions, the Device's custody, the MachineAllocations that name
 // the server, and its reservation. It is the server-side port of the staff
-// UI's verdict code (ui/provider/src/lib/capacity-state.ts, discoveryCause in
-// device-discovery.ts and deviceUsage in device-capacity.ts): the same
-// conditions are read in the same order, so a server reads the same here as
-// on the Servers page, folded into the nine lifecycle stages.
+// UI's former verdict code (capacityState, discoveryCause and deviceUsage,
+// removed from ui/provider when the pages switched to this summary): the same
+// conditions are read in the same order, so a server read the same here as
+// on the Servers page, folded into the nine lifecycle stages. The staff UI
+// now shows this summary as written.
 //
 // The verdict is advisory. The allocator, the coordinator and admission keep
 // deciding from live inputs and never read a ServerStatus.

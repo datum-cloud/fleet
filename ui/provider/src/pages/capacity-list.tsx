@@ -2,15 +2,14 @@ import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { CreateCapacityDialog } from '../components/create-capacity-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
-import { CapacityTable, CapacityToolbar, filterCapacities, NOT_CAPACITY_LABEL, noDeviceLinkReason, PLANNED_LABEL, type CapacityFilters, type CapacityTableRow, type SlotPlace } from '../components/capacity-table';
+import { CapacityTable, CapacityToolbar, filterCapacities, NOT_CAPACITY_LABEL, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow, type SlotPlace } from '../components/capacity-table';
 import { AttachServerDialog, MarkCapacityDialog } from '../components/planned-capacity-dialogs';
 import { ResultNote, useResult } from '../components/result-note';
 import { useServerActions } from '../components/server-actions';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
-import { CAPACITY_STATE_LABEL, capacityState } from '../lib/capacity-state';
+import { PLANNED_STATE_LABEL, plannedState } from '../lib/capacity-state';
 import { notCapacity, registrationSteps } from '../lib/device-capacity';
-import { discoveryCause } from '../lib/device-discovery';
 import { capacityLabel, displayLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
@@ -19,10 +18,11 @@ import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, slotPlace, useCapacityDevices, useCapacitySlots, useHardwareModels, useProjectLabels, withBinding, type SlotRecords } from '../lib/reservation';
 import { joinServers } from '../lib/server-list';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
+import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, type MissingSummary, type RawServerStatus } from '../lib/server-status';
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
-const FILTER_KEYS = ['q', 'project', 'pool', 'state', 'server'] as const;
+const FILTER_KEYS = ['q', 'project', 'pool', 'stage', 'health', 'planned', 'server'] as const;
 
 export default function CapacityList() {
   const { data: all, isLoading, error, refetch } = useMachineCapacities();
@@ -30,7 +30,7 @@ export default function CapacityList() {
   // link here with the namespace and pool their selector names.
   const [params, setParams] = useSearchParams();
   const namespace = params.get('namespace') ?? undefined;
-  const filters: CapacityFilters = { search: params.get('q') ?? '', project: params.get('project') ?? '', pool: params.get('pool') ?? '', state: params.get('state') ?? '', server: params.get('server') ?? '' };
+  const filters: CapacityFilters = { search: params.get('q') ?? '', project: params.get('project') ?? '', pool: params.get('pool') ?? '', stage: params.get('stage') ?? '', health: params.get('health') ?? '', planned: params.get('planned') ?? '', server: params.get('server') ?? '' };
   const setFilters = useCallback(
     (next: Partial<CapacityFilters>) =>
       setParams(
@@ -58,6 +58,10 @@ export default function CapacityList() {
   const assignments = useOfferingAssignments();
   const profiles = useMachineProfiles();
   const bound = useMemo(() => capacities?.map((capacity) => withBinding(capacity, allocations.data)), [capacities, allocations.data]);
+  // Each server's stage, health, reason and next step are Fleet's summary, read as written.
+  const summaries = useServerStatuses(!!capacities);
+  const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
+  const missing = missingFrom(summaries);
   // One row per physical server: the Devices that are servers, each joined to
   // its sale record, then sale records no listed Device backs. Rows are named
   // by their Device and projects by their organization; until those reads
@@ -77,18 +81,23 @@ export default function CapacityList() {
   const projectMachines = useProjectsMachines(allocations.data ? unbound : []);
   const rows = useMemo(
     () =>
-      bound && joinServers(bound, serverDevices, slotRecords?.claims, namespace ? undefined : modelsRead.types).map(({ device: listed, capacity, extra, slot, arrived }): CapacityTableRow => {
+      bound && joinServers(bound, serverDevices, slotRecords?.claims, namespace ? undefined : modelsRead.types).map(({ device: listed, capacity, slot, arrived }): CapacityTableRow => {
         if (!capacity && slot) return plannedSlotRow(slot, slotRecords);
-        if (!capacity) return unregisteredRow(listed!, serverDevices ?? []);
+        // A Device's summary is named after it; Fleet reports more than one sale record for it there too.
+        const summary = (listed && summaryForDevice(summaryIndex, listed)) || (capacity && summaryForCapacity(summaryIndex, capacity));
+        if (!capacity) return unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel);
         const device = listed ?? (capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined);
         const place: SlotPlace | undefined = slot && { claim: slot, ...slotPlace(slot, slotRecords) };
-        const state = extra
-          ? { key: 'unknown' as const, label: CAPACITY_STATE_LABEL.unknown, tone: 'attention' as const, reason: `${extra.length + 1} sale records name this Device: ${[capacity, ...extra].map((item) => item.name).join(', ')}.`, raw: '' }
-          : capacityState(capacity, { projectLabel, discovery: device && discoveryCause(device) });
+        // A planned capacity has no Device, so no summary: its Delivered condition is its state. An attached one is its Device's summary.
+        const plannedView = capacity.planned ? plannedState(capacity) : undefined;
+        const served = serverState(summary, { missing, projectLabel });
+        // A second server recorded at an attached server's slot: the state stands, with Fleet's message.
+        const contested = !capacity.planned && capacity.delivered?.reason === 'SlotContested' && capacity.delivered.message;
+        const state = plannedView ? plannedRowState(plannedView) : contested ? { ...served, reason: `${served.reason} ${contested}` } : served;
         // A planned server has no Device yet: nothing to link, and nothing missing.
         const noLink = capacity.planned ? undefined : noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
         const label = place ? displayLabel(place.claim) : capacityLabel(capacity, device);
-        const actions = capacityActions(capacity, state);
+        const actions = capacityActions(capacity, state, plannedView);
         if (actions.attach && !actions.attach.reason && arrived?.length !== 1) actions.attach = { reason: !devicesRead.loaded ? 'Devices could not be read.' : arrived?.length ? 'More than one server is recorded at this slot.' : 'The arrived server is not listed yet.' };
         const fix = capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined;
         const fixOffering = fix && stepOffering(fix);
@@ -100,6 +109,7 @@ export default function CapacityList() {
           machineProjectLabel: capacity.machineProject && projectLabel(capacity.machineProject),
           state,
           actions,
+          ...(plannedView && { plannedView }),
           ...(place && { slot: place }),
           ...(arrived && { arrived }),
           fix,
@@ -108,9 +118,9 @@ export default function CapacityList() {
           usableTarget: capacity.reservedFor && capacity.location && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
         };
       }),
-    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data]
+    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing]
   );
-  const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.state, filters.server]);
+  const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.stage, filters.health, filters.planned, filters.server]);
   // Hardware models say which Devices and planned slots are servers; until they are read, none of those is known not to be.
   const modelsUnread = !namespace && modelsRead.failed;
   const isEmpty = !isLoading && !error && !!rows && rows.length === 0 && (!!namespace || ((devicesRead.loaded || devicesRead.failed) && (!!slotsRead.records || slotsRead.failed) && !!modelsRead.types));
@@ -130,7 +140,7 @@ export default function CapacityList() {
   );
   // Clear remounts the search box, so it drops any text not yet applied.
   const [clears, setClears] = useState(0);
-  const clear = () => { setClears((count) => count + 1); setFilters({ search: '', project: '', pool: '', state: '', server: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>); };
+  const clear = () => { setClears((count) => count + 1); setFilters({ search: '', project: '', pool: '', stage: '', health: '', planned: '', server: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>); };
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
 
   return (
@@ -192,13 +202,15 @@ export default function CapacityList() {
 }
 
 /**
- * A server Device with no sale record: named by its Device, in the Devices
- * list's own state ("No sale record") with what stands between it and
- * registration, and no row action until it is registered.
+ * A server Device with no sale record: named by its Device, with the Devices
+ * list's own badge ("No sale record") and what stands between it and
+ * registration, its stage from Fleet's summary when one was written, and no
+ * row action until it is registered.
  */
-function unregisteredRow(device: Device, listed: Device[]): CapacityTableRow {
+function unregisteredRow(device: Device, listed: Device[], summary: RawServerStatus | undefined, missing: MissingSummary, projectLabel: (project: string) => string): CapacityTableRow {
   const usage = notCapacity(registrationSteps(device, listed));
   const unknown = { state: 'Unknown' as const };
+  const state = serverState(summary, { missing, projectLabel });
   return {
     name: device.metadata.name,
     namespace: device.metadata.namespace,
@@ -210,7 +222,7 @@ function unregisteredRow(device: Device, listed: Device[]): CapacityTableRow {
     available: unknown,
     label: displayLabel(device),
     saleRecord: false,
-    state: { key: 'not-capacity', label: NOT_CAPACITY_LABEL, tone: 'neutral', reason: usage.reason ?? usage.label, next: usage.next, raw: '' },
+    state: { ...state, label: NOT_CAPACITY_LABEL, tone: 'neutral', reason: usage.reason ?? usage.label, next: usage.next, raw: [] },
     actions: {},
     deviceLink: { linked: true },
   };
@@ -223,6 +235,7 @@ function unregisteredRow(device: Device, listed: Device[]): CapacityTableRow {
 function plannedSlotRow(claim: DeviceClaim, records: SlotRecords | undefined): CapacityTableRow {
   const unknown = { state: 'Unknown' as const };
   const place = slotPlace(claim, records);
+  const plannedView: CapacityTableRow['plannedView'] = { key: 'planned', label: PLANNED_STATE_LABEL.planned, tone: 'neutral', reason: 'A planned slot with no server recorded.', next: 'Mark as capacity', raw: '' };
   return {
     name: claim.metadata.name,
     namespace: claim.metadata.namespace,
@@ -235,7 +248,8 @@ function plannedSlotRow(claim: DeviceClaim, records: SlotRecords | undefined): C
     label: displayLabel(claim),
     saleRecord: false,
     slot: { claim, ...place },
-    state: { key: 'planned', label: PLANNED_LABEL, tone: 'neutral', reason: 'A planned slot with no server recorded.', next: 'Mark as capacity', raw: '' },
+    plannedView,
+    state: plannedRowState(plannedView),
     actions: claim.metadata.deletionTimestamp ? {} : { mark: {} },
     deviceLink: { linked: true },
   };

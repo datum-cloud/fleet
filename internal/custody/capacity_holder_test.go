@@ -9,9 +9,10 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 )
 
-// The provider staff UI names what holds a server from this message when it
-// has no allocation record for it (ui/provider/src/lib/capacity-state.ts,
-// holderOf). Changing the wording breaks that reading, so it is pinned here.
+// The server status projector names what holds a server from this message
+// when it has not read the server's custody (internal/serverstatus,
+// heldMessage), as the staff UI once did. Changing the wording breaks that
+// reading, so it is pinned here.
 func TestCapacityHeldMessageNamesHolder(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "plan", UID: "plan-uid", Generation: 1}}

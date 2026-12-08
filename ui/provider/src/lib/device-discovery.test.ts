@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Device, ObservedSystem } from '../../../shared/fleet-api';
-import { bmcChip, comparedSystem, discoveryCause, discoveryStale, conditionChips, identityRows, keyApproval, linkState, powerWord, shortFingerprint, specNamesFor, staleReason, tlsExpiry, unobservedMacs } from './device-discovery';
+import { bmcChip, comparedSystem, discoveryStale, conditionChips, identityRows, keyApproval, linkState, powerWord, shortFingerprint, specNamesFor, staleReason, tlsExpiry, unobservedMacs } from './device-discovery';
 
 const NOW = Date.parse('2026-06-01T00:00:00Z');
 const DAY = 86_400_000;
@@ -52,14 +52,6 @@ describe('discovery currency, by the rule Fleet applies to capacity', () => {
     expect(discoveryStale(device({ conditions: ok, ...moved }), NOW)?.reason).toBe('Discovery has not recorded the BMC key at the current endpoint.');
     const old = { ...cond('IdentityMatched', 'True', 'Matched'), observedGeneration: 1 };
     expect(discoveryStale({ ...device({ conditions: [old], ...current() }), metadata: { name: 'example-host', generation: 2 } }, NOW)?.label).toBe('Identity not checked');
-  });
-
-  it('says the failure first, then the staleness, then that the Device is current and Fleet has not caught up', () => {
-    expect(discoveryCause(device({ conditions: [cond('Reachable', 'False', 'ConnectFailed')] }), NOW).label).toBe('BMC unreachable');
-    expect(discoveryCause(device({ conditions: ok, ...current('2026-05-31T21:00:00Z') }), NOW).next).toBe('Retry discovery');
-    const caughtUp = discoveryCause(device({ conditions: ok, ...current('2026-05-31T23:58:00Z') }), NOW);
-    expect(caughtUp.reason).toBe("The Device's hardware read is current (2 min ago), but Fleet's health check still reports it old.");
-    expect(caughtUp.next).toBeUndefined();
   });
 });
 

@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { activeCustomers, bindingPhase, capacityActions, projectLabel, ReservationError, reserveCapacity, reserveWithOffering, withBinding } from './reservation';
 import { fixtureCapacities } from './fixtures';
 import { ApiError } from './api';
-import { capacityState } from './capacity-state';
+import { stateOf } from '../test/server-status';
 import { PROVIDER_PROJECT } from './api';
 import { FIXTURE_CAPACITIES } from './fixtures';
 import { toMachineCapacity } from '../types';
+import type { PlannedStateKey } from './capacity-state';
 
 describe('capacity reservation view', () => {
   const consumer = {
@@ -119,37 +120,39 @@ describe('capacity reservation view', () => {
 });
 
 describe('capacityActions', () => {
-  const T = (reason: string) => ({ state: 'True' as const, reason });
-  const F = (reason: string, message?: string) => ({ state: 'False' as const, reason, message });
-  const ready = { allocationPolicy: 'Enabled', location: 'example-location', prepared: T('Commissioned'), healthy: T('EvidenceCurrent'), available: T('Available') };
-  const held = { ...ready, available: F('Held', 'the holder is Allocation') };
-  type Input = Parameters<typeof capacityState>[0] & { reservedFor?: string; machine?: string; machineProject?: string; registrationProtected?: boolean; machineReservedOnly?: boolean; reclaimOnRelease?: boolean };
-  const actions = (capacity: Input) => capacityActions(capacity, capacityState(capacity));
+  const ready = { location: 'example-location' };
+  const offered = stateOf({ stage: 'Offered' });
+  const inUse = stateOf({ stage: 'InUse', heldBy: { type: 'Customer', allocationPhase: 'Active' } });
+  const held = ready;
+  type Input = Parameters<typeof capacityActions>[0];
+  const actions = (capacity: Partial<Input>, state = offered) => capacityActions(capacity as Input, state);
 
-  it('offers Reserve only on an available server', () => {
+  it('offers Reserve only on a server Fleet reads Offered and OK', () => {
     expect(actions(ready)).toEqual({ reserve: {}, delete: {} });
-    // Only the blocking clause: the state's reason is in its own popover.
-    expect(actions({ ...ready, allocationPolicy: 'Disabled' }).reserve?.reason).toBe('Not for sale');
+    // Only the blocking clause: the summary's reason is in its own popover.
+    expect(actions(ready, stateOf({ stage: 'Qualified' })).reserve?.reason).toBe('Qualified');
   });
 
   it.each([
-    ['unhealthy', { ...ready, healthy: F('DiscoveryNotCurrent'), available: F('NotHealthy') }, 'Unhealthy'],
-    ['not ready', { ...ready, prepared: F('NotCommissioned'), healthy: F('NotPrepared'), available: F('NotHealthy') }, 'Not ready'],
-    ['retired', { ...ready, available: F('DeviceNotActive') }, 'Not active'],
-  ])('lists Reserve disabled on a server that is %s, with the blocking clause only', (_, capacity, why) => {
-    expect(actions(capacity).reserve?.reason).toBe(why);
+    ['needing action', stateOf({ stage: 'Qualified', health: 'NeedsAction' }), 'Qualified · Needs action'],
+    ['offered with unknown health', stateOf({ stage: 'Offered', health: 'Unknown' }), 'Offered · Unknown'],
+    ['retired', stateOf({ stage: 'Retired' }), 'Retired'],
+  ])('lists Reserve disabled on a server %s, with the blocking clause only', (_, state, why) => {
+    expect(actions(ready, state).reserve?.reason).toBe(why);
   });
 
-  it('disables Reserve and Delete while a Machine holds the server', () => {
-    const result = actions({ ...held, machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project-a' });
+  it('disables Reserve and Delete while a Machine holds the server, or Fleet is working on it', () => {
+    const result = actions({ ...held, machine: 'example-db', machinePhase: 'Active' }, inUse);
     expect(result.reserve?.reason).toBe('In use');
     expect(result.delete?.reason).toBe('A Machine uses it');
-    expect(actions({ ...held, machine: 'example-db', machinePhase: 'Releasing' }).delete?.reason).toBe('Being wiped');
-    expect(actions({ ...held, machine: 'example-db', machinePhase: 'Pending' }).delete?.reason).toBe('Being allocated');
+    expect(actions(held, stateOf({ stage: 'Releasing' })).delete?.reason).toBe('Being wiped');
+    expect(actions(held, stateOf({ stage: 'InUse', heldBy: { type: 'Customer', allocationPhase: 'Pending' } })).delete?.reason).toBe('Being allocated');
+    expect(actions(held, stateOf({ stage: 'Qualified', heldBy: { type: 'Service' } })).delete?.reason).toBe('Fleet is working on it');
+    expect(actions(held, stateOf({ stage: 'Qualified', operation: { kind: 'DeviceCommissioning', name: 'c-1' } })).delete?.reason).toBe('Fleet is working on it');
   });
 
   it('offers Take server back only on an unreserved server still running an Active Machine a reservation bound', () => {
-    const left = { ...held, machine: 'example-db', machinePhase: 'Active' as const, machineProject: 'example-project-a', machineReservedOnly: true };
+    const left = { ...held, machine: 'example-db', machinePhase: 'Active' as const, machineReservedOnly: true };
     expect(actions(left).takeBack).toEqual({});
     expect(actions({ ...left, reservedFor: 'example-project-a' }).takeBack).toBeUndefined();
     expect(actions({ ...left, machineReservedOnly: false }).takeBack).toBeUndefined();
@@ -162,16 +165,16 @@ describe('capacityActions', () => {
 
   it('offers Edit and Release on any reserved server, also while a Machine uses it', () => {
     expect(actions({ ...ready, reservedFor: 'example-project-b' })).toEqual({ change: {}, release: {}, delete: {} });
-    const busy = actions({ ...held, reservedFor: 'example-project-b', machine: 'example-db', machinePhase: 'Active', machineProject: 'example-project-b' });
+    const busy = actions({ ...held, reservedFor: 'example-project-b', machine: 'example-db', machinePhase: 'Active' }, inUse);
     expect(busy.change).toEqual({});
     expect(busy.release).toEqual({});
     expect(busy.reserve).toBeUndefined();
   });
 
   it('offers Set Location on a server without one, whose Reserve says why it is unavailable', () => {
-    const unplaced = actions({ ...ready, location: undefined });
+    const unplaced = actions({ ...ready, location: undefined }, stateOf({ stage: 'Qualified', health: 'NeedsAction' }));
     expect(unplaced.setLocation).toEqual({});
-    expect(unplaced.reserve?.reason).toBe('Needs location');
+    expect(unplaced.reserve?.reason).toBe('Qualified · Needs action');
     expect(actions(ready).setLocation).toBeUndefined();
     expect(actions({ ...ready, location: undefined, deleting: true }).setLocation).toBeUndefined();
   });
@@ -230,15 +233,17 @@ describe('reserveWithOffering', () => {
 
 describe('a planned capacity\'s actions', () => {
   const planned = { planned: true, registrationProtected: true, location: 'example-location' } as const;
-  const view = (key: Parameters<typeof capacityActions>[1]['key'], reason = 'r') => ({ key, label: key, reason });
+  const stage = { stageLabel: 'Planned', health: 'Unknown' as const, label: 'x' };
+  const view = (key: PlannedStateKey, reason = 'r') => ({ state: stage, planned: { key, reason } });
+  const act = (capacity: Parameters<typeof capacityActions>[0], v: ReturnType<typeof view>) => capacityActions(capacity, v.state, v.planned);
 
   it('reserves whatever its delivery says, attaches only an arrived server, and lists Attach disabled with the reason on a mismatch', () => {
-    expect(capacityActions(planned, view('awaiting-delivery'))).toEqual({ reserve: {} });
-    expect(capacityActions(planned, view('unknown'))).toEqual({ reserve: {} });
-    expect(capacityActions(planned, view('arrived'))).toEqual({ reserve: {}, attach: {} });
-    expect(capacityActions(planned, view('mismatch', 'the Device at the slot is another model'))).toEqual({ reserve: {}, attach: { reason: 'the Device at the slot is another model' } });
-    expect(capacityActions({ ...planned, reservedFor: 'example-project' }, view('arrived'))).toEqual({ change: {}, release: {}, attach: {} });
+    expect(act(planned, view('awaiting-delivery'))).toEqual({ reserve: {} });
+    expect(act(planned, view('unknown'))).toEqual({ reserve: {} });
+    expect(act(planned, view('arrived'))).toEqual({ reserve: {}, attach: {} });
+    expect(act(planned, view('mismatch', 'the Device at the slot is another model'))).toEqual({ reserve: {}, attach: { reason: 'the Device at the slot is another model' } });
+    expect(act({ ...planned, reservedFor: 'example-project' }, view('arrived'))).toEqual({ change: {}, release: {}, attach: {} });
     // An installed server still needs to be Available to be reserved, and is never attached.
-    expect(capacityActions({ ...planned, planned: undefined }, view('arrived'))).toEqual({ reserve: { reason: 'arrived' } });
+    expect(act({ ...planned, planned: undefined }, view('arrived'))).toEqual({ reserve: { reason: 'x' } });
   });
 });
