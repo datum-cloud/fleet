@@ -79,8 +79,9 @@ spec:
         && has(audit.responseObject.spec)
         && has(audit.objectRef.name)
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        created machine {{ link(audit.objectRef.name, audit.objectRef) }} in {{
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} created machine
+        {{ link(audit.objectRef.name, audit.objectRef) }} in {{
         audit.responseObject.spec.locationRef.name }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -96,9 +97,10 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && has(audit.objectRef.name)
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        created machine {{ link(audit.objectRef.name, audit.objectRef) }}{{
-        type(audit.requestObject) == map && has(audit.requestObject.metadata)
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} created machine {{
+        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
         in audit.requestObject.metadata.annotations ? ': ' +
@@ -113,9 +115,10 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.metadata)
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added machine {{ link(audit.responseObject.metadata.name, audit.responseObject)
-        }}{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} added machine {{
+        link(audit.responseObject.metadata.name, audit.responseObject) }}{{
+        type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
         in audit.requestObject.metadata.annotations ? ': ' +
@@ -128,8 +131,8 @@ spec:
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        deleted machine {{ audit.objectRef.name }}
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} deleted machine {{ audit.objectRef.name }}
 
     # Fleet's own writes, such as finalizers, are not described.
     - name: update

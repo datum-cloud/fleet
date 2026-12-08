@@ -41,8 +41,9 @@ spec:
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
         && has(audit.responseObject.spec.authority.serviceRequest)
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        started {{ link('an install run', audit.responseObject) }} on server {{
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} started
+        {{ link('an install run', audit.responseObject) }} on server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
         'name': audit.responseObject.spec.deviceRef.name, 'uid':
@@ -58,8 +59,9 @@ spec:
         && has(audit.responseObject.metadata.labels)
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        started {{ link('an install run', audit.responseObject) }} on server {{
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} started
+        {{ link('an install run', audit.responseObject) }} on server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
         'name': audit.responseObject.spec.deviceRef.name, 'uid':
@@ -74,8 +76,9 @@ spec:
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        requested an install run{{ has(audit.objectRef.name)
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} requested an install
+        run{{ has(audit.objectRef.name)
         ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}
 
     - name: delete
@@ -84,8 +87,9 @@ spec:
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        deleted install run {{ audit.objectRef.name }}
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} deleted install run
+        {{ audit.objectRef.name }}
 
     # The custody coordinator writes status once per phase; only the final phase
     # is described.

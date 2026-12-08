@@ -12,6 +12,7 @@ it holds the sentences the proposal promises.
 import json
 
 ALICE = "alice@example.com"
+FLEET_DOMAIN_PERSON = "eve@fleet.datumapis.com"
 REASON = "Synthetic change for the test"
 NS = "default"
 
@@ -110,6 +111,14 @@ def t(name, kind, a, rule=None, summary=None, no_match=False):
         refused = dict(a, responseStatus={"code": 422},
                        responseObject={"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422})
         tests.append({"name": f"{name}, refused", "policy": policy_name(kind), "audit": refused, "exp_no_match": True})
+        # A person whose address is in Fleet's domain is still a person, not
+        # Fleet: only system identities read as Fleet.
+        user = a["user"]["username"]
+        shown_as = "Fleet" if user.startswith("system:") and user.endswith("@fleet.datumapis.com") else user
+        if not (user.startswith("system:") and shown_as != "Fleet") and summary.startswith(shown_as + " "):
+            tests.append({"name": f"{name}, by a person in Fleet's domain", "policy": policy_name(kind),
+                          "audit": dict(a, user={"username": FLEET_DOMAIN_PERSON}), "exp_policy": policy_name(kind), "exp_rule": rule,
+                          "exp_summary": FLEET_DOMAIN_PERSON + summary[len(shown_as):]})
         # The same update sent to the status subresource describes nothing.
         if a["verb"] in ("update", "patch") and "subresource" not in a["objectRef"]:
             status = dict(a, objectRef=dict(a["objectRef"], subresource="status"), requestURI=a["requestURI"].replace("?", "/status?", 1)
@@ -189,6 +198,24 @@ for kind, word, name, display, nbtype in inventory:
       "release", f"netbox-provider released its fields on {word} {display}")
     t(f"{kind} released by the importer, no labels left", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
       resp=obj(kind, name, {}, generation=1)), "release", f"netbox-provider released its fields on {word} {name}")
+    # Only netbox-provider's authenticated identity reads as netbox-provider.
+    # Anyone can send its field manager; their write keeps their own name.
+    t(f"{kind} changed by a person sending netbox-provider's field manager", kind, audit(kind, "patch", name, uri_query=FM,
+      resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=2)), "update", f"alice@example.com changed {word} {display}")
+    t(f"{kind} created by a person applying as netbox-provider", kind, audit(kind, "patch", name, code=201, uri_query=FM,
+      resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=1)), "update", f"alice@example.com changed {word} {display}")
+    t(f"{kind} release-shaped write by a person", kind, audit(kind, "patch", name, uri_query=FM, resp=obj(kind, name, shown, generation=4)),
+      "update", f"alice@example.com changed {word} {display}")
+    t(f"{kind} changed by a person sending netbox-provider's field manager, metadata level", kind,
+      audit(kind, "patch", name, uri_query=FM), "update", f"alice@example.com changed {word} {name}")
+    t(f"{kind} created by a person applying as netbox-provider, metadata level", kind,
+      audit(kind, "patch", name, code=201, uri_query=FM), "update", f"alice@example.com changed {word} {name}")
+    t(f"{kind} written by Fleet with netbox-provider's field manager is not described", kind,
+      audit(kind, "patch", name, user="system:control@fleet.datumapis.com", uri_query=FM,
+            resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=2)), no_match=True)
+    t(f"{kind} imported by netbox-provider without a field manager", kind, audit(kind, "patch", name, user=NB_USER, code=201,
+      resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=1)),
+      "import-create", f"netbox-provider imported {word} {display} from NetBox ({nbtype} #42, mapping r1)")
     t(f"{kind} refused importer write, metadata level", kind, audit(kind, "patch", name, user=NB_USER, code=409, uri_query=FM), no_match=True)
     t(f"{kind} updated by the importer without its type label", kind, audit(kind, "patch", name, user=NB_USER, uri_query=FM,
       resp=obj(kind, name, shown, labels={k: v for k, v in labels.items() if k != "netbox.miloapis.com/type"}, annotations=ann, generation=2)),

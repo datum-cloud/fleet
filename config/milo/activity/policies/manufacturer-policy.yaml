@@ -31,10 +31,11 @@ spec:
     kind: Manufacturer
   auditRules:
     # netbox-provider writes by server-side apply, so its create is a patch
-    # answered 201.
+    # answered 201. Its rules require its authenticated identity, so another
+    # caller's write falls through to the rules that name that caller.
     - name: import-create
       match: >-
-        audit.requestURI.contains('fieldManager=netbox-provider')
+        actor == 'system:netbox-provider@netbox.miloapis.com'
         && !has(audit.objectRef.subresource)
         && audit.responseStatus.code == 201
         && !audit.requestURI.contains('dryRun=')
@@ -58,7 +59,7 @@ spec:
 
     - name: import-create-without-body
       match: >-
-        audit.requestURI.contains('fieldManager=netbox-provider')
+        actor == 'system:netbox-provider@netbox.miloapis.com'
         && !has(audit.objectRef.subresource)
         && audit.responseStatus.code == 201
         && !audit.requestURI.contains('dryRun=')
@@ -73,7 +74,7 @@ spec:
     # sets generation on every object.
     - name: import-update
       match: >-
-        audit.requestURI.contains('fieldManager=netbox-provider')
+        actor == 'system:netbox-provider@netbox.miloapis.com'
         && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.metadata)
@@ -99,7 +100,7 @@ spec:
     # empty configuration to give up its fields, which removes its labels.
     - name: release
       match: >-
-        audit.requestURI.contains('fieldManager=netbox-provider')
+        actor == 'system:netbox-provider@netbox.miloapis.com'
         && !has(audit.objectRef.subresource)
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
@@ -114,7 +115,7 @@ spec:
 
     - name: import-update-without-body
       match: >-
-        audit.requestURI.contains('fieldManager=netbox-provider')
+        actor == 'system:netbox-provider@netbox.miloapis.com'
         && !has(audit.objectRef.subresource)
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
@@ -130,9 +131,9 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && has(audit.objectRef.name)
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added manufacturer {{ has(audit.responseObject.spec)
-        && has(audit.responseObject.spec.displayName)
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} added manufacturer
+        {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.displayName)
         ? link(audit.responseObject.spec.displayName, audit.objectRef) :
         link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
         map && has(audit.requestObject.metadata)
@@ -150,9 +151,9 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.metadata)
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        added manufacturer {{ has(audit.responseObject.spec)
-        && has(audit.responseObject.spec.displayName)
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} added manufacturer
+        {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.displayName)
         ? link(audit.responseObject.spec.displayName, audit.responseObject) :
         link(audit.responseObject.metadata.name, audit.responseObject) }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
@@ -168,8 +169,9 @@ spec:
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
       summary: >-
-        {{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}
-        deleted manufacturer {{ audit.objectRef.name }}
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} deleted manufacturer
+        {{ audit.objectRef.name }}
 
     # Fleet's own writes, such as finalizers, are not described.
     - name: update

@@ -9,7 +9,7 @@ of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 1,637 sentence tests that cover every rule. No Milo
+every policy and runs 2,142 sentence tests that cover every rule. No Milo
 applies the policies yet, and until Milo records request and response bodies
 for Fleet's API groups, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
@@ -46,10 +46,16 @@ customer's project (Machine, Installation) use customer words only.
 
 ### Who
 
-People appear by their username, linked. Fleet's controllers authenticate as
-`system:<name>@fleet.datumapis.com` and read as **Fleet**; netbox-provider's
-writes read as **netbox-provider**. Any other identity appears by its username.
-The Activity record keeps the full identity in `spec.actor`.
+Every sentence names the authenticated actor of the audit event, never text a
+caller put in the request. People appear by their username, linked. Fleet's
+controllers authenticate as `system:<name>@fleet.datumapis.com` and read as
+**Fleet**. netbox-provider authenticates with a client certificate whose CN is
+`system:netbox-provider@netbox.miloapis.com`, which Milo takes as the username
+(infra `apps/netbox-provider-system/staging/fleet-certificate.yaml`); only that
+username reads as **netbox-provider**. A person who sends
+`fieldManager=netbox-provider` is still named as themselves. Any other identity
+appears by its username. The Activity record keeps the full identity in
+`spec.actor`.
 
 ### Why
 

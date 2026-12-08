@@ -35,7 +35,12 @@ PATCH = "audit.verb == 'patch'"
 # objectRef, so the policy still describes the change without bodies.
 BODY = f"has({R}.spec)"
 NAMED = "has(audit.objectRef.name)"
-IMPORTER = "audit.requestURI.contains('fieldManager=netbox-provider')"
+# netbox-provider authenticates to Milo with a client certificate whose CN is
+# this name, and Milo's x509 authenticator takes the username from the CN. The
+# authenticated actor identifies its writes; a field manager in the request URI
+# names nothing, since any caller can send one.
+NETBOX_PROVIDER = "system:netbox-provider@netbox.miloapis.com"
+IMPORTER = f"actor == '{NETBOX_PROVIDER}'"
 SOURCED = [f"has({R}.metadata)", f"has({R}.metadata.labels)", f"'netbox.miloapis.com/id' in {R}.metadata.labels",
            f"'netbox.miloapis.com/type' in {R}.metadata.labels", f"has({R}.metadata.annotations)",
            f"'netbox.miloapis.com/mapping-revision' in {R}.metadata.annotations"]
@@ -52,7 +57,8 @@ def touches(field):
 # ---- summary fragments ---------------------------------------------------
 WHO = "{{ link(actor, actorRef) }}"
 # Fleet's controllers authenticate as system:<name>@fleet.datumapis.com.
-WHO_ANY = "{{ actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : link(actor, actorRef) }}"
+WHO_ANY = ("{{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')"
+           " ? 'Fleet' : link(actor, actorRef) }}")
 NAME = "{{ link(audit.objectRef.name, audit.objectRef) }}"
 DELETED = "{{ audit.objectRef.name }}"
 REASON_KEY = "fleet.datumapis.com/change-reason"
@@ -133,7 +139,8 @@ def imported(word, kind):
         rule("import-create", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1], *SOURCED],
              f"netbox-provider imported {word} {name} from NetBox{SOURCE}",
              "netbox-provider writes by server-side apply, so its create is a patch\n"
-             "answered 201."),
+             "answered 201. Its rules require its authenticated identity, so another\n"
+             "caller's write falls through to the rules that name that caller."),
         rule("import-create-without-body", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1]],
              f"netbox-provider imported {word} {name} from NetBox"),
         rule("import-update", [IMPORTER, MAIN, *OK, *SOURCED, f"{R}.metadata.generation > 1"],

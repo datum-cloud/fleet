@@ -630,3 +630,95 @@ tests:
       responseStatus:
         code: 200
     exp_no_match: true
+
+  # ---- Only netbox-provider's own identity reads as netbox-provider --------
+  # Any caller can put fieldManager=netbox-provider in a request. The policies
+  # attribute a write to netbox-provider only when Milo authenticated it as
+  # system:netbox-provider@netbox.miloapis.com.
+  - name: a person sending netbox-provider's field manager keeps their own name
+    audit:
+      verb: patch
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=true
+      user:
+        username: alice@example.com
+      objectRef:
+        apiGroup: fleet.datumapis.com
+        resource: devices
+        namespace: default
+        name: srv2-rk01-dfw3
+      responseStatus:
+        code: 200
+      requestObject:
+        metadata:
+          annotations:
+            fleet.datumapis.com/change-reason: Fix the asset tag
+        spec:
+          assetTag: DT-0042
+      responseObject:
+        metadata:
+          name: srv2-rk01-dfw3
+          namespace: default
+          generation: 5
+          labels:
+            netbox.miloapis.com/type: dcim.devices
+            netbox.miloapis.com/id: "380"
+          annotations:
+            netbox.miloapis.com/mapping-revision: staging-full-10
+        spec:
+          displayName: srv2.rk01.dfw3
+          assetTag: DT-0042
+    exp_policy: fleet.datumapis.com-device
+    exp_rule: update
+    exp_summary: "alice@example.com changed device srv2.rk01.dfw3: Fix the asset tag"
+    exp_change_source: human
+    exp_actor:
+      type: user
+      name: alice@example.com
+
+  - name: a person sending netbox-provider's field manager keeps their own name, metadata level
+    audit:
+      verb: patch
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=true
+      user:
+        username: alice@example.com
+      objectRef:
+        apiGroup: fleet.datumapis.com
+        resource: devices
+        namespace: default
+        name: srv2-rk01-dfw3
+      responseStatus:
+        code: 200
+    exp_policy: fleet.datumapis.com-device
+    exp_rule: update
+    exp_summary: "alice@example.com changed device srv2-rk01-dfw3"
+    exp_change_source: human
+
+  - name: netbox-provider's own identity still reads as netbox-provider
+    audit:
+      verb: patch
+      requestURI: /apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices/srv2-rk01-dfw3?fieldManager=netbox-provider&force=false
+      user:
+        username: system:netbox-provider@netbox.miloapis.com
+      objectRef:
+        apiGroup: fleet.datumapis.com
+        resource: devices
+        namespace: default
+        name: srv2-rk01-dfw3
+      responseStatus:
+        code: 200
+      responseObject:
+        metadata:
+          name: srv2-rk01-dfw3
+          namespace: default
+          generation: 5
+          labels:
+            netbox.miloapis.com/type: dcim.devices
+            netbox.miloapis.com/id: "380"
+          annotations:
+            netbox.miloapis.com/mapping-revision: staging-full-10
+        spec:
+          displayName: srv2.rk01.dfw3
+    exp_policy: fleet.datumapis.com-device
+    exp_rule: import-update
+    exp_summary: "netbox-provider updated device srv2.rk01.dfw3 from NetBox (dcim.devices #380, mapping staging-full-10)"
+    exp_change_source: system
