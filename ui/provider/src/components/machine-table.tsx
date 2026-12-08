@@ -67,21 +67,26 @@ export function nextHref(base: string, next: NextStep): string {
 }
 
 /**
- * The state in staff words, without the server the view shows beside it. It
- * opens the reason in a sentence, the next step as a link, and the raw
- * conditions last.
+ * The state in staff words, without the server the view shows beside it, and
+ * the customer's word from the shared wording table when it differs. It opens
+ * the reason in a sentence, the customer's word, the next step as a link, and
+ * the raw conditions last.
  */
 export function MachineStateText({ state }: { state: MachineState }) {
   const base = usePluginBase();
+  // "Waiting for capacity · 0 free of 2" already leads with the customer's word.
+  const differs = state.short !== state.customer && !state.short.startsWith(`${state.customer} · `);
   return (
     <StatePopover
-      label={state.short}
+      label={differs ? <>{state.short} <Text as="span" textColor="muted">(customer sees {state.customer})</Text></> : state.short}
+      labelText={differs ? `${state.short} (customer sees ${state.customer})` : state.short}
+      extra={<Text as="p" textColor="muted">Customer sees: {state.customer}</Text>}
       attention={state.attention}
       reason={state.reason}
       next={state.next ? { text: state.next.text, to: nextHref(base, state.next) } : undefined}
       detail={state.conditions.length ? state.conditions : ['No conditions reported']}
       testId="fleet-plugin-machine-state"
-      data={{ kind: state.kind }}
+      data={{ kind: state.kind, customer: state.customer }}
     />
   );
 }

@@ -12,7 +12,7 @@ const NAME_MESSAGE =
   'Lowercase letters, numbers, and hyphens only. Must start and end with a letter or number.';
 
 export const deployFormSchema = z.object({
-  option: z.string({ error: 'Choose a profile.' }).min(1, 'Choose a profile.'),
+  option: z.string({ error: 'Choose a hardware profile.' }).min(1, 'Choose a hardware profile.'),
   name: z
     .string({ error: 'Name is required.' })
     .max(63, 'At most 63 characters.')
@@ -104,9 +104,9 @@ export function DeployDialog({
         formClassName="flex min-h-0 flex-col"
         className="w-full focus:ring-0 focus:outline-none sm:max-w-xl">
         <div className="space-y-5 px-5" data-testid="fleet-plugin-deploy-form">
-          <Form.Field name="option" label="Profile" required>
+          <Form.Field name="option" label="Hardware profile" required>
             {options.length > 0 ? (
-              <Form.Select placeholder="Choose a profile">
+              <Form.Select placeholder="Choose a hardware profile">
                 {options.map((o) => (
                   <Form.SelectItem key={optionKey(o)} value={optionKey(o)}>
                     {o.profile.name} · {o.className}

@@ -1,6 +1,7 @@
 import {
   machineStatus,
   machineSteps,
+  isSettling,
   machinePhase,
   reasonText,
   toCatalog,
@@ -210,10 +211,17 @@ describe('toMachineDetail', () => {
   });
 });
 
+describe('isSettling', () => {
+  it('keeps moving words settling, and settles Ready, allocation-only, taken back and rejected', () => {
+    expect(['pending', 'waiting', 'preparing', 'releasing', 'release-unproven'].every((w) => isSettling(w as never))).toBe(true);
+    expect(['ready', 'allocated', 'reclaimed', 'rejected'].some((w) => isSettling(w as never))).toBe(false);
+  });
+});
+
 describe('machineStatus', () => {
   it('names a pending machine that Fleet accepted as waiting for capacity', () => {
     expect(machineStatus(toMachine(FIXTURE_MACHINES[1]))).toEqual({ tone: 'warning', label: 'Waiting for capacity' });
-    expect(machineStatus({ phase: 'Pending', waitingForCapacity: false })).toEqual({ tone: 'muted', label: 'Pending' });
+    expect(machineStatus({ word: 'pending' })).toEqual({ tone: 'muted', label: 'Pending' });
     expect(machineStatus(toMachine(FIXTURE_MACHINES[0]))).toEqual({ tone: 'ok', label: 'Ready' });
   });
 });
@@ -238,7 +246,7 @@ describe('machineSteps', () => {
 
   it('shows a rejected request as a failed first step', () => {
     const steps = machineSteps([{ type: 'Accepted', status: 'False', reason: 'ProfileNotAllowed' }]);
-    expect(steps[0]).toMatchObject({ state: 'failed', detail: 'Profile not offered' });
+    expect(steps[0]).toMatchObject({ state: 'failed', detail: 'Hardware profile not offered' });
   });
 
   it('gives an unmapped reason a generic word and keeps the reason for the tooltip', () => {

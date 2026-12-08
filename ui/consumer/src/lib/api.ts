@@ -1,5 +1,6 @@
 import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureMachines } from './fixtures';
 import {
+  isSettling,
   toCatalog,
   toMachineDetail,
   toMachine,
@@ -27,8 +28,7 @@ const REFETCH_INTERVAL_MS = 10_000;
 // shows up without a reload.
 const SETTLING_INTERVAL_MS = 3_000;
 
-const settling = (machines: Pick<Machine, 'phase'>[] = []) =>
-  machines.some((m) => m.phase === 'Pending' || m.phase === 'Bound' || m.phase === 'Releasing');
+const settling = (machines: Pick<Machine, 'word'>[] = []) => machines.some((m) => isSettling(m.word));
 
 // cloud-portal's QueryClient turns refetchOnWindowFocus off for every query,
 // and polling pauses in a background tab, so without this a Machine that

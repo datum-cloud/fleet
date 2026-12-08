@@ -5,6 +5,8 @@ import { FIXTURE_MACHINES } from '../lib/fixtures';
 import { FIXTURE_CLASSES, FIXTURE_PROFILES } from '../lib/fixtures';
 import { matchesSearch } from '../components/machine-table';
 import { toCatalog, toMachine } from '../types';
+import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -125,12 +127,25 @@ describe('MachineList', () => {
     expect(within(table).getAllByText(/ ago$/)).toHaveLength(4);
   });
 
+  // The shared wording test (ui/provider/src/wording.test.ts) holds staff
+  // pages to the same table; this holds the customer's list to it.
+  it('shows every shared machine word as the agreed customer word', () => {
+    const keys = Object.keys(MACHINE_WORDS) as MachineWordKey[];
+    mockResult({ data: keys.map((key) => toMachine(fixtureMachine(key))) });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    for (const key of keys) {
+      const row = within(table).getByText(`m-${key}`).closest('tr') as HTMLElement;
+      expect(within(row).getByTestId('fleet-plugin-machine-status'), key).toHaveTextContent(new RegExp(`^${MACHINE_WORDS[key].customer}$`));
+    }
+  });
+
   const headers = () => screen.getAllByRole('columnheader').map((h) => h.textContent);
 
   it('shows Address only when some machine has one, with the rest behind +N', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     const { unmount } = renderPage();
-    expect(headers()).toEqual(['Name', 'Status', 'Profile', 'Address', 'Power', 'Created', '']);
+    expect(headers()).toEqual(['Name', 'Status', 'Hardware profile', 'Address', 'Power', 'Created', '']);
     const row = within(screen.getByTestId('fleet-plugin-machine-table')).getByText('web-1').closest('tr') as HTMLElement;
     expect(within(row).getByText('192.0.2.10')).toBeInTheDocument();
     expect(within(row).getByLabelText('and 2001:db8::10')).toHaveTextContent('+1');

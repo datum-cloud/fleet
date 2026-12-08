@@ -1633,8 +1633,13 @@ active rule; it is imported only by `src/main.tsx`, and
 Operator text on Servers and Machines uses one vocabulary: a **server** is
 the physical capacity, a **Machine** is the customer's, a **project** reads
 "organization / project", and a **pool** groups servers. A server holding a
-Machine, and a Machine bound allocation-only, both read **In use**; a Machine
-with no free server reads "Waiting for a server". API phase and condition
+Machine reads **In use**. Machine words come from the shared wording table
+in `ui/shared/wording.ts`, which the customer plugin reads too: a Machine
+with no free server reads **Waiting for capacity**, a bound and installed one
+**Ready**, and one bound allocation-only **Allocated, not provisioned**. When
+the customer's word differs from the staff word, the state shows it beside
+the staff word ("Release not confirmed (customer sees Releasing)"), and every
+state's popover says what the customer sees. API phase and condition
 names stay in popovers and the Machine page's Conditions disclosure. API fields and
 identifiers keep their names.
 - **Search** appears only when a list has 10 or more rows (`SEARCH_MIN_ROWS`).
@@ -1857,7 +1862,7 @@ warning.
 - A Machine whose Bound or Ready reason is `ReclaimedByProvider` (any status
   but True) reads **Taken back**, with Fleet's message in its popover, on the
   Machines tab, the project table and its page, and has no next step; it is
-  never "Waiting for a server", and its row and page carry no reservation
+  never "Waiting for capacity", and its row and page carry no reservation
   menu. A Machine bound again (Bound True) is not taken back, whatever a stale
   Ready still says. It never binds again, so it does not count as the server's Machine
   for Deliver a machine. Each such Machine keeps

@@ -9,6 +9,7 @@
 
 import { findCondition, type Condition } from '../../../shared/conditions';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
+import { MACHINE_WORDS, REASON_WORDS, RECLAIMED_REASON, machineWordKey, reclaimedCondition as reclaimedIn, type MachineWordKey } from '../../../shared/wording';
 import { type MachineCapacity, type MachineOffering, type MachineProfile, type OfferingAssignment } from '../types';
 import { projectRef, sameConsumer } from './capacity-state';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -34,24 +35,28 @@ export type MachineStateKind =
   | 'Checking'
   | 'Pending';
 
-/** Filter labels: one per kind, without the server or counts a row adds. */
+/**
+ * Filter labels: one per kind, without the server or counts a row adds. The
+ * kinds a Machine's own conditions decide take their staff word from the
+ * shared wording table (ui/shared/wording.ts); the rest are staff detail.
+ */
 export const STATE_KIND_LABEL: Record<MachineStateKind, string> = {
-  Running: 'Running',
-  Bound: 'In use',
-  Preparing: 'Preparing',
-  Releasing: 'Releasing',
-  ReleaseUnproven: 'Release not confirmed',
-  Reclaimed: 'Taken back',
-  Waiting: 'Waiting for a server',
+  Running: MACHINE_WORDS.ready.staff,
+  Bound: MACHINE_WORDS.allocated.staff,
+  Preparing: MACHINE_WORDS.preparing.staff,
+  Releasing: MACHINE_WORDS.releasing.staff,
+  ReleaseUnproven: MACHINE_WORDS['release-unproven'].staff,
+  Reclaimed: MACHINE_WORDS.reclaimed.staff,
+  Waiting: MACHINE_WORDS.waiting.staff,
   OfferingNotFound: 'Offering not found',
   NoGrant: 'No access grant',
   Suspended: 'Offering suspended',
   ProfileMissing: 'Hardware profile not found',
   ProfileNotOffered: 'Hardware profile not in offering',
-  Rejected: 'Rejected',
+  Rejected: MACHINE_WORDS.rejected.staff,
   Blocked: 'Blocked',
   Checking: 'Checking',
-  Pending: 'Pending',
+  Pending: MACHINE_WORDS.pending.staff,
 };
 
 /** Red is a fault staff must fix, amber is waiting or needs a look; ordinary states carry no colour. */
@@ -69,10 +74,14 @@ export type NextStep =
 
 export interface MachineState {
   kind: MachineStateKind;
-  /** The state in words: "Running on srv-01", "Waiting for a server · 0 free of 1". */
+  /** The state in words: "Ready on srv-01", "Waiting for capacity · 0 free of 1". */
   label: string;
-  /** The same without the server, for views that show the server beside it: "Running". */
+  /** The same without the server, for views that show the server beside it: "Ready". */
   short: string;
+  /** The shared machine word the Machine's own conditions call for. */
+  word: MachineWordKey;
+  /** What the customer's pages show for this Machine, from the shared wording table. */
+  customer: string;
   attention: StateAttention;
   /** One plain sentence: why the Machine is in this state. */
   reason: string;
@@ -131,45 +140,17 @@ export function conditionLine(c: Condition): string {
 }
 
 /**
- * Plain words for the reasons Fleet writes on a Machine
- * (internal/staging/handler.go, internal/requestedhardware, internal/allocation/network.go):
- * a short label and one sentence. A reason without words is shown as words split from it.
+ * Staff words for the reasons Fleet writes on a Machine: a short label and
+ * one sentence, from the shared wording table. A reason without words is
+ * shown as words split from it.
  */
-export const MACHINE_REASON: Record<string, { label: string; reason: string }> = {
-  AccessNotGranted: { label: 'Not granted', reason: 'No active access grant gives this project the offering or hardware profile.' },
-  MachineClassPending: { label: 'Offering not published yet', reason: "The offering is not published to the project's machine classes yet." },
-  MachineProfilePending: { label: 'Hardware profile not published yet', reason: "The hardware profile is not published to the project yet." },
-  SourceMachineProfilePending: { label: 'Hardware profile not published yet', reason: "The provider's hardware profile behind it is not published yet." },
-  PublicationPending: { label: 'Publishing', reason: "The offering is being published to the project." },
-  PublicationDrift: { label: 'Machine class out of date', reason: "The project's copy of the offering differs from the provider's." },
-  UnresolvedPublication: { label: 'Machine class unreadable', reason: "Fleet could not match the project's offering to the provider's." },
-  RequestedHardwareConflict: { label: 'Hardware request changed', reason: 'The hardware the Machine asks for changed after it was accepted.' },
-  InsufficientCapacity: { label: 'Waiting for a server', reason: 'No free server fits the request.' },
-  CustodyLost: { label: 'Server custody lost', reason: 'Fleet no longer holds the server this Machine was given.' },
-  NetworkAttachmentUnsupported: { label: 'Network not supported', reason: "The server's site cannot attach the requested network." },
-  NetworkUseNotAuthorized: { label: 'Network not permitted', reason: 'The project may not use the requested network.' },
-  NetworkNotReady: { label: 'Network not ready', reason: 'The requested network is not ready.' },
-  NetworkPending: { label: 'Network pending', reason: 'The network attachment is being programmed.' },
-  AttachmentPointUnknown: { label: 'Network port unknown', reason: "Fleet does not know which switch port the server's interface uses." },
-  NetworkConfigurationChanged: { label: 'Network changed', reason: 'The network configuration changed and is being applied again.' },
-  ProfileDeleting: { label: 'Hardware profile being deleted', reason: 'The hardware profile the Machine asks for is being deleted.' },
-  ProfileInvalid: { label: 'Hardware profile invalid', reason: 'The hardware profile the Machine asks for does not name exact hardware.' },
-  ReclaimedByProvider: { label: 'Taken back', reason: "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again." },
-};
+export const MACHINE_REASON: Record<string, { label: string; reason: string }> = Object.fromEntries(
+  Object.entries(REASON_WORDS).flatMap(([reason, words]) => (words.staff ? [[reason, { label: words.staff.label, reason: words.staff.sentence }]] : []))
+);
 
-/** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
-export const RECLAIMED_REASON = 'ReclaimedByProvider';
+export { RECLAIMED_REASON };
 
-/**
- * The Machine's Bound or Ready condition that says its server was taken back,
- * if one does: any status but True. A Machine bound again (Bound True) is not
- * taken back, whatever a stale Ready still says.
- */
-function reclaimedCondition(machine: Pick<RawMachine, 'status'>): Condition | undefined {
-  const conditions = machine.status?.conditions ?? [];
-  if (findCondition(conditions, 'Bound')?.status === 'True') return undefined;
-  return ['Bound', 'Ready'].map((type) => findCondition(conditions, type)).find((c) => c && c.status !== 'True' && c.reason === RECLAIMED_REASON);
-}
+const reclaimedCondition = (machine: Pick<RawMachine, 'status'>): Condition | undefined => reclaimedIn(machine.status?.conditions ?? []);
 
 /** Whether the provider took this Machine's server back. Such a Machine is never bound again, so it waits for no server. */
 export const isReclaimed = (machine: Pick<RawMachine, 'status'>): boolean => !!reclaimedCondition(machine);
@@ -254,7 +235,10 @@ const WAITING_REASONS = new Set(['InsufficientCapacity']);
 /** Reasons that say only that something is not published or granted: the provider side may say why. */
 const GENERAL_REASONS = new Set(['AccessNotGranted', 'MachineClassPending', 'MachineProfilePending', 'PublicationPending']);
 
-type Explained = Omit<MachineState, 'conditions' | 'allocation' | 'capacity' | 'offering' | 'short'> & { short?: string };
+/** "Rejected · Quota denied": the shared word, then the staff reason. */
+const rejected = (label: string) => (label === MACHINE_WORDS.rejected.staff ? label : `${MACHINE_WORDS.rejected.staff} · ${label}`);
+
+type Explained = Omit<MachineState, 'conditions' | 'allocation' | 'capacity' | 'offering' | 'short' | 'word' | 'customer'> & { short?: string };
 
 /**
  * Why the provider side keeps the Machine from its offering or profile, or
@@ -319,8 +303,10 @@ export function machineState(input: MachineStateInput): MachineState {
   const className = machine.spec.machineClassRef.name;
   const profile = machine.spec.machineProfileRef.name;
   const offering = offerings?.find((o) => o.name === className);
-  const base = { conditions: lines, allocation, capacity, offering };
-  const on = (word: string) => (server ? `${word} ${server}` : undefined);
+  const word = machineWordKey(conditions, !!machine.metadata.deletionTimestamp);
+  const base = { conditions: lines, allocation, capacity, offering, word, customer: MACHINE_WORDS[word].customer };
+  // "Ready on srv-01", "Binding to srv-01", "Releasing srv-01".
+  const on = (word: string, to = 'on') => (server ? [word, to, server].filter(Boolean).join(' ') : undefined);
   const result = (state: Explained): MachineState => ({ ...base, short: state.label, ...state });
   const ready = condition('Ready');
   const bound = condition('Bound');
@@ -330,24 +316,24 @@ export function machineState(input: MachineStateInput): MachineState {
   if (machine.metadata.deletionTimestamp) {
     if (ready?.reason === 'ReleaseUnproven') {
       return result({
-        kind: 'ReleaseUnproven', label: on('Release not confirmed on') ?? 'Release not confirmed', short: 'Release not confirmed', attention: 'conflict',
+        kind: 'ReleaseUnproven', label: on(MACHINE_WORDS['release-unproven'].staff) ?? MACHINE_WORDS['release-unproven'].staff, short: MACHINE_WORDS['release-unproven'].staff, attention: 'conflict',
         reason: 'Fleet cannot show that nothing ran on the server while it was bound, so the server stays allocated until staff resolve it.',
         next: serverStep(allocation, capacity, server),
       });
     }
-    return result({ kind: 'Releasing', label: on('Releasing') ?? 'Releasing', short: 'Releasing', attention: undefined, reason: 'Deleted; Fleet is releasing and wiping its server.' });
+    return result({ kind: 'Releasing', label: on(MACHINE_WORDS.releasing.staff, '') ?? MACHINE_WORDS.releasing.staff, short: MACHINE_WORDS.releasing.staff, attention: undefined, reason: 'Deleted; Fleet is releasing and wiping its server.' });
   }
   // Final: the Machine is never bound again, so it waits for no server and no step offers to bind it.
   const reclaimed = reclaimedCondition(machine);
-  if (reclaimed) return result({ kind: 'Reclaimed', label: 'Taken back', attention: undefined, reason: reclaimed.message || MACHINE_REASON[RECLAIMED_REASON].reason });
-  if (ready?.status === 'True') return result({ kind: 'Running', label: on('Running on') ?? 'Running', short: 'Running', attention: undefined, reason: 'Bound to its server and handed over.' });
+  if (reclaimed) return result({ kind: 'Reclaimed', label: MACHINE_WORDS.reclaimed.staff, attention: undefined, reason: reclaimed.message || MACHINE_REASON[RECLAIMED_REASON].reason });
+  if (ready?.status === 'True') return result({ kind: 'Running', label: on(MACHINE_WORDS.ready.staff) ?? MACHINE_WORDS.ready.staff, short: MACHINE_WORDS.ready.staff, attention: undefined, reason: 'Bound to its server and handed over.' });
   if (bound?.status === 'True') {
     // An allocation-only binding is complete without Ready: Fleet does not install it.
-    if (ready?.reason === 'AllocationOnly') return result({ kind: 'Bound', label: on('In use on') ?? 'In use', short: 'In use', attention: undefined, reason: 'The server is in use. Fleet does not power it, install it or attach its network.' });
+    if (ready?.reason === 'AllocationOnly') return result({ kind: 'Bound', label: on(MACHINE_WORDS.allocated.staff) ?? MACHINE_WORDS.allocated.staff, short: MACHINE_WORDS.allocated.staff, attention: undefined, reason: 'The server is in use. Fleet does not power it, install it or attach its network.' });
     const why = ready?.reason ? plain(ready.reason).reason : 'Fleet is preparing the server.';
-    return result({ kind: 'Preparing', label: on('Preparing on') ?? 'Preparing', short: 'Preparing', attention: 'unavailable', reason: why });
+    return result({ kind: 'Preparing', label: on(MACHINE_WORDS.preparing.staff) ?? MACHINE_WORDS.preparing.staff, short: MACHINE_WORDS.preparing.staff, attention: 'unavailable', reason: why });
   }
-  if (allocation) return result({ kind: 'Preparing', label: on('Binding to') ?? 'Binding', short: 'Binding', attention: 'unavailable', reason: 'A server is chosen and Fleet is taking custody of it.' });
+  if (allocation) return result({ kind: 'Preparing', label: on('Binding', 'to') ?? 'Binding', short: 'Binding', attention: 'unavailable', reason: 'A server is chosen and Fleet is taking custody of it.' });
 
   // The Machine's own reason first. The request names a profile that cannot be resolved:
   if (resolved?.status === 'False' && resolved.reason) {
@@ -359,7 +345,7 @@ export function machineState(input: MachineStateInput): MachineState {
       return result({ kind: 'Blocked', label: 'Hardware profile not published yet', attention: 'unavailable', reason: `${profile} is not published to the project yet.` });
     }
     const words = plain(resolved.reason);
-    return result({ kind: 'Rejected', label: words.label, attention: 'conflict', reason: words.reason, next: { text: 'Open Hardware profiles', to: 'profiles' } });
+    return result({ kind: 'Rejected', label: rejected(words.label), attention: 'conflict', reason: words.reason, next: { text: 'Open Hardware profiles', to: 'profiles' } });
   }
 
   const reason = accepted?.status === 'False' ? accepted.reason : bound?.status === 'False' ? bound.reason : undefined;
@@ -381,7 +367,7 @@ export function machineState(input: MachineStateInput): MachineState {
       : pool?.total === 0 ? `No server is registered in ${offering!.capacityPool}.`
       : pool && pool.unknown && !pool.free ? `Free servers in ${offering!.capacityPool} cannot be counted: allocations could not be read (${input.bindingError ?? 'more than one names a server'}).`
         : pool && pool.reserved && !pool.free ? `Every otherwise free server in ${offering!.capacityPool} is reserved for another project.` : said || 'No free server fits the request.';
-    return result({ kind: 'Waiting', label: `Waiting for a server${counts}`, attention: 'unavailable', reason: why, pool, next });
+    return result({ kind: 'Waiting', label: `${MACHINE_WORDS.waiting.staff}${counts}`, attention: 'unavailable', reason: why, pool, next });
   }
 
   // A general reason, or none at all: the provider side may say why, once its reads have answered.
@@ -391,12 +377,12 @@ export function machineState(input: MachineStateInput): MachineState {
     if (cause) return result(cause);
   }
   if (accepted?.status === 'False') {
-    const words = accepted.reason ? plain(accepted.reason) : { label: 'Rejected', reason: 'Fleet rejected the request.' };
-    return result({ kind: 'Rejected', label: words.label, attention: 'conflict', reason: words.reason });
+    const words = accepted.reason ? plain(accepted.reason) : { label: MACHINE_WORDS.rejected.staff, reason: 'Fleet rejected the request.' };
+    return result({ kind: 'Rejected', label: rejected(words.label), attention: 'conflict', reason: words.reason });
   }
   if (reason) {
     const words = plain(reason);
     return result({ kind: 'Blocked', label: words.label, attention: 'unavailable', reason: words.reason });
   }
-  return result({ kind: 'Pending', label: 'Pending', attention: undefined, reason: 'Fleet has not reported on this Machine yet.' });
+  return result({ kind: 'Pending', label: MACHINE_WORDS.pending.staff, attention: undefined, reason: 'Fleet has not reported on this Machine yet.' });
 }

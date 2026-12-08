@@ -340,7 +340,7 @@ describe('Project page: one row per Machine and server', () => {
     expect(within(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('group')).getByRole('option', { name: 'Reserved' })).toBeInTheDocument();
     closeSelect();
     // Machines still filter by their own state.
-    fireEvent.click(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('option', { name: 'Running' }));
+    fireEvent.click(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('option', { name: 'Ready' }));
     await waitFor(() => expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['app-01']));
     expect(rows(table)).toHaveLength(1);
   });

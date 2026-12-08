@@ -81,7 +81,7 @@ function RequestCard({ machine }: { machine: MachineDetailModel }) {
     <FlowCard icon={FileTextIcon} title="You asked for" testId="fleet-plugin-machine-request">
       <Facts>
         <Fact label="Class" mono>{machine.machineClass}</Fact>
-        <Fact label="Profile" mono>{machine.machineProfile}</Fact>
+        <Fact label="Hardware profile" mono>{machine.machineProfile}</Fact>
         <Fact label="Location">{machine.location}</Fact>
       </Facts>
     </FlowCard>
@@ -90,7 +90,7 @@ function RequestCard({ machine }: { machine: MachineDetailModel }) {
 
 function unassigned(machine: MachineDetailModel): { word: string; reason: string } {
   if (machine.phase === 'Rejected') return { word: 'None', reason: "The request wasn't accepted." };
-  if (machine.waitingForCapacity) {
+  if (machine.word === 'waiting') {
     return { word: 'Waiting', reason: 'No free server matches this profile yet. One is assigned as soon as capacity frees up.' };
   }
   return { word: 'Pending', reason: 'A server is assigned when one matching the profile is free.' };
@@ -119,7 +119,7 @@ function HardwareCard({ machine }: { machine: MachineDetailModel }) {
     <FlowCard icon={CpuIcon} title="Hardware" testId="fleet-plugin-machine-hardware">
       <Facts>
         {profile && profile !== machine.machineProfile && (
-          <Fact label="Profile" mono>
+          <Fact label="Hardware profile" mono>
             <Word word={profile} reason={`Differs from the requested ${machine.machineProfile}`} tone="warning" />
           </Fact>
         )}

@@ -1,19 +1,19 @@
-import { machineStatus, reasonText, type Machine, type StatusTone } from '../types';
+import { isSettling, machineStatus, reasonText, type Machine, type StatusTone } from '../types';
 import { SpinnerIcon } from '@datum-cloud/datum-ui/icons';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import type { ReactNode } from 'react';
 
-type StatusInput = Pick<Machine, 'phase' | 'phaseReason' | 'waitingForCapacity'>;
+type StatusInput = Pick<Machine, 'word' | 'phaseReason'>;
 type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved'>;
 
 export function Dot({ tone }: { tone: StatusTone }) {
   return <span aria-hidden className="fleet-dot" data-tone={tone} />;
 }
 
-// A phase still moving (waiting, preparing, releasing) spins instead of
-// showing a dot.
+// A status still moving (pending, waiting, preparing, releasing) spins
+// instead of showing a dot.
 function Mark({ machine, tone }: { machine: StatusInput; tone: StatusTone }) {
-  const moving = machine.phase === 'Pending' || machine.phase === 'Bound' || machine.phase === 'Releasing';
+  const moving = isSettling(machine.word);
   return moving ? <SpinnerIcon size="xs" aria-hidden /> : <Dot tone={tone} />;
 }
 

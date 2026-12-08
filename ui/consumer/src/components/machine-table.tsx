@@ -85,7 +85,7 @@ const statusColumn: MachineColumn = {
 // from it are in the tooltip.
 const profileColumn: MachineColumn = {
   id: 'profile',
-  header: 'Profile',
+  header: 'Hardware profile',
   cell: ({ row }) => {
     const { machineProfile, cpu, memory } = row.original;
     const pinned = [cpu, memory].filter(Boolean).join(' · ');
