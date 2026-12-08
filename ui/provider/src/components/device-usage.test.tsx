@@ -67,10 +67,24 @@ describe('Device installed hardware', () => {
     expect(within(region()).getByRole('table', { name: 'Capacity interfaces' })).toHaveTextContent('net-1Ethernet1Gbps');
     expect(region()).not.toHaveTextContent('EX-SERIAL');
     const drives = screen.getByRole('region', { name: 'Physical drives · BMC discovery' });
-    expect(drives).toHaveTextContent('bay-1EX-SERIALExample driveEX-1SASSSD123,456EncryptedYes');
+    expect(drives).toHaveTextContent('bay-1EX-SERIALExample driveEX-1SASSSD123,456EncryptedReported');
     expect(drives).toHaveTextContent('System empty drives · 0None reported');
     expect(drives).toHaveTextContent('System unknown drivesNot reported');
     expect(screen.getByText('Recorded MAC addresses without an interface').nextElementSibling).toHaveTextContent('00:00:5e:00:53:fe');
+  });
+
+  it('labels historical drives and does not infer the absence of a RAID volume link', () => {
+    const inventory = structuredClone(fixtureInventory());
+    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === capacity.spec.deviceRef.name)!;
+    const observation = device.status!.discovery!.inventory!;
+    observation.endpoint = 'https://previous.example.test';
+    observation.systems![0].storage = { drives: [{ id: 'bay-previous' }] };
+    show(`${route}&tab=hardware`, undefined, inventory);
+    const drives = screen.getByRole('region', { name: 'Physical drives · BMC discovery' });
+    expect(drives).toHaveTextContent('Historical drive observation. Read from https://previous.example.test');
+    expect(within(drives).getByRole('columnheader', { name: 'RAID volume link' })).toBeVisible();
+    const row = within(drives).getByRole('row', { name: /bay-previous/ });
+    expect(within(row).getAllByRole('cell').at(-1)).toHaveTextContent('Not reported');
   });
 
   it.each([

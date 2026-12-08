@@ -1,5 +1,6 @@
 import type { Device, Hardware } from '../../../shared/fleet-api';
 import { readFailure, useInventoryCapacities } from '../lib/device-capacity';
+import { staleReason } from '../lib/device-discovery';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { Facts, FactSection, SmallTable } from './inventory-record-layout';
 
@@ -39,12 +40,14 @@ export function InstalledHardware({ device }: { device: Device }) {
 
 export function ObservedDrives({ device }: { device: Device }) {
   const inventory = device.status?.discovery?.inventory;
+  const stale = staleReason(inventory, device);
   return <FactSection title="Physical drives · BMC discovery">
+    {stale && <p data-tone="warning"><strong>Historical drive observation.</strong> {stale}. These drives are not verified for the current endpoint.</p>}
     {inventory && <p className="inventory-muted">Observed {inventory.observedAt} at {inventory.endpoint}</p>}
     {!inventory?.systems?.length && <p>No system storage observation available.</p>}
     {inventory?.systems?.map(system => <ReportedList key={system.id} label={`System ${system.id} drives`}
-      columns={['Drive ID', 'Serial', 'Model', 'Firmware', 'Protocol', 'Media', 'Capacity (bytes)', 'Encryption status', 'Backs a volume']}
+      columns={['Drive ID', 'Serial', 'Model', 'Firmware', 'Protocol', 'Media', 'Capacity (bytes)', 'Encryption status', 'RAID volume link']}
       rows={system.storage && (system.storage.drives ?? []).map(drive => [drive.id, drive.serialNumber, drive.model, drive.firmware, drive.protocol, drive.mediaType,
-        drive.capacityBytes?.toLocaleString('en-US'), drive.encryptionStatus, drive.inVolume ? 'Yes' : 'No'])} />)}
+        drive.capacityBytes?.toLocaleString('en-US'), drive.encryptionStatus, drive.inVolume ? 'Reported' : 'Not reported'])} />)}
   </FactSection>;
 }
