@@ -9,7 +9,8 @@ import { ReserveCapacityDialog } from './reserve-capacity-dialog';
 import { SetLocationDialog, type LocationTarget } from './set-location-dialog';
 import type { Result } from './result-note';
 import { RowMenu } from './row-menu';
-import { capacityState, isReservedFor } from '../lib/capacity-state';
+import { isReservedFor } from '../lib/capacity-state';
+import type { ServerStateView } from '../lib/server-status';
 import { capacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
@@ -71,9 +72,8 @@ export function useServerActions({ show, clear, onWritten }: { show: (text: stri
   };
 }
 
-/** A capacity as the Servers table's row: its state in the Servers tab's words and the actions it allows. */
-export function serverRow(capacity: MachineCapacity, label: string, projectLabel: (project: string) => string, machineTarget?: MachineTarget): CapacityTableRow {
-  const state = capacityState(capacity, { projectLabel });
+/** A capacity as the Servers table's row: Fleet's summary of the server and the actions it allows. */
+export function serverRow(capacity: MachineCapacity, state: ServerStateView, label: string, projectLabel: (project: string) => string, machineTarget?: MachineTarget): CapacityTableRow {
   return {
     ...capacity,
     label,

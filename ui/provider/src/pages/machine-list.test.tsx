@@ -1,4 +1,5 @@
 import MachineList from './machine-list';
+import { fixtureServerStatuses } from '../lib/server-status-fixtures';
 import CapacityList from './capacity-list';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { inventoryFixture } from '../lib/inventory-fixtures';
@@ -36,6 +37,7 @@ function respond({ consumers = 'ok', denied = ['example-project-delta'], allocat
     }
     if (url.includes('/machineallocations?')) return data({ items: allocations });
     if (url.includes('/machinecapacities?')) return data({ items: [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES] });
+    if (url.includes('/serverstatuses?')) return data({ items: fixtureServerStatuses() });
     if (url.includes('/namespaces/default/devices?')) return data({ items: inventoryFixture.devices });
     if (url.includes('/machineofferings?')) return data({ items: FIXTURE_OFFERINGS });
     if (url.includes('/machineofferingassignments?')) return data({ items: FIXTURE_ASSIGNMENTS });
@@ -528,7 +530,7 @@ describe('Project view', () => {
     expect(within(machineRow(table, 'batch-01')).getAllByRole('cell')[2]).toHaveTextContent(/^—$/);
     // A server with no Machine shows its state in the Servers page's words.
     const edge = within(table).getByText('edge1-baremetal-02').closest('tr')!;
-    expect(within(edge).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('aria-label', 'Reserved: Only Example Org / Alpha can use this server.');
+    expect(within(edge).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('aria-label', 'Offered: Only Example Org / Alpha can use this server.');
     expect(within(edge).queryByTestId('fleet-plugin-machine-link')).toBeNull();
     expect(within(table).queryByRole('columnheader', { name: /Project|Pool/ })).toBeNull();
   });

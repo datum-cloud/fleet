@@ -108,19 +108,6 @@ export function discoveryStale(device: Device, now = Date.now()): DiscoveryProbl
 }
 
 /**
- * Why a server's discovery evidence is not current, read from its Device as
- * the Device page reads it: the failing condition, else why the evidence is
- * stale. When the Device shows current evidence, Fleet's capacity check has
- * not caught up with it yet, which nothing on the server fixes.
- */
-export function discoveryCause(device: Device, now = Date.now()): { label: string; reason: string; next?: string } {
-  const problem = discoveryProblem(device) ?? discoveryStale(device, now);
-  if (problem) return problem;
-  const at = Date.parse(device.status?.discovery?.inventory?.observedAt ?? '');
-  return { label: 'Check pending', reason: `The Device's hardware read is current (${ageWords(Math.max(0, now - at))} ago), but Fleet's health check still reports it old.` };
-}
-
-/**
  * The one header chip: the first failing condition in discovery order, else
  * the first unknown one, else stale evidence by Fleet's rule, else "BMC ✓".
  * Undefined before discovery has run.

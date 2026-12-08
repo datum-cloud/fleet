@@ -6,12 +6,15 @@ import { ApiError } from './api';
 import { capacitiesByDevice, capacityUsage, USAGE_FILTERS, deviceUsage, isServer, matchesUsage, NOT_CAPACITY, offeringsFor, readFailure, registrationSteps, usageOf } from './device-capacity';
 import { FIXTURE_INVENTORY_CAPACITIES, FIXTURE_INVENTORY_OFFERING, FIXTURE_OFFERINGS } from './fixtures';
 import { FIXTURE_ALLOCATIONS } from './machine-fixtures';
-import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, capacityState } from './capacity-state';
+import { indexServerStatuses, STAGE_LABEL, STAGE_ORDER } from './server-status';
+import { fixtureServerStatuses } from './server-status-fixtures';
+import { stateOf } from '../test/server-status';
 import { FIXTURE_NAMES, fixtureInventory, inventoryFixture } from './inventory-fixtures';
 
 const devices = inventoryFixture.devices;
 const named = (name: string) => devices.find(item => item.metadata.name === name)!;
-const read = { byDevice: capacitiesByDevice(FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity), FIXTURE_ALLOCATIONS), error: null, pending: false };
+const summaries = indexServerStatuses(fixtureServerStatuses());
+const read = { byDevice: capacitiesByDevice(FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity), FIXTURE_ALLOCATIONS), error: null, pending: false, summaries, summariesMissing: 'none' as const };
 const usage = (name: string) => deviceUsage(named(name), read, devices);
 
 const capacity = (patch: Partial<MachineCapacity> = {}): MachineCapacity => ({
@@ -19,30 +22,21 @@ const capacity = (patch: Partial<MachineCapacity> = {}): MachineCapacity => ({
   prepared: { state: 'True' }, healthy: { state: 'True' }, available: { state: 'True' }, ...patch,
 });
 
-describe('capacityUsage: the Servers page\'s words', () => {
+describe('capacityUsage: Fleet\'s summary, as the Servers page shows it', () => {
   it.each([
-    ['available', capacity(), 'Available', 'success'],
-    ['in use by an allocation hold', capacity({ available: { state: 'False', reason: 'Held', message: 'the holder is Allocation' } }), 'In use', 'muted'],
-    ['in use by a bound Machine', capacity({ machine: 'web-01', machinePhase: 'Active' }), 'In use', 'muted'],
-    ['releasing after its Machine', capacity({ machine: 'web-01', machinePhase: 'Releasing' }), 'Releasing', 'muted'],
-    ['reserved', capacity({ reservedFor: 'example-project-bravo' }), 'Reserved', 'muted'],
-    ['unhealthy wins over a reservation', capacity({ reservedFor: 'example-project-bravo', healthy: { state: 'False', reason: 'DiscoveryNotCurrent' } }), 'Unhealthy', 'danger'],
-    ['disabled', capacity({ allocationPolicy: 'Disabled' }), 'Not for sale', 'muted'],
-    ['not ready', capacity({ prepared: { state: 'False', reason: 'NotCommissioned' } }), 'Not ready', 'warning'],
-    ['unknown, never free', capacity({ available: { state: 'Unknown' } }), 'Unknown', 'warning'],
-  ])('%s', (_, input, label, tone) => {
-    expect(capacityUsage(input)).toMatchObject({ label, tone });
+    ['offered to anyone', stateOf({ stage: 'Offered' }), 'Offered', 'success'],
+    ['in use', stateOf({ stage: 'InUse' }), 'In use', 'muted'],
+    ['offered, reserved', stateOf({ stage: 'Offered', reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'p' } }), 'Offered', 'muted'],
+    ['needing action', stateOf({ stage: 'Qualified', health: 'NeedsAction' }), 'Qualified', 'warning'],
+    ['unknown, never free', stateOf({ stage: 'Offered', health: 'Unknown' }), 'Offered', 'warning'],
+  ])('%s', (_, state, label, tone) => {
+    expect(capacityUsage(state)).toMatchObject({ label, tone, key: state.stage, health: state.health, state });
   });
 
-  it('is capacityState() itself, with its reason, next step and conditions as the tooltip', () => {
-    const input = capacity({ healthy: { state: 'False', reason: 'DiscoveryNotCurrent' } });
-    const state = capacityState(input);
-    expect(capacityUsage(input)).toMatchObject({ key: state.key, label: state.label, state });
-    expect(capacityUsage(input)).toMatchObject({ reason: state.reason, next: state.next, raw: state.raw });
-  });
-
-  it('names projects by their labels when given them', () => {
-    expect(capacityUsage(capacity({ machine: 'web-01', machinePhase: 'Active', machineProject: 'example-project-alpha' }), { projectLabel: () => 'Example Org / Alpha' }).reason).toMatch(/^Used by web-01 in Example Org \/ Alpha\./);
+  it('reads Unknown without a summary', () => {
+    expect(capacityUsage(stateOf({ stage: 'Offered' }))).toMatchObject({ key: 'Offered' });
+    const none = capacityUsage({ ...stateOf({ stage: 'Offered' }), stage: undefined, stageLabel: '—', health: 'Unknown', label: 'Unknown' });
+    expect(none).toMatchObject({ key: 'unknown', label: 'Unknown', health: 'Unknown' });
   });
 });
 
@@ -86,10 +80,10 @@ describe('registrationSteps', () => {
 
 describe('deviceUsage on the preview fixtures', () => {
   it('covers every usage state', () => {
-    expect(usageOf(usage(FIXTURE_NAMES.inUseServer))?.label).toBe('In use');
-    expect(usageOf(usage(FIXTURE_NAMES.availableServer))?.label).toBe('Available');
-    expect(usageOf(usage(FIXTURE_NAMES.reservedServer))?.label).toBe('Reserved');
-    expect(usageOf(usage(FIXTURE_NAMES.unhealthyServer))?.label).toBe('Unhealthy');
+    expect(usageOf(usage(FIXTURE_NAMES.inUseServer))).toMatchObject({ label: 'In use', health: 'NeedsAction', next: 'Retry discovery' });
+    expect(usageOf(usage(FIXTURE_NAMES.availableServer))).toMatchObject({ label: 'Offered', health: 'OK', tone: 'success' });
+    expect(usageOf(usage(FIXTURE_NAMES.reservedServer))).toMatchObject({ label: 'Offered', health: 'OK', tone: 'muted', reason: 'Only example-project-bravo can use this server.' });
+    expect(usageOf(usage(FIXTURE_NAMES.unhealthyServer))).toMatchObject({ label: 'Qualified', health: 'NeedsAction', next: 'Approve the BMC key' });
     expect(usage(FIXTURE_NAMES.registrableServer)).toEqual({ kind: 'none', usage: { ...NOT_CAPACITY, next: 'Register server' }, steps: [] });
     expect(usage(FIXTURE_NAMES.unidentifiedServer)).toMatchObject({ kind: 'none', steps: [{ todo: 'Record the serial number' }, { todo: 'Record the system UUID' }] });
     expect(usage(FIXTURE_NAMES.leaf)).toBeUndefined();
@@ -106,16 +100,16 @@ describe('deviceUsage on the preview fixtures', () => {
     for (const name of Object.values(FIXTURE_NAMES)) expect(devices.map(item => item.metadata.name).concat(fixtureInventory().physical.map(item => item.metadata.name))).toContain(name);
   });
 
+  it('reads Unknown while the summaries are not read, or cannot be', () => {
+    expect(usageOf(deviceUsage(named(FIXTURE_NAMES.availableServer), { ...read, summaries: undefined, summariesMissing: 'pending' }))).toMatchObject({ key: 'unknown', health: 'Unknown', reason: 'Fleet’s server summary has not been read yet.' });
+    expect(usageOf(deviceUsage(named(FIXTURE_NAMES.availableServer), { ...read, summaries: indexServerStatuses([]), summariesMissing: 'unreadable' }))).toMatchObject({ key: 'unknown', reason: 'Fleet’s server summaries could not be read.' });
+  });
+
   it('is pending, then unreadable without failing the page', () => {
     expect(deviceUsage(named(FIXTURE_NAMES.server), { byDevice: undefined, error: null, pending: true })).toEqual({ kind: 'pending' });
     expect(deviceUsage(named(FIXTURE_NAMES.server), { byDevice: undefined, error: new ApiError(403, 'internal detail'), pending: false })).toEqual({ kind: 'unreadable', denied: true, reason: 'Permission denied (403)' });
     // A non-server is never unreadable: it has no capacity block.
     expect(deviceUsage(named(FIXTURE_NAMES.leaf), { byDevice: undefined, error: new ApiError(500, 'x'), pending: false })).toBeUndefined();
-  });
-
-  it('flags more than one capacity for a Device instead of picking a state', () => {
-    const twice = capacitiesByDevice([capacity({ name: 'a', device: FIXTURE_NAMES.availableServer }), capacity({ name: 'b', device: FIXTURE_NAMES.availableServer })]);
-    expect(usageOf(deviceUsage(named(FIXTURE_NAMES.availableServer), { byDevice: twice, error: null, pending: false }))).toMatchObject({ label: 'Unknown', reason: '2 MachineCapacities name this Device: a, b' });
   });
 
   it('joins capacity only in the inventory namespace', () => {
@@ -124,15 +118,17 @@ describe('deviceUsage on the preview fixtures', () => {
 });
 
 describe('filters, offerings and failures', () => {
-  it('offers the Servers page\'s states, in its order, between every server and not capacity', () => {
-    expect(USAGE_FILTERS.map(filter => filter.label)).toEqual(['All servers', ...CAPACITY_STATE_ORDER.map(key => CAPACITY_STATE_LABEL[key]), 'No sale record']);
+  it('offers health, then the stages in lifecycle order, between every server and not capacity', () => {
+    expect(USAGE_FILTERS.map(filter => filter.label)).toEqual(['All servers', 'Needs action', 'Unknown health', ...STAGE_ORDER.map(key => STAGE_LABEL[key]), 'No sale record']);
   });
 
-  it('matches servers and the Servers page\'s states', () => {
+  it('matches servers by health and by stage', () => {
     const unhealthy = usageOf(usage(FIXTURE_NAMES.unhealthyServer));
-    expect(matchesUsage(unhealthy, 'unhealthy')).toBe(true);
+    expect(matchesUsage(unhealthy, 'needs-action')).toBe(true);
+    expect(matchesUsage(unhealthy, 'Qualified')).toBe(true);
     expect(matchesUsage(unhealthy, 'servers')).toBe(true);
-    expect(matchesUsage(usageOf(usage(FIXTURE_NAMES.availableServer)), 'unhealthy')).toBe(false);
+    expect(matchesUsage(usageOf(usage(FIXTURE_NAMES.availableServer)), 'needs-action')).toBe(false);
+    expect(matchesUsage(usageOf(usage(FIXTURE_NAMES.availableServer)), 'Offered')).toBe(true);
     expect(matchesUsage(NOT_CAPACITY, 'not-capacity')).toBe(true);
     expect(matchesUsage(undefined, 'servers')).toBe(false);
     expect(matchesUsage(undefined, '')).toBe(true);
@@ -162,7 +158,8 @@ describe('filters, offerings and failures', () => {
 
 describe('list cells', () => {
   it('shows capacity as a badge, and unreadable capacity as a muted dash with the reason', () => {
-    expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer))).toMatchObject({ text: 'Unhealthy', badge: 'danger', explain: { reason: expect.any(String) } });
+    expect(capacityCell(usage(FIXTURE_NAMES.unhealthyServer))).toMatchObject({ text: 'Qualified · Needs action', badge: 'warning', explain: { reason: 'The management controller\'s TLS key has not been approved.', next: 'Approve the BMC key' } });
+    expect(capacityCell(usage(FIXTURE_NAMES.availableServer))).toMatchObject({ text: 'Offered', badge: 'success' });
     // The repeated badge is short; its popover says it in full.
     expect(capacityCell(usage(FIXTURE_NAMES.registrableServer))).toMatchObject({ text: 'No sale record', badge: 'muted', explain: { reason: 'No sale record, so it cannot be sold.', next: 'Register server' } });
     // A next step is done on the Device's page: a capacity state's on its Hardware & management tab.

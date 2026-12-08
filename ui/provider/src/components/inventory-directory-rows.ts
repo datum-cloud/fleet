@@ -6,6 +6,7 @@
 // disagree, amber for a missing or unreadable peer. The reason is the cell or
 // row tooltip and is part of the row's accessible name.
 
+import { serverBadgeLabel } from '../lib/server-status';
 import type { CableEndpoint, Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { modelLabel, slotKey, type Inventory } from '../inventory';
 import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
@@ -97,9 +98,11 @@ export function capacityCell(usage: DeviceUsage | undefined, device?: { namespac
   if (!usage) return undefined;
   if (usage.kind === 'pending') return { text: 'Checking', muted: true, title: 'Sale state is still loading.', pending: true };
   if (usage.kind === 'unreadable') return unrecorded(`Sale state unreadable · ${usage.reason}`);
-  const { label, reason, next, raw, tone, state } = usage.usage;
+  const { reason, next, tone, state } = usage.usage;
+  // A server with a summary reads as one badge: its stage, and its health when that is not OK.
+  const label = state ? serverBadgeLabel(state) : usage.usage.label;
   const nextOn = next && device ? { ...device, ...(state && { tab: 'hardware' as const }) } : undefined;
-  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: raw ? [raw] : undefined, ...(nextOn && { nextOn }), ...(state?.warning && { warning: true }), ...(device && { server: deviceServerKey(device.namespace, device.name) }) } };
+  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: state?.raw.length ? state.raw : undefined, ...(nextOn && { nextOn }), ...(device && { server: deviceServerKey(device.namespace, device.name) }) } };
 }
 
 export function directoryRows(entries: Entry[], inventory: Inventory, telemetry: TelemetryContextValue, usage?: (device: Device) => DeviceUsage | undefined): Map<Entry, DirectoryRow> {

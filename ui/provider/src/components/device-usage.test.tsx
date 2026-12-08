@@ -11,6 +11,9 @@ import { toInventory } from '../inventory';
 import { toMachineCapacity, toMachineOffering } from '../types';
 import { chooseValue, openFilters } from '../test/field-select';
 import { isCapacityRead } from '../test/power-reads';
+import { SERVER_STATUS_QUERY_KEY } from '../lib/server-status';
+import { fixtureServerStatuses } from '../lib/server-status-fixtures';
+import { summary } from '../test/server-status';
 
 const BASE = '/plugins/metal/inventory';
 const record = (name: string) => `?kind=Device&record=${name}&namespace=default`;
@@ -27,6 +30,7 @@ function show(query: string, status?: number, inventory = fixtureInventory(), ca
     client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], capacities.map(toMachineCapacity));
     client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
     client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
+    client.setQueryData(SERVER_STATUS_QUERY_KEY, fixtureServerStatuses());
   }
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (status !== undefined && isCapacityRead(url)) return Response.json({ error: 'DO NOT DISPLAY internal detail' }, { status });
@@ -110,11 +114,10 @@ describe('Device page: capacity strip', () => {
   it('shows a server in use in the Servers page\'s words: state, pool, Machine and the offering that sells its pool', () => {
     show(record(FIXTURE_NAMES.inUseServer));
     expect(strip()).toHaveAttribute('aria-label', 'Sale');
-    expect(fact('Sale')).toHaveTextContent(/^In use/);
-    expect(fact('Sale').querySelector('[data-state]')).toHaveAttribute('data-state', 'in-use');
-    // In use, with a warning mark and the cause read from this Device, as its header reads it: here the Device is current.
-    expect(fact('Sale').querySelector('[data-state]')!.getAttribute('aria-label')).toBe("In use: Used by web-01 in example-project-alpha; the Device's hardware read is current (2 min ago), but Fleet's health check still reports it old.");
-    expect(within(fact('Sale')).getByTestId('fleet-plugin-capacity-state-warning')).toBeInTheDocument();
+    expect(fact('Sale')).toHaveTextContent(/^In use · Needs action/);
+    expect(fact('Sale').querySelector('[data-stage]')).toHaveAttribute('data-stage', 'InUse');
+    // Fleet's summary as written: in use, needing action, with the cause the projector read from this Device.
+    expect(fact('Sale').querySelector('[data-stage]')!.getAttribute('aria-label')).toBe('In use · Needs action: Used by web-01 in example-project-alpha; discovery has not matched the hardware to this version of the record. Next: Retry discovery');
     expect(within(fact('Pool')).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', '/plugins/metal?pool=example-dc1-metal');
     expect(within(fact('Machine')).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/plugins/metal/machines?project=example-project-alpha&namespace=default&machine=web-01');
     expect(fact('Machine')).toHaveTextContent('web-01 · example-project-alpha');
@@ -135,9 +138,10 @@ describe('Device page: capacity strip', () => {
     client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], unplaced);
     client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
     client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
+    client.setQueryData(SERVER_STATUS_QUERY_KEY, [summary({ name: `device-synthetic-${FIXTURE_NAMES.availableServer}`, device: FIXTURE_NAMES.availableServer }, { stage: 'Qualified', health: 'NeedsAction', summary: 'It has no Location, so no Machine can be given it.', next: 'Set its Location' })]);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Not found' }, { status: 404 })));
     render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[`${BASE}${record(FIXTURE_NAMES.availableServer)}`]}><PhysicalInventory inventory={fixtureInventory()} /></MemoryRouter></QueryClientProvider>);
-    expect(fact('Sale')).toHaveTextContent(/^Needs location/);
+    expect(fact('Sale')).toHaveTextContent(/^Qualified · Needs action/);
     expect(fact('Location')).toHaveTextContent(/^None/);
     expect(within(fact('Location')).getByRole('button', { name: /No location: no Machine can be given this server/ })).toBeInTheDocument();
     expect(within(fact('Location')).getByRole('button', { name: 'Set Location' })).toBeInTheDocument();
@@ -145,12 +149,13 @@ describe('Device page: capacity strip', () => {
 
   it('shows who a reserved server is for, linking to the project', () => {
     show(record(FIXTURE_NAMES.reservedServer));
-    expect(fact('Sale')).toHaveTextContent(/^Reserved/);
+    expect(fact('Sale')).toHaveTextContent(/^Offered/);
+    expect(fact('Sale').querySelector('[data-stage]')!.getAttribute('aria-label')).toBe('Offered: Only example-project-bravo can use this server.');
     expect(within(fact('Reserved for')).getByRole('link', { name: 'example-project-bravo' })).toHaveAttribute('href', '/plugins/metal/machines?project=example-project-bravo');
     expect(within(strip()).queryByText('Machine')).toBeNull();
   });
 
-  it.each([[FIXTURE_NAMES.availableServer, 'Available'], [FIXTURE_NAMES.unhealthyServer, 'Unhealthy']])('shows %s as %s', (name, label) => {
+  it.each([[FIXTURE_NAMES.availableServer, 'Offered'], [FIXTURE_NAMES.unhealthyServer, 'Qualified · Needs action']])('shows %s as %s', (name, label) => {
     show(record(name));
     expect(fact('Sale')).toHaveTextContent(new RegExp(`^${label}`));
   });
@@ -199,13 +204,13 @@ describe('Devices list: capacity column and filter', () => {
   it('shows a badge for servers and nothing for other Devices', () => {
     show('?kind=Device');
     expect(within(table()).getAllByRole('columnheader').map(item => item.textContent)).toEqual(['Name', 'Rack', 'U', 'Face', 'Model', 'Sale', 'Serial', 'Asset tag', 'Power feed']);
-    expect(cell('Compute a01-01', 'Sale')).toHaveTextContent(/^In use/);
-    expect(cell('Compute a01-05', 'Sale')).toHaveTextContent(/^Unhealthy/);
+    expect(cell('Compute a01-01', 'Sale')).toHaveTextContent(/^In use · Needs action/);
+    expect(cell('Compute a01-05', 'Sale')).toHaveTextContent(/^Qualified · Needs action/);
     expect(cell('Compute a02-02', 'Sale')).toHaveTextContent(/^No sale record/);
     expect(cell('Leaf a01', 'Sale')).toHaveTextContent('');
   });
 
-  it('filters to servers that are not capacity, and to one capacity state', () => {
+  it('filters to servers that are not capacity, to servers needing action, and to one stage', () => {
     show('?kind=Device');
     openFilters();
     chooseValue(screen.getByRole('combobox', { name: 'Filter by sale state' }), 'not-capacity');
@@ -214,7 +219,9 @@ describe('Devices list: capacity column and filter', () => {
     expect(names()).toEqual(expect.arrayContaining(['Compute a02-02', 'Compute a03-04']));
     expect(names()).not.toContain('Compute a01-01');
     expect(names()).not.toContain('Leaf a01');
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by sale state' }), 'unhealthy');
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by sale state' }), 'needs-action');
+    expect(names()).toEqual(['Compute a01-05', 'Compute a01-01']);
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by sale state' }), 'Qualified');
     expect(names()).toEqual(['Compute a01-05']);
     expect(screen.getByRole('button', { name: 'Filter, 1 active' })).toBeInTheDocument();
   });
@@ -246,13 +253,13 @@ describe('Devices list: capacity column and filter', () => {
 
   it('links a capacity state\'s next step to the Device\'s Hardware & management tab, from the list and from the Device page', async () => {
     const { unmount } = show('?kind=Device');
-    fireEvent.click(within(cell('Compute a01-05', 'Sale')).getByRole('button', { name: /^Unhealthy: / }));
+    fireEvent.click(within(cell('Compute a01-05', 'Sale')).getByRole('button', { name: /^Qualified · Needs action: / }));
     const fromList = within(await screen.findByTestId('inventory-capacity-state-popover')).getByRole('link', { name: 'Approve the BMC key' });
     const listed = new URL(fromList.getAttribute('href')!, 'https://inventory.test').searchParams;
     expect([listed.get('record'), listed.get('tab')]).toEqual([FIXTURE_NAMES.unhealthyServer, 'hardware']);
     unmount();
     show(record(FIXTURE_NAMES.unhealthyServer));
-    fireEvent.click(within(fact('Sale')).getByRole('button', { name: /^Unhealthy: / }));
+    fireEvent.click(within(fact('Sale')).getByRole('button', { name: /^Qualified · Needs action: / }));
     const fromPage = within(await screen.findByTestId('fleet-plugin-capacity-state-popover')).getByRole('link', { name: 'Approve the BMC key' });
     const page = new URL(fromPage.getAttribute('href')!, 'https://inventory.test').searchParams;
     expect([page.get('record'), page.get('tab')]).toEqual([FIXTURE_NAMES.unhealthyServer, 'hardware']);

@@ -18,7 +18,7 @@ import { CreateCapacityDialog } from './create-capacity-dialog';
 import { SetLocationDialog } from './set-location-dialog';
 import { displayLabel } from '../lib/display-names';
 import { useTabHref } from './inventory-record-layout';
-import { CapacityStateBadge, StatePopover } from './state-popover';
+import { ServerStateBadge, StatePopover } from './state-popover';
 
 /** The plugin's mount path, `/plugins/<slug>`, from the current address. */
 export function pluginBase(pathname: string): string {
@@ -36,13 +36,13 @@ function Reasoned({ text, reason, className }: { text: ReactNode; reason?: strin
 }
 
 /**
- * The Servers page's own state badge for capacity, whose next step opens this
+ * Fleet's summary as the Servers page shows it, for capacity, whose next step opens this
  * page's Hardware & management tab; a server not registered as capacity gets
  * a badge of its own.
  */
 export function UsageBadge({ usage }: { usage: Usage }) {
   const tabHref = useTabHref();
-  if (usage.state) return <span className="inventory-usage-badge"><CapacityStateBadge state={usage.state} nextTo={usage.state.next ? tabHref('hardware') : undefined} /></span>;
+  if (usage.state) return <span className="inventory-usage-badge"><ServerStateBadge state={usage.state} nextTo={usage.state.next ? tabHref('hardware') : undefined} /></span>;
   return (
     <span className="inventory-usage-badge">
       <StatePopover label={usage.label} badge={usage.tone} reason={usage.reason ?? usage.label} next={usage.next ? { text: usage.next } : undefined} testId="fleet-plugin-usage-state" data={{ state: usage.key }} />
