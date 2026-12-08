@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Written by hack/activity-policies/policies.py; do not edit by hand.
+#
+# An approval lets a qualification plan run. It is immutable.
+apiVersion: activity.miloapis.com/v1alpha1
+kind: ActivityPolicy
+metadata:
+  name: fleet.datumapis.com-devicecommissioningplanapproval
+spec:
+  resource:
+    apiGroup: fleet.datumapis.com
+    kind: DeviceCommissioningPlanApproval
+  auditRules:
+    - name: create
+      match: "audit.verb == 'create' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
+      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} approved qualification plan {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.planRef) && has(audit.responseObject.spec.planRef.name) ? audit.responseObject.spec.planRef.name : link((has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }}"
+    - name: delete
+      match: "audit.verb == 'delete' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
+      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} withdrew qualification plan approval {{ (has(audit.objectRef.name) ? audit.objectRef.name : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : 'a new record') }}"

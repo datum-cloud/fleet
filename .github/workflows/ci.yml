@@ -145,6 +145,7 @@ jobs:
     - run: python3 hack/dhcp/staging-proof-test.py
     - run: ./hack/validate-network-boot-inactive.sh
     - run: ./hack/validate-doc-links.sh
+    - run: ./hack/validate-activity-policies.sh
     - run: ./hack/multiplane/test-harness.sh
     - run: ./hack/redfish-lab/self-test.sh
     - run: shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime hack/redfish-lab/self-test.sh

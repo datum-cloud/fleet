@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Written by hack/activity-policies/policies.py; do not edit by hand.
+#
+# An Installation is a customer's OS install on a Machine.
+apiVersion: activity.miloapis.com/v1alpha1
+kind: ActivityPolicy
+metadata:
+  name: metal.datumapis.com-installation
+spec:
+  resource:
+    apiGroup: metal.datumapis.com
+    kind: Installation
+  auditRules:
+    - name: create
+      match: "audit.verb == 'create' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
+      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} asked to install {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.imageRef) && has(audit.responseObject.spec.imageRef.name) ? 'image ' + audit.responseObject.spec.imageRef.name : 'an image' }} on machine {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.machineRef) && has(audit.responseObject.spec.machineRef.name) ? audit.responseObject.spec.machineRef.name : 'unknown' }} ({{ link('OS install ' + (has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }})"
+    - name: delete
+      match: "audit.verb == 'delete' && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
+      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} deleted OS install {{ (has(audit.objectRef.name) ? audit.objectRef.name : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : 'a new record') }}"
+    - name: update
+      match: "!actor.startsWith('system:') && audit.verb in ['update', 'patch'] && !has(audit.objectRef.subresource) && has(audit.responseStatus.code) && audit.responseStatus.code >= 200 && audit.responseStatus.code < 300 && !(has(audit.requestURI) && audit.requestURI.contains('dryRun='))"
+      summary: "{{ actor.startsWith('system:') ? (actor.endsWith('@fleet.datumapis.com') ? 'Fleet' : actor.endsWith('@netbox.miloapis.com') ? 'netbox-provider' : 'System') : link(actor, actorRef) }} changed OS install {{ link((has(audit.responseObject.spec) && type(audit.responseObject.spec) == map && has(audit.responseObject.spec.displayName) && type(audit.responseObject.spec.displayName) == string && audit.responseObject.spec.displayName != '' ? audit.responseObject.spec.displayName : has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject.metadata.name : has(audit.objectRef.name) ? audit.objectRef.name : 'a new record'), (has(audit.responseObject.metadata) && has(audit.responseObject.metadata.name) ? audit.responseObject : audit.objectRef)) }}{{ (type(audit.requestObject) == map && has(audit.requestObject.metadata) && type(audit.requestObject.metadata) == map && has(audit.requestObject.metadata.annotations) && type(audit.requestObject.metadata.annotations) == map && 'fleet.datumapis.com/change-reason' in audit.requestObject.metadata.annotations && type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']) == string && audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'] != '') ? ': ' + audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'] : (type(audit.requestObject) == list && audit.requestObject.exists(op, type(op) == map && has(op.path) && op.path == '/metadata/annotations/fleet.datumapis.com~1change-reason' && has(op.value) && type(op.value) == string && op.value != '')) ? ': ' + audit.requestObject.filter(op, type(op) == map && has(op.path) && op.path == '/metadata/annotations/fleet.datumapis.com~1change-reason' && has(op.value) && type(op.value) == string && op.value != '')[0].value : '' }}"
