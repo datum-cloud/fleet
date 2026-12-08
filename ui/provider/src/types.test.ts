@@ -12,7 +12,6 @@ import {
 } from './types';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './lib/fixtures';
 import { FIXTURE_ALLOCATIONS } from './lib/machine-fixtures';
-import { capacityState } from './lib/capacity-state';
 import { withBinding, type AllocationRecord } from './lib/reservation';
 import { describe, expect, it } from 'vitest';
 
@@ -79,14 +78,6 @@ describe('toMachineCapacity', () => {
 
   it('keeps the backing Device reference', () => {
     expect(toMachineCapacity(bare()).device).toBe('device-1');
-  });
-});
-
-describe('fixture capacity', () => {
-  it('shows every state the Servers page names but retired, which only a retired Device reaches', () => {
-    const allocations = FIXTURE_ALLOCATIONS as AllocationRecord[];
-    const keys = FIXTURE_CAPACITIES.map((c) => capacityState(withBinding(toMachineCapacity(c), allocations)).key);
-    expect(new Set(keys)).toEqual(new Set(['available', 'no-location', 'in-use', 'unknown', 'reserved', 'unhealthy', 'not-ready', 'disabled', 'releasing']));
   });
 });
 

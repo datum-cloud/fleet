@@ -1069,16 +1069,16 @@ provider project, same queries and 10-second refresh), matched to the Device by
   MachineCapacity already names. Switches, PDUs and patch panels record
   neither and show no capacity strip. The registration form's server picker,
   this strip and the Devices list use the same test.
-- **Sale.** The Servers page's own state badge, from the same function
-  (`capacityState`): Available, Needs location, Reserved, Allocating, In use,
-  Releasing, Busy (or In service), Not for sale, Retired, Not ready, Unhealthy or
-  Unknown. The
-  badge is a button that opens a popover, by tap, click or keyboard, with the
-  reason, the next step (a hardware step links to the Hardware tab) and,
-  behind a closed Details disclosure, the conditions as Fleet wrote them
-  without lines that repeat the reason, with projects
-  by their "organization / project" labels. The same server reads the same
-  words here and on the Servers tab.
+- **Sale.** Fleet's summary of the server (`ServerStatus`, read by
+  `lib/server-status.ts`), the same badge as the Servers page: the stage
+  (Planned … Retired), followed by the health when it is not OK ("Qualified ·
+  Needs action"). The badge is a button that opens a popover, by tap, click or
+  keyboard, with the summary's sentence, the next step (linked to the Hardware
+  tab), who holds the server, and, behind a closed Details disclosure, the
+  reason codes as Fleet wrote them. Projects read by their "organization /
+  project" labels. Without a summary, or with one older than two minutes, it
+  reads Unknown and says why. The Devices list's sale state filter offers Needs
+  action, Unknown health and each stage.
 - **Location.** The server's `spec.locationRef`, with **Change** beside it
   (the Servers tab's Set Location dialog). A server without one reads "None",
   its reason in a popover, with **Set**: no new Machine is given it.
@@ -1681,33 +1681,52 @@ identifiers keep their names.
   or Read again when inventory or the registered servers could not be read),
   with Register off.
 
-**Servers** columns are Server | State | Reserved for | Machine | Pool | CPU |
+**Servers** columns are Server | Stage | Reserved for | Machine | Pool | CPU |
 Memory; the row menu sits beside the name, so at phone width name, menu and
-state come first, and the third column is headed Project. State comes from `capacityState()` in
-`lib/capacity-state.ts`, the bound MachineAllocation first:
+stage come first, and the third column is headed Project. The Stage column is
+Fleet's summary of the server (`ServerStatus`, written by the server status
+projector in `internal/serverstatus`; see [server-status.md](server-status.md)):
+the stage as a word, then a health badge (OK, Needs action, Unknown). The page
+computes no verdict of its own: it formats the summary it reads.
 
-| State | When |
-| --- | --- |
-| Releasing | The bound allocation's phase is Releasing |
-| Allocating | Its phase is Pending (or empty) |
-| In use | Its phase is Active, or Available=False held by an allocation |
-| Unknown | Conditions absent or not yet True, or an unreported phase |
-| Disabled, Deleting | Available=True but `allocationPolicy` is not Enabled, or the record is being deleted |
-| Reserved | Available=True with `spec.reservedFor` set |
-| Available | Available=True, and nothing above applies |
-| Busy, In service, Unhealthy, Not ready, Retired | Available=False by its reason or holder |
+- The health badge opens a popover with the summary's sentence, the next step
+  (linked to the Device's Hardware tab when the server has a Device page), who
+  holds the server, and, behind a closed Details disclosure, the reason codes.
+  The accessible name carries the health, the sentence and the next step.
+- Project names in the sentence read by their "organization / project"
+  labels; the summary carries resource names only.
+- A summary not read yet, missing, unreadable, or older than two minutes
+  (`SUMMARY_MAX_AGE_MS`; the projector refreshes an unchanged one each
+  minute) reads Unknown with that reason, never the server's last state. An
+  old summary keeps its stage and shows its last sentence as detail.
+- Green is only for a server anyone can buy now (Offered, OK, unreserved);
+  a server in use or reserved stays grey, and Needs action and Unknown are
+  amber.
+- Filters: Stage and Health, held in the URL as `stage` and `health` (the
+  API's words, such as `Offered` and `NeedsAction`).
+- Reserve is offered only on a server the summary reads Offered and OK;
+  Delete is disabled while it reads In use ("A Machine uses it", or "Being
+  allocated" for a Pending allocation), Releasing ("Being wiped"), or held for
+  service or an operation ("Fleet is working on it").
 
-The state opens a popover with the reason, the next step and, behind a closed
-Details disclosure, the raw conditions that do not repeat the reason; the
-accessible name carries the reason. An In use server whose capacity reports a
-fault keeps "In use" with a warning mark, and its reason is the cause read
-the way the Device page reads it (identity check, BMC read age against the
-2 h limit, recorded key). A next step links to the Device's Hardware tab. On
-a phone the pinned name column wraps instead of truncating, and the row menu
-stays beside the name. Disabled menu items show only the blocking clause. The name links to the
-Device when the capacity is in the inventory namespace (`default`); otherwise
-an info button says why it is not a link. `?namespace=…&pool=…` filters the
-list to one pool, with a "Show all" link.
+On a phone the pinned name column wraps instead of truncating, and the row
+menu stays beside the name. Disabled menu items show only the blocking
+clause. The name links to the Device when the capacity is in the inventory
+namespace (`default`); otherwise an info button says why it is not a link.
+`?namespace=…&pool=…` filters the list to one pool, with a "Show all" link.
+
+The preview (`pnpm dev:fixtures`) serves summaries the projector derived from
+the preview's own records: `server-status-fixtures.test.ts` writes the records
+to `src/lib/server-status-fixtures/inputs.json`, and
+`go test ./internal/serverstatus -run TestUIFixtures` derives
+`summaries.json` from them with the projector's `Inputs` and `Derive`. Each
+side fails while its file is out of date; regenerate with
+`UPDATE_SERVER_STATUS_FIXTURES=1 pnpm vitest run src/lib/server-status-fixtures.test.ts`
+and then `go test ./internal/serverstatus -run TestUIFixtures -update`. A sale
+record in the `fleet-provider` pool, whose Device the preview inventory does
+not hold, is given a synthetic identified Device for the projector only. The
+preview's writes (Reserve, Set Location) change its sale records but not its
+summaries.
 
 **Register server** registers one server; it is disabled when the session or
 permission is missing, and an info button beside it opens the reason. With
@@ -1858,10 +1877,11 @@ warning.
 - After a take-back the server stays unreserved with take-back stored. Reserve
   still starts with the switch off for the new reservation and writes the choice
   explicitly in the same patch, so nothing is inherited silently.
-- An allocation with `Reclaimed` True reads Releasing, "Being taken back from
-  <Machine> because its reservation was removed." `Reclaimed` False with
-  `ReleaseUnproven` keeps the phase's state (In use) with a warning mark and
-  adds "Taking it back was refused: Fleet cannot show that nothing ran on it."
+- An allocation with `Reclaimed` True reads Releasing in Fleet's summary,
+  "Being taken back from <Machine> because its reservation was removed."
+  `Reclaimed` False with `ReleaseUnproven` keeps the stage In use, reads Needs
+  action and adds "Taking it back was refused: Fleet cannot show that nothing
+  ran on it."
 - A Machine whose Bound or Ready reason is `ReclaimedByProvider` (any status
   but True) reads **Taken back**, with Fleet's message in its popover, on the
   Machines tab, the project table and its page, and has no next step; it is

@@ -2,7 +2,8 @@
 // it is bound to are one row, a server reserved for the project with no
 // Machine is a row of its own, and so is a Machine with no server.
 
-import { capacityState, isReservedFor, projectRef, sameConsumer, type CapacityStateView } from './capacity-state';
+import { isReservedFor, projectRef, sameConsumer } from './capacity-state';
+import type { ServerStateView } from './server-status';
 import type { MachineRow, MachinesView, ServerRef } from './machines';
 import { existingMachine, machineTarget, stepProfile, type MachineTarget } from './reserved-machine';
 import { reservationFix, stepOffering } from './reserved-offering';
@@ -15,8 +16,8 @@ export interface HeldServer {
   server: ServerRef;
   /** Reserved for the project, which cannot use it: what would let it, or why nothing would. */
   fix?: ReturnType<typeof reservationFix>;
-  /** The Servers page's state. */
-  state?: CapacityStateView;
+  /** Fleet's summary of the server, as the Servers page shows it. */
+  state?: ServerStateView;
   /** The Machine an allocation binds to the server. */
   machine?: { namespace: string; name: string };
   /** Reserved and usable with no Machine bound or waiting: what Deliver a machine makes. */
@@ -34,7 +35,7 @@ export interface ProjectRow extends MachineRow {
 export function heldServers(view: MachinesView, project: string): HeldServer[] {
   const byKey = new Map<string, HeldServer>();
   // view.capacities are already joined to their allocations.
-  const stateOf = (capacity?: MachineCapacity) => capacity && capacityState(capacity, { projectLabel: view.projectLabel });
+  const stateOf = (capacity?: MachineCapacity) => capacity && view.serverState(capacity);
   // The project's Machines, when they were read, show one already waiting on a reserved server's class.
   const read = view.projects.find((p) => p.project === project);
   for (const capacity of view.capacities ?? []) {

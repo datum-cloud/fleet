@@ -185,7 +185,7 @@ export function MachineDetail({ view, project, namespace, name }: { view: Machin
           {state.next && <NextLink next={state.next} base={base} />}
           {row.server?.capacity && offersServerMenu(row.server.capacity, project, { namespace, name, deleting: !!machine.metadata.deletionTimestamp, reclaimed: state.kind === 'Reclaimed' }) && (
             <span className="fleet-machines-menu" data-testid="fleet-plugin-machine-server-menu">
-              <ServerMenu row={serverRow(row.server.capacity, row.server.label, view.projectLabel)} actions={server} />
+              <ServerMenu row={serverRow(row.server.capacity, view.serverState(row.server.capacity), row.server.label, view.projectLabel)} actions={server} />
             </span>
           )}
         </div>
@@ -233,7 +233,7 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
   );
   // A row on a server reserved for the project, or reserved for nobody and bound to the row's own Machine, has the
   // Servers table's menu (offersServerMenu); a Machine with no server, deleted or taken back has none.
-  const { projectLabel } = view;
+  const { projectLabel, serverState } = view;
   const menu = useCallback(
     (row: ProjectRow) => {
       const capacity = row.held?.server.capacity;
@@ -242,9 +242,9 @@ function ProjectMachineTable({ view, project }: { view: MachinesView; project: s
         ? { namespace: row.namespace, name: row.name, deleting: !!row.machine?.metadata.deletionTimestamp, reclaimed: row.state?.kind === 'Reclaimed' }
         : row.held.machine;
       if (!offersServerMenu(capacity, project, machine)) return null;
-      return <ServerMenu row={serverRow(capacity, row.held.server.label, projectLabel, row.name ? undefined : row.held.create)} actions={{ startReserve, startCreate, startSetLocation }} />;
+      return <ServerMenu row={serverRow(capacity, row.held.state ?? serverState(capacity), row.held.server.label, projectLabel, row.name ? undefined : row.held.create)} actions={{ startReserve, startCreate, startSetLocation }} />;
     },
-    [project, projectLabel, startReserve, startCreate, startSetLocation]
+    [project, projectLabel, serverState, startReserve, startCreate, startSetLocation]
   );
   // With nothing to list, the held servers may be missing only because the allocations are not read yet.
   if (rows.length === 0 && !view.allocations) {

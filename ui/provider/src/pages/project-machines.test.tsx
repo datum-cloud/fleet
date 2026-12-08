@@ -1,4 +1,5 @@
 import ProjectMachines from './project-machines';
+import { fixtureServerStatuses } from '../lib/server-status-fixtures';
 import ProjectMachineDetail from './project-machine-detail';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { inventoryFixture } from '../lib/inventory-fixtures';
@@ -39,6 +40,7 @@ function respond({ consumers = 200 }: { consumers?: number } = {}) {
     }
     if (url.includes('/machineallocations?')) return data({ items: FIXTURE_ALLOCATIONS });
     if (url.includes('/machinecapacities?')) return data({ items: [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES] });
+    if (url.includes('/serverstatuses?')) return data({ items: fixtureServerStatuses() });
     if (url.includes('/namespaces/default/devices?')) return data({ items: inventoryFixture.devices });
     if (url.includes('/machineofferings?')) return data({ items: FIXTURE_OFFERINGS });
     if (url.includes('/machineofferingassignments?')) return data({ items: FIXTURE_ASSIGNMENTS });
@@ -225,7 +227,7 @@ describe('Project page: Deliver a machine', () => {
     expect(action).toHaveTextContent('Deliver a machine');
     // The Machine side is empty: the server's state is the row's one state.
     expect(within(row).queryByTestId('fleet-plugin-machine-link')).toBeNull();
-    expect(within(row).getByTestId('fleet-plugin-capacity-state')).toHaveTextContent('Reserved');
+    expect(within(row).getByTestId('fleet-plugin-capacity-state')).toHaveTextContent('Offered');
     expect(within(row).queryByTestId('fleet-plugin-machine-state')).toBeNull();
     // A server already bound has its Machine instead.
     const bound = await serverRow('central1-baremetal-02');
@@ -332,12 +334,12 @@ describe('Project page: one row per Machine and server', () => {
     expect(within(rows(table)[0]).getByTestId('fleet-plugin-create-machine')).toBeInTheDocument();
     fireEvent.change(search, { target: { value: '' } });
     await waitFor(() => expect(rows(table).length).toBeGreaterThan(1));
-    fireEvent.click(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('option', { name: 'Reserved' }));
-    await waitFor(() => expect(rows(table).every((row) => within(row).queryByTestId('fleet-plugin-capacity-state')?.textContent === 'Reserved')).toBe(true));
+    fireEvent.click(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('option', { name: 'Offered' }));
+    await waitFor(() => expect(rows(table).every((row) => within(row).queryByTestId('fleet-plugin-capacity-state')?.textContent === 'Offered')).toBe(true));
     expect(rows(table).map((row) => row.querySelector('td:nth-child(3)')?.textContent)).toContain('central1-baremetal-04');
     expect(within(table).queryByTestId('fleet-plugin-machine-link')).toBeNull();
     // Server states are grouped apart from the Machines' own.
-    expect(within(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('group')).getByRole('option', { name: 'Reserved' })).toBeInTheDocument();
+    expect(within(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('group')).getByRole('option', { name: 'Offered' })).toBeInTheDocument();
     closeSelect();
     // Machines still filter by their own state.
     fireEvent.click(within(openSelect(screen.getByRole('combobox', { name: 'State' }))).getByRole('option', { name: 'Ready' }));

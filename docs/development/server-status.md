@@ -7,8 +7,10 @@ agents. It implements decision D4 of the asset-clarity proposal ("its own
 read-only, projector-written kind") and slice 11 of its build list.
 
 Status: **implemented and verified against envtest.** It is not yet verified
-in a live Milo environment. The staff UI still computes its own verdict in
-`ui/provider/src/lib/capacity-state.ts`; slice 12 switches it to this summary.
+in a live Milo environment. The staff UI's Servers list, Device page and
+Machines views read this summary (slice 12); the browser no longer computes a
+verdict. Staff need `fleet.datumapis.com-server-status-viewer` to see it:
+without it every server reads Unknown and Reserve is unavailable.
 
 ## Reading it
 
@@ -97,8 +99,9 @@ InsightPolicies can match it. `summary` is one plain sentence and `next` is the
 step staff take, in the §2 staff words ("Qualify the server", "Put up for
 sale"), which slice 12 will show unchanged on the Server page.
 
-`Derive` ports the UI's `capacityState` reading order, so a server reads the
-same as on the Servers page today: an allocation's phase first, then
+`Derive` ports the reading order of the UI's former `capacityState`, so a
+server read the same as on the Servers page before the page switched to this
+summary: an allocation's phase first, then
 `Prepared`, then `Healthy` (with stale discovery explained from the Device, as
 `discoveryCause` does), then `Available`. The UI's eleven states fold into
 health like this:
@@ -119,15 +122,24 @@ summary adds: `NotRegistered` (a reachable server with no sale record),
 in `verdict.go` has no test case, and `TestWordingForEveryProjectorReason`
 fails when the capacity projector writes a reason the summary has no words for.
 
-`TestMatchesTheServersPage` compares the port with the page's `capacityState`
-over 10,472 combinations of the three conditions (every reason, Unknown and
-absent), the allocation policy, the Location and a reservation, and fails on
-any combination that reads differently. Its golden file is the TypeScript
-function's own output, written by `hack/server-status-parity/matrix.ts`;
-regenerate it when either side changes on purpose. The allocation phases and
-Device-only states are covered case by case in `verdict_test.go`.
+`TestMatchesTheServersPage` pins the verdict over 10,472 combinations of the
+three conditions (every reason, Unknown and absent), the allocation policy, the
+Location and a reservation. Its golden file was first written from the Servers
+page's own `capacityState`, so the port began by reading every combination as
+the page did; that TypeScript function is gone now that the page reads this
+summary, and the file records that agreement. A change there is a change to
+what staff see: after a deliberate one, run
+`go test ./internal/serverstatus -run TestMatchesTheServersPage -update`. The
+allocation phases and Device-only states are covered case by case in
+`verdict_test.go`.
 
-Where the summary differs from the Servers page today:
+`TestUIFixtures` derives the staff UI preview's summaries
+(`ui/provider/src/lib/server-status-fixtures/summaries.json`) from the
+preview's records with `Projector.Inputs` and `Derive`, so the preview shows
+what Fleet would write. See "Servers" in
+[staff-inventory-ui.md](staff-inventory-ui.md) for how to regenerate it.
+
+Where the summary differs from what the Servers page showed before it read the summary:
 
 - It reads custody's holder directly instead of parsing the `Available`
   message, when custody exists.

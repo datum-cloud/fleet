@@ -45,35 +45,37 @@ Machine reads **In use**; API phase names stay in popovers.
   server, or what blocks registration) on its Device page, and has no row
   menu. A MachineCapacity with no Device carries a **No device record** badge
   whose popover says why. Two MachineCapacities naming one Device (admission
-  refuses this) show as that Device's one row, Unknown, naming both. When the
-  Device list cannot be read the page says so and lists MachineCapacities
-  alone; a pool or namespace view always lists MachineCapacities alone. Search
-  and project, pool and state filters are held in the URL as `q`, `project`,
-  `pool`, `state` and `namespace`; `server` narrows the list to one server by
-  a typed key: `device:<namespace>/<name>` for a server with a Device (the
-  Devices list's Sale column links here), `capacity:<namespace>/<name>` for a
+  refuses this) show as that Device's one row, as Fleet's summary reports it.
+  When the Device list cannot be read the page says so and lists
+  MachineCapacities alone; a pool or namespace view always lists
+  MachineCapacities alone. Search and project, pool, stage and health filters
+  are held in the URL as `q`, `project`, `pool`, `stage`, `health` and
+  `namespace`; `server` narrows the list to one server by a typed key:
+  `device:<namespace>/<name>` for a server with a Device (the Devices list's
+  Sale column links here), `capacity:<namespace>/<name>` for a
   MachineCapacity with none. The two never match each other, so a
   MachineCapacity that shares a Device's name never opens from that Device's
   link. The search box keeps its own text and writes `q` once typing pauses
-  (see "Search boxes" below). Each row shows one state (Available, Needs
-  location, Reserved, Allocating, In use, Releasing, Busy, Not for sale,
-  Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
-  `Healthy` and `Available` conditions and the phase of the MachineAllocation
-  bound to it; only an Active allocation reads In use. The state is a button
-  that opens a popover, by tap, click or keyboard, with the reason in plain
-  words, the next step and the raw conditions behind a Details disclosure,
-  closed by default. An In use server with a fault keeps "In use" with a
-  warning mark and the fault, read as the Device page reads it; a next step
-  about the hardware links to the Device's Hardware tab. At 480px and below
+  (see "Search boxes" below). Each row shows Fleet's summary of the server
+  (`ServerStatus`, written by the server status projector; see
+  [server-status.md](../../docs/development/server-status.md)): its stage
+  (Planned, Received, Racked, Reachable, Qualified, Offered, In use,
+  Releasing or Retired) and a health badge (OK, Needs action or Unknown). The
+  plugin computes no verdict of its own. The badge is a button that opens a
+  popover, by tap, click or keyboard, with the summary's sentence, the next
+  step, who holds the server and the reason codes behind a Details
+  disclosure, closed by default. A summary that is missing, unreadable or
+  older than two minutes reads Unknown, never the server's last state. A next
+  step links to the Device's Hardware tab. At 480px and below
   the table keeps every column and scrolls sideways inside its frame, by
-  touch, never the page: Server (with its row menu, pinned on the left), State
+  touch, never the page: Server (with its row menu, pinned on the left), Stage
   and Project (the reservation's project, or the project of the Machine using
   an unreserved server) share the screen's width and wrap, so nothing needs
   scrolling to read them; Machine, pool, CPU and memory, one line each, are a
   swipe away. A Location column (`spec.locationRef`) appears only when the
   listed servers are in more than one Location, a server without one counting
-  as its own. A server without a Location is never given to a new Machine: it
-  reads **Needs location** instead of Available, Reserve is unavailable, and its
+  as its own. A server without a Location is never given to a new Machine: Fleet
+  reads it Qualified and Needs action, Reserve is unavailable, and its
   menu offers **Set Location**, a dialog with the provider project's usable
   Locations (one: a one-click confirm; several: one select; none: one blocked
   line), written as a merge patch guarded by the `resourceVersion` read. The
@@ -103,8 +105,8 @@ Machine reads **In use**; API phase names stay in popovers.
   backs at most one capacity. The server enforces permissions and checks live Devices for
   duplicates. Unknown completion blocks retries in the form and never deletes
   capacity to roll back. See the [registration contract](../../docs/development/inventory-capacity-registration.md).
-  Each row's menu (a real menu: arrow keys, Escape) lists **Reserve** for an
-  Available server, **Edit reservation** and **Release reservation** for any
+  Each row's menu (a real menu: arrow keys, Escape) lists **Reserve** for a
+  server Fleet reads Offered and OK, **Edit reservation** and **Release reservation** for any
   reserved one (also while a Machine runs on it), and Delete; an action that
   does not apply now is listed
   disabled with its reason under it, and Delete is disabled while a Machine
@@ -201,9 +203,9 @@ Machine reads **In use**; API phase names stay in popovers.
   second, side by side also on a phone (`.fleet-dialog`). A reserved row whose
   stored choice is take back carries a small mark after its project, with
   the reason in a popover; a row reserved for nobody shows no mark or hint,
-  whatever is stored. While Fleet takes a server back its state reads
+  whatever is stored. While Fleet takes a server back its summary reads
   Releasing ("Being taken back from <Machine>…"); a refused take-back keeps In
-  use with a warning mark and says so. A write that stops after the offering says
+  use, reads Needs action and says so. A write that stops after the offering says
   so in one line and is safe to retry. A reserved server its project cannot
   use (no Active access grant of an ordinary offering, no reserved-only
   offering with a fitting hardware profile) shows **Open to project**, which
