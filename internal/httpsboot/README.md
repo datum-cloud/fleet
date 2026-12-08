@@ -46,6 +46,15 @@ Expect the process to stay well under 64 MiB. Reading the files fills the
 page cache, which the kernel charges to the container but reclaims under
 pressure.
 
+A window holds its config, bootstrap data included, in memory until the
+config is served, the fetch window ends or the window closes. A config with
+bootstrap data is at most 192 KiB, so the configs held at once are at most
+`-max-windows` times 192 KiB: 768 KiB at the default of 4, 12 MiB at the
+limit of 64. Ended windows kept for the worker hold no config. An open
+request is read whole before it is decoded, at most 208 KiB, and only after
+the bearer token is checked; the evidence listener's 30 second read timeout
+covers it.
+
 ## Windows
 
 A window is live from its open until it is closed or its report expiry
@@ -57,6 +66,12 @@ report ends before its fetch, whose fetch ends more than 22 minutes from now
 (the 20 minute fetch window plus 2 minutes of clock skew), or whose report
 ends more than 62 minutes from now (the 60 minute staff installation
 deadline plus the same skew).
+
+A config that carries bootstrap data is refused (400, `the window config's
+bootstrap data does not match its digest`) unless its digest is
+`sha256:<hex>` of the salt followed by the data, compared in constant time.
+The endpoint needs no key for this: the salt travels with the data. A
+refused open leaves no window and records nothing.
 
 When the fetch window ends the config, which carries the report token, is
 dropped. When the window stops being live the capability is dropped too.

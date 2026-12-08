@@ -408,7 +408,7 @@ The installer's `written` status may carry the digest it verified on disk:
 |---|---|---|
 | `hostname` | Optional. Lowercase labels of `a-z`, `0-9` and `-`, each 1 to 63 characters that start and end with a letter or digit, joined by dots, at most 253 in all | `the install config hostname is not lowercase dot-separated labels of letters, digits and hyphens, at most 63 characters each and 253 in all` |
 | `report.expires` | Optional. An RFC 3339 time, the report window's end. A burn-in config carries none | `the install config report expiry is not an RFC 3339 time`; `the burn-in config report names no expiry` |
-| `bootstrap.digest` | `sha256:<64 lowercase hex>`. Its form only: nothing recomputes it yet | `the install config bootstrap digest is not sha256:<hex>` |
+| `bootstrap.digest` | `sha256:<64 lowercase hex>`. The endpoint recomputes it at window open as `sha256(salt || data)`, the sealed store's digest, with `BootstrapConfig.Matches`, and refuses the open with 400 on a mismatch | `the install config bootstrap digest is not sha256:<hex>`; at window open, `the window config's bootstrap data does not match its digest` |
 | `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
 | `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |
 | Installer status `bootstrap` | `sha256:<64 lowercase hex>`, on `written` only. A burn-in status carries none | `only a written installer status names a bootstrap digest`; `an installer status bootstrap digest is sha256:<hex>`; `a burn-in status names no bootstrap digest` |
@@ -446,7 +446,7 @@ without reading each other.
 | Next script | endpoint → iPXE | `NextPrefix`, `NextPath`, `ParseNextPath`, `NextScript` |
 | Window files | endpoint → iPXE, installer | `WindowPrefix`, `WindowPath`, `ParseWindowPath`, `WindowKernel`, `WindowInitrd`, `WindowConfig`, `WindowStatusFile` |
 | Kernel command line | iPXE → installer | `CmdlineConfig`, `CmdlineMAC`, `ParseCmdline` |
-| `config.json` | worker → endpoint → installer | `InstallConfig`, `BootstrapConfig`, `InstallConfigVersion`, `ValidateRendered`, `WithStatus`, `Validate`, `DecodeInstallConfig`, `ValidHostname`, `MaxBootstrapInstallConfigBytes`, `MaxBootstrapOpenRequestBytes`, `MaxBootstrapDataBytes`, `BootstrapSaltBytes` |
+| `config.json` | worker → endpoint → installer | `InstallConfig`, `BootstrapConfig`, `BootstrapConfig.Matches`, `InstallConfigVersion`, `ValidateRendered`, `WithStatus`, `Validate`, `DecodeInstallConfig`, `ValidHostname`, `MaxBootstrapInstallConfigBytes`, `MaxBootstrapOpenRequestBytes`, `MaxBootstrapDataBytes`, `BootstrapSaltBytes` |
 | Installer status | installer → endpoint | `InstallerStatus`, `InstallerStarted`, `InstallerWritten`, `InstallerFailed`, `DecodeInstallerStatus` |
 | First-boot report | installed OS → endpoint → worker | `InstallReport`, `ReceivedReport`, `ReportPrefix`, `ReportURL`, `DecodeInstallReport`, `Received`, `Repeats`, `Report*` outcomes |
 | Worker's check | worker | `ReportExpectation`, `WindowStatus.VerifyReport` |
