@@ -706,7 +706,7 @@ func TestHTTPSInstallArmWithoutModeIsCleared(t *testing.T) {
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
 		"provider-installation", "another-installer", "no-uefi", "no-mode-unoffered", "two-disks", "root-not-a-certificate", "no-fetch-window",
-		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected"} {
+		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected", "bootstrap-secret"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
 			windowed, enrollments := false, 0
@@ -790,8 +790,15 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 				}
 			case "arm-rejected":
 				r.bmc.rejectArm, windowed = true, true
+			case "bootstrap-secret":
+				spec := staffInstallSpec()
+				spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "edge-worker-cloud-init"}
+				r.reassign(t, spec)
 			}
 			result, _ := r.run(t)
+			if scenario == "bootstrap-secret" && (result.Reason != custody.ReasonBootstrapUnsupported || result.Message != "this site's installer build takes no bootstrap data") {
+				t.Fatalf("result = %+v", result)
+			}
 			patches, resets := r.bootRequests()
 			if result.Phase != ops.PhaseFailed || len(resets) != 0 {
 				t.Fatalf("%+v after resets %v", result, resets)
