@@ -73,9 +73,6 @@
 .fleet-state-popover { display:flex; flex-direction:column; gap:6px; max-width:min(340px, calc(100vw - 24px)); font-size:13px; }
 .fleet-state-popover p { margin:0; }
 .fleet-state-popover .fleet-state-next { font-weight:500; }
-/* The customer's word beside the staff word (ui/shared/wording.ts). */
-.fleet-state-trigger .fleet-state-customer { color:var(--muted-foreground); font-weight:400; }
-.fleet-state-popover .fleet-state-customer-line { color:var(--muted-foreground); }
 .fleet-state-warning { flex:none; margin-left:4px; color:var(--warning, #b45309); }
 .fleet-state-details > summary { cursor:pointer; font-size:12px; color:var(--muted-foreground); width:fit-content; padding:3px 0; }
 .fleet-state-details > summary:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }

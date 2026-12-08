@@ -78,9 +78,9 @@ export function MachineStateText({ state }: { state: MachineState }) {
   const differs = state.short !== state.customer && !state.short.startsWith(`${state.customer} · `);
   return (
     <StatePopover
-      label={differs ? <>{state.short} <span className="fleet-state-customer">(customer sees {state.customer})</span></> : state.short}
+      label={differs ? <>{state.short} <Text as="span" textColor="muted">(customer sees {state.customer})</Text></> : state.short}
       labelText={differs ? `${state.short} (customer sees ${state.customer})` : state.short}
-      extra={<p className="fleet-state-customer-line">Customer sees: {state.customer}</p>}
+      extra={<Text as="p" textColor="muted">Customer sees: {state.customer}</Text>}
       attention={state.attention}
       reason={state.reason}
       next={state.next ? { text: state.next.text, to: nextHref(base, state.next) } : undefined}
