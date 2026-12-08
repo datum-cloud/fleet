@@ -66,7 +66,9 @@ resolvers, and never to an empty list. A lease that is lost, or renewed to
 another address, is marked in `/run/fleet-dhcp/lost` with the address left
 in place, and `fleet-install` refuses with `dhcp-lease-lost` before the
 download, before each resume, and before the write.
-`hack/installer/test-udhcpc-hook` tests the hook. In order, and before anything is written:
+`hack/installer/test-udhcpc-hook` tests the hook.
+
+In order, and before anything is written:
 
 1. Fetch `config.json` once, trusting only the baked boot root, and decode
    it strictly. Post `started`. Every status goes out under the baked root.
@@ -84,10 +86,11 @@ download, before each resume, and before the write.
    sized for it, from the public mirror with the system CA bundle and no
    transfer compression, and refuse unless its sha256 equals the digest.
    An image host that is a name is refused with `image-dns-no-resolver`
-   before any request when `/etc/resolv.conf` lists no nameserver. A body
-   cut short is resumed with `Range` from the URL the first request ended
-   at, up to 8 requests in all, 2 to 30 seconds apart, inside the 30-minute
-   download budget; see
+   before any request when `/etc/resolv.conf` lists no nameserver. A
+   transient failure of the first request is tried again, and a body cut
+   short or silent for 60 seconds is resumed with `Range` from the URL the
+   first request ended at, up to 8 requests in all, 2 to 30 seconds apart,
+   inside the 30-minute download budget; see
    [installer failure codes](../../docs/operations/https-install.md#installer-failure-codes).
 7. Refuse if the target or one of its partitions is a member of something
    larger (any `*_member` type such as `LVM2_member`, `linux_raid_member`,

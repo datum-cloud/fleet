@@ -492,29 +492,45 @@ for the image download:
 | Code | What failed | Where to look |
 | --- | --- | --- |
 | `image-dns-no-resolver` | The image host is a name and the boot DHCP lease carried no DNS servers, so `/etc/resolv.conf` is empty. Refused before any request | The boot network's DHCP options |
-| `image-dns-failed` | A resolver was configured and the lookup failed | Outbound DNS from the boot network |
-| `image-connect-failed` | No TCP connection to the image host or a redirect target | Outbound HTTPS from the boot network |
-| `image-tls-failed` | The TLS handshake failed, including a certificate the system CA bundle does not trust | An intercepting proxy, or the mirror's certificate |
+| `image-dns-failed` | A resolver was configured and the lookup kept failing | Outbound DNS from the boot network |
+| `image-connect-failed` | No TCP connection to the image host or a redirect target, on any attempt | Outbound HTTPS from the boot network |
+| `image-tls-failed` | The TLS handshake failed, including a certificate the system CA bundle does not trust or that is not yet or no longer valid | The server's clock, an intercepting proxy, or the mirror's certificate |
 | `image-redirect-refused` | A redirect to a non-https URL, or more than 5 | The image URL |
 | `image-request-failed` | The connection was made and dropped before an answer | The mirror, or a middlebox on the path |
-| `image-http-status` | The mirror answered something other than 200, or a resume was refused for good | The image URL |
-| `image-body-cut-first-quarter`, `-second-`, `-third-`, `-fourth-quarter` | The body kept being cut short after every resume; the quarter is how far the furthest attempt got | The path to the mirror, or a middlebox that cuts long transfers |
+| `image-http-status` | The mirror answered something other than 200 or 206. A 408, 429 or 5xx was retried first | The image URL |
+| `image-body-cut-first-quarter`, `-second-`, `-third-`, `-fourth-quarter` | The body was cut short, or sent nothing for 60 seconds, and the last attempt was cut too; the quarter is how far the furthest attempt got | The path to the mirror, or a middlebox that cuts long transfers |
 | `image-source-changed` | A resume came back as another object: another length, another `ETag` or `Last-Modified`, or a range not asked for | The mirror replaced the image mid-download |
 | `image-stage-failed` | The image could not be written to, or read back from, its RAM staging file | The installer's console |
 | `image-digest-mismatch` | The whole staged image is not the pinned SHA-256 | The image reference |
 | `image-size-unknown`, `image-too-large`, `insufficient-memory` | Unchanged | |
 | `dhcp-lease-lost` | The boot NIC's lease was lost or renewed to another address, before the write | The DHCP server or relay's renewals |
 
-A body cut short is resumed with a `Range` request, sent to the URL the
-first request ended at after its redirects, so it reaches the server whose
-validators were kept. Up to 8 requests go out in all, 2, 4, 8, 16 and then
-30 seconds apart, inside the image client's 30-minute budget, which an
-uninterrupted download had before. A resume names the first answer's strong
-`ETag`, or a `Last-Modified` that counts as strong, in `If-Range`. A `206` is
-taken only for exactly the remaining bytes of the same length; a `200`, from
-a server that ignores the range or whose object changed, restarts from the
-first byte at the same length. Only the size and SHA-256 of the whole staged
-file decide whether it is kept.
+Up to 8 image requests go out in all, first tries and resumes together, 2,
+4, 8, 16 and then 30 seconds apart, inside the image client's 30-minute
+budget, which an uninterrupted download had before. A first request that
+fails to resolve, connect, or get an answer, or is answered 408, 429 or
+5xx, is tried again. A certificate failure, a refused redirect, another 4xx
+and a missing resolver fail at once. When attempts or time run out, a body
+that was cut last reports its quarter, and any other last failure reports
+its own code.
+
+A body cut short, or silent for 60 seconds, is resumed with a `Range`
+request, sent to the URL the first request ended at after its redirects, so
+it reaches the server whose validators were kept. A resume names the strong
+`ETag`, or a `Last-Modified` that counts as strong, of the last whole-image
+answer in `If-Range`. A `206` is taken only for exactly the remaining bytes
+of the same length; a `200`, from a server that ignores the range or whose
+object changed, restarts from the first byte at the same length. Only the
+size and SHA-256 of the whole staged file decide whether it is kept.
+
+The first lease loss is final. A lease that lapses and is bound again to
+the same address still fails the install with `dhcp-lease-lost`, since the
+DHCP server may have handed the address to another host in the gap, and
+the installer keeps using it until it has posted the failure.
+
+**Known limit.** At its bound the download ends 30 minutes after it
+starts, which leaves about 20 minutes of the 60-minute deadline for the
+write, the read-back and the first boot.
 
 Each code passes the status contract's `[a-z-]{1,32}` check, which is the
 only check the endpoint and the site make, so an older endpoint or site

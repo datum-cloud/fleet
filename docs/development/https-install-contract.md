@@ -490,7 +490,9 @@ The smallest safe option was taken each time.
     never from error text. The codes fit `InstallerStatus`'s
     `[a-z-]{1,32}`, so the status contract and the endpoint are unchanged;
     the progress bucket is in the code because the status carries nothing
-    else. The table is in
+    else. At its bound the download ends 30 minutes after it starts, which
+    leaves about 20 minutes of the 60-minute deadline for the write and
+    the first boot. The table is in
     [installer failure codes](../operations/https-install.md#installer-failure-codes).
 
 ## Existing site workers
