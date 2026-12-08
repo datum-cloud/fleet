@@ -359,13 +359,23 @@ What the binding rests on:
 
 ## Fields for cloud-init configuration
 
-The [cloud-init design](https://github.com/datum-cloud/fleet/pull/406) adds
+The [cloud-init design](../enhancements/install-cloud-init/README.md) adds
 four optional fields. This change teaches them to every strict decoder: the
 boot endpoint, the installer and the site worker all accept them. Nothing
-sends them yet and nothing acts on them, so no installation changes. The
-endpoint, the site and the installer must run a build with these fields
-before any worker sends one, because an older decoder refuses an unknown
-field.
+sends them yet and nothing acts on them, so no installation changes.
+
+Two constraints bind the later steps:
+
+- **Rollout order.** An older decoder refuses an unknown field. The
+  endpoint and the installer must run this build before any worker sends a
+  new config field. The site worker must run it before any installer posts
+  a status carrying a bootstrap digest: an older worker's strict window
+  status decoder would refuse that status in the middle of an install.
+- **The site store must not hold the bytes.** The worker stores its window
+  record, which holds the whole open request, as JSON in the site store.
+  Redaction covers printing and logging, not that marshal. The step that
+  attaches bootstrap data to the open request must keep the data and the
+  salt out of the stored record, which holds the digest only.
 
 ```json
 {
@@ -407,7 +417,7 @@ The installer's `written` status may carry the digest it verified on disk:
 | Field | Rule | Refused with |
 |---|---|---|
 | `hostname` | Optional. Lowercase labels of `a-z`, `0-9` and `-`, each 1 to 63 characters that start and end with a letter or digit, joined by dots, at most 253 in all | `the install config hostname is not lowercase dot-separated labels of letters, digits and hyphens, at most 63 characters each and 253 in all` |
-| `report.expires` | Optional. An RFC 3339 time, the report window's end. A burn-in config carries none | `the install config report expiry is not an RFC 3339 time`; `the burn-in config report names no expiry` |
+| `report.expires` | Optional. An RFC 3339 time, the report window's end. A burn-in config carries none | `the install config report expiry is not an RFC 3339 time`; `the burn-in config report carries no expiry` |
 | `bootstrap.digest` | `sha256:<64 lowercase hex>`. Its form only: nothing recomputes it yet | `the install config bootstrap digest is not sha256:<hex>` |
 | `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
 | `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |

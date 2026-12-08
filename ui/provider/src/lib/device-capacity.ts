@@ -185,7 +185,8 @@ export type DeviceUsage =
 /** The models of the listed Devices that have a management controller: a Device of one of them is a server too. */
 const serverModels = new WeakMap<Device[], Set<string>>();
 const modelKey = (device: Device) => device.spec.deviceTypeRef?.name ? `type:${device.spec.deviceTypeRef.name}` : `model:${device.spec.identity.manufacturer ?? ''}/${device.spec.identity.model ?? ''}`;
-function sameModelAsServer(device: Device, listed: Device[]): boolean {
+/** Whether the Device is of a model another listed Device with a management controller has: a server whose BMC is not recorded yet. */
+export function sameModelAsServer(device: Device, listed: Device[]): boolean {
   let models = serverModels.get(listed);
   if (!models) {
     models = new Set(listed.filter(other => isServer(other)).map(modelKey));

@@ -14,6 +14,18 @@ export const machineHref = (base: string, project: string, namespace: string, na
 /** The Servers page, optionally narrowed to one pool. */
 export const capacityHref = (base: string, pool?: string) => (pool ? `${base}?pool=${encodeURIComponent(pool)}` : base);
 
+/**
+ * The key the Servers page's `server` filter matches: a typed, namespaced
+ * identity, so a Device and a sale record that share a name never match each
+ * other's links. A server with a Device is found only by `device:`; a sale
+ * record no Device backs only by `capacity:`.
+ */
+export const deviceServerKey = (namespace: string, name: string) => `device:${namespace}/${name}`;
+export const capacityServerKey = (namespace: string, name: string) => `capacity:${namespace}/${name}`;
+
+/** The Servers page narrowed to one server, by its key (deviceServerKey or capacityServerKey). */
+export const serverHref = (base: string, key: string) => `${base}?server=${encodeURIComponent(key)}`;
+
 /** A Device's inventory record. */
 export const deviceHref = (base: string, namespace: string, name: string) =>
   `${base}/inventory?kind=Device&record=${encodeURIComponent(name)}&namespace=${encodeURIComponent(namespace)}`;

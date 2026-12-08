@@ -2,10 +2,10 @@ import { FieldSelect } from './field-select';
 import { MakeUsable, type ReservationFix } from './make-usable';
 import { RowMenu, type RowAction } from './row-menu';
 import { CapacityStateBadge, StatePopover } from './state-popover';
-import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateView } from '../lib/capacity-state';
+import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateKey, type CapacityStateView } from '../lib/capacity-state';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { deviceHardwareHref, deviceHref, machineHref, projectHref } from '../lib/links';
+import { capacityServerKey, deviceHardwareHref, deviceHref, deviceServerKey, machineHref, projectHref } from '../lib/links';
 import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import { useSearchDraft } from '../lib/use-search-draft';
@@ -17,19 +17,32 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Info, Search, Undo2 } from 'lucide-react';
+import { Search, Undo2 } from 'lucide-react';
 import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
 import './capacity.css';
 
-/** A capacity row with its state and the actions it allows. */
+/** A row's state: a sale record's, or 'not-capacity' for a server with none. */
+export type ServerStateView = Omit<CapacityStateView, 'key'> & { key: CapacityStateKey | 'not-capacity' };
+
+/** The state of a server no sale record names; its label is the Devices list's own. */
+export const NOT_CAPACITY_LABEL = 'No sale record';
+
+/**
+ * One server on the Servers page, with its state and the actions it allows.
+ * Most rows stand for a sale record (MachineCapacity) and its Device; a row
+ * with `saleRecord: false` is a server Device nobody has registered, named by
+ * its Device and offering no action until it is registered.
+ */
 export interface CapacityTableRow extends CapacityRow {
-  state: CapacityStateView;
+  state: ServerStateView;
+  /** False for a Device that is a server with no sale record: `name` is then the Device's. */
+  saleRecord?: false;
   actions: CapacityActions;
   /** Reserved for a project that cannot use it: what would let it, or why nothing the UI writes would. */
   fix?: ReservationFix;
-  /** The Device page the name links to, or why there is none. */
+  /** The Device page the name links to, or why there is none ("No device record"). */
   deviceLink?: { linked: true } | { linked: false; reason: string };
   /** Reserved, usable, and with no Machine bound or waiting: the Machine Deliver a machine makes. */
   machineTarget?: MachineTarget;
@@ -69,7 +82,9 @@ export function noDeviceLinkReason(capacity: Pick<CapacityRow, 'device' | 'names
 
 function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowAction[] }) {
   const { slug } = useParams();
-  const identifiers = [capacity.name, capacity.device && capacity.device !== capacity.label && `Device ${capacity.device}`].filter(Boolean).join(' · ');
+  const identifiers = capacity.saleRecord === false
+    ? [capacity.name !== capacity.label && `Device ${capacity.name}`, 'No sale record'].filter(Boolean).join(' · ')
+    : [capacity.name, capacity.device && capacity.device !== capacity.label && `Device ${capacity.device}`].filter(Boolean).join(' · ');
   const text = capacity.shown === capacity.label ? capacity.label : <>{capacity.label}<Muted> · {capacity.name}</Muted></>;
   const noLink = capacity.deviceLink && !capacity.deviceLink.linked ? capacity.deviceLink.reason : noDeviceLinkReason(capacity, undefined);
   const name = !noLink && capacity.device
@@ -83,8 +98,8 @@ function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowActio
         </Tooltip>
         {noLink && (
           <StatePopover
-            label={<Info size={13} aria-hidden="true" />}
-            labelText="No Device page"
+            label="No device record"
+            badge="muted"
             reason={noLink}
             testId="fleet-plugin-capacity-no-device"
           />
@@ -140,10 +155,12 @@ function MachineCell({ capacity }: { capacity: CapacityRow }) {
 // The state; every next step is an action on the server, done from its
 // Device page's Hardware & management tab, so it links there whenever the
 // server has a Device page.
+// A server with no sale record is registered from its Device page.
 function StateCell({ row }: { row: ShownRow }) {
   const { slug } = useParams();
   const onDevice = row.state.next && row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
-  return <CapacityStateBadge state={row.state} nextTo={onDevice ? deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : undefined} />;
+  const to = !onDevice ? undefined : row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!);
+  return <CapacityStateBadge state={row.state} nextTo={to} />;
 }
 
 /** Why a reserved row carries the take-back mark: its release choice is not the default. */
@@ -268,7 +285,7 @@ export function CapacityTable({
     <DataTable.Client
       data={rows}
       columns={withActions}
-      getRowId={(capacity) => `${capacity.namespace ?? ''}/${capacity.name}`}
+      getRowId={(capacity) => `${capacity.saleRecord === false ? 'device:' : ''}${capacity.namespace ?? ''}/${capacity.name}`}
       defaultSort={[{ id: 'name', desc: false }]}
       className="space-y-6">
       {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
@@ -297,6 +314,22 @@ export interface CapacityFilters {
   project: string;
   pool: string;
   state: string;
+  /** One server, by its typed key (serverKey): the Devices list links here with its Device's. */
+  server?: string;
+}
+
+/**
+ * The key a server is found by in the address. A row backed by a Device in
+ * the inventory is `device:<namespace>/<name>`; a sale record with no Device
+ * is `capacity:<namespace>/<name>`. A sale record's own name never stands in
+ * for a Device's, so a link to Device default/node-a cannot open an unrelated
+ * sale record that happens to be called node-a.
+ */
+export function serverKey(row: Pick<CapacityTableRow, 'device' | 'name' | 'namespace' | 'saleRecord' | 'deviceLink'>): string {
+  if (row.saleRecord === false) return deviceServerKey(row.namespace ?? INVENTORY_NAMESPACE, row.name);
+  const unlinked = row.deviceLink ? !row.deviceLink.linked : !!noDeviceLinkReason(row, undefined);
+  if (row.device && !unlinked) return deviceServerKey(row.namespace ?? INVENTORY_NAMESPACE, row.device);
+  return capacityServerKey(row.namespace ?? '', row.name);
 }
 
 /** Rows that pass every filter. A project matches its reservation or the project its Machine belongs to. */
@@ -306,6 +339,7 @@ export function filterCapacities(rows: CapacityTableRow[], filters: CapacityFilt
       (!filters.project || row.reservedFor === filters.project || row.machineProject === filters.project) &&
       (!filters.pool || row.pool === filters.pool) &&
       (!filters.state || row.state.key === filters.state) &&
+      (!filters.server || serverKey(row) === filters.server) &&
       matchesCapacitySearch(row, filters.search)
   );
 }
@@ -347,7 +381,8 @@ export function CapacityToolbar({
     .sort((a, b) => a.label.localeCompare(b.label));
   const pools = [...new Set(rows.map((row) => row.pool).filter((p): p is string => !!p))].sort().map((value) => ({ value, label: value }));
   const present = new Set(rows.map((row) => row.state.key));
-  const states = CAPACITY_STATE_ORDER.filter((key) => present.has(key) || key === filters.state).map((value) => ({ value, label: CAPACITY_STATE_LABEL[value] }));
+  const states: { value: ServerStateView['key']; label: string }[] = CAPACITY_STATE_ORDER.filter((key) => present.has(key) || key === filters.state).map((value) => ({ value, label: CAPACITY_STATE_LABEL[value] }));
+  if (present.has('not-capacity') || filters.state === 'not-capacity') states.push({ value: 'not-capacity', label: NOT_CAPACITY_LABEL });
   return (
     <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
       <ServerSearch key={searchKey} search={filters.search} onSearch={(search) => onChange({ search })} />
