@@ -2,8 +2,10 @@
 """Read restart-test evidence without treating an I/O error as absence.
 
 Runs inside the lab runtime against a copy of one ext filesystem. Only
-metadata is read, apart from the seed's meta-data and the datasource file,
-which hold nothing secret: the report token's contents never leave the disk.
+metadata is read, apart from the seed's meta-data, the image's cloud-init
+config, /etc/hostname and cloud-init's instance ID, which hold nothing
+secret. Of cloud-init's status and result files only the datasource name
+and error counts leave: the report token's contents never leave the disk.
 """
 import json
 import os
@@ -21,6 +23,11 @@ SEED_DIR = '/var/lib/cloud/seed/nocloud'
 DATASOURCE = '/etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg'
 SEED_FILES = (SEED_DIR, SEED_DIR + '/meta-data', SEED_DIR + '/user-data', SEED_DIR + '/network-config', DATASOURCE)
 SEED_CONTENT = (SEED_DIR + '/meta-data', DATASOURCE)
+# What the installed OS's first boot leaves on the root.
+CLOUD_CFG = '/etc/cloud/cloud.cfg'
+CLOUD_CFG_D = '/etc/cloud/cloud.cfg.d'
+DS_IDENTIFY = '/etc/cloud/ds-identify.cfg'
+CLOUD_DATA = '/var/lib/cloud/data'
 
 
 def stat_present(result, path):
@@ -50,9 +57,10 @@ def debugfs(image, request):
                           env=dict(os.environ, LC_ALL='C'))
 
 
-def read_root(disk, offset, length, read):
+def read_root(disk, offset, length, read, replay=False):
     """read(present, run) on a copy of the partition, or None when the
-    partition is not an ext filesystem holding a Debian root."""
+    partition is not an ext filesystem holding a Debian root. replay
+    replays the copy's journal first, for a root a running guest writes."""
     with open(disk, 'rb') as source:
         source.seek(offset + 1024 + 56)
         magic = source.read(2)
@@ -68,6 +76,11 @@ def read_root(disk, offset, length, read):
                        capture_output=True, text=True)
         if image.stat().st_size != length:
             raise RuntimeError('the partition copy is incomplete')
+        if replay:
+            fsck = subprocess.run(['e2fsck', '-E', 'journal_only', '-y', str(image)], capture_output=True, text=True,
+                                  env=dict(os.environ, LC_ALL='C'))
+            if fsck.returncode not in (0, 1):
+                raise RuntimeError('could not replay the journal of the partition copy (e2fsck exit %d)' % fsck.returncode)
 
         def run(request):
             return debugfs(image, request)
@@ -100,6 +113,80 @@ def seed_files(disk, offset, length):
             out[path] = entry
         return out
     return read_root(disk, offset, length, read)
+
+
+def cat(run, path):
+    """A file's content, or None when debugfs says it is not there."""
+    if not stat_present(run('stat ' + path), path):
+        return None
+    result = run('cat ' + path)
+    errors = [line for line in result.stderr.splitlines()
+              if line.strip() and not re.fullmatch(r'debugfs \S+ \([^)]+\)', line.strip())]
+    if result.returncode or errors:
+        raise RuntimeError('could not read %s' % path)
+    return result.stdout
+
+
+def listing(run, path):
+    """The names in a directory, from debugfs's ls -p."""
+    result = run('ls -p ' + path)
+    errors = [line for line in result.stderr.splitlines()
+              if line.strip() and not re.fullmatch(r'debugfs \S+ \([^)]+\)', line.strip())]
+    if result.returncode or errors:
+        raise RuntimeError('could not list %s' % path)
+    names = []
+    for line in result.stdout.splitlines():
+        fields = line.split('/')
+        if len(fields) >= 7 and fields[5] not in ('.', '..', ''):
+            names.append(fields[5])
+    if not names:
+        raise RuntimeError('debugfs listed nothing in %s' % path)
+    return sorted(names)
+
+
+def datasource_lines(text):
+    return [line.strip() for line in (text or '').splitlines() if re.match(r'^\s*datasource_list\s*:', line)]
+
+
+def json_or_none(text, path):
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise RuntimeError('%s is not JSON' % path)
+
+
+def booted_state(disk, offset, length):
+    """What the installed OS's first boot left on the root: the image's
+    cloud-init config files and which of them set datasource_list,
+    /etc/hostname, cloud-init's instance ID, and from its status and result
+    files the datasource and error counts only. result is None until
+    cloud-init's final stage has ended."""
+    def read(present, run):
+        names = listing(run, CLOUD_CFG_D)
+        sets = {}
+        for path in [CLOUD_CFG] + [CLOUD_CFG_D + '/' + n for n in names if n.endswith('.cfg')]:
+            lines = datasource_lines(cat(run, path))
+            if lines:
+                sets[path] = lines
+        hostname = cat(run, '/etc/hostname')
+        instance = cat(run, CLOUD_DATA + '/instance-id')
+        result = json_or_none(cat(run, CLOUD_DATA + '/result.json'), 'result.json')
+        status = json_or_none(cat(run, CLOUD_DATA + '/status.json'), 'status.json')
+        out = {'cloudCfgD': names, 'dsIdentifyCfg': present(DS_IDENTIFY), 'datasourceList': sets,
+               'hostname': hostname.strip() if hostname is not None else None,
+               'instanceID': instance.strip() if instance is not None else None, 'result': None, 'status': None}
+        if result is not None:
+            v1 = result.get('v1') or {}
+            out['result'] = {'datasource': v1.get('datasource'), 'errors': len(v1.get('errors') or [])}
+        if status is not None:
+            v1 = status.get('v1') or {}
+            stages = {k: len((v or {}).get('errors') or []) for k, v in v1.items() if isinstance(v, dict) and 'errors' in v}
+            out['status'] = {'datasource': v1.get('datasource'), 'stageErrors': stages,
+                             'recoverableErrors': any(isinstance(v, dict) and 'recoverable_errors' in v for v in v1.values())}
+        return out
+    return read_root(disk, offset, length, read, replay=True)
 
 
 def self_test():
@@ -148,12 +235,40 @@ def self_test():
                 for path, mode in modes.items()}
         if got != want:
             raise RuntimeError('disk probe misread the seed on its synthetic filesystem')
-    print('disk probe: readable root, present files, absent files and seed modes verified')
+        booted = {'etc/cloud/cloud.cfg': 'datasource_list: [ NoCloud, None ]\n',
+                  'etc/cloud/cloud.cfg.d/90_dpkg.cfg': '# from dpkg\ndatasource_list: [ NoCloud, Ec2, None ]\n',
+                  'etc/cloud/cloud.cfg.d/README': 'synthetic\n',
+                  DATASOURCE.lstrip('/'): 'datasource_list:\n  - NoCloud\n',
+                  'etc/hostname': 'synthetic-host\n', 'var/lib/cloud/data/instance-id': 'fleet-0123456789abcdef\n',
+                  'var/lib/cloud/data/result.json': '{"v1": {"datasource": "DataSourceNoCloud [seed=/var/lib/cloud/seed/nocloud]", "errors": []}}\n',
+                  'var/lib/cloud/data/status.json': '{"v1": {"datasource": "nocloud", "init": {"errors": []}, "modules-final": {"errors": ["x"]}}}\n'}
+        for path, data in booted.items():
+            entry = seed / path
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            entry.write_text(data)
+        image = root / 'booted.ext4'
+        with image.open('wb') as output:
+            output.truncate(length)
+        subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(seed), str(image)],
+                       check=True, capture_output=True, text=True)
+        got = booted_state(str(image), 0, length)
+        want = {'cloudCfgD': ['90_dpkg.cfg', '99-fleet-datasource.cfg', 'README'], 'dsIdentifyCfg': False,
+                'datasourceList': {CLOUD_CFG: ['datasource_list: [ NoCloud, None ]'],
+                                   CLOUD_CFG_D + '/90_dpkg.cfg': ['datasource_list: [ NoCloud, Ec2, None ]'],
+                                   DATASOURCE: ['datasource_list:']},
+                'hostname': 'synthetic-host', 'instanceID': 'fleet-0123456789abcdef',
+                'result': {'datasource': 'DataSourceNoCloud [seed=/var/lib/cloud/seed/nocloud]', 'errors': 0},
+                'status': {'datasource': 'nocloud', 'stageErrors': {'init': 0, 'modules-final': 1}, 'recoverableErrors': False}}
+        if got != want:
+            raise RuntimeError('disk probe misread first-boot state on its synthetic filesystem: %r' % got)
+    print('disk probe: readable root, present files, absent files, seed modes and first-boot state verified')
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         self_test()
+    elif sys.argv[1:2] == ['--booted']:
+        print(json.dumps(booted_state(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))))
     elif sys.argv[1:2] == ['--seed']:
         print(json.dumps(seed_files(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))))
     else:

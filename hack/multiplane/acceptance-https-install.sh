@@ -73,7 +73,7 @@ PY
 hi preflight 300
 hi unprepared 600
 hi install 4800
-hi verify 600
+hi verify 1800
 bash hack/https-install-lab/diagnose.sh "$state" https-install-positive >/dev/null
 negatives=${FLEET_HTTPS_INSTALL_NEGATIVES:-neg-secure-boot neg-wrong-uuid neg-firmware-trust neg-endpoint-restart neg-site-restart}
 for negative in $negatives; do

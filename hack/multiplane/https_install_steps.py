@@ -26,8 +26,12 @@ counts, never a token, capability, credential or request body.
                      and the site store holds no window record. The installed
                      root's seed names the host after the Device, or names no
                      host when the Device's name is not a hostname; the
-                     datasource file lists NoCloud only; user-data is 0600 in
-                     a 0700 seed directory. The worker
+                     datasource file lists NoCloud only and sorts last in the
+                     image's cloud.cfg.d; user-data is 0600 in a 0700 seed
+                     directory. After the first boot, read from the disk:
+                     cloud-init ran from NoCloud with this window's
+                     instance-id, its stages ended with no error, and
+                     /etc/hostname is the Device's name. The worker
                      enrolled the root itself, on its second request, and
                      powered the server off itself, and its evidence says so;
                      the endpoint, told no source address, pinned the window
@@ -197,8 +201,8 @@ def preflight(s):
         need('fleet-site-https-boot' in sources, 'the cell site taking its install settings from the fleet-site-https-boot ConfigMap')
         for kind, name in (('configmap', 'fleet-site-https-boot'), ('configmap', 'fleet-site-https-boot-root'), ('secret', 'fleet-site-https-boot-token')):
             need(rf.kubectl(s, '-n', rf.SITE, 'get', kind, name, check=False).returncode == 0, kind + ' ' + name + ' in the cell')
-        code = rf.runtime(s, 'sh', '-c', 'command -v curl && command -v mkfs.ext4 && command -v python3 && command -v debugfs && command -v dd', check=False).returncode
-        need(code == 0, 'curl, mkfs.ext4, python3, debugfs and dd in the site runtime (hack/local-vm/Containerfile)')
+        code = rf.runtime(s, 'sh', '-c', 'command -v curl && command -v mkfs.ext4 && command -v python3 && command -v debugfs && command -v e2fsck && command -v dd', check=False).returncode
+        need(code == 0, 'curl, mkfs.ext4, python3, debugfs, e2fsck and dd in the site runtime (hack/local-vm/Containerfile)')
         if code == 0:
             probe = pathlib.Path('hack/multiplane/https_install_disk.py').read_text()
             result = rf.runtime(s, 'python3', '-c', probe, '--self-test', check=False)
@@ -417,10 +421,14 @@ def verify(s):
         problems.append('no Debian root found on the target disk, so the restart negatives could not read one either')
     seed = seed_files(s, TARGET['uefiDisk'])
     problems += seed_problems(seed, DEVICE)
+    booted = await_booted(s, TARGET['uefiDisk'])
+    problems += booted_problems(booted, DEVICE)
+    for line in booted_lines(seed, booted):
+        print(line, flush=True)
     op = [o for o in rf.installs(s) if o['steps']]
     if op and len(op[-1]['steps']) > 10:
         problems.append('more than 10 journaled steps')
-    rf.write(lab(s) / 'verify.json', {'problems': problems, 'disks': now, 'patches': len(patches), 'powerOns': len(ons), 'seed': seed,
+    rf.write(lab(s) / 'verify.json', {'problems': problems, 'disks': now, 'patches': len(patches), 'powerOns': len(ons), 'seed': seed, 'booted': booted,
                                       'enrollments': enrollments(entries), 'resets': [e.get('resetType') for e in resets(entries)]})
     if problems:
         rf.die('verify: ' + '; '.join(problems))
@@ -428,7 +436,6 @@ def verify(s):
     print('verify: Succeeded from the first-boot report on %s; decoy unchanged; override cleared; window record gone; '
           'window pinned to target A through its loader URL; %d next-script probes from the site runtime all answered 404' % (TARGET['diskSerial'], len(got['probes'])))
     print('verify: the worker enrolled the boot root on its second request, with the owner GUID, and powered the server off itself')
-    print('verify: the seed names the host %s, the datasource file lists NoCloud only, user-data is 0600 in a 0700 seed directory' % expected_hostname(DEVICE))
 
 
 # Each negative's own cause: the worker's failure message must begin with one
@@ -665,6 +672,58 @@ def report_files(s, path):
     return left
 
 
+def booted_state(s, path):
+    """What the first boot left on the installed root, read from a copy
+    whose journal is replayed. None when there is no Debian root."""
+    return root_probe(s, path, '--booted')
+
+
+# How long verify waits for cloud-init's final stage to end on the
+# installed OS after the first-boot report, which comes before it.
+CLOUD_INIT_WAIT = 15 * 60
+
+
+def await_booted(s, path):
+    """The first-boot state once cloud-init's result is on the disk, or the
+    last state read when the wait ends."""
+    deadline, state = time.monotonic() + CLOUD_INIT_WAIT, None
+    while time.monotonic() < deadline:
+        state = booted_state(s, path)
+        if state and state.get('result') is not None:
+            return state
+        time.sleep(30)
+    return state
+
+
+def booted_problems(state, device):
+    """Why the installed OS's first boot does not show cloud-init ran from
+    Fleet's seed, read Fleet's datasource file last, ended with no error
+    and applied the Device's hostname, or [] when it does."""
+    if not isinstance(state, dict):
+        return ['no Debian root found on the target disk to read the first boot from']
+    problems = []
+    configs = [n for n in state.get('cloudCfgD') or [] if n.endswith('.cfg')]
+    if not configs or sorted(configs)[-1] != pathlib.PurePosixPath(DATASOURCE).name:
+        problems.append('the datasource file does not sort last among the image\'s cloud.cfg.d files: %s' % configs)
+    result = state.get('result')
+    if result is None:
+        problems.append('cloud-init wrote no result.json within %ds of the first-boot report' % CLOUD_INIT_WAIT)
+    else:
+        if not str(result.get('datasource') or '').startswith('DataSourceNoCloud'):
+            problems.append('cloud-init ran from %r, not DataSourceNoCloud' % result.get('datasource'))
+        if result.get('errors') != 0:
+            problems.append('cloud-init ended with %r errors' % result.get('errors'))
+    stages = (state.get('status') or {}).get('stageErrors')
+    if not stages or any(stages.values()):
+        problems.append('cloud-init\'s stages did not all end with no error: %r' % stages)
+    if not re.fullmatch(r'fleet-[0-9a-f]{16}', state.get('instanceID') or ''):
+        problems.append('cloud-init\'s instance-id is %r, not this window\'s' % state.get('instanceID'))
+    hostname = expected_hostname(device)
+    if hostname and state.get('hostname') not in (hostname, hostname.split('.')[0]):
+        problems.append('/etc/hostname is %r, not the Device\'s name %r' % (state.get('hostname'), hostname))
+    return problems
+
+
 def seed_files(s, path):
     """The installed root's seed files: each one's mode, and the content of
     meta-data and the datasource file. None when there is no Debian root."""
@@ -686,6 +745,19 @@ def expected_hostname(device):
     if not device or len(device) > 253 or not all(HOST_LABEL.match(label) for label in device.split('.')):
         return None
     return device
+
+
+def booted_lines(seed, booted):
+    """The run output that records what the real image holds."""
+    seed, booted = seed or {}, booted or {}
+    meta = ((seed.get(SEED_DIR + '/meta-data') or {}).get('data') or '').strip().replace('\n', '; ')
+    modes = ', '.join('%s %s' % (pathlib.PurePosixPath(p).name, (seed.get(p) or {}).get('mode')) for p in SEED_MODES)
+    return ['verify: seed: meta-data %s' % meta,
+            'verify: seed: modes %s' % modes,
+            'verify: seed: cloud.cfg.d %s; ds-identify.cfg present: %s' % (booted.get('cloudCfgD'), booted.get('dsIdentifyCfg')),
+            'verify: seed: datasource_list set in %s' % json.dumps(booted.get('datasourceList'), sort_keys=True),
+            'verify: first boot: /etc/hostname %r, instance-id %r' % (booted.get('hostname'), booted.get('instanceID')),
+            'verify: first boot: result %s; status %s' % (json.dumps(booted.get('result'), sort_keys=True), json.dumps(booted.get('status'), sort_keys=True))]
 
 
 def seed_problems(seed, device):
