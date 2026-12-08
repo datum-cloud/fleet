@@ -33,27 +33,28 @@ In operator text a server is the physical capacity, a Machine is the
 customer's, a project reads "organization / project", and a server holding a
 Machine reads **In use**; API phase names stay in popovers.
 
-- **Servers** (the mount root, where the nav item points) lists each
-  physical server once, the first column headed Server. A server is a
-  `default` Device that is a server, joined to the MachineCapacity that names
-  it (its sale settings), or a MachineCapacity no listed Device backs
-  (`lib/server-list.ts`). Until Devices carry a role (proposal slice N9),
-  "is a server" is a heuristic, the same one the Devices list's All servers
-  filter uses: the Device records a BMC endpoint, a MachineCapacity names it,
-  or it is the same model as a Device that records one. A server Device with
-  no MachineCapacity reads **No sale record**, with its next step (Register
+- **Servers** (the mount root, where the nav item points) lists each physical
+  server once, the first column headed Server. A server is a `default` Device
+  that is a server, joined to the MachineCapacity that names it (its sale
+  settings), or a MachineCapacity no listed Device backs
+  (`lib/server-list.ts`). Until Devices carry a role (proposal slice N9), "is
+  a server" is a heuristic, the same one the Devices list's All servers filter
+  uses: the Device records a BMC endpoint, a MachineCapacity names it, or it
+  is the same model as a Device that records one. A server Device with no
+  MachineCapacity reads **No sale record**, with its next step (Register
   server, or what blocks registration) on its Device page, and has no row
   menu. A MachineCapacity with no Device carries a **No device record** badge
   whose popover says why. Two MachineCapacities naming one Device (admission
   refuses this) show as that Device's one row, Unknown, naming both. When the
   Device list cannot be read the page says so and lists MachineCapacities
-  alone; a pool or namespace view always lists MachineCapacities alone.
-  Search and project, pool and state filters are held in the URL as `q`,
-  `project`, `pool`, `state` and `namespace`; `server` narrows the list to one
-  server by its Device's name (the Devices list's Sale column links here).
-  The search box keeps its own text and writes `q` once typing pauses (see "Search boxes" below). Each
-  row shows one state (Available, Needs location, Reserved, Allocating, In use, Releasing, Busy,
-  Not for sale, Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
+  alone; a pool or namespace view always lists MachineCapacities alone. Search
+  and project, pool and state filters are held in the URL as `q`, `project`,
+  `pool`, `state` and `namespace`; `server` narrows the list to one server by
+  its Device's name (the Devices list's Sale column links here). The search
+  box keeps its own text and writes `q` once typing pauses (see "Search boxes"
+  below). Each row shows one state (Available, Needs location, Reserved,
+  Allocating, In use, Releasing, Busy, Not for sale, Retired, Not ready,
+  Unhealthy or Unknown) derived from its `Prepared`,
   `Healthy` and `Available` conditions and the phase of the MachineAllocation
   bound to it; only an Active allocation reads In use. The state is a button
   that opens a popover, by tap, click or keyboard, with the reason in plain
