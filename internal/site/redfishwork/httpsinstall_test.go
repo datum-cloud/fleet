@@ -459,6 +459,8 @@ type installRun struct {
 	worker   HTTPSInstall
 	spec     ops.DeviceInstallationSpec
 	work     site.Assignment
+	// clock, when set, is the site store's clock, kept across a restart.
+	clock func() time.Time
 }
 
 func staffInstallSpec() ops.DeviceInstallationSpec {
@@ -1164,7 +1166,7 @@ func TestHTTPSInstallChecksTheSystem(t *testing.T) {
 
 // restartSite drops the site's store, as a site process restart does.
 func (r *installRun) restartSite() {
-	r.runner.Store = site.NewStore(nil)
+	r.runner.Store = site.NewStore(r.clock)
 	r.runner.Results = site.NewResults(r.runner.Store)
 	r.bmc.lab.store = r.runner.Store
 }

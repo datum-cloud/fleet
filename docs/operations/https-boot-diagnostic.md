@@ -82,8 +82,7 @@ not taken yet (`CertificateDataIncomplete`). The diagnostic changes no
 firmware setting: an HTTPS install or burn-in turns the setting on, or a
 person does in the BIOS setup. A BMC that lists no boot options, or more
 than the read's bounds, leaves the `httpBootAttribute` check below to the
-person. A `BiosSetup` override an interrupted install or burn-in left also
-refuses the diagnostic; the next install or burn-in clears it.
+person.
 
 Do not create the `DeviceCommissioning` until every Before check is recorded
 and passes. The request helper and admission enforce this:

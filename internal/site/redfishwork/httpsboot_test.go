@@ -526,13 +526,17 @@ func (r *diagRun) run(t *testing.T) (custody.SiteResult, ops.CommissioningEviden
 }
 
 // fastClock makes the worker's wait bound pass after a few polls.
-func fastClock() func() time.Time {
+func fastClock() func() time.Time { return stepClock(5 * time.Second) }
+
+// stepClock advances by step at each reading, so a wait bound passes after
+// a number of polls, however fast the machine runs.
+func stepClock(step time.Duration) func() time.Time {
 	var mu sync.Mutex
 	now := time.Now()
 	return func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
-		now = now.Add(5 * time.Second)
+		now = now.Add(step)
 		return now
 	}
 }

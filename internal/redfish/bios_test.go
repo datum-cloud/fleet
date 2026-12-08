@@ -299,7 +299,7 @@ func TestBiosReadsAndRegistry(t *testing.T) {
 	client, system := biosClient(t, bmc)
 	ctx := context.Background()
 	bios, err := client.Bios(ctx, system)
-	if err != nil || bios.Registry != "BiosAttributeRegistry378MS.0.24.0" || bios.SettingsPath != system.Path+"/Bios/SD" || len(bios.PendingChanges()) != 0 || bios.OnReset {
+	if err != nil || bios.Registry != "BiosAttributeRegistry378MS.0.24.0" || bios.SettingsPath != system.Path+"/Bios/SD" || len(bios.PendingChanges()) != 0 || bios.OnReset || bios.CurrentETag != `"1"` {
 		t.Fatalf("%+v %v", bios, err)
 	}
 	registry, err := client.BiosRegistry(ctx, bios.Registry)

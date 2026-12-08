@@ -267,7 +267,7 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 			defer cancel()
 			err = k.undo(undo, work, core, plan, run, err)
 		}
-		if changed := core.firmwareChanges(work, run.unsent.setting); len(changed) > 0 {
+		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(burnInFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
 	}()

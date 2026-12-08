@@ -173,7 +173,10 @@ type Bios struct {
 	Pending map[string]json.RawMessage `json:"-"`
 	// OnReset is a settings object that advertises the OnReset apply time.
 	OnReset bool `json:"-"`
-	etag    string
+	// CurrentETag is the ETag of the current attributes. A BMC changes it
+	// when the BIOS reports its settings.
+	CurrentETag string `json:"-"`
+	etag        string
 }
 
 // PendingChanges names the attributes whose pending value differs from the
@@ -246,7 +249,7 @@ func readBios(api *gofish.APIClient, sys System) (Bios, error) {
 	if settings.bios == "" {
 		return Bios{}, fmt.Errorf("%w: Bios", ErrUnsupported)
 	}
-	current, _, err := getBios(api, settings.bios)
+	current, currentETag, err := getBios(api, settings.bios)
 	if err != nil {
 		return Bios{}, err
 	}
@@ -261,7 +264,7 @@ func readBios(api *gofish.APIClient, sys System) (Bios, error) {
 	if err != nil {
 		return Bios{}, err
 	}
-	bios := Bios{Registry: current.Registry, Attributes: current.Attributes, SettingsPath: path, Pending: pending.Attributes, etag: etag}
+	bios := Bios{Registry: current.Registry, Attributes: current.Attributes, SettingsPath: path, Pending: pending.Attributes, CurrentETag: currentETag, etag: etag}
 	bios.OnReset = contains(current.Settings.ApplyTimes, "OnReset")
 	return bios, nil
 }
@@ -320,14 +323,6 @@ func (c *Client) SetBiosAttribute(ctx context.Context, sys System, attribute str
 		return errors.New("redfish: BIOS setting not observed after PATCH")
 	}
 	return nil
-}
-
-// SetBootOverrideOnce reads the System and, only if owns accepts that read,
-// sends exactly one PATCH arming a one-time UEFI boot of target, conditional
-// on that read's ETag, and reads it back.
-func (c *Client) SetBootOverrideOnce(ctx context.Context, sys System, target string, owns func(BootSettings) bool) error {
-	return c.patchBoot(ctx, sys, map[string]any{"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": target, "BootSourceOverrideMode": "UEFI"}, owns,
-		func(b BootSettings) bool { return b.OverrideEnabled == "Once" && b.OverrideTarget == target })
 }
 
 // BiosAttribute is one attribute of a BIOS attribute registry.
