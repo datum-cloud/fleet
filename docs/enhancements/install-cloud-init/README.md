@@ -1769,7 +1769,8 @@ Settled by the product owner. Each is reflected in the sections above.
     `BootstrapUnconfirmed`.** `package_reboot_if_required` and a `reboot`
     in a script restart the server part way through. Fleet reports that as
     `interrupted`, with errors before the restart not counted, and will
-    not report `done` for a run it did not see whole. The server is installed and running either way. Adding up counts
+    not report `done` for a run it did not see whole. The server is
+    installed and running either way. Adding up counts
     across boots was considered and refused: it still misses a module
     running at the moment of the reboot. A reboot as the last step, with
     `power_state`, is supported and succeeds.
