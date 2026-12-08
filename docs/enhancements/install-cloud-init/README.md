@@ -1354,7 +1354,10 @@ What exists cannot do this, as read in `internal/osinstall/firstboot`:
 - **`/var/lib/fleet/first-boot/state.json`,** mode `0600`, written by
   rename after a sync. `/run` is cleared by a reboot, so the state cannot
   live there. It holds:
-  - the wall-clock time the first unit first started;
+  - the seconds left until the time limit, and the endpoint `Date` they
+    were computed from;
+  - the wall-clock time the first unit first started, used only when
+    `expires` is absent;
   - the boot ID of the first-boot report, and whether it was delivered;
   - the boot ID in which cloud-init's end was seen, if it was;
   - the error count and the warning counts taken at that moment;
@@ -1376,11 +1379,18 @@ What exists cannot do this, as read in `internal/osinstall/firstboot`:
     `report.json` as `expires`.
   - **The unit's limit is `expires` less 3 minutes,** which leaves time to
     scrub and post.
-  - **The server's clock is not trusted for it.** The unit takes the
-    endpoint's time from the `Date` header of the answer to its first-boot
-    report, works out how long is left, and records the limit in its state
-    file. If that header was never received, it compares `expires` with
-    its own clock.
+  - **The server's clock is not trusted for it.** A fresh server's clock
+    can step when it first syncs, and can differ after a reboot. The unit
+    takes the endpoint's time from the `Date` header of an answer, works
+    out the seconds left until the limit, and counts them down on the
+    kernel's monotonic clock, which does not step.
+  - **It keeps no absolute local time.** The state file holds the seconds
+    left together with the endpoint `Date` they were computed from.
+  - **Each boot reads `Date` again,** from the first answer it gets. The
+    endpoint answers a repeated first-boot report with 409, and that answer
+    carries a `Date` too.
+  - **The fallback is the server's own clock,** compared with `expires`,
+    only in a boot where no answer from the endpoint has arrived.
   - **If `expires` is absent,** from a worker older than the installer
     build, the limit is 40 minutes from the recorded start.
   - The limit holds across reboots.
@@ -2028,7 +2038,9 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
 2. **Hostname and datasource file, for every installation.** The worker
    derives the hostname from the Device's name and sends it; the installer
    writes `local-hostname`, the `99-fleet-datasource.cfg` file and the
-   `0600` seed. *Staging:* the simulated acceptance, then one hardware
+   `0600` seed. The installer also copies `report.expires` into
+   `report.json` when the config carries it (`internal/osinstall/seed.go`).
+   No worker sends it until step 4, so until then the file has none. *Staging:* the simulated acceptance, then one hardware
    install with no Secret: the hostname is the Device's name, and the
    first-boot report still arrives.
 3. **Installer: bootstrap data.** Digest check, cloud-init check, read back,
