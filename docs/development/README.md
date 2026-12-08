@@ -41,6 +41,13 @@ smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 The [power kind's control plane](device-custody.md#device-power-operations)
 is implemented on the same custody, and nothing creates power operations yet.
 
+The [server status summary](server-status.md) is **implemented and verified
+against envtest**: a read-only `ServerStatus` per physical server, written by
+the capacity projector's identity after each capacity pass, with the nine
+lifecycle stages, health with reasons, the next step and who holds the server.
+It is not yet verified in a live Milo environment, and the staff UI does not
+read it yet.
+
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the
