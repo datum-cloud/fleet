@@ -729,6 +729,32 @@ func TestHTTPSBurnInRestartedSiteUndoesALateRun(t *testing.T) {
 	r.endedOff(t, result)
 }
 
+// A site process that restarts in the middle of a run and comes back after
+// the operation's deadline still finds the window and undoes the run. The
+// deadline alone would leave the server running the image with its window
+// open.
+func TestHTTPSBurnInRestartedSiteUndoesARunPastItsDeadline(t *testing.T) {
+	r := newBurnInTest(t)
+	first, _ := r.run(t)
+	if first.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", first)
+	}
+	r.endpoint.mu.Lock()
+	r.endpoint.windows[r.bmc.key].Closed, r.endpoint.windows[r.bmc.key].ReportOpen = false, true
+	r.endpoint.mu.Unlock()
+	r.bmc.lab.mu.Lock()
+	r.bmc.lab.power = "On"
+	r.bmc.lab.mu.Unlock()
+	r.runner = runner(t, r.bmc.lab)
+	deadline := r.work.Deadline
+	r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonDeadlineExceeded || len(result.Evidence) != 0 || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
+		t.Fatalf("%+v", result)
+	}
+	r.endedOff(t, result)
+}
+
 // A burn-in stopped from outside undoes itself, because the site store does
 // not outlive the process: the server is off, its boot settings restored
 // and the window closed. It is not resumed: the next run of the same
