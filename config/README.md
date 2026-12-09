@@ -145,6 +145,11 @@ endpoint at start with the variable's name in the error. The endpoint
 derives all three digests from the files it serves, so no environment needs
 an assertion: one that names another digest stops the endpoint at start.
 
+The Deployment gives the endpoint a 32 minute termination grace period: a
+stopping endpoint serves its open install and burn-in windows until they
+end, for at most 30 minutes. See
+[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint).
+
 `config/boot-https` is supported only from a bundle a push to `main`
 published. The boot image is not published for a release tag, or
 while the boot root is not committed, so a bundle built from one

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/netip"
@@ -464,5 +465,111 @@ func TestTheBundleStatesEverySettingAsAVariable(t *testing.T) {
 		case entry.ValueFrom != nil || entry.Value != want[setting.env]:
 			t.Errorf("%s is %q in the bundle and %q by default", setting.env, entry.Value, want[setting.env])
 		}
+	}
+}
+
+// fakeDrainer is an endpoint with windows that never end.
+type fakeDrainer struct {
+	mu      sync.Mutex
+	started int
+	live    int
+}
+
+func (f *fakeDrainer) StartDrain() { f.mu.Lock(); f.started++; f.mu.Unlock() }
+
+func (f *fakeDrainer) LiveWindows() int { return f.live }
+
+func (f *fakeDrainer) Drain(ctx context.Context, _, _ time.Duration) int {
+	f.StartDrain()
+	if f.live > 0 {
+		<-ctx.Done()
+	}
+	return f.live
+}
+
+// Told to stop, the endpoint drains before it exits. It exits once nothing
+// is live, at the drain's cap with windows still live, and at once when a
+// listener or the certificate watch fails.
+func TestDrainStopsWhenNothingIsLiveAndAtItsCap(t *testing.T) {
+	events := func() (*[]map[string]string, func(map[string]string)) {
+		var seen []map[string]string
+		var mu sync.Mutex
+		return &seen, func(event map[string]string) { mu.Lock(); seen = append(seen, event); mu.Unlock() }
+	}
+	loader := []byte("loader")
+	server, err := httpsboot.NewServer(loader, httpsboot.Digest(loader), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, emit := events()
+	if err := drain(server, time.Hour, 0, time.Millisecond, make(chan error), emit); err != nil {
+		t.Fatal(err)
+	}
+	if got := *seen; len(got) != 2 || got[0]["event"] != "draining" || got[0]["liveWindows"] != "0" || got[1]["event"] != "drained" {
+		t.Fatalf("an idle endpoint: %v", got)
+	}
+
+	// The cap is short here so that the test reaches it; nothing else is
+	// timed.
+	held := &fakeDrainer{live: 2}
+	seen, emit = events()
+	if err := drain(held, 20*time.Millisecond, 0, time.Millisecond, make(chan error), emit); !errors.Is(err, errDrainTimeout) {
+		t.Fatal(err)
+	}
+	if got := *seen; held.started == 0 || len(got) != 2 || got[0]["liveWindows"] != "2" || got[1]["event"] != "drain-timeout" || got[1]["liveWindows"] != "2" {
+		t.Fatalf("a drain that reached its cap: %v", got)
+	}
+
+	failed := errors.New("the served certificate no longer verifies")
+	errs := make(chan error, 1)
+	errs <- failed
+	seen, emit = events()
+	if err := drain(&fakeDrainer{live: 1}, time.Hour, 0, time.Millisecond, errs, emit); !errors.Is(err, failed) {
+		t.Fatalf("a failure while draining: %v", err)
+	}
+}
+
+func TestDrainSettings(t *testing.T) {
+	none := func(string) string { return "" }
+	c, err := parseFlags(nil, none)
+	if err != nil || c.drainTimeout != 30*time.Minute || c.drainSettle != 30*time.Second {
+		t.Fatalf("the drain defaults moved: %v and %v, %v", c.drainTimeout, c.drainSettle, err)
+	}
+	if c, err = parseFlags([]string{"-drain-timeout=5m", "-drain-settle=0"}, none); err != nil || c.drainTimeout != 5*time.Minute || c.drainSettle != 0 {
+		t.Fatalf("%+v, %v", c, err)
+	}
+	for _, args := range [][]string{{"-drain-timeout=0"}, {"-drain-timeout=-1m"}, {"-drain-settle=-1s"}, {"-drain-timeout=10s", "-drain-settle=1m"}} {
+		if _, err := parseFlags(args, none); err == nil {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+	// The bundle gives the endpoint the whole drain before the kubelet kills
+	// it, and still never runs two endpoints at once.
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "boot-https", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deployment struct {
+		Spec struct {
+			Replicas int `json:"replicas"`
+			Strategy struct {
+				Type string `json:"type"`
+			} `json:"strategy"`
+			Template struct {
+				Spec struct {
+					TerminationGracePeriodSeconds int64 `json:"terminationGracePeriodSeconds"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &deployment); err != nil {
+		t.Fatal(err)
+	}
+	grace := time.Duration(deployment.Spec.Template.Spec.TerminationGracePeriodSeconds) * time.Second
+	if grace < httpsboot.DefaultDrainTimeout+shutdownTimeout+time.Minute {
+		t.Errorf("the bundle's grace period %v does not cover the %v drain, the %v shutdown and a minute's margin", grace, httpsboot.DefaultDrainTimeout, shutdownTimeout)
+	}
+	if deployment.Spec.Replicas != 1 || deployment.Spec.Strategy.Type != "Recreate" {
+		t.Errorf("the bundle may run two endpoints at once: %+v", deployment.Spec)
 	}
 }

@@ -14,6 +14,7 @@ assert kinds == [("Deployment", "fleet-boot-https", "fleet-boot-https")], "the r
 deployment = docs[0]["spec"]
 assert deployment["replicas"] == 1 and deployment["strategy"] == {"type": "Recreate"}, "the endpoint keeps its windows in memory: one process, never two at once"
 pod = deployment["template"]["spec"]
+assert pod["terminationGracePeriodSeconds"] >= 1900, "the endpoint drains its open windows for up to 30 minutes before it stops: %s" % pod.get("terminationGracePeriodSeconds")
 assert pod["automountServiceAccountToken"] is False and not pod.get("nodeSelector") and not pod.get("initContainers") and len(pod["containers"]) == 1
 for field in ("hostNetwork", "hostPID", "hostIPC"):
     assert not pod.get(field), field

@@ -447,6 +447,8 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 			return "the boot endpoint refused the site's token for the burn-in window"
 		case errors.Is(err, httpsboot.ErrWindowInvalid):
 			return "the boot endpoint found the burn-in window request invalid; an endpoint from before burn-in windows answers so"
+		case errors.Is(err, httpsboot.ErrDraining):
+			return drainingRefusal
 		case errors.Is(err, httpsboot.ErrInstallsOff):
 			return "the boot endpoint serves no windows"
 		}
