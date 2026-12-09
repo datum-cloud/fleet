@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/site"
 )
 
@@ -633,7 +635,7 @@ func (r *installRun) restored() bool {
 }
 
 func TestAllocationHTTPSInstall(t *testing.T) {
-	for _, scenario := range []string{"authorized", "lost-confirmation", "delayed-close", "unknown-at-close", "replaced-at-close", "legacy-closed-journal", "missing-pin", "uncorrelated", "other-allocation", "other-device", "changed-mac", "mixed-authority"} {
+	for _, scenario := range []string{"authorized", "lost-confirmation", "delayed-close", "unknown-at-close", "replaced-at-close", "legacy-closed-journal", "missing-pin", "uncorrelated", "other-allocation", "other-device", "changed-mac", "mixed-authority", "bootstrap-secret", "sealed-input", "snapshot-seed"} {
 		t.Run(scenario, func(t *testing.T) {
 			run := newInstallRun(t)
 			spec := run.spec
@@ -643,6 +645,12 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 			spec.DeviceRef.Name = strings.TrimPrefix(device, "default/")
 			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: mac}
 			switch scenario {
+			case "bootstrap-secret":
+				spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "example-seed"}
+			case "sealed-input":
+				spec.Bootstrap = &ops.SealedInput{Ref: "example-seed", Digest: "sha256:" + installImageHex}
+			case "snapshot-seed":
+				run.work.Snapshot.Extra[sealed.SnapshotDigest] = "sha256:" + installImageHex
 			case "missing-pin":
 				spec.HTTPSInstall = nil
 			case "other-allocation":
@@ -671,6 +679,21 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 			}
 			if scenario == "replaced-at-close" {
 				run.endpoint.onClose = func() { run.endpoint.windows[run.bmc.key].Instance = "replacement" }
+			}
+			if scenario == "bootstrap-secret" || scenario == "sealed-input" || scenario == "snapshot-seed" {
+				payloads := &countedPayloads{}
+				run.runner.Payloads = payloads
+				var requests atomic.Int64
+				run.bmc.lab.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					requests.Add(1)
+					run.bmc.ServeHTTP(w, req)
+				})
+				result, _ := run.run(t)
+				opens, _ := run.endpoint.counts()
+				if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonBootstrapUnsupported || payloads.reads() != 0 || requests.Load() != 0 || opens != 0 {
+					t.Fatalf("bootstrap refusal: %+v, payload reads=%d, BMC requests=%d, window opens=%d", result, payloads.reads(), requests.Load(), opens)
+				}
+				return
 			}
 			result, evidence := run.run(t)
 			if scenario == "replaced-at-close" || scenario == "unknown-at-close" {
