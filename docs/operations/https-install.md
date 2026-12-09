@@ -438,7 +438,8 @@ The worker fails when:
   records requests, not TLS handshakes, so it cannot tell those two apart;
 - the endpoint takes a first-boot report before the disk boot;
 - the window closes;
-- the endpoint restarts and loses the window;
+- the endpoint loses the window: it crashed, or it was redeployed and its
+  [drain](#redeploying-the-endpoint) ran out;
 - the server stays off without `written`;
 - the report does not match;
 - the deadline passes, 60 minutes for a staff install.
@@ -651,6 +652,8 @@ are removed, and it refuses to start with either.
 | `-listen`, `-evidence-listen` | | The public boot listener and the evidence listener |
 | `-evidence-token-file` | | The evidence bearer token |
 | `-health-file`, `-health-interval` | | The serving certificate's health, for the readiness probe |
+| `-drain-timeout` | | The longest a stopping endpoint waits for its live windows to end, 30 minutes by default. See [redeploying the endpoint](#redeploying-the-endpoint) |
+| `-drain-settle` | | How long a stopping endpoint keeps answering after its last window ended, 30 seconds by default |
 
 Each variable is the default of its flag. An unset or empty variable leaves
 the flag's own default, and a flag on the command line wins over its
@@ -772,6 +775,7 @@ environment supplies the rest:
 | Secret `fleet-boot-https-serving`, keys `tls.crt` and `tls.key` | A leaf for the boot address that chains to the boot root the image was built with |
 | Secret `fleet-boot-https-evidence-token`, key `token` | The bearer token site workers present |
 | A load balancer in front of port `boot` | It must keep the client address; see above |
+| A Service that keeps sending to the Pod while it terminates | See [redeploying the endpoint](#redeploying-the-endpoint) |
 | NetworkPolicy, the certificate's issuer, a PodDisruptionBudget, node placement | The environment's choices |
 | Patches to the replica count or to a `FLEET_BOOT_` variable such as `FLEET_BOOT_MAX_WINDOWS` | Only if the environment needs them |
 
@@ -781,7 +785,65 @@ with the `Recreate` strategy: a second replica behind the same address
 would answer for windows it never opened.
 `hack/validate-boot-https-render.sh` checks the render.
 
-The boot image is published from branch pushes only, so this path is
+### Redeploying the endpoint
+
+The endpoint keeps its windows in memory, so a new process holds none of
+the old one's. A redeploy therefore waits for the installs and burn-ins in
+flight:
+
+| When the endpoint is told to stop | What it does |
+| --- | --- |
+| A new window is requested | Refuses it. The worker fails that operation with "the boot endpoint is restarting and opens no new window until it is back; nothing was sent to the server". Nothing was done to the server, so create the installation or commission again once the new Pod is ready |
+| A window is already open | Serves it as before: the loader, the files, the statuses, the report, the worker's reads, the disk boot confirmation and the close |
+| The last window has closed or expired | Answers for 30 more seconds, so the worker can read the window it closed, then exits |
+| 30 minutes have passed | Exits with windows still live. Their operations fail as they do after a crash |
+
+The endpoint logs `draining` with the number of live windows when it starts
+to stop, and then `drained` or `drain-timeout`:
+
+```json
+{"event":"draining","liveWindows":"1","timeout":"30m0s"}
+{"event":"drained"}
+```
+
+A rollout of the Deployment waits for the old Pod, so it can take up to 30
+minutes while an install is in flight, and no new install or burn-in starts
+in that time. The bundle sets `terminationGracePeriodSeconds` to 1920 to
+cover the drain. An environment that shortens it kills the endpoint with
+installs in flight. `-drain-timeout` has no variable: raising it needs the
+grace period raised with it.
+
+The drain covers what gives the endpoint notice: a rollout, a node drain, an
+eviction. It does not cover a crash, a kill or a lost node. The windows are
+gone then, the operations in flight fail, and they stay failed: create the
+installation again or commission again.
+
+Three things in the bundle and around it make the drain work:
+
+- **One process at a time.** The Deployment keeps one replica and the
+  `Recreate` strategy. The new Pod starts only after the old one has
+  exited, so no request for an open window reaches a process that does not
+  hold it.
+- **The Pod stays ready while it drains.** A draining endpoint must still be
+  reached by the servers and the worker of the windows it holds, so its
+  readiness probe keeps passing. It needs no readiness change to turn new
+  work away: it refuses new windows itself, and the Pod that replaces it
+  does not exist yet.
+- **Traffic still reaches a terminating Pod.** Kubernetes takes a
+  terminating Pod out of a Service's ready endpoints whatever its probe
+  says. kube-proxy still sends to it while it is ready and no other Pod is,
+  which is the case here. A load balancer that follows ready endpoints
+  alone drops it, so the environment's Service sets
+  `publishNotReadyAddresses: true` for such a load balancer. Check it once
+  per environment: restart the Deployment during an install and see that
+  the install succeeds.
+
+The bundle ships no PodDisruptionBudget. With one replica a budget can only
+forbid every eviction, which blocks node drains for good and knows nothing
+of open windows. An eviction already gets the same drain as a rollout,
+through the grace period.
+
+The boot image is published from branch pushes only, so the bundle path is
 supported only from a bundle a branch push published. A bundle published
 for a release or a tag, or from a branch that does not commit the boot
 root, names a boot image tag that was never published: the
@@ -856,13 +918,19 @@ cause of a 409.
 Every build of the followed branch rolls the endpoint and every site that
 follows it, whether or not a digest moved: the bundle names a new image for
 each. Both Deployments use `Recreate`, the endpoint keeps its windows in
-memory and the site keeps its journal in memory, and nothing holds a roll
-back while an install or a burn-in runs. A build published during an
-operation ends that operation. Start one when no publish run of the
-followed branch is in progress.
+memory and the site keeps its journal in memory.
 
-How it ends depends on which side rolled when the site next looks. Each
-ends `Failed`, and never as a pass or a failed burn-in:
+The endpoint's roll waits for the operation: a stopping endpoint serves its
+open windows until they end, for at most 30 minutes, as
+[redeploying the endpoint](#redeploying-the-endpoint) describes. Nothing
+holds the site's roll back, so a build published during an operation still
+ends that operation when the site rolls. Start one when no publish run of
+the followed branch is in progress.
+
+How it ends depends on which side was lost when the site next looks. The
+endpoint's row now needs a crash, a kill, a lost node or a drain that
+reached its 30 minutes. Each ends `Failed`, and never as a pass or a failed
+burn-in:
 
 | What rolled | An install ends | A burn-in ends |
 | --- | --- | --- |
