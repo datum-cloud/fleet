@@ -98,6 +98,40 @@ func TestCustomersCannotWriteImagesOrReadPublications(t *testing.T) {
 	}
 }
 
+func TestPublisherMachineImageStatusPermission(t *testing.T) {
+	data, err := os.ReadFile("../../../config/components/iam/protected-resources/machineimage.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resource struct {
+		Spec struct {
+			Subresources []struct {
+				Name        string
+				Permissions []string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(data, &resource); err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "metal.datumapis.com/machineimages/status."
+	if subs := resource.Spec.Subresources; len(subs) != 1 || subs[0].Name != "status" || !slices.Equal(subs[0].Permissions, []string{"update"}) {
+		t.Errorf("unexpected MachineImage subresources: %+v", subs)
+	}
+	all := roles(t)
+	const publisher = "metal.datumapis.com-publisher"
+	if !slices.Contains(all[publisher], prefix+"update") {
+		t.Errorf("%s lacks %supdate", publisher, prefix)
+	}
+	for name, permissions := range all {
+		for _, permission := range permissions {
+			if strings.HasPrefix(permission, prefix) && !(name == publisher && permission == prefix+"update") {
+				t.Errorf("%s unexpectedly holds %s", name, permission)
+			}
+		}
+	}
+}
+
 // TestOnlyTheProviderReservesAndOnlyFleetReleases: the provider role writes
 // MachineCapacity, so it sets a reservation and its release policy; the
 // Fleet controller reads capacity and writes allocation status, which a

@@ -29,6 +29,7 @@ spec:
     - metal.datumapis.com/machineimages.patch
     - metal.datumapis.com/machineimages.delete
     - metal.datumapis.com/machineimages.updateStatus
+    - metal.datumapis.com/machineimages/status.update
     - metal.datumapis.com/machineimagepublications.get
     - metal.datumapis.com/machineimagepublications.create
     - metal.datumapis.com/machineimagepublications.delete

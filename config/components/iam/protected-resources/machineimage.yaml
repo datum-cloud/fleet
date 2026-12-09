@@ -9,6 +9,9 @@ spec:
   plural: machineimages
   singular: machineimage
   permissions: [list, get, watch, create, update, patch, delete, updateStatus, use]
+  subresources:
+    - name: status
+      permissions: [update]
   parentResources:
     - apiGroup: resourcemanager.miloapis.com
       kind: Project
