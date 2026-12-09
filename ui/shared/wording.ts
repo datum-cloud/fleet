@@ -412,6 +412,8 @@ export const FLEET_OVERVIEW_WORDS = {
   sites: 'Sites',
   nextStep: 'Next step',
   nothingNeeds: 'Nothing needs attention.',
+  /** No server needs action, but some have no current summary: one line, never a lime pill beside it. */
+  nothingNeedsButUnknown: { lead: 'Nothing needs action.' },
   /** The servers the queue leaves out because Fleet has no current summary for them: our gap, not a staff action. */
   noSummaryNote: (count: number) => `${count.toLocaleString('en-US')} without a current summary: health is Unknown, not a fault.`,
   lifecycle: 'Lifecycle',

@@ -4,7 +4,7 @@ import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { CapacityTable, filterCapacities, NOT_CAPACITY_LABEL, noDeviceLinkReason, ServerSearch, type CapacityFilters, type CapacityTableRow } from '../components/capacity-table';
+import { CapacityTable, filterCapacities, noDeviceLinkReason, ServerSearch, type CapacityFilters, type CapacityTableRow } from '../components/capacity-table';
 import { CopyLinkButton, FacetSidebar, GroupBySelect, ServerViewTabs } from '../components/server-list-controls';
 import { Panel, shortAge, StatStrip } from '../components/fleet-ui';
 import { ResultNote, useResult } from '../components/result-note';
@@ -318,7 +318,8 @@ function unregisteredRow(device: Device, listed: Device[], summary: RawServerSta
     available: unknown,
     label: displayLabel(device),
     saleRecord: false,
-    state: { ...state, label: NOT_CAPACITY_LABEL, tone: 'neutral', reason: usage.reason ?? usage.label, next: usage.next, raw: [] },
+    // Health is the summary's (Unknown without one, as for any server); No sale record is a sale fact, shown in the Offering column and the Stage facet.
+    state: { ...state, reason: usage.reason ?? usage.label, next: usage.next, raw: [] },
     actions: {},
     deviceLink: { linked: true },
   };

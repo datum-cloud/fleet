@@ -317,7 +317,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   { id: 'where', size: 130, header: SERVER_LIST_WORDS.where, cell: ({ row }) => <WhereCell row={row.original} /> },
   { id: 'operation', size: 110, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <Muted>{OPERATION_WORDS[row.original.verdict?.operation ?? 'none']}</Muted> },
   { id: 'reservedFor', size: 200, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
-  { id: 'offering', size: 170, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <Muted>{row.original.facets?.offering?.label ?? row.original.pool ?? '—'}</Muted> },
+  { id: 'offering', size: 170, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <Muted>{row.original.facets?.offering?.label ?? row.original.pool ?? (row.original.saleRecord === false ? NOT_CAPACITY_LABEL : '—')}</Muted> },
   ...(location ? [LOCATION_COLUMN] : []),
   { id: 'model', size: 160, header: SERVER_LIST_WORDS.model, cell: ({ row }) => <Muted>{row.original.placement?.model?.label ?? row.original.cpu ?? '—'}</Muted> },
   { id: 'next', size: 210, header: SERVER_LIST_WORDS.next, cell: ({ row }) => <NextStepCell row={row.original} wrap={wrap} /> },

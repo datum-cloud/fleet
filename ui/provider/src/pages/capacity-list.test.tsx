@@ -2459,10 +2459,12 @@ describe('CapacityList names', () => {
       // The Device with a sale record is one row, named by its Device, with its sale actions.
       expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
       expect(await menuActions('Example server 01')).toEqual(['Edit reservation…', 'Release reservation…', 'Delete…']);
-      // The server Device with no sale record: its Devices-list state, registered from its Device page, and no row action.
+      // The server Device with no sale record: health is the summary's like any server's (Unknown without one), the
+      // missing sale record is a sale fact in the Offering column, registered from its Device page, and no row action.
       const unsoldRow = row(table, 'Example server 02');
       const state = within(unsoldRow).getByTestId('fleet-plugin-capacity-state');
-      expect(state).toHaveTextContent(/^No sale record$/);
+      expect(state).not.toHaveTextContent(/No sale record/);
+      expect(unsoldRow).toHaveTextContent('No sale record');
       expect(within(unsoldRow).queryByTestId('fleet-plugin-row-menu')).toBeNull();
       fireEvent.click(state);
       expect(within(await screen.findByTestId('fleet-plugin-capacity-state-popover')).getByRole('link', { name: 'Register server' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${UNSOLD}&namespace=default`);

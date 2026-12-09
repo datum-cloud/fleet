@@ -196,10 +196,22 @@ export function writeServerQuery(params: URLSearchParams, query: ServerQuery): U
   return result;
 }
 
+/** The reasons that mean Fleet wrote no current summary: health reads Unknown, which is not a fault. */
+export const NO_SUMMARY_REASONS: readonly string[] = ['SummaryMissing', 'SummaryStale'];
+
+/**
+ * Whether staff need to look at a server: its health is not OK for a reason
+ * other than a missing or stale summary. The Overview's Needs attention panel
+ * and the All servers tab use this one test.
+ */
+export function needsAttention(verdict: Pick<ServerVerdict, 'health' | 'reason'>): boolean {
+  return verdict.health !== 'ok' && !(verdict.reason && NO_SUMMARY_REASONS.includes(verdict.reason));
+}
+
 /** Whether a server belongs to a built-in view. */
 export function inView(view: ServerViewKey, verdict: ServerVerdict): boolean {
   switch (view) {
-    case 'needs-attention': return verdict.health !== 'ok';
+    case 'needs-attention': return needsAttention(verdict);
     case 'for-sale': return verdict.stage === 'offered';
     case 'in-use': return verdict.stage === 'in-use';
     case 'retiring': return verdict.stage === 'releasing' || verdict.stage === 'retired';
