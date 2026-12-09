@@ -1,4 +1,5 @@
 import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureMachines } from './fixtures';
+import type { PowerState } from '../../../shared/fleet-api';
 import {
   isSettling,
   toCatalog,
@@ -28,6 +29,10 @@ const REFETCH_INTERVAL_MS = 10_000;
 // shows up without a reload.
 const SETTLING_INTERVAL_MS = 3_000;
 
+// Only the word speeds up polling. A requested power that differs from the
+// reported one is not polled faster: Fleet never retries a failed power
+// operation for the same generation, so that gap can last, and the normal
+// poll still picks up the observed power.
 const settling = (machines: Pick<Machine, 'word'>[] = []) => machines.some((m) => isSettling(m.word));
 
 // cloud-portal's QueryClient turns refetchOnWindowFocus off for every query,
@@ -41,6 +46,12 @@ const MACHINES_PATH = `${METAL_API}/namespaces/${MACHINE_NAMESPACE}/machines`;
 
 /** The only location offered for now. */
 export const DEFAULT_LOCATION = 'us-central-1';
+
+/**
+ * Where a project can deploy. Neither a MachineClass nor a MachineOffering
+ * publishes its locations yet, so every class offers the one default.
+ */
+export const DEPLOY_LOCATIONS: readonly string[] = [DEFAULT_LOCATION];
 
 export class ApiError extends Error {
   status: number;
@@ -62,13 +73,13 @@ function getProjectScopedBase(projectId: string): string {
 async function proxyFetch<T>(
   projectId: string,
   path: string,
-  init: { method?: string; body?: unknown } = {}
+  init: { method?: string; body?: unknown; contentType?: string } = {}
 ): Promise<T> {
   const res = await fetch(`${getProjectScopedBase(projectId)}${path}`, {
     method: init.method ?? 'GET',
     headers: {
       Accept: 'application/json',
-      ...(init.body !== undefined && { 'Content-Type': 'application/json' }),
+      ...(init.body !== undefined && { 'Content-Type': init.contentType ?? 'application/json' }),
     },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
@@ -151,6 +162,7 @@ export interface CreateMachineInput {
   name: string;
   machineClass: string;
   machineProfile: string;
+  location: string;
 }
 
 // Deploying allocates a machine and leaves its power unmanaged, so Fleet never
@@ -162,7 +174,7 @@ export function toRawMachine(input: CreateMachineInput): RawMachine {
     spec: {
       machineClassRef: { name: input.machineClass },
       machineProfileRef: { name: input.machineProfile },
-      locationRef: { name: DEFAULT_LOCATION },
+      locationRef: { name: input.location },
     },
   };
 }
@@ -205,6 +217,30 @@ export function useReleaseMachine(
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (name) => releaseMachine(projectId as string, name),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] }),
+  });
+}
+
+// Power sets the Machine's persistent spec.powerState intent, as
+// `datumctl metal machines power` does. Fleet acts on it and reports the
+// observed state in status.power; the page shows both until they match.
+// Repeating the same intent changes nothing.
+export async function setMachinePower(projectId: string, name: string, state: PowerState): Promise<void> {
+  if (USE_FIXTURES) return fixtureMachines.setPower(name, state);
+  await proxyFetch<unknown>(projectId, `${MACHINES_PATH}/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    body: { spec: { powerState: state } },
+    contentType: 'application/merge-patch+json',
+  });
+}
+
+export function useSetMachinePower(
+  projectId: string | undefined
+): UseMutationResult<void, ApiError, { name: string; state: PowerState }> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, state }) => setMachinePower(projectId as string, name, state),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] }),
   });

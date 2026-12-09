@@ -133,6 +133,77 @@ export function machineWordKey(conditions: Condition[], deleting = false): Machi
   return accepted?.status === 'True' ? 'waiting' : 'pending';
 }
 
+// ---- Power: observed and requested ----
+
+export type PowerWordKey = 'On' | 'Off' | 'Unknown';
+
+/**
+ * Power words, keyed by the state Fleet writes in a Machine's
+ * spec.powerState (requested) and status.power.state (observed).
+ */
+export const POWER_WORDS: Record<PowerWordKey, MachineWords> = {
+  On: { staff: 'On', customer: 'On' },
+  Off: { staff: 'Off', customer: 'Off' },
+  Unknown: { staff: 'Unknown', customer: 'Unknown' },
+};
+
+/**
+ * Where a power request stands when the requested and reported power do not
+ * simply agree. `pending` is the normal wait while a server changes state;
+ * `unknown` is a server whose power Fleet cannot read right now; `failed` is
+ * a request Fleet reports as failed. Only `failed` tells the customer to ask
+ * again: Fleet never repeats a failed request for the same Machine
+ * generation, so asking again means choosing a power state.
+ */
+export type PowerRequestKey = 'pending' | 'unknown' | 'failed';
+
+export interface PowerRequestWords extends MachineWords {
+  /** One or two sentences for the customer's machine page and power dialog. */
+  sentence: string;
+}
+
+export const POWER_REQUEST_WORDS: Record<PowerRequestKey, PowerRequestWords> = {
+  pending: {
+    staff: 'Power change pending',
+    customer: 'Power change pending',
+    sentence: "The server hasn't reported the requested power yet. This is normal while it changes state.",
+  },
+  unknown: {
+    staff: 'Power state unknown',
+    customer: 'Power state unknown',
+    sentence: "Fleet can't read the server's power right now, so it can't say whether the server is on or off.",
+  },
+  failed: {
+    staff: 'Power request failed',
+    customer: 'Power request failed',
+    sentence: "The last power request failed, and Fleet doesn't repeat it. Choose Power on or Power off to ask again.",
+  },
+};
+
+// ---- Machine progress: the customer's steps ----
+
+/**
+ * The steps a customer's machine page shows, keyed by the Machine condition
+ * behind each. `Installed` is not a condition: the page derives it from the
+ * Ready condition, and shows it only for a Machine that installs an OS.
+ */
+export type MachineStepKey = 'Accepted' | 'Bound' | 'NetworkReady' | 'Installed' | 'Ready';
+
+export const MACHINE_STEP_WORDS: Record<MachineStepKey, MachineWords> = {
+  Accepted: { staff: 'Accepted', customer: 'Accepted' },
+  Bound: { staff: 'Server assigned', customer: 'Server assigned' },
+  NetworkReady: { staff: 'Network', customer: 'Network' },
+  Installed: { staff: 'Installing OS', customer: 'Installing OS' },
+  Ready: { staff: 'Ready', customer: 'Ready' },
+};
+
+/** What a step says when its reason has no word of its own. */
+export const STEP_STATE_WORDS: Record<'done' | 'current' | 'failed', MachineWords> = {
+  done: { staff: 'Done', customer: 'Done' },
+  current: { staff: 'In progress', customer: 'In progress' },
+  failed: { staff: 'Not accepted', customer: 'Not accepted' },
+};
+
 // ---- Reasons Fleet writes on a Machine ----
 
 export interface ReasonWords {
@@ -204,6 +275,8 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   NetworkNotReady: { staff: { label: 'Network not ready', sentence: 'The requested network is not ready.' } },
   AttachmentPointUnknown: { staff: { label: 'Network port unknown', sentence: "Fleet does not know which switch port the server's interface uses." } },
   NetworkConfigurationChanged: { staff: { label: 'Network changed', sentence: 'The network configuration changed and is being applied again.' } },
+  // Installation (internal/standalone/runner.go writes Installing on Ready)
+  Installing: { customer: MACHINE_STEP_WORDS.Installed.customer },
   // Hand-over
   PoweredOffHandoff: { customer: 'Handed over' },
   SyntheticHandoffReady: { customer: 'Handed over' },

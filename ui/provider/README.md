@@ -485,6 +485,11 @@ and paths, that no item has `children`, that every path is a
 | `pnpm dev:fixtures`      | The same dev server with synthetic data.                            |
 | `pnpm screenshots`       | Build the fixture preview and capture review screenshots.           |
 
+Run `pnpm install` in `../consumer` too before `pnpm typecheck` or
+`pnpm test`. The shared wording test (`src/wording.test.tsx`) renders the
+consumer plugin's status component, and its vitest config resolves React
+and datum-ui to this plugin's copies so both render with one React.
+
 ## Fixture mode
 
 The Fleet CRDs are on staging, but reading them needs a Bare Metal role. A

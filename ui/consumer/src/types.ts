@@ -9,7 +9,16 @@ import type {
   MachineProfile as RawMachineProfile,
 } from '../../shared/fleet-api';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
-import { MACHINE_WORDS, REASON_WORDS, machineWordKey, type MachineWordKey } from '../../shared/wording';
+import {
+  MACHINE_STEP_WORDS,
+  type PowerRequestKey,
+  MACHINE_WORDS,
+  REASON_WORDS,
+  STEP_STATE_WORDS,
+  machineWordKey,
+  type MachineStepKey,
+  type MachineWordKey,
+} from '../../shared/wording';
 
 export type { Condition, RawMachine };
 export type RawMachineList = List<RawMachine>;
@@ -30,6 +39,13 @@ export interface Machine {
   powerIntent?: 'On' | 'Off';
   /** Observed power state (status); absent until reported. */
   powerObserved?: 'On' | 'Off' | 'Unknown';
+  /**
+   * True when Fleet reports the last power request failed. Nothing sets it
+   * yet: the Machine carries no failure signal, and the provider's
+   * DevicePowerOperation that records one is not readable from a customer
+   * project. The page keeps the retry wording for when Fleet exposes it.
+   */
+  powerFailed?: boolean;
   /** Requested CPU pinned in status.requestedHardware; absent until resolved. */
   cpu?: string;
   /** Requested memory pinned in status.requestedHardware; absent until resolved. */
@@ -37,6 +53,8 @@ export interface Machine {
   /** Every interface address Fleet reports, in interface order. */
   addresses: string[];
   createdAt?: string;
+  /** The Installation the Machine runs or asked for; absent for an allocation-only Machine. */
+  installation?: string;
 }
 
 // Ready is 'ok', drawn in a neutral colour: green is kept for verified
@@ -130,6 +148,7 @@ export function toMachine(raw: RawMachine): Machine {
     memory: requested?.memory.capacity,
     addresses: (raw.status?.network?.interfaces ?? []).flatMap((i) => (i.addresses ?? []).map((a) => a.address)),
     createdAt: raw.metadata.creationTimestamp,
+    installation: raw.status?.currentInstallationRef?.name ?? raw.spec.initialInstallationRef?.name,
     word,
   };
 }
@@ -283,7 +302,7 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
 export type StepState = 'done' | 'current' | 'upcoming' | 'failed';
 
 export interface MachineStep {
-  type: string;
+  type: MachineStepKey;
   label: string;
   state: StepState;
   /** A customer word for the condition's reason; blank on upcoming steps. */
@@ -293,32 +312,85 @@ export interface MachineStep {
   at?: string;
 }
 
-const STEP_LABELS: Record<string, string> = {
-  Accepted: 'Requested',
-  Bound: 'Server assigned',
-  NetworkReady: 'Network',
-  Ready: 'Ready',
-};
+// The reason Fleet writes on Ready while an Installation runs.
+const INSTALLING_REASON = 'Installing';
 
-const STEP_FALLBACK: Record<Exclude<StepState, 'upcoming'>, string> = {
-  done: 'Done',
-  current: 'In progress',
-  failed: 'Not accepted',
-};
+/** True when the page shows the Installing OS step for this Machine. */
+export function installs(machine: Pick<MachineDetail, 'installation' | 'conditions'>): boolean {
+  return !!machine.installation || machine.conditions.some((c) => c.type === 'Ready' && c.reason === INSTALLING_REASON);
+}
+
+// A Machine that installs an OS has an Installing OS step before Ready. No
+// condition of its own backs it: Fleet says Installing on Ready while the
+// install runs, and Ready True once it is verified.
+function installStep(ready: MachineCondition | undefined): MachineCondition {
+  if (ready?.status === 'True') return { type: 'Installed', status: 'True', lastTransitionTime: ready.lastTransitionTime };
+  if (ready?.reason === INSTALLING_REASON) return { type: 'Installed', status: 'Unknown', reason: INSTALLING_REASON, lastTransitionTime: ready.lastTransitionTime };
+  return { type: 'Installed', status: 'Unknown' };
+}
 
 // A condition Fleet hasn't written yet is a step still to come, not "Unknown".
 // The first step that isn't True is the current one; a False Accepted means
 // the request was rejected. Messages are never shown (see reasonText).
-export function machineSteps(conditions: MachineCondition[]): MachineStep[] {
+export function machineSteps(machine: Pick<MachineDetail, 'installation' | 'conditions'>): MachineStep[] {
+  const { conditions } = machine;
+  const ready = conditions.find((c) => c.type === 'Ready');
+  const types: MachineStepKey[] = installs(machine)
+    ? ['Accepted', 'Bound', 'NetworkReady', 'Installed', 'Ready']
+    : ['Accepted', 'Bound', 'NetworkReady', 'Ready'];
   let reachedCurrent = false;
-  return MACHINE_CONDITIONS.map((type) => {
-    const c = conditions.find((x) => x.type === type);
-    const label = STEP_LABELS[type];
+  return types.map((type) => {
+    const c = type === 'Installed' ? installStep(ready) : conditions.find((x) => x.type === type);
+    const label = MACHINE_STEP_WORDS[type].customer;
     if (reachedCurrent) return { type, label, state: 'upcoming' };
     const state: StepState =
       c?.status === 'True' ? 'done' : type === 'Accepted' && c?.status === 'False' ? 'failed' : 'current';
     if (state !== 'done') reachedCurrent = true;
-    const { word, tooltip } = reasonText(c?.reason, STEP_FALLBACK[state]);
-    return { type, label, state, detail: word, detailTooltip: tooltip, at: c?.lastTransitionTime };
+    const { word, tooltip } = reasonText(c?.reason, STEP_STATE_WORDS[state].customer);
+    // A reason word that repeats the step's label adds nothing.
+    return { type, label, state, detail: word === label ? undefined : word, detailTooltip: tooltip, at: c?.lastTransitionTime };
   });
+}
+
+/**
+ * How long the Machine has been getting ready: from its creation to `now`.
+ * Absent without a creation time, and once Ready is True.
+ */
+export function elapsedMs(machine: Pick<MachineDetail, 'createdAt' | 'conditions'>, now: number): number | undefined {
+  if (!machine.createdAt) return undefined;
+  const ready = machine.conditions.find((c) => c.type === 'Ready');
+  if (ready?.status === 'True') return undefined;
+  const ms = now - Date.parse(machine.createdAt);
+  return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
+/** "45 s", "9 min", "2 h 5 min", "3 d 4 h". */
+export function formatElapsed(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const min = Math.floor(s / 60);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d} d ${h % 24} h` : `${d} d`;
+}
+
+// ---- Power requests ----
+
+/**
+ * Where the Machine's power request stands, when there is anything to say:
+ * failed when Fleet reports it, unknown when the reported power is Unknown,
+ * pending while a requested state is not reported yet. A request that is
+ * still on its way is the normal case, never a failure.
+ */
+export function powerRequest(
+  machine: Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>
+): PowerRequestKey | undefined {
+  if (machine.powerFailed) return 'failed';
+  if (machine.powerObserved === 'Unknown') return 'unknown';
+  if (machine.powerIntent !== undefined && machine.powerObserved !== undefined && machine.powerIntent !== machine.powerObserved) {
+    return 'pending';
+  }
+  return undefined;
 }
