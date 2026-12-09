@@ -21,6 +21,9 @@ import (
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/multiclustertest"
@@ -32,15 +35,12 @@ import (
 	servicesv1alpha1 "go.miloapis.com/service-catalog/api/v1alpha1"
 )
 
-const (
-	testAuthority        = "milo-synthetic"
-	testPrivateNamespace = "fleet-system-private"
-)
+const testAuthority = "milo-synthetic"
 
 func fleetScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, fleetv1.AddToScheme, networkingv1.AddToScheme, locationsv1alpha1.AddToScheme, quotav1alpha1.AddToScheme, resourcemanagerv1alpha1.AddToScheme, servicesv1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, fleetv1.AddToScheme, providerv1.AddToScheme, ops.AddToScheme, inventory.AddToScheme, networkingv1.AddToScheme, locationsv1alpha1.AddToScheme, quotav1alpha1.AddToScheme, resourcemanagerv1alpha1.AddToScheme, servicesv1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -67,18 +67,6 @@ func newConsumer(t *testing.T, name string, objects ...client.Object) *multiclus
 		StatusSubresources: []client.Object{&fleetv1.Machine{}, &fleetv1.Installation{}, &fleetv1.MachineClass{}, &fleetv1.MachineProfile{}, &fleetv1.MachineCapacity{}},
 		Indexes:            collect(t, RegisterProjectIndexes),
 		CountReadsOf:       &fleetv1.Machine{},
-	})
-}
-
-// newPrivate is the management cluster's private record namespace.
-func newPrivate(t *testing.T, objects ...client.Object) *multiclustertest.Project {
-	t.Helper()
-	return multiclustertest.NewProject(t, "host", multiclustertest.ProjectOptions{
-		Scheme:  fleetScheme(t),
-		Objects: objects,
-		Indexes: collect(t, func(ctx context.Context, indexer client.FieldIndexer) error {
-			return RegisterPrivateIndexes(ctx, indexer, testPrivateNamespace)
-		}),
 	})
 }
 
@@ -126,7 +114,6 @@ func (m *rootMilo) verifierFor(expected controller.ProjectIdentity) ProjectVerif
 }
 
 type fleet struct {
-	private  *multiclustertest.Cluster
 	manager  mcmanager.Manager
 	projects *Projects
 	tracker  *projectdiscovery.EngageTracker
@@ -136,7 +123,7 @@ type fleet struct {
 
 // startFleet runs the production wiring (projectdiscovery.NewManager,
 // NewProjects, Setup) over provider. The host config is never contacted.
-func startFleet(t *testing.T, provider multicluster.Provider, root *rootMilo, private *multiclustertest.Project, options SetupOptions) *fleet {
+func startFleet(t *testing.T, provider multicluster.Provider, root *rootMilo, options SetupOptions) *fleet {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	projects := NewProjects(root.resolver(), root.verifierFor)
@@ -151,9 +138,6 @@ func startFleet(t *testing.T, provider multicluster.Provider, root *rootMilo, pr
 		cancel()
 		t.Fatal(err)
 	}
-	options.PrivateNamespace = testPrivateNamespace
-	privateCluster := private.NewCluster()
-	options.PrivateCluster = privateCluster
 	if options.HandlersFor == nil {
 		options.HandlersFor = DefaultHandlers
 	}
@@ -161,15 +145,10 @@ func startFleet(t *testing.T, provider multicluster.Provider, root *rootMilo, pr
 		cancel()
 		t.Fatal(err)
 	}
-	f := &fleet{private: privateCluster, manager: mgr, projects: projects, tracker: tracker, cancel: cancel, done: make(chan error, 1)}
+	f := &fleet{manager: mgr, projects: projects, tracker: tracker, cancel: cancel, done: make(chan error, 1)}
 	go func() { f.done <- mgr.Start(ctx) }()
 	t.Cleanup(f.stop)
 	return f
-}
-
-func (f *fleet) privateInformer(t *testing.T) (*multiclustertest.Informer, error) {
-	t.Helper()
-	return f.private.FakeCache.InformerFor(corev1.SchemeGroupVersion.WithKind("Secret"))
 }
 
 func (f *fleet) stop() {
@@ -189,10 +168,13 @@ func (f *fleet) stop() {
 type recordingHandlers struct {
 	mu       sync.Mutex
 	requests map[multicluster.ClusterName][]ProjectRequest
+	// fanned counts the requests a provider event fanned out, apart from a
+	// project's own replay and dependency events.
+	fanned map[multicluster.ClusterName]int
 }
 
 func newRecordingHandlers() *recordingHandlers {
-	return &recordingHandlers{requests: map[multicluster.ClusterName][]ProjectRequest{}}
+	return &recordingHandlers{requests: map[multicluster.ClusterName][]ProjectRequest{}, fanned: map[multicluster.ClusterName]int{}}
 }
 
 func (r *recordingHandlers) factory(binding ProjectBinding) (Handlers, error) {
@@ -200,9 +182,12 @@ func (r *recordingHandlers) factory(binding ProjectBinding) (Handlers, error) {
 	if err != nil {
 		return handlers, err
 	}
-	handlers.Machine = HandlerFunc(func(_ context.Context, request ProjectRequest) Outcome {
+	handlers.Machine = HandlerFunc(func(ctx context.Context, request ProjectRequest) Outcome {
 		r.mu.Lock()
 		r.requests[binding.ClusterName] = append(r.requests[binding.ClusterName], request)
+		if fromProviderEvent(ctx) {
+			r.fanned[binding.ClusterName]++
+		}
 		r.mu.Unlock()
 		return Outcome{}
 	})
@@ -215,6 +200,13 @@ func (r *recordingHandlers) count(name multicluster.ClusterName) int {
 	return len(r.requests[name])
 }
 
+// providerEvents counts the requests provider events fanned out to a project.
+func (r *recordingHandlers) providerEvents(name multicluster.ClusterName) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fanned[name]
+}
+
 func (r *recordingHandlers) all(name multicluster.ClusterName) []ProjectRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -224,7 +216,7 @@ func (r *recordingHandlers) all(name multicluster.ClusterName) []ProjectRequest 
 func mcMachine(name, uid, profile string) *fleetv1.Machine {
 	return &fleetv1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, UID: types.UID(uid), Generation: 1},
-		Spec:       fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "standard"}, MachineProfileRef: fleetv1.LocalReference{Name: profile}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}, PowerState: "Off"},
+		Spec:       fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "standard"}, MachineProfileRef: fleetv1.LocalReference{Name: profile}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}},
 	}
 }
 

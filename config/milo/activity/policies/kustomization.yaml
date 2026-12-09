@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Written by hack/activity-policies/policies.py; do not edit by hand.
+#
+# ActivityPolicies for Fleet's records, so each change reads as a sentence with
+# who made it and why. They are applied to the Milo control plane, where the
+# activity.miloapis.com API is served, separately from config/milo: that API
+# comes from the activity-system aggregated apiserver, which config/milo must
+# not wait for. See docs/development/activity-policies.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The owner the activity processor reads to route a failing policy's alerts.
+# This repository's code owner is sre.
+labels:
+  - pairs:
+      meta.datumapis.com/service: fleet
+      meta.datumapis.com/team: sre
+
+resources:
+  - device-policy.yaml
+  - deviceclaim-policy.yaml
+  - site-policy.yaml
+  - facility-policy.yaml
+  - rack-policy.yaml
+  - powerpanel-policy.yaml
+  - powerfeed-policy.yaml
+  - manufacturer-policy.yaml
+  - devicetype-policy.yaml
+  - cable-policy.yaml
+  - machinecapacity-policy.yaml
+  - machineallocation-policy.yaml
+  - devicepoweroperation-policy.yaml
+  - devicewipe-policy.yaml
+  - deviceinstallation-policy.yaml
+  - devicecommissioning-policy.yaml
+  - devicecommissioningplan-policy.yaml
+  - devicecommissioningplanapproval-policy.yaml
+  - devicecustody-policy.yaml
+  - cleaningpolicy-policy.yaml
+  - machineoffering-policy.yaml
+  - machineofferingassignment-policy.yaml
+  - machineprofile-policy.yaml
+  - machineclass-policy.yaml
+  - machine-policy.yaml
+  - installation-policy.yaml

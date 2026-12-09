@@ -1,3 +1,7 @@
+//go:build otelcol
+
+// This test needs a stock OpenTelemetry Collector contrib binary, so it is
+// built only with the otelcol tag. CI fails a shard on any skipped test.
 package hardwaretelemetryrender
 
 import (

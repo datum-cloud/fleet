@@ -1,0 +1,176 @@
+package osinstall
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// BootLabel is the label of the UEFI boot entry the installer creates.
+const BootLabel = "Fleet Debian 12"
+
+// loaderCandidates are the ESP loaders, in order of preference: shim, then
+// GRUB, then the removable-media path.
+var loaderCandidates = [][]string{
+	{"EFI", "debian", "shimx64.efi"},
+	{"EFI", "debian", "grubx64.efi"},
+	{"EFI", "BOOT", "BOOTX64.EFI"},
+}
+
+var (
+	bootEntryLine = regexp.MustCompile(`^Boot([0-9A-Fa-f]{4})(\*?) (.*)$`)
+	bootOrderLine = regexp.MustCompile(`^BootOrder: ?([0-9A-Fa-f,]*)$`)
+	bootNextLine  = regexp.MustCompile(`^BootNext: ?([0-9A-Fa-f]{4})$`)
+)
+
+// efiState is efibootmgr's view of the boot variables.
+type efiState struct {
+	Entries map[string]string
+	Active  map[string]bool
+	Order   []string
+	Next    string
+}
+
+func parseEFI(out []byte) efiState {
+	state := efiState{Entries: map[string]string{}, Active: map[string]bool{}}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if m := bootEntryLine.FindStringSubmatch(line); m != nil {
+			number := strings.ToUpper(m[1])
+			state.Entries[number] = m[3]
+			state.Active[number] = m[2] == "*"
+		} else if m := bootOrderLine.FindStringSubmatch(line); m != nil {
+			for _, n := range strings.Split(m[1], ",") {
+				if n != "" {
+					state.Order = append(state.Order, strings.ToUpper(n))
+				}
+			}
+		} else if m := bootNextLine.FindStringSubmatch(line); m != nil {
+			state.Next = strings.ToUpper(m[1])
+		}
+	}
+	return state
+}
+
+func (in *Installer) readEFI(ctx context.Context) (efiState, error) {
+	out, err := in.Run.Run(ctx, "efibootmgr", "-v")
+	if err != nil {
+		return efiState{}, err
+	}
+	return parseEFI(out), nil
+}
+
+// findLoader returns the ESP-relative path of the first loader present,
+// matching names without regard to case as FAT does, in UEFI's
+// backslash form.
+func findLoader(espDir string) (string, error) {
+	for _, candidate := range loaderCandidates {
+		dir := espDir
+		var parts []string
+		found := true
+		for _, want := range candidate {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				found = false
+				break
+			}
+			match := ""
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), want) {
+					match = e.Name()
+					break
+				}
+			}
+			if match == "" {
+				found = false
+				break
+			}
+			parts = append(parts, match)
+			dir = dir + "/" + match
+		}
+		if found {
+			if info, err := os.Stat(dir); err == nil && info.Mode().IsRegular() {
+				return `\` + strings.Join(parts, `\`), nil
+			}
+		}
+	}
+	return "", errors.New("the ESP has no shimx64.efi, grubx64.efi or BOOTX64.EFI")
+}
+
+// createBootEntry adds an entry for the installed loader, first in
+// BootOrder, sets BootNext to it, and reads both back. It finds the new
+// entry as the one that was not there before.
+func (in *Installer) createBootEntry(ctx context.Context, target disk, image stagedImage, before efiState) error {
+	esp := image.Layout.ESP
+	device := "/dev/" + target.PartitionName(esp.Number)
+	if err := in.reverify(target); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(in.ESPDir, 0o700); err != nil {
+		return refuse(CodeBootEntry, err)
+	}
+	if _, err := in.Run.Run(ctx, "mount", "-t", "vfat", "-o", "ro", device, in.ESPDir); err != nil {
+		return refuse(CodeBootEntry, err)
+	}
+	loader, findErr := findLoader(in.ESPDir)
+	if _, err := in.Run.Run(ctx, "umount", in.ESPDir); err != nil {
+		return refuse(CodeUnmount, err)
+	}
+	if findErr != nil {
+		return refuse(CodeBootEntry, findErr)
+	}
+	if err := in.reverify(target); err != nil {
+		return err
+	}
+	in.bootTouched = true
+	if _, err := in.Run.Run(ctx, "efibootmgr", "--create", "--disk", target.Path(), "--part", strconv.Itoa(esp.Number), "--label", BootLabel, "--loader", loader); err != nil {
+		return refuse(CodeBootEntry, err)
+	}
+	after, err := in.readEFI(ctx)
+	if err != nil {
+		return refuse(CodeBootEntry, err)
+	}
+	var added []string
+	for number := range after.Entries {
+		if _, existed := before.Entries[number]; !existed {
+			added = append(added, number)
+		}
+	}
+	if len(added) != 1 {
+		return refuse(CodeBootEntry, fmt.Errorf("efibootmgr --create added %d entries, want 1", len(added)))
+	}
+	entry := added[0]
+	if _, err := in.Run.Run(ctx, "efibootmgr", "--bootnext", entry); err != nil {
+		return refuse(CodeBootEntry, err)
+	}
+	final, err := in.readEFI(ctx)
+	if err != nil {
+		return refuse(CodeBootEntry, err)
+	}
+	return verifyBootEntry(final, entry, esp.Unique, loader)
+}
+
+// verifyBootEntry checks that entry is active, first in BootOrder, is
+// BootNext, and points at the ESP's partition GUID and the loader.
+func verifyBootEntry(state efiState, entry, espGUID, loader string) error {
+	line := strings.ToLower(state.Entries[entry])
+	switch {
+	case !state.Active[entry]:
+		return refuse(CodeBootEntry, fmt.Errorf("Boot%s is not active", entry))
+	case len(state.Order) == 0 || state.Order[0] != entry:
+		return refuse(CodeBootEntry, fmt.Errorf("Boot%s is not first in BootOrder %v", entry, state.Order))
+	case state.Next != entry:
+		return refuse(CodeBootEntry, fmt.Errorf("BootNext is %q, not %s", state.Next, entry))
+	case !strings.Contains(line, strings.ToLower(espGUID)):
+		return refuse(CodeBootEntry, fmt.Errorf("Boot%s does not name the ESP %s: %s", entry, espGUID, state.Entries[entry]))
+	case !strings.Contains(line, strings.ToLower("file("+loader+")")):
+		return refuse(CodeBootEntry, fmt.Errorf("Boot%s does not load %s: %s", entry, loader, state.Entries[entry]))
+	case !strings.HasPrefix(line, strings.ToLower(BootLabel)):
+		return refuse(CodeBootEntry, fmt.Errorf("Boot%s is not labelled %s", entry, BootLabel))
+	}
+	return nil
+}

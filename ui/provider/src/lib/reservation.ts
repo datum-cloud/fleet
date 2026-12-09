@@ -1,0 +1,356 @@
+import type { Device, ObjectMeta } from '../../../shared/fleet-api';
+import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch } from './api';
+import { displayLabel, type Named } from './display-names';
+import { projectRef, sameConsumer, type BindingPhase, type CapacityStateView, type MachineReclaim } from './capacity-state';
+import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { ensureReservedOffering, type EnsuredOffering, type ReservedOfferingStep } from './reserved-offering';
+import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
+import { useMemo } from 'react';
+import { useMutation, useQueries, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
+
+const CATALOG_API = '/apis/services.miloapis.com/v1alpha1';
+const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
+const PROJECT_GROUP = 'resourcemanager.miloapis.com';
+const DEVICE_UID_LABEL = 'fleet.datumapis.com/device-uid';
+const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
+
+interface StatusCondition { type: string; status: string; observedGeneration?: number }
+export interface ServiceConsumer {
+  metadata: ObjectMeta;
+  spec: { serviceRef: { name: string }; consumerProjectRef: { name: string } };
+  status?: { phase?: string; observedGeneration?: number; conditions?: StatusCondition[] };
+}
+
+/** The projects that consume Metal now: approved, current and not suspended. */
+export function activeCustomers(consumers: ServiceConsumer[]): string[] {
+  const names = consumers
+    .filter((record) => {
+      const current = (type: string, status: string) =>
+        record.status?.conditions?.some((c) => c.type === type && c.status === status && c.observedGeneration === record.metadata.generation);
+      return (
+        !record.metadata.deletionTimestamp && !!record.metadata.generation && record.spec.serviceRef.name === 'metal' &&
+        record.status?.phase === 'Active' && record.status.observedGeneration === record.metadata.generation &&
+        current('Ready', 'True') && current('Suspended', 'False')
+      );
+    })
+    .map((record) => record.spec.consumerProjectRef.name)
+    .filter((name) => name && name !== PROVIDER_PROJECT);
+  return [...new Set(names)].sort();
+}
+
+export async function customerProjects(): Promise<string[]> {
+  return USE_FIXTURES ? [...(await import('./machine-fixtures')).FIXTURE_CONSUMER_PROJECTS] : activeCustomers(await listAllProvider<ServiceConsumer>(`${CATALOG_API}/serviceconsumers`));
+}
+
+interface ProjectRecord { metadata: ObjectMeta; spec?: { ownerRef?: { kind?: string; name?: string } } }
+
+/** A project as staff read it: its organization, then its own display name. */
+export function projectLabel(project: ProjectRecord, organization?: Named): string {
+  const reference = project.spec?.ownerRef;
+  const owner = organization ? displayLabel(organization) : !reference?.kind || reference.kind === 'Organization' ? reference?.name : undefined;
+  // Projects carry their name in annotations only.
+  const own = displayLabel({ metadata: project.metadata });
+  return owner ? `${owner} / ${own}` : own;
+}
+
+const RESOURCE_MANAGER_API = `/apis/${PROJECT_GROUP}/v1alpha1`;
+
+async function fetchProjectLabel(name: string): Promise<string> {
+  if (USE_FIXTURES) return (await import('./machine-fixtures')).fixtureProjectLabel(name);
+  const project = await platformFetch<ProjectRecord>(`${RESOURCE_MANAGER_API}/projects/${encodeURIComponent(name)}`);
+  const owner = project.spec?.ownerRef;
+  if (!owner?.name || (owner.kind && owner.kind !== 'Organization')) return projectLabel(project);
+  // An organization that cannot be read keeps its resource name.
+  const organization = await platformFetch<Named>(`${RESOURCE_MANAGER_API}/organizations/${encodeURIComponent(owner.name)}`).catch(() => undefined);
+  return projectLabel(project, organization);
+}
+
+/**
+ * Labels for the projects, by resource name: one cached read per project (and
+ * its organization), never polled. A project that cannot be read, or has not
+ * answered yet, keeps its resource name. The returned function changes only
+ * when a label does, so callers can memoize on it. `pending` is true while any
+ * label has not answered, so a picker can wait rather than show resource
+ * names that change a moment later.
+ */
+export function useProjectLabelState(names: (string | undefined)[]): { label: (name: string) => string; pending: boolean } {
+  const unique = [...new Set(names.filter((name): name is string => !!name))].sort();
+  const results = useQueries({
+    queries: unique.map((name) => ({ queryKey: [PLUGIN_ID, 'project-label', name], queryFn: () => fetchProjectLabel(name), staleTime: 5 * 60_000, retry: false })),
+  });
+  const entries = JSON.stringify(unique.map((name, index) => [name, results[index]?.data ?? name]));
+  const label = useMemo(() => {
+    const labels = new Map<string, string>(JSON.parse(entries));
+    return (name: string) => labels.get(name) ?? name;
+  }, [entries]);
+  return { label, pending: results.some((result) => result.isPending) };
+}
+
+/** useProjectLabelState's label function alone. */
+export function useProjectLabels(names: (string | undefined)[]): (name: string) => string {
+  return useProjectLabelState(names).label;
+}
+
+export async function capacityDevices(): Promise<Device[]> {
+  return USE_FIXTURES ? (await import('./inventory-fixtures')).inventoryFixture.devices : fetchInventoryCollection<Device>('devices');
+}
+
+/**
+ * The inventory Devices by record name, to name the capacity they back and
+ * to say why discovery of one fails. One list read, cached and not polled.
+ * Until it loads, or when it cannot be read, the map is empty, `loaded` is
+ * false, and capacity keeps its resource name. `list` is the Devices as read,
+ * and `failed` says the read was refused or failed.
+ */
+export function useCapacityDevices(enabled: boolean): { devices: Map<string, Device>; loaded: boolean; list?: Device[]; failed: boolean } {
+  const devices = useQuery({
+    queryKey: [PLUGIN_ID, 'capacity-devices', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
+    queryFn: capacityDevices,
+    enabled,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const data = devices.data;
+  const map = useMemo(() => new Map((data ?? []).map((device) => [device.metadata.name, device])), [data]);
+  return { devices: map, loaded: !!data, list: data, failed: devices.isError };
+}
+
+export interface AllocationRecord {
+  metadata: ObjectMeta;
+  spec: {
+    consumerRef: { apiGroup?: string; kind: string; name: string };
+    machineCapacityRef: { namespace: string; name: string };
+    deviceRef: { name: string };
+    machineRef: { namespace: string; name: string };
+    /** Made through a reserved-only offering: the capacity's release policy applies to it. */
+    reservedOnly?: boolean;
+    /** Made for an allocation-only server: never shared. */
+    allocationOnly?: boolean;
+  };
+  status?: { phase?: string; conditions?: { type: string; status: string; reason?: string; message?: string }[] };
+}
+
+export async function allocationRecords(): Promise<AllocationRecord[]> {
+  return USE_FIXTURES ? structuredClone((await import('./machine-fixtures')).FIXTURE_ALLOCATIONS) : listAllProvider<AllocationRecord>(`${METAL_API}/machineallocations`);
+}
+
+/** An allocation's phase as the UI reads it: none written yet is Pending; Released is history; anything else is not known. */
+export function bindingPhase(record: Pick<AllocationRecord, 'status'>): BindingPhase | 'Released' | undefined {
+  const phase = record.status?.phase ?? '';
+  if (phase === '' || phase === 'Pending') return 'Pending';
+  if (phase === 'Active' || phase === 'Releasing' || phase === 'Released') return phase;
+  return undefined;
+}
+
+/** What the allocation's Reclaimed condition says: True while the server is taken back, False with ReleaseUnproven when that was refused. */
+export function allocationReclaim(record: Pick<AllocationRecord, 'status'>): MachineReclaim | undefined {
+  const reclaimed = record.status?.conditions?.find((c) => c.type === 'Reclaimed');
+  if (reclaimed?.status === 'True') return 'releasing';
+  if (reclaimed?.status === 'False' && reclaimed.reason === 'ReleaseUnproven') return 'refused';
+  return undefined;
+}
+
+/**
+ * Joins the Machine an allocation names to its capacity, with the
+ * allocation's phase and whether Fleet is taking the server back. Released allocations are history, and an allocation for
+ * an earlier Device under the same name does not name this one. Without
+ * records the binding is unknown, never idle.
+ */
+export function withBinding(capacity: MachineCapacity, records?: AllocationRecord[]): MachineCapacity {
+  if (!records) return { ...capacity, bindingUnknown: true };
+  const bound = records.filter(
+    (record) =>
+      bindingPhase(record) !== 'Released' && record.spec.machineCapacityRef.name === capacity.name && record.spec.machineCapacityRef.namespace === capacity.namespace &&
+      record.spec.deviceRef.name === capacity.device && (!capacity.deviceUID || record.metadata.labels?.[DEVICE_UID_LABEL] === capacity.deviceUID)
+  );
+  if (bound.length !== 1) return bound.length ? { ...capacity, bindingUnknown: true } : capacity;
+  const { consumerRef, machineRef } = bound[0].spec;
+  const phase = bindingPhase(bound[0]);
+  const reclaim = allocationReclaim(bound[0]);
+  return {
+    ...capacity,
+    machine: machineRef.name,
+    machineNamespace: machineRef.namespace,
+    // Only a Project consumer has a project view; a Namespace consumer is named by its reference.
+    machineProject: sameConsumer(consumerRef, projectRef(consumerRef.name)) ? consumerRef.name : undefined,
+    machineConsumer: consumerRef,
+    ...(phase && phase !== 'Released' && { machinePhase: phase }),
+    ...(bound[0].spec.reservedOnly && { machineReservedOnly: true }),
+    ...(bound[0].spec.allocationOnly && { machineAllocationOnly: true }),
+    ...(reclaim && { machineReclaim: reclaim }),
+  };
+}
+
+/** One row action: absent when it never applies; with a reason when it does not apply now. */
+export interface ActionState {
+  /** Why it cannot be done now: the menu lists it disabled, with this under it. */
+  reason?: string;
+}
+
+/**
+ * What the Capacity row menu offers. Reserve only a server that is
+ * Available; Edit and Release any reserved one, whatever runs on it: the
+ * dialog says what happens to a bound Machine. Deleting a server a Machine uses, or one Fleet is
+ * still allocating or wiping, is refused with the reason. Capacity
+ * registered from inventory is kept, so it offers no deletion.
+ */
+export interface CapacityActions {
+  reserve?: ActionState;
+  change?: ActionState;
+  release?: ActionState;
+  /** An unreserved server still running a Machine a reservation bound, left by a release that kept it running. */
+  takeBack?: ActionState;
+  /** A server without a Location, which no new Machine is given. */
+  setLocation?: ActionState;
+  delete?: ActionState;
+}
+
+// Why a busy server cannot be deleted, in a clause: the menu shows it under the disabled item.
+const BUSY_FOR_DELETE: Partial<Record<CapacityStateView['key'], string>> = { 'in-use': 'A Machine uses it', busy: 'Fleet is working on it', releasing: 'Being wiped' };
+
+export function capacityActions(
+  capacity: Pick<MachineCapacity, 'location' | 'deleting' | 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected' | 'machinePhase' | 'machineReservedOnly' | 'reclaimOnRelease'>,
+  state: Pick<CapacityStateView, 'key' | 'label' | 'reason'>
+): CapacityActions {
+  // Only the clause that blocks the action: the state's own reason is in its popover.
+  const why = state.label;
+  const reserved = !!(capacity.reservedFor || capacity.reservedForRef);
+  const actions: CapacityActions = reserved
+    ? { change: {}, release: {} }
+    : { reserve: state.key === 'available' ? {} : { reason: why } };
+  // Setting take-back on an unreserved server makes Fleet take it back from such a Machine at once.
+  if (!reserved && !capacity.bindingUnknown && capacity.machine && capacity.machinePhase === 'Active' && capacity.machineReservedOnly && !capacity.reclaimOnRelease) actions.takeBack = {};
+  if (!capacity.location && !capacity.deleting) actions.setLocation = {};
+  if (!capacity.registrationProtected) {
+    // Busy states block deletion here; Fleet's own lifecycle fences still guard a delete the list could not see coming.
+    const busy = BUSY_FOR_DELETE[state.key];
+    actions.delete = busy ? { reason: state.label === 'Allocating' ? 'Being allocated' : busy } : {};
+  }
+  return actions;
+}
+
+/** A capacity as written now: its reservation and the version to guard a write with. */
+export async function fetchCapacity(capacity: { namespace?: string; name: string }): Promise<MachineCapacity> {
+  if (USE_FIXTURES) {
+    const found = (await import('./fixtures')).fixtureCapacities.get(capacity.namespace ?? '', capacity.name);
+    return toMachineCapacity(found);
+  }
+  return toMachineCapacity(await proxyFetch<RawMachineCapacity>(PROVIDER_PROJECT, capacityPath(capacity)));
+}
+
+const capacityPath = (capacity: { namespace?: string; name: string }) =>
+  `${METAL_API}/namespaces/${encodeURIComponent(capacity.namespace ?? '')}/machinecapacities/${encodeURIComponent(capacity.name)}`;
+
+/** What one reservation write sets. */
+export interface ReservationWrite {
+  /** The project to reserve for; none releases. */
+  project?: string;
+  /** Take the server back from the Machine bound through the reservation once it is removed or moved; false keeps it running. */
+  reclaim: boolean;
+  /** Writes the release choice alone and leaves the reservation as it is. */
+  policyOnly?: boolean;
+}
+
+/**
+ * Reserves the capacity for one project, clears the reservation, or neither,
+ * with the release choice in the same merge patch, so Fleet never reads the
+ * reservation gone under a stale choice. Guarded by the version read: when
+ * someone else changed the capacity first, the API answers 409 and nothing
+ * is written.
+ */
+export async function reserveCapacity({ capacity, project, reclaim, policyOnly }: ReservationWrite & { capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion'> }): Promise<void> {
+  const patch = {
+    metadata: { resourceVersion: capacity.resourceVersion },
+    spec: {
+      ...(!policyOnly && { reservedFor: project ? projectRef(project) : null }),
+      reservationReleasePolicy: reclaim ? 'Reclaim' : 'Retain',
+    },
+  };
+  if (USE_FIXTURES) {
+    (await import('./fixtures')).fixtureCapacities.patch(capacity.namespace ?? '', capacity.name, patch);
+    return;
+  }
+  await proxyFetch<unknown>(PROVIDER_PROJECT, capacityPath(capacity), { method: 'PATCH', contentType: 'application/merge-patch+json', body: patch });
+}
+
+/**
+ * A reservation write that stopped part way. `stage` says which write
+ * failed: the offering's, when nothing was reserved, or the reservation's,
+ * after `offering` (when set) was already created or given profiles, which
+ * grants nothing by itself, so trying again is safe.
+ */
+export class ReservationError extends Error {
+  stage: 'offering' | 'reservation';
+  /** The offering write that succeeded before the reservation failed. */
+  offering?: EnsuredOffering;
+  /** The API's answer, as the write raised it. */
+  cause: unknown;
+
+  constructor(stage: 'offering' | 'reservation', cause: unknown, offering?: EnsuredOffering) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'ReservationError';
+    this.stage = stage;
+    this.cause = cause;
+    this.offering = offering;
+  }
+
+  /** The API refused the reservation because someone else changed the capacity first. */
+  get conflict(): boolean {
+    return this.stage === 'reservation' && this.cause instanceof ApiError && this.cause.status === 409;
+  }
+}
+
+export interface ReservationRequest extends ReservationWrite {
+  capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion' | 'pool' | 'labels'>;
+  /** For a reservation: the offering step that lets the project use the server. */
+  step?: ReservedOfferingStep;
+}
+
+/**
+ * Makes sure of the reserved-only offering, then writes the reservation, in
+ * that order: the offering grants nothing until the reservation exists, so a
+ * failure between the two leaves a state that is safe to try again. A
+ * release writes the reservation alone.
+ */
+export async function reserveWithOffering({ capacity, project, reclaim, policyOnly, step }: ReservationRequest): Promise<EnsuredOffering | undefined> {
+  let offering: EnsuredOffering | undefined;
+  if (project && step && !policyOnly) {
+    try {
+      offering = await ensureReservedOffering(step, capacity);
+    } catch (error) {
+      throw new ReservationError('offering', error);
+    }
+  }
+  try {
+    await reserveCapacity({ capacity, project, reclaim, policyOnly });
+  } catch (error) {
+    throw new ReservationError('reservation', error, offering?.created || offering?.added?.length ? offering : undefined);
+  }
+  return offering;
+}
+
+const OFFERINGS = [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT];
+
+/** Every write refreshes the capacity list, the capacity the dialog read and the offerings, also after a failure. */
+export function useReserveCapacity(): UseMutationResult<EnsuredOffering | undefined, ReservationError, ReservationRequest> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: reserveWithOffering,
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] }),
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacity'] }),
+        queryClient.invalidateQueries({ queryKey: OFFERINGS }),
+      ]),
+  });
+}
+
+/** Writes an offering step alone, for a server already reserved; the offerings refresh after it, also after a failure. */
+export function useEnsureReservedOffering(): UseMutationResult<EnsuredOffering | undefined, ApiError, { step: ReservedOfferingStep; capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels'> }> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ step, capacity }) => ensureReservedOffering(step, capacity),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: OFFERINGS }),
+  });
+}

@@ -1,0 +1,270 @@
+package osinstall
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"regexp"
+	"strings"
+)
+
+// probedDevice is one blkid export record.
+type probedDevice struct {
+	Name   string
+	Values map[string]string
+}
+
+// probeOthers lists every block device blkid sees, bypassing its cache.
+// blkid exits 2 when it finds nothing.
+func probeOthers(ctx context.Context, run Runner) ([]probedDevice, error) {
+	out, err := run.Run(ctx, "blkid", "-c", "/dev/null", "-o", "export")
+	if err != nil {
+		var exit *ExitError
+		if errors.As(err, &exit) && exit.Code == 2 && len(strings.TrimSpace(string(out))) == 0 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return parseExport(out)
+}
+
+// parseExport parses blkid -o export records.
+func parseExport(out []byte) ([]probedDevice, error) {
+	var devices []probedDevice
+	for _, record := range strings.Split(strings.TrimSpace(string(out)), "\n\n") {
+		if strings.TrimSpace(record) == "" {
+			continue
+		}
+		device := probedDevice{Values: map[string]string{}}
+		for _, line := range strings.Split(record, "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if !ok {
+				return nil, fmt.Errorf("blkid line %q is not KEY=value", line)
+			}
+			if key == "DEVNAME" {
+				device.Name = strings.TrimPrefix(value, "/dev/")
+				continue
+			}
+			device.Values[key] = value
+		}
+		if device.Name == "" {
+			return nil, errors.New("a blkid record has no DEVNAME")
+		}
+		devices = append(devices, device)
+	}
+	return devices, nil
+}
+
+// ownedBy reports whether a block device is the target or one of its
+// partitions.
+func ownedBy(target disk, name string) bool {
+	if name == target.Name {
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, target.Name+"p")
+	return ok && partitionSuffix.MatchString(rest)
+}
+
+var partitionSuffix = regexp.MustCompile(`^[0-9]+$`)
+
+// memberTypes, with every TYPE ending in _member, are blkid TYPE values
+// that mark a device as a member of
+// something larger: a volume group, an array, a pool, an OSD, an encrypted
+// or cached volume. Erasing a member damages the whole it belongs to. A
+// plain filesystem or swap, such as a previous OS install the target is
+// meant to replace, is not a member.
+var memberTypes = map[string]bool{
+	"ceph_bluestore": true,
+	"crypto_luks":    true,
+	"bcache":         true,
+	"drbd":           true,
+	"vdo":            true,
+	"stratis":        true,
+	"bitlocker":      true,
+}
+
+// isMemberType holds for memberTypes and for every blkid TYPE ending in
+// _member: LVM2_member, linux_raid_member, zfs_member, VMFS_volume_member
+// and the firmware RAID types such as ddf_raid_member and
+// isw_raid_member.
+func isMemberType(kind string) bool {
+	kind = strings.ToLower(kind)
+	return memberTypes[kind] || strings.HasSuffix(kind, "_member")
+}
+
+// checkMembers refuses a target disk that blkid shows, on the whole disk
+// or any partition, as a member of a volume, array, pool or encrypted or
+// cached device. Nothing in the installer activates LVM, RAID or ZFS, so
+// such a disk looks idle to lsblk and opens exclusively; its signature is
+// the only thing that shows what erasing it would destroy.
+func checkMembers(devices []probedDevice, target disk) error {
+	for _, device := range devices {
+		if !ownedBy(target, device.Name) {
+			continue
+		}
+		for _, key := range []string{"TYPE", "SEC_TYPE"} {
+			if kind := device.Values[key]; isMemberType(kind) {
+				return memberRefusal(device.Name, kind)
+			}
+		}
+	}
+	return nil
+}
+
+func memberRefusal(name, kind string) error {
+	return refuse(CodeDiskMember, fmt.Errorf("%s is a %s; erasing it would damage the volume, array or pool it belongs to", name, kind))
+}
+
+// targetDevices is the target and each partition sysfs lists for it.
+func targetDevices(sys fs.FS, target disk) ([]string, error) {
+	entries, err := fs.ReadDir(sys, path.Join("sys/block", target.Name))
+	if err != nil {
+		return nil, err
+	}
+	devices := []string{target.Name}
+	for _, entry := range entries {
+		if entry.IsDir() && ownedBy(target, entry.Name()) {
+			devices = append(devices, entry.Name())
+		}
+	}
+	return devices, nil
+}
+
+// probeSignatures refuses a target whose whole disk or any partition
+// carries a member signature, probing each device by name. blkid's scan of
+// every device skips a whole disk that has partitions, so it never sees
+// metadata kept at the end of such a disk, as md 0.90 and 1.0, Intel and
+// DDF firmware RAID keep it.
+//
+// wipefs lists every signature on a device and fails when it cannot open
+// one. blkid -p exits 2 both for a device with no signature and for one it
+// cannot stat, so its 2 counts as clean only once the device node exists
+// and wipefs has read it. Its 8 means signatures that contradict each
+// other.
+//
+// It returns the filesystem UUIDs blkid -p found, by device.
+func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) ([]probedDevice, error) {
+	devices, err := targetDevices(sys, target)
+	if err != nil {
+		return nil, refuse(CodeSignatureUnreadable, err)
+	}
+	var probed []probedDevice
+	for _, name := range devices {
+		values, err := probeDevice(ctx, sys, run, name)
+		if err != nil {
+			return nil, err
+		}
+		probed = append(probed, probedDevice{Name: name, Values: values})
+	}
+	return probed, nil
+}
+
+func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (map[string]string, error) {
+	dev := "/dev/" + name
+	if _, err := fs.Stat(sys, "dev/"+name); err != nil {
+		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("%s: %w", dev, err))
+	}
+	out, err := run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", dev)
+	if err != nil {
+		return nil, refuse(CodeSignatureUnreadable, err)
+	}
+	for _, kind := range strings.Fields(string(out)) {
+		if isMemberType(kind) {
+			return nil, memberRefusal(name, kind)
+		}
+	}
+	out, err = run.Run(ctx, "blkid", "-p", "-o", "export", dev)
+	var exit *ExitError
+	switch {
+	case err == nil:
+		records, err := parseExport(out)
+		if err != nil {
+			return nil, refuse(CodeSignatureUnreadable, err)
+		}
+		if len(records) != 1 || len(records[0].Values) == 0 {
+			return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s exited 0 with %d records", dev, len(records)))
+		}
+		for _, key := range []string{"TYPE", "SEC_TYPE"} {
+			if kind := records[0].Values[key]; isMemberType(kind) {
+				return nil, memberRefusal(name, kind)
+			}
+		}
+		return records[0].Values, nil
+	case errors.As(err, &exit) && exit.Code == 2 && len(bytes.TrimSpace(out)) == 0 && strings.TrimSpace(exit.Stderr) == "":
+		return nil, nil
+	case errors.As(err, &exit) && exit.Code == 8:
+		return nil, refuse(CodeSignatureAmbiguous, fmt.Errorf("%s carries signatures that contradict each other: %w", dev, err))
+	default:
+		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", dev, err))
+	}
+}
+
+// checkSharedFilesystems refuses a target whose whole disk or any
+// partition carries a filesystem UUID that a device elsewhere also
+// carries. A btrfs or bcachefs filesystem spanning several devices shows
+// the same UUID on each, as a plain filesystem type; erasing one device
+// breaks the filesystem on the rest.
+func checkSharedFilesystems(target disk, own, others []probedDevice) error {
+	mine := map[string]string{}
+	for _, device := range own {
+		if uuid := strings.ToLower(device.Values["UUID"]); uuid != "" {
+			mine[uuid] = device.Name
+		}
+	}
+	for _, device := range others {
+		if ownedBy(target, device.Name) {
+			if uuid := strings.ToLower(device.Values["UUID"]); uuid != "" {
+				mine[uuid] = device.Name
+			}
+		}
+	}
+	for _, device := range others {
+		if ownedBy(target, device.Name) {
+			continue
+		}
+		uuid := strings.ToLower(device.Values["UUID"])
+		if name, shared := mine[uuid]; shared && uuid != "" {
+			kind := device.Values["TYPE"]
+			return refuse(CodeDiskMember, fmt.Errorf("%s and %s both carry %s filesystem UUID %s; erasing %s would break the filesystem that spans them", name, device.Name, kind, device.Values["UUID"], name))
+		}
+	}
+	return nil
+}
+
+// checkCollisions refuses when any other block device carries an
+// identifier the image will put on the target: its root or ESP filesystem
+// UUID, a partition GUID or the disk GUID. The installed OS finds its root
+// and ESP by these, so a duplicate could boot or mount another disk.
+func checkCollisions(ctx context.Context, run Runner, target disk, layout imageLayout) error {
+	devices, err := probeOthers(ctx, run)
+	if err != nil {
+		return refuse(CodeDiskProbe, err)
+	}
+	if err := checkMembers(devices, target); err != nil {
+		return err
+	}
+	filesystems := map[string]string{strings.ToLower(layout.RootUUID): "root filesystem", strings.ToLower(layout.ESPSerial): "ESP filesystem"}
+	partitions := map[string]string{layout.Table.DiskGUID: "disk GUID"}
+	for _, p := range layout.Table.Partitions {
+		partitions[p.Unique] = fmt.Sprintf("partition %d GUID", p.Number)
+	}
+	for _, device := range devices {
+		if ownedBy(target, device.Name) {
+			continue
+		}
+		for _, key := range []string{"UUID", "UUID_SUB"} {
+			if what, hit := filesystems[strings.ToLower(device.Values[key])]; hit {
+				return refuse(CodeFSUUIDCollision, fmt.Errorf("%s already carries the image's %s UUID %s", device.Name, what, device.Values[key]))
+			}
+		}
+		for _, key := range []string{"PARTUUID", "PTUUID"} {
+			if what, hit := partitions[strings.ToLower(device.Values[key])]; hit {
+				return refuse(CodePartUUIDCollision, fmt.Errorf("%s already carries the image's %s %s", device.Name, what, device.Values[key]))
+			}
+		}
+	}
+	return nil
+}

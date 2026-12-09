@@ -43,6 +43,20 @@ mandatory ongoing guest agent. Two consumer projects share provider inventory
 without double allocation. Lost responses, stale executors, access revocation,
 and incomplete cleaning cannot cause duplicate effects or premature reuse.
 
+### Device custody and operations
+
+The [device custody and operations work](device-custody.md) replaces
+per-allocation fencing with one custody record per Device, ahead of real
+hardware qualification. Increment A (the control-plane foundation), Increment B
+(site execution) and Increment C (the cutover) are implemented. C moves every
+mode onto custody and deletes the Secret-backed path. An allocation's private
+facts live on its MachineAllocation. The standalone smoke and both multi-plane
+runs, local VM and Redfish, verify C. Increment D (end-to-end failure
+scenarios) is implemented, and both multi-plane runs verify it.
+
+Acceptance: the #174 acceptance tests pass, in envtest and in fresh local
+end-to-end runs, with "nothing sent" proven by the lab BMC audit.
+
 ## 4. Adopt rented capacity and managed clusters
 
 Normalize servers.com/NetActuate facts, retain existing identities and

@@ -1,0 +1,41 @@
+FROM --platform=linux/amd64 debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS guest
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-amd64 initramfs-tools busybox-static grub-pc-bin grub2-common fdisk e2fsprogs cpio xorriso curl && rm -rf /var/lib/apt/lists/*
+COPY init /init
+COPY boot /fleet-boot
+COPY dhcp /fleet-dhcp
+# The boot medium for virtual media holds the same kernel and installer and
+# their content manifest, and nothing specific to an operation.
+RUN chmod 755 /init /fleet-boot /fleet-dhcp && mkdir -p /out && cp /boot/vmlinuz-* /out/kernel && find . \( -path ./out -o -path ./proc -o -path ./sys -o -path ./dev \) -prune -o -print | cpio -o -H newc | gzip -1 > /out/installer.gz && cd /out && mkdir -p /iso/boot/grub && cp kernel installer.gz /iso/ && sha256sum kernel installer.gz > /iso/MANIFEST && printf 'serial --unit=0 --speed=115200\nterminal_output serial console\nset timeout=0\nmenuentry Fleet {\n linux /kernel console=ttyS0 rdinit=/init fleet.mode=install fleet.delivery=media\n initrd /installer.gz\n}\n' > /iso/boot/grub/grub.cfg && grub-mkrescue -o /out/boot.iso /iso && sha256sum kernel installer.gz boot.iso > SHA256SUMS
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS tcg
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients tini dnsmasq-base ipxe-qemu iptables && rm -rf /var/lib/apt/lists/* && printf '%s\n' 'user = "root"' 'group = "root"' 'security_driver = "none"' 'dynamic_ownership = 0' 'cgroup_controllers = []' >> /etc/libvirt/qemu.conf && rm -f /etc/libvirt/qemu/networks/autostart/default.xml
+COPY start-libvirt /usr/local/bin/fleet-start-libvirt
+RUN chmod 755 /usr/local/bin/fleet-start-libvirt
+COPY --from=guest /out /opt/fleet-local/artifacts
+ENV FLEET_LOCAL_VM=disposable-container LIBVIRT_DEFAULT_URI=qemu:///system
+
+# Kubernetes site image: the same pinned artifacts plus the checksum-verified
+# fleet-multiplane binary from the named build context "fleetbin". Runtime,
+# boot service, observer and site process all use this image.
+FROM tcg AS site
+# Kea and the DHCP synchronizer serve the Redfish lab's synchronized DHCP
+# mode from the runtime Pod, on the provisioning bridge. Debian's Kea is the
+# native-architecture build; ISC publishes its image for amd64 only.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kea-dhcp4-server && rm -rf /var/lib/apt/lists/*
+COPY site-runtime /usr/local/bin/fleet-site-runtime
+COPY --from=fleetbin fleet-multiplane /usr/local/bin/fleet-multiplane
+COPY --from=fleetbin fleet-dhcp-sync /usr/local/bin/fleet-dhcp-sync
+RUN chmod 755 /usr/local/bin/fleet-site-runtime /usr/local/bin/fleet-multiplane /usr/local/bin/fleet-dhcp-sync && printf '%s\n' 'unix_sock_dir = "/run/fleet-libvirt"' >> /etc/libvirt/libvirtd.conf
+
+# The https-install acceptance mode's site image: OVMF for the hypervisor's
+# UEFI lab targets, e2fsprogs for the decoy disk's filesystem, and curl, CA
+# certificates and iproute2 for the image egress: following the mirror's
+# redirects and the bridge check. Python runs the fail-closed disk probe.
+FROM site AS site-uefi
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ovmf e2fsprogs python3 curl ca-certificates iproute2 && rm -rf /var/lib/apt/lists/*
+
+FROM fleet-vm-local AS kvm
+USER root
+COPY start-libvirt /usr/local/bin/fleet-start-libvirt
+RUN chmod 755 /usr/local/bin/fleet-start-libvirt
+COPY --from=guest /out /opt/fleet-local/artifacts
+ENV FLEET_LOCAL_VM=disposable-container

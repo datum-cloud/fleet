@@ -1,0 +1,554 @@
+// Package v1alpha1 holds Device custody and the Device operation kinds in
+// fleet.datumapis.com, as proposed in datum-cloud/fleet#174 at d4d17f9.
+//
+// DeviceCustody is a coordination record, like a Lease: its fields live in
+// spec and the coordinator is their only writer. Every operation kind shares
+// one envelope (OperationEnvelope) and one status (OperationStatus). The
+// coordinator is the only writer of operation status. Requesters write an
+// operation's spec once, at create; it is immutable afterwards.
+//
+// Nothing here sends anything to a BMC. These kinds live only in the provider
+// project and are never served to consumer projects.
+package v1alpha1
+
+import (
+	"encoding/json"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"go.datum.net/fleet/internal/api"
+)
+
+var GroupVersion = schema.GroupVersion{Group: "fleet.datumapis.com", Version: "v1alpha1"}
+
+// CustodyFinalizer keeps custody until its holder is Retired.
+const CustodyFinalizer = "fleet.datumapis.com/custody"
+
+// DeviceCustody names who holds one Device, the one operation running on it,
+// and its fence. It has the same name and namespace as its Device.
+type DeviceCustody struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              DeviceCustodySpec `json:"spec"`
+}
+
+type HolderType string
+
+const (
+	HolderNone       HolderType = "None"
+	HolderAllocation HolderType = "Allocation"
+	HolderRelease    HolderType = "Release"
+	HolderService    HolderType = "Service"
+	HolderRetired    HolderType = "Retired"
+)
+
+// ReleaseGate is one machine lifecycle release obligation. The set is closed;
+// a gate the coordinator does not know stays open.
+type ReleaseGate string
+
+const (
+	GateOperations ReleaseGate = "Operations"
+	GateAccess     ReleaseGate = "Access"
+	GateNetwork    ReleaseGate = "Network"
+	GateAddress    ReleaseGate = "Address"
+	GateCleaning   ReleaseGate = "Cleaning"
+	GateQuota      ReleaseGate = "Quota"
+)
+
+// ReleaseGates is every gate, in the order the machine lifecycle settles them.
+var ReleaseGates = []ReleaseGate{GateOperations, GateAccess, GateNetwork, GateAddress, GateCleaning, GateQuota}
+
+type DeviceCustodySpec struct {
+	DeviceRef DeviceReference `json:"deviceRef"`
+	Holder    Holder          `json:"holder"`
+	// Fence only rises: when an operation is admitted, and when one ends
+	// without a result the coordinator accepted.
+	Fence           int64            `json:"fence"`
+	ActiveOperation *ActiveOperation `json:"activeOperation,omitempty"`
+	LastResult      *OperationResult `json:"lastResult,omitempty"`
+}
+
+// DeviceReference names the Device. No spec holds an object UID: the Device
+// incarnation is in the LabelDeviceUID label of the operation or custody,
+// which the coordinator compares with the Device's UID.
+type DeviceReference struct {
+	Name string `json:"name"`
+}
+
+// LabelDeviceUID records the Device incarnation an operation or custody
+// record is for. It is the same label the Metal provider puts on a
+// MachineAllocation.
+const LabelDeviceUID = "fleet.datumapis.com/device-uid"
+
+// LabelInstallationUID records the Installation a DeviceInstallation
+// fulfills. The operation's name hashes it, and admission checks the name.
+const LabelInstallationUID = "fleet.datumapis.com/installation-uid"
+
+type LocalReference struct {
+	Name string `json:"name"`
+}
+
+// Holder is who holds the Device. AllocationRef is set only for Allocation
+// and Release, and OpenGates only for Release.
+type Holder struct {
+	Type          HolderType      `json:"type"`
+	AllocationRef *LocalReference `json:"allocationRef,omitempty"`
+	OpenGates     []ReleaseGate   `json:"openGates,omitempty"`
+}
+
+// OperationReference names an operation by kind and name. Custody always
+// records it with the fence it was admitted at, which identifies the
+// admission uniquely: a same-name operation created later is admitted at a
+// higher fence.
+type OperationReference struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// ActiveOperation is the one admitted operation. Custody retains its exact
+// input digest and Device snapshot before anything is delivered, so delivery
+// can be replayed from custody after a crash.
+type ActiveOperation struct {
+	OperationReference `json:",inline"`
+	Fence              int64          `json:"fence"`
+	Phase              Phase          `json:"phase"`
+	AdmittedAt         metav1.Time    `json:"admittedAt"`
+	Deadline           metav1.Time    `json:"deadline"`
+	InputDigest        string         `json:"inputDigest"`
+	Snapshot           DeviceSnapshot `json:"snapshot"`
+	Creator            Creator        `json:"creator"`
+}
+
+// DeviceSnapshot is what admission captured about the Device. The site
+// checks the BMC against it before it sends anything.
+type DeviceSnapshot struct {
+	BMCEndpoint         string `json:"bmcEndpoint"`
+	SystemUUID          string `json:"systemUUID"`
+	BootMACAddress      string `json:"bootMACAddress,omitempty"`
+	BMCPublicKeySHA256  string `json:"bmcPublicKeySHA256"`
+	DeviceGeneration    int64  `json:"deviceGeneration"`
+	DiscoveryObservedAt string `json:"discoveryObservedAt"`
+	// Extra holds bounded fields a kind adds at admission, such as the reset
+	// types discovery offered. The worker sees what admission saw.
+	Extra map[string]string `json:"extra,omitempty"`
+}
+
+// OperationResult is how one operation ended, with its typed evidence.
+type OperationResult struct {
+	OperationReference `json:",inline"`
+	Fence              int64                 `json:"fence"`
+	Phase              Phase                 `json:"phase"`
+	Reason             string                `json:"reason,omitempty"`
+	Message            string                `json:"message,omitempty"`
+	FinishedAt         metav1.Time           `json:"finishedAt"`
+	Evidence           *runtime.RawExtension `json:"evidence,omitempty"`
+}
+
+// Phase is an operation phase.
+type Phase string
+
+const (
+	PhasePending    Phase = "Pending"
+	PhaseAdmitted   Phase = "Admitted"
+	PhaseDispatched Phase = "Dispatched"
+	PhaseVerifying  Phase = "Verifying"
+	PhaseSucceeded  Phase = "Succeeded"
+	PhaseFailed     Phase = "Failed"
+	PhaseCancelled  Phase = "Cancelled"
+)
+
+// Ended reports whether an operation in this phase has finished.
+func (p Phase) Ended() bool {
+	return p == PhaseSucceeded || p == PhaseFailed || p == PhaseCancelled
+}
+
+// Running reports whether custody can name an operation in this phase as
+// active.
+func (p Phase) Running() bool {
+	return p == PhaseAdmitted || p == PhaseDispatched || p == PhaseVerifying
+}
+
+// Creator is the authenticated caller that created an operation. A
+// validating webhook rejects any other value and any change. UID is set only
+// when the caller's credential carries one.
+type Creator struct {
+	Username string `json:"username"`
+	UID      string `json:"uid,omitempty"`
+}
+
+// Authority is why an operation may act. Exactly one field is set.
+type Authority struct {
+	AllocationRef  *LocalReference `json:"allocationRef,omitempty"`
+	ServiceRequest *ServiceRequest `json:"serviceRequest,omitempty"`
+}
+
+// ServiceRequest is a staff request. Reason is required.
+type ServiceRequest struct {
+	Reason string `json:"reason"`
+}
+
+// OperationEnvelope is the spec every operation kind starts with.
+type OperationEnvelope struct {
+	Creator   Creator         `json:"creator"`
+	DeviceRef DeviceReference `json:"deviceRef"`
+	Authority Authority       `json:"authority"`
+}
+
+// OperationStatus is the status every operation kind shares. The coordinator
+// copies it from custody.
+type OperationStatus struct {
+	// Admission is the coordinator's record that it admitted this object.
+	// It is written before custody names the operation, so custody matches
+	// an operation only by its name and this fence; a same-name object
+	// created later has none.
+	Admission   *OperationAdmission `json:"admission,omitempty"`
+	Phase       Phase               `json:"phase,omitempty"`
+	Reason      string              `json:"reason,omitempty"`
+	Message     string              `json:"message,omitempty"`
+	Fence       int64               `json:"fence,omitempty"`
+	AdmittedAt  *metav1.Time        `json:"admittedAt,omitempty"`
+	Deadline    *metav1.Time        `json:"deadline,omitempty"`
+	FinishedAt  *metav1.Time        `json:"finishedAt,omitempty"`
+	InputDigest string              `json:"inputDigest,omitempty"`
+	Snapshot    *DeviceSnapshot     `json:"snapshot,omitempty"`
+	// ResolvedBootstrap is the bootstrap Secret admission resolved for an
+	// installation that names one. Custody's admission snapshot is the
+	// record; this is its copy.
+	ResolvedBootstrap *ResolvedBootstrap `json:"resolvedBootstrap,omitempty"`
+	// Evidence is the kind's typed result evidence, as recorded in custody.
+	Evidence *runtime.RawExtension `json:"evidence,omitempty"`
+}
+
+// OperationAdmission records the fence custody admitted an operation at.
+type OperationAdmission struct {
+	Fence int64 `json:"fence"`
+}
+
+// Operation is implemented by every operation kind.
+type Operation interface {
+	runtime.Object
+	metav1.Object
+	Envelope() *OperationEnvelope
+	OperationStatus() *OperationStatus
+}
+
+// DeviceInstallation installs an image on an allocated Device. The Fleet
+// provider for Metal creates it from an Installation.
+type DeviceInstallation struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              DeviceInstallationSpec `json:"spec"`
+	Status            OperationStatus        `json:"status,omitempty"`
+}
+
+type DeviceInstallationSpec struct {
+	HTTPSInstall      *HTTPSInstallInput `json:"httpsInstall,omitempty"`
+	OperationEnvelope `json:",inline"`
+	// The Installation this fulfills is in the name, which hashes the
+	// Installation's UID, so a retried create collides and a same-name
+	// Installation gets a new operation.
+	Image     ImageInput   `json:"image"`
+	Bootstrap *SealedInput `json:"bootstrap,omitempty"`
+	// BootstrapSecretRef names the cloud-init Secret a staff installation
+	// installs from, in the installation's namespace. The coordinator, not
+	// the requester, reads and seals it. An installation sets at most one of
+	// Bootstrap and BootstrapSecretRef.
+	BootstrapSecretRef *BootstrapSecretReference `json:"bootstrapSecretRef,omitempty"`
+	BootInterface      string                    `json:"bootInterface"`
+	TargetDisks        []string                  `json:"targetDisks"`
+	// BootNetwork is the provisioning address for the network boot. It is
+	// required at a site whose DHCP is synchronized and refused elsewhere.
+	// A virtual media installation never carries one.
+	BootNetwork *BootNetworkInput `json:"bootNetwork,omitempty"`
+	// Delivery is how the image reaches the server. The requester selects
+	// it when it creates the operation, and it never changes. Admission
+	// requires it; the schema leaves it optional so installations stored
+	// before it existed stay valid.
+	Delivery DeliveryInput `json:"delivery"`
+}
+
+type HTTPSInstallInput struct {
+	BootMACAddress string `json:"bootMACAddress"`
+}
+
+// DeliveryMethod is how an operation's boot image reaches the server.
+type DeliveryMethod string
+
+const (
+	// DeliveryNetworkBoot answers the boot NIC over DHCP and boots it over
+	// the network, only while the operation runs.
+	DeliveryNetworkBoot DeliveryMethod = "NetworkBoot"
+	// DeliveryVirtualMedia has the BMC mount boot media from the site's
+	// media service and boot from it once.
+	DeliveryVirtualMedia DeliveryMethod = "VirtualMedia"
+)
+
+// DeliveryMethods is every method, in no preference order.
+var DeliveryMethods = []DeliveryMethod{DeliveryNetworkBoot, DeliveryVirtualMedia}
+
+// AddressMode is how the installed OS gets its addresses at first boot
+// under virtual media. Network boot records none.
+type AddressMode string
+
+const (
+	// AddressesDataNetwork means the network owner's DHCP on the
+	// customer's network serves the Machine's addresses. The config medium
+	// carries none.
+	AddressesDataNetwork AddressMode = "DataNetwork"
+)
+
+// DeliveryInput is the delivery method an operation was admitted with and
+// the method's own inputs. Each is copied from the site's declaration when
+// the method is selected, so the worker never reads a mutable source after
+// admission.
+type DeliveryInput struct {
+	Method DeliveryMethod `json:"method"`
+	// Addresses is the site's address mode for virtual media.
+	Addresses AddressMode `json:"addresses,omitempty"`
+	// MediaService is the central media service for virtual media, as
+	// https://IPv4:port: BMCs fetch media from it and the installed OS
+	// posts its install report to it.
+	MediaService string `json:"mediaService,omitempty"`
+	// FetchWindow bounds how long the BMC may fetch the media, and
+	// ReportWindow how long after that the installed OS has to post its
+	// first-boot report. The operation's deadline is their sum.
+	FetchWindow  *metav1.Duration `json:"fetchWindow,omitempty"`
+	ReportWindow *metav1.Duration `json:"reportWindow,omitempty"`
+	// ReportAddress is the Machine's address that IPAM bound for this
+	// operation, claimed and checked as a boot address claim is. The
+	// installed OS posts its first-boot report from it, and the media
+	// service accepts the report from no other address. Virtual media
+	// requires it.
+	ReportAddress *BootNetworkInput `json:"reportAddress,omitempty"`
+}
+
+// Default virtual media phases: 15 minutes to fetch the media, then 30
+// minutes for the install and the first-boot report. A site may set its
+// own.
+const (
+	DefaultFetchWindow  = 15 * time.Minute
+	DefaultReportWindow = 30 * time.Minute
+)
+
+// BootNetworkInput is the provisioning address the boot address source
+// assigned to one operation. The site answers DHCP for the boot NIC with
+// Address only while the operation runs. The requester claims the address
+// before it creates the operation and releases the claim when the operation
+// can no longer reach DHCP.
+type BootNetworkInput struct {
+	// AddressClaim is the operation's own address claim, by API group, kind
+	// and its only name. Admission picks its check by the group and kind.
+	// The claim's incarnation is pinned by that name, its labels, and its
+	// creation no later than the operation's; no UID is held in spec.
+	AddressClaim api.TypedReference `json:"addressClaim"`
+	// Address is the bound host address, without a prefix length.
+	Address string `json:"address"`
+}
+
+type ImageInput struct {
+	ManifestDigest string `json:"manifestDigest,omitempty"`
+	Name           string `json:"name"`
+	Digest         string `json:"digest"`
+	// FirmwareModes are the image's firmware modes. The worker reads the
+	// server's mode again before it sends anything.
+	FirmwareModes []string `json:"firmwareModes,omitempty"`
+	// Downloads are the artifacts the installer fetches during the
+	// install, such as Talos's installer container image. Each is pinned
+	// by digest; admission refuses one that is not.
+	Downloads []DownloadInput `json:"downloads,omitempty"`
+}
+
+// DownloadInput is one artifact an installer downloads, by a reference
+// that pins its digest, such as registry.example/installer@sha256:<hex>.
+type DownloadInput struct {
+	Name      string `json:"name"`
+	Reference string `json:"reference"`
+}
+
+// SealedInput is an opaque reference into the sealed store and the digest of
+// what it holds. Operations never carry the payload. Ref names a
+// SealedPayload in the operation's namespace.
+type SealedInput struct {
+	Ref    string `json:"ref"`
+	Digest string `json:"digest"`
+}
+
+// BootstrapSecretReference names a Secret of type
+// fleet.datumapis.com/cloud-init by its local name. Digest, when set, pins
+// the keyed digest an earlier installation recorded for that Secret's
+// content; admission refuses any other content.
+type BootstrapSecretReference struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest,omitempty"`
+}
+
+// ResolvedBootstrap identifies the content admission read from a bootstrap
+// Secret: which object, at which version, and its keyed digest under the
+// coordinator's digest key DigestKey. Two digests compare only under the
+// same key. It never holds the content.
+type ResolvedBootstrap struct {
+	SecretName            string      `json:"secretName"`
+	SecretUID             string      `json:"secretUID"`
+	SecretResourceVersion string      `json:"secretResourceVersion"`
+	Digest                string      `json:"digest"`
+	DigestKey             string      `json:"digestKey"`
+	ResolvedAt            metav1.Time `json:"resolvedAt"`
+}
+
+// SealedPayload is the sealed store: one copy of a customer's bootstrap
+// data for one operation, in the provider project. Only the coordinator,
+// which includes the federation courier, can read it; the Fleet provider
+// for Metal can only create it. Its spec never changes.
+type SealedPayload struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              SealedPayloadSpec `json:"spec"`
+}
+
+type SealedPayloadList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []SealedPayload `json:"items"`
+}
+
+type SealedPayloadSpec struct {
+	// OperationName and AllocationName are the operation the payload is
+	// for, and its allocation. The sweep reads them. A copy the coordinator
+	// seals from a bootstrap Secret is for a staff installation, which has
+	// no allocation.
+	OperationName  string `json:"operationName"`
+	AllocationName string `json:"allocationName,omitempty"`
+	// Digest covers Salt and Data, so a reader of the operation cannot
+	// confirm a guessed value against it.
+	Digest string `json:"digest"`
+	Salt   []byte `json:"salt"`
+	// Data is the bootstrap data, exactly as the customer stored it.
+	Data []byte `json:"data"`
+}
+
+// InstallationEvidence is the result evidence of a DeviceInstallation.
+type InstallationEvidence struct {
+	Steps []StepEvidence `json:"steps,omitempty"`
+	// InstallerVerifiedBootstrap is the salted digest of the bootstrap data
+	// the installer read back from the target disk, never a hash of the data
+	// alone. Success rests on the installer's check, not on the installed OS.
+	InstallerVerifiedBootstrap string `json:"installerVerifiedBootstrap,omitempty"`
+	// FirstBoot is the report the installed OS posted from its first boot,
+	// as the boot endpoint received it and the worker checked it. A staff
+	// installation succeeds only with it.
+	FirstBoot *FirstBootEvidence `json:"firstBoot,omitempty"`
+}
+
+// FirstBootEvidence is what the freshly installed OS measured about itself
+// and reported at first boot.
+type FirstBootEvidence struct {
+	SystemUUID     string `json:"systemUUID"`
+	RootDiskSerial string `json:"rootDiskSerial"`
+	// ImageDigest is the image digest the installer verified and recorded
+	// for the OS to report, as sha256:<hex>.
+	ImageDigest string `json:"imageDigest"`
+	// BootMode is UEFI or BIOS, as the running OS saw it.
+	BootMode string `json:"bootMode"`
+	// ReportedAt is when the boot endpoint received the report, by the
+	// endpoint's clock. The coordinator checks it against its own clock, so
+	// the endpoint host needs synchronized time.
+	ReportedAt metav1.Time `json:"reportedAt"`
+	// From is the source address the boot endpoint received the report from.
+	From string `json:"from"`
+}
+
+// StepEvidence records one journaled step. It never carries a BMC response.
+type StepEvidence struct {
+	Name        string      `json:"name"`
+	CompletedAt metav1.Time `json:"completedAt"`
+}
+
+// DeviceWipe cleans an allocation's disks during release. The release
+// controller creates it.
+type DeviceWipe struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              DeviceWipeSpec  `json:"spec"`
+	Status            OperationStatus `json:"status,omitempty"`
+}
+
+type DeviceWipeSpec struct {
+	OperationEnvelope `json:",inline"`
+	// Step numbers the wipes of one release, from 1. The name is derived
+	// from it.
+	Step int32 `json:"step"`
+	// Policy is the cleaning policy pinned at allocation, and Assurance what
+	// it requires of every drive.
+	Policy    CleaningPolicyReference `json:"policy"`
+	Assurance Assurance               `json:"assurance"`
+	// Drives is the plan: one step per drive, from the shared planner.
+	Drives []PlannedDrive `json:"drives"`
+	// BootInterface names the Device interface the wipe network-boots.
+	// Admission requires it; the schema leaves it optional so wipes stored
+	// before it existed stay valid.
+	BootInterface string            `json:"bootInterface,omitempty"`
+	BootNetwork   *BootNetworkInput `json:"bootNetwork,omitempty"`
+}
+
+// WipeEvidence is the result evidence of a DeviceWipe.
+type WipeEvidence struct {
+	Steps        []StepEvidence `json:"steps,omitempty"`
+	WipedDisks   []string       `json:"wipedDisks,omitempty"`
+	PolicyDigest string         `json:"policyDigest,omitempty"`
+}
+
+func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }
+func (in *DeviceInstallation) OperationStatus() *OperationStatus { return &in.Status }
+func (in *DeviceWipe) Envelope() *OperationEnvelope              { return &in.Spec.OperationEnvelope }
+func (in *DeviceWipe) OperationStatus() *OperationStatus         { return &in.Status }
+
+type DeviceCustodyList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []DeviceCustody `json:"items"`
+}
+
+type DeviceInstallationList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []DeviceInstallation `json:"items"`
+}
+
+type DeviceWipeList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []DeviceWipe `json:"items"`
+}
+
+func addKnown(s *runtime.Scheme) error {
+	s.AddKnownTypes(GroupVersion, &DeviceCustody{}, &DeviceCustodyList{}, &DeviceInstallation{}, &DeviceInstallationList{}, &DeviceWipe{}, &DeviceWipeList{}, &CleaningPolicy{}, &CleaningPolicyList{}, &SealedPayload{}, &SealedPayloadList{})
+	if err := addPower(s); err != nil {
+		return err
+	}
+	metav1.AddToGroupVersion(s, GroupVersion)
+	return addCommissioning(s)
+}
+
+var AddToScheme = addKnown
+
+func (in *DeviceCustody) DeepCopyObject() runtime.Object          { return deepCopy(in) }
+func (in *DeviceCustodyList) DeepCopyObject() runtime.Object      { return deepCopy(in) }
+func (in *DeviceInstallation) DeepCopyObject() runtime.Object     { return deepCopy(in) }
+func (in *DeviceInstallationList) DeepCopyObject() runtime.Object { return deepCopy(in) }
+func (in *DeviceWipe) DeepCopyObject() runtime.Object             { return deepCopy(in) }
+func (in *DeviceWipeList) DeepCopyObject() runtime.Object         { return deepCopy(in) }
+func (in *SealedPayload) DeepCopyObject() runtime.Object          { return deepCopy(in) }
+func (in *SealedPayloadList) DeepCopyObject() runtime.Object      { return deepCopy(in) }
+
+// DeepCopy returns a copy of custody.
+func (in *DeviceCustody) DeepCopy() *DeviceCustody { return deepCopy(in) }
+
+func deepCopy[T any](in *T) *T {
+	out := new(T)
+	b, _ := json.Marshal(in)
+	_ = json.Unmarshal(b, out)
+	return out
+}

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Refuse any embedded loader script that could load a kernel itself, chain
+# anywhere but the boot address's next route, open a shell, reboot, fetch
+# relative to the loader, or reach anything but the boot address. Every
+# command is checked, including each one after || and &&. The only label is
+# :out and every goto out sits above it, so control only moves forward and
+# the script runs top to bottom once, then exits. The one chain comes after
+# the marker, and a failed marker fetch goes to :out, so no server chains to
+# an install unless the endpoint recorded its marker first. The endpoint
+# answers the chain only for a MAC in an open install window.
+set -euo pipefail
+script=${1:?usage: lint-diag-script SCRIPT BOOT_ADDRESS}
+address=${2:?usage: lint-diag-script SCRIPT BOOT_ADDRESS}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+[[ $address =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail "boot address is not an IPv4 literal"
+[ "$(head -n1 "$script")" = '#!ipxe' ] || fail "first line is not #!ipxe"
+plain="imgfetch --timeout 5000 http://$address/boot/v1/ran/plain-http"
+marker="imgfetch --name ran --timeout 10000 https://$address/boot/v1/ran/\${netX/mac:hexhyp}"
+next="chain --timeout 10000 https://$address/boot/v1/next/\${netX/mac:hexhyp}"
+allowed_command() {
+  case "$1" in
+    "$plain" | "$marker" | "$next" | 'imgfree' | 'imgfree ran' | 'goto out' | ':out' | 'exit 1') return 0 ;;
+  esac
+  [[ $1 =~ ^echo\ [A-Za-z0-9=:,\ ]+$ ]] && return 0
+  [[ $1 =~ ^ifconf\ --configurator\ dhcp\ --timeout\ [1-9][0-9]{0,4}$ ]] && [ "${1##* }" -le 60000 ] && return 0
+  [[ $1 =~ ^sleep\ [1-9][0-9]?$ ]] && [ "${1##* }" -le 30 ] && return 0
+  return 1
+}
+lines=0
+commands=0
+gotos=0
+label=0
+ifconfs=0
+sleeps=0
+frees=0
+ranfrees=0
+chains=0
+exits=0
+number=0
+marker_at=0
+ranfree_at=0
+chain_at=0
+label_at=0
+while IFS= read -r line; do
+  number=$((number + 1))
+  [ -z "$line" ] && continue
+  lines=$((lines + 1))
+  [[ $line == [[:space:]]* || $line == *[[:space:]] ]] && fail "leading or trailing space: $line"
+  [[ $line == *\\ ]] && fail "line continuation: $line"
+  [[ $line == *$'\t'* ]] && fail "tab in: $line"
+  separated=${line//||/$'\n'}
+  separated=${separated//&&/$'\n'}
+  while IFS= read -r command; do
+    command=${command#"${command%%[! ]*}"}
+    command=${command%"${command##*[! ]}"}
+    [ -z "$command" ] && continue
+    [[ $command == *'|'* || $command == *'&'* || $command == *';'* ]] && fail "separator not allowed: $line"
+    allowed_command "$command" || fail "command not allowed: $command (in: $line)"
+    case $command in
+      'goto out') [ "$label" = 0 ] || fail "goto out after :out could loop: $line"; gotos=$((gotos + 1)) ;;
+      ':out') [ "$line" = ':out' ] || fail ":out must stand alone: $line"; label=$((label + 1)); label_at=$number ;;
+      "$marker") marker_at=$number ;;
+      'imgfree ran') ranfrees=$((ranfrees + 1)); ranfree_at=$number ;;
+      "$next") chains=$((chains + 1)); chain_at=$number ;;
+      ifconf\ *) ifconfs=$((ifconfs + 1)) ;;
+      sleep\ *) sleeps=$((sleeps + 1)) ;;
+      imgfree) frees=$((frees + 1)) ;;
+      'exit 1') exits=$((exits + 1)) ;;
+    esac
+    commands=$((commands + 1))
+  done <<< "$separated"
+done < <(tail -n +2 "$script")
+[ "$commands" -gt 0 ] || fail "no commands parsed"
+[ "$label" = 1 ] || fail "expected exactly one :out label, found $label"
+[ "$gotos" -ge 1 ] || fail "no goto out parsed"
+[ "$ifconfs" = 1 ] || fail "expected exactly one ifconf, found $ifconfs"
+[ "$sleeps" -le 1 ] && [ "$frees" -le 1 ] || fail "sleep and imgfree may appear once each"
+[ "$exits" = 1 ] || fail "expected exactly one exit 1, found $exits"
+[ "$chains" = 1 ] || fail "expected exactly one chain to the next route, found $chains"
+[ "$ranfrees" -le 1 ] || fail "imgfree ran may appear once"
+[ "$marker_at" -gt 0 ] && [ "$chain_at" -gt "$marker_at" ] && [ "$label_at" -gt "$chain_at" ] || fail "the chain must come after the marker and before :out"
+[ "$ranfree_at" = 0 ] || { [ "$ranfree_at" -gt "$marker_at" ] && [ "$chain_at" -gt "$ranfree_at" ]; } || fail "imgfree ran must sit between the marker and the chain"
+[ "$(grep -c 'imgfetch ' "$script")" = 2 ] || fail "expected exactly two imgfetch commands"
+grep -qxF "$plain && goto out ||" "$script" || fail "the plain HTTP refusal probe is missing or changed"
+grep -qxF "$marker || goto out" "$script" || fail "the HTTPS marker fetch is missing, changed or does not end at :out on failure"
+grep -qxF "$next ||" "$script" || fail "the chain to the next route is missing or changed"
+others=$(grep -o '[a-z]*://[^ ]*' "$script" | grep -v -e "^http://$address/boot/v1/ran/plain-http\$" -e "^https://$address/boot/v1/ran/\${netX/mac:hexhyp}\$" -e "^https://$address/boot/v1/next/\${netX/mac:hexhyp}\$" || true)
+[ -z "$others" ] || fail "unexpected URI: $others"
+[ "$(tail -n1 "$script")" = 'exit 1' ] || fail "last line is not exit 1"
+echo "OK: $commands commands on $lines lines, one refused plain HTTP probe, one verified HTTPS marker, one chain to the next route, ends with exit 1"

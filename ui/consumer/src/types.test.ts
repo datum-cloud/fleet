@@ -1,7 +1,12 @@
 import {
   machineStatus,
+  elapsedMs,
+  formatElapsed,
   machineSteps,
+  powerRequest,
+  isSettling,
   machinePhase,
+  reasonText,
   toCatalog,
   toCatalogOffering,
   toMachineDetail,
@@ -29,9 +34,9 @@ describe('machinePhase', () => {
     expect(
       machinePhase([
         { type: 'Bound', status: 'True' },
-        { type: 'Ready', status: 'Unknown', reason: 'OutcomeUnknown' },
+        { type: 'Ready', status: 'Unknown', reason: 'DependenciesPending' },
       ])
-    ).toEqual({ phase: 'Bound', reason: 'OutcomeUnknown' });
+    ).toEqual({ phase: 'Bound', reason: 'DependenciesPending' });
   });
 
   it('reports Rejected when Accepted is False', () => {
@@ -46,19 +51,30 @@ describe('machinePhase', () => {
 });
 
 describe('toMachine', () => {
-  it('maps the fixtures to Ready, Pending and Releasing', () => {
+  it('maps the fixtures to Ready, Pending, Releasing and Bound', () => {
     expect(FIXTURE_MACHINES.map(toMachine).map((c) => c.phase)).toEqual([
       'Ready',
       'Pending',
       'Releasing',
+      'Bound',
+      'Bound',
     ]);
   });
 
-  it('defaults power intent to Off and leaves an unresolved request absent', () => {
-    const { powerState: _, ...spec } = FIXTURE_MACHINES[1].spec;
+  it('gives every fixture a creation time', () => {
+    expect(FIXTURE_MACHINES.map(toMachine).every((m) => !!m.createdAt)).toBe(true);
+  });
+
+  it('lists every interface address in order', () => {
+    expect(toMachine(FIXTURE_MACHINES[3]).addresses).toEqual(['192.0.2.10', '2001:db8::10']);
+    expect(toMachine(FIXTURE_MACHINES[0]).addresses).toEqual([]);
+  });
+
+  it('leaves power intent and an unresolved request absent', () => {
+    const spec = FIXTURE_MACHINES[1].spec;
     const { requestedHardware: __, ...status } = FIXTURE_MACHINES[1].status ?? {};
     const machine = toMachine({ ...FIXTURE_MACHINES[1], spec, status });
-    expect(machine.powerIntent).toBe('Off');
+    expect(machine.powerIntent).toBeUndefined();
     expect(machine.powerObserved).toBeUndefined();
     expect(machine.cpu).toBeUndefined();
     expect(machine.memory).toBeUndefined();
@@ -90,7 +106,6 @@ describe('toCatalogOffering', () => {
     const [offering] = toCatalog(FIXTURE_CLASSES.slice(0, 1), FIXTURE_PROFILES);
     expect(offering).toMatchObject({
       className: 'standard-metal',
-      source: 'datum-cloud/standard-metal',
       available: true,
       powerControl: true,
     });
@@ -103,47 +118,41 @@ describe('toCatalogOffering', () => {
   it('keeps an unresolved published class pending, ignoring its spec', () => {
     const offering = toCatalogOffering(FIXTURE_CLASSES[1], FIXTURE_PROFILES);
     expect(offering).toMatchObject({ available: false, failed: false });
-    expect(offering.unavailableReason).toMatch(/Waiting/);
     expect(offering.profiles).toEqual([]);
   });
 
-  it("reads the project's own class from its spec", () => {
+  it('ignores anything but the resolved status', () => {
     const offering = toCatalogOffering(
       {
         metadata: { name: 'standard-metal' },
-        spec: { profilePolicy: { allowedProfiles: [{ name: profile.metadata.name }] } },
+        spec: { profilePolicy: { allowedProfiles: [{ name: profile.metadata.name }] } } as never,
       },
       [profile]
     );
-    expect(offering.source).toBeUndefined();
-    expect(offering.available).toBe(true);
-    expect(offering.profiles[0]).toMatchObject({ published: true, cpu: '24 cores · amd64' });
+    expect(offering).toMatchObject({ available: false, failed: false, profiles: [] });
   });
 
   it('marks an allowed profile that is missing from the project', () => {
     const offering = toCatalogOffering(
-      { metadata: { name: 'c' }, spec: { profilePolicy: { allowedProfiles: [{ name: 'gone' }] } } },
+      { metadata: { name: 'c' }, status: { resolvedClass: { profilePolicy: { allowedProfiles: [{ name: 'gone' }] } } } },
       []
     );
     expect(offering.profiles[0]).toMatchObject({ name: 'gone', published: false });
   });
 
-  it('reports a failed resolution with its message', () => {
+  it('reports a failed resolution without its message', () => {
     const offering = toCatalogOffering(
       {
         metadata: { name: 'c' },
-        spec: { source: { project: 'datum-cloud', name: 'c' } },
+        spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'example-provider' }, machineOfferingRef: { name: 'c' } } },
         status: {
           conditions: [{ type: 'SourceResolved', status: 'False', reason: 'NotFound', message: 'No such class.' }],
         },
       },
       []
     );
-    expect(offering).toMatchObject({
-      available: false,
-      failed: true,
-      unavailableReason: 'No such class.',
-    });
+    expect(offering).toMatchObject({ available: false, failed: true });
+    expect(JSON.stringify(offering)).not.toContain('No such class.');
   });
 });
 
@@ -161,8 +170,6 @@ describe('toMachineDetail', () => {
       ['Bound', 'True'],
       ['NetworkReady', 'True'],
       ['Ready', 'True'],
-      // Extra conditions, such as the request resolver's, follow the four.
-      ['RequestResolved', 'True'],
     ]);
   });
 
@@ -172,12 +179,18 @@ describe('toMachineDetail', () => {
     expect(detail.conditions.every((c) => c.status === 'Unknown')).toBe(true);
   });
 
-  it('keeps conditions Fleet adds beyond the known four', () => {
+  it('drops conditions beyond the known four', () => {
     const detail = toMachineDetail({
       ...FIXTURE_MACHINES[1],
       status: { conditions: [{ type: 'PowerReady', status: 'False', reason: 'Waiting' }] },
     });
-    expect(detail.conditions.at(-1)).toMatchObject({ type: 'PowerReady', status: 'False' });
+    expect(detail.conditions.map((c) => c.type)).toEqual(['Accepted', 'Bound', 'NetworkReady', 'Ready']);
+  });
+
+  it('drops every condition message', () => {
+    const detail = toMachineDetail(FIXTURE_MACHINES[1]);
+    expect(detail.conditions.every((c) => !('message' in c))).toBe(true);
+    expect(JSON.stringify(detail)).not.toContain('another consumer');
   });
 
   it('summarizes network interfaces', () => {
@@ -197,33 +210,149 @@ describe('toMachineDetail', () => {
       },
     });
     expect(detail.interfaces).toEqual([
-      { name: 'primary', network: 'default/production', addresses: ['2001:db8::10'], ready: 'True' },
+      { name: 'primary', network: 'production', addresses: ['2001:db8::10'], ready: 'True' },
     ]);
+  });
+});
+
+describe('isSettling', () => {
+  it('keeps moving words settling, and settles Ready, allocation-only, taken back and rejected', () => {
+    expect(['pending', 'waiting', 'preparing', 'releasing', 'release-unproven'].every((w) => isSettling(w as never))).toBe(true);
+    expect(['ready', 'allocated', 'reclaimed', 'rejected'].some((w) => isSettling(w as never))).toBe(false);
   });
 });
 
 describe('machineStatus', () => {
   it('names a pending machine that Fleet accepted as waiting for capacity', () => {
     expect(machineStatus(toMachine(FIXTURE_MACHINES[1]))).toEqual({ tone: 'warning', label: 'Waiting for capacity' });
-    expect(machineStatus({ phase: 'Pending', waitingForCapacity: false })).toEqual({ tone: 'muted', label: 'Pending' });
-    expect(machineStatus(toMachine(FIXTURE_MACHINES[0]))).toEqual({ tone: 'success', label: 'Ready' });
+    expect(machineStatus({ word: 'pending' })).toEqual({ tone: 'muted', label: 'Pending' });
+    expect(machineStatus(toMachine(FIXTURE_MACHINES[0]))).toEqual({ tone: 'ok', label: 'Ready' });
   });
 });
 
 describe('machineSteps', () => {
   it('marks the first condition that is not True as current and the rest as upcoming', () => {
-    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[1]).conditions);
+    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[1]));
     expect(steps.map((s) => s.state)).toEqual(['done', 'current', 'upcoming', 'upcoming']);
-    expect(steps[1].detail).toMatch(/allocated to another consumer/);
-    expect(steps[2].detail).toBe('After bound');
+    expect(steps.map((s) => s.label)).toEqual(['Accepted', 'Server assigned', 'Network', 'Ready']);
+    expect(steps[1].detail).toBe('Waiting for capacity');
+    expect(steps[2].detail).toBeUndefined();
+  });
+
+  it('shows customer words for known reasons on done steps', () => {
+    // Accepted's reason word repeats its label, so it shows no second line.
+    expect(machineSteps(toMachineDetail(FIXTURE_MACHINES[0])).map((s) => s.detail)).toEqual([
+      undefined,
+      'Dedicated to you',
+      'No network requested',
+      'Handed over',
+    ]);
   });
 
   it('shows a rejected request as a failed first step', () => {
-    const steps = machineSteps([{ type: 'Accepted', status: 'False', reason: 'ProfileNotAllowed' }]);
-    expect(steps[0]).toMatchObject({ state: 'failed', detail: 'ProfileNotAllowed' });
+    const steps = machineSteps({ conditions: [{ type: 'Accepted', status: 'False', reason: 'ProfileNotAllowed' }] });
+    expect(steps[0]).toMatchObject({ state: 'failed', detail: 'Hardware profile not offered' });
+  });
+
+  it('gives an unmapped reason a generic word and keeps the reason for the tooltip', () => {
+    const steps = machineSteps({
+      conditions: [
+        { type: 'Accepted', status: 'True', reason: 'SomeNewReason' },
+        { type: 'Bound', status: 'False', reason: 'AnotherNewReason' },
+      ],
+    });
+    expect(steps[0]).toMatchObject({ detail: 'Done', detailTooltip: 'SomeNewReason' });
+    expect(steps[1]).toMatchObject({ detail: 'In progress', detailTooltip: 'AnotherNewReason' });
   });
 
   it('treats a missing condition as still to come, not unknown', () => {
-    expect(machineSteps([]).map((s) => s.state)).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
+    expect(machineSteps({ conditions: [] }).map((s) => s.state)).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
+  });
+
+  it('adds Installing OS before Ready for a machine that installs an OS', () => {
+    const bound = [
+      { type: 'Accepted', status: 'True' as const },
+      { type: 'Bound', status: 'True' as const, reason: 'ExclusiveBinding' },
+      { type: 'NetworkReady', status: 'True' as const, reason: 'NoAttachmentsRequired' },
+    ];
+    const installing = machineSteps({
+      installation: 'ubuntu-24-04',
+      conditions: [...bound, { type: 'Ready', status: 'Unknown', reason: 'Installing', lastTransitionTime: '2026-12-08T09:14:00Z' }],
+    });
+    expect(installing.map((s) => s.label)).toEqual(['Accepted', 'Server assigned', 'Network', 'Installing OS', 'Ready']);
+    expect(installing.map((s) => s.state)).toEqual(['done', 'done', 'done', 'current', 'upcoming']);
+    // The reason word repeats the label, so the step shows no second line.
+    expect(installing[3]).toMatchObject({ detail: undefined, at: '2026-12-08T09:14:00Z' });
+
+    const ready = machineSteps({ installation: 'ubuntu-24-04', conditions: [...bound, { type: 'Ready', status: 'True', reason: 'SyntheticHandoffReady' }] });
+    expect(ready.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
+  });
+
+  it('shows the Installing OS step from the Ready reason alone', () => {
+    const steps = machineSteps({ conditions: [{ type: 'Ready', status: 'Unknown', reason: 'Installing' }] });
+    expect(steps.map((s) => s.type)).toContain('Installed');
+  });
+
+  it('leaves the install step out for an allocation-only machine', () => {
+    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[0]));
+    expect(steps.map((s) => s.type)).not.toContain('Installed');
+  });
+});
+
+describe('elapsedMs and formatElapsed', () => {
+  const created = '2026-12-08T09:00:00Z';
+  const now = Date.parse('2026-12-08T09:09:30Z');
+
+  it('counts to now while the machine is on its way, and shows nothing once Ready', () => {
+    expect(elapsedMs({ createdAt: created, conditions: [] }, now)).toBe(570_000);
+    const ready = [{ type: 'Ready', status: 'True' as const, lastTransitionTime: '2026-12-08T09:04:00Z' }];
+    expect(elapsedMs({ createdAt: created, conditions: ready }, now)).toBeUndefined();
+    expect(elapsedMs({ conditions: [] }, now)).toBeUndefined();
+    expect(elapsedMs({ createdAt: created, conditions: [{ type: 'Ready', status: 'True' }] }, now)).toBeUndefined();
+  });
+
+  it('formats seconds, minutes, hours and days', () => {
+    expect(formatElapsed(45_000)).toBe('45 s');
+    expect(formatElapsed(570_000)).toBe('9 min');
+    expect(formatElapsed(2 * 3_600_000)).toBe('2 h');
+    expect(formatElapsed(2 * 3_600_000 + 5 * 60_000)).toBe('2 h 5 min');
+    expect(formatElapsed(3 * 86_400_000 + 4 * 3_600_000)).toBe('3 d 4 h');
+  });
+});
+
+describe('reasonText', () => {
+  it('maps a known reason to its word with no tooltip', () => {
+    expect(reasonText('InsufficientCapacity', 'In progress')).toEqual({ word: 'Waiting for capacity' });
+  });
+
+  it('keeps an unmapped token reason for the tooltip only', () => {
+    expect(reasonText('BrandNewReason', 'Done')).toEqual({ word: 'Done', tooltip: 'BrandNewReason' });
+  });
+
+  it('never passes on a reason that reads like message text', () => {
+    for (const reason of ['Allocated to another consumer.', 'tenant-b holds it', 'Busy: srv1']) {
+      expect(reasonText(reason, 'In progress')).toEqual({ word: 'In progress', tooltip: undefined });
+    }
+  });
+
+  it('falls back with no tooltip when there is no reason', () => {
+    expect(reasonText(undefined, 'In progress')).toEqual({ word: 'In progress', tooltip: undefined });
+  });
+});
+
+describe('powerRequest', () => {
+  it('reads an unreported request as pending, Unknown as unknown, and only a reported failure as failed', () => {
+    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Off' })).toBe('pending');
+    expect(powerRequest({ powerIntent: 'Off', powerObserved: 'On' })).toBe('pending');
+    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Unknown' })).toBe('unknown');
+    expect(powerRequest({ powerObserved: 'Unknown' })).toBe('unknown');
+    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Off', powerFailed: true })).toBe('failed');
+    expect(powerRequest({ powerIntent: 'On', powerObserved: 'On' })).toBeUndefined();
+    expect(powerRequest({ powerObserved: 'Off' })).toBeUndefined();
+    expect(powerRequest({ powerIntent: 'On' })).toBeUndefined();
+  });
+
+  it('never reads a failure from the wire: the Machine carries no failure signal yet', () => {
+    expect(toMachine(FIXTURE_MACHINES[3]).powerFailed).toBeUndefined();
   });
 });

@@ -3,29 +3,403 @@
 A [staff-portal](https://github.com/datum-cloud/staff-portal) plugin for the
 provider project's Bare Metal resources (`metal.datumapis.com`). It is a Module Federation remote: the
 portal fetches `plugin-manifest.json` and `remoteEntry.js` server-side and
-mounts its pages under `/plugins/<slug>/`, with a **Bare Metal** item under
-Operations in the navigation. The page has three tabs:
+mounts its pages under `/plugins/<slug>/`, with one **Infrastructure** item under
+Operations in the navigation. The plugin draws no navigation of its own. Its
+`portal.nav/platform` entry declares `items` for staff-portal to nest under
+**Infrastructure** in its Operations rail, which makes Infrastructure a
+collapsible parent with four children in lifecycle order: **Inventory**,
+**Servers** (the mount root), **Offerings** and **Machines**. Hardware models
+(Manufacturers and Device types) are a category group on Inventory, and
+Hardware profiles are a tab on Offerings. Each page keeps its own route, so
+links and deep links reach it directly; the old **Catalog** (`catalog`) and
+**Profiles** (`profiles`) paths stay mounted and redirect to
+`inventory?kind=Manufacturer` (keeping a given `kind`, record and filters) and
+`offerings?tab=profiles`. Servers, Offerings and Machines show their name as a
+visible page heading with the page's action at the right end of the same row;
+Inventory keeps its own category heading and category switcher. Page copy
+follows the staff vocabulary in the asset-clarity proposal (§2): Planned slot,
+Site, Hardware model, Hardware profile, Access grant, Qualify, Put up for sale
+and Deliver a machine.
 
-- **Capacity** (the mount root, where the nav item points) lists the
-  provider's MachineCapacities in every namespace and creates new ones. The
-  form asks only for a name, a class, and whether to offer the capacity for
-  allocation (off by default). It goes in the class's namespace and capacity
-  pool, with a device reference named after the record (Fleet has no Device
-  inventory yet) and the standalone fixtures' cleaning policy. The device
-  reference can't be changed later. Hardware and conditions stay empty until
-  Fleet's discovery reports them.
-- **Profiles** (`profiles`) lists MachineProfiles and creates new ones. A
-  profile can't be changed after it is created, so there is no edit.
-- **Classes** (`classes`) lists MachineClasses and creates new ones: the
-  profiles a class allows, the namespace and capacity-pool label of the
-  MachineCapacities that serve it, and whether consumers get power control. Custom
-  profiles and console access stay off.
+> [!IMPORTANT]
+> The nested entries are proposed host behaviour, not implemented: they need
+> staff-portal to support `items` on `portal.nav/platform` (see
+> [Plugin sub-navigation](#plugin-sub-navigation-proposed-host-behaviour)).
+> A host without that support strips the field and shows only the single
+> **Infrastructure** entry, which opens Servers; the other pages are then
+> reachable only by URL.
 
-The portal proxy forwards the staff member's own token, so creating capacity,
-profiles and classes needs a Bare Metal role with `machinecapacities.create`,
-`machineprofiles.create` and `machineclasses.create` in the provider project,
-such as `metal.datumapis.com-provider`. Errors show inside the create dialog,
-because staff-portal does not share its toast module with plugins.
+In operator text a server is the physical capacity, a Machine is the
+customer's, a project reads "organization / project", and a server holding a
+Machine reads **In use**; API phase names stay in popovers.
+
+- **Servers** (the mount root, where the nav item points) lists each physical
+  server once, the first column headed Server. A server is a `default` Device
+  that is a server, joined to the MachineCapacity that names it (its sale
+  settings), or a MachineCapacity no listed Device backs
+  (`lib/server-list.ts`). Until Devices carry a role (proposal slice N9), "is
+  a server" is a heuristic, the same one the Devices list's All servers filter
+  uses: the Device records a BMC endpoint, a MachineCapacity names it, or it
+  is the same model as a Device that records one. A server Device with no
+  MachineCapacity reads **No sale record**, with its next step (Register
+  server, or what blocks registration) on its Device page, and has no row
+  menu. A MachineCapacity with no Device carries a **No device record** badge
+  whose popover says why. Two MachineCapacities naming one Device (admission
+  refuses this) show as that Device's one row, Unknown, naming both. When the
+  Device list cannot be read the page says so and lists MachineCapacities
+  alone; a pool or namespace view always lists MachineCapacities alone. Search
+  and project, pool and state filters are held in the URL as `q`, `project`,
+  `pool`, `state` and `namespace`; `server` narrows the list to one server by
+  a typed key: `device:<namespace>/<name>` for a server with a Device (the
+  Devices list's Sale column links here), `capacity:<namespace>/<name>` for a
+  MachineCapacity with none. The two never match each other, so a
+  MachineCapacity that shares a Device's name never opens from that Device's
+  link. The search box keeps its own text and writes `q` once typing pauses
+  (see "Search boxes" below). Each row shows one state (Available, Needs
+  location, Reserved, Allocating, In use, Releasing, Busy, Not for sale,
+  Retired, Not ready, Unhealthy or Unknown) derived from its `Prepared`,
+  `Healthy` and `Available` conditions and the phase of the MachineAllocation
+  bound to it; only an Active allocation reads In use. The state is a button
+  that opens a popover, by tap, click or keyboard, with the reason in plain
+  words, the next step and the raw conditions behind a Details disclosure,
+  closed by default. An In use server with a fault keeps "In use" with a
+  warning mark and the fault, read as the Device page reads it; a next step
+  about the hardware links to the Device's Hardware tab. At 480px and below
+  the table keeps every column and scrolls sideways inside its frame, by
+  touch, never the page: Server (with its row menu, pinned on the left), State
+  and Project (the reservation's project, or the project of the Machine using
+  an unreserved server) share the screen's width and wrap, so nothing needs
+  scrolling to read them; Machine, pool, CPU and memory, one line each, are a
+  swipe away. A Location column (`spec.locationRef`) appears only when the
+  listed servers are in more than one Location, a server without one counting
+  as its own. A server without a Location is never given to a new Machine: it
+  reads **Needs location** instead of Available, Reserve is unavailable, and its
+  menu offers **Set Location**, a dialog with the provider project's usable
+  Locations (one: a one-click confirm; several: one select; none: one blocked
+  line), written as a merge patch guarded by the `resourceVersion` read. The
+  Device page's Location fact opens the same dialog as Change. With no server
+  registered yet the page shows one line, "No servers registered yet", under
+  the heading row whose **Register server** is the action. A table that scrolls
+  sideways fades its right edge into the card colour only while columns are
+  off screen. Row menus, state marks and select options are at least 36px
+  targets (44px on a coarse pointer). A verified host session can
+  **Register server**: one existing `default` Device as `device-<Device UID>` capacity.
+  The dialog lists only servers (Devices with a BMC endpoint) that no
+  capacity names yet, registrable ones first, searchable by name, site and
+  model; the rest say what to fix. With nothing to pick it shows one line in
+  place of the list, and Register stays off: "No servers yet. Add one with
+  its BMC address in Inventory." or "Every server is registered. Add new ones
+  in Inventory." (Inventory links to adding a Device), or, when inventory or
+  the registered servers cannot be read, the reason with **Read again**.
+  Staff pick an existing pool or name a new
+  one, written as the `fleet.datumapis.com/capacity-pool` label. Every server
+  is registered in a Location (`spec.locationRef`) of the provider project
+  that is not being deleted or Ready False: the only one silently, one select
+  when there are several, and with none, one line in place of the list.
+  Selection retains the exact Device UID/resourceVersion; the named reference
+  is immutable. Registration is Disabled/Retain with cleaning explicitly
+  unconfigured, without class assignment, allocation, preparation or positive
+  readiness. The capacity name is derived from the Device UID, so a Device
+  backs at most one capacity. The server enforces permissions and checks live Devices for
+  duplicates. Unknown completion blocks retries in the form and never deletes
+  capacity to roll back. See the [registration contract](../../docs/development/inventory-capacity-registration.md).
+  Each row's menu (a real menu: arrow keys, Escape) lists **Reserve** for an
+  Available server, **Edit reservation** and **Release reservation** for any
+  reserved one (also while a Machine runs on it), and Delete; an action that
+  does not apply now is listed
+  disabled with its reason under it, and Delete is disabled while a Machine
+  holds, allocates or releases the server. Reserve and a move in Edit make the
+  chosen project able to use the server in one step: when no reserved-only
+  MachineOffering (`spec.capacity.reservedOnly: true`) selects the server,
+  they first create `<pool>-reserved` for its pool with the provider profiles
+  its hardware fits (power control on, no console, no custom profiles), or add
+  those profiles to the reserved-only offering that lacks them; then they
+  write `spec.reservedFor` guarded by the `resourceVersion` the dialog read
+  when it opened. "Already exists" for that same reserved-only offering counts
+  as created. A server that fits no hardware profile blocks Reserve with a link to
+  Hardware profiles; unreadable offerings or profiles block it too. Save stays off
+  until the reads answer, and the dialog closes only after a write. When the
+  read shows another reservation than the row did, Reserve becomes Change and
+  names the holder. A 409 says "Changed by someone else. Reloaded." and
+  rereads. Reserve then creates the project's Machine on the server, as the
+  signed-in staff member: it waits (at most 30 seconds) for the offering's
+  `status.reservations` to show the class published in the project, and
+  creates a Machine in `default` with the reserved-only class, a profile the
+  server fits and the server's own Location; nobody chooses one. Save waits
+  for the chosen project's Locations; when it has none of that name usable,
+  the dialog says so in one line and writes nothing. Reserve stays off until
+  a project is chosen. The
+  name comes from the server's records alone (its Device's display name,
+  else the capacity's name), so two flows for one server pick the same name.
+  The project's Machines are read again right before the create; a Machine
+  already bound to the server, or one of the class already waiting in the
+  project, is not duplicated, and a name already taken gets a short suffix.
+  Each dialog is its title, the Project select (Reserve and Edit), the choice or switch where one
+  applies, one sentence and the footer; it repeats neither the row's state
+  badge nor its holder.
+  Each dialog says what its write does in one sentence, from the live server
+  and allocations and true for what is chosen, naming no class or offering:
+  Reserve "Only <project> can use this server, and gets a Machine on it.";
+  Release with nothing on the server "No Machine is on this server, so it
+  comes back now."; a Pending Machine "<Machine> in <project> is withdrawn
+  before it starts." (whatever is chosen); a Releasing one "<Machine> is
+  already being released." The page says "Reserved <server> for <project> and
+  created Machine <name>." When the Machine cannot be created the reservation
+  stays and the line says why, with **Deliver a machine** to try again. While a
+  Machine runs on the server that taking it back would reach, Release and a
+  move in Edit offer two choices instead of a sentence, each with its own:
+  **Keep the Machine running** (the default unless take back is stored,
+  "<Machine> keeps running; the
+  server comes back once it is released." or "…; <project> gets the server
+  once <Machine> is released.", and the move creates no Machine) or **Take
+  the server back** ("<Machine> in <project> loses this server now.",
+  pre-selected when the stored choice is take back), whose
+  button turns destructive: "Release and take back" or "Move and take back";
+  otherwise "Release" or "Move". Reserve and an Edit that keeps the project
+  carry instead one switch, **Take the server back when the reservation
+  ends**, for later; Edit then says "Nothing changes now." The switch is the
+  design system's, labelled by its whole 44px row, and the choices are its radio
+  group; the states of both come from the plugin's own CSS (`.fleet-switch`,
+  `.fleet-choice`), since the host lacks those utilities. Either is written as
+  `spec.reservationReleasePolicy` (`Retain` or `Reclaim`; absent reads as
+  `Retain`) in the same guarded merge patch as the reservation, never a second
+  write; a release or a move with no choice to make keeps the stored value.
+  Reserve starts with the switch off and writes that, whatever an unreserved
+  server has stored; Edit starts from the stored value. Edit pre-fills the
+  holder; saving with the same project writes the choice alone, and Save
+  stays off while nothing changed. Fleet's rule is level-based: with take
+  back after the write, an Active Machine bound through a reserved-only
+  offering whose project the reservation then does not name is taken back at
+  once, whoever held the reservation before, so such an Edit says "<Machine>
+  in <project> loses this server now." A write that takes back or withdraws
+  has a destructive confirm button reading "<Action> and take back" or
+  "<Action> and withdraw" (Reserve, Release, Move or Save); an Edit that keeps
+  the project names it only when the edit itself causes it, so one that
+  happens whatever is chosen (a Pending Machine of another project) leaves a
+  plain **Save**. Opening a dialog
+  reads the allocations again, and the button reads "Reading…" until they
+  answer. When they fail, or do not answer within 15 seconds, also after a
+  failed reread, the dialog says so with **Read again**, offers no choice and
+  keeps any running Machine (a plain button). Reserve or a move creates the
+  new project's Machine only when the server is known to come free: nothing
+  bound, taken back, withdrawn or already being released. When the Machine
+  on the server already belongs to that project it says "<Machine> already
+  runs on this server for <project>." (or "already waits for this server
+  in" while Pending), offers no choice and creates none. When the bound
+  Machine differs from the one the row showed (also after a 409 reload) the
+  dialog says so before any click. A move whose server is then free creates the
+  new project's Machine like Reserve, waiting within the same 30 seconds for
+  the old allocation to be Released; if it is not, the line says "the server
+  was not free in time: Machine <name> still holds it" with **Create
+  Machine**. Release creates and deletes no Machines. An unreserved server
+  still running an Active Machine a reservation bound (released earlier
+  keeping it running) offers **Take server back…**, red like Delete: the same
+  dialog with no switch, the sentence and a destructive **Take back**,
+  writing only the choice set to take back under the version guard; when the
+  live reads show nothing to take back it says "Nothing would be taken back."
+  and stays off. Every dialog's footer keeps Cancel first and the confirm
+  second, side by side also on a phone (`.fleet-dialog`). A reserved row whose
+  stored choice is take back carries a small mark after its project, with
+  the reason in a popover; a row reserved for nobody shows no mark or hint,
+  whatever is stored. While Fleet takes a server back its state reads
+  Releasing ("Being taken back from <Machine>…"); a refused take-back keeps In
+  use with a warning mark and says so. A write that stops after the offering says
+  so in one line and is safe to retry. A reserved server its project cannot
+  use (no Active access grant of an ordinary offering, no reserved-only
+  offering with a fitting hardware profile) shows **Open to project**, which
+  writes that offering and then creates the Machine the same way; when nothing
+  would help, a warning says why. **Deliver a machine…** is also in the row menu, and
+  in the project view's Machines table, of a reserved server with no Machine
+  bound or waiting. Every write says
+  what it did in one line above the table; failures stay in the dialog. The table shows the project
+  each capacity is reserved for and the Machine bound to it, read from the
+  provider's MachineAllocations; a staff member who cannot list them sees `?`.
+  A row is named by its Device's display name and links to the Device; projects
+  read "organization / project"; a name with no Device says why it is not a
+  link. Resource names are the tooltips, and every
+  write and link uses them; rows that share a name show their resource name
+  after it. One cached Device list and one cached read per
+  project and organization supply the names; a failed read keeps the resource
+  name.
+  See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).
+- **Machines** (`machines`) lists every Machine in every consumer project,
+  bound or not: its project ("organization / project"), one state in staff
+  words from the shared wording table (an installed binding reads **Ready**,
+  an allocation-only binding **Allocated, not provisioned**, one waiting
+  "Waiting for capacity"), with the customer's word beside it when it
+  differs, the bound server (linked to its Device) and its
+  age; offering and profile are not columns. The state comes from the Machine's own conditions first (including
+  `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider` on Bound
+  or Ready, "Taken back" with Fleet's message in its popover, no next step and
+  never "Waiting for capacity", and `RequestResolved`), and only
+  for an unbound Machine whose own reasons say nothing more, from the provider
+  side: no offering of that name, no access grant opening it to the project
+  (or, for a reserved-only offering, no server reserved for it), every
+  applicable access grant suspended, a profile that does not exist, a
+  profile the grant does not cover, or waiting with the free and total
+  capacity in the offering's pool, counted by the same rule the Offerings page
+  uses. Nothing is guessed while those reads load. Each state opens a popover
+  with the reason, next step and raw conditions (behind Details). State is the
+  column after Machine. Search covers Machine,
+  project and organization; filters pick a project and a state, and a state
+  with no Machines offers to clear the filter. Machines taken back come
+  after the table, under one closed **Taken back (N)** row that opens their
+  own table; the search narrows them too, and filtering to Taken back lists
+  them in the table itself. When they are the only Machines listed, or the
+  only search matches, the row opens by itself and no empty table sits above
+  it. Nothing is deleted: a taken-back Machine stays in
+  the customer's project, and its page stays reachable. `?project=<name>` is a
+  project's view: one Machines table, with no Offerings table above it, a row
+  per Machine and server pair: a Machine bound to a server is one row, a
+  server reserved for the project with no Machine has the Machine side empty
+  (Deliver a machine or Open to project in its place; a Machine taken back never
+  binds again, so it does not count, and the new Machine takes the next free
+  of the plain name, the suffixed name and up to four counted ones after it) and the server's sale
+  state, and a Machine with no server has the server side empty. A row on a
+  server the project holds (reserved for it, or reserved for nobody and bound
+  to the row's own Machine) carries the Servers table's row menu beside the
+  server (Deliver a machine, Reserve, Edit reservation, Release reservation, Take
+  server back; no Delete), with the same dialogs. A Machine with no server,
+  deleted, taken back, on a server whose allocation is releasing, or on a
+  server now reserved for another project has none. After a write the project's Machines and the allocations
+  are read again. The table's columns are Machine, State, Server and Age
+  (with the same closed Taken back row); at 480px and below Machine, State
+  and Server fill the screen and Age is a swipe away, as on every Machines
+  table, the Taken back one included. Search and
+  the state filter cover those server rows too; an icon in its header opens the project's own Machines page
+  (below). Adding `&namespace=&machine=` opens one
+  Machine: state and the next step, with the server's row menu at the end of
+  the title while the Machine is on a server its project holds, by the same
+  rule; project,
+  profile, server, pool and power with when it was observed; then
+  a **Conditions** disclosure, closed by default, with the offering, the
+  allocation's name and the conditions with times. A write from the menu reads the Machines
+  and allocations again. Server
+  rows link their Machine and reserved project here. Consumer projects are
+  the ones the Reserve picker lists; each project's Machines are read through
+  the same per-project proxy path, at most six at a time, every 30 seconds
+  while the Machines page is open (other pages read none). A
+  project whose read fails shows as Unreadable; a failed refresh keeps the
+  last good list, marked "Not current" with a Refresh button.
+- **On a customer project's page** the plugin adds two `portal.page/project`
+  pages, mounted at `/customers/projects/<project>/plugins/<slug>/`: the
+  project view above (index path `""`, `ProjectMachines`) and one Machine
+  (`<namespace>/<machine>`, `ProjectMachineDetail`). The index page's `label`
+  and `icon` name its entry in the project's sidebar. The project comes from the
+  route; the host shows its header and navigation, so there is no provider-page
+  navigation, project title or project filter. They read only that project's Machines; Machine
+  rows open the project-scoped detail, while servers, pools and offerings link
+  to the provider pages. The page heading is **Machines**. A project with no
+  Active `metal` ServiceConsumer shows "Machines are not enabled for this
+  project".
+- **Offerings** (`offerings`) has three tabs held in `?tab=`: **Offerings**
+  (the default), **Access grants** (`grants`) and **Hardware profiles**
+  (`profiles`). The heading row's action follows the tab: Create offering, or
+  Create hardware profile on Hardware profiles. **Hardware profiles** lists
+  MachineProfiles and creates new ones. A hardware profile can't be changed
+  after it is created, so there is no edit. The **Offerings** tab lists the
+  provider's MachineOfferings
+  (`provider.metal.datumapis.com`) by display name: the pool that serves each,
+  as "n free · r reserved of m", its profiles and what consumers
+  may do (power, console), or nothing. A reserved-only offering (the kind
+  Reserve creates as `<pool>-reserved`) is marked **Reservation**, counts its
+  pool as "n reserved", and offers no Delete while a server is reserved through
+  it (or capacity is unread), since reservations depend on it; its marker's
+  popover then says so (with no holders it offers Delete and says nothing about
+  deletion) and lists the projects that hold it through
+  reservations, each linking to its project view. Grant access, Edit and Delete are
+  at least 36px targets (44px on touch). Create and Edit set the display name, profiles, pool, power control
+  and **Reserved servers only**; custom
+  profiles and console access stay off on create and are left as they are on
+  edit. An edit is a merge patch guarded by the version read. The
+  **Access grants** tab lists every MachineOfferingAssignment: the offering, who has
+  it (All consumer projects, or "organization / project"), its profiles (All,
+  or the selected ones), and one plain status badge from its `Accepted`,
+  `Revoked` and `Published` conditions, `spec.state` and delivery counts,
+  opening a popover with the reason and raw condition; an access grant accepted
+  for only some of its profiles reads published and names the unsupported
+  ones. `?offering=<name>` shows one offering, `?pool=<pool>` the offerings of one pool, on both tabs. **Grant access** on an offering picks all consumers or a project from
+  the Reserve dialog's picker, and all or some of the offering's profiles; on
+  a reserved-only offering it notes that an access grant is not needed.
+  Rows change profiles, suspend or resume (`spec.state`, with the effect in
+  one sentence), or delete; the
+  offering and audience are immutable, so nothing edits them. An access grant
+  whose offering is gone stays listed under its offering's resource name.
+  Deleting an offering deletes its access grants first, read fresh, and stops
+  without deleting the offering if one of them fails. Consumer
+  MachineClasses are the publisher's views and are not shown or written here.
+  See [provider offerings](../../docs/development/provider-offerings.md).
+- **Inventory** (`inventory`) is a hardware directory, starting with
+  Devices rather than installation claims. Nine static searchable categories cover
+  Devices, Cables and Power feeds (Equipment); Sites, Facilities and Racks
+  (Locations); Planned slots (Planned); and Manufacturers and Device types
+  (Hardware models). Inventory reads and writes use only `default`.
+  Query-string detail links retain the kind and record name (and accept the existing
+  explicit `namespace=default`) without adding host routes. Foreign namespace
+  links never resolve records or change request scope.
+  Facilities lead to racks and planned slots; planned slots lead to every
+  device recorded against them; cable endpoints lead to devices or feeds. Identity, typed components,
+  internal paths, external service references, network interfaces, and record
+  identity remain available in URL-held tabs (see the
+  [page design rules](../../docs/development/staff-inventory-ui.md#page-design-rules)).
+  Device detail adds a connection view of Cable records
+  (diagram and list), not live link state; see the
+  [connection view](../../docs/development/staff-inventory-ui.md#device-connection-view-implemented).
+  A server's Device page and the Devices list show its sale state: state, pool,
+  reserved project, bound Machine and offerings, or what it needs to be
+  registered, with a Sale filter (`capacity=`), disabled with its reason
+  when the sale records cannot be read, so no rows are hidden; see
+  [Device page: capacity](../../docs/development/staff-inventory-ui.md#device-page-capacity-implemented-in-the-ui).
+  Missing claims do not hide hardware, and historical
+  registrations do not establish an active device. Authorized manual management uses
+  focused Datum dialogs for Facility/Rack creation, display-name editing, and
+  separate reported-location correction. Device, Cable and planned-slot creation
+  uses `inventory/create/device`, `inventory/create/cable`, and
+  `inventory/create/planned-slot` task pages (the old
+  `inventory/create/installation-plan` path opens the same task), with explicit back/cancel and
+  URL-preserved list filters. Dirty dismissal requires confirmation; pending and
+  unknown writes never imply cancellation or success. All existing guarded write
+  handlers and default-only scope remain. Site membership and premises identifiers remain
+  direct API operations. Records are not managed through Git. See the
+  [Site–Facility contract](../../docs/development/site-facility-relationship.md).
+
+The portal proxy forwards the staff member's own token, so creating capacity
+and profiles needs a Bare Metal role with `machinecapacities.create` and
+`machineprofiles.create` in the provider project (Register server and Set
+Location also read `locations.miloapis.com/locations.list` there, and Set
+Location needs `machinecapacities.patch`), and Offerings needs
+`list`, `create`, `patch` and `delete` on
+`provider.metal.datumapis.com/machineofferings` and
+`machineofferingassignments` there; `metal.datumapis.com-provider` grants all
+of them. Reserve and Open to project also need `list`, `get`, `create` and
+`patch` on `machineofferings` and `list` on `machineprofiles`, since they
+write the reserved-only offering; the same role grants them. Creating the
+reservation's Machine needs `metal.datumapis.com/machines.list` and
+`machines.create` and `locations.miloapis.com/locations.list` in the
+customer project, and for an inventory server the Devices list its name is
+read from; without them the reservation stays and the result line
+says "Permission denied (403)". The Servers
+page shows the Machine bound to each server from `machineallocations`, which
+the same role reads. The Machines page lists
+consumer projects with `services.miloapis.com/serviceconsumers.list` in the
+provider project, names projects as the Servers page does, and needs
+`metal.datumapis.com/machines.list` in each consumer project, which
+`metal.datumapis.com-viewer` grants there; no Fleet role grants it across
+projects, so a project the staff member holds no role in reads Unreadable. A customer
+project's Machines page needs the same, but reads Machines in that project
+alone. The Inventory page needs list access to
+the inventory kinds in `fleet.datumapis.com`, which
+`fleet.datumapis.com-inventory-viewer` grants; metal roles grant no inventory
+access. The Devices list and Device page also read `machinecapacities`,
+`machineallocations` and `machineofferings` in the provider project for each
+server's capacity; without them the inventory still renders and capacity reads
+"Unreadable". Capacity registration additionally requires current named Device read
+permission and list access to MachineCapacities, Sites, Racks and
+DeviceClaims in `default`; without the capacity list it is blocked, and
+without the others servers show no site. Fixture builds cannot register capacity. Errors show inside each dialog and
+successes in one line on the page, because staff-portal does not share its
+toast module with plugins. Every list is read page by page to the end, and
+server error text is never shown; the status says what failed.
 
 This started as the MVP from [#17](https://github.com/datum-cloud/fleet/issues/17).
 It is deployed by `config/components/provider-ui-plugin` and registered through
@@ -36,33 +410,238 @@ The provider project is `datum-cloud`, the only one for now, set in
 by hand from Fleet's Go API types and CRDs; `src/types.ts` maps them to the
 list's view.
 
+## Plugin sub-navigation (proposed host behaviour)
+
+> [!NOTE]
+> This is a proposed contract between this plugin and staff-portal. The
+> plugin's side (the manifest entry, the pages without tabs, the tests) is
+> implemented here. Staff-portal's side is a parallel change and is not
+> implemented or verified yet.
+
+There is no separate plugin rail. The plugin's one `portal.nav/platform`
+entry stays one item in the Operations menu (the top-bar dropdown) and in the
+Operations rail. In the rail, its optional `items` make that item a
+collapsible parent, using staff-portal's one-level `NavSubItem.children`
+behaviour:
+
+```text
+Operations rail
+  Activity
+  Email Activity
+  Infrastructure ▾      (collapsible; expanded on any of the plugin's pages)
+    Inventory           /plugins/<slug>/inventory
+    Servers             /plugins/<slug>
+    Offerings           /plugins/<slug>/offerings
+    Machines            /plugins/<slug>/machines
+```
+
+
+| Item | `path` | Icon |
+| ---- | ------ | ---- |
+| Inventory | `inventory` | `boxes` |
+| Servers | `""` (the mount root) | `server` |
+| Offerings | `offerings` | `package` |
+| Machines | `machines` | `cpu` |
+
+`catalog` and `profiles` are no longer items; their pages stay mounted only to
+redirect old links.
+
+The rules the host is to apply:
+
+- Each item has an `id` (non-empty, unique within the entry), a `title`, an
+  optional `icon` (a lucide name the host's icon map resolves; unknown names
+  fall back as other plugin icons do), an optional `order`, and a `path`
+  relative to the plugin mount (`""` is the mount root). Items are leaves:
+  they have no `children`.
+- An entry without `items` stays a plain link in the Operations rail.
+- The parent row is a disclosure, not a link. It is active and expanded on
+  every page under the plugin mount. The Operations top-bar menu still links
+  to the entry's `path` and highlights Infrastructure across the whole mount.
+- An item is active when the URL is its page or below it, and the longest
+  matching path wins. The mount-root item (`path: ""`) is active only when no
+  other item matches.
+- The breadcrumb reads `Operations / Infrastructure / <item>`.
+- A host that does not know `items` strips it (its zod schema drops unknown
+  keys), so the plugin can ship the field first. That host shows only the
+  **Infrastructure** entry; the other pages are then reachable only by URL.
+
+`src/plugin-exposes.test.ts` checks the entry against this contract: its ids
+and paths, that no item has `children`, that every path is a
+`portal.page/platform` page, and that icons are limited to `server`, `cpu`,
+`boxes`, `layers`, `settings` and `package`.
+
 ## Commands
 
-| Command                  | What it does                                            |
-| ------------------------ | ------------------------------------------------------- |
-| `pnpm install`           | Install dependencies (Node 26, see `.nvmrc`).           |
-| `pnpm test`              | Run the vitest suite.                                   |
-| `pnpm typecheck`         | Type-check without emitting.                            |
-| `pnpm build`             | Build into `dist/`, reading the live Fleet API.         |
-| `pnpm build:fixtures`    | Build with synthetic capacity instead of the API.       |
-| `pnpm preview`           | Serve `dist/` on http://localhost:7781.                 |
-| `pnpm dev`               | Vite dev server for the standalone `index.html` only.   |
+| Command                  | What it does                                                        |
+| ------------------------ | ------------------------------------------------------------------- |
+| `pnpm install`           | Install dependencies (Node 26, see `.nvmrc`).                       |
+| `pnpm test`              | Run the vitest suite.                                               |
+| `pnpm typecheck`         | Type-check without emitting.                                        |
+| `pnpm build`             | Build into `dist/`, reading the live Fleet API.                     |
+| `pnpm build:fixtures`    | Build with synthetic data instead of the API (`--mode fixtures`).   |
+| `pnpm preview`           | Serve `dist/` on http://localhost:7781.                             |
+| `pnpm preview:fixtures`  | `build:fixtures`, then serve it on http://localhost:7781.           |
+| `pnpm dev`               | Vite dev server for the standalone `index.html` only.               |
+| `pnpm dev:fixtures`      | The same dev server with synthetic data.                            |
+| `pnpm screenshots`       | Build the fixture preview and capture review screenshots.           |
+
+Run `pnpm install` in `../consumer` too before `pnpm typecheck` or
+`pnpm test`. The shared wording test (`src/wording.test.tsx`) renders the
+consumer plugin's status component, and its vitest config resolves React
+and datum-ui to this plugin's copies so both render with one React.
 
 ## Fixture mode
 
-The Fleet CRDs are on staging, but reading them needs a Bare Metal role. Setting
-`VITE_FLEET_FIXTURES=true` at build time makes `useMachineCapacities` return
-the synthetic MachineCapacities in `src/lib/fixtures.ts`: one free, one allocated and one
-just enrolled, following Fleet's standalone fixtures and the statuses its
-standalone runner writes. Profiles start with the standalone fixture's
-profile; profiles you create are kept in memory until the page reloads. The
-flag is baked into the build.
+The Fleet CRDs are on staging, but reading them needs a Bare Metal role. A
+fixture build replaces every API read with synthetic data:
+
+- `useMachineCapacities` returns the MachineCapacities in `src/lib/fixtures.ts`:
+  one in each state the Servers page names but Retired, with the conditions
+  Fleet's capacity projector writes. Hardware profiles and
+  offerings start with the standalone fixture's, with one access grant to every
+  consumer and one suspended access grant to a named project; ones you create
+  or change stay in memory until the page reloads. A second offering, `gpu-metal`, has an
+  empty pool and is granted to one project and suspended for another; a
+  third, `example-dc1-metal`, sells four capacities that back preview
+  inventory servers (in use, available, reserved, unhealthy). A fourth,
+  `central-metal-reserved`, is reserved-only: `example-project-bravo` holds it
+  through its reserved servers. `central1-baremetal-09` is reserved with Take
+  the server back and in use; `-10` lost its reservation but its take-back
+  was refused; `-11` is being taken back; `-12` was released keeping
+  `reserved-05` running, so it offers Take server back. `edge-metal` has no offering: one free server,
+  one reserved for `example-project-alpha` (Open to project), and one no profile
+  fits. Reserving writes the offering and the reservation to memory, so the
+  project view shows the new class as Fleet would grant it.
+- The Machines page reads `src/lib/machine-fixtures.ts`: four consumer
+  projects with two running Machines bound through Active MachineAllocations
+  (one on a preview-inventory server, so its Device page names it), a deleted
+  one whose release is not confirmed on a Releasing allocation, one waiting
+  for capacity, one without a grant, one asking for a profile that does not
+  exist, one whose offering is suspended, four on reserved servers (bound,
+  bound with a refused take-back, Taken back while the server is released,
+  and Taken back), and one project that answers 403. The
+  Reserve picker lists the same projects, and every page reads the same
+  reservations and allocations.
+- `useInventory` returns the preview dataset in `src/lib/inventory-fixtures.ts`:
+  one facility with three 42U racks, about fifteen Devices (1U and 2U servers,
+  a 48+8-port leaf mounted reversed, a half-depth rear patch panel, a PDU on a
+  non-unit mount, a Device with a rack but no position, one with no placement,
+  two overlapping placements, a Decommissioning and a Retired Device, and a
+  server whose PSUs both reach one feed through the same PDU), the
+  hardware models (Manufacturers and DeviceTypes) with network, power, console and
+  BMC templates, two power feeds, and Cables covering every connection-view
+  state (recorded, two Cables on one port, a missing peer, a 4-lane breakout,
+  PSU to PDU outlet to feed, and a patch-panel pass-through). It is typed
+  against `../shared/fleet-api.ts`, so wire-type drift fails `pnpm typecheck`,
+  and `inventory-fixtures.test.ts` checks it stays coherent.
+- Inventory writes are disabled: permission checks answer "not allowed", so
+  management and capacity-registration controls stay hidden or read-only.
+  Nothing is sent to the API.
+- Device power reads synthetic custody and power operations
+  (`src/lib/power-fixtures.ts`). The power permission is granted so the
+  control shows; an operation created on the page stays in memory as
+  Pending. Nothing is sent to the API.
+
+Add `?fixture=<scenario>` to a preview URL to deny whole collections, as a
+403 would: `power-feeds-denied`, `devices-denied` or `cables-denied`
+(`FIXTURE_SCENARIOS`). The scenario is read once per page load.
+
+Power telemetry is mocked the same way. Normal builds use the `none`
+telemetry source, so power views read "Not reported" and "No telemetry
+source configured". A fixture build loads synthetic telemetry
+(`src/lib/telemetry-mock.ts`) lazily behind the same flag; add
+`?telemetry=<scenario>` to pick `normal` (the default), `high-load`,
+`stale`, `missing`, `mismatch`, or `none` for the production view.
+`src/test/production-bundle.test.ts` builds the production and fixture
+bundles and fails if a mock-only string reaches the production one. The real
+source is [proposed](../../docs/development/inventory-telemetry.md).
+
+Fixture data can never reach a production build. `VITE_FLEET_FIXTURES` is
+baked into the bundle at build time and is only honoured in Vite's `fixtures`
+mode, which the `*:fixtures` and `screenshots` scripts pass. `vite.config.ts`
+fails any other build or dev server that sets it, including through a local
+`.env` file (`scripts/fixture-mode.ts`). The image build runs plain
+`pnpm build`, which compiles the flag to `false`; the inventory dataset is
+loaded lazily behind it, so it is not in that bundle at all.
+
+## Preview locally
+
+```bash
+# fleet/ui/provider
+pnpm preview:fixtures   # or pnpm dev:fixtures for hot reload
+```
+
+Open http://localhost:7781/. The standalone harness (`index.html`, `src/main.tsx`)
+uses browser URLs under the same `/plugins/metal-datumapis-com/` and
+`/customers/projects/<project>/plugins/metal-datumapis-com/` paths staff-portal mounts, with no login and no session boundary.
+There is no host rail, so a preview-only page list (`src/preview-nav.tsx`)
+sits above every provider page. It reads the manifest's nav `items`, so it
+lists the same pages, in the same order, as the rail nests under
+Infrastructure. Federated pages never import it, and a production-bundle
+test keeps it out of every exposed page. Stable URLs:
+
+| View                         | Path                                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| Machines                     | `/plugins/metal-datumapis-com/machines`                                                          |
+| Project view                 | `/plugins/metal-datumapis-com/machines?project=example-project-alpha`                            |
+| Machine detail               | `/plugins/metal-datumapis-com/machines?project=example-project-alpha&namespace=default&machine=web-01` |
+| Project page (customer)      | `/customers/projects/example-project-alpha/plugins/metal-datumapis-com`                          |
+| Machine (customer project)   | `/customers/projects/example-project-alpha/plugins/metal-datumapis-com/default/web-01`           |
+| Not a consumer (customer)    | `/customers/projects/example-project-echo/plugins/metal-datumapis-com`                           |
+| Inventory list               | `/plugins/metal-datumapis-com/inventory`                                                         |
+| Rack elevation               | `/plugins/metal-datumapis-com/inventory?kind=Rack&record=example-rack-a01&namespace=default`     |
+| Server detail and connections | `/plugins/metal-datumapis-com/inventory?kind=Device&record=example-srv-a01-01&namespace=default` |
+| Large switch (list fallback) | `/plugins/metal-datumapis-com/inventory?kind=Device&record=example-leaf-a01&namespace=default`   |
+| Denied peer                  | the server URL plus `&fixture=power-feeds-denied`                                                |
+| Power path                   | `/plugins/metal-datumapis-com/inventory?kind=PowerFeed&record=example-feed-a&namespace=default`  |
+| Rack power redundancy        | the rack elevation URL plus `&tab=power`                                                         |
+| Servers that are not capacity | `/plugins/metal-datumapis-com/inventory?kind=Device&capacity=not-capacity`                      |
+| Server not registrable       | `/plugins/metal-datumapis-com/inventory?kind=Device&record=example-srv-a03-04&namespace=default` |
+
+The banner's button switches light and dark; `?theme=light` or `?theme=dark`
+on any URL sets it directly. The choice is remembered in local storage. The
+theme switch is part of the harness only; federated pages use the host's theme.
+`session-fixture.html` is a separate dev-only page for session-boundary tests
+and is not built.
+
+## Screenshots
+
+```bash
+# fleet/ui/provider
+pnpm screenshots
+```
+
+This builds with fixtures, serves the build on port 7782, and captures each
+page in `scripts/screenshot-pages.ts` at 1280px light, 1280px dark and 390px
+phone width into `screenshots/` (gitignored). It prints every file it wrote,
+and fails if a page logs a console error, throws, calls the API, renders
+without the fixture banner, or scrolls horizontally at 390px. Playwright is a
+pinned devDependency; if its Chromium is missing, run
+`pnpm exec playwright install chromium`.
+
+| Variable                | Effect                                                     |
+| ----------------------- | ---------------------------------------------------------- |
+| `SCREENSHOT_DIR`        | Output directory (default `ui/provider/screenshots`).      |
+| `SCREENSHOT_PORT`       | Preview port (default 7782).                               |
+| `SCREENSHOT_ONLY`       | Comma-separated page names to capture.                     |
+| `SCREENSHOT_SKIP_BUILD` | `1` reuses `dist/` from an earlier `pnpm build:fixtures`.  |
+
+To capture a new view, append an entry to `PAGES` in
+`scripts/screenshot-pages.ts`: a `name` (the file stem), a preview `path`
+(without `theme`), a `ready` selector to wait for, and optionally an `element`
+selector to capture instead of the full page or a `viewports` subset. A
+`click` selector, or a list of selectors clicked in order, is clicked (tapped at phone width) after `ready`, and the
+visible viewport is captured, which is how the port-card pages open a card.
+The opt-in `phone-dark` viewport (390px, dark) is captured only for pages
+that list it in `viewports`. Name
+records from `inventory-fixtures.ts`, adding any the view needs there; a unit
+test fails if a page names a record or scenario the dataset lacks.
 
 ## Run inside staff-portal
 
 ```bash
 # fleet/ui/provider
-pnpm build:fixtures && pnpm preview
+pnpm preview:fixtures
 
 # staff-portal, in another terminal (you must be in the staff-users group)
 PORTAL_PLUGINS='metal-datumapis-com=http://localhost:7781' pnpm dev
@@ -72,14 +651,111 @@ If staff-portal's `.env` already sets `PORTAL_PLUGINS_JSON`, add
 `{"slug":"metal-datumapis-com","assets":{"baseURL":"http://localhost:7781"}}`
 to that array instead.
 
+## Search boxes
+
+The Servers and Inventory search boxes keep their text in local state
+and write it to the URL `q` parameter with a replace navigation 300 ms after
+the last keystroke (datum-ui's search delay), or at once on Enter. In
+staff-portal, a search-param change is a navigation that runs the host's
+loaders before the address changes. An input that reads the URL, or that
+navigates on every keystroke, therefore drops characters while a navigation is
+pending and sends a host request for each keystroke. `useSearchDraft`
+(`src/lib/use-search-draft.ts`) holds the shared behavior. When the URL catches
+up with a value the box applied, the box keeps any characters typed since. When
+something else changes `q`, the box takes the new value and drops its pending
+write. Clear filters also remounts the search box, so text typed but not yet
+applied cannot come back after the pause. The data-table searches on Machines,
+Offerings, Access grants and Hardware profiles keep their state inside
+datum-ui's table and never touch the URL.
+
 ## Differences from the consumer plugin
 
-- staff-portal runs react-router 7, so this plugin pins it for types and
-  shares it with `requiredVersion: false`.
+The Inventory list page follows staff-portal's list style: one toolbar row (a
+category switcher grouped by Equipment, Locations, Planned and Hardware models;
+then search, Filter, Refresh and Create) on top of a compact sortable datum-ui data table with a
+rows-per-page footer. Each category shows its count once access resolves.
+Planned slots do not allocate capacity, and Site membership and Facility
+premises remain distinct. Devices is the Inventory default. Existing query
+bookmarks and detail and task routes keep working, including old Catalog links,
+which redirect to Hardware models on Inventory; Back and Forward restore
+filters. See the
+[implemented navigation](../../docs/development/staff-inventory-ui.md#inventory-navigation-implemented).
+
+The Inventory page loads the physical inventory collections with API pagination.
+Counts describe loaded records, not capacity or verified equipment. Unknown
+occupancy, power budgets, and ambiguous bindings stay unknown. Contextual help
+explains these boundaries; there is no report picker, sync, or hardware action.
+Reads require the provider-scoped inventory viewer role, not a consumer Metal
+role. Management separately checks backend create/patch permission in the
+provider project: Facility/Rack/Installation-plan/Device/Cable creation
+and portal-owned display-name editing. The existing
+`fleet.datumapis.com-inventory-manager` role and separate
+`physical-inventory-managers` group binding are not deployed by this UI phase.
+Group names/staff membership never enable controls. Flux-managed and unknown-writer
+records remain read-only pending ownership review. New inventory is direct
+API/operator-managed. There is no namespace selector or namespace/access disclosure.
+Default-only UI scope is not a backend authorization boundary; namespaced APIs and
+existing IAM remain unchanged. Denied
+collections and detail links show access guidance, not empty inventory; readable sections remain available.
+See [hardware directory scope and design gaps](../../docs/development/staff-inventory-ui.md).
+
+The standalone harness imports `src/preview.css`, compiling the installed Datum UI
+theme with Tailwind. That stylesheet is not imported by federated pages; the host
+still supplies its design system, but only the Tailwind utilities the host
+itself uses: a design-system control whose states are utilities the host never
+uses (the release switch's thumb position and icons) renders wrong in the portal
+while the harness looks right. Such states are restated in the plugin's own
+scoped CSS (`.fleet-switch`), and a production-bundle test checks the Capacity
+page's shipped CSS for them. Inventory-specific CSS is scoped under
+`.fleet-inventory` and shipped with the existing remote. No second app or host
+navigation is introduced. Fixture mode includes inventory records with
+explicitly synthetic identities and no verified state (see [Fixture mode](#fixture-mode)).
+
+- The local harness pins react-router 8.5.3 and shares it with
+  `requiredVersion: false`, matching the host's Router ^8.3.1 major version.
+  Authenticated host integration remains an acceptance check, not proven by
+  local harness tests.
 - staff-portal shares only the `badge`, `button`, `card`, `icons` and
   `skeleton` datum-ui subpaths. Everything else, including the data table, is
   bundled, so its peer packages are runtime dependencies here.
+- Both network traffic views bundle datum-ui's `chart` entry and its Recharts
+  peer together. The remote ships its own chart dimensions and tooltip styles;
+  colors come from the portal theme. Both directions share one chart on the
+  same rate scale: receive above zero, transmit mirrored below. Each step
+  covers one minute; missing minutes stay blank, while a zero stays on the
+  baseline.
+- The metrics store computes the traffic rates in one range query per Device
+  and time range, per reported interface. Each interface finds its physical
+  port by name (`src/lib/network-interfaces.ts`). The naming rule comes from
+  the canonical name of the Device's manufacturer; today only Arista has
+  one, where `Ethernet<N>/<L>` is lane L of the port `Ethernet<N>/1`. With
+  no device type or no rule, names match exactly or not at all.
+- Every port the device type lists is physical, and a name that is exactly
+  a physical port's is that port before any lane rule. A recorded port the
+  device type does not list, which the rule places as a lane of another
+  port, is shown under that port, and its Cable state counts toward the
+  port's tile and row. A port channel or VLAN interface never matches a
+  port.
+- A physical port shows the sum of its interfaces on the faceplate, in the
+  table and in its card. A port with more than one interface, or with one
+  other than its own name, lists them as lanes under its row and in its
+  card, each with its rate; a recorded lane appears only when the device
+  reports it or a Cable names it. A Cable end on the port that names a
+  breakout lane is shown on that lane's row and makes the port show lanes
+  even when the device reports nothing on it; such a row shows no rate. Once
+  lanes show, a Cable end on the port with no lane is shown on lane 1; a port
+  that is not broken out keeps it on its row. Port channels,
+  VLAN interfaces, unrecognised names and names two ports share are listed
+  under the Device's traffic chart. The Device total adds physical ports only.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an
   envelope; `proxyFetch` returns its `data`.
 - `ui/shared/` holds code both plugins use. It must not import packages,
   because each plugin resolves dependencies from its own `node_modules`.
+- `ui/shared/wording.ts` is the one staff and customer wording table: the
+  nine server stages, health words, the customer availability words (D17,
+  not shown yet), the machine words and the reason words, each with its
+  staff and customer word. `machineWordKey()` picks a Machine's word from
+  its own conditions, and both plugins call it. `src/wording.test.tsx` walks
+  every fixture in `ui/shared/wording-fixtures.ts` through both plugins and
+  fails when a phase reads differently on staff and customer pages; it lives
+  here because the staff view model needs this plugin's packages.

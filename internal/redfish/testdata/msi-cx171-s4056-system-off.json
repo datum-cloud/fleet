@@ -1,0 +1,65 @@
+{
+  "@odata.context": "/redfish/v1/$metadata#ComputerSystem.ComputerSystem",
+  "@odata.etag": "\"1796405020\"",
+  "@odata.id": "/redfish/v1/Systems/Self",
+  "@odata.type": "#ComputerSystem.v1_16_2.ComputerSystem",
+  "Id": "Self",
+  "UUID": "00000000-0000-4000-8000-000000000002",
+  "Manufacturer": "Micro-Star International Co., Ltd.",
+  "Model": "CX171-S4056",
+  "PowerState": "Off",
+  "Boot": {
+    "BootNext": null,
+    "BootOptions": {
+      "@odata.id": "/redfish/v1/Systems/Self/BootOptions"
+    },
+    "BootOrder": [
+      "Boot0000",
+      "Boot0001",
+      "Boot0002",
+      "Boot0003",
+      "Boot0004"
+    ],
+    "BootOrderPropertySelection": "BootOrder",
+    "BootSourceOverrideEnabled": "Disabled",
+    "BootSourceOverrideEnabled@Redfish.AllowableValues": [
+      "Disabled",
+      "Once",
+      "Continuous"
+    ],
+    "BootSourceOverrideMode": null,
+    "BootSourceOverrideMode@Redfish.AllowableValues": [
+      "Legacy",
+      "UEFI"
+    ],
+    "BootSourceOverrideTarget": "None",
+    "BootSourceOverrideTarget@Redfish.AllowableValues": [
+      "None",
+      "Pxe",
+      "Floppy",
+      "Cd",
+      "Usb",
+      "Hdd",
+      "BiosSetup",
+      "Utilities",
+      "Diags",
+      "UefiShell",
+      "UefiTarget",
+      "SDCard",
+      "UefiHttp",
+      "RemoteDrive",
+      "UefiBootNext"
+    ],
+    "Certificates": {
+      "@odata.id": "/redfish/v1/Systems/Self/Boot/Certificates"
+    },
+    "HttpBootUri": null,
+    "UefiTargetBootSourceOverride": null
+  },
+  "Actions": {
+    "#ComputerSystem.Reset": {
+      "@Redfish.ActionInfo": "/redfish/v1/Systems/Self/ResetActionInfo",
+      "target": "/redfish/v1/Systems/Self/Actions/ComputerSystem.Reset"
+    }
+  }
+}

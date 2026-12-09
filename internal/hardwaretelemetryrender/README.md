@@ -146,7 +146,7 @@ package intentionally emits no replacement bridge or federation rule.
 
 ```sh
 go test -race ./internal/hardwaretelemetryrender ./internal/hardwareotelconfig ./internal/hardwarequalification
-FLEET_TEST_OTELCOL_BINARY=/private/tmp/fleet-otel-pipeline-lab/otelcol-contrib go test -count=1 -run TestStockCollectorConfigurationValidation -v ./internal/hardwaretelemetryrender
+FLEET_TEST_OTELCOL_BINARY=/private/tmp/fleet-otel-pipeline-lab/otelcol-contrib go test -tags otelcol -count=1 -run TestStockCollectorConfigurationValidation -v ./internal/hardwaretelemetryrender
 git diff --check
 ```
 

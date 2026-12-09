@@ -75,7 +75,7 @@ func TestProjectEngagementSerializesDownstreamSetupAndCleanup(t *testing.T) {
 					})
 					return &ProjectRuntime{Binding: binding, Reader: reader, Verifier: verifier,
 						Mappers: Mappers{Reader: consumer.Client, Project: binding.Project, ClusterName: binding.ClusterName},
-						Machine: NewLifecycleOwner(handler, BlockedHandler, nil)}, nil
+						Machine: NewLifecycleOwner(handler, BlockedHandler)}, nil
 				}
 				setupError := errors.New("partial downstream setup failed")
 				var mutex sync.Mutex
