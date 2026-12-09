@@ -1,4 +1,5 @@
 import { ApiError } from '../lib/api';
+import { readFailure } from '../lib/failure';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Card, CardContent } from '@datum-cloud/datum-ui/card';
 import { Icon } from '@datum-cloud/datum-ui/icons';
@@ -36,7 +37,8 @@ export function RestrictedState({ message }: { message: string }) {
 }
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  const message = error instanceof Error ? error.message : 'An unknown error occurred';
+  // A server's text is never shown; this package's own errors are written for staff.
+  const message = error instanceof Error && !(error instanceof ApiError) ? error.message : readFailure(error).reason;
   return (
     <Card className="max-w-md" data-testid="fleet-plugin-error">
       <CardContent className="flex flex-col items-start gap-3">
