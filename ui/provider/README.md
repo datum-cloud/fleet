@@ -270,6 +270,14 @@ Machine reads **In use**; API phase names stay in popovers.
   attention leaves those servers out of the queue with one note under it.
   A server's rack and unit are its reported ones, else its installation
   plan's, as the rack elevation draws it.
+- **Rack elevation** (slice N3). On the Rack page each server unit carries
+  its stage colour, stage word and health dot; planned slots with no device
+  are dashed outlines; runs of units no record names read "not recorded",
+  never free. Above it, the rack's units (Servers, Other devices, Planned,
+  Not recorded) and its servers by stage, with **Select rack servers**
+  opening All servers filtered to the rack through the new Rack facet (bulk
+  actions, P3, come later). Facility racks and the Racks list show Used,
+  Planned and Not recorded units, and the Facility totals them.
 - **Density** (Kevin's reference pictures, 2026-12-09). All servers is one
   line per server: datum-ui DataTable's `density="compact"` with cells one
   step tighter, a **Where** column ("YUL3 · A01 · U1", by site code when
@@ -302,22 +310,22 @@ Machine reads **In use**; API phase names stay in popovers.
   denied, and a project's pages do not offer it.
 - **Servers at fleet scale** (asset-clarity slice P1). A sidebar of facets
   with counts sits beside the table: Stage (with **No sale record** for a
-  server Device nobody registered), Health, Reason, Site › Facility, Hardware
-  model, Offering, Held by and Customer (the organization). Each option's
-  count is the number of servers it would show given every other active
-  filter; options within one facet are OR'd, facets are AND'd. Built-in view
-  tabs (All, Needs attention, For sale, In use, Retiring) carry their counts;
-  Group by (Facility, Rack, Stage, Offering, Customer) uses datum-ui
+  server Device nobody registered), Health, Reason, Site › Facility, Rack,
+  Hardware model, Offering, Held by and Customer (the organization). Each
+  option's count is the number of servers it would show given every other
+  active filter; options within one facet are OR'd, facets are AND'd. Built-in
+  view tabs (All, Needs attention, For sale, In use, Retiring) carry their
+  counts; Group by (Facility, Rack, Stage, Offering, Customer) uses datum-ui
   `GroupedTable`, each group headed by its server and stage counts; groups
   over 200 servers start closed. Ungrouped, the table pages 50 rows at a time.
-  Columns: Server (with Facility · Rack · U under it), Stage, Health (with
-  the reason's short word), Operation, Customer, Offering, Model, Next step
-  (a button to the Device page where the step is done). Everything lives in
-  the URL: `view`, `group`, and one repeated parameter per facet value
-  (`stage`, `health`, `reason`, `facility`, `model`, `offering`, `held`,
+  Columns: Server, Stage, Health (with the reason's short word), Where (Site
+  or Facility · Rack · U), Operation, Customer, Offering, Model, Next step (a
+  link to the Device page where the step is done). Everything lives in the
+  URL: `view`, `group`, and one repeated parameter per facet value (`stage`,
+  `health`, `reason`, `facility`, `rack`, `model`, `offering`, `held`,
   `customer`), so **Copy link** reproduces the list. The verdict comes from
-  one function, `serverVerdict` (`lib/server-facets.ts`), which only names
-  the summary's values by the shared wording keys; all words are in
+  one function, `serverVerdict` (`lib/server-facets.ts`), which only names the
+  summary's values by the shared wording keys; all words are in
   `ui/shared/wording.ts`. Placement reads Sites, Facilities, Racks and Device
   types once; when some cannot be read the page says the placement facets are
   incomplete. On a phone the facets fold behind a Filters button.

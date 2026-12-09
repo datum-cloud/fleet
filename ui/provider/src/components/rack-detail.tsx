@@ -10,13 +10,13 @@
 // collection shows "unavailable" and names nothing from it.
 
 import { Badge } from '@datum-cloud/datum-ui/badge';
-import { Button } from '@datum-cloud/datum-ui/button';
+import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
 import { X } from 'lucide-react';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { Title } from '@datum-cloud/datum-ui/typography';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { modelLabel, slotKey, type Inventory } from '../inventory';
 import { deviceConnections, linkStateWords, localLabel, peerLabel, type CableRef, type ConnectionLink, type LinkState } from '../lib/device-connections';
@@ -31,6 +31,13 @@ import { inventoryHref, rackPlacements, RackOverview } from './inventory-locatio
 import { RackPowerRedundancy } from './rack-power';
 import { RecordFooter } from './inventory-record-layout';
 import { EquipmentTable } from './equipment-table';
+import { CountChipGroup, Panel, StatStrip, stageKeyTone, type Count } from './fleet-ui';
+import { pluginBase } from './device-usage';
+import type { SlotMark } from './inventory-location';
+import { rackUnitCounts } from '../lib/rack-units';
+import { useRackServers, type RackServers } from '../lib/rack-servers';
+import { STAGE_LABEL, writeServerQuery } from '../lib/server-facets';
+import { RACK_WORDS, STAGES, type StageKey } from '../../../shared/wording';
 
 export const RACK_TABS = [
   { tab: 'elevation', title: 'Elevation' },
@@ -290,6 +297,61 @@ export function RackSummary({ rack, inventory }: { rack: PhysicalRecord; invento
   </span>;
 }
 
+/** The Servers list's address for this rack, optionally at one stage. */
+function serversHref(base: string, rack: PhysicalRecord, stage?: StageKey) {
+  const params = writeServerQuery(new URLSearchParams({ tab: 'all' }), { view: 'all', facets: { rack: [rack.metadata.name], ...(stage && { stage: [stage] }) }, group: 'none' });
+  return `${base}?${params}`;
+}
+
+/** The single Device a slot draws, as the elevation names it. */
+const slotDevice = (slot: EquipmentPlacement) => slot.kind === 'Device' ? slot.record as Device : slot.devices.length === 1 ? slot.devices[0] : undefined;
+
+/**
+ * Above the elevation (slice N3): the rack's units by what the records put in
+ * them, its servers by stage (each opening All servers at that rack and
+ * stage), and Select rack servers. Bulk actions (slice P3) are not built, so
+ * Select opens All servers filtered to this rack; when P3 lands this is where
+ * the rack's servers become the selection.
+ */
+function RackServersSummary({ rack, slots, servers, inventory }: { rack: PhysicalRecord; slots: EquipmentPlacement[]; servers: RackServers; inventory: Inventory }) {
+  const { pathname } = useLocation();
+  const base = pluginBase(pathname);
+  // Unreadable Device or plan records leave the units unknown: "?" as the Racks table shows, never 0U.
+  const unread = !!inventory.issues?.Device || !!inventory.issues?.DeviceClaim;
+  const counts = unread ? undefined : rackUnitCounts(rack, slots, servers.isServer);
+  const devices = new Map<string, Device>();
+  for (const slot of slots) for (const device of slot.devices) if (servers.isServer(device)) devices.set(device.metadata.name, device);
+  const marks = [...devices.values()].map(device => servers.markOf(device));
+  const byStage = new Map<StageKey, number>();
+  for (const mark of marks) if (mark?.stage) byStage.set(mark.stage, (byStage.get(mark.stage) ?? 0) + 1);
+  const chips: Count[] = STAGES.filter(stage => byStage.has(stage.key)).map(stage => ({ key: stage.key, count: byStage.get(stage.key)!, word: STAGE_LABEL[stage.key], tone: stageKeyTone(stage.key), to: serversHref(base, rack, stage.key) }));
+  const U = RACK_WORDS.units;
+  const S = RACK_WORDS.servers;
+  return <div className="flex flex-col gap-2 lg:flex-row lg:items-start" data-testid="rack-servers-summary">
+    <div className="min-w-0 flex-1">
+      <Panel title={U.title} count={counts && <span className="text-xs text-muted-foreground">{U.of(counts.height)}</span>} testId="rack-units">
+        {!counts && !unread ? <p className="inventory-muted">{U.noHeight}</p> : <StatStrip label={U.title} testId="rack-unit-counts" items={[
+          { key: 'server', label: U.server, value: counts ? U.value(counts.server) : RACK_WORDS.unread },
+          { key: 'other', label: U.other, value: counts ? U.value(counts.other) : RACK_WORDS.unread },
+          { key: 'planned', label: U.planned, value: counts ? U.value(counts.planned) : RACK_WORDS.unread },
+          { key: 'unrecorded', label: `${U.unrecorded} (${U.unrecordedHint})`, value: counts ? U.value(counts.unrecorded) : RACK_WORDS.unread },
+        ]} />}
+        {unread && <p className="inventory-muted">{U.incomplete}</p>}
+      </Panel>
+    </div>
+    <div className="min-w-0 flex-1">
+      <Panel title={S.title} count={<span className="text-xs text-muted-foreground" data-testid="rack-server-count">{inventory.issues?.Device ? RACK_WORDS.unread : devices.size}</span>}
+        aside={devices.size > 0 && <LinkButton as={Link} href={serversHref(base, rack)} type="secondary" theme="outline" size="small" title={S.selectHint} data-testid="rack-select-servers">{S.select}</LinkButton>}
+        testId="rack-servers">
+        {inventory.issues?.Device ? <p className="inventory-muted">{S.unavailable}</p> : devices.size === 0 ? <p className="inventory-muted">{S.none}</p> : <>
+          <CountChipGroup items={chips} />
+          {marks.some(mark => mark?.fromRecords) && <p className="mt-1 text-xs text-muted-foreground">{S.fromRecords}</p>}
+        </>}
+      </Panel>
+    </div>
+  </div>;
+}
+
 export function RackDetail({ rack, inventory }: { rack: PhysicalRecord; inventory: Inventory }) {
   const [params, setParams] = useSearchParams();
   const phone = usePhone();
@@ -309,6 +371,13 @@ export function RackDetail({ rack, inventory }: { rack: PhysicalRecord; inventor
   const issues = rackIssues(rack, slots, inventory);
   const equipmentDenied = !!inventory.issues?.DeviceClaim && !slots.length;
   const incomplete = !!inventory.issues?.Device || !!inventory.issues?.DeviceClaim;
+  const servers = useRackServers(inventory, tab === 'elevation');
+  // A server's stage colour, stage word and health dot on its unit, from the same verdict the Servers list shows.
+  const marks = (slot: EquipmentPlacement): SlotMark | undefined => {
+    const device = slotDevice(slot);
+    const mark = device && servers.markOf(device);
+    return mark && { ...(mark.stage && { stage: STAGE_LABEL[mark.stage], tone: stageKeyTone(mark.stage) }), health: mark.health, ...(mark.fromRecords && { fromRecords: true }) };
+  };
 
   const query = (change: (next: URLSearchParams) => void) => { const next = new URLSearchParams(params); change(next); return `?${next}`; };
   const tabHref = (value: RackTab) => query(next => { next.delete(RACK_PARAMS.selected); next.delete(RACK_PARAMS.selectedKind); if (value === 'elevation') next.delete(RACK_PARAMS.tab); else next.set(RACK_PARAMS.tab, value); });
@@ -365,8 +434,9 @@ export function RackDetail({ rack, inventory }: { rack: PhysicalRecord; inventor
             <span>{issue.text} {issue.slots.map((slot, index) => <span key={slot.key}>{index > 0 && ', '}<Link to={selectHref(slot)}>{slotName(slot)}</Link>{slot.basis === 'Planned-slot fallback' && ' (planned-slot fallback)'}</span>)}</span>
           </p>)}
         </div>}
+        <RackServersSummary rack={rack} slots={slots} servers={servers} inventory={inventory} />
         <div ref={stage} className="inventory-rack-stage" data-view="2d" data-selected={selecting ? '' : undefined} onKeyDown={onStageKey}>
-          <RackOverview rack={rack} inventory={inventory} selection={{ href: selectHref, selectedKey }} />
+          <RackOverview rack={rack} inventory={inventory} selection={{ href: selectHref, selectedKey }} marks={marks} />
           {/* With nothing selected the elevation takes the full width; the panel opens beside it on selection. */}
           {selecting && <SelectedPanel key={selectedKey} slot={selected} rack={rack} inventory={inventory} phone={phone} onClose={closeSelection} />}
         </div>

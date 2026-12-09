@@ -355,13 +355,14 @@ export const OPERATION_WORDS = {
 export type OperationKey = keyof typeof OPERATION_WORDS;
 
 /** The facets in the sidebar, in order, with their headings. */
-export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
+export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'rack' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
 
 export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
   stage: 'Stage',
   health: 'Health',
   reason: 'Reason',
   facility: 'Site › Facility',
+  rack: 'Rack',
   model: 'Hardware model',
   offering: 'Offering',
   held: 'Held by',
@@ -390,6 +391,7 @@ export const FACET_NONE_WORDS: Partial<Record<ServerFacetKey, string>> = {
   capacity: 'No sale stage',
   stage: 'No summary',
   facility: 'No placement',
+  rack: 'No rack',
   model: 'No model',
   offering: 'No offering',
   customer: 'No customer',
@@ -770,5 +772,43 @@ export const SALE_WORDS = {
     notFound: 'Refused: the sale record no longer exists.',
     invalid: (detail: string) => `Refused: ${detail}`,
     other: (detail: string) => `The API refused the change: ${detail}`,
+  },
+} as const;
+
+/** The Rack page's elevation (proposal slice N3). Blank units are never called free. */
+export const RACK_WORDS = {
+  notRecorded: 'not recorded',
+  notRecordedHint: 'No record places equipment here. Unknown, not free.',
+  planned: 'Planned slot',
+  fromRecordsMark: '*',
+  /** A server unit's stage and health, for its tooltip and accessible name. */
+  mark: (stage: string, fromRecords: boolean, health: string) => `stage ${stage}${fromRecords ? ' from records' : ''}, health ${health}`,
+  unread: '?',
+  units: {
+    title: 'Units',
+    server: 'Servers',
+    used: 'Used',
+    other: 'Other devices',
+    planned: 'Planned',
+    unrecorded: 'Not recorded',
+    unrecordedHint: 'unknown, never free',
+    noHeight: 'Rack height is not recorded, so its units are not counted.',
+    incomplete: 'Some records are unavailable; unit counts are incomplete.',
+    of: (height: number) => `${height}U`,
+    value: (units: number) => `${units}U`,
+  },
+  servers: {
+    title: 'Servers in this rack',
+    none: 'No servers recorded in this rack.',
+    unavailable: 'Device records are unavailable, so the servers in this rack are unknown.',
+    select: 'Select rack servers',
+    /** Bulk actions (P3) are not built; the button opens the Servers list filtered to this rack. */
+    selectHint: 'Opens All servers filtered to this rack. Acting on many at once comes with bulk actions.',
+    fromRecords: '* Stage from records: no current summary.',
+    noStage: 'No stage',
+  },
+  facility: {
+    totals: (racks: number) => `Units across ${racks.toLocaleString('en-US')} ${racks === 1 ? 'rack' : 'racks'}`,
+    unmeasured: (racks: number) => `${racks.toLocaleString('en-US')} without a recorded height, not counted`,
   },
 } as const;

@@ -150,6 +150,8 @@ export function facetValues(verdict: ServerVerdict, context: FacetContext): Face
     health: { key: verdict.health, label: HEALTH_WORDS[verdict.health].staff },
     reason: verdict.reason && verdict.health !== 'ok' ? { key: verdict.reason, label: reasonLabel(verdict.reason) } : undefined,
     facility: placement.facility ? { key: placement.facility.name, label: placement.site ? `${placement.site.label} › ${placement.facility.label}` : placement.facility.label } : undefined,
+    // A rack reads with its site or facility code, as two facilities may each have an "A01".
+    rack: placement.rack ? { key: placement.rack.name, label: [placement.facility && placement.facility.label === placement.facility.title && placement.site ? placement.site.label : placement.facility?.label, placement.rack.label].filter(Boolean).join(' › ') } : undefined,
     model: placement.model ? { key: placement.model.name, label: placement.model.label } : undefined,
     offering: context.offering,
     held: { key: verdict.heldBy, label: HOLDER_WORDS[verdict.heldBy]?.staff ?? verdict.heldBy },
@@ -161,7 +163,7 @@ export function facetValues(verdict: ServerVerdict, context: FacetContext): Face
 
 // ---- The address: view, facets, grouping ----
 
-export const FACET_KEYS: ServerFacetKey[] = ['stage', 'health', 'reason', 'capacity', 'facility', 'model', 'offering', 'held', 'customer', 'operation'];
+export const FACET_KEYS: ServerFacetKey[] = ['stage', 'health', 'reason', 'capacity', 'facility', 'rack', 'model', 'offering', 'held', 'customer', 'operation'];
 export const VIEW_KEYS: ServerViewKey[] = ['all', 'needs-attention', 'for-sale', 'in-use', 'retiring'];
 export const GROUP_KEYS: ServerGroupKey[] = ['none', 'facility', 'rack', 'stage', 'offering', 'customer'];
 

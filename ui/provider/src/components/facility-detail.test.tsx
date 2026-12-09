@@ -21,7 +21,16 @@ describe('Facility page', () => {
     expect(screen.queryByText(/Power & cables|Equipment records|That does not establish/)).toBeNull();
     expect(screen.queryByRole('list', { name: 'Record issues' })).toBeNull();
     const racks = screen.getByRole('table', { name: 'Facility racks' });
-    expect(within(racks).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Rack', 'Height', 'Devices', 'Power']);
+    expect(within(racks).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Rack', 'Height', 'Devices', 'Used', 'Planned', 'Not recorded', 'Power']);
+    // Each rack's units add up to its height, and the facility totals are the racks' sums (slice N3).
+    for (const row of within(racks).getAllByRole('row').slice(1)) {
+      const units = (kind: string) => Number(row.querySelector(`[data-units="${kind}"]`)!.textContent!.replace('U', ''));
+      const height = Number(within(row).getAllByRole('cell')[1].textContent!.replace('U', ''));
+      expect(units('used') + units('planned') + units('unrecorded')).toBe(height);
+    }
+    const totals = screen.getByTestId('facility-unit-totals');
+    expect(totals).toHaveTextContent(/Units across 3 racks: \d+U/);
+    expect(totals).toHaveTextContent(/Not recorded \(unknown, never free\)/);
   });
 
   it('states the header facts once: the premises code, a Site link and the location, with no footer extras', () => {

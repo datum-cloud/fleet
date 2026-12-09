@@ -126,7 +126,7 @@ field or view.
    | Power feeds | Name, Location, Type, Voltage, Breaker, Capacity, Load |
    | Sites | Name, Code, Facilities, Racks, Devices |
    | Facilities | Name, Code, Site, Racks, Devices |
-   | Racks | Name, Height, Devices, Used ("12/42U"), Power, Feeds |
+   | Racks | Name, Height, Devices, Used ("12/42U"), Planned, Not recorded, Power, Feeds |
    | Planned slots | Name, Rack, U, Face, Model, Device, State |
    | Manufacturers | Name, Aliases, Device types, Devices |
    | Device types | Name, Manufacturer, Model key, Height, Depth, Ports, Devices |
@@ -1404,8 +1404,9 @@ face switch is its only control.
 
 **Every unit is drawn.** The elevation has no collapsed rows: each unit is
 one grid row (row = height − unit + 1), so no placement's row ever moves and
-Front + rear columns always line up. A unit with no recorded placement
-shows "—" (occupancy unverified); blank is never free. The rack page's
+Front + rear columns always line up. A run of units with no recorded
+placement on a face reads "not recorded" once, across the run (its tooltip:
+unknown, not free); blank is never free. The rack page's
 arrow keys, Home and End move between equipment links in drawn order, top
 to bottom.
 
@@ -1463,6 +1464,25 @@ it.
   no separate count strip or free-space line. **Edit display name** sits in the header
   beside **Refresh inventory**; the resource name closes the page in the
   one-line **Record** footer.
+- **Stages, planned slots and units (slice N3).** Each server unit carries
+  its stage colour (the Servers list's tones, `stageKeyTone`), its stage word
+  (with `*` when it comes from records) and a health dot (lime OK, amber
+  Needs action, grey Unknown). Stage and health are in the unit's accessible
+  name, so colour is never the only signal. `lib/rack-servers.ts` reads them
+  the way the Servers list does: the same server test, Fleet's summary, the
+  records' stage while no summary is current. A planned slot with no Device
+  is a dashed lime outline reading "Planned slot". Above the elevation,
+  **Units** counts the rack's units as Servers, Other devices, Planned and
+  Not recorded (`lib/rack-units.ts`: a unit is used when any record places
+  equipment in it on either face, a recorded device wins over a plan, and
+  the four add up to the height). **Servers in this rack** counts them by
+  stage, each chip opening All servers at this rack and stage, and **Select
+  rack servers** opens All servers filtered to the rack (the Servers list's
+  Rack facet). Bulk actions (slice P3) are not built; when they land, Select
+  becomes the rack's selection. A Facility's Racks tab and the Racks list
+  show Used, Planned and Not recorded per rack, and the Facility totals
+  them; a rack without a recorded height is named apart, never counted as
+  zero units.
 - **Tabs.** Elevation (default), Equipment, Cables and Power, each related
   tab with its count ("Equipment 10"): "?" when the collection is
   unreadable, never 0, and "+" when it is incomplete. The tab
@@ -2209,7 +2229,8 @@ collections, with the reason in the tooltip.
   Registered device, sorted by rack, then unit.
 - **Facility.** The header is the premises code (provider and identifier
   type in the tooltip), Site links and the geographic location reference.
-  Tabs: **Racks** (Rack | Height | Equipment | Power, the power as the Rack
+  Tabs: **Racks** (Rack | Height | Equipment | Used | Planned | Not recorded
+  | Power, under a strip that totals the units, the power as the Rack
   page's compact load per feed; red edge when placements overlap, amber
   when some have no usable position), **Without a rack** (the Rack page's
   equipment table without the U column, plus **Plan**: the plan's link,
