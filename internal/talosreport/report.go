@@ -59,13 +59,25 @@ func (r *Reporter) logf(format string, args ...any) {
 	}
 }
 
-func (r *Reporter) Run(ctx context.Context) (err error) {
-	part, disk, err := findESP(r.Sys)
+func (r *Reporter) Run(ctx context.Context) error {
+	parts, err := findESPs(r.Sys)
 	if err != nil {
 		return err
 	}
-	if err := r.Mount.Mount("/dev/"+part, r.Dir); err != nil {
-		return fmt.Errorf("mount /dev/%s: %w", part, err)
+	for _, p := range parts {
+		done, err := r.tryESP(ctx, p)
+		if err != nil || done {
+			return err
+		}
+	}
+	r.logf("no report config on %d partitions labelled EFI; nothing to report", len(parts))
+	return nil
+}
+
+func (r *Reporter) tryESP(ctx context.Context, p esp) (done bool, err error) {
+	if err := r.Mount.Mount("/dev/"+p.part, r.Dir); err != nil {
+		r.logf("mount /dev/%s: %v", p.part, err)
+		return false, nil
 	}
 	defer func() {
 		r.Mount.Sync()
@@ -75,29 +87,28 @@ func (r *Reporter) Run(ctx context.Context) (err error) {
 	}()
 	root, err := os.OpenRoot(r.Dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer root.Close()
 	data, err := root.ReadFile(ConfigPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		r.logf("no report config on /dev/%s; nothing to report", part)
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	var config Config
 	if err := json.Unmarshal(data, &config); err != nil {
-		r.logf("the report config does not decode (%v); removing it", err)
-		return removeConfig(root)
+		r.logf("the report config on /dev/%s does not decode (%v); removing it", p.part, err)
+		return true, removeConfig(root)
 	}
-	report, err := r.measure(config, disk)
+	status, err := r.post(ctx, config, p.disk)
 	if err != nil {
-		return err
+		r.logf("stopped before the endpoint took the report; keeping the config for the next boot: %v", err)
+		return true, err
 	}
-	status := r.post(ctx, config, report)
 	r.logf("finished with HTTP %d", status)
-	return removeConfig(root)
+	return true, removeConfig(root)
 }
 
 func removeConfig(root *os.Root) error {
@@ -137,39 +148,39 @@ func (r *Reporter) measure(config Config, disk string) (httpsboot.InstallReport,
 	}, nil
 }
 
-func (r *Reporter) post(ctx context.Context, config Config, report httpsboot.InstallReport) int {
-	client, err := r.client(config.CA)
-	if err != nil {
-		r.logf("%v", err)
-		return 0
-	}
-	body, err := json.Marshal(report)
-	if err != nil {
-		r.logf("%v", err)
-		return 0
-	}
+func (r *Reporter) post(ctx context.Context, config Config, disk string) (int, error) {
 	now := r.Now
 	if now == nil {
 		now = time.Now
 	}
 	interval := max(r.Interval, minInterval)
 	deadline := now().Add(r.Limit)
+	client, clientErr := r.client(config.CA)
+	status := 0
 	for {
-		status, err := send(ctx, client, config.URL, body)
-		if err != nil {
+		if clientErr != nil {
+			r.logf("%v", clientErr)
+		} else if report, err := r.measure(config, disk); err != nil {
+			r.logf("%v", err)
+		} else if body, err := json.Marshal(report); err != nil {
+			r.logf("%v", err)
+		} else if status, err = send(ctx, client, config.URL, body); err != nil {
 			r.logf("%v", err)
 		} else {
 			r.logf("HTTP %d", status)
 		}
+		if ctx.Err() != nil {
+			return status, ctx.Err()
+		}
 		if status == http.StatusOK || status == http.StatusConflict {
-			return status
+			return status, nil
 		}
 		if now().Add(interval).After(deadline) {
 			r.logf("gave up after %s", r.Limit)
-			return status
+			return status, nil
 		}
 		if err := r.sleep(ctx, interval); err != nil {
-			return status
+			return status, err
 		}
 	}
 }
@@ -224,12 +235,17 @@ func (r *Reporter) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func findESP(sys fs.FS) (part, disk string, err error) {
+type esp struct {
+	part string
+	disk string
+}
+
+func findESPs(sys fs.FS) ([]esp, error) {
 	entries, err := fs.ReadDir(sys, "sys/class/block")
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	var found []string
+	var found []esp
 	for _, e := range entries {
 		uevent, err := fs.ReadFile(sys, path.Join("sys/class/block", e.Name(), "uevent"))
 		if err != nil {
@@ -241,22 +257,18 @@ func findESP(sys fs.FS) (part, disk string, err error) {
 				values[k] = v
 			}
 		}
-		if values["DEVTYPE"] == "partition" && values["PARTNAME"] == espLabel {
-			found = append(found, e.Name())
+		if values["DEVTYPE"] != "partition" || values["PARTNAME"] != espLabel {
+			continue
+		}
+		for _, d := range entries {
+			if _, err := fs.Stat(sys, path.Join("sys/class/block", d.Name(), e.Name())); err == nil {
+				found = append(found, esp{part: e.Name(), disk: d.Name()})
+				break
+			}
 		}
 	}
-	switch len(found) {
-	case 0:
-		return "", "", ErrNoESP
-	case 1:
-	default:
-		return "", "", fmt.Errorf("%d partitions are labelled EFI: %v", len(found), found)
+	if len(found) == 0 {
+		return nil, ErrNoESP
 	}
-	part = found[0]
-	for _, e := range entries {
-		if _, err := fs.Stat(sys, path.Join("sys/class/block", e.Name(), part)); err == nil {
-			return part, e.Name(), nil
-		}
-	}
-	return "", "", fmt.Errorf("no disk holds partition %s", part)
+	return found, nil
 }

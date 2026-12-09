@@ -32,7 +32,7 @@ servers in DFW first, then the four YUL3 servers that join ca-east-1.
 | Recognised by | One x86-64 root or Linux data partition, ext4 | An ESP labelled `EFI`, one Linux data partition labelled `BOOT` (XFS) and one labelled `META`, and no single root |
 | Collision check | Root ext4 UUID, ESP serial, partition and disk GUIDs | BOOT's XFS UUID, ESP serial, partition and disk GUIDs |
 | Seed | cloud-init NoCloud seed, `/etc/fleet/report.json`, the report unit and its enabling link, on the root | `fleet/report.json` on the ESP, and nothing else |
-| Bootstrap data | Written as cloud-init user data | Refused with `bootstrap-no-cloud-init` |
+| Bootstrap data | Written as cloud-init user data | Refused with `bootstrap-no-cloud-init` once the image is verified, before anything is written |
 | Boot entry label | `Fleet Debian 12` | `Fleet Talos` |
 | Disarm | Removes the token and the unit link from the root | Removes `fleet/report.json` from the ESP |
 | First-boot report | python3 unit | The `fleet-first-boot-report` Talos system extension |
@@ -46,16 +46,17 @@ posts, so the worker verifies it the same way.
 `cmd/fleet-talos-report`, packaged by `build/talos-extension.Dockerfile`
 as the extension service `fleet-first-boot-report`:
 
-1. Finds the one partition whose `PARTNAME` is `EFI`. None is a clean
-   exit. Two or more is an error, because it cannot tell which disk it
-   booted from.
-2. Mounts it, reads `fleet/report.json`, and exits cleanly when there is
-   none: every later boot runs the service and does nothing.
-3. Measures the system UUID, the serial of the disk that holds the ESP,
+1. Finds every partition whose `PARTNAME` is `EFI`. None is a clean exit.
+2. Mounts each in turn, skipping one that does not mount, and uses the
+   first that holds `fleet/report.json`. When none does, it exits
+   cleanly: every later boot runs the service and does nothing.
+3. Measures the system UUID, the serial of the disk that holds that ESP,
    the boot mode and the boot ID, and posts them with the token and the
    image digest, trusting only the CA in the config.
-4. Retries every 15 seconds for 30 minutes, stops on 200 or 409, then
-   removes the config either way, as the Debian unit does.
+4. Measures and posts every 15 seconds for 30 minutes and stops on 200 or
+   409. Then it removes the config either way, as the Debian unit does.
+5. Stopped before then, by a reboot or a service stop, it keeps the
+   config, so the next boot tries again.
 
 Talos starts extension services in maintenance mode, before any machine
 config is applied (`extension_service.go` and the v1alpha1 sequencer at
@@ -64,7 +65,11 @@ inside the install's 60-minute deadline. A Talos `ExistingVolumeConfig` is
 not used: it needs a machine config and mounts only after one is applied.
 
 The service bind-mounts the host's `/dev` and `/sys` and mounts the ESP
-itself. Talos grants extension containers every capability and all
+itself. It sets `security.maskedPaths` to an empty list: Talos otherwise
+keeps containerd's default masks, which hide `/sys/firmware`, and the
+report would then claim BIOS and fail verification. Talos v1.14.6's own
+spec parser reads the file with that list empty rather than unset, and
+validates it. Talos grants extension containers every capability and all
 devices. That is read from `extension.go` and has not run on a node yet.
 
 ## Building the image

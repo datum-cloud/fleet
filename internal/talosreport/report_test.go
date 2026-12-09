@@ -31,12 +31,15 @@ type fakeMounter struct {
 	mounted   []string
 	unmounted int
 	synced    int
-	err       error
+	refuse    map[string]bool
 }
 
 func (m *fakeMounter) Mount(device, dir string) error {
 	m.mounted = append(m.mounted, device+" "+dir)
-	return m.err
+	if m.refuse[device] {
+		return errors.New("wrong fs type")
+	}
+	return nil
 }
 func (m *fakeMounter) Unmount(string) error { m.unmounted++; return nil }
 func (m *fakeMounter) Sync()                { m.synced++ }
@@ -196,22 +199,65 @@ func TestNoConfigPostsNothing(t *testing.T) {
 	}
 }
 
-func TestESPMustBeOneLabelledPartition(t *testing.T) {
+func TestNoESPIsNothingToReport(t *testing.T) {
 	none := talosSys()
 	delete(none, "sys/class/block/nvme0n1p1/uevent")
 	r, mounter, _ := newReporter(t, none, nil)
 	if err := r.Run(context.Background()); !errors.Is(err, ErrNoESP) {
 		t.Fatalf("run returned %v; want %v", err, ErrNoESP)
 	}
+	if len(mounter.mounted) != 0 {
+		t.Fatalf("mounted %v", mounter.mounted)
+	}
+}
+
+func TestReportsFromTheESPThatHoldsTheConfig(t *testing.T) {
 	two := talosSys()
 	two["sys/class/block/nvme1n1p1/uevent"] = &fstest.MapFile{Data: []byte("DEVTYPE=partition\nPARTNAME=EFI\n")}
 	two["sys/class/block/nvme1n1/nvme1n1p1/dev"] = &fstest.MapFile{Data: []byte("259:3\n")}
-	r, mounter, _ = newReporter(t, two, nil)
-	if err := r.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "2 partitions are labelled EFI") {
-		t.Fatalf("run returned %v", err)
+	e := newEndpoint(t)
+	r, mounter, log := newReporter(t, two, e)
+	mounter.refuse = map[string]bool{"/dev/nvme0n1p1": true}
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v\n%s", err, log)
 	}
-	if len(mounter.mounted) != 0 {
-		t.Fatalf("mounted %v", mounter.mounted)
+	if len(e.reports) != 1 || e.reports[0].RootDiskSerial != "OTHER" {
+		t.Fatalf("reports %+v; want one naming the second disk", e.reports)
+	}
+	if len(mounter.mounted) != 2 || mounter.unmounted != 1 {
+		t.Fatalf("mounter %+v", mounter)
+	}
+}
+
+func TestCancelKeepsTheConfigForTheNextBoot(t *testing.T) {
+	e := newEndpoint(t, http.StatusServiceUnavailable)
+	r, _, _ := newReporter(t, talosSys(), e)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.Sleep = func(context.Context, time.Duration) error { cancel(); return context.Canceled }
+	if err := r.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run returned %v; want %v", err, context.Canceled)
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir, ConfigPath)); err != nil {
+		t.Fatalf("the config is gone: %v", err)
+	}
+}
+
+func TestAMeasureThatFailsIsRetriedThenTheConfigIsRemoved(t *testing.T) {
+	sys := talosSys()
+	delete(sys, "sys/class/block/nvme0n1/device/serial")
+	e := newEndpoint(t)
+	r, _, log := newReporter(t, sys, e)
+	clock := time.Unix(0, 0)
+	r.Now = func() time.Time { return clock }
+	r.Sleep = func(_ context.Context, d time.Duration) error { clock = clock.Add(d); return nil }
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v\n%s", err, log)
+	}
+	if len(e.reports) != 0 || strings.Count(log.String(), "read the serial") != 5 {
+		t.Fatalf("posted %d; log:\n%s", len(e.reports), log)
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir, ConfigPath)); !os.IsNotExist(err) {
+		t.Fatalf("the config survived: %v", err)
 	}
 }
 

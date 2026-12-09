@@ -201,6 +201,7 @@ func TestInstallTalosRefusesBootstrapData(t *testing.T) {
 	if RefusalCode(err) != CodeBootstrapNoCloudInit {
 		t.Fatalf("install returned %v; want %s", err, CodeBootstrapNoCloudInit)
 	}
+	f.assertNoWrite()
 	if _, err := os.Stat(filepath.Join(f.target, talosReportPath)); !os.IsNotExist(err) {
 		t.Fatalf("the report config is on the ESP: %v", err)
 	}

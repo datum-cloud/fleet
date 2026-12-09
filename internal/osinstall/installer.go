@@ -196,6 +196,9 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 		return err
 	}
 	in.logf("image verified %s", config.Image.Digest)
+	if image.Layout.Family == familyTalos && userData != nil {
+		return refuse(CodeBootstrapNoCloudInit, errors.New("a Talos image takes no cloud-init user data"))
+	}
 	if err := checkCollisions(ctx, in.Run, target, image.Layout); err != nil {
 		return err
 	}

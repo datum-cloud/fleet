@@ -5,6 +5,8 @@ depends:
       - connectivity
 restart: untilSuccess
 container:
+  security:
+    maskedPaths: []
   entrypoint: /fleet-talos-report
   mounts:
     - source: /dev
