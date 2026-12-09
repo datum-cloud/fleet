@@ -4,6 +4,8 @@
 // docs/development/staff-inventory-ui.md.
 import { Badge } from '@datum-cloud/datum-ui/badge';
 import { Button } from '@datum-cloud/datum-ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@datum-cloud/datum-ui/dropdown';
+import { ChevronDown } from 'lucide-react';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { useQueryClient } from '@tanstack/react-query';
@@ -73,9 +75,11 @@ function failureMessage(error: unknown, sent: boolean): { message: string; uncer
 /**
  * The Power button and its dialog. Hidden without the power operator role;
  * disabled, with the reason as its tooltip, when the Device cannot be powered
- * now. A destructive action asks again, naming the server.
+ * now. A destructive action asks again, naming the server. With `menu`, the
+ * trigger is a menu of the actions the BMC offers (the Server page's Power
+ * ▾); picking one opens the same form with that action chosen.
  */
-export function DevicePowerControl({ device }: { device: Device }) {
+export function DevicePowerControl({ device, menu = false, label = 'Power' }: { device: Device; menu?: boolean; label?: string }) {
   const client = useQueryClient();
   const session = useContext(InventoryOperationContext);
   const ready = useContext(InventoryOperationReadyContext);
@@ -154,7 +158,15 @@ export function DevicePowerControl({ device }: { device: Device }) {
   return <section className="inventory-management inventory-power-control" aria-label="Power">
     {open && <InventoryDraftGuard dirty={dirty} pending={pending} uncertain={false} />}
     <InventoryFormSurface open={open} title={`Power · ${server}`} status={status} hint={hint} onDismiss={dismiss}
-      trigger={<Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!!block} aria-describedby={hint?.id}
+      trigger={menu ? <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild disabled={!!block}>
+          <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!!block} aria-describedby={hint?.id} data-testid="fleet-plugin-power-menu" icon={<ChevronDown size={14} aria-hidden="true" />} iconPosition="right">{label}</Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" aria-label={label}>
+          {offered.map(item => <DropdownMenuItem key={item} variant={destructive(item) ? 'destructive' : 'default'}
+            onSelect={() => { if (block) return; scope.current = new InventoryOperationScope(); reset(); setAction(item); setMessage(''); setOpen(true); }}>{ACTION_WORDS[item]}</DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu> : <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!!block} aria-describedby={hint?.id}
         onClick={() => { if (block) return; scope.current = new InventoryOperationScope(); reset(); setMessage(''); setOpen(true); }}>Power</Button>}>
       <InventoryForm onSubmit={submit} message={uncertain ? message : ''}>
         <fieldset className="inventory-form-gate" disabled={pending || confirming || !!block}>
