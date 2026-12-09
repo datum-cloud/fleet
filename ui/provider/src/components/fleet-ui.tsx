@@ -1,0 +1,133 @@
+// Small building blocks for the Datum look on Fleet's staff pages (proposal
+// "Design system notes"): the compact status pill, count chips, the panel
+// with its head strip, the "Label: value" stat strip and the dashed
+// placeholder for a field Fleet cannot supply yet. Each is composed from
+// datum-ui (Badge, Card, Separator, Text) and from utility classes the host
+// or datum-ui already ship, so they render the same inside staff-portal.
+// The ones datum-ui lacks (compact pill size, CountChipGroup, panel head,
+// stat strip, FuturePlaceholder) are candidates for datum-ui.
+
+import { Badge } from '@datum-cloud/datum-ui/badge';
+import { Card } from '@datum-cloud/datum-ui/card';
+import { Separator } from '@datum-cloud/datum-ui/separator';
+import { Text } from '@datum-cloud/datum-ui/typography';
+import { Fragment, type ReactNode } from 'react';
+import { Link } from 'react-router';
+import { StatusBadge } from './status-badge';
+import './fleet-ui.css';
+import type { ServerHealth, ServerStage } from '../lib/server-status';
+
+/**
+ * What a state means, which fixes its colour everywhere: OK and Free are lime,
+ * Needs action amber, Failed and Down red, Reserved and running info blue, In
+ * use navy on grey, Unknown grey (never red, never counted as failed).
+ */
+export type Tone = 'ok' | 'attention' | 'fault' | 'info' | 'inUse' | 'unknown';
+
+// The compact uppercase size staff-portal's own status badges use (status-badge.tsx).
+const PILL = 'h-4 px-[5px] text-4xs leading-4 font-medium tracking-[0.3px] uppercase whitespace-nowrap';
+const CHIP = 'h-5 rounded-sm px-1.5 py-0 text-xs font-medium whitespace-nowrap';
+
+// Tones the shared StatusBadge carries in staff-portal's own colours.
+const STATUS_TONE = { ok: 'success', attention: 'warning', fault: 'danger', unknown: 'muted' } as const;
+// Info and in use use datum-ui's colour tokens.
+const TONE_CLASS: Record<'info' | 'inUse', string> = { info: 'border-transparent bg-info-100 text-info-500', inUse: 'border-transparent bg-muted text-foreground' };
+
+/** One state word, uppercase and compact: a stage, a health, a component's state, a result. */
+export function Pill({ tone, children, testId }: { tone: Tone; children: ReactNode; testId?: string }) {
+  if (tone === 'info' || tone === 'inUse') return <Badge theme="light" data-tone={tone} data-testid={testId} className={`inline-flex w-fit items-center ${PILL} ${TONE_CLASS[tone]}`}>{children}</Badge>;
+  return <span data-testid={testId}><StatusBadge type={STATUS_TONE[tone]}>{children}</StatusBadge></span>;
+}
+
+export interface Count {
+  key: string;
+  /** The number, as staff read it: "72 Free". */
+  count: number;
+  word: string;
+  tone: Tone;
+  /** Opens the list filtered to exactly these rows. */
+  to?: string;
+}
+
+const CHIP_TYPE: Record<Tone, { type: 'tertiary' | 'warning' | 'danger' | 'info' | 'muted'; theme: 'solid' | 'light'; className?: string }> = {
+  ok: { type: 'tertiary', theme: 'light', className: 'fleet-lime' },
+  attention: { type: 'warning', theme: 'light', className: 'border-amber-200 bg-amber-100 text-amber-800' },
+  fault: { type: 'danger', theme: 'light' },
+  info: { type: 'info', theme: 'light', className: 'bg-info-100 text-info-500' },
+  inUse: { type: 'muted', theme: 'light', className: 'bg-muted text-foreground' },
+  unknown: { type: 'muted', theme: 'light' },
+};
+
+/** A number with its word, tinted by what it means. */
+export function CountChip({ item }: { item: Count }) {
+  const style = CHIP_TYPE[item.tone];
+  const chip = (
+    <Badge type={style.type} theme={style.theme} data-tone={item.tone} data-testid="fleet-plugin-count-chip" data-key={item.key} data-count={item.count} className={`${CHIP} ${style.className ?? ''}`}>
+      {item.count.toLocaleString('en-US')} {item.word}
+    </Badge>
+  );
+  return item.to ? <Link to={item.to} className="no-underline">{chip}</Link> : chip;
+}
+
+/** A row of count chips. Zero counts are left out unless `keepZero` names them. */
+export function CountChipGroup({ items, keepZero = [] }: { items: Count[]; keepZero?: string[] }) {
+  const shown = items.filter((item) => item.count > 0 || keepZero.includes(item.key));
+  return <span className="inline-flex flex-wrap items-center gap-1">{shown.map((item) => <CountChip key={item.key} item={item} />)}</span>;
+}
+
+/** A panel: a card with a 40 px head strip (title, count, then a hint or actions on the right). */
+export function Panel({ title, count, aside, children, testId, flush = false }: { title: ReactNode; count?: ReactNode; aside?: ReactNode; children: ReactNode; testId?: string; flush?: boolean }) {
+  return (
+    <Card className="gap-0 overflow-hidden rounded-md py-0" data-testid={testId}>
+      <div className="flex min-h-10 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-2">
+        <Text as="h2" size="sm" weight="semibold">{title}</Text>
+        {count}
+        {aside && <span className="ml-auto flex flex-wrap items-center gap-2">{aside}</span>}
+      </div>
+      <div className={flush ? undefined : 'p-3'}>{children}</div>
+    </Card>
+  );
+}
+
+export interface Stat {
+  key: string;
+  label: string;
+  value: ReactNode;
+  to?: string;
+}
+
+/** "Label: value" totals divided by rules, as the breadcrumb row and the overview strip show them. */
+export function StatStrip({ items, label, testId }: { items: Stat[]; label: string; testId?: string }) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap items-center gap-x-4 gap-y-1" data-testid={testId}>
+      {items.map((item, index) => (
+        <Fragment key={item.key}>
+          {index > 0 && <Separator orientation="vertical" className="h-4" />}
+          <Text size="sm" textColor="muted" data-key={item.key}>
+            {item.label}:{' '}
+            {item.to ? <Link to={item.to} className="font-semibold text-foreground">{item.value}</Link> : <span className="font-semibold text-foreground">{item.value}</span>}
+          </Text>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+/** A field Fleet cannot supply yet, naming the slice that brings it. Never a 0, a fake number or a green state. */
+export function Future({ children }: { children: ReactNode }) {
+  return <span className="inline-flex w-fit items-center rounded-sm border border-dashed px-1.5 py-0.5 text-xs italic text-muted-foreground" data-testid="fleet-plugin-future">{children}</span>;
+}
+
+/** A stage's pill colour: Offered is lime, In use navy on grey, Releasing info blue, the rest grey. */
+export const stageTone = (stage?: ServerStage): Tone => (stage === 'Offered' ? 'ok' : stage === 'InUse' ? 'inUse' : stage === 'Releasing' ? 'info' : 'unknown');
+
+/** A health's pill colour. Unknown is grey, never red. */
+export const healthTone = (health: ServerHealth): Tone => (health === 'OK' ? 'ok' : health === 'NeedsAction' ? 'attention' : 'unknown');
+
+/** "40 s", "3 min", "2 h": how long ago, for "Updated … ago". */
+export function shortAge(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 90) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+}

@@ -23,6 +23,7 @@ import {
 } from '../../../shared/wording';
 import { GROUP_KEYS, VIEW_KEYS, type FacetOption } from '../lib/server-facets';
 import { FieldSelect } from './field-select';
+import { Panel } from './fleet-ui';
 import './server-list.css';
 
 const count = (value: number) => value.toLocaleString('en-US');
@@ -95,7 +96,7 @@ function Facet({ facet, options, onToggle }: { facet: ServerFacetKey; options: F
   const hidden = options.length - shown.length;
   return (
     <section className="flex flex-col gap-1" aria-labelledby={`${id}-heading`} data-testid="fleet-plugin-server-facet" data-facet={facet}>
-      <Text as="h3" id={`${id}-heading`} size="sm" weight="medium">{SERVER_FACET_WORDS[facet]}</Text>
+      <Text as="h3" id={`${id}-heading`} size="xs" weight="semibold" textColor="muted" className="uppercase tracking-wide">{SERVER_FACET_WORDS[facet]}</Text>
       <ul className="flex flex-col">
         {shown.map((option) => {
           const inputId = `${id}-${option.key}`;
@@ -121,15 +122,18 @@ function Facet({ facet, options, onToggle }: { facet: ServerFacetKey; options: F
  * Facets with counts. On a phone the sidebar folds behind a Filters button
  * above the table, saying how many filters apply.
  */
-export function FacetSidebar({ facets, active, onToggle }: { facets: { facet: ServerFacetKey; options: FacetOption[] }[]; active: number; onToggle: (facet: ServerFacetKey, key: string) => void }) {
+export function FacetSidebar({ facets, active, onToggle, onClear }: { facets: { facet: ServerFacetKey; options: FacetOption[] }[]; active: number; onToggle: (facet: ServerFacetKey, key: string) => void; onClear?: () => void }) {
   const phone = useBreakpoint() === 'mobile';
   const [open, setOpen] = useState(false);
   const body = (
-    <div className="flex flex-col gap-5" data-testid="fleet-plugin-server-facets">
+    <div className="flex flex-col gap-4" data-testid="fleet-plugin-server-facets">
       {facets.filter(({ options }) => options.length > 0).map(({ facet, options }) => <Facet key={facet} facet={facet} options={options} onToggle={onToggle} />)}
     </div>
   );
-  if (!phone) return <aside className="w-56 shrink-0" aria-label={SERVER_LIST_WORDS.filters}>{body}</aside>;
+  const clear = active > 0 && onClear && (
+    <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={onClear}>{SERVER_LIST_WORDS.clear}</Button>
+  );
+  if (!phone) return <aside className="w-56 shrink-0" aria-label={SERVER_LIST_WORDS.filters}><Panel title={SERVER_LIST_WORDS.filters} aside={clear}>{body}</Panel></aside>;
   const Chevron = open ? ChevronUp : ChevronDown;
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-3">
