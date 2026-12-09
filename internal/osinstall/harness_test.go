@@ -258,6 +258,7 @@ type fakeRunner struct {
 	failOn    string
 	fail      func(call []string) bool
 	efiCreate string
+	efiEntry  string
 }
 
 // probeAnswer is what blkid -p prints for one device and its exit code.
@@ -341,7 +342,9 @@ func (r *fakeRunner) efiOutput() string {
 	}
 	b.WriteString("Boot0000* UiApp\tFvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)\n")
 	b.WriteString("Boot0001* UEFI HTTPv4 (MAC:AABBCCDDEE01)\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)/Uri()\n")
-	if r.efi.created {
+	if r.efi.created && r.efiEntry != "" {
+		b.WriteString(r.efiEntry)
+	} else if r.efi.created {
 		fmt.Fprintf(&b, "Boot0004* %s\tHD(%d,GPT,%s,0x800,0x800)/File(\\EFI\\debian\\shimx64.efi)\n", BootLabel, espNumber, espGUID)
 	}
 	return b.String()

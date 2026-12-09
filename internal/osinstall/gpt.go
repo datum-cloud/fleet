@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"io"
 	"strings"
+	"unicode/utf16"
 )
 
 const sectorBytes = 512
@@ -21,6 +22,7 @@ const (
 
 type gptPartition struct {
 	Number   int
+	Name     string
 	Type     string
 	Unique   string
 	FirstLBA uint64
@@ -81,6 +83,7 @@ func readGPT(r io.ReaderAt) (gptTable, error) {
 		}
 		table.Partitions = append(table.Partitions, gptPartition{
 			Number:   i + 1,
+			Name:     partitionName(e[56:128]),
 			Type:     mixedGUID(e[0:16]),
 			Unique:   mixedGUID(e[16:32]),
 			FirstLBA: binary.LittleEndian.Uint64(e[32:40]),
@@ -88,6 +91,18 @@ func readGPT(r io.ReaderAt) (gptTable, error) {
 		})
 	}
 	return table, nil
+}
+
+func partitionName(b []byte) string {
+	units := make([]uint16, 0, len(b)/2)
+	for i := 0; i+1 < len(b); i += 2 {
+		u := binary.LittleEndian.Uint16(b[i : i+2])
+		if u == 0 {
+			break
+		}
+		units = append(units, u)
+	}
+	return string(utf16.Decode(units))
 }
 
 func allZero(b []byte) bool {
@@ -113,33 +128,46 @@ func (t gptTable) onePartition(kind string) (gptPartition, bool) {
 	return found[0], true
 }
 
+type osFamily string
+
+const (
+	familyDebian osFamily = "debian"
+	familyTalos  osFamily = "talos"
+)
+
 // imageLayout is what the installer needs to know about the OS image.
 type imageLayout struct {
-	Table gptTable
-	ESP   gptPartition
-	Root  gptPartition
-	// RootUUID is the root ext4 filesystem's UUID and ESPSerial the ESP's
-	// FAT volume serial, both as blkid prints them.
+	Table  gptTable
+	Family osFamily
+	ESP    gptPartition
+	Root   gptPartition
+	// RootUUID is the root filesystem's UUID and ESPSerial the ESP's FAT
+	// volume serial, both as blkid prints them. A Talos image's root is its
+	// XFS BOOT partition.
 	RootUUID  string
 	ESPSerial string
 }
 
 // readLayout finds the one ESP and the one root partition by GPT type, the
 // x86-64 root type first and a single Linux data partition otherwise, and
-// reads their filesystem identifiers.
+// reads their filesystem identifiers. An image with no such root that is
+// laid out as Talos's metal image is read as Talos.
 func readLayout(r io.ReaderAt, size int64) (imageLayout, error) {
 	table, err := readGPT(r)
 	if err != nil {
 		return imageLayout{}, err
 	}
-	layout := imageLayout{Table: table}
+	layout := imageLayout{Table: table, Family: familyDebian}
 	var ok bool
 	if layout.ESP, ok = table.onePartition(typeESP); !ok {
 		return imageLayout{}, errors.New("the image has no single EFI system partition")
 	}
 	if layout.Root, ok = table.onePartition(typeRootX86_64); !ok {
 		if layout.Root, ok = table.onePartition(typeLinuxData); !ok {
-			return imageLayout{}, errors.New("the image has no single root partition")
+			if layout.Root, ok = table.talosBoot(); !ok {
+				return imageLayout{}, errors.New("the image has no single root partition")
+			}
+			layout.Family = familyTalos
 		}
 	}
 	for _, p := range []gptPartition{layout.ESP, layout.Root} {
@@ -147,13 +175,29 @@ func readLayout(r io.ReaderAt, size int64) (imageLayout, error) {
 			return imageLayout{}, fmt.Errorf("partition %d lies outside the image", p.Number)
 		}
 	}
-	if layout.RootUUID, err = ext4UUID(r, int64(layout.Root.FirstLBA)*sectorBytes); err != nil {
+	read := ext4UUID
+	if layout.Family == familyTalos {
+		read = xfsUUID
+	}
+	if layout.RootUUID, err = read(r, int64(layout.Root.FirstLBA)*sectorBytes); err != nil {
 		return imageLayout{}, err
 	}
 	if layout.ESPSerial, err = fatSerial(r, int64(layout.ESP.FirstLBA)*sectorBytes); err != nil {
 		return imageLayout{}, err
 	}
 	return layout, nil
+}
+
+func (t gptTable) talosBoot() (gptPartition, bool) {
+	labelled := map[string][]gptPartition{}
+	for _, p := range t.Partitions {
+		labelled[p.Name] = append(labelled[p.Name], p)
+	}
+	efi, boot, meta := labelled["EFI"], labelled["BOOT"], labelled["META"]
+	if len(efi) != 1 || efi[0].Type != typeESP || len(boot) != 1 || boot[0].Type != typeLinuxData || len(meta) != 1 || meta[0].Type != typeLinuxData {
+		return gptPartition{}, false
+	}
+	return boot[0], true
 }
 
 func ext4UUID(r io.ReaderAt, offset int64) (string, error) {
@@ -165,6 +209,18 @@ func ext4UUID(r io.ReaderAt, offset int64) (string, error) {
 		return "", errors.New("the root partition is not ext4")
 	}
 	h := hex.EncodeToString(super[0x68:0x78])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32], nil
+}
+
+func xfsUUID(r io.ReaderAt, offset int64) (string, error) {
+	super := make([]byte, 48)
+	if _, err := r.ReadAt(super, offset); err != nil {
+		return "", fmt.Errorf("read the XFS superblock: %w", err)
+	}
+	if string(super[0:4]) != "XFSB" {
+		return "", errors.New("the Talos BOOT partition is not XFS")
+	}
+	h := hex.EncodeToString(super[32:48])
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32], nil
 }
 

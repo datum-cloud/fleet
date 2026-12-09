@@ -13,6 +13,15 @@ import (
 // BootLabel is the label of the UEFI boot entry the installer creates.
 const BootLabel = "Fleet Debian 12"
 
+const TalosBootLabel = "Fleet Talos"
+
+func bootLabel(family osFamily) string {
+	if family == familyTalos {
+		return TalosBootLabel
+	}
+	return BootLabel
+}
+
 // loaderCandidates are the ESP loaders, in order of preference: shim, then
 // GRUB, then the removable-media path.
 var loaderCandidates = [][]string{
@@ -127,7 +136,7 @@ func (in *Installer) createBootEntry(ctx context.Context, target disk, image sta
 		return err
 	}
 	in.bootTouched = true
-	if _, err := in.Run.Run(ctx, "efibootmgr", "--create", "--disk", target.Path(), "--part", strconv.Itoa(esp.Number), "--label", BootLabel, "--loader", loader); err != nil {
+	if _, err := in.Run.Run(ctx, "efibootmgr", "--create", "--disk", target.Path(), "--part", strconv.Itoa(esp.Number), "--label", bootLabel(image.Layout.Family), "--loader", loader); err != nil {
 		return refuse(CodeBootEntry, err)
 	}
 	after, err := in.readEFI(ctx)
@@ -151,12 +160,12 @@ func (in *Installer) createBootEntry(ctx context.Context, target disk, image sta
 	if err != nil {
 		return refuse(CodeBootEntry, err)
 	}
-	return verifyBootEntry(final, entry, esp.Unique, loader)
+	return verifyBootEntry(final, entry, esp.Unique, loader, bootLabel(image.Layout.Family))
 }
 
 // verifyBootEntry checks that entry is active, first in BootOrder, is
 // BootNext, and points at the ESP's partition GUID and the loader.
-func verifyBootEntry(state efiState, entry, espGUID, loader string) error {
+func verifyBootEntry(state efiState, entry, espGUID, loader, label string) error {
 	line := strings.ToLower(state.Entries[entry])
 	switch {
 	case !state.Active[entry]:
@@ -169,8 +178,8 @@ func verifyBootEntry(state efiState, entry, espGUID, loader string) error {
 		return refuse(CodeBootEntry, fmt.Errorf("Boot%s does not name the ESP %s: %s", entry, espGUID, state.Entries[entry]))
 	case !strings.Contains(line, strings.ToLower("file("+loader+")")):
 		return refuse(CodeBootEntry, fmt.Errorf("Boot%s does not load %s: %s", entry, loader, state.Entries[entry]))
-	case !strings.HasPrefix(line, strings.ToLower(BootLabel)):
-		return refuse(CodeBootEntry, fmt.Errorf("Boot%s is not labelled %s", entry, BootLabel))
+	case !strings.HasPrefix(line, strings.ToLower(label)):
+		return refuse(CodeBootEntry, fmt.Errorf("Boot%s is not labelled %s", entry, label))
 	}
 	return nil
 }
