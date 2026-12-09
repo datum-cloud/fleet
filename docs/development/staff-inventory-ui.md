@@ -1066,9 +1066,17 @@ provider project, same queries and 10-second refresh), matched to the Device by
 
 - **Which Devices.** A server is a Device that records a BMC endpoint
   (`spec.bmc`), which Fleet needs to discover, commission and power it, or one a
-  MachineCapacity already names. Switches, PDUs and patch panels record
-  neither and show no capacity strip. The registration form's server picker,
-  this strip and the Devices list use the same test.
+  MachineCapacity already names. A Device with neither is still a server
+  when its hardware model has a server management port (a component or
+  faceplate bank named IPMI, BMC, iDRAC, iLO or XCC; `modelHasBmcPort` in
+  `lib/device-capacity.ts`): imported models record the IPMI port long before
+  anyone records the BMC address, and staging's YUL3 GPU and CPU servers were
+  missing from the Servers page for that reason. Its first step is "Record its
+  BMC endpoint". Switches, routers, PDUs and patch panels have no such port
+  (a switch's mgmt or a router's fxp0 does not count) and show no capacity
+  strip. The registration form's server picker counts only a BMC endpoint,
+  as registration needs one; this strip, the Devices list, the Servers page
+  and the Facilities and Sites Servers column use the wider test.
 - **Sale.** Fleet's summary of the server (`ServerStatus`, read by
   `lib/server-status.ts`), the same badge as the Servers page: the stage
   (Planned … Retired), followed by the health when it is not OK ("Qualified ·

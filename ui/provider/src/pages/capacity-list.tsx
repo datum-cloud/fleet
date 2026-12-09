@@ -11,7 +11,7 @@ import { ResultNote, useResult } from '../components/result-note';
 import { useServerActions } from '../components/server-actions';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
-import { notCapacity, registrationSteps } from '../lib/device-capacity';
+import { notCapacity, serverRegistrationSteps } from '../lib/device-capacity';
 import { capacityLabel, displayLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
@@ -91,7 +91,7 @@ export default function CapacityList() {
   const projectMachines = useProjectsMachines(allocations.data ? unbound : []);
   const rows = useMemo(
     () =>
-      bound && joinServers(bound, serverDevices).map(({ device: listed, capacity }): CapacityTableRow => {
+      bound && joinServers(bound, serverDevices, placement.types).map(({ device: listed, capacity }): CapacityTableRow => {
         // A Device's summary is named after it; Fleet reports more than one sale record for it there too.
         const summary = (listed && summaryForDevice(summaryIndex, listed)) || (capacity && summaryForCapacity(summaryIndex, capacity));
         if (!capacity) return withFacets(unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel, now), listed, placement.placementOf, offerings.data, projectLabel);
@@ -115,7 +115,7 @@ export default function CapacityList() {
           usableTarget: capacity.reservedFor && capacity.location && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
         }, device, placement.placementOf, offerings.data, projectLabel);
       }),
-    [bound, serverDevices, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing, now, placement.placementOf]
+    [bound, serverDevices, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing, now, placement.placementOf, placement.types]
   );
   // Search and links from other pages narrow the list first; the view and the facets count and filter what is left.
   const query = useMemo(() => readServerQuery(params), [params]);
@@ -304,7 +304,7 @@ export default function CapacityList() {
  * row action until it is registered.
  */
 function unregisteredRow(device: Device, listed: Device[], summary: RawServerStatus | undefined, missing: MissingSummary, projectLabel: (project: string) => string, now: number): CapacityTableRow {
-  const usage = notCapacity(registrationSteps(device, listed));
+  const usage = notCapacity(serverRegistrationSteps(device, listed));
   const unknown = { state: 'Unknown' as const };
   const state = serverState(summary, { missing, projectLabel, now });
   return {

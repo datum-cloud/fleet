@@ -10,6 +10,7 @@ import { serverBadgeLabel } from '../lib/server-status';
 import type { CableEndpoint, Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { modelLabel, slotKey, type Inventory } from '../inventory';
 import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
+import { isServerDevice } from '../lib/server-page';
 import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, type Placement } from '../lib/device-placement';
 import { deviceCatalog } from '../lib/hardware-catalog';
 import { catalogLabel, manufacturerInventory } from '../lib/manufacturer-inventory';
@@ -60,8 +61,8 @@ export function directoryColumns(kind: Kind, inventory: Inventory): DirectoryCol
     case 'Device': return [...facilities, { head: 'Rack' }, { head: 'U' }, { head: 'Face' }, { head: 'Model' }, { head: 'Sale', optional: true }, { head: 'Serial', optional: true }, { head: 'Asset tag', optional: true }, { head: 'Power feed', optional: true }];
     case 'Cable': return [{ head: 'Medium' }, { head: 'A end' }, { head: 'B end' }, { head: 'Lanes', optional: true }];
     case 'PowerFeed': return [{ head: 'Location' }, { head: 'Type' }, { head: 'Voltage' }, { head: 'Breaker' }, { head: 'Capacity' }, { head: 'Load' }];
-    case 'Site': return [{ head: 'Code' }, { head: 'Facilities' }, { head: 'Racks' }, { head: 'Devices' }];
-    case 'Facility': return [{ head: 'Code' }, { head: 'Site' }, { head: 'Racks' }, { head: 'Devices' }];
+    case 'Site': return [{ head: 'Code' }, { head: 'Facilities' }, { head: 'Racks' }, { head: 'Devices' }, { head: 'Servers' }];
+    case 'Facility': return [{ head: 'Code' }, { head: 'Site' }, { head: 'Racks' }, { head: 'Devices' }, { head: 'Servers' }];
     case 'Rack': return [...facilities, { head: 'Height' }, { head: 'Devices' }, { head: 'Used' }, { head: 'Power' }, { head: 'Feeds' }];
     case 'DeviceClaim': return [...facilities, { head: 'Rack' }, { head: 'U' }, { head: 'Face' }, { head: 'Model' }, { head: 'Device' }, { head: 'State' }];
     case 'Manufacturer': return [{ head: 'Aliases', optional: true }, { head: 'Device types' }, { head: 'Devices' }];
@@ -130,6 +131,21 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
     const names = new Set(placements.filter(slot => slot.record.metadata.namespace === namespace && facilities.has(placementFacility(slot.placement, namespace, inventory) ?? '')).flatMap(slot => slot.devices.map(device => device.metadata.name)));
     return names.size;
   };
+  /**
+   * Of those, the ones that are servers, by the Servers list's own test
+   * (isServerDevice): a BMC address, a model with a server management port,
+   * or a model another server has. The rest are switches, PDUs, panels and
+   * other equipment.
+   */
+  const allDevices = inventory.issues?.Device ? [] : [...inventory.slots.flatMap(slot => slot.devices), ...inventory.unboundDevices];
+  const types = inventory.issues?.DeviceType ? undefined : inventory.physical;
+  const serversIn = (namespace: string | undefined, facilities: Set<string>) => {
+    if (inventory.issues?.Device || inventory.issues?.DeviceClaim || inventory.issues?.Rack || inventory.issues?.Facility) return undefined;
+    const servers = new Set(placements.filter(slot => slot.record.metadata.namespace === namespace && facilities.has(placementFacility(slot.placement, namespace, inventory) ?? '')).flatMap(slot => slot.devices.filter(device => isServerDevice(device, allDevices, false, types)).map(device => device.metadata.name)));
+    return servers.size;
+  };
+  const SERVERS_TITLE = 'Devices that are servers: a BMC address, or a model with a server management port (IPMI, BMC, iDRAC, iLO). The Servers tab lists these.';
+  const servers = (value: number | undefined): Cell => value === undefined ? unknown('Some placement records are unavailable') : { text: String(value), numeric: true, title: SERVERS_TITLE };
   const racksIn = (namespace: string | undefined, facilities: Set<string>) => inventory.issues?.Rack || inventory.issues?.Facility ? undefined
     : inventory.physical.filter(item => item.kind === 'Rack' && item.metadata.namespace === namespace && facilities.has(item.spec.facilityRef?.name ?? '')).length;
 
@@ -280,6 +296,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         row.cells.Facilities = count(found?.length, 'Facility records unavailable');
         row.cells.Racks = count(found && racksIn(namespace, members), 'Facility or rack records unavailable');
         row.cells.Devices = count(found && devicesIn(namespace, members), 'Some placement records are unavailable');
+        row.cells.Servers = servers(found && serversIn(namespace, members));
         if (found && found.length < refs.length) flag('unavailable', `${refs.length - found.length} facility ${refs.length - found.length === 1 ? 'membership' : 'memberships'} unresolved`);
         break;
       }
@@ -294,6 +311,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         const members = new Set([facility.metadata.name]);
         row.cells.Racks = count(racksIn(namespace, members), 'Rack records unavailable');
         row.cells.Devices = count(devicesIn(namespace, members), 'Some placement records are unavailable');
+        row.cells.Servers = servers(serversIn(namespace, members));
         break;
       }
       case 'Rack': {

@@ -125,7 +125,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
       <DevicePowerFact device={device} />
       <BmcChip device={device} />
     </dl>
-    <DeviceUsage device={device} devices={helpers.entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : [])} />
+    <DeviceUsage device={device} devices={helpers.entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : [])} types={helpers.inventory.issues?.DeviceType ? undefined : helpers.inventory.physical} />
     <TabLink tab="hardware">Installed hardware &amp; MAC addresses</TabLink>
   </>;
 

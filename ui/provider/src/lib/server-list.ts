@@ -5,12 +5,14 @@
 // twice under two names.
 //
 // Which Devices are servers is a heuristic until Devices carry a role
-// (proposal slice N9): a Device with a BMC endpoint, a Device a
-// MachineCapacity names, or a Device of the same model as one of those. The
+// (proposal slice N9, fleet#425): a Device with a BMC endpoint, a Device a
+// MachineCapacity names, a Device whose hardware model has a server
+// management port (IPMI, BMC, iDRAC, iLO), or a Device of the same model as
+// one of those. The
 // Devices list's "All servers" filter uses the same test (deviceUsage), so
 // both pages count the same servers.
 
-import type { Device } from '../../../shared/fleet-api';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import type { MachineCapacity } from '../types';
 import { isServer } from './capacity-registration';
 import { sameModelAsServer } from './device-capacity';
@@ -32,9 +34,10 @@ export interface ServerJoin<C extends Pick<MachineCapacity, 'name' | 'namespace'
 /**
  * Joins capacities to Devices. `devices` undefined means the Device list has
  * not been read (or could not be): every capacity is then its own row, and
- * nothing is said about a Device it may or may not have.
+ * nothing is said about a Device it may or may not have. `types` are the
+ * hardware models read, for the management-port test.
  */
-export function joinServers<C extends Pick<MachineCapacity, 'name' | 'namespace' | 'device'>>(capacities: C[], devices: Device[] | undefined): ServerJoin<C>[] {
+export function joinServers<C extends Pick<MachineCapacity, 'name' | 'namespace' | 'device'>>(capacities: C[], devices: Device[] | undefined, types?: readonly PhysicalRecord[]): ServerJoin<C>[] {
   if (!devices) return capacities.map((capacity) => ({ capacity }));
   const byDevice = new Map<string, C[]>();
   for (const capacity of capacities) {
@@ -46,7 +49,7 @@ export function joinServers<C extends Pick<MachineCapacity, 'name' | 'namespace'
   for (const device of devices) {
     if (device.metadata.namespace !== INVENTORY_NAMESPACE) continue;
     const named = byDevice.get(device.metadata.name) ?? [];
-    if (!isServer(device, named.length > 0) && !sameModelAsServer(device, devices)) continue;
+    if (!isServer(device, named.length > 0) && !sameModelAsServer(device, devices, types)) continue;
     const [capacity, ...extra] = named;
     for (const item of named) joined.add(item);
     rows.push({ device, ...(capacity && { capacity }), ...(extra.length && { extra }) });

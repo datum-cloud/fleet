@@ -8,7 +8,7 @@ import { CircleDashed, Info } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Link, useLocation } from 'react-router';
-import type { Device } from '../../../shared/fleet-api';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { deviceUsage, offeringsFor, useDeviceCapacity, type DeviceCapacityRead, type Usage } from '../lib/device-capacity';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { capacityHref, machineHref, offeringHref, projectHref } from '../lib/links';
@@ -106,13 +106,13 @@ function CapacityFacts({ capacity, read, base, server }: { capacity: MachineCapa
  * The capacity strip. `devices` is every listed Device, so a shared hardware
  * identity is found as the registration form finds it.
  */
-export function DeviceUsage({ device, devices }: { device: Device; devices: Device[] }) {
+export function DeviceUsage({ device, devices, types }: { device: Device; devices: Device[]; types?: readonly PhysicalRecord[] }) {
   const read = useDeviceCapacity(true);
   const { pathname } = useLocation();
   const base = pluginBase(pathname);
   const own = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name)?.[0] : undefined;
   const projectLabel = useProjectLabels([own?.reservedFor, own?.machineProject]);
-  const entry = deviceUsage(device, read, devices, { projectLabel });
+  const entry = deviceUsage(device, read, devices, { projectLabel, types });
   if (!entry) return null;
   return <dl className="inventory-fact-strip inventory-usage" aria-label="Sale" data-testid="fleet-plugin-device-usage">
     {entry.kind === 'pending' && <Fact label="Sale"><span className="inventory-muted" aria-busy="true">Checking…</span></Fact>}

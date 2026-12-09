@@ -21,8 +21,8 @@ const WORDS = SERVER_PAGE.hardware;
  * (server-list.ts), so a server reads the same on both pages. Once
  * DeviceType.spec.role lands (decision D19, revised), that role replaces it.
  */
-export function isServerDevice(device: Device, devices: Device[], namedByCapacity = false): boolean {
-  return isServer(device, namedByCapacity) || sameModelAsServer(device, devices);
+export function isServerDevice(device: Device, devices: Device[], namedByCapacity = false, types?: readonly PhysicalRecord[]): boolean {
+  return isServer(device, namedByCapacity) || sameModelAsServer(device, devices, types);
 }
 
 const STAGE_KEYS: Record<ServerStage, StageKey> = {

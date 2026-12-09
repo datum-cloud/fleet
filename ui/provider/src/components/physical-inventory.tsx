@@ -182,7 +182,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const capacity = useDeviceCapacity(section.kind === 'Device' && !inventory.issues?.Device && !unauthenticatedRead(inventory));
   const listedDevices = entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : []);
   const projectLabel = useProjectLabels([...(capacity.byDevice?.values() ?? [])].flat().flatMap(item => [item.reservedFor, item.machineProject]));
-  const usage = (device: RawDevice) => section.kind === 'Device' ? deviceUsage(device, capacity, listedDevices, { projectLabel }) : undefined;
+  const usage = (device: RawDevice) => section.kind === 'Device' ? deviceUsage(device, capacity, listedDevices, { projectLabel, types: inventory.issues?.DeviceType ? undefined : inventory.physical }) : undefined;
   const rows = directoryRows(records, inventory, telemetry, usage);
   const columns = directoryColumns(section.kind, inventory).filter(column => !column.optional || records.some(entry => { const cell = rows.get(entry)?.cells[column.head]; return cell && !cell.pending; }));
   const searchText = (entry: RecordEntry) => {
@@ -288,7 +288,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const selectedDevice = selected?.kind === 'Device' && !inventory.issues?.Device ? selected.record as RawDevice : undefined;
   const powerCount = usePowerTabCount(selectedDevice);
   // A Device that is a server gets the Server page (server-page.tsx), by the Servers list's own test.
-  const selectedServer = selectedDevice && isServerDevice(selectedDevice, listedDevices, !!capacity.byDevice?.get(selectedDevice.metadata.name)?.length) ? selectedDevice : undefined;
+  const selectedServer = selectedDevice && isServerDevice(selectedDevice, listedDevices, !!capacity.byDevice?.get(selectedDevice.metadata.name)?.length, inventory.issues?.DeviceType ? undefined : inventory.physical) ? selectedDevice : undefined;
   const serverEdit = selectedServer && isValidElement<{ editLabel?: string }>(management) ? cloneElement(management, { editLabel: SERVER_PAGE.actions.edit }) : management;
   const placementEditor = selected?.kind === 'Device' && !inventory.issues?.Device ? <DevicePlacementEdit key={`${selectedNamespace}/${selectedName}`} device={selected.record as RawDevice} locations={inventory.physical} issues={inventory.issues} /> : null;
   const navigate = useNavigate();

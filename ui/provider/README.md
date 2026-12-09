@@ -39,8 +39,15 @@ Machine reads **In use**; API phase names stay in popovers.
   settings), or a MachineCapacity no listed Device backs
   (`lib/server-list.ts`). Until Devices carry a role (proposal slice N9), "is
   a server" is a heuristic, the same one the Devices list's All servers filter
-  uses: the Device records a BMC endpoint, a MachineCapacity names it, or it
-  is the same model as a Device that records one. A server Device with no
+  uses: the Device records a BMC endpoint, a MachineCapacity names it, its
+  hardware model has a server management port (a component or faceplate bank
+  named IPMI, BMC, iDRAC, iLO or XCC, as NetBox imports record it), or it is
+  the same model as a Device that records one. A switch or router management
+  port (mgmt, fxp0) does not count. Fleet's ServerStatus projector still
+  counts only a BMC endpoint or a sale record, so a server found by its model
+  reads No summary until its BMC is recorded; fleet#425's model class
+  replaces both tests. Inventory › Facilities and Sites show a Servers count
+  beside Devices, by the same test. A server Device with no
   MachineCapacity reads **No sale record**, with its next step (Register
   server, or what blocks registration) on its Device page, and has no row
   menu. A MachineCapacity with no Device carries a **No device record** badge

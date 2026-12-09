@@ -6,7 +6,7 @@
 
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { Device } from '../../../shared/fleet-api';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { CAPACITY_TONE_BADGE, type BadgeType } from '../components/status-badge';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { type ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from './api';
@@ -199,8 +199,31 @@ export type DeviceUsage =
 /** The models of the listed Devices that have a management controller: a Device of one of them is a server too. */
 const serverModels = new WeakMap<Device[], Set<string>>();
 const modelKey = (device: Device) => device.spec.deviceTypeRef?.name ? `type:${device.spec.deviceTypeRef.name}` : `model:${device.spec.identity.manufacturer ?? ''}/${device.spec.identity.model ?? ''}`;
-/** Whether the Device is of a model another listed Device with a management controller has: a server whose BMC is not recorded yet. */
-export function sameModelAsServer(device: Device, listed: Device[]): boolean {
+
+/** A port or faceplate bank named for a server's management controller. Switch and router management ports (mgmt, fxp0) are not. */
+const BMC_PORT = /^(ipmi|bmc|idrac|ilo|xcc|imm)/i;
+
+/**
+ * Whether a hardware model carries a server management controller: a
+ * component or faceplate bank named IPMI, BMC, iDRAC, iLO or XCC. Imported
+ * models (NetBox) record the IPMI port long before anyone records the BMC
+ * address, so this is what marks a Device of that model as a server.
+ */
+export function modelHasBmcPort(model: Pick<PhysicalRecord, 'spec'> | undefined): boolean {
+  if (!model) return false;
+  return !!model.spec.componentTemplates?.some(template => BMC_PORT.test(template.name ?? '') || BMC_PORT.test(template.layout?.bank ?? ''))
+    || !!model.spec.faceplate?.banks?.some(bank => BMC_PORT.test(bank.id));
+}
+
+/**
+ * Whether the Device is a server whose BMC is not recorded yet: its model
+ * has a server management port (modelHasBmcPort, when `types` holds the
+ * hardware models read), or another listed Device of its model has a
+ * management controller recorded.
+ */
+export function sameModelAsServer(device: Device, listed: Device[], types?: readonly PhysicalRecord[]): boolean {
+  const typeName = device.spec.deviceTypeRef?.name;
+  if (typeName && types && modelHasBmcPort(types.find(type => type.kind === 'DeviceType' && type.metadata.name === typeName && type.metadata.namespace === device.metadata.namespace))) return true;
   let models = serverModels.get(listed);
   if (!models) {
     models = new Set(listed.filter(other => isServer(other)).map(modelKey));
@@ -211,15 +234,20 @@ export function sameModelAsServer(device: Device, listed: Device[]): boolean {
 
 const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet qualifies a server and checks its health through its management controller.' };
 
-export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'error' | 'pending' | 'summaries' | 'summariesMissing' | 'summariesNow'>, listed: Device[] = [], context: { projectLabel?: (project: string) => string } = {}): DeviceUsage | undefined {
+/** What stands between a server Device and registration: its BMC address first, when none is recorded, then the registration check's steps. */
+export function serverRegistrationSteps(device: Device, listed: Device[] = []): RegistrationStep[] {
+  return isServer(device) ? registrationSteps(device, listed) : [NO_BMC, ...registrationSteps(device, listed)];
+}
+
+export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'error' | 'pending' | 'summaries' | 'summariesMissing' | 'summariesNow'>, listed: Device[] = [], context: { projectLabel?: (project: string) => string; types?: readonly PhysicalRecord[] } = {}): DeviceUsage | undefined {
   const capacities = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name) ?? [] : [];
   // A Device of a server's model without a management controller recorded is a server that cannot be registered yet.
-  const noBmc = !isServer(device, capacities.length > 0) && sameModelAsServer(device, listed);
+  const noBmc = !isServer(device, capacities.length > 0) && sameModelAsServer(device, listed, context.types);
   if (!isServer(device, capacities.length > 0) && !noBmc) return undefined;
   if (read.error) return { kind: 'unreadable', ...readFailure(read.error) };
   if (!read.byDevice) return { kind: 'pending' };
   if (!capacities.length) {
-    const steps = noBmc ? [NO_BMC, ...registrationSteps(device, listed)] : registrationSteps(device, listed);
+    const steps = serverRegistrationSteps(device, listed);
     return { kind: 'none', usage: notCapacity(steps), steps };
   }
   // Admission allows one capacity per Device; Fleet's summary says when more than one names it.
