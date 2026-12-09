@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Compare two exported builds of the HTTPS boot image in OUT_DIR, as written
+# by check-image-build: image-N.digest and fs-N/<platform>/ for N in 1 and 2.
+# Fails unless both builds have the same image index digest, every platform
+# carries the same loader, each loader matches its SHA256SUMS and is an x86-64
+# EFI image, and each server binary is built for its platform. With
+# EXPECT_LOADER=sha256:<hex>, the loader must also equal that digest.
+set -euo pipefail
+out=${1:?usage: compare-image-builds OUT_DIR}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+bytes() { od -An -tx1 -j "$2" -N "$3" "$1" | tr -d ' \n'; }
+
+first=$(cat "$out/image-1.digest" 2>/dev/null || true)
+second=$(cat "$out/image-2.digest" 2>/dev/null || true)
+[[ $first == sha256:* && ${#first} == 71 ]] || fail "build 1 recorded no image digest"
+[[ $second == sha256:* && ${#second} == 71 ]] || fail "build 2 recorded no image digest"
+[ "$first" = "$second" ] || fail "image digests differ: $first $second"
+
+loader=""
+checked=0
+for n in 1 2; do
+  for platform in linux_amd64 linux_arm64; do
+    dir="$out/fs-$n/$platform"
+    [ -f "$dir/boot/ipxe.efi" ] || fail "build $n $platform has no loader"
+    got=$(sha "$dir/boot/ipxe.efi")
+    listed=$(awk '$2 == "ipxe.efi" { print $1 }' "$dir/boot/SHA256SUMS")
+    [ "$got" = "$listed" ] || fail "build $n $platform loader $got does not match its SHA256SUMS $listed"
+    [ -z "$loader" ] || [ "$loader" = "$got" ] || fail "build $n $platform loader $got differs from $loader"
+    loader=$got
+    [ "$(bytes "$dir/boot/ipxe.efi" 0 2)" = 4d5a ] || fail "build $n $platform loader is not a PE image"
+    offset=$(od -An -tu4 -j 60 -N 4 "$dir/boot/ipxe.efi" | tr -d ' ')
+    [ "$(bytes "$dir/boot/ipxe.efi" "$((offset + 4))" 2)" = 6486 ] || fail "build $n $platform loader is not x86-64"
+    [ -f "$dir/boot/TOOLCHAIN" ] && grep -qx 'x86_64-linux-gnu' "$dir/boot/TOOLCHAIN" || fail "build $n $platform loader was not built by the native x86-64 toolchain"
+    server="$dir/usr/local/bin/fleet-boot-https"
+    [ "$(bytes "$server" 0 4)" = 7f454c46 ] || fail "build $n $platform has no server binary"
+    case $platform in
+      linux_amd64) want=3e00 ;;
+      linux_arm64) want=b700 ;;
+    esac
+    [ "$(bytes "$server" 18 2)" = "$want" ] || fail "build $n $platform server is built for another machine"
+    checked=$((checked + 1))
+  done
+done
+[ "$checked" = 4 ] || fail "checked $checked platform trees, want 4"
+[ -z "${EXPECT_LOADER:-}" ] || [ "$EXPECT_LOADER" = "sha256:$loader" ] || fail "loader sha256:$loader differs from expected $EXPECT_LOADER"
+echo "image_digest=$first"
+echo "loader_sha256=sha256:$loader"
