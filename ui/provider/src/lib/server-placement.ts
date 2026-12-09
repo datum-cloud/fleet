@@ -172,9 +172,14 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
   };
   return (device, hints = {}) => {
     if (!device || device.metadata.namespace !== INVENTORY_NAMESPACE) return {};
-    const placed = device.spec.reportedPlacement;
-    const rackRecord = placed?.rackRef ? racks.get(placed.rackRef.name) : undefined;
-    const reported = placed?.facilityRef?.name ?? rackRecord?.spec.facilityRef?.name;
+    // The rack and unit are the reported ones, else the installation plan's (the elevation's planned-slot fallback).
+    const reportedPlace = device.spec.reportedPlacement;
+    const planPlace = !reportedPlace?.rackRef && device.spec.claimRef ? plans.get(device.spec.claimRef.name)?.spec.placement : undefined;
+    const placed = reportedPlace;
+    const rackRef = reportedPlace?.rackRef ?? planPlace?.rackRef;
+    const unit = reportedPlace?.rackRef ? reportedPlace.position : planPlace?.position;
+    const rackRecord = rackRef ? racks.get(rackRef.name) : undefined;
+    const reported = placed?.facilityRef?.name ?? (placed?.rackRef ? racks.get(placed.rackRef.name)?.spec.facilityRef?.name : undefined);
     const guess = reported ? undefined : inferred(device, hints);
     const facilityName = reported ?? guess?.facility;
     const facilityRecord = facilityName ? facilities.get(facilityName) : undefined;
@@ -185,8 +190,8 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
     return {
       ...(siteRecord && { site: { name: siteRecord.metadata.name, label: codeOf(siteRecord) } }),
       ...(facilityName && { facility: { name: facilityName, label: facilityRecord ? codeOf(facilityRecord) : facilityName, ...(facilityRecord?.spec.displayName && { title: facilityRecord.spec.displayName }) }, via: reported ? 'reported' as const : guess!.via }),
-      ...(placed?.rackRef && { rack: { name: placed.rackRef.name, label: (rackRecord?.spec.displayName ?? placed.rackRef.name).replace(/^Rack /, '') } }),
-      ...(placed?.position !== undefined && { position: placed.position }),
+      ...(rackRef && { rack: { name: rackRef.name, label: (rackRecord?.spec.displayName ?? rackRef.name).replace(/^Rack /, '') } }),
+      ...(rackRef && unit !== undefined && { position: unit }),
       ...(modelName && { model: { name: modelName, label: typeRecord?.spec.displayName ?? device.spec.identity.model ?? modelName } }),
     };
   };
