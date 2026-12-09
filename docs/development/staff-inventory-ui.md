@@ -1131,6 +1131,53 @@ and patch panel are not servers. `device-capacity.test.ts` and
 `device-usage.test.tsx` cover the mapping, the checklist, the strip, the column,
 the filter and the unreadable states.
 
+### Server page (implemented in the UI)
+
+A Device that is a server opens the Server page instead of the plain Device
+page (asset-clarity proposal §3 "The Server page", slice 6; Pencil frames
+"Proposal — Server detail" and "Proposal — Server page · Hardware & cabling").
+It keeps the Device page's URL (`inventory?kind=Device&record=…`). The
+proposal's own route, `/servers/<device>`, needs a new host page registration
+and is left for later. Non-server Devices keep the Device page.
+
+- **Which Devices.** The Servers list's test (`lib/server-list.ts`): a BMC
+  endpoint, a sale record naming it, or the model of such a Device
+  (`isServerDevice` in `lib/server-page.ts`). Decision D19 (revised) moves the
+  role to `DeviceType.spec.role`; that role replaces the heuristic once it lands.
+- **Header.** Stage and health badges from `ServerStatus`, then the Device
+  page's identity strip and sale strip, unchanged. Actions: **Power ▾** (the
+  existing power control as a menu of the actions the BMC offers), **Qualify**,
+  **Edit record** and **More** (Copy CLI command; Take off sale, Reserve and
+  Retire). Qualify, Take off sale, Reserve and Retire have no API yet, so they
+  are listed disabled with the slice that builds each as the reason.
+- **Lifecycle ladder.** The nine stages from `ui/shared/wording.ts`, the
+  summary's stage marked with its age. Without a summary no stage is marked.
+- **"Is it OK?"** Health, reason, running operation, the summary's age and one
+  Next step box, from `serverState` (`lib/server-status.ts`). A missing or
+  stale summary reads Unknown, and its Next step reads "Not known without a
+  current summary", never "Nothing to do".
+- **"Who's using it?"** Held by, customer (the organization part of the host's
+  "Organization / Project" label), project, Machine, allocation phase and
+  Reserved for. A missing or stale summary reads Unknown, never "No one".
+- **Tabs.** Overview (sale facts from the summary, the records behind the page,
+  a History pointer). Hardware & cabling: network uplinks (peer from Cable
+  lanes, link and speed from the BMC's NIC with the port's recorded MAC,
+  switch-port traffic from metrics), power per PSU (feed, PDU outlet, rated
+  capacity, draw from telemetry), the component picture and table, the Device
+  page's Hardware & management content, placement (the Device page's Location
+  facts), recorded firmware and Sensors "Not reported". Operations is the Device
+  page's power history. History is a placeholder until slice P5.
+- **Words.** Every Server page word is in `SERVER_PAGE` and `HOLDER_WORDS` in
+  `ui/shared/wording.ts`.
+
+The fixture preview has no metrics, so switch traffic reads "Not reported"
+there. `server-page.test.tsx` covers a healthy server, one needing action, one
+in use, one with no summary, a stale summary, the actions, the tabs and a
+non-server Device; `lib/server-page.test.ts` covers the row logic. The
+screenshot list captures `server-detail`, `server-page-healthy`,
+`server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
+and `server-page-more`.
+
 ### Names
 
 Views never show a generated resource name (`netbox-ca213d185ea9153b853f295e`,
