@@ -79,6 +79,9 @@ func TestSyntheticFlagsRequireAndScopeStaging(t *testing.T) {
 	if err := parse(t, staging...); err != nil {
 		t.Fatal(err)
 	}
+	if err := parse(t, append(staging, "--physical-site-config=route.yaml")...); !errors.Is(err, errFlags) {
+		t.Fatalf("physical route accepted synthetic decisions: %v", err)
+	}
 	// Each component authenticates as itself, the site's Devices are
 	// configuration, and the provider project is named: staging refuses to
 	// start without any of them.

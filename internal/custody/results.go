@@ -209,6 +209,17 @@ func progressRank(phase ops.Phase) int {
 // incarnation, so a Device recreated after selection is never claimed for an
 // allocation made against the earlier one.
 func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation string) error {
+	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0)
+}
+
+func (c *Coordinator) ClaimAfterWipe(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64) error {
+	if wipe == "" || fence < 1 {
+		return fmt.Errorf("%w: no verified wipe", ErrUnavailable)
+	}
+	return c.claim(ctx, deviceName, deviceUID, allocation, wipe, fence)
+}
+
+func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64) error {
 	if deviceUID == "" {
 		return fmt.Errorf("%w: the allocation names no Device incarnation", ErrUnavailable)
 	}
@@ -226,6 +237,12 @@ func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID ty
 		spec := &custody.Spec
 		if spec.Holder.Type == ops.HolderAllocation && spec.Holder.AllocationRef != nil && spec.Holder.AllocationRef.Name == allocation {
 			return errNoChange
+		}
+		if wipe != "" {
+			last := spec.LastResult
+			if last == nil || last.Kind != "DeviceWipe" || last.Name != wipe || last.Phase != ops.PhaseSucceeded || last.Fence != fence || spec.Fence != fence {
+				return fmt.Errorf("%w: the verified wipe is no longer current", ErrUnavailable)
+			}
 		}
 		switch {
 		case inventory.LifecycleOf(device) != inventory.DeviceActive:

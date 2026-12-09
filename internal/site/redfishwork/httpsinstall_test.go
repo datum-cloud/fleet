@@ -76,7 +76,8 @@ type fakeEndpoint struct {
 	reads  int
 	onRead func(read int)
 	// closeFailures is how many closes fail before one applies.
-	closeFailures int
+	closeFailures     int
+	lostDiskBootReply bool
 	// onClose runs before each close is answered.
 	onClose func()
 }
@@ -170,6 +171,9 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	}
 	e.requests[key], e.secrets[key] = request, secret
 	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, BootSecretSHA256: httpsboot.SecretSHA256(secret), FetchOpen: true, ReportOpen: true}
+	if request.RequireDiskBoot {
+		e.windows[key].ReportPhase = httpsboot.ReportPhasePending
+	}
 	if burnIn {
 		e.windows[key].Kind, e.windows[key].BurnIn = httpsboot.WindowKindBurnIn, &httpsboot.BurnInStatus{}
 	}
@@ -214,12 +218,37 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 	return copied, true, nil
 }
 
+func (e *fakeEndpoint) ConfirmDiskBoot(_ context.Context, key string, c httpsboot.DiskBootConfirmation) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.windows[key]
+	if s == nil || s.Closed || s.Installer.State != httpsboot.InstallerWritten || s.ReportPhase == "" || s.Instance != c.Instance || s.Operation != c.Operation || s.Fence != c.Fence || s.BootSecretSHA256 != c.BootSecretSHA256 {
+		return httpsboot.ErrWindowConflict
+	}
+	s.ReportPhase = httpsboot.ReportPhaseDiskBoot
+	if e.lostDiskBootReply {
+		return errors.New("confirmation response lost")
+	}
+	return nil
+}
+
 func (e *fakeEndpoint) CloseWindow(_ context.Context, key string) error {
+	return e.closeWindow(key, nil)
+}
+
+func (e *fakeEndpoint) CloseOwnedWindow(_ context.Context, key string, owner httpsboot.DiskBootConfirmation) error {
+	return e.closeWindow(key, &owner)
+}
+
+func (e *fakeEndpoint) closeWindow(key string, owner *httpsboot.DiskBootConfirmation) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.closes++
 	if e.onClose != nil {
 		e.onClose()
+	}
+	if status := e.windows[key]; owner != nil && (status == nil || owner.Operation != status.Operation || owner.Instance != status.Instance || owner.Fence != status.Fence || owner.BootSecretSHA256 != status.BootSecretSHA256) {
+		return httpsboot.ErrWindowConflict
 	}
 	if e.closeFailures > 0 {
 		e.closeFailures--
@@ -601,6 +630,111 @@ func (r *installRun) restored() bool {
 	r.bmc.diagBMC.mu.Lock()
 	defer r.bmc.diagBMC.mu.Unlock()
 	return r.bmc.enabled == "Disabled" && (r.bmc.target == "None" || r.bmc.target == "") && (string(r.bmc.uri) == `""` || string(r.bmc.uri) == "null")
+}
+
+func TestAllocationHTTPSInstall(t *testing.T) {
+	for _, scenario := range []string{"authorized", "lost-confirmation", "delayed-close", "unknown-at-close", "replaced-at-close", "legacy-closed-journal", "missing-pin", "uncorrelated", "other-allocation", "other-device", "changed-mac", "mixed-authority"} {
+		t.Run(scenario, func(t *testing.T) {
+			run := newInstallRun(t)
+			spec := run.spec
+			const allocation = "alloc-example"
+			const requestUID = "00000000-0000-4000-8000-000000000001"
+			spec.Authority = ops.Authority{AllocationRef: &ops.LocalReference{Name: allocation}}
+			spec.DeviceRef.Name = strings.TrimPrefix(device, "default/")
+			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: mac}
+			switch scenario {
+			case "missing-pin":
+				spec.HTTPSInstall = nil
+			case "other-allocation":
+				spec.Authority.AllocationRef.Name = "other"
+			case "other-device":
+				spec.DeviceRef.Name = "other"
+			case "changed-mac":
+				spec.HTTPSInstall.BootMACAddress = "02:00:00:00:ee:ee"
+			case "mixed-authority":
+				spec.Authority.ServiceRequest = &ops.ServiceRequest{Reason: "staff"}
+			}
+			run.reassign(t, spec)
+			run.work.Operation.Name = custody.InstallationName(allocation, requestUID)
+			run.work.Deadline = run.work.AdmittedAt.Add(custody.ServiceInstallationDeadline)
+			if scenario != "uncorrelated" {
+				run.work.Snapshot.Extra[custody.SnapshotInstallationUID] = requestUID
+			}
+			run.bmc.lab.operation = run.work.Key()
+			run.bmc.key = httpsboot.WindowKey(run.work.Key())
+			run.endpoint.lostDiskBootReply = scenario == "lost-confirmation"
+			if scenario == "delayed-close" {
+				run.endpoint.closeFailures = closeAttempts + 1
+			}
+			if scenario == "unknown-at-close" {
+				run.endpoint.onClose = func() { delete(run.endpoint.windows, run.bmc.key) }
+			}
+			if scenario == "replaced-at-close" {
+				run.endpoint.onClose = func() { run.endpoint.windows[run.bmc.key].Instance = "replacement" }
+			}
+			result, evidence := run.run(t)
+			if scenario == "replaced-at-close" || scenario == "unknown-at-close" {
+				if scenario == "replaced-at-close" && run.endpoint.windows[run.bmc.key].Closed {
+					t.Fatal("replacement window closed")
+				}
+				records, err := run.runner.Store.Records(installWindowRecord)
+				if err != nil || len(records) != 1 || result.Phase == ops.PhaseSucceeded {
+					t.Fatalf("unknown closure: result=%+v records=%d err=%v", result, len(records), err)
+				}
+				return
+			}
+			if scenario == "legacy-closed-journal" {
+				if result.Phase != ops.PhaseSucceeded {
+					t.Fatalf("setup: %+v", result)
+				}
+				entries, err := run.runner.Store.Journal(device)
+				if err != nil {
+					t.Fatal(err)
+				}
+				run.restartSite()
+				if err := run.runner.Store.Raise(device, run.work.Fence); err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if entry.Step == stepConfirmDiskBoot {
+						continue
+					}
+					if _, _, err := run.runner.Store.IntendWithPayload(device, entry.Fence, entry.Operation, entry.Step, entry.Payload); err != nil {
+						t.Fatal(err)
+					}
+					if err := run.runner.Store.Done(device, entry.Fence, entry.Operation, entry.Step); err != nil {
+						t.Fatal(err)
+					}
+				}
+				run.endpoint.change(run.bmc.key, func(status *httpsboot.WindowStatus) { status.ReportPhase = "" })
+				result, _ = run.run(t)
+				if result.Phase == ops.PhaseSucceeded || !strings.Contains(result.Message, "no journaled disk boot confirmation") {
+					t.Fatalf("recovered ungated installation: %+v", result)
+				}
+				return
+			}
+			if scenario == "authorized" || scenario == "delayed-close" || scenario == "lost-confirmation" {
+				if !slices.ContainsFunc(evidence.Steps, func(step ops.StepEvidence) bool { return step.Name == stepInstallClose }) {
+					t.Fatalf("no verified close in evidence: %+v", evidence.Steps)
+				}
+				if result.Phase != ops.PhaseSucceeded || evidence.FirstBoot == nil || evidence.FirstBoot.RootDiskSerial != installSerial || evidence.FirstBoot.ImageDigest != "sha256:"+installImageHex {
+					t.Fatalf("result: %+v, evidence: %+v", result, evidence)
+				}
+				run.endpoint.mu.Lock()
+				defer run.endpoint.mu.Unlock()
+				request := run.endpoint.requests[run.bmc.key]
+				if !slices.Equal(request.MACs, []string{mac}) || request.Operation != run.work.Key() || request.Fence != run.work.Fence {
+					t.Fatalf("wrong window correlation or MACs: %v %v", request.Operation, request.MACs)
+				}
+				return
+			}
+			patches, resets := run.bootRequests()
+			opens, _ := run.endpoint.counts()
+			if result.Phase != ops.PhaseFailed || len(patches)+len(resets)+len(run.enrollments())+opens != 0 {
+				t.Fatalf("result: %+v; %d patches, %d resets, %d opens", result, len(patches), len(resets), opens)
+			}
+		})
+	}
 }
 
 func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {

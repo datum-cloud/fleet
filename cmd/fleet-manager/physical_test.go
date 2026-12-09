@@ -46,20 +46,8 @@ func TestPhysicalConfigRejectsAmbiguousRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	flags := &managerFlags{}
-	if err := route.checkScope(flags, ""); err != nil {
-		t.Fatal(err)
-	}
-	flags.syntheticStaging = true
-	if err := route.checkScope(flags, "other"); err == nil {
-		t.Fatal("mixed provider scopes accepted")
-	}
-	flags.syntheticDeviceNamespace = route.DeviceNamespace
-	flags.syntheticCoordinatorCertDir = route.CoordinatorCertDir
-	flags.syntheticProjectorCertDir = route.ProjectorCertDir
-	flags.syntheticReleaseCertDir = route.ReleaseCertDir
-	if err := route.checkScope(flags, route.ProviderProject); err != nil {
-		t.Fatal(err)
+	if route.ProviderProject == "" {
+		t.Fatal("missing provider route")
 	}
 }
 

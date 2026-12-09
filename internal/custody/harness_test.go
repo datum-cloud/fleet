@@ -457,7 +457,7 @@ func (e *env) result(device string, phase ops.Phase, evidence string) error {
 
 // allocation creates a MachineCapacity for the Device and a MachineAllocation
 // naming it, as the allocator will in Increment C.
-func (e *env) allocation(device *inventory.Device, name, phase string) *metal.MachineAllocation {
+func (e *env) allocation(device *inventory.Device, name, phase string, configure ...func(*metal.MachineAllocationSpec)) *metal.MachineAllocation {
 	e.t.Helper()
 	capacityName := "capacity-" + name
 	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: capacityName, Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
@@ -486,6 +486,9 @@ func (e *env) allocation(device *inventory.Device, name, phase string) *metal.Ma
 		e.t.Fatal(err)
 	}
 	allocation.Spec.Drives = drives
+	for _, change := range configure {
+		change(&allocation.Spec)
+	}
 	e.create(allocation)
 	if phase != "" {
 		allocation.Status.Phase = phase

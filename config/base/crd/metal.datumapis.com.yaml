@@ -188,6 +188,12 @@ spec:
                 required: [name]
                 properties: {name: {type: string, minLength: 1}}
               allocationPolicy: {type: string, enum: [Enabled, Disabled], default: Disabled}
+              httpsInstall:
+                type: object
+                required: [bootInterface, targetDiskSerial]
+                properties:
+                  bootInterface: {type: string, minLength: 1, maxLength: 63}
+                  targetDiskSerial: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$'}
               cleaningPolicyRef:
                 type: object
                 required: [name]
@@ -593,6 +599,17 @@ spec:
                     capacityBytes: {type: integer, minimum: 0}
                     rule: {type: string, maxLength: 63}
               allocationOnly: {type: boolean}
+              cleanHandoff:
+                type: object
+                required: [wipe, fence]
+                properties:
+                  wipe: {type: string, minLength: 1, maxLength: 253}
+                  fence: {type: integer, format: int64, minimum: 1}
+              httpsInstall:
+                type: object
+                required: [bootMACAddress]
+                properties:
+                  bootMACAddress: {type: string, pattern: '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'}
               # Made through a reserved-only offering: until the allocation
               # holds its Device, the capacity must stay reserved for its
               # consumer; after that the capacity's reservationReleasePolicy
@@ -702,6 +719,13 @@ spec:
               message: expectedPredecessor must be None without a name or Installation with a nonempty name
             required: [machineRef, expectedPredecessor, imageRef]
             properties:
+              creator:
+                type: object
+                description: The authenticated caller that created this Installation, not the Machine creator.
+                required: [username, uid]
+                properties:
+                  username: {type: string, minLength: 1}
+                  uid: {type: string, minLength: 1}
               machineRef: {type: object, required: [name], properties: {name: {type: string}}}
               expectedPredecessor:
                 type: object
@@ -767,6 +791,12 @@ spec:
                 type: object
                 required: [family, version, architecture, firmwareModes, digest]
                 properties:
+                  httpsInstall:
+                    type: object
+                    required: [installerDigest, osReference]
+                    properties:
+                      installerDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                      osReference: {type: string, maxLength: 512, pattern: '^https://.+@sha256:[0-9a-f]{64}$'}
                   family: {type: string, minLength: 1, maxLength: 63}
                   version: {type: string, minLength: 1, maxLength: 63}
                   architecture: {type: string, minLength: 1, maxLength: 63}

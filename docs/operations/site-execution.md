@@ -127,18 +127,16 @@ startup. The `site` and `commissioning` keys of earlier versions are removed,
 so a deployed file that still carries either must drop it before the manager
 is upgraded.
 
-A manager started with a physical site config routes every Device that no
-explicit site names to the cell. The only explicit site is the simulator,
-which serves the Devices in the synthetic enrollment when synthetic staging
-is enabled. A registered Device is managed without a second enrollment. Mount the
+A manager started with a physical site config routes its Devices to the cell.
+It refuses `--synthetic-staging` even when the provider and all credentials
+match. Simulator enrollment belongs to a separate, synthetic-only manager.
+A registered Device is managed without a second enrollment. Mount the
 hub kubeconfig privately and the three separate Milo client certificate
 directories (`tls.crt`, `tls.key`). The manager's Milo project credential
 identifies the provider. Keep the normal discovery and leader-lease flags.
 The provider project lifetime is checked before each pass. This enables
 custody and capacity projection, not customer allocation or fixture
-discovery. With synthetic staging enabled, use the same provider, Device
-namespace and certificate paths: one coordinator serves both transports.
-Explicit synthetic fixtures never use the physical transport. Registration
+discovery. Synthetic fixtures never use the physical transport. Registration
 and reimport do not request work or commission capacity.
 
 For physical-only staging, add `--physical-catalog-publication` to the
@@ -150,6 +148,24 @@ projects and reports delivery in provider offering/assignment status. It does
 not install customer lifecycle handlers or the reservation reclaim controller.
 Existing ownership markers are unchanged so switching modes does not orphan
 published copies. A published class is **not** an admission or readiness signal.
+
+For a single-server customer trial, the offering selector need not identify
+one server: use a **reserved-only** offering and reserve only the intended
+capacity for the trial project. The allocator checks both the selector and
+the project reservation. Do not use an ordinary offering or change a shared
+pool label to isolate the trial. Before granting anything, run the read-only
+scope check against an empty trial project:
+
+```sh
+hack/check-install-trial-scope.sh "$PROVIDER_PROJECT" "$TRIAL_PROJECT" "$NAMESPACE" "$OFFERING" "$CAPACITY"
+```
+
+The script checks same-namespace `matchLabels` offerings and refuses selector
+expressions it cannot evaluate. It prints the target capacity UID and resource
+version; it does not reserve capacity or establish authority to write a disk.
+Re-read scope and custody before allocation. Use UID/resource-version guards
+on any reservation change. If the release policy is `Reclaim`, removing the
+reservation is not harmless cleanup: it can release a bound machine.
 
 Before a customer Machine can be installed, three separate gates remain:
 

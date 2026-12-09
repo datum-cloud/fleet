@@ -62,6 +62,16 @@ func TestTheQuotaClaimIsNamedFromTheMachineAndGrantedOnce(t *testing.T) {
 	claim.Generation = 2
 	claim.Status.ObservedGeneration = 2
 	claim.Status.Conditions = []metav1.Condition{{Type: quotav1alpha1.ResourceClaimGranted, Status: metav1.ConditionTrue}}
+	for _, evidence := range [][]quotav1alpha1.ResourceClaimAllocationStatus{nil, {{ResourceType: "wrong", Status: "Granted", AllocatedAmount: 1}}, {{ResourceType: MachineQuotaResource, Status: "Pending", AllocatedAmount: 1}}, {{ResourceType: MachineQuotaResource, Status: "Granted"}}} {
+		claim.Status.Allocations = evidence
+		if err := api.Update(ctx, claim); err != nil {
+			t.Fatal(err)
+		}
+		if name, err := quota.Acquire(ctx, machine); name != "" || !errors.Is(err, ErrQuotaUnknown) {
+			t.Fatalf("inconsistent grant %+v accepted: %q, %v", evidence, name, err)
+		}
+	}
+	claim.Status.Allocations = []quotav1alpha1.ResourceClaimAllocationStatus{{ResourceType: MachineQuotaResource, Status: "Granted", AllocatedAmount: 1}}
 	if err := api.Update(ctx, claim); err != nil {
 		t.Fatal(err)
 	}

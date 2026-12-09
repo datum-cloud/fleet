@@ -115,7 +115,7 @@ func TestMutatorRefuses(t *testing.T) {
 	noUID := actor("customer-example", "consumer-example")
 	noUID.UID = ""
 	other := request(admissionv1.Create, actor("customer-example", "consumer-example"), machine(t, nil), runtime.RawExtension{})
-	other.Resource.Resource = "installations"
+	other.Resource.Resource = "machineallocations"
 	status := request(admissionv1.Create, actor("customer-example", "consumer-example"), machine(t, nil), runtime.RawExtension{})
 	status.SubResource = "status"
 	for name, request := range map[string]admission.Request{

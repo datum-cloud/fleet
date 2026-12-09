@@ -12,6 +12,8 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -74,6 +76,113 @@ func TestServiceInstallation(t *testing.T) {
 	fresh := func() *inventory.Device {
 		n++
 		return e.verified(fmt.Sprintf("server-example-%04d", n), uid(n), fmt.Sprintf("%064x", n))
+	}
+	t.Run("allocation clean handoff covers non-target drives", func(t *testing.T) {
+		env := e.sub(t)
+		device := fresh()
+		storage := cleaning.StorageOf(device)
+		other := storage.Drives[0]
+		other.ID, other.SerialNumber = "Drive-2", "SECOND"
+		storage.Drives = append(storage.Drives, other)
+		name := "alloc-manifest"
+		spec := serviceInstallSpec(device)
+		spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
+		spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
+		env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
+			target.CleanHandoff = &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}
+			target.HTTPSInstall, target.TargetDisks = spec.HTTPSInstall, spec.TargetDisks
+			var err error
+			target.Drives, err = cleaning.Manifest(target.CleaningPolicy.Spec, storage)
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, uid(n)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n), ops.LabelDeviceUID: string(device.UID)}}, Spec: spec}
+		for scenario, change := range map[string]func(*inventory.ObservedStorage){
+			"unchanged": func(s *inventory.ObservedStorage) { slices.Reverse(s.Drives) },
+			"added": func(s *inventory.ObservedStorage) {
+				extra := other
+				extra.SerialNumber = "THIRD"
+				s.Drives = append(s.Drives, extra)
+			},
+			"replaced":         func(s *inventory.ObservedStorage) { s.Drives[1].SerialNumber = "REPLACEMENT" },
+			"missing":          func(s *inventory.ObservedStorage) { s.Drives = s.Drives[:1] },
+			"unknown":          func(s *inventory.ObservedStorage) { s.Drives[1].SerialNumber = "" },
+			"firmware changed": func(s *inventory.ObservedStorage) { s.Drives[1].Firmware = "EX2" },
+		} {
+			t.Run(scenario, func(t *testing.T) {
+				current := device.DeepCopyObject().(*inventory.Device)
+				change(cleaning.StorageOf(current))
+				for gate, refusal := range map[string]*Refusal{
+					"admission": checkAllocationHTTPSInstall(env.ctx, &Admission{Device: current, Reader: env.admin, Operation: operation}),
+					"dispatch":  env.coord.CheckHTTPSInstallDispatch(env.ctx, current, operation),
+				} {
+					if scenario == "unchanged" && refusal != nil || scenario != "unchanged" && (refusal == nil || refusal.Reason != ReasonTargetDisks) {
+						t.Errorf("%s refusal: %v", gate, refusal)
+					}
+				}
+			})
+		}
+	})
+	for _, scenario := range []string{"admitted", "wrong-disk", "wrong-mac", "inventory-drift", "no-first-boot", "wrong-first-boot"} {
+		t.Run("allocation-https/"+scenario, func(t *testing.T) {
+			env := e.sub(t)
+			device := fresh()
+			spec := serviceInstallSpec(device)
+			name := "alloc-" + scenario
+			spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
+			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
+			if scenario == "inventory-drift" {
+				spec.HTTPSInstall.BootMACAddress = "02:00:00:00:ee:ee"
+			}
+			env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
+				target.CleanHandoff = &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}
+				target.HTTPSInstall = spec.HTTPSInstall
+				target.TargetDisks = spec.TargetDisks
+			})
+			if err := env.coord.Claim(env.ctx, device.Name, device.UID, name); err != nil {
+				t.Fatal(err)
+			}
+			wantReason := ""
+			switch scenario {
+			case "wrong-disk":
+				spec.TargetDisks = []string{"serial:OTHER"}
+				wantReason = ReasonTargetDisks
+			case "wrong-mac":
+				spec.HTTPSInstall.BootMACAddress = "02:00:00:00:ee:ee"
+				wantReason = ReasonDeviceIdentityMismatch
+			case "inventory-drift":
+				wantReason = ReasonDeviceIdentityMismatch
+			}
+			request := uid(n)
+			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, request), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: spec}
+			env.create(operation)
+			env.settle(device.Name)
+			if wantReason != "" {
+				env.requirePhase(operation, ops.PhaseFailed, wantReason)
+				return
+			}
+			status := env.requirePhase(operation, ops.PhaseAdmitted, "")
+			if status.Snapshot.Extra[SnapshotInstallationUID] != request || status.Snapshot.BootMACAddress != spec.HTTPSInstall.BootMACAddress || env.custody(device.Name).Spec.Holder.Type != ops.HolderAllocation {
+				t.Fatalf("wrong authority or admission snapshot: %+v", status)
+			}
+			evidence := firstBoot(status, device)
+			evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: InstallWindowClosedStep, CompletedAt: evidence.FirstBoot.ReportedAt})
+			if scenario == "wrong-first-boot" {
+				evidence.FirstBoot.ImageDigest = imageDigest
+			} else if scenario == "no-first-boot" {
+				evidence.FirstBoot = nil
+			}
+			if err := env.result(device.Name, ops.PhaseSucceeded, encode(t, evidence)); err != nil {
+				t.Fatal(err)
+			}
+			env.settle(device.Name)
+			if scenario == "admitted" {
+				env.requirePhase(operation, ops.PhaseSucceeded, "")
+			} else {
+				env.requirePhase(operation, ops.PhaseFailed, ReasonInvalidEvidence)
+			}
+		})
 	}
 
 	t.Run("staff install a free Device by service request under a generated name", func(t *testing.T) {
@@ -525,6 +634,16 @@ func TestInstallationRowsAndDeclarations(t *testing.T) {
 	}
 	if registry.Declared("DeviceWipe", ReasonServiceInstallInputs, RaisedByCoordinator) {
 		t.Error("a wipe declares no staff installation reason")
+	}
+}
+
+func TestCustomerInstallRequiresConfirmedWindowClose(t *testing.T) {
+	operation := &ops.DeviceInstallation{Spec: ops.DeviceInstallationSpec{HTTPSInstall: &ops.HTTPSInstallInput{}}}
+	for _, step := range []ops.StepEvidence{{}, {Name: InstallWindowClosedStep}, {Name: "install-close failed; the window expires on its own", CompletedAt: metav1.Now()}} {
+		err := proveInstallation(operation, &ops.InstallationEvidence{Steps: []ops.StepEvidence{step}})
+		if err == nil || !strings.Contains(err.Error(), "confirmed install window closure") {
+			t.Fatalf("step %+v: got %v", step, err)
+		}
 	}
 }
 

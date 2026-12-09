@@ -192,6 +192,10 @@ func DeviceInstallationKind() Kind {
 				if refusal := checkServiceInstallation(ctx, admission); refusal != nil {
 					return refusal
 				}
+			} else if installation.Spec.HTTPSInstall != nil {
+				if refusal := checkAllocationHTTPSInstall(ctx, admission); refusal != nil {
+					return refusal
+				}
 			}
 			if installation.Spec.BootstrapSecretRef != nil {
 				if refusal := resolveBootstrapSecret(ctx, admission, installation); refusal != nil {
@@ -229,6 +233,9 @@ func DeviceInstallationKind() Kind {
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			extra := map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
+			if admission.Operation.(*ops.DeviceInstallation).Spec.HTTPSInstall != nil && admission.Row.Creator == CreatorMetalProvider && admission.Row.Authority == AuthorityAllocation {
+				extra[SnapshotInstallationUID] = admission.Operation.GetLabels()[ops.LabelInstallationUID]
+			}
 			// The Redfish System discovery read with the recorded UUID, as
 			// power records it, so a site needs no enrollment to find it.
 			if system := discoveredSystem(admission.Device); system != nil && system.ID != "" {

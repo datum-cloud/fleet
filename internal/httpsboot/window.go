@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -281,12 +282,13 @@ type window struct {
 	config         []byte
 	configTaken    bool
 
-	closed     bool
-	served     Served
-	installer  InstallerStatus
-	report     *ReceivedReport
-	duplicates int
-	rejected   int
+	closed      bool
+	reportPhase string
+	served      Served
+	installer   InstallerStatus
+	report      *ReceivedReport
+	duplicates  int
+	rejected    int
 
 	// kind is WindowKindInstall or WindowKindBurnIn, and image the boot
 	// image the window serves. burnIn is set for a burn-in window only.
@@ -339,7 +341,7 @@ func (i *installs) status(w *window, now time.Time) WindowStatus {
 		source = w.source.String()
 	}
 	status := WindowStatus{Instance: i.server.instance, Operation: w.operation, Fence: w.fence, BootSecretSHA256: w.bootSHA256, Source: source, FetchOpen: w.fetchOpen(now), ReportOpen: w.reportOpen(now),
-		Closed: w.closed, Served: w.served, Installer: w.installer, Report: report, Duplicates: w.duplicates, Rejected: w.rejected}
+		Closed: w.closed, ReportPhase: w.reportPhase, Served: w.served, Installer: w.installer, Report: report, Duplicates: w.duplicates, Rejected: w.rejected}
 	if w.burnIn != nil {
 		burnIn := *w.burnIn
 		if burnIn.Report != nil {
@@ -400,12 +402,29 @@ func reply(w http.ResponseWriter, code int, value any) {
 
 // serveEvidence serves the worker's window routes behind the bearer token.
 func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
+	if path, closing := strings.CutSuffix(r.URL.Path, closeOwnedSuffix); closing && r.Method == http.MethodPost {
+		if key, nested, ok := ParseEvidenceWindowPath(path); ok && !nested {
+			var owner DiskBootConfirmation
+			if err := decodeStrict(r.Body, 2048, &owner); err != nil {
+				http.Error(w, "invalid window owner", http.StatusBadRequest)
+				return
+			}
+			i.close(w, key, &owner)
+			return
+		}
+	}
+	if path, confirm := strings.CutSuffix(r.URL.Path, EvidenceDiskBootSuffix); confirm && r.Method == http.MethodPost {
+		if key, closing, ok := ParseEvidenceWindowPath(path); ok && !closing {
+			i.confirmDiskBoot(w, r, key)
+			return
+		}
+	}
 	key, closing, ok := ParseEvidenceWindowPath(r.URL.Path)
 	switch {
 	case !ok:
 		http.NotFound(w, r)
 	case closing && r.Method == http.MethodPost:
-		i.close(w, key)
+		i.close(w, key, nil)
 	case !closing && r.Method == http.MethodPut:
 		i.open(w, r, key)
 	case !closing && r.Method == http.MethodGet:
@@ -426,6 +445,23 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, key string) {
+	var confirm DiskBootConfirmation
+	if err := decodeStrict(r.Body, 2048, &confirm); err != nil {
+		http.Error(w, "invalid disk boot confirmation", http.StatusBadRequest)
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	found := i.windows[key]
+	if found == nil || !found.reportOpen(i.server.now()) || found.reportPhase == "" || found.installer.State != InstallerWritten || confirm.Instance != i.server.instance || confirm.Operation != found.operation || confirm.Fence != found.fence || confirm.BootSecretSHA256 != found.bootSHA256 {
+		http.Error(w, "disk boot confirmation does not match a live written window", http.StatusConflict)
+		return
+	}
+	found.reportPhase = ReportPhaseDiskBoot
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // lifetime refuses expiries outside what one staff installation needs, so
@@ -548,6 +584,9 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		opened.burnIn = &BurnInStatus{}
 	}
 	i.windows[key] = opened
+	if request.RequireDiskBoot {
+		opened.reportPhase = ReportPhasePending
+	}
 	i.byCapability[opened.capabilityHash] = opened
 	i.byBoot[opened.bootSHA256] = opened
 	i.evict(now)
@@ -579,10 +618,16 @@ func (i *installs) evict(now time.Time) {
 	}
 }
 
-func (i *installs) close(w http.ResponseWriter, key string) {
+func (i *installs) close(w http.ResponseWriter, key string, owner *DiskBootConfirmation) {
 	var emitted pendingEvents
 	i.mu.Lock()
-	if found := i.windows[key]; found != nil && !found.closed {
+	found := i.windows[key]
+	if (owner == nil && found != nil && found.reportPhase != "") || (owner != nil && (found == nil || owner.Instance != i.server.instance || owner.Operation != found.operation || owner.Fence != found.fence || owner.BootSecretSHA256 != found.bootSHA256)) {
+		i.mu.Unlock()
+		http.Error(w, "window ownership mismatch", http.StatusConflict)
+		return
+	}
+	if found != nil && !found.closed {
 		found.closed = true
 		i.retire(found)
 		emitted.add(map[string]string{"event": "window-closed", "window": key, "device": found.device})
@@ -862,6 +907,10 @@ func sameInstall(report InstallReport, accepted ReceivedReport) bool {
 // are counted and emitted up to MaxRejectedReports; later ones get the same
 // answer and are not counted.
 func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Addr, key string) (Delivery, bool) {
+	i.mu.Lock()
+	atStart := i.windows[key]
+	eligible := atStart != nil && atStart.reportPhase != ReportPhasePending
+	i.mu.Unlock()
 	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, max(MaxInstallReportBytes, MaxBurnInReportBytes)+1))
 	now := i.server.now()
 	var emitted pendingEvents
@@ -910,6 +959,8 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 	case !found.reportOpen(now):
 		outcome, code = ReportRejectedWindow, http.StatusForbidden
 		reject()
+	case found != atStart || !eligible:
+		outcome, code, counted = ReportPhasePending, http.StatusTooEarly, false
 	case found.kind == WindowKindBurnIn && found.burnIn.State == InstallerFailed:
 		outcome, code = ReportDuplicate, http.StatusConflict
 		found.duplicates++

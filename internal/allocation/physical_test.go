@@ -1,0 +1,144 @@
+package allocation
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/delivery"
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site"
+)
+
+type handoffSite struct {
+	delivery.Site
+	deliveries int
+}
+
+func (remote *handoffSite) Deliver(context.Context, site.Assignment, *site.Payload) error {
+	remote.deliveries++
+	return nil
+}
+
+func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
+	env := startEnv(t)
+	device := env.server(1)
+	storage := cleaning.StorageOf(device)
+	storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+	if err := env.admin.Status().Update(env.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	capacity := env.capacity(device.Name)
+	target := &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+	capacity.Spec.HTTPSInstall = target
+	if err := env.admin.Update(env.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	env.allocator.PhysicalHTTPS = true
+	if _, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) {
+		t.Fatalf("allocation without prior wipe: %v", err)
+	}
+	if state := env.custody(device.Name); state.Spec.Holder.Type != ops.HolderNone {
+		t.Fatal("failed allocation claimed custody")
+	}
+	env.allocator.PhysicalHTTPS = false
+	previous, err := env.allocator.Allocate(env.ctx, env.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.release(previous, machine(1))
+	env.allocator.PhysicalHTTPS = true
+	state := env.custody(device.Name)
+	if err := env.allocator.Custody.ClaimAfterWipe(env.ctx, device.Name, device.UID, "wrong-handoff", state.Spec.LastResult.Name, state.Spec.Fence-1); !errors.Is(err, custody.ErrUnavailable) {
+		t.Fatalf("stale wipe fence: %v", err)
+	}
+	allocation, err := env.allocator.Allocate(env.ctx, env.request(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocation.Spec.CleanHandoff == nil || allocation.Spec.CleanHandoff.Wipe != state.Spec.LastResult.Name || allocation.Spec.CleanHandoff.Fence != state.Spec.Fence || allocation.Spec.HTTPSInstall == nil || allocation.Spec.HTTPSInstall.BootMACAddress != device.Spec.Interfaces[0].MACAddress || !slices.Equal(allocation.Spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) {
+		t.Fatalf("incorrect pinned allocation: %+v", allocation.Spec)
+	}
+	request := Installation{Installation: env.installation(2, "physical-example", ""), Image: image()}
+	if _, err := env.allocator.Install(env.ctx, allocation, request); !errors.Is(err, ErrPhysicalInputs) {
+		t.Fatalf("missing artifacts: %v", err)
+	}
+	artifacts := &fleetv1.HTTPSInstallArtifacts{InstallerDigest: "sha256:" + strings.Repeat("a", 64), OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
+	request.Image.Definition.HTTPSInstall = artifacts
+	operation, err := env.allocator.Install(env.ctx, allocation, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.Spec.HTTPSInstall == nil || *operation.Spec.HTTPSInstall != *allocation.Spec.HTTPSInstall || !slices.Equal(operation.Spec.TargetDisks, allocation.Spec.TargetDisks) || operation.Spec.Image.ManifestDigest != imageDigest || operation.Spec.Image.Digest != artifacts.InstallerDigest || !slices.Equal(operation.Spec.Image.Downloads, []ops.DownloadInput{{Name: httpsboot.OSDownloadName, Reference: artifacts.OSReference}}) {
+		t.Fatalf("incorrect operation: %+v", operation.Spec)
+	}
+	artifacts.OSReference = "https://images.example/os.raw@sha256:" + strings.Repeat("c", 64)
+	if _, err := env.allocator.Install(env.ctx, allocation, request); !errors.Is(err, ErrConflict) {
+		t.Fatalf("changed download on replay: %v", err)
+	}
+	for {
+		outcome, err := env.loop.Coordinator.Reconcile(env.ctx, device.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !outcome.Changed {
+			break
+		}
+	}
+	remote := &handoffSite{Site: env.site}
+	courier := env.loop.Courier
+	courier.Sites.Sites[siteName] = remote
+	before := env.device(device.Name)
+	env.addDrive(device.Name, "disk-1")
+	var refusal *custody.Refusal
+	if err := courier.Deliver(env.ctx, device.Name); !errors.As(err, &refusal) || refusal.Reason != custody.ReasonTargetDisks || remote.deliveries != 0 {
+		t.Fatalf("dispatch after an uncleaned drive appeared: delivered=%d err=%v", remote.deliveries, err)
+	}
+	current := env.device(device.Name)
+	current.Status.Discovery = before.Status.Discovery
+	observed := current.Status.Discovery.Inventory.ObservedAt
+	current.Status.Discovery.Inventory.ObservedAt.Time = time.Now().Add(-2 * custody.DefaultDiscoveryMaxAge)
+	if err := env.admin.Status().Update(env.ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := courier.Deliver(env.ctx, device.Name); !errors.As(err, &refusal) || refusal.Reason != custody.ReasonDeviceIdentityMismatch || remote.deliveries != 0 {
+		t.Fatalf("dispatch with stale matching inventory: delivered=%d err=%v", remote.deliveries, err)
+	}
+	current.Status.Discovery.Inventory.ObservedAt = observed
+	if err := env.admin.Status().Update(env.ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := courier.Deliver(env.ctx, device.Name); err != nil || remote.deliveries != 1 {
+		t.Fatalf("dispatch with original inventory: delivered=%d err=%v", remote.deliveries, err)
+	}
+}
+
+func TestPhysicalTargetUsesNamedInterfaceAndExactCoveredSerial(t *testing.T) {
+	device := &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(200)}, Interfaces: []inventory.Interface{{Name: "other", MACAddress: "02:00:00:00:00:01"}, {Name: "uplink", MACAddress: "02-AA-BB-CC-DD-EE"}}}}
+	target := &fleetv1.HTTPSInstallTarget{BootInterface: "uplink", TargetDiskSerial: "serial-Z"}
+	drive := ops.ManifestDrive{Name: "disk-1", SerialNumber: "serial-Z", Rule: "covered", CapacityBytes: httpsboot.DefaultMinDiskBytes}
+	drives := []ops.ManifestDrive{{Name: "disk-0", SerialNumber: "serial-A"}, drive}
+	pin, err := pinPhysicalTarget(target, device, drives)
+	if err != nil || pin.BootMACAddress != "02:aa:bb:cc:dd:ee" {
+		t.Fatalf("pin=%+v err=%v", pin, err)
+	}
+	for name, invalid := range map[string][]ops.ManifestDrive{"absent": drives[:1], "duplicate": {drive, drive}, "too small": {{SerialNumber: "serial-Z", Rule: "covered", CapacityBytes: 1}}, "no cleaning rule": {{SerialNumber: "serial-Z", CapacityBytes: httpsboot.DefaultMinDiskBytes}}} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := pinPhysicalTarget(target, device, invalid); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+	device.Spec.Interfaces[0].MACAddress = pin.BootMACAddress
+	if _, err := pinPhysicalTarget(target, device, drives); err == nil {
+		t.Fatal("accepted shared MAC")
+	}
+}

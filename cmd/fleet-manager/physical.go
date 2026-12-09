@@ -67,10 +67,3 @@ func (config *physicalSite) attach(sites *delivery.Sites, bootstrapPayloads bool
 	return sites.AttachDefault(config.Cell, &coordination.Hub{API: api, Namespace: "fleet-coordination", Cell: config.Cell, ProviderProject: config.ProviderProject,
 		BootstrapPayloads: bootstrapPayloads})
 }
-
-func (config *physicalSite) checkScope(flags *managerFlags, provider string) error {
-	if flags.syntheticStaging && (provider != config.ProviderProject || flags.syntheticDeviceNamespace != config.DeviceNamespace || flags.syntheticCoordinatorCertDir != config.CoordinatorCertDir || flags.syntheticProjectorCertDir != config.ProjectorCertDir || flags.syntheticReleaseCertDir != config.ReleaseCertDir) {
-		return errors.New("mixed routes require one provider project, Device namespace and set of coordinator, release and projector identities")
-	}
-	return nil
-}

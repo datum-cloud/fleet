@@ -245,6 +245,7 @@ type DeviceInstallation struct {
 }
 
 type DeviceInstallationSpec struct {
+	HTTPSInstall      *HTTPSInstallInput `json:"httpsInstall,omitempty"`
 	OperationEnvelope `json:",inline"`
 	// The Installation this fulfills is in the name, which hashes the
 	// Installation's UID, so a retried create collides and a same-name
@@ -267,6 +268,10 @@ type DeviceInstallationSpec struct {
 	// requires it; the schema leaves it optional so installations stored
 	// before it existed stay valid.
 	Delivery DeliveryInput `json:"delivery"`
+}
+
+type HTTPSInstallInput struct {
+	BootMACAddress string `json:"bootMACAddress"`
 }
 
 // DeliveryMethod is how an operation's boot image reaches the server.
@@ -344,8 +349,9 @@ type BootNetworkInput struct {
 }
 
 type ImageInput struct {
-	Name   string `json:"name"`
-	Digest string `json:"digest"`
+	ManifestDigest string `json:"manifestDigest,omitempty"`
+	Name           string `json:"name"`
+	Digest         string `json:"digest"`
 	// FirmwareModes are the image's firmware modes. The worker reads the
 	// server's mode again before it sends anything.
 	FirmwareModes []string `json:"firmwareModes,omitempty"`

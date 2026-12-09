@@ -19,6 +19,7 @@ import (
 	"go.datum.net/fleet/internal/projectdiscovery"
 	"go.datum.net/fleet/internal/registration"
 	resourcemanager "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
+	services "go.miloapis.com/service-catalog/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
@@ -57,7 +58,7 @@ func run(ctx context.Context, configFile, providers, powerWriter, cert, key, cli
 		return err
 	}
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme, resourcemanager.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme, resourcemanager.AddToScheme, services.AddToScheme} {
 		if err := add(scheme); err != nil {
 			return err
 		}

@@ -67,6 +67,9 @@ const (
 	// EvidenceWindowCloseSuffix follows EvidenceWindowsPrefix<key>. POST
 	// closes the window; closing a closed or unknown window succeeds.
 	EvidenceWindowCloseSuffix = "/close"
+	EvidenceDiskBootSuffix    = "/disk-boot"
+	ReportPhasePending        = "awaiting-disk-boot"
+	ReportPhaseDiskBoot       = "disk-boot-observed"
 )
 
 // Kernel command line keys the next script sets and the installer's /init
@@ -187,6 +190,7 @@ const BootstrapMismatchMessage = "the window config's bootstrap data does not ma
 // WindowAPI is the worker's view of the endpoint's evidence port. The
 // endpoint's EvidenceClient implements it; worker tests fake it.
 type WindowAPI interface {
+	ConfirmDiskBoot(ctx context.Context, key string, confirmation DiskBootConfirmation) error
 	// OpenWindow PUTs request at EvidenceWindowsPrefix+key and returns the
 	// window's status and boot secret. Repeating the identical request
 	// returns the same window. key must be WindowKey(request.Operation).
@@ -196,10 +200,12 @@ type WindowAPI interface {
 	// CloseWindow POSTs the close. It succeeds for a closed or unknown
 	// window.
 	CloseWindow(ctx context.Context, key string) error
+	CloseOwnedWindow(ctx context.Context, key string, owner DiskBootConfirmation) error
 }
 
 // OpenRequest is the worker's request to open one operation's window.
 type OpenRequest struct {
+	RequireDiskBoot bool `json:"requireDiskBoot,omitempty"`
 	// Device is the Device as "<namespace>/<name>".
 	Device string `json:"device"`
 	// Operation is custody.OperationKey for the admitted operation and its
@@ -341,9 +347,18 @@ type Served struct {
 	Config  bool `json:"config"`
 }
 
+// DiskBootConfirmation identifies the window the worker actually armed.
+type DiskBootConfirmation struct {
+	Instance         string `json:"instance"`
+	Operation        string `json:"operation"`
+	Fence            int64  `json:"fence"`
+	BootSecretSHA256 string `json:"bootSecretSHA256"`
+}
+
 // WindowStatus is the endpoint's answer about one window. It never carries
 // the capability, the token or the config.
 type WindowStatus struct {
+	ReportPhase string `json:"reportPhase,omitempty"`
 	// Instance changes on every endpoint start. A different instance than
 	// the one the window was opened on means the window's state was lost.
 	Instance  string `json:"instance"`
@@ -949,6 +964,9 @@ func (r OpenRequest) Validate(key string) error {
 	}
 	switch r.kind() {
 	case WindowKindBurnIn:
+		if r.RequireDiskBoot {
+			return errors.New("httpsboot: burn-in windows do not boot the installed disk")
+		}
 		return r.validateBurnIn(key)
 	case WindowKindInstall:
 	default:
