@@ -49,6 +49,12 @@ jobs:
           cache-dependency-path: ui/${{ matrix.plugin }}/pnpm-lock.yaml
 
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      # The shared wording test in ui/provider renders the consumer plugin's
+      # status component too, so the provider's typecheck needs the
+      # consumer's packages. Its vitest config dedupes React and datum-ui to
+      # the provider's copies at run time.
+      - if: matrix.plugin == 'provider'
+        run: pnpm --dir ../consumer install --frozen-lockfile --ignore-scripts
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build

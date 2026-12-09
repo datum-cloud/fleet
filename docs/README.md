@@ -9,8 +9,8 @@ recover after failures.
 
 The customer-facing machine service is **Bare Metal**, with alpha APIs at
 `metal.datumapis.com`. Fleet's physical infrastructure APIs use
-`fleet.datumapis.com`; the intended internal execution handoff uses
-`coordination.fleet.datumapis.com`. See the
+`fleet.datumapis.com`; the internal execution handoff between
+management and cells uses `coordination.fleet.datumapis.com`. See the
 [API boundaries](architecture/README.md#api-boundaries) for resource ownership and the
 implementation status of each group.
 
@@ -74,6 +74,10 @@ Each topic folder has a `README.md` entry point:
 | [Enhancements](enhancements/machine-lifecycle/README.md) | Focused machine lifecycle contracts and acceptance requirements |
 | [Device operations](enhancements/device-operations/README.md) | Proposed custody and operations for every physical action on a server |
 | [Device cleaning](enhancements/device-cleaning/README.md) | Proposed cleaning policy and evidence for reusing a server |
+| [OS images and bootstrap data](enhancements/machine-images/README.md) | Proposed image catalog and sealed bootstrap data for installs |
+| [Boot delivery](enhancements/boot-delivery/README.md) | Proposed network boot and virtual media behind one install contract |
+| [Capacity supply](enhancements/capacity-supply/README.md) | Proposed provider view of available machines, and offer, withdraw and supply hold actions |
+| [BMC hardware telemetry](enhancements/hardware-telemetry/README.md) | Proposed operator and tenant hardware metrics from server BMCs |
 | [Proposals](proposals/fleet-management/README.md) | Broader service proposals, examples, diagrams, and provenance |
 
 ## Read implementation and design separately

@@ -12,6 +12,7 @@ export function ConfirmDeleteDialog({
   description,
   confirmLabel = 'Delete',
   confirmValue = 'DELETE',
+  confirmType = 'danger',
   onConfirm,
 }: {
   trigger?: React.ReactNode;
@@ -22,6 +23,8 @@ export function ConfirmDeleteDialog({
   confirmLabel?: string;
   /** What the user must type to enable the confirm button. */
   confirmValue?: string;
+  /** The confirm button's colour: danger for destructive actions, primary otherwise. */
+  confirmType?: 'danger' | 'primary';
   onConfirm: () => Promise<void>;
 }) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -70,7 +73,7 @@ export function ConfirmDeleteDialog({
               id={inputId}
               type="text"
               autoComplete="off"
-              placeholder="Type in here..."
+              placeholder={confirmValue}
               value={confirmText}
               onChange={(e) => setConfirmText(e.target.value)}
               onKeyDown={(e) => {
@@ -89,7 +92,7 @@ export function ConfirmDeleteDialog({
             Cancel
           </Button>
           <Button
-            type="danger"
+            type={confirmType}
             theme="solid"
             htmlType="button"
             disabled={!canSubmit}

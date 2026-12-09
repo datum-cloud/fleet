@@ -1,0 +1,18 @@
+# The lab BMC's Service. The BMC itself is a container of the site Pod (see
+# kustomization.yaml): the unmodified DMTF Redfish Interface Emulator 1.2.2
+# with the lab-only adapter (hack/redfish-lab), from a digest-pinned image.
+# It is the only Redfish endpoint and, besides the runtime, the only holder
+# of the libvirt socket. It serves Redfish over TLS with a key the harness
+# generates per run; the site process reaches it only over a connection
+# pinned to that key, with each Device's own synthetic credential.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fleet-site-bmc
+  namespace: fleet-site
+spec:
+  type: ClusterIP
+  clusterIP: "${FLEET_BMC_SERVICE_IP}"
+  selector: {app.kubernetes.io/name: fleet-site}
+  ports:
+    - {name: redfish, port: 8443, targetPort: 8443, protocol: TCP}

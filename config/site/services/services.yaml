@@ -1,0 +1,171 @@
+# The site for one selected local cell, owned directly by the cell's Flux
+# (Kustomization fleet-site-services, scoped identity). Values come from the
+# environment's fleet-environment ConfigMap through postBuild substitution.
+#
+# The site is one Pod. Its site container is the cell's one site process, a
+# controller manager: it keeps the site store in memory, watches the cell's
+# handoffs, runs every delivered assignment, reports fences and results on
+# the handoffs and serves network boots. The runtime
+# container is the hypervisor. They share files through scratch volumes that
+# last as long as the Pod; the site claims no volume.
+#
+# A restart forgets the site store. An assignment the coordinator still
+# delivers then runs again from its first step. Replacing the Pod also stops
+# every guest and discards its disk.
+#
+# The boot Service has a fixed ClusterIP from the cluster's static Service range,
+# so Flux recreating it after deletion yields the same boot origin that the
+# runtime and the site process were configured with.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fleet-site-boot
+  namespace: fleet-site
+spec:
+  type: ClusterIP
+  clusterIP: "${FLEET_BOOT_SERVICE_IP}"
+  selector: {app.kubernetes.io/name: fleet-site}
+  ports:
+    - {name: http, port: 8080, targetPort: 8080, protocol: TCP}
+---
+# The site enrollment's boot delivery declaration: the methods this site
+# offers, in its order of preference. The site process publishes it on every
+# report handoff; the coordinator and the Metal provider read it there and
+# keep no copy. The environment gives the JSON list base64-encoded, because
+# Flux's substitution would drop the quotes around JSON text; the mounted
+# file holds the JSON.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fleet-site-delivery
+  namespace: fleet-site
+binaryData:
+  methods: ${FLEET_SITE_DELIVERY_METHODS}
+  # Whether the site process starts delivered assignments. It watches the
+  # mounted file, so a change takes effect without a restart, once the
+  # kubelet refreshes the volume. It is false only while the
+  # acceptance proves delivery before any effect can start.
+  dispatch: ${FLEET_SITE_DISPATCH}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-site
+  namespace: fleet-site
+  annotations:
+    fleet.datumapis.com/source-marker: "${FLEET_SOURCE_MARKER}"
+spec:
+  replicas: 1
+  # One site process per cell: the old Pod stops before the new one starts.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: fleet-site}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: fleet-site}
+    spec:
+      serviceAccountName: fleet-site
+      # Only the site container holds the API token, through the projected
+      # volume below.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: site
+          image: "${FLEET_SITE_IMAGE}"
+          imagePullPolicy: IfNotPresent
+          command: [fleet-multiplane, site, --cell, "${FLEET_CELL}", --delivery-methods, /etc/fleet-site-delivery/methods, --dispatch-file, /etc/fleet-site-delivery/dispatch]
+          env:
+            - {name: FLEET_LOCAL_VM_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}
+            # The site's enrollment of the Devices it serves.
+            - name: FLEET_SITE_ENROLLMENT
+              valueFrom:
+                configMapKeyRef: {name: fleet-site-enrollment, key: enrollment.json}
+            - {name: FLEET_BOOT_ORIGIN, value: "http://${FLEET_BOOT_SERVICE_IP}:8080"}
+            - {name: FLEET_BOOT_EVIDENCE, value: /var/lib/fleet-boot}
+            - {name: FLEET_LIBVIRT_URI, value: "qemu:///system?socket=/run/fleet-libvirt/libvirt-sock"}
+            - {name: HOME, value: /tmp}
+            # Lab-only fault hook: while this file exists the site withholds
+            # every boot, and stays Ready. The deadline scenario arms it
+            # with `fleet-multiplane boot-withhold`.
+            - {name: FLEET_LAB_BOOT_WITHHOLD, value: /var/lib/fleet-boot/lab-withhold}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 8082}
+            - {name: probes, containerPort: 8083}
+          # The manager answers its probes only once the site has its
+          # configuration, which a local VM site gets from the runtime
+          # container, so startup is given six minutes.
+          startupProbe:
+            httpGet: {path: /healthz, port: probes}
+            periodSeconds: 5
+            failureThreshold: 72
+          livenessProbe:
+            httpGet: {path: /healthz, port: probes}
+            periodSeconds: 10
+          # Ready once the site holds its cell's handoffs.
+          readinessProbe:
+            httpGet: {path: /readyz, port: probes}
+            periodSeconds: 5
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: vm, mountPath: /var/lib/fleet-local}
+            - {name: boot-evidence, mountPath: /var/lib/fleet-boot}
+            - {name: libvirt-socket, mountPath: /run/fleet-libvirt}
+            - {name: delivery, mountPath: /etc/fleet-site-delivery, readOnly: true}
+            - {name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+        # Hypervisor and provisioning bridge. Only this container is
+        # privileged.
+        - name: libvirt
+          image: "${FLEET_SITE_IMAGE}"
+          imagePullPolicy: IfNotPresent
+          command: [/usr/local/bin/fleet-site-runtime]
+          env:
+            - {name: FLEET_LOCAL_VM_ACCEL, value: "${FLEET_LOCAL_VM_ACCEL}"}
+            - {name: FLEET_BOOT_IP, value: "${FLEET_BOOT_SERVICE_IP}"}
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          resources:
+            requests: {cpu: 500m, memory: 2560Mi}
+            limits: {memory: 3Gi}
+          readinessProbe:
+            exec:
+              command: [virsh, --connect, "qemu:///system?socket=/run/fleet-libvirt/libvirt-sock", list, --name]
+            periodSeconds: 5
+            timeoutSeconds: 10
+          volumeMounts:
+            - {name: vm, mountPath: /var/lib/fleet-local}
+            - {name: libvirt-socket, mountPath: /run/fleet-libvirt}
+      volumes:
+        # Guest disks, which the site process creates and the hypervisor
+        # opens.
+        - name: vm
+          emptyDir: {}
+        # What the boot listener served, as evidence for the lab.
+        - name: boot-evidence
+          emptyDir: {}
+        - name: libvirt-socket
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: delivery
+          configMap: {name: fleet-site-delivery}
+        - name: api-token
+          projected:
+            defaultMode: 0400
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items:
+                    - {path: namespace, fieldRef: {fieldPath: metadata.namespace}}

@@ -2,19 +2,15 @@ package manager
 
 import (
 	"context"
-	"errors"
 	"sync"
 )
 
-var ErrDeadlineAuthority = errors.New("projector cannot own evidence deadlines")
-
 // LifecycleOwner serializes coordinator and projector work for one exact
-// ProjectRequest across direct, dependency-route, and deadline controllers.
-// The coordinator always runs first and is the only deadline authority.
+// ProjectRequest across the direct and dependency-route controllers. The
+// coordinator always runs first.
 type LifecycleOwner struct {
 	coordinator Handler
 	projector   Handler
-	deadlines   *DeadlineScheduler
 
 	mu    sync.Mutex
 	locks map[ProjectRequest]*requestLock
@@ -25,8 +21,8 @@ type requestLock struct {
 	refs int
 }
 
-func NewLifecycleOwner(coordinator, projector Handler, deadlines *DeadlineScheduler) *LifecycleOwner {
-	return &LifecycleOwner{coordinator: coordinator, projector: projector, deadlines: deadlines, locks: map[ProjectRequest]*requestLock{}}
+func NewLifecycleOwner(coordinator, projector Handler) *LifecycleOwner {
+	return &LifecycleOwner{coordinator: coordinator, projector: projector, locks: map[ProjectRequest]*requestLock{}}
 }
 
 func (o *LifecycleOwner) ReconcileEvent(ctx context.Context, request ProjectRequest) Outcome {
@@ -43,17 +39,7 @@ func (o *LifecycleOwner) ReconcileEvent(ctx context.Context, request ProjectRequ
 	if coordinator.RetryError != nil {
 		return coordinator
 	}
-	projector := o.projector.ReconcileEvent(ctx, request)
-	if projector.RetryError != nil {
-		return projector
-	}
-	if projector.Deadline.Mode != DeadlineUnchanged {
-		return Outcome{RetryError: ErrDeadlineAuthority}
-	}
-	if err := o.applyDeadline(request, coordinator.Deadline); err != nil {
-		return Outcome{RetryError: err}
-	}
-	return Outcome{}
+	return o.projector.ReconcileEvent(ctx, request)
 }
 
 func (o *LifecycleOwner) acquire(ctx context.Context, request ProjectRequest) (*requestLock, bool) {
@@ -88,23 +74,4 @@ func (o *LifecycleOwner) release(request ProjectRequest, lock *requestLock) {
 		delete(o.locks, request)
 	}
 	o.mu.Unlock()
-}
-
-func (o *LifecycleOwner) applyDeadline(request ProjectRequest, directive DeadlineDirective) error {
-	switch directive.Mode {
-	case DeadlineUnchanged:
-		return nil
-	case DeadlineSchedule:
-		if directive.At.IsZero() || o.deadlines == nil {
-			return ErrEventWiringUnavailable
-		}
-		return o.deadlines.Schedule(request, directive.At)
-	case DeadlineCancel:
-		if o.deadlines == nil {
-			return ErrEventWiringUnavailable
-		}
-		return o.deadlines.Cancel(request)
-	default:
-		return ErrEventWiringUnavailable
-	}
 }

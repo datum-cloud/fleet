@@ -1,0 +1,189 @@
+# HTTPS OS installer
+
+The installer is what a server runs after it HTTPS-boots for a staff
+`DeviceInstallation`. It writes one pinned Debian 12 image to the one NVMe
+disk the install names, and the install succeeds only when that Debian
+reports its first boot. The contract it implements is
+[docs/development/https-install-contract.md](../../docs/development/https-install-contract.md).
+
+## The pinned OS
+
+[`build/installer/debian-image.pin`](../../build/installer/debian-image.pin)
+records the image an install names in its `os` download:
+
+| Field | Value |
+|---|---|
+| Image | `debian-12-generic-amd64-20261130-2678.raw`, the official `generic` image (`genericcloud` lacks physical NIC drivers) |
+| URL | `https://cloud.debian.org/images/cloud/bookworm/20261130-2678/debian-12-generic-amd64-20261130-2678.raw` |
+| Size | 3221225472 bytes (3 GiB) |
+| sha256 | `9f2f31e0e9db934a7dc89b182ea93e949f72146d0432454c00b8f6f4cd55b738` |
+| sha512 | equal to Debian's published `SHA512SUMS` entry |
+
+The `DeviceInstallation` download reference is the pin's `reference` line:
+
+```
+https://cloud.debian.org/images/cloud/bookworm/20261130-2678/debian-12-generic-amd64-20261130-2678.raw@sha256:9f2f31e0e9db934a7dc89b182ea93e949f72146d0432454c00b8f6f4cd55b738
+```
+
+Debian publishes only sha512, so `pin-debian-image` streams the whole image
+once, computes both digests without storing it, and fails unless the sha512
+equals Debian's. `pin-debian-image --check` re-reads Debian's
+`SHA512SUMS` and the image size without downloading the image.
+
+```sh
+hack/installer/pin-debian-image 20261130-2678   # re-pin; writes the pin file
+hack/installer/pin-debian-image --check         # confirm Debian still publishes it
+```
+
+## The installer artifacts
+
+The `fleet-boot-https` image carries the installer under `/boot/installer/`:
+
+| File | What |
+|---|---|
+| `vmlinuz` | The Debian bookworm `linux-image-amd64` kernel, an EFI stub iPXE boots |
+| `installer.cpio.gz` | The initramfs: a small Debian root with the kernel's modules (graphics, sound, media, wireless and Bluetooth removed), `/init`, `fleet-install`, and the boot root at `/etc/fleet-install/boot-root.pem` |
+| `SHA256SUMS` | `sha256sum installer.cpio.gz vmlinuz`, two lines in that order |
+
+The installer digest a window and the endpoint name is
+`sha256:<sha256 of SHA256SUMS>`. Every file in the archive carries a fixed
+time and the packages come from a fixed Debian snapshot, so a rebuild gives
+the same `SHA256SUMS`.
+
+```sh
+hack/boot-https/fixture-root /tmp/root.pem
+hack/installer/build-installer /tmp/root.pem /tmp/installer   # builds twice, compares, prints the digest
+```
+
+## What the installer does
+
+`/init` loads every driver the hardware asks for, brings up only the NIC
+whose permanent MAC is `fleet.mac`, takes a DHCP lease, and runs
+`fleet-install run`. `udhcpc` stays in the background and renews the lease
+for the whole install. Its hook keeps the first address and route, since
+the endpoint pins the window to that source; a renewal only refreshes the
+resolvers, and never to an empty list. A lease that is lost, or renewed to
+another address, is marked in `/run/fleet-dhcp/lost` with the address left
+in place, and `fleet-install` refuses with `dhcp-lease-lost` before the
+download, before each resume, and before the write.
+`hack/installer/test-udhcpc-hook` tests the hook.
+
+In order, and before anything is written:
+
+1. Fetch `config.json` once, trusting only the baked boot root, and decode
+   it strictly. Post `started`. Every status goes out under the baked root.
+2. Refuse unless the config's `trustPEM` is the baked root. A config cannot
+   widen what the installer or the installed OS trusts.
+3. Refuse unless DMI `product_uuid`, lowercased, equals `systemUUID`.
+4. Refuse unless it booted in UEFI mode and `efibootmgr` can read NVRAM.
+5. Refuse unless exactly one NVMe namespace has the serial, it is writable,
+   it has 512-byte logical blocks (a namespace formatted with 4K blocks is
+   refused by design), `lsblk` shows nothing mounted, swapped or stacked on
+   it, no member signature is on it (step 7), and it holds at least
+   `minBytes`.
+6. Refuse unless the server has the image's size plus 512 MiB of available
+   memory and the image fits the disk. Download the image into a tmpfs
+   sized for it, from the public mirror with the system CA bundle and no
+   transfer compression, and refuse unless its sha256 equals the digest.
+   An image host that is a name is refused with `image-dns-no-resolver`
+   before any request when `/etc/resolv.conf` lists no nameserver. A
+   transient failure of the first request, including a mirror that sends
+   no headers for 60 seconds, is tried again, and a body cut
+   short or silent for 60 seconds is resumed with `Range` from the URL the
+   first request ended at, up to 8 requests in all, 2 to 30 seconds apart,
+   inside the 30-minute download budget; see
+   [installer failure codes](../../docs/operations/https-install.md#installer-failure-codes).
+7. Refuse if the target or one of its partitions is a member of something
+   larger (any `*_member` type such as `LVM2_member`, `linux_raid_member`,
+   `zfs_member`, `isw_raid_member`, `ddf_raid_member`, and
+   `ceph_bluestore`, `crypto_LUKS`, `bcache`, `drbd`, `vdo`, `stratis`,
+   `BitLocker`). Nothing in the installer activates LVM, RAID or ZFS, so
+   lsblk alone would show such a disk idle. A plain filesystem or swap, such
+   as a previous OS install, is overwritten.
+
+   The whole disk and each partition sysfs lists are probed one by one
+   with `wipefs --no-act`, which lists every signature, and `blkid -p`. A
+   scan of all devices is not enough: blkid's scan skips a whole disk that
+   has partitions, so it never sees metadata kept at the end of such a
+   disk (md 0.90 and 1.0, Intel and DDF firmware RAID). `blkid -p` exits 2
+   both for no signature and for a device it cannot open, so 2 counts as
+   clean only when the device node exists, wipefs read it, and blkid
+   printed nothing. Exit 8 (signatures that contradict each other) refuses
+   with `target-signature-ambiguous`; any other failure, or exit 0 with no
+   values, refuses with `target-signature-unreadable`.
+
+   A btrfs or bcachefs filesystem spanning several devices is a plain
+   filesystem type to blkid, with the same `UUID` on every device (each
+   has its own `UUID_SUB`). So the target is also refused with
+   `target-disk-member` when a filesystem `UUID` on the whole disk or any
+   partition also appears on a device that is not the target or one of
+   its partitions. This runs before the download and again before the
+   write. A single-device btrfs on the target is overwritten.
+8. Refuse if a partition on another disk carries the image's root or ESP
+   filesystem UUID or one of its partition GUIDs. The image's fstab and
+   GRUB find root and ESP by partition GUID. The image's disk GUID is
+   caught only on another disk with no partitions: blkid's scan prints no
+   whole-disk record for a partitioned disk, so a partitioned disk with
+   the same disk GUID is not seen.
+
+   The two checks split by where the shared identifier is. A filesystem
+   UUID on both the target and another device is `target-disk-member`,
+   even when it is the image's own UUID, as when both disks hold a copy of
+   this image. An image identifier on another device that the target does
+   not carry is `fs-uuid-collision` or `part-uuid-collision`.
+9. Select the disk again and refuse if anything about it changed.
+
+Then it opens the disk exclusively and refuses unless the opened device
+number and size are the ones checked. It writes the verified copy,
+flushes it, reads it back and compares the digest, and re-reads the
+partition table. Before each later step that names the disk or a
+partition (`sgdisk -e`, mounting the root, mounting the ESP), it checks
+sysfs still shows the same disk. It seeds NoCloud and the first-boot report
+on the root partition, creates a UEFI boot entry for the ESP's shim (then
+GRUB, then `\EFI\BOOT\BOOTX64.EFI`) first in BootOrder with BootNext, and
+checks both. It posts `written`, each try bounded to 15 seconds and
+retried with backoff from 2 to 30 seconds, for at most 5 minutes in all,
+and powers off. `started` and `failed` get five 15-second tries 3 seconds
+apart, at most 90 seconds.
+
+The endpoint keeps `written` and `failed` final: an identical repeat is
+answered 204, any other post 409, and every post 409 once the installed
+OS has reported. So a `written` whose answer was lost is retried and
+taken; it never meets a 409 for the `written` the endpoint already holds.
+A 409 to `written` means the window already holds `failed`, which this
+run never posts before `written`, or the installed OS's report was
+accepted. The installer then leaves the disk as written, does not power
+off, and halts with `written-conflict`, which it never posts: a disk
+whose report was accepted holds a working install and is never disarmed.
+
+Any refusal posts `failed` with its code and halts with the reason on the
+console. Each code is either before the write or after it may have begun,
+never both. A failure once the report token may be on the disk first
+disarms the disk. It deletes the boot entry it created and clears the
+BootNext it set, which needs no disk device. It then removes the token
+and the unit's link from the mounted root, and if that cannot be
+confirmed it zeroes the first MiB of the root and ESP partitions, so
+nothing on the disk can boot and report. If the disk steps cannot run, for
+example because the namespace re-enumerated after seeding, the halt
+message says the disk may still be armed, and whether its boot entry and
+BootNext were removed. It does the same when the endpoint never takes
+`written` for any reason but a 409 (no answer within 5 minutes, or the
+window closed), and halts
+with `written-unreachable`, which it never posts. A finished, correct
+install is disarmed then too. The endpoint never learned the disk was
+written, so the operation ends as a failure; a disk left armed could
+later boot and report into a window already judged failed, a success no
+one confirmed. Disarming fails closed: the server is reinstalled, and the
+endpoint never records a success it was not told about. No report can be
+accepted for that disk while the installer runs, since the token is only
+on that disk and the server is running the installer.
+
+## The first-boot report
+
+The installed Debian runs `fleet-first-boot-report` with its own
+`python3` once the network is online. It measures the system UUID, the
+serial of the disk holding `/` (from sysfs, the same source the installer
+matched), the boot mode and the boot ID, and posts them with the token,
+trusting only the boot root. It retries every 15 seconds for at most 30
+minutes, stops on 200 or 409, and then deletes `/etc/fleet/report.json`, so
+it never runs again.

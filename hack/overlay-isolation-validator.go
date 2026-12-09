@@ -476,6 +476,13 @@ func rbacSignature(object *unstructured.Unstructured) [32]byte {
 	switch object.GetKind() {
 	case "Role", "ClusterRole":
 		records = append(records, canonicalPermissions(object)...)
+		// An aggregation label hands the rules to whoever holds the
+		// aggregating role, so it is part of what the role grants.
+		for key, value := range object.GetLabels() {
+			if strings.Contains(key, "aggregate-to-") {
+				records = append(records, "aggregate\x00"+key+"\x00"+value)
+			}
+		}
 	case "RoleBinding", "ClusterRoleBinding":
 		records = append(records, canonicalBinding(object)...)
 	}

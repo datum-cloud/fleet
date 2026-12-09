@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"net/http"
 	"os"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -16,14 +14,19 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/controller"
-	"go.datum.net/fleet/internal/executor"
 	eventmanager "go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/projectdiscovery"
 	"go.datum.net/fleet/internal/staging"
+	"go.datum.net/fleet/internal/tenancy"
 	networkingv1 "go.datum.net/network-services-operator/api/v1alpha"
 	locationsv1alpha1 "go.miloapis.com/locations/api/v1alpha1"
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
@@ -35,28 +38,44 @@ import (
 const leaseName = "fleet-manager.fleet.datumapis.com"
 
 type managerFlags struct {
-	configPath, privateNamespace, leaderElectionNamespace string
+	configPath, leaderElectionNamespace string
+	physicalConfig                      string
+	physicalCatalog                     bool
+	physicalLifecycle                   bool
+	physicalUnverifiedHandoff           bool
+	hardwareTelemetryConfigPath         string
 
-	syntheticStaging                                            bool
-	syntheticProviderURL, syntheticTokenFile, syntheticLocation string
-	syntheticConsumerProjectName                                string
-	syntheticProviderProjectName, syntheticPublishedClassName   string
-	syntheticPublishedProfileName                               string
+	syntheticStaging                                     bool
+	syntheticProviderURL, syntheticTokenFile             string
+	syntheticProviderProjectName                         string
+	syntheticCoordinatorCertDir, syntheticReleaseCertDir string
+	syntheticProjectorCertDir                            string
+	syntheticEnrollmentFile, syntheticDeviceNamespace    string
+
+	bootstrapDigestKeyFile string
+	bootstrapPayloads      bool
 }
 
 func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
+	flags.BoolVar(&f.physicalCatalog, "physical-catalog-publication", false, "publish the physical staging provider's granted catalog without synthetic customer lifecycle handlers (requires --physical-site-config)")
+	flags.BoolVar(&f.physicalLifecycle, "physical-customer-lifecycle", false, "serve consumer projects' Machines and Installations on the physical site: bind a Machine to capacity its project is granted, and install on the boot interface and disk that capacity names (requires --physical-catalog-publication)")
+	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server without a verified wipe, and admit its installations; for a site with no physical wipe worker (requires --physical-customer-lifecycle)")
+	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
-	flags.StringVar(&f.privateNamespace, "private-namespace", "", "service-controlled private record namespace")
+	flags.StringVar(&f.hardwareTelemetryConfigPath, "hardware-telemetry-config", "", "optional hardware telemetry desired-configuration JSON file; disabled when omitted")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
-	flags.BoolVar(&f.syntheticStaging, "synthetic-staging", false, "enable the explicit non-production synthetic allocation integration for one consumer project")
+	flags.BoolVar(&f.syntheticStaging, "synthetic-staging", false, "enable the explicit non-production synthetic allocation integration for every engaged consumer project")
 	flags.StringVar(&f.syntheticProviderURL, "synthetic-provider-url", "http://127.0.0.1:8080", "synthetic provider runtime URL")
-	flags.StringVar(&f.syntheticTokenFile, "synthetic-provider-token-file", "", "file containing the synthetic provider bearer token")
-	flags.StringVar(&f.syntheticLocation, "synthetic-location", "us-central-1", "only location accepted by synthetic staging")
-	flags.StringVar(&f.syntheticConsumerProjectName, "synthetic-consumer-project-name", "", "the one engaged consumer project synthetic staging allocates for and publishes into")
-	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project used by synthetic cross-project staging")
-	flags.StringVar(&f.syntheticPublishedClassName, "synthetic-published-class-name", "", "provider MachineClass published into the synthetic consumer project")
-	flags.StringVar(&f.syntheticPublishedProfileName, "synthetic-published-profile-name", "", "provider MachineProfile published into the synthetic consumer project")
+	flags.StringVar(&f.syntheticTokenFile, "synthetic-provider-token-file", "", "file containing the synthetic provider site's bearer token")
+	flags.StringVar(&f.syntheticCoordinatorCertDir, "synthetic-coordinator-client-cert-dir", "", "directory holding the custody coordinator's Milo client certificate as tls.crt and tls.key")
+	flags.StringVar(&f.syntheticReleaseCertDir, "synthetic-release-client-cert-dir", "", "directory holding the release controller's Milo client certificate as tls.crt and tls.key")
+	flags.StringVar(&f.syntheticProjectorCertDir, "synthetic-projector-client-cert-dir", "", "directory holding the capacity projector's Milo client certificate as tls.crt and tls.key")
+	flags.StringVar(&f.syntheticEnrollmentFile, "synthetic-site-enrollment-file", "", "JSON enrollment of the Devices the synthetic provider site serves")
+	flags.StringVar(&f.syntheticDeviceNamespace, "synthetic-device-namespace", "default", "namespace of the Devices, capacities and allocations in the provider project")
+	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project whose offerings and assignments synthetic staging publishes and allocates from")
+	flags.StringVar(&f.bootstrapDigestKeyFile, "bootstrap-digest-key-file", "", "file holding the coordinator's bootstrap digest key as 64 hexadecimal characters; without it, an installation that names a bootstrap Secret is refused")
+	flags.BoolVar(&f.bootstrapPayloads, "bootstrap-payloads", false, "carry bootstrap payloads through the hub to the physical cell, and admit installations that name a bootstrap Secret; the cell's site must run with --bootstrap-payloads too. The hub then also reports that it carries payloads, so customer installations with a sealed seed (spec.bootstrap) are admitted and delivered to the cell instead of refused at admission")
 	return f
 }
 
@@ -64,23 +83,29 @@ var errFlags = errors.New("invalid fleet-manager flags")
 
 // validate checks flag combinations before any cluster is contacted.
 func (f *managerFlags) validate() error {
-	if f.configPath == "" || f.privateNamespace == "" || f.leaderElectionNamespace == "" {
-		return errors.Join(errFlags, errors.New("--config, --private-namespace, and --leader-election-namespace are required"))
+	if f.configPath == "" || f.leaderElectionNamespace == "" {
+		return errors.Join(errFlags, errors.New("--config and --leader-election-namespace are required"))
+	}
+	if f.physicalConfig != "" && f.syntheticStaging {
+		return errors.Join(errFlags, errors.New("synthetic lifecycle decisions cannot serve a physical site"))
+	}
+	if f.physicalLifecycle && (!f.physicalCatalog || f.syntheticStaging) {
+		return errors.Join(errFlags, errors.New("--physical-customer-lifecycle requires --physical-catalog-publication without --synthetic-staging"))
+	}
+	if f.physicalUnverifiedHandoff && !f.physicalLifecycle {
+		return errors.Join(errFlags, errors.New("--physical-unverified-handoff requires --physical-customer-lifecycle"))
+	}
+	if f.physicalCatalog && f.physicalConfig == "" {
+		return errors.Join(errFlags, errors.New("--physical-catalog-publication requires --physical-site-config without --synthetic-staging"))
 	}
 	if !f.syntheticStaging {
-		if f.syntheticConsumerProjectName != "" || f.syntheticProviderProjectName != "" || f.syntheticPublishedClassName != "" || f.syntheticPublishedProfileName != "" || f.syntheticTokenFile != "" {
+		if f.syntheticProviderProjectName != "" || f.syntheticTokenFile != "" || f.syntheticCoordinatorCertDir != "" || f.syntheticReleaseCertDir != "" || f.syntheticProjectorCertDir != "" || f.syntheticEnrollmentFile != "" {
 			return errors.Join(errFlags, errors.New("synthetic flags require --synthetic-staging"))
 		}
 		return nil
 	}
-	if f.syntheticTokenFile == "" || f.syntheticConsumerProjectName == "" {
-		return errors.Join(errFlags, errors.New("--synthetic-staging requires --synthetic-provider-token-file and --synthetic-consumer-project-name"))
-	}
-	if f.syntheticProviderProjectName != "" && (f.syntheticPublishedClassName == "" || f.syntheticPublishedProfileName == "") {
-		return errors.Join(errFlags, errors.New("--synthetic-provider-project-name requires the published class and profile names"))
-	}
-	if f.syntheticProviderProjectName != "" && f.syntheticProviderProjectName == f.syntheticConsumerProjectName {
-		return errors.Join(errFlags, errors.New("the synthetic provider and consumer projects must differ"))
+	if f.syntheticTokenFile == "" || f.syntheticProviderProjectName == "" || f.syntheticCoordinatorCertDir == "" || f.syntheticReleaseCertDir == "" || f.syntheticProjectorCertDir == "" || f.syntheticEnrollmentFile == "" {
+		return errors.Join(errFlags, errors.New("--synthetic-staging requires the provider site token, the coordinator, release controller and capacity projector client certificates, the site enrollment, and --synthetic-provider-project-name"))
 	}
 	return nil
 }
@@ -94,10 +119,15 @@ func main() {
 	must(flags.validate())
 	cfg, err := projectdiscovery.LoadConfig(flags.configPath)
 	must(err)
+	telemetryConfig, err := eventmanager.LoadHardwareTelemetryConfig(flags.hardwareTelemetryConfigPath, cfg.AuthorityID)
+	must(err)
 
 	scheme := runtime.NewScheme()
 	must(clientgoscheme.AddToScheme(scheme))
 	must(fleetv1.AddToScheme(scheme))
+	must(providerv1.AddToScheme(scheme))
+	must(inventory.AddToScheme(scheme))
+	must(ops.AddToScheme(scheme))
 	must(networkingv1.AddToScheme(scheme))
 	must(locationsv1alpha1.AddToScheme(scheme))
 	must(quotav1alpha1.AddToScheme(scheme))
@@ -131,53 +161,66 @@ func main() {
 	for _, runnable := range selection.LocalRunnables {
 		must(mgr.GetLocalManager().Add(runnable))
 	}
-	privateCluster, err := ctrlcluster.New(hostConfig, func(options *ctrlcluster.Options) {
-		options.Scheme = scheme
-		options.Cache = eventmanager.PrivateCacheOptions(flags.privateNamespace)
-	})
-	must(err)
-	setupOptions := eventmanager.SetupOptions{PrivateNamespace: flags.privateNamespace, PrivateCluster: privateCluster, HandlersFor: eventmanager.DefaultHandlers}
+	// Off unless --hardware-telemetry-config names a file.
+	must(eventmanager.SetupHardwareTelemetry(mgr.GetLocalManager(), selection.RootConfig, selection.ProjectConfig, telemetryConfig))
+	setupOptions := eventmanager.SetupOptions{HandlersFor: eventmanager.DefaultHandlers}
 
-	// Without --synthetic-staging every project gets blocked lifecycle
-	// handlers: no allocation, installation, provider call, or custody write.
-	// Only the requested-hardware projector writes.
-	if flags.syntheticStaging {
-		// Private lifecycle records are retained authority, not eventually
-		// consistent projections. Coordinator reads observe API-server state
-		// directly; the private cluster cache only delivers events.
-		privateRecordClient, err := ctrlclient.New(hostConfig, ctrlclient.Options{Scheme: scheme})
+	var physical *physicalSite
+	if flags.physicalConfig != "" {
+		physical, err = readPhysicalSite(flags.physicalConfig)
 		must(err)
-		provider, err := executor.NewHTTPClientFromTokenFile(flags.syntheticProviderURL, flags.syntheticTokenFile, &http.Client{Timeout: 30 * time.Second})
+	}
+	if flags.syntheticStaging || physical != nil {
+		providerName := flags.syntheticProviderProjectName
+		if physical != nil {
+			providerName = physical.ProviderProject
+		}
+		providerProject, err := eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, providerName)
 		must(err)
-		coordinator, err := controller.NewCoordinator(privateRecordClient, flags.privateNamespace, provider, controller.LocalDigestImageResolver{}, nil, 10*time.Minute)
+		providerConfig, err := projectdiscovery.ProjectRESTConfig(selection.ProjectConfig, providerProject.RouteName)
 		must(err)
-		consumerProject, err := eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, flags.syntheticConsumerProjectName)
+		allocator, loop, discover, err := providerCustody(ctx, scheme, providerConfig, flags, physical)
 		must(err)
-		template := staging.Handler{Coordinator: coordinator, Location: flags.syntheticLocation}
-		if flags.syntheticProviderProjectName != "" {
-			providerProject, err := eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, flags.syntheticProviderProjectName)
-			must(err)
-			if providerProject.SameLifetime(consumerProject) {
-				must(eventmanager.ErrEventWiringUnavailable)
+		// Both need the leader lease: one coordinator writes custody.
+		if physical != nil {
+			loop.VerifyProvider = func(ctx context.Context) error {
+				return verifierFor(providerProject).VerifyProject(ctx, providerProject)
 			}
-			providerConfig, err := projectdiscovery.ProjectRESTConfig(selection.ProjectConfig, providerProject.RouteName)
-			must(err)
+		}
+		must(mgr.GetLocalManager().Add(manager.RunnableFunc(loop.Run)))
+		if flags.syntheticStaging || flags.physicalCatalog {
 			providerCluster, err := ctrlcluster.New(providerConfig, func(options *ctrlcluster.Options) {
 				options.Scheme = scheme
 				options.Cache = eventmanager.ProjectCacheOptions()
 			})
 			must(err)
-			template.Provider, template.ProviderProject = providerCluster.GetClient(), providerProject
-			setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifierFor(providerProject)
-			setupOptions.ProviderConsumer = multicluster.ClusterName(consumerProject.RouteName)
-			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ConsumerProject: consumerProject, ProviderProject: providerProject, ClassName: flags.syntheticPublishedClassName, ProfileName: flags.syntheticPublishedProfileName}))
+			verifier := verifierFor(providerProject)
+			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ProviderProject: providerProject, ProviderVerifier: verifier}))
+			if flags.syntheticStaging {
+				must(mgr.GetLocalManager().Add(manager.RunnableFunc(discover)))
+			}
+			if allocator != nil {
+				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
+				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
+				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
+				if flags.physicalLifecycle {
+					// The publication record is the project's entitlement to
+					// an image, and Milo authorized the Installation's create.
+					template.Images = &catalog.Catalog{Provider: allocator.Provider, Publisher: tenancy.Project(providerProject.RouteName), Namespace: allocator.Namespace,
+						Authorize: func(context.Context, *fleetv1.Installation, *fleetv1.MachineImage, *fleetv1.MachineImage) error {
+							return nil
+						}}
+				}
+				setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, template)
+			} else {
+				must(mgr.GetLocalManager().Add(providerCluster))
+			}
 		}
-		setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, consumerProject, template)
 	}
 	must(eventmanager.Setup(ctx, mgr, projects, setupOptions))
 	// Readiness reflects discovery and cache health only. It never depends on
 	// a provider integration, and passing it enables no lifecycle effect.
-	must(projectdiscovery.AddHealthChecks(mgr, selection.Discovery, tracker, projectdiscovery.NamedCache{Name: "private-records", Cache: privateCluster.GetCache()}))
+	must(projectdiscovery.AddHealthChecks(mgr, selection.Discovery, tracker))
 
 	group, ctx := errgroup.WithContext(ctx)
 	for _, runnable := range selection.SideRunnables {

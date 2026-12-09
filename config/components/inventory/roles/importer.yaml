@@ -26,5 +26,7 @@ spec:
     - fleet.datumapis.com/racks.patch
     - fleet.datumapis.com/cables.create
     - fleet.datumapis.com/cables.patch
+    - fleet.datumapis.com/powerpanels.create
+    - fleet.datumapis.com/powerpanels.patch
     - fleet.datumapis.com/powerfeeds.create
     - fleet.datumapis.com/powerfeeds.patch
