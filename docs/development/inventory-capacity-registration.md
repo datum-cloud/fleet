@@ -680,9 +680,11 @@ verified by tests against a real API server behind the packaged webhook
 The webhook admits an update of registered capacity that changes only
 `spec.allocationPolicy`, `spec.cleaningPolicyRef`, the
 `fleet.datumapis.com/capacity-pool` label, `spec.locationRef`,
-`spec.reservedFor` and `spec.reservationReleasePolicy`. Every other change,
-including the
-registration annotations and other labels, is denied.
+`spec.reservedFor` and `spec.reservationReleasePolicy`. It also admits the
+`fleet.datumapis.com/change-reason` annotation, beside any of those changes
+or alone: it describes the request for the activity record and grants
+nothing. Every other change, including the registration annotations and
+other labels and annotations, is denied.
 
 - While the capacity is `Disabled`, the first three fields change freely.
 - While it is `Enabled`, the only permitted change to them is to `Disabled`.
