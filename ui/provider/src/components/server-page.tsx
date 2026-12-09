@@ -341,23 +341,23 @@ function Overview({ device }: { device: RawDevice }) {
   // Without a current summary, the sale record answers the same three questions.
   const sale = summary ? { forSale: summary.forSale, pool: summary.pool, location: summary.location } : records.sale;
   const hint = summary ? undefined : W.records.hint;
-  return <div className="flex flex-col gap-3">
-    <Panel title={O.sale} aside={<Text size="xs" textColor="muted">{summary ? O.saleDescription : W.records.saleDescription}</Text>} testId="fleet-plugin-server-sale">
+  // Sale and Records side by side; the History tab carries the timeline's placeholder.
+  return <Row gutter={[12, 12]}>
+    <Col xs={24} lg={12}><Panel title={O.sale} aside={<Text size="xs" textColor="muted">{summary ? O.saleDescription : W.records.saleDescription}</Text>} testId="fleet-plugin-server-sale">
       <FactRows rows={[
         { label: O.forSale, value: sale ? (sale.forSale ? O.on : O.off) : W.records.noSaleRecord, ...(sale && hint && { hint }) },
         { label: O.pool, value: sale?.pool ?? '—', ...(sale?.pool && hint && { hint }) },
         { label: O.location, value: sale?.location ?? '—', ...(sale?.location && hint && { hint }) },
       ]} />
-    </Panel>
-    <Panel title={O.record} aside={<Text size="xs" textColor="muted">{O.recordDescription}</Text>} testId="fleet-plugin-server-records">
+    </Panel></Col>
+    <Col xs={24} lg={12}><Panel title={O.record} aside={<Text size="xs" textColor="muted">{O.recordDescription}</Text>} testId="fleet-plugin-server-records">
       <FactRows rows={[
         { label: O.device, value: <code>{device.metadata.name}</code> },
         { label: O.capacity, value: (summary?.machineCapacityRef?.name ?? records.sale?.name) ? <code>{summary?.machineCapacityRef?.name ?? records.sale?.name}</code> : O.none },
         { label: O.summary, value: status ? <code>{status.metadata.name}</code> : W.noSummary },
       ]} />
-    </Panel>
-    <Panel title={W.history.title}><Text as="p" size="sm" textColor="muted">{W.history.placeholder}</Text></Panel>
-  </div>;
+    </Panel></Col>
+  </Row>;
 }
 
 /**

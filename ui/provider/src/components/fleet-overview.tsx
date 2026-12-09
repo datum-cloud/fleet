@@ -94,7 +94,7 @@ export function FleetOverview({
           <Fragment key={t.key}>
             {index > 0 && <Separator orientation="vertical" className="h-4" />}
             <Text size="sm" textColor="muted" data-key={t.key}>
-              {t.label}: <Link to={t.to} className="text-base font-semibold text-foreground" data-testid="fleet-plugin-overview-number" data-count={t.count}>{fmt(t.count)}</Link>
+              {t.label}: <Link to={t.to} className="font-semibold text-foreground" data-testid="fleet-plugin-overview-number" data-count={t.count}>{fmt(t.count)}</Link>
             </Text>
           </Fragment>
         ))}
@@ -300,6 +300,14 @@ function PowerWords({ facility }: { facility?: FacilitySummary }) {
 
 // ---- Facility cards ----
 
+/** A card's head: the site code and the facility's name, or its code when that is all it has. */
+function cardTitle(facility: FacilitySummary): string {
+  const coded = facility.code !== facility.title;
+  const code = coded ? facility.code : facility.site?.label;
+  const name = facility.title && facility.title !== code ? facility.title : undefined;
+  return [code, name].filter(Boolean).join(' · ') || facility.name;
+}
+
 function FacilityCards({ items, facilities, linked }: { items: OverviewItem[]; facilities: Map<string, FacilitySummary>; linked: Linker }) {
   // A card for each facility that has servers, then one for servers nothing places.
   // Facilities without servers are one line, never a card that reads 0.
@@ -326,7 +334,7 @@ function FacilityCards({ items, facilities, linked }: { items: OverviewItem[]; f
 
 function CardRow({ label, value, children, to }: { label: string; value?: ReactNode; children?: ReactNode; to?: string }) {
   return (
-    <div className="flex min-h-8 items-center gap-2 border-b py-1 text-sm last:border-b-0" data-row={label}>
+    <div className="flex min-h-7 items-center gap-2 border-b py-0.5 text-sm last:border-b-0" data-row={label}>
       <span className="w-24 shrink-0 text-muted-foreground">{label}{value !== undefined && <>: {value}</>}</span>
       <span className="min-w-0 flex-1">{children}</span>
       {to && <Link to={to} aria-label={label} className="text-muted-foreground"><ChevronRight size={14} aria-hidden="true" /></Link>}
@@ -373,10 +381,10 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
     <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
       <div className="flex flex-col gap-0.5 border-b px-3 py-2">
         <div className="flex items-center gap-2">
-          <Text as="h3" weight="semibold">{facility.code}{facility.title && facility.title !== facility.code ? ` · ${facility.title}` : ''}</Text>
-          <span className="ml-auto">{healthPill(linked, scope)}</span>
+          {/* "YUL3 · Example YUL": a facility recorded with no code reads by its site's code, the site beside it otherwise; one line, the rest in the tooltip. */}
+          <Text as="h3" weight="semibold" className="min-w-0 truncate" title={[facility.site?.label, facility.code, facility.title].filter(Boolean).join(' · ')}>{cardTitle(facility)}</Text>
+          <span className="ml-auto shrink-0">{healthPill(linked, scope)}</span>
         </div>
-        {facility.site && facility.site.label !== facility.code && <Text size="xs" textColor="muted">{facility.site.label}</Text>}
         <div className="flex flex-wrap items-center gap-x-2 text-sm">
           <Text size="sm" textColor="muted">{W.card.power}:</Text>
           <PowerWords facility={facility} />
