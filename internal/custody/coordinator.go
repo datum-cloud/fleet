@@ -74,6 +74,10 @@ type Config struct {
 	// resolved and the installation is refused BootstrapUnsupported. The
 	// manager's --bootstrap-payloads sets it.
 	AdmitBootstrapSecrets bool
+	// UnverifiedHandoff admits a physical HTTPS installation for an
+	// allocation that records no clean handoff. It matches the allocator's
+	// setting of the same name, for a site with no physical wipe worker.
+	UnverifiedHandoff bool
 }
 
 const (
@@ -774,7 +778,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		return fail(ReasonOperationInProgress, "another operation is running, and staff operations never wait")
 	}
 	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval,
-		DigestKey: c.BootstrapKey, AdmitBootstrapSecrets: cfg.AdmitBootstrapSecrets}
+		DigestKey: c.BootstrapKey, AdmitBootstrapSecrets: cfg.AdmitBootstrapSecrets, UnverifiedHandoff: cfg.UnverifiedHandoff}
 	// A declaration that cannot be read counts as not current: a check that
 	// needs it waits instead of deciding.
 	if offers, known, err := Offered(ctx, c.Sites, device); err == nil {

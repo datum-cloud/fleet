@@ -190,6 +190,11 @@ type Allocator struct {
 	BootInterface string
 	TargetDisks   []string
 	PhysicalHTTPS bool
+	// UnverifiedHandoff binds a physical server without a verified wipe.
+	// The site has no worker that wipes physical drives yet, so no server
+	// can show one. The allocation then records no clean handoff, and the
+	// coordinator admits its installations only under the same setting.
+	UnverifiedHandoff bool
 	// AllocationOnly names the Devices this allocator binds without boot
 	// or install inputs. Their allocations pin neither, so no installation
 	// or wipe is created for them, and their release wipes nothing. Such a
@@ -379,10 +384,14 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 	var err error
 	if allocation.Spec.HTTPSInstall != nil {
 		proof := allocation.Spec.CleanHandoff
-		if proof == nil {
+		switch {
+		case proof != nil:
+			err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence)
+		case a.UnverifiedHandoff:
+			err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+		default:
 			return false, ErrPhysicalInputs
 		}
-		err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence)
 	} else {
 		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
 	}
@@ -636,9 +645,11 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			return nil, fmt.Errorf("%w: capacity %s: %v", ErrPhysicalInputs, capacity.Name, err)
 		}
 		bootInterface = capacity.Spec.HTTPSInstall.BootInterface
-		handoff, err = a.cleanHandoff(ctx, device, policy, drives)
-		if err != nil {
-			return nil, err
+		if !a.UnverifiedHandoff {
+			handoff, err = a.cleanHandoff(ctx, device, policy, drives)
+			if err != nil {
+				return nil, err
+			}
 		}
 		targetDisks = []string{httpsboot.TargetDisk(capacity.Spec.HTTPSInstall.TargetDiskSerial)}
 	} else {
@@ -741,7 +752,14 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if image.Name == "" || image.Definition.Digest == "" {
 		return nil, fmt.Errorf("%w: the image is not resolved", ErrUnsupported)
 	}
-	if err := catalog.Compatible(image.Definition, allocation.Spec.Hardware, installation.Spec.BootstrapConfigRef != nil); err != nil {
+	hardware := allocation.Spec.Hardware
+	if allocation.Spec.HTTPSInstall != nil && hardware.Firmware == nil {
+		// Commissioning may not report a firmware mode. An HTTPS install
+		// boots only over UEFI HTTP, and succeeds only when the installed
+		// OS's first boot reports UEFI.
+		hardware.Firmware = &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI}
+	}
+	if err := catalog.Compatible(image.Definition, hardware, installation.Spec.BootstrapConfigRef != nil); err != nil {
 		return nil, err
 	}
 	name := custody.InstallationName(allocation.Name, string(installation.UID))

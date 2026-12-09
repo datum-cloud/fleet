@@ -185,6 +185,46 @@ func TestServiceInstallation(t *testing.T) {
 		})
 	}
 
+	// An allocation with no clean handoff is admitted only where the site has
+	// no physical wipe worker and says so. A proof it does record is still
+	// honored; the CRD refuses an incomplete one before admission sees it.
+	for _, tt := range []struct {
+		name       string
+		unverified bool
+		proof      *metal.CleanHandoff
+		wantReason string
+	}{
+		{"no-handoff-refused", false, nil, ReasonTargetDisks},
+		{"no-handoff-admitted", true, nil, ""},
+		{"complete-proof-admitted", false, &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}, ""},
+	} {
+		t.Run("allocation-https/unverified/"+tt.name, func(t *testing.T) {
+			env := e.sub(t)
+			env.coord.Config.UnverifiedHandoff = tt.unverified
+			device := fresh()
+			spec := serviceInstallSpec(device)
+			name := "alloc-" + tt.name
+			spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
+			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
+			env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
+				target.CleanHandoff = tt.proof
+				target.HTTPSInstall, target.TargetDisks = spec.HTTPSInstall, spec.TargetDisks
+			})
+			if err := env.coord.Claim(env.ctx, device.Name, device.UID, name); err != nil {
+				t.Fatal(err)
+			}
+			request := uid(n)
+			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, request), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: spec}
+			env.create(operation)
+			env.settle(device.Name)
+			if tt.wantReason != "" {
+				env.requirePhase(operation, ops.PhaseFailed, tt.wantReason)
+				return
+			}
+			env.requirePhase(operation, ops.PhaseAdmitted, "")
+		})
+	}
+
 	t.Run("staff install a free Device by service request under a generated name", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()

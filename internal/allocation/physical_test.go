@@ -142,3 +142,52 @@ func TestPhysicalTargetUsesNamedInterfaceAndExactCoveredSerial(t *testing.T) {
 		t.Fatal("accepted shared MAC")
 	}
 }
+
+// A site with no physical wipe worker binds a physical server without a
+// clean handoff, only when it says so. The same input otherwise still
+// needs a prior wipe.
+func TestPhysicalUnverifiedHandoffBindsWithoutAWipe(t *testing.T) {
+	env := startEnv(t)
+	device := env.server(1)
+	storage := cleaning.StorageOf(device)
+	// StorageOf returns a copy, so the capacity is set on the stored system.
+	for index := range device.Status.Discovery.Inventory.Systems {
+		if system := &device.Status.Discovery.Inventory.Systems[index]; system.Storage != nil {
+			system.Storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+		}
+	}
+	if err := env.admin.Status().Update(env.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	capacity := env.capacity(device.Name)
+	target := &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+	capacity.Spec.HTTPSInstall = target
+	if err := env.admin.Update(env.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	env.allocator.PhysicalHTTPS = true
+
+	if _, err := env.allocator.Allocate(env.ctx, env.request(1)); !errors.Is(err, ErrPhysicalInputs) {
+		t.Fatalf("allocation without a wipe or the setting: %v", err)
+	}
+	if state := env.custody(device.Name); state.Spec.Holder.Type != ops.HolderNone {
+		t.Fatal("a refused allocation claimed custody")
+	}
+
+	env.allocator.UnverifiedHandoff = true
+	allocation, err := env.allocator.Allocate(env.ctx, env.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := allocation.Spec
+	if spec.CleanHandoff != nil || spec.HTTPSInstall == nil || spec.HTTPSInstall.BootMACAddress != device.Spec.Interfaces[0].MACAddress || !slices.Equal(spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) {
+		t.Fatalf("allocation = %+v", spec)
+	}
+	if holder := env.custody(device.Name).Spec.Holder; holder.Type != ops.HolderAllocation || holder.AllocationRef == nil || holder.AllocationRef.Name != allocation.Name {
+		t.Fatalf("holder = %+v", holder)
+	}
+	// Binding again finds the same allocation and claims nothing more.
+	if again, err := env.allocator.Allocate(env.ctx, env.request(1)); err != nil || again.Name != allocation.Name {
+		t.Fatalf("second allocate = %v, %v", again, err)
+	}
+}

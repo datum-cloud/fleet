@@ -144,10 +144,29 @@ manager's normal flags alongside `--physical-site-config`. The catalog source
 is the provider project in that file. No simulator, token or enrollment is
 needed. Do not set `--synthetic-staging`: the manager rejects that combination.
 The publisher reconciles granted classes and profiles in engaged consumer
-projects and reports delivery in provider offering/assignment status. It does
-not install customer lifecycle handlers or the reservation reclaim controller.
-Existing ownership markers are unchanged so switching modes does not orphan
-published copies. A published class is **not** an admission or readiness signal.
+projects and reports delivery in provider offering/assignment status. Alone,
+it does not install customer lifecycle handlers or the reservation reclaim
+controller. Existing ownership markers are unchanged so switching modes does
+not orphan published copies. A published class is **not** an admission or
+readiness signal.
+
+Add `--physical-customer-lifecycle` to serve consumer projects' Machines and
+Installations on the physical site, and to run the reclaim controller. A
+Machine binds only to capacity its project is granted. Capacity that sets
+`spec.httpsInstall` (the boot interface name and the target disk serial) is
+bound for installation; capacity without it is bound allocation-only. An
+Installation for a bound Machine creates one `DeviceInstallation` on the
+allocation's server through the [HTTPS install path](https-install.md), with
+the image its publication record entitles the project to. The Installation
+reports `Ready` only when that operation succeeded, which needs the installed
+OS's first-boot report and the closed install window. Bootstrap data, network
+interfaces and quota are not served on this path.
+
+The cell has no worker that wipes physical drives, so no server can show a
+verified wipe. `--physical-unverified-handoff` binds a server without one and
+admits its installations; without the flag such a bind is refused. For the same
+reason the release of an installed server stops at its cleaning gate and the
+server stays held until staff resolve it.
 
 For a single-server customer trial, the offering selector need not identify
 one server: use a **reserved-only** offering and reserve only the intended
@@ -166,18 +185,6 @@ version; it does not reserve capacity or establish authority to write a disk.
 Re-read scope and custody before allocation. Use UID/resource-version guards
 on any reservation change. If the release policy is `Reclaim`, removing the
 reservation is not harmless cleanup: it can release a bound machine.
-
-Before a customer Machine can be installed, three separate gates remain:
-
-1. Capture the real caller and enforce IAM, quota and finalizer admission
-   before accepting the Machine; retain that decision for allocation and release.
-2. Verify the specific Device's identity, inventory, location, custody and
-   cleaning evidence against the offered profile. A reservation or a matching
-   label is not evidence that hardware is free or prepared.
-3. Admit an installation for that allocation with an identified boot NIC,
-   target disk, verified image and authorized network/bootstrap inputs. The
-   cell must support the [HTTPS install path](https-install.md) and return
-   evidence of its outcome. Missing or uncertain evidence must not mark it ready.
 
 Local regression check (no cluster credentials):
 `go test ./cmd/fleet-manager ./internal/staging -run 'TestPhysical|TestCatalogPublicationStops'`.

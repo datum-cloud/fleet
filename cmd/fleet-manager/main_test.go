@@ -70,6 +70,29 @@ func TestPhysicalCatalogRequiresPhysicalRouteWithoutSyntheticIntegration(t *test
 	}
 }
 
+func TestPhysicalCustomerLifecycleFlagsNeedTheirPrerequisites(t *testing.T) {
+	catalog := []string{"--physical-site-config=route.yaml", "--physical-catalog-publication"}
+	lifecycle := append(append([]string{}, catalog...), "--physical-customer-lifecycle")
+	for _, valid := range [][]string{lifecycle, append(append([]string{}, lifecycle...), "--physical-unverified-handoff")} {
+		if err := parse(t, append(append([]string{}, required...), valid...)...); err != nil {
+			t.Fatalf("%v: %v", valid, err)
+		}
+	}
+	synthetic := []string{"--synthetic-staging", "--synthetic-provider-project-name=provider", "--synthetic-provider-token-file=/t", "--synthetic-site-enrollment-file=/e",
+		"--synthetic-coordinator-client-cert-dir=/c", "--synthetic-projector-client-cert-dir=/p", "--synthetic-release-client-cert-dir=/r"}
+	for name, invalid := range map[string][]string{
+		"lifecycle without catalog publication": {"--physical-site-config=route.yaml", "--physical-customer-lifecycle"},
+		"lifecycle alone":                       {"--physical-customer-lifecycle"},
+		"lifecycle with synthetic staging":      append(append([]string{"--physical-customer-lifecycle"}, catalog...), synthetic...),
+		"unverified handoff alone":              {"--physical-unverified-handoff"},
+		"unverified handoff without lifecycle":  append(append([]string{}, catalog...), "--physical-unverified-handoff"),
+	} {
+		if err := parse(t, append(append([]string{}, required...), invalid...)...); !errors.Is(err, errFlags) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestSyntheticFlagsRequireAndScopeStaging(t *testing.T) {
 	if err := parse(t, append(required, "--synthetic-provider-project-name=provider-project")...); !errors.Is(err, errFlags) {
 		t.Fatalf("synthetic flag without --synthetic-staging: %v", err)
