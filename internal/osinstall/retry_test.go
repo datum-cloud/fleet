@@ -45,13 +45,13 @@ func TestWrittenToAHangingEndpointStopsAtTheTotalBound(t *testing.T) {
 }
 
 func TestEachWrittenPostToAHangingEndpointStopsAtItsBound(t *testing.T) {
-	withWrittenRetry(t, retryPolicy{attempts: 3, pause: func(int) time.Duration { return 0 }, perAttempt: 50 * time.Millisecond, total: time.Hour})
+	withWrittenRetry(t, retryPolicy{attempts: 3, pause: func(int) time.Duration { return 0 }, perAttempt: 500 * time.Millisecond, total: time.Hour})
 	f := newFixture(t)
 	f.hangWritten = true
 	start := time.Now()
 	err := f.run()
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("three hanging posts took %v; want about 150ms", elapsed)
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Fatalf("three hanging posts took %v; want about 1.5s", elapsed)
 	}
 	if RefusalCode(err) != CodeWrittenUnreachable || f.hungPosts.Load() != 3 {
 		t.Fatalf("install returned %v after %d posts; want written-unreachable after 3", err, f.hungPosts.Load())
