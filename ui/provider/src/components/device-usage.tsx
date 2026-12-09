@@ -19,6 +19,9 @@ import { SetLocationDialog } from './set-location-dialog';
 import { displayLabel } from '../lib/display-names';
 import { useTabHref } from './inventory-record-layout';
 import { ServerStateBadge, StatePopover } from './state-popover';
+import { recordView } from '../lib/server-page';
+import { STAGE_LABEL } from '../lib/server-status';
+import { SERVER_PAGE } from '../../../shared/wording';
 
 /** The plugin's mount path, `/plugins/<slug>`, from the current address. */
 export function pluginBase(pathname: string): string {
@@ -40,8 +43,16 @@ function Reasoned({ text, reason, className }: { text: ReactNode; reason?: strin
  * page's Hardware & management tab; a server not registered as capacity gets
  * a badge of its own.
  */
-export function UsageBadge({ usage }: { usage: Usage }) {
+export function UsageBadge({ usage, records }: { usage: Usage; records?: { stage: keyof typeof STAGE_LABEL } }) {
   const tabHref = useTabHref();
+  // Without a current summary, the stage the records imply, marked as such, as the Server page's ladder shows it.
+  if (usage.state && !usage.state.current && records) {
+    const state = { ...usage.state, stage: records.stage, stageLabel: STAGE_LABEL[records.stage] };
+    return <span className="inventory-usage-badge" data-from="records">
+      <ServerStateBadge state={state} />
+      <span className="inventory-muted"> · {SERVER_PAGE.records.hint}</span>
+    </span>;
+  }
   if (usage.state) return <span className="inventory-usage-badge"><ServerStateBadge state={usage.state} nextTo={usage.state.next ? tabHref('hardware') : undefined} /></span>;
   return (
     <span className="inventory-usage-badge">
@@ -107,7 +118,7 @@ export function DeviceUsage({ device, devices }: { device: Device; devices: Devi
     {entry.kind === 'pending' && <Fact label="Sale"><span className="inventory-muted" aria-busy="true">Checking…</span></Fact>}
     {entry.kind === 'unreadable' && <Fact label="Sale"><Reasoned className="inventory-muted" text="Unreadable" reason={entry.reason} /></Fact>}
     {entry.kind === 'capacity' && <>
-      <Fact label="Sale"><UsageBadge usage={entry.usage} /></Fact>
+      <Fact label="Sale"><UsageBadge usage={entry.usage} records={recordView(device, entry.capacity)} /></Fact>
       <CapacityFacts capacity={entry.capacity} read={read} base={base} server={displayLabel(device)} />
     </>}
     {entry.kind === 'none' && <>
