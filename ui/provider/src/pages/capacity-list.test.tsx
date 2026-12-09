@@ -245,7 +245,7 @@ describe('CapacityList', () => {
     expect(health('central1-baremetal-04')).toHaveAttribute('data-tone', 'neutral');
     expect(read('central1-baremetal-05')).toEqual(['Qualified', 'Needs action: The last hardware read was 3 d ago; Fleet needs one from the last 2 h. Next: Retry discovery']);
     expect(health('central1-baremetal-05')).toHaveAttribute('data-tone', 'attention');
-    expect(read('central1-baremetal-06')).toEqual(['Reachable', 'Needs action: The server has not passed qualification. Next: Qualify the server']);
+    expect(read('central1-baremetal-06')).toEqual(['Reachable', 'Needs action: The server has not been qualified. Next: Qualify the server']);
     expect(read('central1-baremetal-07')).toEqual(['Qualified', 'OK: The server is not for sale. Next: Put up for sale']);
     expect(read('central1-baremetal-08')).toEqual(['Releasing', 'OK: Being wiped after old-01 in example-project-alpha was deleted.']);
     expect(read('central1-baremetal-13')).toEqual(['Qualified', 'Needs action: It has no Location, so no Machine can be given it. Next: Set its Location']);
@@ -2332,8 +2332,8 @@ describe('CapacityList names', () => {
     const host = renderInHost();
     const table = await screen.findByTestId('fleet-plugin-capacity-table');
     await within(table).findByText('Example Org / Edge');
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by state' }), 'reserved');
-    await waitFor(() => expect(new URLSearchParams(host.router.state.location.search).get('state')).toBe('reserved'));
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by stage' }), 'Offered');
+    await waitFor(() => expect(new URLSearchParams(host.router.state.location.search).get('stage')).toBe('Offered'));
     // The address holds no search yet; the typed text is still waiting for the pause.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'Example' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
@@ -2407,7 +2407,6 @@ describe('CapacityList names', () => {
       const unsoldRow = row(table, 'Example server 02');
       const state = within(unsoldRow).getByTestId('fleet-plugin-capacity-state');
       expect(state).toHaveTextContent(/^No sale record$/);
-      expect(state).toHaveAttribute('data-state', 'not-capacity');
       expect(within(unsoldRow).queryByTestId('fleet-plugin-row-menu')).toBeNull();
       fireEvent.click(state);
       expect(within(await screen.findByTestId('fleet-plugin-capacity-state-popover')).getByRole('link', { name: 'Register server' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${UNSOLD}&namespace=default`);
@@ -2418,8 +2417,12 @@ describe('CapacityList names', () => {
       expect(within(table).queryByText('Example switch')).toBeNull();
     });
 
-    it('shows a Device two sale records name once, as Unknown naming both', async () => {
+    it('shows a Device two sale records name once, as Fleet\'s summary reports it', async () => {
       mockResult({ data: [registered, { ...registered, name: 'example-capacity-dup' }] });
+      // Fleet names no sale record on such a summary: it is found by its Device.
+      const ambiguous = summary(registered, { stage: 'Reachable', health: 'Unknown', summary: `2 sale records name this Device: ${CAPACITY}, example-capacity-dup.` });
+      delete ambiguous.status!.machineCapacityRef;
+      mockSummaries([ambiguous]);
       renderPage();
       const table = screen.getByTestId('fleet-plugin-capacity-table');
       await within(table).findByRole('link', { name: 'Example server 01' });
@@ -2436,7 +2439,7 @@ describe('CapacityList names', () => {
       expect(servers().sort()).toEqual([CAPACITY, 'example-orphan-capacity']);
     });
 
-    it('narrows to one server from the address, as the Devices list links, and filters servers with no sale record by state', async () => {
+    it('narrows to one server from the address, as the Devices list links, and filters servers with no sale record by stage', async () => {
       respond({ extraDevices: [unsold] });
       mockResult({ data: [registered, orphan] });
       const { unmount } = renderPage(`/plugins/metal-datumapis-com?server=device:default/${UNSOLD}`);
@@ -2449,7 +2452,9 @@ describe('CapacityList names', () => {
       fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
       await screen.findByRole('link', { name: 'Example server 02' });
       expect(servers()).toHaveLength(3);
-      expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by state' })).map((o) => o.text)).toContain('No sale record');
+      expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by stage' })).map((o) => o.text)).toContain('No sale record');
+      chooseValue(screen.getByRole('combobox', { name: 'Filter by stage' }), 'not-capacity');
+      expect(servers()).toEqual(['Example server 02']);
     });
 
     it('opens only the Device a link names when a sale record with no Device has the same name', async () => {

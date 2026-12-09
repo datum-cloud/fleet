@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import type { List, ObjectMeta } from '../../../shared/fleet-api';
+import { HEALTH_WORDS, STAGES, type HealthKey, type StageKey } from '../../../shared/wording';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllProvider } from './api';
 import type { CapacityTone, ConsumerRef } from './capacity-state';
 import { useInventoryRead } from './inventory-read';
@@ -58,24 +59,31 @@ export interface RawServerStatus {
 
 export type RawServerStatusList = List<RawServerStatus>;
 
-// Stage and health words. Slice 8 (fleet#396) adds ui/shared/wording.ts with
-// STAGES and HEALTH_WORDS; once it lands these two tables read from there.
-export const STAGE_LABEL: Record<ServerStage, string> = {
-  Planned: 'Planned',
-  Received: 'Received',
-  Racked: 'Racked',
-  Reachable: 'Reachable',
-  Qualified: 'Qualified',
-  Offered: 'Offered',
-  InUse: 'In use',
-  Releasing: 'Releasing',
-  Retired: 'Retired',
+// Stage and health words come from the shared wording table, which names
+// them by its own keys; the API names stages and health in CamelCase.
+const STAGE_KEY: Record<ServerStage, StageKey> = {
+  Planned: 'planned',
+  Received: 'received',
+  Racked: 'racked',
+  Reachable: 'reachable',
+  Qualified: 'qualified',
+  Offered: 'offered',
+  InUse: 'in-use',
+  Releasing: 'releasing',
+  Retired: 'retired',
 };
+const HEALTH_KEY: Record<ServerHealth, HealthKey> = { OK: 'ok', NeedsAction: 'needs-action', Unknown: 'unknown' };
 
-/** The stages in lifecycle order. */
-export const STAGE_ORDER: ServerStage[] = ['Planned', 'Received', 'Racked', 'Reachable', 'Qualified', 'Offered', 'InUse', 'Releasing', 'Retired'];
+const stageWord = (stage: ServerStage) => STAGES.find((words) => words.key === STAGE_KEY[stage])!.staff;
 
-export const HEALTH_LABEL: Record<ServerHealth, string> = { OK: 'OK', NeedsAction: 'Needs action', Unknown: 'Unknown' };
+/** The staff word of each stage, by its API name. */
+export const STAGE_LABEL = Object.fromEntries(Object.keys(STAGE_KEY).map((stage) => [stage, stageWord(stage as ServerStage)])) as Record<ServerStage, string>;
+
+/** The stages in lifecycle order, the wording table's order. */
+export const STAGE_ORDER: ServerStage[] = STAGES.map((words) => (Object.keys(STAGE_KEY) as ServerStage[]).find((stage) => STAGE_KEY[stage] === words.key)!);
+
+/** The staff word of each health, by its API name. */
+export const HEALTH_LABEL = Object.fromEntries(Object.entries(HEALTH_KEY).map(([health, key]) => [health, HEALTH_WORDS[key].staff])) as Record<ServerHealth, string>;
 
 /** Health in the order a person scans for it: problems first. */
 export const HEALTH_ORDER: ServerHealth[] = ['NeedsAction', 'Unknown', 'OK'];
