@@ -23,6 +23,12 @@
 # its FLEET_BOOT_ variable on the container, never by adding an argument. The endpoint keeps its windows in memory, so one
 # replica serves an address: a second would answer for windows it never
 # opened.
+#
+# A stopping endpoint drains: it refuses new windows and serves the ones it
+# holds until they end, for at most 30 minutes. Whatever exposes it must
+# keep sending to the Pod while it terminates. kube-proxy does, because the
+# Pod stays ready and is the only one; a load balancer that follows ready
+# endpoints alone needs publishNotReadyAddresses on its Service.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,6 +49,10 @@ spec:
       labels:
         app.kubernetes.io/name: fleet-boot-https
     spec:
+      # The endpoint's 30 minute drain, its 30 seconds of settling inside
+      # that, the 10 seconds requests in flight then get, and a margin. A
+      # shorter period kills the endpoint with installs in flight.
+      terminationGracePeriodSeconds: 1920
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
@@ -96,7 +106,9 @@ spec:
               containerPort: 9443
               protocol: TCP
           # The probe reads the health file the server writes and opens no
-          # connection.
+          # connection. It stays true while the endpoint drains: the
+          # servers and the worker of the windows it holds must still reach
+          # it, and the endpoint itself refuses new windows.
           readinessProbe:
             exec:
               command:
