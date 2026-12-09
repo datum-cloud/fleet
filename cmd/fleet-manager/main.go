@@ -43,6 +43,7 @@ type managerFlags struct {
 	physicalCatalog                     bool
 	physicalLifecycle                   bool
 	physicalUnverifiedHandoff           bool
+	hardwareTelemetryConfigPath         string
 
 	syntheticStaging                                     bool
 	syntheticProviderURL, syntheticTokenFile             string
@@ -62,6 +63,7 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server without a verified wipe, and admit its installations; for a site with no physical wipe worker (requires --physical-customer-lifecycle)")
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
+	flags.StringVar(&f.hardwareTelemetryConfigPath, "hardware-telemetry-config", "", "optional hardware telemetry desired-configuration JSON file; disabled when omitted")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
 	flags.BoolVar(&f.syntheticStaging, "synthetic-staging", false, "enable the explicit non-production synthetic allocation integration for every engaged consumer project")
 	flags.StringVar(&f.syntheticProviderURL, "synthetic-provider-url", "http://127.0.0.1:8080", "synthetic provider runtime URL")
@@ -117,6 +119,8 @@ func main() {
 	must(flags.validate())
 	cfg, err := projectdiscovery.LoadConfig(flags.configPath)
 	must(err)
+	telemetryConfig, err := eventmanager.LoadHardwareTelemetryConfig(flags.hardwareTelemetryConfigPath, cfg.AuthorityID)
+	must(err)
 
 	scheme := runtime.NewScheme()
 	must(clientgoscheme.AddToScheme(scheme))
@@ -157,6 +161,8 @@ func main() {
 	for _, runnable := range selection.LocalRunnables {
 		must(mgr.GetLocalManager().Add(runnable))
 	}
+	// Off unless --hardware-telemetry-config names a file.
+	must(eventmanager.SetupHardwareTelemetry(mgr.GetLocalManager(), selection.RootConfig, selection.ProjectConfig, telemetryConfig))
 	setupOptions := eventmanager.SetupOptions{HandlersFor: eventmanager.DefaultHandlers}
 
 	var physical *physicalSite

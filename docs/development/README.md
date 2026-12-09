@@ -247,9 +247,10 @@ service catalog's consumer provider (`internal/projectdiscovery`). There is no
   consumer set. It does not release custody, call a provider, delete records,
   or rewrite status, including for a project with active custody. Its
   deadlines and queued events are dropped, and re-engagement resumes from the
-  retained allocations. Unbinding drains direct and dependency-route
-  reconciliations that already acquired the runtime before removing it from the
-  registry; a retained runtime pointer cannot start work after that barrier.
+  retained allocations. Unbinding drains direct, dependency-route,
+  provider-event, and staging-publisher reconciliations that already acquired
+  the runtime before removing it from the registry; a retained runtime pointer
+  cannot start work after that barrier.
   A blocked in-flight handler therefore delays completed departure rather than
   falsely reporting it. This fixes an inherited race where informer removal and
   registry removal could finish while a handler could still write. It does not
@@ -722,9 +723,8 @@ compatibility promise.
 ## Physical inventory subset
 
 `internal/api/inventory/v1alpha1` defines Manufacturer, DeviceType, Site,
-Facility, Rack, PowerFeed, Cable, DeviceClaim and Device records. The tenth
-inventory CRD, PowerPanel, has a CRD and roles but no Go type. Each
-DeviceClaim is an observational installation claim with typed, immutable
+Facility, Rack, PowerPanel, PowerFeed, Cable, DeviceClaim and Device records.
+Each DeviceClaim is an observational installation claim with typed, immutable
 placement, and Cable records are the only topology authority; no move or
 replacement handover is automated. Records live in the provider project in
 Milo. `config/components/inventory` holds their CRDs, ProtectedResources, and
@@ -736,8 +736,8 @@ Records carry no attribution fields: resource audit logs record who changed a
 record and `metadata.creationTimestamp` records when it was created. CEL requires
 a Device serial or system UUID, or the explicit `identity.unidentified` marker
 with a reason and neither, and keeps a Device's `claimRef` and identity immutable,
-rejects duplicate or ambiguous MACs, and accepts only credential-free `https`
-BMC endpoints. Device status has one writer, read-only
+rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint that is an
+`https` host and optional port, with no credentials, path, query, or fragment. Device status has one writer, read-only
 [BMC discovery](../operations/bmc-discovery.md); every other kind's status is
 reserved and has no writer.
 No metal role grants inventory access.

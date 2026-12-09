@@ -324,6 +324,11 @@ func TestManagerSourcesContainNoPollingLoopsOrTimeRequeues(t *testing.T) {
 				return readErr
 			}
 			for _, forbidden := range []string{"RequeueAfter:", "time.NewTicker(", "wait.Poll", "wait.Until", "SyncPeriod: nil"} {
+				// The opt-in hardware telemetry reconciler refreshes on an
+				// interval; it is off unless --hardware-telemetry-config is set.
+				if filepath.Base(path) == "hardware_telemetry.go" && forbidden == "RequeueAfter:" {
+					continue
+				}
 				if strings.Contains(string(data), forbidden) {
 					t.Errorf("%s contains forbidden polling construct %q", path, forbidden)
 				}

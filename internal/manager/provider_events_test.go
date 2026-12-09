@@ -85,3 +85,39 @@ func TestProviderEventWakesEveryConsumerInstallationAfterItsMachines(t *testing.
 		t.Fatalf("err = %v, want the handler's retry error", err)
 	}
 }
+
+func TestProviderMachineEventProcessesEveryClaimWhenSomeFail(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := fleetv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	alpha := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "alpha", UID: "alpha-uid"}}
+	bravo := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "bravo", UID: "bravo-uid"}}
+	charlie := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "charlie", UID: "charlie-uid"}}
+	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "install", UID: "install-uid"}}
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(alpha, bravo, charlie, installation).Build()
+	consumer := controller.ProjectIdentity{AuthorityID: "staging", RouteName: "project-consumer", UID: "consumer-uid"}
+	provider := controller.ProjectIdentity{AuthorityID: "staging", RouteName: "datum-cloud", UID: "provider-uid"}
+	alphaErr := errors.New("alpha retry")
+	charlieErr := errors.New("charlie retry")
+	failures := map[types.UID]error{alpha.UID: alphaErr, charlie.UID: charlieErr}
+	seen := map[types.UID]int{}
+	handle := HandlerFunc(func(_ context.Context, request ProjectRequest) Outcome {
+		seen[request.UID]++
+		return Outcome{RetryError: failures[request.UID]}
+	})
+	verifier := ProjectVerifierFunc(func(_ context.Context, _ controller.ProjectIdentity) error { return nil })
+	reconciler := ProviderEventReconciler{Consumer: consumer, Provider: provider, ConsumerVerifier: verifier, ProviderVerifier: verifier, Reader: reader, Handler: handle, Installation: handle}
+	request := ProviderEventRequest{AuthorityID: provider.AuthorityID, ProjectUID: provider.UID, Namespace: "default", Name: "machine", UID: "machine-uid"}
+	_, err := reconciler.Reconcile(context.Background(), request)
+	if !errors.Is(err, alphaErr) || !errors.Is(err, charlieErr) {
+		t.Fatalf("reconcile error = %v, want both claim failures", err)
+	}
+	// A failing claim holds back neither the other claims nor the
+	// Installations.
+	for _, uid := range []types.UID{alpha.UID, bravo.UID, charlie.UID, installation.UID} {
+		if seen[uid] != 1 {
+			t.Fatalf("%s handled %d times, want 1: %#v", uid, seen[uid], seen)
+		}
+	}
+}

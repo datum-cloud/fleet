@@ -1,7 +1,6 @@
 // Package v1alpha1 holds the observational physical inventory kinds in
 // fleet.datumapis.com: Manufacturer, DeviceType, Site, Facility, Rack,
-// PowerFeed, Cable, DeviceClaim and Device. PowerPanel, the tenth inventory
-// CRD in config/components/inventory/crds, has no Go type here. A DeviceClaim
+// PowerPanel, PowerFeed, Cable, DeviceClaim and Device. A DeviceClaim
 // describes one planned installation by typed placement without accepting it.
 //
 // All are operator-written records. Registering a Device authorizes no
@@ -83,7 +82,7 @@ type DeviceSpec struct {
 	ModelShape          *ModelShape          `json:"modelShape,omitempty"`
 	AssetTag            string               `json:"assetTag,omitempty"`
 	ProviderHostRef     *ExternalReference   `json:"providerHostRef,omitempty"`
-	Components          []Component          `json:"components,omitempty"`
+	Components          []InstalledComponent `json:"components,omitempty"`
 	InternalMappings    []InternalMapping    `json:"internalMappings,omitempty"`
 	ServiceAssociations []ServiceAssociation `json:"serviceAssociations,omitempty"`
 	TopologyAuthority   string               `json:"topologyAuthority,omitempty"`
@@ -187,8 +186,9 @@ type DeviceIdentity struct {
 	UnidentifiedReason string `json:"unidentifiedReason,omitempty"`
 }
 
-// BMC records where the management controller was reached. Credentials never
-// belong here.
+// BMC records where the management controller was reached: an https host and
+// optional port. Every inventory viewer can read it, so it carries no
+// credentials, path, query, or fragment.
 type BMC struct {
 	Endpoint string `json:"endpoint"`
 }
@@ -345,7 +345,7 @@ type DeviceList struct {
 
 func addKnown(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &Manufacturer{}, &ManufacturerList{}, &DeviceType{}, &DeviceTypeList{})
-	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerFeed{}, &PowerFeedList{})
+	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerPanel{}, &PowerPanelList{}, &PowerFeed{}, &PowerFeedList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

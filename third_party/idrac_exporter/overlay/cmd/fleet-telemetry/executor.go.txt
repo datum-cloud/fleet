@@ -1,0 +1,61 @@
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+
+	qualification "github.com/mrlhansen/idrac_exporter/internal/hardwarequalification"
+	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
+	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryexecutor"
+)
+
+type admissionSettings struct {
+	Directory string `json:"directory"`
+	StoreID   string `json:"store_id"`
+}
+
+func executorHandler(settings settings, store *hardwaretelemetryadmission.Store) (http.Handler, *tls.Config, error) {
+	listener := settings.ExecutorListener
+	guard, err := qualification.NewGuard([]string{settings.filename, listener.CertificateFile, listener.KeyFile, listener.ClientCAFile})
+	if err != nil || !bytes.Equal(guard.Bytes(settings.filename), settings.body) {
+		return nil, nil, errors.New("invalid executor configuration")
+	}
+	configuration, err := qualifiedTLS(listener, guard)
+	if err != nil {
+		return nil, nil, err
+	}
+	handler := hardwaretelemetryexecutor.Handler(store, listener.ClientURISAN)
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if guard.Check() != nil {
+			http.Error(writer, "executor unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		handler.ServeHTTP(writer, request)
+	}), configuration, nil
+}
+
+func initializeAdmission(filename string) error {
+	guard, err := qualification.NewGuard([]string{filename})
+	if err != nil {
+		return errors.New("invalid admission enrollment file")
+	}
+	var config struct {
+		admissionSettings
+		Enrollments []hardwaretelemetryadmission.Enrollment `json:"enrollments"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(guard.Bytes(filename)))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&config) != nil || decoder.Decode(new(any)) != io.EOF {
+		return errors.New("invalid admission enrollment file")
+	}
+	for _, entry := range config.Enrollments {
+		if entry.ScopeID != entry.PhysicalUUID {
+			return errors.New("admission scope must equal physical UUID")
+		}
+	}
+	return hardwaretelemetryadmission.Initialize(config.Directory, config.StoreID, config.Enrollments)
+}
