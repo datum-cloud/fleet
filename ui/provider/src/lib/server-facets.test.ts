@@ -34,6 +34,8 @@ const item = (stage: StageKey, health: 'ok' | 'needs-action' | 'unknown', facili
     offering: undefined,
     held: { key: 'none', label: 'No one' },
     customer: undefined,
+    capacity: undefined,
+    operation: undefined,
   },
 });
 

@@ -89,7 +89,7 @@ function expand(key: string) {
 
 describe('Servers list at fleet scale', () => {
   it('lists the fixture: 2,000 servers over three sites and four facilities', async () => {
-    renderAt(BASE);
+    renderAt(`${BASE}?tab=all`);
     await loaded();
     expect(fixture.devices).toHaveLength(2000);
     expect(fixture.physical.filter((r) => r.kind === 'Site')).toHaveLength(3);
@@ -99,7 +99,7 @@ describe('Servers list at fleet scale', () => {
   }, 30_000);
 
   it('gives every facet option the number of servers it filters to, and each facet adds up to the list', async () => {
-    renderAt(BASE);
+    renderAt(`${BASE}?tab=all`);
     await loaded();
     for (const key of ['stage', 'health', 'reason', 'facility', 'model', 'offering', 'held', 'customer']) {
       expand(key);
@@ -160,7 +160,7 @@ describe('Servers list at fleet scale', () => {
   }, 120_000);
 
   it('reproduces the same list from a copied address', async () => {
-    const first = renderAt(BASE);
+    const first = renderAt(`${BASE}?tab=all`);
     await loaded();
     // Build a view by hand: a tab, two facets, a search and a grouping.
     act(() => fireEvent.click(within(screen.getByTestId('fleet-plugin-server-views')).getAllByRole('tab').find((tab) => tab.dataset.view === 'needs-attention')!));
@@ -183,5 +183,56 @@ describe('Servers list at fleet scale', () => {
     expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toEqual(before.titles);
     expect(shownNames()).toEqual(before.names);
     expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('a0');
+  }, 60_000);
+});
+
+describe('Servers › Overview at fleet scale', () => {
+  /** Every number on the overview, as the link it is and the count it shows. */
+  function overviewNumbers(): { href: string; count: number }[] {
+    const overview = screen.getByTestId('fleet-plugin-overview');
+    const out = new Map<string, number>();
+    for (const link of overview.querySelectorAll('a')) {
+      const marked = link.matches('[data-count]') ? link : link.querySelector('[data-count]');
+      if (!marked) continue;
+      out.set(link.getAttribute('href')!, Number(marked.getAttribute('data-count')));
+    }
+    return [...out.entries()].map(([href, count]) => ({ href, count }));
+  }
+
+  it('opens on Overview, and every number opens All servers filtered to exactly that many rows', async () => {
+    const view = renderAt(BASE);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card')).toHaveLength(4), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-totals')).toHaveTextContent('Servers: 2,000'), { timeout: 5000 });
+    const numbers = overviewNumbers();
+    // Totals, reasons and their sites, stages, health, and each facility card's servers, health and running chips.
+    expect(numbers.length).toBeGreaterThan(40);
+    for (const { href, count } of numbers) {
+      await act(() => view.router.navigate(href));
+      await waitFor(() => expect(total(), href).toBe(count), { timeout: 5000 });
+      await act(() => view.router.navigate(BASE));
+      await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview')).toBeInTheDocument());
+    }
+  }, 240_000);
+
+  it('lists capacity by site, model and offering in a table, every cell a link to its rows', async () => {
+    const view = renderAt(`${BASE}?overview=table&by=model`);
+    await waitFor(() => expect(within(screen.getByTestId('fleet-plugin-overview-capacity')).getAllByRole('row').length).toBeGreaterThan(3), { timeout: 5000 });
+    const cells = [...screen.getByTestId('fleet-plugin-overview-capacity').querySelectorAll('a[data-count]')].map((a) => ({ href: a.getAttribute('href')!, count: Number(a.getAttribute('data-count')) }));
+    expect(cells.length).toBeGreaterThan(10);
+    for (const { href, count } of cells.slice(0, 12)) {
+      await act(() => view.router.navigate(href));
+      await waitFor(() => expect(total(), href).toBe(count), { timeout: 5000 });
+    }
+  }, 120_000);
+
+  it('never reads as a wall of Unknown without summaries: stages come from records, and it says so once', async () => {
+    const base = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => (String(input).includes('/serverstatuses?') ? Response.json({ error: 'not found' }, { status: 404 }) : base(input, init)));
+    renderAt(BASE);
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-from-records')).toBeInTheDocument(), { timeout: 5000 });
+    // Stages the records prove (Offered, In use…), never only Unknown.
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-lifecycle').querySelector('[data-stage="in-use"]')).not.toBeNull(), { timeout: 5000 });
+    expect(screen.getByTestId('fleet-plugin-overview-lifecycle').querySelector('[data-stage="offered"]')).not.toBeNull();
+    expect(screen.getAllByTestId('fleet-plugin-overview-from-records')).toHaveLength(1);
   }, 60_000);
 });
