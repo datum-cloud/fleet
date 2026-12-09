@@ -16,69 +16,123 @@ import (
 
 var deviceRoles = []DeviceRole{DeviceRoleServer, DeviceRoleNetwork, DeviceRolePower, DeviceRolePassive}
 
-func roleDevice(t *testing.T, role DeviceRole) map[string]any {
+func roleDeviceType(t *testing.T, role DeviceRole) map[string]any {
 	t.Helper()
-	device := syntheticDevice()
-	device.Spec.Role = role
-	return object(t, device)
+	_, model := catalogRecords()
+	model.Spec.Role = role
+	return object(t, model)
 }
 
-func TestDeviceRoleValues(t *testing.T) {
+func TestDeviceTypeRoleValues(t *testing.T) {
 	for _, role := range append([]DeviceRole{""}, deviceRoles...) {
-		if errs := admit(t, "Device", roleDevice(t, role), nil); len(errs) > 0 {
+		if errs := admit(t, "DeviceType", roleDeviceType(t, role), nil); len(errs) > 0 {
 			t.Errorf("role %q rejected: %v", role, errs)
 		}
 	}
-	unset := roleDevice(t, "")
+	unset := roleDeviceType(t, "")
 	if _, ok := unset["spec"].(map[string]any)["role"]; ok {
 		t.Fatal("an unset role was defaulted; unset must stay unset, not guessed")
 	}
 	for _, role := range []DeviceRole{"Server", "switch", "pdu", "compute", "unknown"} {
-		if errs := admit(t, "Device", roleDevice(t, role), nil); len(errs) == 0 {
+		if errs := admit(t, "DeviceType", roleDeviceType(t, role), nil); len(errs) == 0 {
 			t.Errorf("role %q was accepted", role)
 		}
 	}
 }
 
-// TestDeviceRoleIsMutable pins that a role can be set later, corrected and
-// cleared: it records a classification, not the asset's identity.
-func TestDeviceRoleIsMutable(t *testing.T) {
+// TestDeviceTypeRoleIsMutable pins that a model's role can be set later,
+// corrected and cleared: it records a classification, not the model's
+// identity.
+func TestDeviceTypeRoleIsMutable(t *testing.T) {
 	for _, test := range []struct{ from, to DeviceRole }{
 		{"", DeviceRoleServer},
 		{DeviceRoleServer, DeviceRoleNetwork},
 		{DeviceRolePower, ""},
 	} {
-		if errs := admit(t, "Device", roleDevice(t, test.to), roleDevice(t, test.from)); len(errs) > 0 {
+		if errs := admit(t, "DeviceType", roleDeviceType(t, test.to), roleDeviceType(t, test.from)); len(errs) > 0 {
 			t.Errorf("%q -> %q rejected: %v", test.from, test.to, errs)
 		}
 	}
 }
 
-func TestDeviceRoleColumnAndSelector(t *testing.T) {
-	version := loadCRDs(t)["Device"].Spec.Versions[0]
+// TestRoleIsOnDeviceTypeOnly pins where the role lives: DeviceType has the
+// field, its column and its selector, and Device has none of them.
+func TestRoleIsOnDeviceTypeOnly(t *testing.T) {
+	crds := loadCRDs(t)
+	deviceType := crds["DeviceType"].Spec.Versions[0]
+	if _, ok := deviceType.Schema.OpenAPIV3Schema.Properties["spec"].Properties["role"]; !ok {
+		t.Error("DeviceType has no spec.role")
+	}
 	column := false
-	for _, c := range version.AdditionalPrinterColumns {
+	for _, c := range deviceType.AdditionalPrinterColumns {
 		if c.Name == "Role" && c.JSONPath == ".spec.role" && c.Priority == 0 {
 			column = true
 		}
 	}
 	if !column {
-		t.Error("Device has no default Role printer column for .spec.role")
+		t.Error("DeviceType has no default Role printer column for .spec.role")
 	}
 	selectable := false
-	for _, f := range version.SelectableFields {
+	for _, f := range deviceType.SelectableFields {
 		if f.JSONPath == ".spec.role" {
 			selectable = true
 		}
 	}
 	if !selectable {
-		t.Error(".spec.role is not a selectable field")
+		t.Error("DeviceType .spec.role is not a selectable field")
+	}
+
+	device := crds["Device"].Spec.Versions[0]
+	if _, ok := device.Schema.OpenAPIV3Schema.Properties["spec"].Properties["role"]; ok {
+		t.Error("Device still has spec.role; a Device's role is its DeviceType's")
+	}
+	for _, c := range device.AdditionalPrinterColumns {
+		if c.JSONPath == ".spec.role" {
+			t.Error("Device still prints .spec.role")
+		}
+	}
+	if len(device.SelectableFields) > 0 {
+		t.Errorf("Device has selectable fields %v", device.SelectableFields)
 	}
 }
 
-// TestDeviceRoleFieldSelector lists Devices by spec.role against a real API
-// server, as `kubectl get devices --field-selector spec.role=power` does.
-func TestDeviceRoleFieldSelector(t *testing.T) {
+func TestRoleOfResolvesThroughDeviceType(t *testing.T) {
+	_, model := catalogRecords()
+	model.Spec.Role = DeviceRolePower
+	device := syntheticDevice()
+	device.Spec.DeviceTypeRef = &LocalReference{Name: model.Name}
+	if got := RoleOf(&device, model); got != DeviceRolePower {
+		t.Errorf("RoleOf = %q, want power from the DeviceType", got)
+	}
+
+	untyped := syntheticDevice()
+	if got := RoleOf(&untyped, model); got != "" {
+		t.Errorf("a Device with no DeviceType has role %q, want none", got)
+	}
+	if got := RoleOf(&device, nil); got != "" {
+		t.Errorf("RoleOf with an unread DeviceType = %q, want none", got)
+	}
+	other := model.DeepCopyObject().(*DeviceType)
+	other.Name = "another-model"
+	if got := RoleOf(&device, other); got != "" {
+		t.Errorf("RoleOf took the role of %s, which the Device does not name: %q", other.Name, got)
+	}
+	elsewhere := model.DeepCopyObject().(*DeviceType)
+	elsewhere.Namespace = "another-namespace"
+	if got := RoleOf(&device, elsewhere); got != "" {
+		t.Errorf("RoleOf took the role of a DeviceType in another namespace: %q", got)
+	}
+	unclassified := model.DeepCopyObject().(*DeviceType)
+	unclassified.Spec.Role = ""
+	if got := RoleOf(&device, unclassified); got != "" {
+		t.Errorf("RoleOf = %q for a DeviceType with no role, want none", got)
+	}
+}
+
+// TestDeviceTypeRoleFieldSelector lists DeviceTypes by spec.role against a
+// real API server, as `kubectl get devicetypes --field-selector
+// spec.role=power` does.
+func TestDeviceTypeRoleFieldSelector(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS required for the field selector check")
 	}
@@ -107,25 +161,23 @@ func TestDeviceRoleFieldSelector(t *testing.T) {
 	if err := api.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet-system"}}); err != nil {
 		t.Fatal(err)
 	}
+	manufacturer, _ := catalogRecords()
+	if err := api.Create(ctx, manufacturer); err != nil {
+		t.Fatal(err)
+	}
 	for name, role := range map[string]DeviceRole{
-		"server-1": DeviceRoleServer, "pdu-1": DeviceRolePower, "pdu-2": DeviceRolePower,
-		"leaf-1": DeviceRoleNetwork, "panel-1": DeviceRolePassive, "unknown-1": "",
+		"server-1u": DeviceRoleServer, "pdu-a": DeviceRolePower, "pdu-b": DeviceRolePower,
+		"leaf-48": DeviceRoleNetwork, "panel-24": DeviceRolePassive, "unknown-1u": "",
 	} {
-		device := Device{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "fleet-system"},
-			Spec: DeviceSpec{
-				ClaimRef: LocalReference{Name: name},
-				Identity: DeviceIdentity{Model: "Example 1U", Serial: "SYNTHETIC-" + name},
-				Role:     role,
-			},
-		}
-		if err := api.Create(ctx, &device); err != nil {
+		_, model := catalogRecords()
+		model.Name, model.Spec.Model, model.Spec.Role = name, name, role
+		if err := api.Create(ctx, model); err != nil {
 			t.Fatal(err)
 		}
 	}
 	names := func(selector string) map[string]bool {
 		t.Helper()
-		var list DeviceList
+		var list DeviceTypeList
 		if err := api.List(ctx, &list, client.InNamespace("fleet-system"), client.MatchingFieldsSelector{Selector: fields.ParseSelectorOrDie(selector)}); err != nil {
 			t.Fatalf("list %s: %v", selector, err)
 		}
@@ -135,18 +187,24 @@ func TestDeviceRoleFieldSelector(t *testing.T) {
 		}
 		return out
 	}
-	if got := names("spec.role=power"); len(got) != 2 || !got["pdu-1"] || !got["pdu-2"] {
-		t.Errorf("spec.role=power listed %v, want pdu-1 and pdu-2", got)
+	if got := names("spec.role=power"); len(got) != 2 || !got["pdu-a"] || !got["pdu-b"] {
+		t.Errorf("spec.role=power listed %v, want pdu-a and pdu-b", got)
 	}
-	if got := names("spec.role=server"); len(got) != 1 || !got["server-1"] {
-		t.Errorf("spec.role=server listed %v, want server-1", got)
+	if got := names("spec.role=server"); len(got) != 1 || !got["server-1u"] {
+		t.Errorf("spec.role=server listed %v, want server-1u", got)
 	}
-	// An unset role is the empty string to a field selector, so the Devices
+	// An unset role is the empty string to a field selector, so the models
 	// nobody has classified can be found.
-	if got := names("spec.role="); len(got) != 1 || !got["unknown-1"] {
-		t.Errorf("spec.role= listed %v, want unknown-1", got)
+	if got := names("spec.role="); len(got) != 1 || !got["unknown-1u"] {
+		t.Errorf("spec.role= listed %v, want unknown-1u", got)
 	}
-	if got := names("spec.role!=server"); len(got) != 5 || got["server-1"] {
+	if got := names("spec.role!=server"); len(got) != 5 || got["server-1u"] {
 		t.Errorf("spec.role!=server listed %v, want the five others", got)
+	}
+
+	// The Device field selector is gone with the field.
+	var devices DeviceList
+	if err := api.List(ctx, &devices, client.InNamespace("fleet-system"), client.MatchingFieldsSelector{Selector: fields.ParseSelectorOrDie("spec.role=power")}); err == nil {
+		t.Error("Devices still accept a spec.role field selector")
 	}
 }

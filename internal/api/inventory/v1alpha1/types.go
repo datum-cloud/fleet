@@ -98,13 +98,10 @@ type DeviceSpec struct {
 	// Decommissioning to move to Retired, which is terminal. Only an Active
 	// Device can back new capacity.
 	Lifecycle DeviceLifecycle `json:"lifecycle,omitempty"`
-	// Role is what the asset is for: server, network, power or passive. It is
-	// optional and mutable; unset means nobody has said. A writer that cannot
-	// tell leaves it unset rather than guessing. It is a field selector.
-	Role DeviceRole `json:"role,omitempty"`
 }
 
-// DeviceRole is what a Device is for.
+// DeviceRole is what a Device is for. It is recorded on the Device's
+// DeviceType (DeviceTypeSpec.Role), never on the Device.
 type DeviceRole string
 
 const (
@@ -128,6 +125,18 @@ const (
 	DeviceDecommissioning DeviceLifecycle = "Decommissioning"
 	DeviceRetired         DeviceLifecycle = "Retired"
 )
+
+// RoleOf returns the Device's role: the role of the DeviceType its
+// deviceTypeRef names. A Device with no deviceTypeRef has no role. deviceType
+// is the DeviceType the caller read for that reference; a nil or differently
+// named DeviceType yields no role rather than another type's.
+func RoleOf(device *Device, deviceType *DeviceType) DeviceRole {
+	if device == nil || device.Spec.DeviceTypeRef == nil || deviceType == nil ||
+		deviceType.Name != device.Spec.DeviceTypeRef.Name || deviceType.Namespace != device.Namespace {
+		return ""
+	}
+	return deviceType.Spec.Role
+}
 
 // LifecycleOf returns the Device's lifecycle, treating an unset value as
 // Active, which is the CRD default.

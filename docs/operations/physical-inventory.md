@@ -372,7 +372,8 @@ switch interface carries a lane is the switch's configuration.
 
 ## Device role
 
-`Device.spec.role` says what the asset is for:
+A Device's role is its DeviceType's. `DeviceType.spec.role` says what Devices
+of that model are for:
 
 | Role | For |
 | --- | --- |
@@ -383,13 +384,22 @@ switch interface carries a lane is the switch's configuration.
 
 The role is optional and mutable. Unset means nobody has said; a writer that
 cannot tell leaves it unset rather than guessing. Admission rejects any other
-value. `kubectl get devices` shows it as the **Role** column, and it is a field
-selector:
+value. A Device with no `deviceTypeRef`, or whose DeviceType has no role, has
+no role. Devices carry no role field of their own, so one model cannot be a
+server in one rack and a switch in the next.
+
+`kubectl get devicetypes` shows the role as the **Role** column, and it is a
+field selector. To find Devices by role, list the DeviceTypes in that role and
+then the Devices whose `spec.deviceTypeRef.name` names one of them:
 
 ```sh
-kubectl get devices -n <inventory-namespace> --field-selector spec.role=power
-kubectl get devices -n <inventory-namespace> --field-selector spec.role=   # no role yet
+kubectl get devicetypes -n <inventory-namespace> --field-selector spec.role=power
+kubectl get devicetypes -n <inventory-namespace> --field-selector spec.role=   # no role yet
 ```
+
+In Go, `RoleOf(device, deviceType)` in `internal/api/inventory/v1alpha1`
+returns the role, and returns none when the DeviceType passed is not the one
+the Device names.
 
 The role is a typed field rather than a label so admission can check it and
 the field selector can use it. The field selector needs CRD selectable fields,
@@ -398,6 +408,9 @@ and the tests run envtest 1.37. Registration does not read it yet: a capacity
 still needs the identity and BMC checks in
 [capacity registration](../development/inventory-capacity-registration.md),
 not a role.
+
+`Device.spec.role` existed briefly before the role moved to DeviceType. It was
+removed before anything read it, and no staging Device had set it.
 
 ## Replacing hardware
 
