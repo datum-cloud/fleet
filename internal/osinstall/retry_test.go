@@ -23,7 +23,9 @@ func TestWrittenRetryBoundIsFiveMinutes(t *testing.T) {
 }
 
 func TestWrittenToAHangingEndpointStopsAtTheTotalBound(t *testing.T) {
-	withWrittenRetry(t, retryPolicy{attempts: 14, pause: func(int) time.Duration { return 100 * time.Millisecond }, perAttempt: 50 * time.Millisecond, total: 400 * time.Millisecond})
+	// The bound is seconds, not milliseconds, so a slow runner under the race
+	// detector still fits two to four posts inside it.
+	withWrittenRetry(t, retryPolicy{attempts: 14, pause: func(int) time.Duration { return time.Second }, perAttempt: 500 * time.Millisecond, total: 4 * time.Second})
 	f := newFixture(t)
 	f.hangWritten = true
 	in := f.installer()
@@ -35,7 +37,7 @@ func TestWrittenToAHangingEndpointStopsAtTheTotalBound(t *testing.T) {
 		t.Fatalf("install returned %v", err)
 	}
 	if posts := f.hungPosts.Load(); posts < 2 || posts > 4 {
-		t.Fatalf("posted written %d times in %v; want 2 to 4 within the 400ms bound", posts, elapsed)
+		t.Fatalf("posted written %d times in %v; want 2 to 4 within the 4s bound", posts, elapsed)
 	}
 	if f.reportPresent() || f.host.poweroff != 0 {
 		t.Fatalf("report present %v, powered off %d times", f.reportPresent(), f.host.poweroff)
