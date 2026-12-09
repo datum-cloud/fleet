@@ -1,0 +1,10 @@
+# Redfish-mode site base: the shared base plus the namespaces that hold the
+# lab's per-Device BMC credentials and the site's media identity, and the
+# site process's read of them. Selected by the environment's fleet-site-base
+# path (hack/multiplane/flux.py --provider redfish).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - credentials.yaml
+  - identity.yaml

@@ -1,0 +1,11 @@
+# Roles for boot address claims, which only a site whose DHCP Fleet
+# synchronizes uses (docs/operations/boot-network.md). No overlay includes
+# this component, so no environment grants Fleet any IPAM permission until
+# it enables boot addresses: it then includes this component and binds the
+# requester role to the installation and wipe requesters and the checker
+# role to the custody coordinator.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - boot-address-requester.yaml
+  - boot-address-checker.yaml

@@ -1,0 +1,45 @@
+# The reservation feed: the site process serves it, from the same store its
+# workers admit boots in, once it is given the synchronizer token. It writes
+# the applied reports beside the boot evidence. The site's central DHCP
+# instances reach it over TLS only. The environment supplies the Secrets
+# fleet-site-dhcp-sync (key token) and fleet-site-dhcp-feed-tls (tls.crt,
+# tls.key, ca.crt), never in Git. The feed serves, and takes reports from,
+# only the dhcpInstances of the site's synced Redfish enrollment (ConfigMap
+# fleet-site-redfish-enrollment), and the site starts with it only while
+# its delivery declaration, the fleet-site-delivery ConfigMap, offers
+# network boot. The Kea component and the Redfish lab's synchronized DHCP
+# both use it.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - service.yaml
+patches:
+  - target: {kind: Deployment, name: fleet-site}
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: site
+      - op: add
+        path: /spec/template/spec/containers/0/command/-
+        value: --sync-token-file=/etc/fleet-dhcp/token
+      - op: add
+        path: /spec/template/spec/containers/0/command/-
+        value: --tls-cert=/etc/fleet-dhcp-tls/tls.crt
+      - op: add
+        path: /spec/template/spec/containers/0/command/-
+        value: --tls-key=/etc/fleet-dhcp-tls/tls.key
+      - op: add
+        path: /spec/template/spec/containers/0/ports/-
+        value: {name: dhcp-feed, containerPort: 8081}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: dhcp-sync-token, mountPath: /etc/fleet-dhcp, readOnly: true}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: dhcp-feed-tls, mountPath: /etc/fleet-dhcp-tls, readOnly: true}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: dhcp-sync-token, secret: {secretName: fleet-site-dhcp-sync, defaultMode: 0400}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: dhcp-feed-tls, secret: {secretName: fleet-site-dhcp-feed-tls, defaultMode: 0400}}

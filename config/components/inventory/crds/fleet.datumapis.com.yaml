@@ -175,6 +175,9 @@ spec:
     - name: Lifecycle
       type: string
       jsonPath: .spec.lifecycle
+    - name: Role
+      type: string
+      jsonPath: .spec.role
     - name: System UUID
       type: string
       priority: 1
@@ -183,9 +186,19 @@ spec:
       type: boolean
       priority: 1
       jsonPath: .spec.identity.unidentified
+    - name: Discovered
+      type: string
+      priority: 1
+      jsonPath: .status.conditions[?(@.type=="Discovered")].status
+    - name: Identity
+      type: string
+      priority: 1
+      jsonPath: .status.conditions[?(@.type=="IdentityMatched")].reason
     - name: Age
       type: date
       jsonPath: .metadata.creationTimestamp
+    selectableFields:
+    - jsonPath: .spec.role
     schema:
       openAPIV3Schema:
         type: object
@@ -254,6 +267,9 @@ spec:
                 type: string
                 enum: [Active, Decommissioning, Retired]
                 default: Active
+              role:
+                type: string
+                enum: [server, network, power, passive]
               deviceTypeRef:
                 type: object
                 required:
@@ -588,6 +604,127 @@ spec:
                     - Half
           status:
             type: object
+            description: Written only by read-only BMC discovery through the status subresource. Observations are evidence; spec stays authoritative.
+            properties:
+              observedGeneration:
+                type: integer
+                format: int64
+                minimum: 0
+              discovery:
+                type: object
+                properties:
+                  lastAttemptAt: {type: string, format: date-time}
+                  lastAttemptEndpoint: {type: string, maxLength: 2048}
+                  tls:
+                    type: object
+                    required: [observedAt, endpoint, publicKeySHA256]
+                    properties:
+                      observedAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      publicKeySHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                      notAfter: {type: string, format: date-time}
+                      selfSigned: {type: boolean}
+                  serviceRoot:
+                    type: object
+                    required: [observedAt, endpoint]
+                    properties:
+                      observedAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      redfishVersion: {type: string, maxLength: 63}
+                      uuid: {type: string, maxLength: 36}
+                      vendor: {type: string, maxLength: 253}
+                      product: {type: string, maxLength: 253}
+                  inventory:
+                    type: object
+                    required: [observedAt, endpoint]
+                    properties:
+                      observedAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      managers:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: object
+                          required: [id]
+                          properties:
+                            id: {type: string, minLength: 1, maxLength: 253}
+                            model: {type: string, maxLength: 253}
+                            firmwareVersion: {type: string, maxLength: 253}
+                            networkInterfaces:
+                              type: array
+                              maxItems: 32
+                              items:
+                                type: object
+                                required: [id]
+                                properties:
+                                  id: {type: string, minLength: 1, maxLength: 253}
+                                  macAddress: {type: string, maxLength: 17, pattern: '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'}
+                                  linkStatus: {type: string, maxLength: 63}
+                                  speedMbps: {type: integer, minimum: 0, maximum: 100000000}
+                      systems:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: object
+                          required: [id]
+                          properties:
+                            id: {type: string, minLength: 1, maxLength: 253}
+                            uuid: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                            manufacturer: {type: string, maxLength: 253}
+                            model: {type: string, maxLength: 253}
+                            serialNumber: {type: string, maxLength: 253}
+                            sku: {type: string, maxLength: 253}
+                            powerState: {type: string, maxLength: 63}
+                            resetTypes:
+                              type: array
+                              maxItems: 16
+                              items: {type: string, minLength: 1, maxLength: 63}
+                            resetTypesObserved: {type: boolean}
+                            networkInterfaces:
+                              type: array
+                              maxItems: 32
+                              items:
+                                type: object
+                                required: [id]
+                                properties:
+                                  id: {type: string, minLength: 1, maxLength: 253}
+                                  macAddress: {type: string, maxLength: 17, pattern: '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'}
+                                  linkStatus: {type: string, maxLength: 63}
+                                  speedMbps: {type: integer, minimum: 0, maximum: 100000000}
+                            storage:
+                              type: object
+                              properties:
+                                drives:
+                                  type: array
+                                  maxItems: 32
+                                  items:
+                                    type: object
+                                    required: [id]
+                                    properties:
+                                      id: {type: string, minLength: 1, maxLength: 253}
+                                      serialNumber: {type: string, maxLength: 253}
+                                      model: {type: string, maxLength: 253}
+                                      firmware: {type: string, maxLength: 63}
+                                      protocol: {type: string, maxLength: 31}
+                                      mediaType: {type: string, maxLength: 31}
+                                      capacityBytes: {type: integer, minimum: 0}
+                                      encryptionStatus: {type: string, maxLength: 63}
+                                      inVolume: {type: boolean}
+              conditions:
+                type: array
+                maxItems: 8
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [type]
+                items:
+                  type: object
+                  required: [type, status, lastTransitionTime, reason, message]
+                  properties:
+                    type: {type: string, minLength: 1, maxLength: 316, pattern: '^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$'}
+                    status: {type: string, enum: ['True', 'False', 'Unknown']}
+                    observedGeneration: {type: integer, format: int64, minimum: 0}
+                    lastTransitionTime: {type: string, format: date-time}
+                    reason: {type: string, minLength: 1, maxLength: 1024, pattern: '^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$'}
+                    message: {type: string, maxLength: 32768}
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -877,6 +1014,11 @@ spec:
                           type: integer
                           minimum: 1
                           maximum: 256
+                        breakoutLane:
+                          type: integer
+                          description: Which strand of a breakout cable lands on this position. It describes the cable, not the port's configuration. Absent means the cable occupies the whole position.
+                          minimum: 1
+                          maximum: 8
                       required:
                       - componentID
                       - position
@@ -889,9 +1031,11 @@ spec:
                   - a
                   - b
                   x-kubernetes-validations:
-                  - rule: '!(self.a.componentID == self.b.componentID && self.a.position == self.b.position && ((has(self.a.deviceRef)
-                      && has(self.b.deviceRef) && self.a.deviceRef.name == self.b.deviceRef.name) || (has(self.a.powerFeedRef)
-                      && has(self.b.powerFeedRef) && self.a.powerFeedRef.name == self.b.powerFeedRef.name)))'
+                  - rule: '!(self.a.componentID == self.b.componentID && self.a.position == self.b.position &&
+                      (!has(self.a.breakoutLane) || !has(self.b.breakoutLane) || self.a.breakoutLane ==
+                      self.b.breakoutLane) && ((has(self.a.deviceRef) && has(self.b.deviceRef) &&
+                      self.a.deviceRef.name == self.b.deviceRef.name) || (has(self.a.powerFeedRef) &&
+                      has(self.b.powerFeedRef) && self.a.powerFeedRef.name == self.b.powerFeedRef.name)))'
                     message: a cable lane must have different endpoints
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys:
@@ -902,19 +1046,24 @@ spec:
             - medium
             - lanes
             x-kubernetes-validations:
-            - rule: self.lanes.all(l, self.lanes.filter(m, (m.a.componentID == l.a.componentID && m.a.position ==
-                l.a.position && ((has(m.a.deviceRef) && has(l.a.deviceRef) && m.a.deviceRef.name == l.a.deviceRef.name)
-                || (has(m.a.powerFeedRef) && has(l.a.powerFeedRef) && m.a.powerFeedRef.name == l.a.powerFeedRef.name)))
-                || (m.b.componentID == l.a.componentID && m.b.position == l.a.position && ((has(m.b.deviceRef) &&
-                has(l.a.deviceRef) && m.b.deviceRef.name == l.a.deviceRef.name) || (has(m.b.powerFeedRef) && has(l.a.powerFeedRef)
-                && m.b.powerFeedRef.name == l.a.powerFeedRef.name)))).size() == 1 && self.lanes.filter(m, (m.a.componentID
-                == l.b.componentID && m.a.position == l.b.position && ((has(m.a.deviceRef) && has(l.b.deviceRef)
-                && m.a.deviceRef.name == l.b.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.b.powerFeedRef)
-                && m.a.powerFeedRef.name == l.b.powerFeedRef.name))) || (m.b.componentID == l.b.componentID && m.b.position
-                == l.b.position && ((has(m.b.deviceRef) && has(l.b.deviceRef) && m.b.deviceRef.name == l.b.deviceRef.name)
-                || (has(m.b.powerFeedRef) && has(l.b.powerFeedRef) && m.b.powerFeedRef.name == l.b.powerFeedRef.name)))).size()
-                == 1)
-              message: each termination position can occur only once in a cable
+            - rule: 'self.lanes.all(l, self.lanes.filter(m, (m.a.componentID == l.a.componentID && m.a.position ==
+                l.a.position && (!has(m.a.breakoutLane) || !has(l.a.breakoutLane) || m.a.breakoutLane ==
+                l.a.breakoutLane) && ((has(m.a.deviceRef) && has(l.a.deviceRef) && m.a.deviceRef.name ==
+                l.a.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.a.powerFeedRef) && m.a.powerFeedRef.name ==
+                l.a.powerFeedRef.name))) || (m.b.componentID == l.a.componentID && m.b.position == l.a.position &&
+                (!has(m.b.breakoutLane) || !has(l.a.breakoutLane) || m.b.breakoutLane == l.a.breakoutLane) &&
+                ((has(m.b.deviceRef) && has(l.a.deviceRef) && m.b.deviceRef.name == l.a.deviceRef.name) ||
+                (has(m.b.powerFeedRef) && has(l.a.powerFeedRef) && m.b.powerFeedRef.name ==
+                l.a.powerFeedRef.name)))).size() == 1 && self.lanes.filter(m, (m.a.componentID == l.b.componentID &&
+                m.a.position == l.b.position && (!has(m.a.breakoutLane) || !has(l.b.breakoutLane) || m.a.breakoutLane
+                == l.b.breakoutLane) && ((has(m.a.deviceRef) && has(l.b.deviceRef) && m.a.deviceRef.name ==
+                l.b.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.b.powerFeedRef) && m.a.powerFeedRef.name ==
+                l.b.powerFeedRef.name))) || (m.b.componentID == l.b.componentID && m.b.position == l.b.position &&
+                (!has(m.b.breakoutLane) || !has(l.b.breakoutLane) || m.b.breakoutLane == l.b.breakoutLane) &&
+                ((has(m.b.deviceRef) && has(l.b.deviceRef) && m.b.deviceRef.name == l.b.deviceRef.name) ||
+                (has(m.b.powerFeedRef) && has(l.b.powerFeedRef) && m.b.powerFeedRef.name ==
+                l.b.powerFeedRef.name)))).size() == 1)'
+              message: each termination position, or breakout lane of one, can occur only once in a cable
           status:
             type: object
         required:

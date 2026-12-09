@@ -5,3 +5,6 @@ resources:
   - ../components/iam
   - ../components/service-catalog
   - ../components/inventory
+  - ../components/registration-admission
+  - ../components/device-operations
+  - ../components/machine-power-admission
