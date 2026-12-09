@@ -42,6 +42,8 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const okCard = () => within(screen.getByTestId('fleet-plugin-server-ok'));
 const whoCard = () => within(screen.getByTestId('fleet-plugin-server-who'));
 const fact = (card: ReturnType<typeof okCard>, label: string) => card.getByText(label, { selector: 'dt' }).nextElementSibling as HTMLElement;
+/** The health pill in the "Is it OK?" panel's head. */
+const okHealth = () => screen.getByTestId('fleet-plugin-server-ok').querySelector('h2')!.parentElement as HTMLElement;
 const current = () => screen.getByTestId('fleet-plugin-server-ladder').querySelector('[aria-current="step"]');
 const W = SERVER_PAGE;
 
@@ -50,7 +52,7 @@ describe('Server page: is it OK, and who is using it?', () => {
     show(HEALTHY);
     expect(current()).toHaveTextContent(/^Offered/);
     expect(screen.getByTestId('fleet-plugin-server-ladder').querySelectorAll('li')).toHaveLength(STAGES.length);
-    expect(fact(okCard(), W.ok.health)).toHaveTextContent(HEALTH_WORDS.ok.staff);
+    expect(okHealth()).toHaveTextContent(HEALTH_WORDS.ok.staff);
     expect(fact(okCard(), W.ok.reason)).toHaveTextContent('Free for any project with an offering for its pool.');
     expect(screen.getByTestId('fleet-plugin-server-next')).toHaveTextContent(`${W.ok.next} ${W.ok.nothing}`);
     expect(fact(whoCard(), W.who.holder)).toHaveTextContent(/^No one$/);
@@ -60,7 +62,7 @@ describe('Server page: is it OK, and who is using it?', () => {
   it('reads a server that needs action with its reason and one next step', () => {
     show(NEEDS_ACTION);
     expect(current()).toHaveTextContent(/^Qualified/);
-    expect(fact(okCard(), W.ok.health)).toHaveTextContent(HEALTH_WORDS['needs-action'].staff);
+    expect(okHealth()).toHaveTextContent(HEALTH_WORDS['needs-action'].staff);
     expect(fact(okCard(), W.ok.reason)).toHaveTextContent("The management controller's TLS key has not been approved.");
     const next = screen.getByTestId('fleet-plugin-server-next');
     expect(next).toHaveAttribute('data-tone', 'action');
@@ -79,27 +81,27 @@ describe('Server page: is it OK, and who is using it?', () => {
     expect(fact(okCard(), W.ok.reason)).toHaveTextContent('Used by web-01 in Example Org / Alpha');
   });
 
-  it('reads Unknown, with no stage and no holder, when Fleet has no summary for the server', () => {
+  it('reads health Unknown with one line when Fleet has no summary, and takes the rest from the records the header shows', () => {
     show(NO_SUMMARY);
-    expect(current()).toBeNull();
-    expect(screen.getByTestId('fleet-plugin-server-badges')).toHaveTextContent(/^Unknown$/);
-    expect(fact(okCard(), W.ok.health)).toHaveTextContent(HEALTH_WORDS.unknown.staff);
-    expect(fact(okCard(), W.ok.reason)).toHaveTextContent('Fleet has not written a summary for this server yet.');
-    expect(fact(whoCard(), W.who.holder)).toHaveTextContent(new RegExp(`^${W.who.unknown}`));
-    // Never "No one" or "Nothing to do": who holds it, and what to do, are not known.
-    expect(whoCard().queryByText(/^No one$/)).toBeNull();
-    expect(screen.getByTestId('fleet-plugin-server-next')).toHaveTextContent(W.ok.nextUnknown);
+    // The ladder marks the stage the records imply, and says so.
+    expect(current()).toHaveTextContent(W.records.hint);
+    expect(screen.getByTestId('fleet-plugin-server-badges')).toHaveTextContent(new RegExp(`${HEALTH_WORDS.unknown.staff}$`));
+    expect(okHealth()).toHaveTextContent(HEALTH_WORDS.unknown.staff);
+    // One quiet line, not Unknown in every row; no next step is offered without the summary.
+    expect(screen.getByTestId('fleet-plugin-server-summary-missing')).toHaveTextContent(W.records.summaryMissing);
+    expect(screen.queryByTestId('fleet-plugin-server-next')).toBeNull();
+    expect(okCard().queryByText(W.ok.nothing)).toBeNull();
   });
 
-  it('turns a stale summary Unknown and stops naming its holder', () => {
+  it('keeps the holder and Machine the records show when the summary goes stale, marked as from records', () => {
     const old = fixtureServerStatuses(Date.now() - SUMMARY_MAX_AGE_MS - 60_000);
     show(IN_USE, { summaries: old });
-    expect(fact(okCard(), W.ok.health)).toHaveTextContent(HEALTH_WORDS.unknown.staff);
-    expect(fact(okCard(), W.ok.reason)).toHaveTextContent(/state now is not known/);
-    // The stage stays marked from the last summary; the holder does not.
-    expect(fact(whoCard(), W.who.holder)).toHaveTextContent(new RegExp(`^${W.who.unknown}`));
-    expect(whoCard().queryByRole('link', { name: 'web-01' })).toBeNull();
-    expect(screen.getByTestId('fleet-plugin-server-next')).toHaveTextContent(W.ok.nextUnknown);
+    expect(okHealth()).toHaveTextContent(HEALTH_WORDS.unknown.staff);
+    expect(screen.getByTestId('fleet-plugin-server-summary-missing')).toBeInTheDocument();
+    expect(fact(whoCard(), W.who.holder)).toHaveTextContent(`Customer · ${W.records.hint}`);
+    expect(whoCard().getByRole('link', { name: 'web-01' })).toBeInTheDocument();
+    expect(current()).toHaveTextContent(/^In use/);
+    expect(screen.queryByTestId('fleet-plugin-server-next')).toBeNull();
   });
 });
 

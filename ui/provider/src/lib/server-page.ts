@@ -217,3 +217,71 @@ export function firmwareRows(device: Device, now: number): FirmwareRow[] {
   rows.push({ part: WORDS.bios, version: WORDS.notRecorded }, { part: WORDS.nic, version: WORDS.notRecorded });
   return rows;
 }
+
+// ---- What the records say, while the summary is missing ----
+
+/**
+ * What the page's own records answer when Fleet's server summary is missing,
+ * old or unreadable: the stage the evidence reaches, the sale settings, who
+ * holds the server and whether it passed qualification. It follows the
+ * projector's stage rules (internal/serverstatus/verdict.go, stageOf and
+ * evidenceStage) on the same records, so it agrees with the summary once
+ * one is written. Health and the next step stay with the summary.
+ */
+export interface RecordView {
+  stage: ServerStage;
+  /** Absent with no sale record. */
+  sale?: { name?: string; forSale: boolean; pool?: string; location?: string; reservedFor?: string };
+  /** Absent when allocations could not be read. */
+  holder?: 'None' | 'Customer' | 'Release' | 'Retired';
+  machine?: { namespace?: string; name: string; project?: string };
+  qualification?: 'passed' | 'failed' | 'not-qualified';
+}
+
+/** The sale record fields the record view reads (MachineCapacity, bound to its allocation). */
+export interface CapacityRecord {
+  name?: string;
+  allocationPolicy?: string;
+  pool?: string;
+  location?: string;
+  reservedFor?: string;
+  machine?: string;
+  machineNamespace?: string;
+  machineProject?: string;
+  machinePhase?: 'Pending' | 'Active' | 'Releasing';
+  bindingUnknown?: boolean;
+  prepared?: { state: string; reason?: string };
+}
+
+const isTrue = (device: Device, type: string) => device.status?.conditions?.some(c => c.type === type && c.status === 'True');
+
+export function recordView(device: Device, capacity?: CapacityRecord): RecordView {
+  const lifecycle = device.spec.lifecycle;
+  const prepared = capacity?.prepared;
+  const qualification = !prepared ? undefined
+    : prepared.state === 'True' ? 'passed' as const
+      : prepared.state === 'False' && prepared.reason === 'CommissioningFailed' ? 'failed' as const
+        : prepared.state === 'False' ? 'not-qualified' as const : undefined;
+  // With no sale record no allocation can name the server, so no one holds it.
+  const holder = !capacity ? (lifecycle === 'Retired' ? 'Retired' as const : 'None' as const)
+    : capacity.bindingUnknown ? undefined
+    : lifecycle === 'Retired' ? 'Retired' as const
+      : capacity.machinePhase === 'Releasing' ? 'Release' as const
+        : capacity.machine ? 'Customer' as const : 'None' as const;
+  const forSale = capacity?.allocationPolicy === 'Enabled';
+  const stage: ServerStage = lifecycle && lifecycle !== 'Active' ? 'Retired'
+    : capacity?.machinePhase === 'Releasing' ? 'Releasing'
+      : capacity?.machine ? 'InUse'
+        : qualification === 'passed' && forSale && capacity?.location ? 'Offered'
+          : qualification === 'passed' ? 'Qualified'
+            : isTrue(device, 'Discovered') && isTrue(device, 'Authenticated') ? 'Reachable'
+              : device.spec.reportedPlacement?.rackRef ? 'Racked'
+                : device.spec.identity.serial || device.spec.identity.systemUUID ? 'Received' : 'Planned';
+  return {
+    stage,
+    ...(capacity && { sale: { ...(capacity.name && { name: capacity.name }), forSale, ...(capacity.pool && { pool: capacity.pool }), ...(capacity.location && { location: capacity.location }), ...(capacity.reservedFor && { reservedFor: capacity.reservedFor }) } }),
+    ...(holder && { holder }),
+    ...(capacity?.machine && { machine: { namespace: capacity.machineNamespace, name: capacity.machine, project: capacity.machineProject } }),
+    ...(qualification && { qualification }),
+  };
+}

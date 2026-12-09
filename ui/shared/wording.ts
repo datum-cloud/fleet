@@ -498,8 +498,18 @@ export const SERVER_PAGE = {
     unknownReason: 'Fleet has no current summary for this server, so who holds it is not known.',
   },
   tabs: { overview: 'Overview', hardware: 'Hardware & cabling', operations: 'Operations', history: 'History' },
+  records: {
+    /** After a value the page read from records because no current summary exists. */
+    hint: 'from records',
+    /** The one line the page shows when the summary is missing, old or unreadable. */
+    summaryMissing: 'Health and the next step come from Fleet’s server summary, which is not current here. Everything else on this page reads the records.',
+    whoDescription: 'From the sale record and its allocation.',
+    saleDescription: 'From the sale record. Change the Location in the header.',
+    noSaleRecord: 'No sale record',
+  },
   glance: {
     label: 'At a glance',
+    seeOperations: 'See the Operations tab',
     uplinks: 'Uplinks',
     ports: (ports: number, cabled: number) => `${cabled} of ${ports} cabled`,
     linkFuture: 'Switch link state · needs RF4',
