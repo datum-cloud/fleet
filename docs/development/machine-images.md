@@ -84,7 +84,9 @@ customer Project names and UIDs, independently of this invocation. Use a trusted
 publisher kubeconfig pointing at the HTTPS Milo **root**, not a project route.
 The operator needs root Project reads, provider MachineImage reads and publication
 create/get, and customer MachineImage create/get and status update. Both catalog
-namespaces and the image CRDs must already exist.
+namespaces and the image CRDs must already exist. Milo authorizes the consumer
+status write as `metal.datumapis.com/machineimages/status.update`; the legacy
+`machineimages.updateStatus` permission alone does not authorize this request.
 
 ```sh
 go run ./cmd/fleet-publish-image --kubeconfig "$ROOT_KUBECONFIG" \
