@@ -101,7 +101,7 @@ func (f finding) healthReason() ops.ServerHealthReason {
 var prepared = map[string]finding{
 	"DeviceUnidentified":  {state: stateNotReady, message: "The server has no serial number or system UUID on record.", next: "Record its serial number and system UUID"},
 	"DeviceReplaced":      {state: stateNotReady, message: "Its Device was replaced after the server was registered.", next: "Register the new Device"},
-	"NotCommissioned":     {state: stateNotReady, message: "The server has not passed qualification.", next: "Qualify the server"},
+	"NotCommissioned":     {state: stateNotReady, message: "The server has not been qualified.", next: "Qualify the server"},
 	"CommissioningFailed": {state: stateUnhealthy, message: "The last qualification failed.", next: "Check the qualification result, then qualify again"},
 	"NoCurrentPlan":       {state: stateNotReady, message: "No approved qualification plan applies to the server.", next: "Approve a qualification plan for it"},
 	"PlanAmbiguous":       {state: stateNotReady, message: "More than one qualification plan applies to the server.", next: "Leave one plan that applies"},
@@ -167,7 +167,7 @@ func discoveryCause(device *inventory.Device, now time.Time, maxAge time.Duratio
 	if f, ok := discoveryStale(device, now, maxAge); ok {
 		return f
 	}
-	return finding{state: stateUnhealthy, reason: "CheckPending", message: "The Device's hardware read is current, but Fleet's capacity check still reports it old."}
+	return finding{state: stateUnhealthy, reason: "CheckPending", message: "The Device's hardware read is current, but Fleet's health check still reports it old."}
 }
 
 var discoveryOrder = []string{inventory.ConditionReachable, inventory.ConditionAuthenticated, inventory.ConditionDiscovered, inventory.ConditionIdentityMatched, inventory.ConditionPublicKeyUnique}
