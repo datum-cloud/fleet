@@ -383,8 +383,9 @@ Two fields record what rack equipment is, with the same four values:
 
 - `DeviceType.spec.class` is what kind of hardware a model is. It is the
   default for every Device of that model.
-- `Device.spec.function` is what one box is deployed as. Set it only when the
-  box differs from its model's class, such as an appliance model deployed as a
+- `Device.spec.function` is what one box is deployed as. **Unset means the
+  device is deployed as its DeviceType's class.** Set it only when this box is
+  used differently from its model, such as an appliance model deployed as a
   router in one rack and a compute host in the next.
 
 A Device's **effective function** is its `spec.function` when set, else its
@@ -394,6 +395,13 @@ DeviceType passed is not the one the Device names. Every consumer that asks
 what a box does reads the effective function, never the class alone: the
 capacity registration picker, the Servers list's "is this a server" test, and
 facility card counts of PDUs and switches.
+
+A Device with no function whose DeviceType has no class, or that names no
+DeviceType, has **no function**. It is not a server, whatever else it records,
+such as a BMC endpoint. `IsServer(device, deviceType)` is the test the
+registration picker must use, and it excludes such a Device, so an
+unclassified deployment is never offered as capacity. Give the model a class,
+or the box a function, to make it offerable.
 
 Both fields are optional and mutable. Unset means nobody has said; a writer
 that cannot tell leaves them unset rather than guessing. Admission rejects any

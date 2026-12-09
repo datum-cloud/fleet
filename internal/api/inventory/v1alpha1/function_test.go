@@ -247,3 +247,40 @@ func TestClassAndFunctionFieldSelectors(t *testing.T) {
 		t.Errorf("spec.function= listed %v, want appliance-host", got)
 	}
 }
+
+// TestIsServerExcludesUnknownFunction pins the picker rule: only a Device
+// whose effective function is server is offerable. A Device with no function
+// of its own and no classed DeviceType has no function and is excluded, even
+// with a BMC recorded, as is one whose DeviceType was not read.
+func TestIsServerExcludesUnknownFunction(t *testing.T) {
+	_, server := catalogRecords()
+	server.Spec.Class = DeviceFunctionServer
+	unclassified := server.DeepCopyObject().(*DeviceType)
+	unclassified.Spec.Class = ""
+	typed := func(function DeviceFunction) *Device {
+		device := syntheticDevice()
+		device.Spec.DeviceTypeRef = &LocalReference{Name: server.Name}
+		device.Spec.Function = function
+		return &device
+	}
+	untyped := syntheticDevice()
+	if untyped.Spec.BMC == nil {
+		t.Fatal("fixture Device has no BMC; the test needs one to show a BMC does not make a server")
+	}
+	for name, test := range map[string]struct {
+		device     *Device
+		deviceType *DeviceType
+		want       bool
+	}{
+		"no function, unclassified model":    {typed(""), unclassified, false},
+		"no function, no DeviceType":         {&untyped, nil, false},
+		"no function, DeviceType not read":   {typed(""), nil, false},
+		"no function, server model":          {typed(""), server, true},
+		"own server function, unclassified":  {typed(DeviceFunctionServer), unclassified, true},
+		"own network function, server model": {typed(DeviceFunctionNetwork), server, false},
+	} {
+		if got := IsServer(test.device, test.deviceType); got != test.want {
+			t.Errorf("%s: IsServer = %v, want %v", name, got, test.want)
+		}
+	}
+}

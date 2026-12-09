@@ -99,11 +99,18 @@ type DeviceSpec struct {
 	// Device can back new capacity.
 	Lifecycle DeviceLifecycle `json:"lifecycle,omitempty"`
 	// Function is what this box is deployed as: server, network, power or
-	// passive. It is optional and mutable. Unset means the box does what its
-	// model's DeviceType class says; set it when this box differs, such as an
+	// passive. It is optional and mutable.
+	//
+	// Unset means the device is deployed as its DeviceType's class. Set it
+	// only when this box is used differently from its model, such as an
 	// appliance model deployed as a router in one rack and a compute host in
-	// the next. Read the effective function with FunctionOf, never this field
-	// or the class alone. It is a field selector.
+	// the next.
+	//
+	// A Device with no function whose DeviceType has no class, or that names
+	// no DeviceType, has no function at all. Consumers such as the capacity
+	// registration picker must treat it as not offerable (see IsServer).
+	// Read the effective function with FunctionOf, never this field or the
+	// class alone. It is a field selector.
 	Function DeviceFunction `json:"function,omitempty"`
 }
 
@@ -156,6 +163,16 @@ func FunctionOf(device *Device, deviceType *DeviceType) DeviceFunction {
 		return ""
 	}
 	return deviceType.Spec.Class
+}
+
+// IsServer reports whether the Device's effective function (FunctionOf) is
+// server. It is the test the capacity registration picker and the Servers
+// list's "is this a server" check must use. A Device with no effective
+// function, because it sets no function and its DeviceType has no class or
+// was not read, is not a server and is not offerable as capacity: an unknown
+// deployment is never assumed to be compute.
+func IsServer(device *Device, deviceType *DeviceType) bool {
+	return FunctionOf(device, deviceType) == DeviceFunctionServer
 }
 
 // LifecycleOf returns the Device's lifecycle, treating an unset value as
