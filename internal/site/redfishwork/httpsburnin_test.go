@@ -731,6 +731,32 @@ func TestHTTPSBurnInRestartedSiteUndoesALateRun(t *testing.T) {
 	r.endedOff(t, result)
 }
 
+// A site process that restarts in the middle of a run and comes back after
+// the operation's deadline still finds the window and undoes the run. The
+// deadline alone would leave the server running the image with its window
+// open.
+func TestHTTPSBurnInRestartedSiteUndoesARunPastItsDeadline(t *testing.T) {
+	r := newBurnInTest(t)
+	first, _ := r.run(t)
+	if first.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", first)
+	}
+	r.endpoint.mu.Lock()
+	r.endpoint.windows[r.bmc.key].Closed, r.endpoint.windows[r.bmc.key].ReportOpen = false, true
+	r.endpoint.mu.Unlock()
+	r.bmc.lab.mu.Lock()
+	r.bmc.lab.power = "On"
+	r.bmc.lab.mu.Unlock()
+	r.runner = runner(t, r.bmc.lab)
+	deadline := r.work.Deadline
+	r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonDeadlineExceeded || len(result.Evidence) != 0 || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
+		t.Fatalf("%+v", result)
+	}
+	r.endedOff(t, result)
+}
+
 // A burn-in stopped from outside undoes itself, because the site store does
 // not outlive the process: the server is off, its boot settings restored
 // and the window closed. It is not resumed: the next run of the same
@@ -855,15 +881,58 @@ func TestHTTPSBurnInLateStartWithAnUnreachableEndpoint(t *testing.T) {
 	})
 }
 
-func TestHTTPSBurnInRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
-	r := newBurnInTest(t)
-	r.work.AdmittedAt = time.Now().Add(-HTTPSBurnInStartBy - time.Second)
-	result, _ := r.run(t)
-	if result.Reason != custody.ReasonStale || r.writes() != 0 {
-		t.Fatalf("%+v", result)
-	}
-	if opens, _ := r.endpoint.counts(); opens != 0 {
-		t.Fatal("a stale burn-in opened a window")
+// A burn-in whose first start is late, with no window at the endpoint, is
+// reported as nothing ran only when the server also reads back powered off
+// with nothing armed, and only within the deadline. A server that is on may
+// be running the image an earlier site process booted, after the endpoint
+// lost its window. The worker sends nothing either way.
+func TestHTTPSBurnInLateFirstStart(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		power           string
+		unreadable      bool
+		armed           bool
+		pastDeadline    bool
+		reason, message string
+	}{
+		{name: "off within the deadline", power: "Off", reason: custody.ReasonStale, message: "nothing is left to undo"},
+		{name: "off past the deadline", power: "Off", pastDeadline: true, reason: custody.ReasonDeadlineExceeded, message: "the operation's deadline passed"},
+		{name: "on within the deadline", power: "On", reason: custody.ReasonStepFailed, message: "the server is not powered off"},
+		{name: "on past the deadline", power: "On", pastDeadline: true, reason: custody.ReasonDeadlineExceeded, message: "the server is not powered off"},
+		{name: "power state unreadable", power: "Off", unreadable: true, reason: custody.ReasonStepFailed, message: "power state could not be read"},
+		{name: "off with an override pending", power: "Off", armed: true, reason: custody.ReasonStepFailed, message: "has a boot override or HTTP boot URI pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBurnInTest(t)
+			r.bmc.lab.mu.Lock()
+			r.bmc.lab.power = tc.power
+			r.bmc.lab.mu.Unlock()
+			r.bmc.diagBMC.mu.Lock()
+			if tc.unreadable {
+				r.bmc.powerState = new(string)
+			}
+			if tc.armed {
+				r.bmc.enabled, r.bmc.target = "Once", "UefiHttp"
+			}
+			r.bmc.diagBMC.mu.Unlock()
+			if tc.pastDeadline {
+				deadline := r.work.Deadline
+				r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
+			} else {
+				r.work.AdmittedAt = time.Now().Add(-HTTPSBurnInStartBy - time.Second)
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || !strings.Contains(result.Message, tc.message) || !strings.Contains(result.Message, "sent nothing") || r.writes() != 0 {
+				t.Fatalf("%+v, %d writes", result, r.writes())
+			}
+			stale := tc.reason == custody.ReasonStale
+			if custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) == stale {
+				t.Fatalf("custody takes %q as unproven = %v", result.Reason, !stale)
+			}
+			if opens, closes := r.endpoint.counts(); opens != 0 || closes != 0 || r.bmc.power() != tc.power {
+				t.Fatalf("a late burn-in changed something: %d opens, %d closes, power %s", opens, closes, r.bmc.power())
+			}
+		})
 	}
 }
 

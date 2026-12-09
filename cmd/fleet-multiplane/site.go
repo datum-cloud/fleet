@@ -235,7 +235,14 @@ type siteOptions struct {
 	// bootstrapPayloads runs assignments whose bootstrap payload federation
 	// delivers beside them. It is a flag for the same reason.
 	bootstrapPayloads bool
+	// drainTimeout is how long a site asked to stop lets running operations
+	// finish before it cancels them.
+	drainTimeout time.Duration
 }
+
+// siteStopGrace is how long the manager waits, once it stops, for workers
+// it cancelled: a cancelled burn-in undoes its run before it returns.
+const siteStopGrace = 150 * time.Second
 
 // probeAddress is where the site process answers the lab's closed-boot
 // probe. It is loopback, so only a command run in the site's own Pod
@@ -247,8 +254,14 @@ const probeAddress = "127.0.0.1:8090"
 // every delivered assignment and reports fences and results on the
 // handoffs, and it serves network boots and the DHCP reservation feed from
 // the same store. A restart forgets the store; an assignment the
-// coordinator still delivers then runs from its first step. It returns once
-// the context ended and every worker stopped.
+// coordinator still delivers then runs from its first step.
+//
+// When the context ends the site drains: it starts no worker, lets the
+// running ones finish and publish their results for up to the drain
+// timeout, then stops the manager, which cancels any worker left. It keeps
+// the site lease and serves its listeners until then, so no other site
+// process runs the cell's assignments while it drains. It returns once
+// every worker stopped.
 func serveSite(ctx context.Context, config *rest.Config, options siteOptions) error {
 	scheme := runtime.NewScheme()
 	if err := coordination.AddToScheme(scheme); err != nil {
@@ -263,6 +276,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 		LeaderElectionID:              coordination.SiteLease,
 		LeaderElectionNamespace:       options.leaderElectionNamespace,
 		LeaderElectionReleaseOnCancel: true,
+		GracefulShutdownTimeout:       ptr(siteStopGrace),
 	})
 	if err != nil {
 		return err
@@ -313,7 +327,32 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 		}
 	}
 	ctrl.Log.Info("site running", "cell", options.cell)
-	return mgr.Start(ctx)
+	return serveUntilDrained(ctx, options.drainTimeout, reconciler.Drain, mgr.Start)
+}
+
+func ptr[T any](value T) *T { return &value }
+
+// serveUntilDrained runs start until ctx ends and drain has returned. drain
+// gets limit to finish in; start is stopped when it returns, whether it
+// finished or ran out of time. start returning by itself ends the drain.
+func serveUntilDrained(ctx context.Context, limit time.Duration, drain, start func(context.Context) error) error {
+	serving, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-serving.Done():
+			return
+		}
+		ctrl.Log.Info("site stopping: no new operation starts, and running ones finish", "limit", limit.String())
+		bounded, cancel := context.WithTimeout(serving, limit)
+		defer cancel()
+		if err := drain(bounded); err != nil && serving.Err() == nil {
+			ctrl.Log.Info("the drain limit passed: cancelling the operations still running; they report no result and the next site process recovers them")
+		}
+		stop()
+	}()
+	return start(serving)
 }
 
 // listener runs one of the site's listeners as a manager runnable. It needs

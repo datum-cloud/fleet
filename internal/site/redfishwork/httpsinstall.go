@@ -70,6 +70,10 @@ type HTTPSInstall struct {
 	// EnrollObserve bounds how long an accepted enrollment is read back. It
 	// defaults to ten seconds.
 	EnrollObserve time.Duration
+	// RecoverLookup bounds how long a recovery keeps asking an unreachable
+	// endpoint for the operation's window. It defaults to
+	// installRecoverLookup.
+	RecoverLookup time.Duration
 	// MinFetch is the least fetch window an install must have left once
 	// the server is prepared. It defaults to minInstallFetch.
 	MinFetch time.Duration
@@ -182,10 +186,136 @@ const powerOnObserve = 10 * time.Second
 // coordinator dispatches an admitted install at once, so a fresh start later
 // than this is a site process that restarted and may have lost the journal
 // of an install it began. Repeating that install is never safe, so the
-// worker refuses it as stale and a new admission is needed.
+// runner calls Recover in place of Run, and a new admission is needed.
 const HTTPSInstallStartBy = 2 * time.Minute
 
+// installRecoverLookup bounds how long a recovery keeps asking an
+// unreachable endpoint for the operation's window, and installRecoverWithin
+// the whole recovery: the lookup, the reads of the server and the undo.
+const (
+	installRecoverLookup = 2 * time.Minute
+	installRecoverWithin = 5 * time.Minute
+)
+
+var _ site.Recoverer = HTTPSInstall{}
+
 func (HTTPSInstall) StartBy() time.Duration { return HTTPSInstallStartBy }
+
+func (k HTTPSInstall) RecoverWithin() time.Duration {
+	if k.RecoverLookup > 0 {
+		return k.RecoverLookup + installRecoverWithin - installRecoverLookup
+	}
+	return installRecoverWithin
+}
+
+func (k HTTPSInstall) recoverLookup() time.Duration {
+	if k.RecoverLookup > 0 {
+		return k.RecoverLookup
+	}
+	return installRecoverLookup
+}
+
+// lateStart is the message of a recovery that could not look: the worker
+// sent nothing, so anything an earlier process left is still in place.
+func lateStart(noun, why string) error {
+	return &site.Cause{Message: "this site process started long after the " + noun + " was admitted, or after its deadline, and " + why +
+		". This worker sent nothing: the server's power and boot override were not verified, and a window may stay open at the boot endpoint until it expires. " +
+		"Check that the server's boot override is clear before running it again; the " + noun + "'s outcome is unknown"}
+}
+
+// Recover ends an install whose worker starts too long after admission, or
+// after the deadline, with no journal: a site process that restarted may
+// have begun the install and lost its journal, with the one-time boot armed
+// and the window open. It asks the endpoint for the operation's window. One
+// it finds is the earlier process's: it clears a boot override that is
+// still this install's, closes the window and reports the outcome unknown.
+// It never changes power and never continues the install.
+//
+// It refuses as Stale, which says nothing ran, only when the endpoint
+// answers that it holds no window of the operation and the server reads
+// back powered off with no override or boot URI pending, as nothingRan
+// describes. Anything else is reported as unknown, with nothing sent.
+func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
+	if refused != nil {
+		return lateStart(installFlow.noun, "the worker could not check the server ("+refused.Message+")")
+	}
+	plan, refusal := k.plan(work)
+	if refusal != nil {
+		return lateStart(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")")
+	}
+	// A journal of this operation was written by this process: an earlier
+	// run here was stopped and this one starts after the deadline. What it
+	// journaled is undone as a failed run undoes it.
+	if entry, recorded, err := journalEntry(work, stepInstallRecord); err != nil {
+		return err
+	} else if recorded {
+		var record installRecord
+		_ = json.Unmarshal(entry.Payload, &record)
+		cause := error(&site.Cause{Message: "the operation's deadline passed while the install was stopped; it was not continued and its outcome is unknown"})
+		if _, requested, _ := journalEntry(work, stepInstallWindow); requested {
+			_, armed, _ := journalEntry(work, stepInstallArm)
+			cause = k.undo(ctx, work, plan, record, armed, false, cause)
+		}
+		return appendCause(ctx, cause, k.serverChanges(work, unsentWrites{}))
+	}
+	until := time.Now().Add(k.recoverLookup())
+	var status httpsboot.WindowStatus
+	var found bool
+	for {
+		var err error
+		if status, found, err = k.Endpoint.Window(ctx, plan.key); err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		if !time.Now().Before(until) || sleep(ctx, k.poll()) != nil {
+			return lateStart(installFlow.noun, "the worker could not reach the boot endpoint to learn whether an earlier process began it")
+		}
+	}
+	switch {
+	case found && !ownWindow(work, status):
+		return &site.Cause{Message: "the boot endpoint holds another operation's window under this operation's key; nothing was sent"}
+	case found:
+		return k.undo(ctx, work, plan, installRecord{}, true, true, &site.Cause{Message: adoptedWindow})
+	}
+	return nothingRan(ctx, work, installFlow.noun)
+}
+
+// nothingRan is what a late start reports once the endpoint has answered
+// that it holds no window of the operation. No window proves little by
+// itself: the endpoint forgets its windows when it restarts, and an earlier
+// process may have restored the boot settings with the installer or the
+// burn-in image already running. Stale lets a later release free the
+// server's boot address and network claims, so it is returned only when the
+// server also reads back powered off with no boot override or boot URI
+// pending. A server that is on, or one whose power or boot settings cannot
+// be read, is reported as unknown. Nothing is sent either way.
+func nothingRan(ctx context.Context, work *site.Work, noun string) error {
+	unknown := func(why string, err error) error {
+		return &site.Cause{Message: "the worker started too long after admission. The boot endpoint holds no window of this operation, and " + why +
+			". This worker sent nothing; the " + noun + "'s outcome is unknown", Err: err}
+	}
+	connection := conn(work)
+	if connection == nil {
+		return unknown("this site does not reach the server to show that nothing ran", nil)
+	}
+	settings, err := connection.BMC.BootSettings(ctx, connection.System)
+	switch {
+	case err != nil:
+		return unknown("the server's power and boot settings could not be read to show that nothing ran", err)
+	case !redfish.Cleared(settings):
+		return unknown("the server has a boot override or HTTP boot URI pending that nothing records as this "+noun+"'s. It was left in place: clear the boot override before running the "+noun+" again", nil)
+	case settings.PowerState == "":
+		return unknown("the server's power state could not be read to show that nothing ran", nil)
+	case settings.PowerState != "Off":
+		return unknown("the server is not powered off (its power state is "+settings.PowerState+"), so an earlier site process may have booted it for this "+noun+" and nothing here can tell. Check what the server is running before running the "+noun+" again", nil)
+	}
+	return &custody.Refusal{Reason: custody.ReasonStale, Message: "the worker started too long after admission. The boot endpoint holds no window of this operation, and the server is powered off with no boot override pending, so nothing is left to undo; this worker sent nothing"}
+}
+
+// adoptedWindow is the cause of a run that found its window already open.
+const adoptedWindow = "the boot endpoint already holds this operation's install window, so an earlier site process may have begun the install; power was left as it was and the outcome is unknown"
 
 func (k HTTPSInstall) now() time.Time {
 	if k.Now != nil {
@@ -463,7 +593,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 			defer cancel()
 			_, armed, _ := journalEntry(work, stepInstallArm)
 			var refusal *custody.Refusal
-			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), err)
+			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), adopted, err)
 		}
 		if errors.Is(err, errNothingFetched) {
 			err = k.returnPower(ctx, work, plan, err)
@@ -1852,21 +1982,48 @@ func (k HTTPSInstall) ownedCloseStep(work *site.Work, plan installPlan) site.Ste
 	}}
 }
 
+// adoptedCloseStep closes a window an earlier site process opened. This
+// process holds no record of it, so a window that closes only for its owner
+// is closed with the instance and boot secret digest the endpoint reports
+// for it, once the endpoint shows it is this operation's.
+func (k HTTPSInstall) adoptedCloseStep(work *site.Work, plan installPlan) site.Step {
+	if !plan.pinnedBootMAC {
+		return k.closeStep(plan)
+	}
+	return site.Step{Name: k.as().close, Idempotent: true, Send: func(ctx context.Context) error {
+		status, found, err := k.Endpoint.Window(ctx, plan.key)
+		switch {
+		case err != nil:
+			return err
+		case !found || status.Closed:
+			return nil
+		case !ownWindow(work, status):
+			return httpsboot.ErrWindowConflict
+		}
+		return k.Endpoint.CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Instance: status.Instance, Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: status.BootSecretSHA256})
+	}}
+}
+
 // undo closes the window and, when clearBoot is set because the arm may have
 // applied, sends the restore again unless it is done, which clears a boot
-// override that is still this install's. It never changes power and never
-// writes over settings someone else changed; Run returns the power of a
-// server the install powered on and nothing fetched from, after undo. It
-// returns cause, saying so when the override or the window could not be
-// shown cleared and closed.
-func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot bool, cause error) error {
+// override that is still this install's. adopted says the window is one an
+// earlier site process opened. It never changes power and never writes over
+// settings someone else changed; Run returns the power of a server the
+// install powered on and nothing fetched from, after undo. It returns cause,
+// saying so when the override or the window could not be shown cleared and
+// closed.
+func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot, adopted bool, cause error) error {
 	var unproven []string
 	if clearBoot {
 		if err := work.Step(ctx, k.restoreStep(work, record.Style, k.armedSecretSHA256(ctx, work, plan))); err != nil && !errors.Is(err, redfish.ErrBootChanged) {
 			unproven = append(unproven, "the boot override could not be shown cleared and may still be armed")
 		}
 	}
-	if work.Step(ctx, k.ownedCloseStep(work, plan)) == nil {
+	closing := k.ownedCloseStep(work, plan)
+	if adopted {
+		closing = k.adoptedCloseStep(work, plan)
+	}
+	if work.Step(ctx, closing) == nil {
 		_ = work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key())
 	} else {
 		unproven = append(unproven, "the install window could not be shown closed")

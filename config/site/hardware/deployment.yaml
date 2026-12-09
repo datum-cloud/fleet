@@ -36,6 +36,7 @@ metadata:
 spec:
   replicas: 1
   # One site process per cell: the old Pod stops before the new one starts.
+  # The old Pod drains first, so a rollout waits for running operations.
   strategy: {type: Recreate}
   selector:
     matchLabels: {app.kubernetes.io/name: fleet-site}
@@ -47,7 +48,11 @@ spec:
       # The site container holds the API token through the projected volume
       # below.
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 150
+      # Covers the drain: the site lets running operations finish for up to
+      # --drain-timeout, then cancels what is left and waits 150 seconds for
+      # it. Raise this with the flag: a kubelet that kills the site first
+      # turns the drain into a crash.
+      terminationGracePeriodSeconds: 1980
       # The image runs as its own unprivileged user. The group owns the
       # mounted files, so that user reads them.
       securityContext:
@@ -69,6 +74,7 @@ spec:
             - --dispatch-file=/etc/fleet-site-delivery/dispatch
             - --metrics-bind-address=:8082
             - --health-probe-bind-address=:8083
+            - --drain-timeout=30m
           env:
             - {name: FLEET_SITE_PROVIDER, value: hardware}
             # One proxy for every BMC connection, http://host:port or

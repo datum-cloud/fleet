@@ -137,6 +137,28 @@ type StartBy interface {
 	StartBy() time.Duration
 }
 
+// Recoverer is a kind whose effects outlive the site process, such as a
+// boot override armed in a server's firmware or a window open at the boot
+// endpoint. The site store does not outlive the process, so a worker that
+// journaled nothing and starts later than StartBy after admission, or after
+// the operation's deadline, may follow a site process that began the
+// operation and lost its journal. The runner then calls Recover in place of
+// Run, with RecoverWithin to finish in, whatever the operation's deadline.
+//
+// Recover looks for what an earlier process left, undoes what it finds and
+// returns the failure to report. It never begins or resumes the operation.
+// It returns a *custody.Refusal only when it proved that nothing ran; any
+// other error reports the outcome as unknown. The refusal is reported only
+// for a start within the deadline: past it the runner reports
+// DeadlineExceeded, which is unknown, whatever Recover returns. refused, when set, is why the
+// framework's checks could not prepare the server's connection; Connection
+// is then unset and Recover sends the server nothing.
+type Recoverer interface {
+	StartBy
+	RecoverWithin() time.Duration
+	Recover(ctx context.Context, work *Work, refused *custody.Refusal) error
+}
+
 // Store is the site's store, for a kind's per-operation records.
 func (w *Work) Store() *Store { return w.store }
 
@@ -395,10 +417,36 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
 		return stored, err
 	}
+	work := &Work{Assignment: assignment, store: r.Store}
+	// An earlier run of this same assignment, stopped from outside, may have
+	// journaled steps in this process.
+	journal, err := r.Store.Journal(assignment.Device)
+	if err != nil {
+		return custody.SiteResult{}, err
+	}
+	work.sent = slices.ContainsFunc(journal, func(entry Entry) bool { return entry.Operation == assignment.Key() })
+	kind := r.Kinds[assignment.Operation.Kind]
+	past := !r.now().Before(assignment.Deadline)
+	late := false
+	if starting, ok := kind.(StartBy); ok {
+		late = !work.sent && r.now().After(assignment.AdmittedAt.Add(starting.StartBy()))
+	}
+	// A late or expired start of a kind whose effects outlive the process is
+	// recovered: an earlier site process may have begun it.
+	recoverer, _ := kind.(Recoverer)
+	if !late && !past {
+		recoverer = nil
+	}
 	parent := ctx
 	// The worker stops at its deadline exactly, and as soon as a newer fence
-	// is stored for the Device.
-	ctx, cancel := context.WithDeadlineCause(ctx, assignment.Deadline, errDeadline)
+	// is stored for the Device. A recovery gets its own bound instead: the
+	// deadline may already have passed.
+	var cancel context.CancelFunc
+	if recoverer != nil {
+		ctx, cancel = context.WithTimeout(ctx, recoverer.RecoverWithin())
+	} else {
+		ctx, cancel = context.WithDeadlineCause(ctx, assignment.Deadline, errDeadline)
+	}
 	defer cancel()
 	ctx, stop := context.WithCancelCause(ctx)
 	// Run waits for the watcher before it returns and before the run lock is
@@ -413,29 +461,46 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		<-watching
 	}()
 
-	work := &Work{Assignment: assignment, store: r.Store}
-	// An earlier run of this same assignment, stopped from outside, may have
-	// journaled steps in this process.
-	journal, err := r.Store.Journal(assignment.Device)
-	if err != nil {
-		return custody.SiteResult{}, err
-	}
-	work.sent = slices.ContainsFunc(journal, func(entry Entry) bool { return entry.Operation == assignment.Key() })
-	if !r.now().Before(assignment.Deadline) {
+	switch {
+	case recoverer != nil:
+	case past:
 		return fail(ReasonDeadline, errDeadline.Error(), nil)
-	}
-	// A kind that must start soon after admission refuses a late start, but
-	// a worker that resumes finishes what an earlier run began.
-	if kind, ok := r.Kinds[assignment.Operation.Kind].(StartBy); ok && !work.sent && r.now().After(assignment.AdmittedAt.Add(kind.StartBy())) {
+	case late:
+		// A kind that must start soon after admission refuses a late start,
+		// but a worker that resumes finishes what an earlier run began.
 		return fail(ReasonStale, "the worker started too long after admission", nil)
 	}
-	if refusal := r.prepare(ctx, work); refusal != nil {
+	refusal := r.prepare(ctx, work)
+	if refusal != nil && parent.Err() != nil {
+		return custody.SiteResult{}, context.Cause(parent)
+	}
+	if recoverer != nil {
+		err := recoverer.Recover(ctx, work, refusal)
 		if parent.Err() != nil {
 			return custody.SiteResult{}, context.Cause(parent)
 		}
+		var proven *custody.Refusal
+		switch {
+		case errors.As(err, &proven) && past:
+			// Past the deadline nothing ties what the server shows now to
+			// this operation: it may have run and finished long ago. The
+			// outcome stays unknown, whatever the recovery found.
+			return fail(ReasonDeadline, errDeadline.Error()+"; "+proven.Message, err)
+		case errors.As(err, &proven):
+			return fail(proven.Reason, proven.Message, err)
+		case err == nil:
+			err = &Cause{Message: "the worker started too long after admission and its recovery reported nothing; the outcome is unknown"}
+		}
+		reason, message := outcomeReason(ctx, err), sanitize(err)
+		if past && reason == ReasonStep {
+			reason, message = ReasonDeadline, errDeadline.Error()+"; "+message
+		}
+		return fail(reason, message, err)
+	}
+	if refusal != nil {
 		return fail(refusal.Reason, refusal.Message, nil)
 	}
-	evidence, err := r.Kinds[assignment.Operation.Kind].Run(ctx, work)
+	evidence, err := kind.Run(ctx, work)
 	// A worker stopped from outside, such as a Pod being shut down, stores
 	// no result.
 	if err != nil && parent.Err() != nil {
