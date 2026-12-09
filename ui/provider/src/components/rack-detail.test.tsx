@@ -121,6 +121,9 @@ describe('issue banners', () => {
     open(RACK('example-rack-a03'));
     const issues = screen.getByRole('region', { name: 'Rack issues' });
     expect(within(issues).getByText(/1 in this rack without a usable unit position/)).toBeInTheDocument();
+    // The header badge says it in words, with no stray glyph, and no banner uses the "planned-slot fallback" jargon.
+    expect(screen.getByRole('link', { name: '1 without a position' })).toBeInTheDocument();
+    expect(issues).not.toHaveTextContent(/fallback/i);
     fireEvent.click(within(issues).getByRole('link', { name: 'Compute a03-01 (position unknown)' }));
     const panel = screen.getByTestId('rack-device-panel');
     expect(panel.querySelector('.inventory-rack-panel-facts')).toHaveTextContent(/Position not recorded/);

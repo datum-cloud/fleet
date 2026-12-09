@@ -22,12 +22,11 @@ import { existingMachine, machineTarget, stepProfile, type MachineTarget } from 
 import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, slotPlace, useCapacityDevices, useCapacitySlots, useHardwareModels, useProjectLabels, withBinding, type SlotRecords } from '../lib/reservation';
 import { joinServers } from '../lib/server-list';
-import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, withContestedSlot, type MissingSummary, type RawServerStatus } from '../lib/server-status';
-import { applyServerQuery, FACET_KEYS, facetOptions, facetValues, groupServers, readServerQuery, serverVerdict, viewCounts, writeServerQuery, type FacetValue, type ServerQuery } from '../lib/server-facets';
+import { applyServerQuery, FACET_KEYS, facetOptions, facetValues, groupServers, readServerQuery, viewCounts, writeServerQuery, type FacetValue, type ServerQuery } from '../lib/server-facets';
 import { useServerPlacement } from '../lib/server-placement';
-import { recordView } from '../lib/server-page';
-
+import { deviceVerdict } from '../lib/server-page';
+import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { useCallback, useMemo, useState } from 'react';
@@ -429,8 +428,7 @@ function withFacets(
   projectLabel: (project: string) => string
 ): CapacityTableRow {
   // While the summary is not current, the records the Server page falls back to give the stage and holder.
-  const records = recordView(device ?? { metadata: { name: row.name }, spec: { claimRef: { name: '' }, identity: { model: '' } } } as Device, row.saleRecord === false ? undefined : row);
-  const verdict = serverVerdict({ state: row.state, records });
+  const verdict = deviceVerdict(row.state, device ?? { metadata: { name: row.name }, spec: { claimRef: { name: '' }, identity: { model: '' } } } as Device, row.saleRecord === false ? undefined : row);
   const placement = placementOf(device, { location: row.location, pool: row.pool });
   const customer = row.machineProject ?? row.reservedFor;
   const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label].filter(Boolean).join(' ');
