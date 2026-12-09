@@ -99,7 +99,7 @@ describe('directory columns', () => {
       PowerFeed: ['Power feeds', ['Name', 'Location', 'Type', 'Voltage', 'Breaker', 'Capacity', 'Load']],
       Site: ['Sites', ['Name', 'Code', 'Facilities', 'Racks', 'Devices', 'Servers']],
       Facility: ['Facilities', ['Name', 'Code', 'Site', 'Racks', 'Devices', 'Servers']],
-      Rack: ['Racks', ['Name', 'Height', 'Devices', 'Used', 'Power', 'Feeds']],
+      Rack: ['Racks', ['Name', 'Height', 'Devices', 'Used', 'Planned', 'Not recorded', 'Power', 'Feeds']],
       DeviceClaim: ['Planned slots', ['Name', 'Rack', 'U', 'Face', 'Model', 'Device', 'State']],
       Manufacturer: ['Manufacturers', ['Name', 'Aliases', 'Device types', 'Devices']],
       DeviceType: ['Device types', ['Name', 'Manufacturer', 'Model key', 'Height', 'Depth', 'Ports', 'Devices']],

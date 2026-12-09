@@ -29,6 +29,7 @@ const item = (stage: StageKey, health: 'ok' | 'needs-action' | 'unknown', facili
     stage: { key: stage, label: stage },
     health: { key: health, label: health },
     reason: health === 'ok' ? undefined : { key: 'Other', label: 'Other' },
+    rack: undefined,
     facility: facility ? { key: facility, label: facility } : undefined,
     model: undefined,
     offering: undefined,
@@ -85,6 +86,6 @@ describe('needs attention', () => {
     expect(needsAttention({ health: 'unknown', reason: 'SummaryStale' })).toBe(false);
     expect(needsAttention({ health: 'ok' })).toBe(false);
     // The All servers tab uses the same test.
-    expect(inView('needs-attention', { health: 'unknown', reason: 'SummaryMissing', heldBy: 'None' })).toBe(false);
+    expect(inView('needs-attention', { health: 'unknown', reason: 'SummaryMissing', heldBy: 'none' })).toBe(false);
   });
 });
