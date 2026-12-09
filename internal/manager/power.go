@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -66,10 +67,17 @@ func requestPower(ctx context.Context, allocator *allocation.Allocator, machine 
 		return err
 	}
 	_, err = allocator.Power(ctx, held, machine, current)
-	// ErrUnsupported covers an allocation-only server. A conflict is a
-	// request this generation already made with other inputs. None of these
-	// changes on a retry; the next Machine generation asks again.
-	if errors.Is(err, allocation.ErrReleased) || errors.Is(err, allocation.ErrUnsupported) || errors.Is(err, allocation.ErrConflict) {
+	switch {
+	case err == nil, errors.Is(err, allocation.ErrReleased):
+		return nil
+	case errors.Is(err, allocation.ErrUnsupported), errors.Is(err, allocation.ErrConflict), apierrors.IsForbidden(err), apierrors.IsInvalid(err):
+		// ErrUnsupported covers an allocation-only server, and a conflict is
+		// a request this generation already made with other inputs. A denied
+		// or invalid create is the provider's configuration. A retry changes
+		// none of them, and a retry error would repeat the whole project's
+		// provider replay, so the refusal is logged and the next event for
+		// the Machine asks again.
+		log.FromContext(ctx).Error(err, "power request refused", "namespace", current.Namespace, "machine", current.Name, "generation", current.Generation, "powerState", current.Spec.PowerState)
 		return nil
 	}
 	return err
