@@ -186,6 +186,11 @@ others run in both acceptance modes.
 - **Source transport.** A plain-HTTP, unauthenticated, unsigned registry on the
   disposable kind network (`OCIRepository.spec.insecure`). Production needs TLS,
   registry credentials and `spec.verify` (cosign or notation).
+- **Source revision.** The artifact is built from the checkout. A deployed
+  environment instead follows the bundle published from `main` or from a
+  release tag; no other branch publishes one. The
+  [published artifacts](../../config/README.md#published-artifacts) section
+  lists the tags.
 - **Credentials.** Credentials are enrolled imperatively. They are never in
   the source and are scanned for, but there is no SOPS, External Secrets or
   workload identity, and tokens are not rotated.

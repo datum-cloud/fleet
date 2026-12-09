@@ -1,9 +1,20 @@
 name: Publish Fleet artifacts
 
+# Images and the bundle are published only from main and from release tags.
+# No other branch publishes. A pull request builds the same images without
+# pushing them, in the image-build workflow. A release is a v* tag push; the
+# release event is not a trigger, because it would publish the same tags a
+# second time.
+#
+# The shared publish workflows tag what they push:
+#   main:        v0.0.0-main-<commit date as YYYYMMDD-HHmmss, UTC>,
+#                v0.0.0-main and v0.0.0-<short commit>
+#   tag v1.2.3:  v1.2.3, v1.2, v1, latest and v0.0.0-<short commit>
+# The first tag in each list is the one stamped into the bundle.
 on:
   push:
-  release:
-    types: [published]
+    branches: [main]
+    tags: ['v*']
 
 jobs:
   publish-container-image:
@@ -22,8 +33,8 @@ jobs:
   # certificate, so it is published only once that root is committed. It also
   # bakes in the boot address, read from the repository variable
   # BOOT_HTTPS_ADDRESS so that no environment's address is committed.
-  # It is published from branch pushes only: a release or tag push would give
-  # this staging-trusting loader semver tags that read as a production build.
+  # It is published from pushes to main only: a tag push would give this
+  # staging-trusting loader semver tags that read as a production build.
   boot-https-root:
     runs-on: ubuntu-latest
     permissions:
@@ -31,7 +42,7 @@ jobs:
     outputs:
       present: ${{ steps.root.outputs.present }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - id: root
         run: ./hack/boot-https/root-present build/boot-https/roots/staging.pem >> "$GITHUB_OUTPUT"
       - name: Require the boot address
@@ -51,7 +62,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.21.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
     with:
       image-name: fleet-boot-https
       dockerfile-path: build/boot-https.Dockerfile
@@ -65,11 +76,11 @@ jobs:
   # from the image by its digest. They go into the site image below, so a
   # site expects exactly the loader, installer and burn-in image its own
   # publish run built, and into the bundle, which pins the boot image by the
-  # digest they were read from. A branch push with the boot root committed
+  # digest they were read from. A push to main with the boot root committed
   # must publish a boot image, so this job fails when it has no tag to
   # read, and it does not run when the root or address check failed: in
   # both cases neither the site image nor the bundle is published. A
-  # release or tag push publishes no boot image and yields empty values:
+  # tag push publishes no boot image and yields empty values:
   # its site image carries no digests, and the bundle's boot endpoint path
   # falls back to the bundle's own tag, which names no published boot image.
   boot-https-digests:
@@ -85,8 +96,8 @@ jobs:
       installer_digest: ${{ steps.digests.outputs.installer_digest }}
       burnin_digest: ${{ steps.digests.outputs.burnin_digest }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: docker/login-action@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -108,7 +119,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.21.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
     with:
       image-name: fleet-site-runtime
       dockerfile-path: build/site-runtime.Dockerfile

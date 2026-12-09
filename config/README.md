@@ -145,9 +145,9 @@ endpoint at start with the variable's name in the error. The endpoint
 derives all three digests from the files it serves, so no environment needs
 an assertion: one that names another digest stops the endpoint at start.
 
-`config/boot-https` is supported only from a bundle a branch push
-published. The boot image is not published for a release or a tag, or
-from a branch that does not commit the boot root, so a bundle built from one
+`config/boot-https` is supported only from a bundle a push to `main`
+published. The boot image is not published for a release tag, or
+while the boot root is not committed, so a bundle built from one
 names a boot image that does not exist, the Pod stays
 in `ImagePullBackOff`, and that bundle's site image refuses every HTTPS
 install and burn-in because it carries no boot digests.
@@ -395,6 +395,24 @@ as `ghcr.io/datum-cloud/fleet` and then publishes `config` as
 `ghcr.io/datum-cloud/fleet-kustomize`. The bundle publisher stamps the exact
 manager image tag into `config/base/manager`, so an environment consumes one
 matched image and manifest revision.
+
+Images and the bundle are published only from a push to `main` and from a
+release tag (`v*`). A pull request builds every image without pushing it, in
+`.github/workflows/image-build.yml`, and no other branch publishes anything.
+Every image and the bundle carry the same tags:
+
+| Published from | Tags, in order |
+| --- | --- |
+| `main` | `v0.0.0-main-<commit time>`, `v0.0.0-main`, `v0.0.0-<short commit>` |
+| Release tag `v1.2.3` | `v1.2.3`, `v1.2`, `v1`, `latest`, `v0.0.0-<short commit>` |
+
+`<commit time>` is the commit's time in UTC as `YYYYMMDD-HHmmss`, and
+`<short commit>` is the first seven characters of the commit. The first tag in
+each row is the one stamped into the bundle. `v0.0.0-main` and `latest` move
+with each publish; the others name one commit. A deployment that follows the
+development line selects bundle tags that start with `v0.0.0-main-` and takes
+the newest. A deployment that followed a working branch's tags must be
+repointed to that prefix, because no working branch publishes any more.
 
 The same workflow publishes the portal plugins as
 `ghcr.io/datum-cloud/fleet-consumer-ui-plugin` (cloud-portal) and
