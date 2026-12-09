@@ -852,6 +852,28 @@ An endpoint from before this change answers a plain 409 for an installer it
 does not serve, and the site then gives the older message that lists every
 cause of a 409.
 
+### Rolling onto the build that removed the installer pin
+
+Earlier builds pinned each image to one installer build. The manager sent
+the site's installer digest as the operation's `spec.image.digest`, and the
+site refused an operation that named another installer. This build removed
+both halves, so the order of one rollout matters:
+
+- **Roll the sites before the manager.** A site from before this change
+  still compares. Under a manager from this build it refuses every install
+  with `TargetUnsupported` until the site is upgraded. Nothing is sent to a
+  server, and the installation stays failed: create it again afterwards. A
+  site from this build accepts operations from either manager.
+- **Installations created before the rollout report another digest.** Their
+  operations hold the installer digest in `spec.image.digest`, so
+  `status.resolvedImage.digest` shows that digest from now on. Installs in
+  flight still finish. Installations created afterwards report the image's
+  release digest.
+- **Remove `installerDigest` from image manifests kept outside this
+  repository.** A stored image keeps working, and the field is dropped when
+  it is read. A manifest that still carries it is refused when it is applied
+  with strict field validation.
+
 ### A build published during an operation
 
 Every build of the followed branch rolls the endpoint and every site that

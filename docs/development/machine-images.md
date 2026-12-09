@@ -91,6 +91,11 @@ The site still checks its own installer: it names its installer digest when
 it opens a boot window, and the endpoint refuses a window for an installer it
 does not serve. See [Following a build](../operations/https-install.md#following-a-build).
 
+Nothing checks beforehand that a site's installer can install an image. An
+image whose OS reference the installer cannot handle is not refused early.
+Its install fails after the server has booted the installer, with an
+[installer failure code](../operations/https-install.md#installer-failure-codes).
+
 The release digest never covered the installer. It identifies the image's
 artifact manifest and is chosen by the release owner; an operation carries it
 as `spec.image.digest` and the Installation reports it as
