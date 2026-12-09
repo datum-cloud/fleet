@@ -53,6 +53,9 @@ export const PAGES: CapturePage[] = [
   { name: 'inventory-list', path: INVENTORY, ready: '[data-testid="fleet-plugin-inventory-list"] table' },
   { name: 'hardware-models', path: '/plugins/metal-datumapis-com/inventory?kind=Manufacturer', ready: '[data-testid="fleet-plugin-inventory-list"] table' },
   { name: 'capacity-list', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
+  // The Servers list at fleet scale: 2,000 synthetic servers over three sites (src/lib/fleet-scale-fixture.ts).
+  { name: 'servers-fleet-scale', path: '/plugins/metal-datumapis-com?fixture=fleet-scale', ready: '[data-testid="fleet-plugin-server-total"]', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
+  { name: 'servers-fleet-scale-grouped', path: '/plugins/metal-datumapis-com?fixture=fleet-scale&view=needs-attention&group=rack', ready: '[data-testid="fleet-plugin-server-group-title"]', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'capacity-pool', path: '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal', ready: '[data-testid="fleet-plugin-capacity-filter"]', viewports: ['desktop-light'] },
   // The Reserve dialog: what a reservation does before a project is chosen, then in a pool no offering sells, where Reserve also adds the reserved-only offering.
   { name: 'capacity-reserve', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone', 'phone-dark'] },
