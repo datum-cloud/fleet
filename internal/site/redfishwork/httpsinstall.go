@@ -366,9 +366,16 @@ func installHostname(device string) string {
 
 // CheckInputs refuses, before a credential is read, every installation at
 // a site that has a reason to run none.
-func (k HTTPSInstall) CheckInputs(site.Assignment) *custody.Refusal {
+func (k HTTPSInstall) CheckInputs(assignment site.Assignment) *custody.Refusal {
 	if k.Refuse != "" {
 		return unsupported(k.Refuse)
+	}
+	var spec ops.DeviceInstallationSpec
+	if err := json.Unmarshal(assignment.Inputs, &spec); err != nil {
+		return &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceInstallation spec"}
+	}
+	if spec.Authority.AllocationRef != nil && (spec.Bootstrap != nil || spec.BootstrapSecretRef != nil || sealed.RecordFromSnapshot(&assignment.Snapshot) != nil) {
+		return &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "allocation-authorized HTTPS installation does not support bootstrap data"}
 	}
 	return nil
 }
