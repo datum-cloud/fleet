@@ -208,6 +208,9 @@ func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request Ope
 	if opened.Operation != request.Operation || opened.Fence != request.Fence {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered for another operation")
 	}
+	if request.RequireDiskBoot && opened.ReportPhase != ReportPhasePending && opened.ReportPhase != ReportPhaseDiskBoot {
+		return OpenedWindow{}, errors.New("httpsboot: the endpoint did not gate first-boot reports on disk boot")
+	}
 	if (opened.Kind == WindowKindBurnIn) != (request.kind() == WindowKindBurnIn) {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered with a window of another kind")
 	}
@@ -233,6 +236,34 @@ func (c *EvidenceClient) Window(ctx context.Context, key string) (WindowStatus, 
 		return WindowStatus{}, false, err
 	}
 	return status, true, nil
+}
+
+func (c *EvidenceClient) ConfirmDiskBoot(ctx context.Context, key string, confirmation DiskBootConfirmation) error {
+	return c.windowAction(ctx, key, EvidenceDiskBootSuffix, confirmation)
+}
+
+const closeOwnedSuffix = "/close-owned"
+
+func (c *EvidenceClient) CloseOwnedWindow(ctx context.Context, key string, owner DiskBootConfirmation) error {
+	return c.windowAction(ctx, key, closeOwnedSuffix, owner)
+}
+
+func (c *EvidenceClient) windowAction(ctx context.Context, key, suffix string, confirmation DiskBootConfirmation) error {
+	if !ValidWindowKey(key) || WindowKey(confirmation.Operation) != key {
+		return ErrWindowInvalid
+	}
+	body, err := json.Marshal(confirmation)
+	if err != nil {
+		return err
+	}
+	code, _, err := c.send(ctx, http.MethodPost, EvidenceWindowPath(key)+suffix, body, 1024)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusNoContent {
+		return windowError(code, "")
+	}
+	return nil
 }
 
 // CloseWindow closes a window; a closed or unknown one is already closed.

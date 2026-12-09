@@ -527,6 +527,77 @@ func TestCapabilityExpiresWithTheFetchWindow(t *testing.T) {
 	}
 }
 
+func TestReportRequiresObservedDiskBoot(t *testing.T) {
+	ca := newAuthority(t)
+	f := newInstallFixture(t, func(o *InstallOptions) { o.RootPEM = ca.pem })
+	f.root = string(ca.pem)
+	_, evidence := tlsBootService(t, f.server, ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
+	client := evidenceClient(t, f, evidence.URL, ca.pem, tokenFile(t))
+	request := f.defaultRequest()
+	request.RequireDiskBoot = true
+	key := WindowKey(request.Operation)
+	f.open(request)
+	f.pin(request, installSource)
+	status, _ := f.status(key)
+	confirmation := DiskBootConfirmation{Instance: status.Instance, Fence: status.Fence, Operation: status.Operation, BootSecretSHA256: status.BootSecretSHA256}
+	confirm := func(c DiskBootConfirmation) error { return client.ConfirmDiskBoot(t.Context(), key, c) }
+	pending := func() {
+		t.Helper()
+		if got := f.report(key, installSource, installReport(request.Operation)); got.code != http.StatusTooEarly {
+			t.Fatalf("early report: %v", got)
+		}
+		status, _ := f.status(key)
+		if status.ReportPhase != ReportPhasePending || status.Report != nil || status.Duplicates != 0 || status.Rejected != 0 {
+			t.Fatalf("pending status: %+v", status)
+		}
+	}
+	pending()
+	if err := confirm(confirmation); !errors.Is(err, ErrWindowConflict) {
+		t.Fatalf("confirmed before installer written: %v", err)
+	}
+	capability := f.capability(installSource, request.MACs[0])
+	if got := call(f.boot, http.MethodPost, WindowPath(capability, WindowStatusFile), installSource, []byte(`{"state":"written"}`), false); got.code != http.StatusNoContent {
+		t.Fatal(got)
+	}
+	for _, change := range []func(*DiskBootConfirmation){func(c *DiskBootConfirmation) { c.Instance += "old" }, func(c *DiskBootConfirmation) { c.Fence++ }, func(c *DiskBootConfirmation) { c.BootSecretSHA256 = SecretSHA256("old") }} {
+		stale := confirmation
+		change(&stale)
+		if err := confirm(stale); !errors.Is(err, ErrWindowConflict) {
+			t.Fatalf("stale confirmation: %v", err)
+		}
+	}
+	pending()
+	for range 2 {
+		if err := confirm(confirmation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.report(key, installSource, installReport(request.Operation)); got.code != http.StatusOK {
+		t.Fatal(got)
+	}
+	staleOwner := confirmation
+	staleOwner.BootSecretSHA256 = SecretSHA256("previous window")
+	if err := client.CloseOwnedWindow(t.Context(), key, staleOwner); !errors.Is(err, ErrWindowConflict) {
+		t.Fatalf("stale close: %v", err)
+	}
+	if err := client.CloseWindow(t.Context(), key); !errors.Is(err, ErrWindowConflict) {
+		t.Fatalf("unconditional close: %v", err)
+	}
+	if current, _ := f.status(key); current.Closed {
+		t.Fatal("stale owner closed current window")
+	}
+	if err := client.CloseOwnedWindow(t.Context(), key, confirmation); err != nil {
+		t.Fatal(err)
+	}
+	if err := confirm(confirmation); !errors.Is(err, ErrWindowConflict) {
+		t.Fatalf("confirmed closed window: %v", err)
+	}
+	status, _ = f.status(key)
+	if !status.Closed || status.ReportPhase != ReportPhaseDiskBoot || status.Report == nil {
+		t.Fatalf("closed status: %+v", status)
+	}
+}
+
 func TestReportOutcomes(t *testing.T) {
 	f := newInstallFixture(t)
 	request := f.defaultRequest()

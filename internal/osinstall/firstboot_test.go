@@ -94,7 +94,7 @@ func runReportScript(t *testing.T, answers []int) (reports []httpsboot.InstallRe
 }
 
 func TestFirstBootReportRetriesUntilAccepted(t *testing.T) {
-	reports, root, err := runReportScript(t, []int{http.StatusServiceUnavailable, http.StatusForbidden, http.StatusOK})
+	reports, root, err := runReportScript(t, []int{http.StatusTooEarly, http.StatusForbidden, http.StatusOK})
 	if err != nil {
 		t.Fatalf("script failed: %v", err)
 	}

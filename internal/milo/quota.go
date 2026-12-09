@@ -94,12 +94,16 @@ func (q Quota) Acquire(ctx context.Context, machine allocation.Machine) (string,
 	}
 	granted := apiMeta.FindStatusCondition(claim.Status.Conditions, quotav1alpha1.ResourceClaimGranted)
 	switch {
-	case granted == nil || claim.Status.ObservedGeneration != claim.Generation:
+	case granted == nil || claim.Generation <= 0 || claim.Status.ObservedGeneration != claim.Generation:
 		return "", ErrQuotaPending
 	case granted.Status == metav1.ConditionUnknown:
 		return "", ErrQuotaUnknown
 	case granted.Status != metav1.ConditionTrue:
 		return "", ErrQuotaPending
+	}
+	allocations := claim.Status.Allocations
+	if len(allocations) != 1 || allocations[0].ResourceType != MachineQuotaResource || allocations[0].Status != "Granted" || allocations[0].AllocatedAmount != claim.Spec.Requests[0].Amount {
+		return "", ErrQuotaUnknown
 	}
 	return claim.Name, nil
 }
@@ -148,6 +152,9 @@ func (q Quota) Release(ctx context.Context, machine allocation.Machine) error {
 func (q Quota) client(ctx context.Context, machine allocation.Machine) (client.Client, error) {
 	if machine.Consumer.APIGroup != tenancy.ProjectGroup || machine.Consumer.Kind != tenancy.ProjectKind {
 		return nil, fmt.Errorf("%w: Milo quota serves Project consumers only", tenancy.ErrUnsupportedConsumer)
+	}
+	if !machine.Valid() {
+		return nil, ErrQuotaInvalid
 	}
 	consumer, err := tenancy.Incarnation(ctx, q.Consumers, machine.Consumer, machine.ConsumerUID)
 	if err != nil {

@@ -140,6 +140,23 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
+	t.Run("Installation retains its own caller", func(t *testing.T) {
+		installer := actor("installer", "consumer-example")
+		object := &metal.Installation{ObjectMeta: metav1.ObjectMeta{Name: "reinstall", Namespace: "default"}, Spec: metal.InstallationSpec{Creator: &self, MachineRef: metal.MachineReference{Name: "machine"}, ExpectedPredecessor: metal.InstallationPredecessor{Type: "None"}, ImageRef: metal.LocalReference{Name: "image"}}}
+		if err := installer.Create(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(object), object); err != nil {
+			t.Fatal(err)
+		}
+		if object.Spec.Creator == nil || *object.Spec.Creator != (metal.MachineCreator{Username: "installer", UID: "installer-uid"}) || len(object.Finalizers) != 0 {
+			t.Fatalf("unexpected Installation identity or finalizers: %+v, %v", object.Spec.Creator, object.Finalizers)
+		}
+		object.Spec.Creator = &self
+		if err := customer.Update(ctx, object); !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+			t.Fatalf("Installation creator changed: %v", err)
+		}
+	})
 	t.Run("the stored creator is the original caller", func(t *testing.T) {
 		for name, sent := range map[string]*metal.MachineCreator{"none": nil, "someone else": {Username: "other", UID: "other-uid"}, "the caller": &self} {
 			t.Run(name, func(t *testing.T) {

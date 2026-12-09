@@ -1,4 +1,4 @@
-// Package machineadmission records who created a Machine.
+// Package machineadmission records who created a Machine or Installation.
 //
 // Milo's root API server calls both webhooks, because Milo does not evaluate
 // admission policies stored in a project. The request's UserInfo is the
@@ -72,7 +72,7 @@ func caller(actor authenticationv1.UserInfo) (metal.MachineCreator, error) {
 }
 
 func supported(request admission.Request) bool {
-	return request.Resource.Group == metal.GroupVersion.Group && request.Resource.Resource == "machines" && request.SubResource == ""
+	return request.Resource.Group == metal.GroupVersion.Group && request.Resource.Version == metal.GroupVersion.Version && (request.Resource.Resource == "machines" || request.Resource.Resource == "installations") && request.SubResource == ""
 }
 
 // decode reads the object with exact, case-sensitive keys, as the API
@@ -142,7 +142,7 @@ func (Mutator) Handle(_ context.Context, request admission.Request) admission.Re
 	if _, ok := spec["creator"]; ok {
 		patches[0] = jsonpatch.NewOperation("replace", "/spec/creator", value)
 	}
-	if !slices.Contains(finalizers(object), allocation.MachineFinalizer) {
+	if request.Resource.Resource == "machines" && !slices.Contains(finalizers(object), allocation.MachineFinalizer) {
 		if existing, ok := metadata["finalizers"].([]any); ok && existing != nil {
 			patches = append(patches, jsonpatch.NewOperation("add", "/metadata/finalizers/-", allocation.MachineFinalizer))
 		} else {
@@ -170,7 +170,7 @@ func (Validator) Handle(_ context.Context, request admission.Request) admission.
 		if err != nil || creator == nil || *creator != expected {
 			return admission.Denied("spec.creator must be the authenticated caller's username and UID")
 		}
-		if !slices.Contains(finalizers(object), allocation.MachineFinalizer) {
+		if request.Resource.Resource == "machines" && !slices.Contains(finalizers(object), allocation.MachineFinalizer) {
 			return admission.Denied("a Machine is created with the protection finalizer")
 		}
 		return admission.Allowed("the creator is the caller")

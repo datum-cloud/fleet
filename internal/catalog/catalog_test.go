@@ -91,6 +91,35 @@ func (f *fixture) define(name, digest, availability string) *fleetv1.MachineImag
 	return image
 }
 
+func TestPublishApproved(t *testing.T) {
+	for _, test := range []struct {
+		name, availability, pin string
+		staleUID, valid         bool
+	}{
+		{"approved", fleetv1.ImageAvailable, digest, false, true}, {"withdrawn", fleetv1.ImageWithdrawn, digest, false, false}, {"unreported", "", digest, false, false}, {"recreated", fleetv1.ImageAvailable, digest, true, false}, {"wrong digest", fleetv1.ImageAvailable, "sha256:" + strings.Repeat("0", 64), false, false}, {"not pinned", fleetv1.ImageAvailable, "latest", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newFixture(t)
+			source := fixture.define("next-image", digest, test.availability)
+			uid := source.UID
+			if test.staleUID {
+				uid = "earlier"
+			}
+			before := fixture.uids
+			err := fixture.catalog.PublishApproved(fixture.ctx, fixture.provider, fixture.with(consumer), "default", source.Name, uid, test.pin)
+			if (err == nil) != test.valid {
+				t.Fatalf("publish: %v", err)
+			}
+			if !test.valid && fixture.uids != before {
+				t.Fatal("refusal created an object")
+			}
+			if test.valid && fixture.uids != before+2 {
+				t.Fatal("expected copy and record")
+			}
+		})
+	}
+}
+
 // editCopy changes the published copy's source in place, keeping its UID.
 // The API server's CEL rules forbid this; resolution must not rely on them.
 func (f *fixture) editCopy(change func(*fleetv1.SourceReference)) {

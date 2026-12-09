@@ -17,12 +17,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -179,6 +181,26 @@ func Compatible(definition fleetv1.ImageDefinition, hardware fleetv1.Hardware, b
 // publisher's action; it is idempotent and refuses to change an existing
 // publication.
 func (c *Catalog) Publish(ctx context.Context, provider client.Client, consumer tenancy.Consumer, namespace, name string) error {
+	return c.publish(ctx, provider, consumer, namespace, name, nil)
+}
+
+var releaseDigest = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
+// PublishApproved uses the same writer as Publish, but requires the exact
+// approved provider release on the very read used to construct the record.
+func (c *Catalog) PublishApproved(ctx context.Context, provider client.Client, consumer tenancy.Consumer, namespace, name string, uid types.UID, digest string) error {
+	if uid == "" || !releaseDigest.MatchString(digest) || consumer.UID == "" {
+		return errors.New("catalog: approved image UID, SHA-256 digest and consumer UID are required")
+	}
+	return c.publish(ctx, provider, consumer, namespace, name, func(source *fleetv1.MachineImage) error {
+		if source.UID != uid || !source.DeletionTimestamp.IsZero() || source.Spec.Source != nil || source.Spec.Availability != fleetv1.ImageAvailable || source.Spec.Definition.Digest != digest {
+			return errors.New("catalog: provider image does not match the approved available release")
+		}
+		return nil
+	})
+}
+
+func (c *Catalog) publish(ctx context.Context, provider client.Client, consumer tenancy.Consumer, namespace, name string, check func(*fleetv1.MachineImage) error) error {
 	if err := tenancy.Supported(consumer.Ref); err != nil {
 		return fmt.Errorf("catalog: consumer: %w", err)
 	}
@@ -195,6 +217,11 @@ func (c *Catalog) Publish(ctx context.Context, provider client.Client, consumer 
 	}
 	if source.Spec.Definition == nil {
 		return fmt.Errorf("catalog: %s is not a provider definition", name)
+	}
+	if check != nil {
+		if err := check(source); err != nil {
+			return err
+		}
 	}
 	local := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Spec: fleetv1.MachineImageSpec{Source: &fleetv1.SourceReference{PublisherRef: c.Publisher, Name: name}}}
 	if err := consumerAPI.Create(ctx, local); apierrors.IsAlreadyExists(err) {

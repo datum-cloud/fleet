@@ -38,6 +38,7 @@ import (
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/tenancy"
 )
@@ -188,6 +189,7 @@ type Allocator struct {
 	// BootInterface and TargetDisks are pinned on each allocation.
 	BootInterface string
 	TargetDisks   []string
+	PhysicalHTTPS bool
 	// AllocationOnly names the Devices this allocator binds without boot
 	// or install inputs. Their allocations pin neither, so no installation
 	// or wipe is created for them, and their release wipes nothing. Such a
@@ -336,7 +338,7 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 		}
 		tried[candidate.Name] = true
 		allocation, err = a.newAllocation(ctx, request, candidate, device, hardware, claim)
-		if errors.Is(err, ErrCleaningUncovered) {
+		if errors.Is(err, ErrCleaningUncovered) || errors.Is(err, ErrPhysicalInputs) {
 			// Capacity without a usable cleaning policy is not eligible.
 			// Nothing was claimed; try the next candidate, and report why
 			// if none is left.
@@ -373,7 +375,17 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 			return false, a.withdraw(ctx, allocation)
 		}
 	}
-	err := a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, types.UID(allocation.Labels[fleetv1.LabelDeviceUID]), allocation.Name)
+	uid := types.UID(allocation.Labels[fleetv1.LabelDeviceUID])
+	var err error
+	if allocation.Spec.HTTPSInstall != nil {
+		proof := allocation.Spec.CleanHandoff
+		if proof == nil {
+			return false, ErrPhysicalInputs
+		}
+		err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence)
+	} else {
+		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+	}
 	switch {
 	case err == nil:
 		return true, a.setPhase(ctx, allocation, fleetv1.AllocationActive)
@@ -418,6 +430,20 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 	} else if err != nil {
 		return false, err
 	}
+	if allocation.Spec.HTTPSInstall != nil {
+		target := machine.Spec.HTTPSInstall
+		if target == nil || target.BootInterface != allocation.Spec.BootInterface || !slices.Equal(allocation.Spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) || machine.Spec.CleaningPolicyRef.Name != allocation.Spec.CleaningPolicy.Name || machine.Spec.DeviceRef.Name != device.Name {
+			return false, nil
+		}
+		drives, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
+		if err != nil || !slices.Equal(drives, allocation.Spec.Drives) {
+			return false, nil
+		}
+		pin, err := pinPhysicalTarget(target, device, drives)
+		if err != nil || *pin != *allocation.Spec.HTTPSInstall {
+			return false, nil
+		}
+	}
 	return string(device.UID) == allocation.Labels[fleetv1.LabelDeviceUID] && registeredFor(machine, device), nil
 }
 
@@ -441,8 +467,8 @@ func reservedFor(machine *fleetv1.MachineCapacity, consumer fleetv1.TypedReferen
 	return !dedicated
 }
 
-func (a *Allocator) allocationOnly(device string) bool {
-	return a.AllocationOnly != nil && a.AllocationOnly(device)
+func (a *Allocator) allocationOnly(capacity *fleetv1.MachineCapacity) bool {
+	return (a.PhysicalHTTPS && capacity.Spec.HTTPSInstall == nil) || (a.AllocationOnly != nil && a.AllocationOnly(capacity.Spec.DeviceRef.Name))
 }
 
 // holds reports whether custody already names the allocation, as after a
@@ -505,7 +531,7 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 		if !inLocation(capacity, request.Location) {
 			continue
 		}
-		if !reservedFor(capacity, request.Machine.Consumer, reservedOnly || a.allocationOnly(capacity.Spec.DeviceRef.Name)) {
+		if !reservedFor(capacity, request.Machine.Consumer, reservedOnly || a.allocationOnly(capacity)) {
 			continue
 		}
 		device := &inventory.Device{}
@@ -590,7 +616,9 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 	// accounts for none of its drives.
 	bootInterface, targetDisks := a.BootInterface, slices.Clone(a.TargetDisks)
 	drives := []ops.ManifestDrive{}
-	allocationOnly := a.allocationOnly(device.Name)
+	allocationOnly := a.allocationOnly(capacity)
+	var physical *ops.HTTPSInstallInput
+	var handoff *fleetv1.CleanHandoff
 	if allocationOnly {
 		bootInterface, targetDisks = "", nil
 	} else {
@@ -602,9 +630,22 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			return nil, fmt.Errorf("%w: capacity %s: %v", ErrCleaningUncovered, capacity.Name, err)
 		}
 	}
-	for _, disk := range targetDisks {
-		if !slices.ContainsFunc(drives, func(d ops.ManifestDrive) bool { return d.Name == disk }) {
-			return nil, fmt.Errorf("%w: capacity %s has no drive %s to install on", ErrCleaningUncovered, capacity.Name, disk)
+	if !allocationOnly && a.PhysicalHTTPS {
+		physical, err = pinPhysicalTarget(capacity.Spec.HTTPSInstall, device, drives)
+		if err != nil {
+			return nil, fmt.Errorf("%w: capacity %s: %v", ErrPhysicalInputs, capacity.Name, err)
+		}
+		bootInterface = capacity.Spec.HTTPSInstall.BootInterface
+		handoff, err = a.cleanHandoff(ctx, device, policy, drives)
+		if err != nil {
+			return nil, err
+		}
+		targetDisks = []string{httpsboot.TargetDisk(capacity.Spec.HTTPSInstall.TargetDiskSerial)}
+	} else {
+		for _, disk := range targetDisks {
+			if !slices.ContainsFunc(drives, func(d ops.ManifestDrive) bool { return d.Name == disk }) {
+				return nil, fmt.Errorf("%w: capacity %s has no drive %s to install on", ErrCleaningUncovered, capacity.Name, disk)
+			}
 		}
 	}
 	classDigest, err := custody.SpecDigest(request.Class.Spec)
@@ -636,6 +677,8 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 				Memory:             request.Profile.Spec.Memory,
 			},
 			Hardware:       hardware,
+			HTTPSInstall:   physical,
+			CleanHandoff:   handoff,
 			Authority:      request.Authority,
 			CleaningPolicy: policy,
 			Drives:         drives,
@@ -713,6 +756,9 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 			TargetDisks:       slices.Clone(allocation.Spec.TargetDisks),
 		},
 	}
+	if err := physicalImage(allocation.Spec, request, &operation.Spec); err != nil {
+		return nil, err
+	}
 	// An existing installation keeps the delivery and boot address it was
 	// created with; the address may already be released.
 	existing := &ops.DeviceInstallation{}
@@ -726,6 +772,9 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	delivery, err := a.selectDelivery(ctx, allocation)
 	if err != nil {
 		return nil, err
+	}
+	if allocation.Spec.HTTPSInstall != nil && (delivery.Method != ops.DeliveryNetworkBoot || a.installClaims() != nil) {
+		return nil, fmt.Errorf("%w: physical HTTPS requires independent network boot", ErrPhysicalInputs)
 	}
 	// Network boot needs a provisioning address. Virtual media needs the
 	// Machine's address instead, which its installed OS reports from; it

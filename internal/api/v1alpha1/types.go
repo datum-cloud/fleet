@@ -205,9 +205,10 @@ type HardwareInterface struct {
 	Speed string `json:"speed,omitempty"`
 }
 type MachineCapacitySpec struct {
-	DeviceRef         LocalReference `json:"deviceRef"`
-	AllocationPolicy  string         `json:"allocationPolicy"`
-	CleaningPolicyRef LocalReference `json:"cleaningPolicyRef"`
+	HTTPSInstall      *HTTPSInstallTarget `json:"httpsInstall,omitempty"`
+	DeviceRef         LocalReference      `json:"deviceRef"`
+	AllocationPolicy  string              `json:"allocationPolicy"`
+	CleaningPolicyRef LocalReference      `json:"cleaningPolicyRef"`
 	// ReclaimPolicy is the asset's disposal policy, separate from consumer
 	// release. Retain is the only value.
 	ReclaimPolicy string `json:"reclaimPolicy"`
@@ -229,6 +230,11 @@ type MachineCapacitySpec struct {
 	// ReservedFor, not inside it, so it is still read once the reservation
 	// is cleared. Empty means Retain.
 	ReservationReleasePolicy string `json:"reservationReleasePolicy,omitempty"`
+}
+
+type HTTPSInstallTarget struct {
+	BootInterface    string `json:"bootInterface"`
+	TargetDiskSerial string `json:"targetDiskSerial"`
 }
 
 // Reservation release policies.
@@ -399,6 +405,7 @@ type InstallationPredecessor struct {
 	Name string `json:"name,omitempty"`
 }
 type InstallationSpec struct {
+	Creator             *MachineCreator         `json:"creator,omitempty"`
 	MachineRef          MachineReference        `json:"machineRef"`
 	ExpectedPredecessor InstallationPredecessor `json:"expectedPredecessor"`
 	ImageRef            LocalReference          `json:"imageRef"`
@@ -451,13 +458,19 @@ type MachineImageSpec struct {
 const BootstrapNoCloud = "NoCloud"
 
 type ImageDefinition struct {
-	Family           string   `json:"family"`
-	Version          string   `json:"version"`
-	Architecture     string   `json:"architecture"`
-	FirmwareModes    []string `json:"firmwareModes"`
-	BootstrapFormats []string `json:"bootstrapFormats,omitempty"`
+	HTTPSInstall     *HTTPSInstallArtifacts `json:"httpsInstall,omitempty"`
+	Family           string                 `json:"family"`
+	Version          string                 `json:"version"`
+	Architecture     string                 `json:"architecture"`
+	FirmwareModes    []string               `json:"firmwareModes"`
+	BootstrapFormats []string               `json:"bootstrapFormats,omitempty"`
 	// Digest is the digest of the image's artifact manifest.
 	Digest string `json:"digest"`
+}
+
+type HTTPSInstallArtifacts struct {
+	InstallerDigest string `json:"installerDigest"`
+	OSReference     string `json:"osReference"`
 }
 type MachineImageStatus struct {
 	// Resolved is the provider definition, for display. Admission reads
@@ -503,6 +516,8 @@ type PublishedImage struct {
 // allocation. Fleet writes the spec once and the API server keeps it
 // immutable; status carries the lifecycle, and release is terminal.
 type MachineAllocationSpec struct {
+	CleanHandoff *CleanHandoff          `json:"cleanHandoff,omitempty"`
+	HTTPSInstall *ops.HTTPSInstallInput `json:"httpsInstall,omitempty"`
 	// ConsumerRef is the consumer the Machine belongs to: a Milo Project, or
 	// a Namespace in standalone mode. It stays in spec because release needs
 	// it after the consumer is deleted.
@@ -542,6 +557,11 @@ type MachineAllocationSpec struct {
 	// the capacity's ReservationReleasePolicy decides whether losing the
 	// reservation releases it.
 	ReservedOnly bool `json:"reservedOnly,omitempty"`
+}
+
+type CleanHandoff struct {
+	Wipe  string `json:"wipe"`
+	Fence int64  `json:"fence"`
 }
 
 // Labels that pin the object incarnations a MachineAllocation was made for.

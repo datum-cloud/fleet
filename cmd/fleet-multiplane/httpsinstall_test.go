@@ -42,6 +42,13 @@ func (windowClient) Window(context.Context, string) (httpsboot.WindowStatus, boo
 	return httpsboot.WindowStatus{}, false, nil
 }
 func (windowClient) CloseWindow(context.Context, string) error { return nil }
+func (windowClient) CloseOwnedWindow(context.Context, string, httpsboot.DiskBootConfirmation) error {
+	return nil
+}
+
+func (windowClient) ConfirmDiskBoot(context.Context, string, httpsboot.DiskBootConfirmation) error {
+	return nil
+}
 
 func syntheticRoot(t *testing.T) string {
 	t.Helper()

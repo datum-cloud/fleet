@@ -18,6 +18,7 @@ import (
 // webhook shares it for the same reasons, across every consuming project.
 func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerwebhook.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle(customerPreflightPath, &admission.Webhook{Handler: admission.HandlerFunc(handler.customerPreflight)})
 	mux.Handle("/validate-device-uuid", &admission.Webhook{Handler: admission.HandlerFunc(handler.completeUUID)})
 	mux.Handle("/validate-registration", &admission.Webhook{Handler: handler})
 	mux.Handle(creatorwebhook.Path, &admission.Webhook{Handler: creator})

@@ -251,6 +251,11 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, device); err != nil {
 		return err
 	}
+	if installation, ok := operation.(*ops.DeviceInstallation); ok && installation.Spec.HTTPSInstall != nil {
+		if refusal := c.Coordinator.CheckHTTPSInstallDispatch(ctx, device, installation); refusal != nil {
+			return refusal
+		}
+	}
 	for _, serving := range c.Sites.Serving(device) {
 		if err := c.Sites.Sites[serving].Deliver(ctx, assignment, payload); err != nil {
 			return fmt.Errorf("deliver to %s: %w", serving, err)

@@ -64,15 +64,48 @@ Redfish Interface Emulator and a lab-only libvirt adapter, and that run passes
 every phase on custody too. They are not qualified against a physical BMC or server, and the
 production manager does not use them.
 
-Machine creator admission is **implemented** and not packaged in any root.
+Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated
-caller in a Machine's `spec.creator`, replacing any value the client sent, and
-add the Machine protection finalizer in the same create. They refuse a caller
+caller in each request's `spec.creator`, replacing any value the client sent. An
+Installation retains its own caller, not the Machine's creator. Only Machine
+create adds the Machine protection finalizer. The webhooks refuse a caller
 without a Milo project context and any later change to the creator, and a CRD
 rule keeps the creator unchanged if the webhooks are bypassed. Tests against a
 real API server verify it. No handler reads the creator yet, and no Machine
 without one is refused. See the [production admission
 proposal](https://github.com/datum-cloud/fleet/pull/187).
+
+The independent [customer preflight component](../../config/components/customer-preflight/webhook.yaml)
+is implemented but not in any deployment root. On Machine and Installation
+CREATE the registration server resolves the authenticated Milo consumer project,
+issues project-local SubjectAccessReviews with the original username, UID,
+groups and extras, then reads that project's cluster-scoped `metal` entitlement.
+It requires Active phase, the canonical Metal service, and current-generation
+Ready=True and Suspended=False evidence. Missing or stale evidence, a provider
+project, or a changed project lifetime fails closed. Machine creation checks
+create and named local class/profile use; Installation checks create, install on
+the named Machine and use of the named local image. Networks, initial installs,
+powered-on requests and bootstrap references are not admitted by this component.
+It creates no claims, allocations or operations, including on dry-run. The
+registration identity would need project-scoped review creation and entitlement
+read access, verified root API-server routing, and webhook TLS trust before use.
+
+**Not execution authority:** a passed preflight is not a retained authorization
+decision. Physical manager startup rejects synthetic mode, and physical catalog
+publication does not install customer lifecycle handlers. Before enabling those
+handlers, resolve the retained caller's **current** identity and groups; check
+source grants on verified provider offering/profile/image provenance, effective
+assignment or reservation, location and namespace lifetime and suspension; and
+fence revocation against bind. After the Machine has a UID, acquire its exact
+Milo quota claim and retain custody through release: a summary Granted condition
+alone is insufficient without the matching one-machine allocation. Installations
+must verify the target Machine/allocation incarnation, retained capabilities and
+predecessor rather than acquire a second Machine quota claim. The create webhook
+cannot do this atomically with a later controller write. Neither component grants
+permission to turn on the physical allocator or installer.
+
+Local checks: `go test ./internal/registration ./internal/milo ./cmd/fleet-manager`
+and, with `KUBEBUILDER_ASSETS` set, `go test ./internal/machineadmission`.
 
 Production Kustomize roots now package the implemented manager, admission, API,
 Milo IAM, service, and quota boundaries; packaging is not runtime readiness.

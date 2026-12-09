@@ -76,6 +76,37 @@ proposal's API names are provisional. Each piece below is marked
   publisher roles write images, only the publisher writes records, and only
   the publisher and the Fleet provider read records.
 
+## Publish an approved release to one Milo project
+
+From the repository root, a provider operator can publish an **existing** release.
+Obtain the approved image UID and SHA-256 digest, and the approved provider and
+customer Project names and UIDs, independently of this invocation. Use a trusted
+publisher kubeconfig pointing at the HTTPS Milo **root**, not a project route.
+The operator needs root Project reads, provider MachineImage reads and publication
+create/get, and customer MachineImage create/get and status update. Both catalog
+namespaces and the image CRDs must already exist.
+
+```sh
+go run ./cmd/fleet-publish-image --kubeconfig "$ROOT_KUBECONFIG" \
+  --provider-project "$PROVIDER_PROJECT" --provider-uid "$PROVIDER_UID" \
+  --consumer-project "$CUSTOMER_PROJECT" --consumer-uid "$CUSTOMER_UID" \
+  --provider-namespace "$CATALOG_NAMESPACE" --consumer-namespace "$CUSTOMER_NAMESPACE" \
+  --image "$IMAGE_NAME" --image-uid "$IMAGE_UID" --digest "$APPROVED_DIGEST"
+```
+
+Both project routes derive from the same root after a live Project UID check.
+Only a non-deleting provider definition explicitly marked `Available` with the
+approved UID and digest is eligible. The command neither creates a provider
+release nor marks one available. If no approved release exists, stop; do not
+seed a lab image. Publication uses the normal copy/record/status sequence and
+can be retried with the same inputs after a partial write. This is not an
+artifact upload, signature verification, or proof of installation: the release
+owner must independently qualify the artifact and its delivery path. `--digest`
+is `spec.definition.digest`, the digest of the approved **artifact manifest**,
+not the OS blob or installer blob digest. Neither those checksums nor a local
+Redfish lab manifest constitute provider approval. Admission
+still checks live availability, entitlement and hardware compatibility.
+
 ## What increment 2 adds
 
 - **Bootstrap Secret.** A Secret of type `metal.datumapis.com/bootstrap` with

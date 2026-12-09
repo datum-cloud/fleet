@@ -73,7 +73,10 @@ func (f *managerFlags) validate() error {
 	if f.configPath == "" || f.leaderElectionNamespace == "" {
 		return errors.Join(errFlags, errors.New("--config and --leader-election-namespace are required"))
 	}
-	if f.physicalCatalog && (f.physicalConfig == "" || f.syntheticStaging) {
+	if f.physicalConfig != "" && f.syntheticStaging {
+		return errors.Join(errFlags, errors.New("synthetic lifecycle decisions cannot serve a physical site"))
+	}
+	if f.physicalCatalog && f.physicalConfig == "" {
 		return errors.Join(errFlags, errors.New("--physical-catalog-publication requires --physical-site-config without --synthetic-staging"))
 	}
 	if !f.syntheticStaging {
@@ -147,7 +150,6 @@ func main() {
 	if flags.syntheticStaging || physical != nil {
 		providerName := flags.syntheticProviderProjectName
 		if physical != nil {
-			must(physical.checkScope(flags, providerName))
 			providerName = physical.ProviderProject
 		}
 		providerProject, err := eventmanager.ResolveProjectIdentity(ctx, rootMiloClient, cfg.AuthorityID, providerName)

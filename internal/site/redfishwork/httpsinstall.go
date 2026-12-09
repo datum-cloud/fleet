@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -28,7 +29,7 @@ type InstallEndpoint interface {
 	LoaderDigest(context.Context) (string, error)
 }
 
-// HTTPSInstall is the staff DeviceInstallation worker of a hardware site. It
+// HTTPSInstall is the physical DeviceInstallation worker of a hardware site. It
 // enrolls the boot root in the server's firmware trust and powers the server
 // off when it has to, boots the server once from the central HTTPS boot endpoint into the
 // installer, restores the boot settings, boots the installed OS from its
@@ -95,8 +96,9 @@ const (
 	stepInstallPowerOn    = "install-power-on"
 	stepInstallRestore    = "install-restore"
 	stepDiskPowerOn       = "disk-power-on"
+	stepConfirmDiskBoot   = "confirm-disk-boot"
 	stepReportVerified    = "install-report-verified"
-	stepInstallClose      = "install-close"
+	stepInstallClose      = custody.InstallWindowClosedStep
 	// stepInstallPowerReturn powers off a server the install found off and
 	// powered on, when its fetch window ended with nothing fetched.
 	stepInstallPowerReturn = "install-power-return"
@@ -132,7 +134,7 @@ type bootFlow struct {
 var installFlow = bootFlow{record: stepInstallRecord, window: stepInstallWindow, enrollRoot: stepInstallEnrollRoot, powerOff: stepInstallPowerOff,
 	arm: stepInstallArm, powerOn: stepInstallPowerOn, restore: stepInstallRestore, close: stepInstallClose,
 	windowRecord: installWindowRecord, enrollRecord: installEnrollRecord, firmware: firmwareStepsOf("install"), powerReturn: stepInstallPowerReturn,
-	noun: "install", purpose: "a staff installation"}
+	noun: "install", purpose: "an HTTPS installation"}
 
 // as is the flow the worker runs: the install's, unless another kind
 // borrowed the worker's boot steps.
@@ -236,13 +238,14 @@ func (k HTTPSInstall) offGrace() time.Duration {
 // installPlan is what the admitted inputs and the site's enrollment say the
 // install is.
 type installPlan struct {
-	key         string
-	serial      string
-	imageURL    string
-	imageDigest string
-	systemUUID  string
-	bootMAC     string
-	hostname    string
+	pinnedBootMAC bool
+	key           string
+	serial        string
+	imageURL      string
+	imageDigest   string
+	systemUUID    string
+	bootMAC       string
+	hostname      string
 }
 
 func (p installPlan) expectation() httpsboot.ReportExpectation {
@@ -268,8 +271,17 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	if fingerprint, err := redfish.BootCertificateSHA256(k.RootPEM); err != nil || fingerprint != k.RootSHA256 {
 		return installPlan{}, unsupported("this site's boot root is not one PEM certificate with the configured fingerprint")
 	}
-	if spec.Authority.ServiceRequest == nil {
-		return installPlan{}, unsupported("this site's HTTPS install runs only staff installations")
+	allocation := spec.Authority.AllocationRef
+	switch {
+	case spec.Authority.ServiceRequest != nil && allocation == nil && spec.HTTPSInstall == nil:
+	case spec.Authority.ServiceRequest == nil && allocation != nil && allocation.Name != "" && spec.HTTPSInstall != nil:
+		uid := work.Snapshot.Extra[custody.SnapshotInstallationUID]
+		_, deviceName, ok := strings.Cut(work.Device, "/")
+		if uid == "" || work.Operation.Name != custody.InstallationName(allocation.Name, uid) || !ok || spec.DeviceRef.Name == "" || spec.DeviceRef.Name != deviceName {
+			return installPlan{}, unsupported("the assignment does not match the allocation's admitted Device and Installation")
+		}
+	default:
+		return installPlan{}, unsupported("HTTPS install requires staff authority or an allocation's admitted HTTPS install inputs")
 	}
 	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
 		return installPlan{}, refusal
@@ -278,13 +290,13 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 		return installPlan{}, refusal
 	}
 	if spec.Bootstrap != nil {
-		return installPlan{}, &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "a staff installation carries no bootstrap data"}
+		return installPlan{}, &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "an HTTPS installation carries no bootstrap data"}
 	}
 	if spec.BootstrapSecretRef != nil {
 		return installPlan{}, &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "this site's installer build takes no bootstrap data"}
 	}
 	if !slices.Equal(spec.Image.FirmwareModes, []string{httpsboot.BootModeUEFI}) {
-		return installPlan{}, &custody.Refusal{Reason: custody.ReasonImageIncompatible, Message: "a staff installation's image lists exactly the UEFI firmware mode"}
+		return installPlan{}, &custody.Refusal{Reason: custody.ReasonImageIncompatible, Message: "an HTTPS installation's image lists exactly the UEFI firmware mode"}
 	}
 	if spec.Image.Digest != k.InstallerDigest {
 		return installPlan{}, unsupported("the installation names installer " + spec.Image.Digest + " and this site's build boots " + k.InstallerDigest +
@@ -302,7 +314,10 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	if err != nil {
 		return installPlan{}, unsupported("the admission snapshot records no boot NIC MAC")
 	}
-	return installPlan{key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
+	if allocation != nil && spec.HTTPSInstall.BootMACAddress != bootMAC {
+		return installPlan{}, unsupported("the admission snapshot's boot MAC differs from the allocation pin")
+	}
+	return installPlan{pinnedBootMAC: allocation != nil, key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
 		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name)}, nil
 }
 
@@ -390,12 +405,13 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		return nil, refusal
 	}
 	var record installRecord
+	var verifiedAllocation bool
 	adopted, windowRefused := false, false
 	var unsent unsentWrites
 	defer func() {
 		// A worker stopped from outside leaves everything for its
 		// replacement.
-		if err == nil || (ctx.Err() != nil && !site.DeadlinePassed(ctx)) {
+		if err == nil || verifiedAllocation || (ctx.Err() != nil && !site.DeadlinePassed(ctx)) {
 			return
 		}
 		// Every failure after the window was requested, or after an earlier
@@ -439,6 +455,9 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
+	if plan.pinnedBootMAC && !closed && !window.Request.RequireDiskBoot {
+		return nil, &site.Cause{Message: "the allocation install window was opened without disk boot confirmation"}
+	}
 	// The server is made ready inside the open window. A failure here
 	// closes the window and changes nothing back: an enrolled root stays
 	// enrolled and a server powered off stays off.
@@ -448,17 +467,38 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		}
 	}
 	var closeFailedAt time.Time
+	if closed && plan.pinnedBootMAC {
+		verifiedAllocation = true
+	}
 	if !closed {
 		if err := k.install(ctx, work, plan, record, window); err != nil {
 			return nil, err
 		}
-		// The install is verified from here on: a window that will not close
-		// expires on its own and does not make the install fail.
-		if err := k.closeVerified(ctx, work, plan); err != nil {
+		verifiedAllocation = plan.pinnedBootMAC
+		if verifiedAllocation {
+			if err := k.verifyCustomerReportPhase(ctx, work, plan, false); err != nil {
+				return nil, err
+			}
+			for {
+				if err := k.closeVerified(ctx, work, plan); err == nil {
+					break
+				} else if errors.Is(err, httpsboot.ErrWindowConflict) {
+					return nil, err
+				}
+				if err := sleep(ctx, k.poll()); err != nil {
+					return nil, fmt.Errorf("first boot verified; install window closure unconfirmed: %w", err)
+				}
+			}
+		} else if err := k.closeVerified(ctx, work, plan); err != nil {
 			if ctx.Err() != nil && !site.DeadlinePassed(ctx) {
 				return nil, err
 			}
 			closeFailedAt = k.now()
+		}
+	}
+	if verifiedAllocation {
+		if err := k.verifyCustomerReportPhase(ctx, work, plan, true); err != nil {
+			return nil, err
 		}
 	}
 	if err := work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key()); err != nil {
@@ -536,7 +576,7 @@ const closeAttempts = 3
 func (k HTTPSInstall) closeVerified(ctx context.Context, work *site.Work, plan installPlan) error {
 	var err error
 	for attempt := 1; attempt <= closeAttempts; attempt++ {
-		if err = work.Step(ctx, k.closeStep(plan)); err == nil || ctx.Err() != nil || attempt == closeAttempts {
+		if err = work.Step(ctx, k.ownedCloseStep(work, plan)); err == nil || ctx.Err() != nil || errors.Is(err, httpsboot.ErrWindowConflict) || attempt == closeAttempts {
 			return err
 		}
 		if err := sleep(ctx, k.poll()); err != nil {
@@ -544,6 +584,24 @@ func (k HTTPSInstall) closeVerified(ctx context.Context, work *site.Work, plan i
 		}
 	}
 	return err
+}
+
+func (k HTTPSInstall) verifyCustomerReportPhase(ctx context.Context, work *site.Work, plan installPlan, requireClosed bool) error {
+	if !work.Journaled(stepConfirmDiskBoot) {
+		return &site.Cause{Message: "the install has no journaled disk boot confirmation for its report"}
+	}
+	arm, armed, err := k.journaledArm(work)
+	if err != nil {
+		return err
+	}
+	status, found, err := k.Endpoint.Window(ctx, plan.key)
+	if err != nil || !armed || !found || !ownWindow(work, status) || status.Instance != arm.Instance || status.BootSecretSHA256 != arm.BootSecretSHA256 || status.ReportPhase != httpsboot.ReportPhaseDiskBoot {
+		return &site.Cause{Message: "the first-boot report window's disk boot phase is unconfirmed", Err: err}
+	}
+	if requireClosed && (!status.Closed || status.FetchOpen || status.ReportOpen) {
+		return &site.Cause{Message: "the customer install window is not confirmed closed"}
+	}
+	return status.VerifyReport(plan.expectation())
 }
 
 // closeFailedStep is the evidence step of a verified install whose window
@@ -645,7 +703,7 @@ func (k HTTPSInstall) record(ctx context.Context, work *site.Work, plan installP
 		return record, false, err
 	}
 	if recorded {
-		if json.Unmarshal(entry.Payload, &record) != nil || len(record.MACs) == 0 {
+		if json.Unmarshal(entry.Payload, &record) != nil || len(record.MACs) == 0 || (plan.pinnedBootMAC && !slices.Equal(record.MACs, []string{plan.bootMAC})) {
 			return record, false, &site.Cause{Message: "the install record is unreadable; the restore cannot be exact"}
 		}
 		if entry.State != site.StepDone {
@@ -773,10 +831,12 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	if plan.bootMAC != "" {
 		macs = append(macs, plan.bootMAC)
 	}
-	if hardware, err := connection.BMC.Hardware(ctx, connection.System); err == nil {
-		for _, nic := range hardware.Interfaces {
-			if canonical, err := httpsboot.CanonicalMAC(nic.MACAddress); err == nil && !slices.Contains(macs, canonical) && len(macs) < httpsboot.MaxWindowMACs {
-				macs = append(macs, canonical)
+	if !plan.pinnedBootMAC {
+		if hardware, err := connection.BMC.Hardware(ctx, connection.System); err == nil {
+			for _, nic := range hardware.Interfaces {
+				if canonical, err := httpsboot.CanonicalMAC(nic.MACAddress); err == nil && !slices.Contains(macs, canonical) && len(macs) < httpsboot.MaxWindowMACs {
+					macs = append(macs, canonical)
+				}
 			}
 		}
 	}
@@ -1001,7 +1061,7 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			TargetDisk: httpsboot.TargetDiskConfig{Serial: plan.serial, MinBytes: httpsboot.DefaultMinDiskBytes},
 			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}
-		return httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs,
+		return httpsboot.OpenRequest{RequireDiskBoot: plan.pinnedBootMAC, Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs,
 			InstallerDigest: k.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}
 	}
 	refused := func(err error) string {
@@ -1161,6 +1221,22 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	if err := k.powerOn(ctx, work, stepDiskPowerOn, plan, window, restored); err != nil {
 		return err
 	}
+	if plan.pinnedBootMAC {
+		confirmation := httpsboot.DiskBootConfirmation{Instance: window.Instance, Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)}
+		if err := work.Step(ctx, site.Step{Name: stepConfirmDiskBoot, Payload: confirmation, Idempotent: true, Send: func(ctx context.Context) error {
+			err := k.Endpoint.ConfirmDiskBoot(ctx, plan.key, confirmation)
+			if err == nil {
+				return nil
+			}
+			status, found, readErr := k.Endpoint.Window(ctx, plan.key)
+			if readErr == nil && found && status.ReportOpen && !status.Closed && ownWindow(work, status) && status.Instance == confirmation.Instance && status.BootSecretSHA256 == confirmation.BootSecretSHA256 && status.ReportPhase == httpsboot.ReportPhaseDiskBoot {
+				return nil
+			}
+			return err
+		}}); err != nil {
+			return unproven("the endpoint has not confirmed the disk boot report phase", err)
+		}
+	}
 	first, err := k.awaitReport(ctx, work, plan, window)
 	if err != nil {
 		return err
@@ -1222,6 +1298,8 @@ func (k HTTPSInstall) confirmWindow(ctx context.Context, work *site.Work, plan i
 		return &site.Cause{Message: "the boot endpoint's window belongs to another operation"}
 	case status.Closed:
 		return &site.Cause{Message: "the " + noun + " window closed before " + step + "; it was not sent"}
+	case plan.pinnedBootMAC && status.ReportPhase != httpsboot.ReportPhasePending:
+		return &site.Cause{Message: "the install window is not waiting for disk boot confirmation"}
 	case status.Report != nil:
 		return &site.Cause{Message: "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install"}
 	case status.BurnIn != nil && (status.BurnIn.Report != nil || status.BurnIn.State != ""):
@@ -1646,6 +1724,9 @@ func (k HTTPSInstall) awaitReport(ctx context.Context, work *site.Work, plan ins
 		}
 		if read {
 			if report := status.Report; report != nil {
+				if plan.pinnedBootMAC && status.ReportPhase != httpsboot.ReportPhaseDiskBoot {
+					return ops.FirstBootEvidence{}, &site.Cause{Message: "the first-boot report lacks disk boot confirmation"}
+				}
 				if report.ReceivedAt.After(window.Request.ReportExpires.Add(custody.FirstBootClockSkew)) {
 					return ops.FirstBootEvidence{}, &site.Cause{Message: "the first-boot report was received after the report window's deadline"}
 				}
@@ -1669,6 +1750,23 @@ func (k HTTPSInstall) closeStep(plan installPlan) site.Step {
 	return site.Step{Name: k.as().close, Idempotent: true, Send: func(ctx context.Context) error { return k.Endpoint.CloseWindow(ctx, plan.key) }}
 }
 
+func (k HTTPSInstall) ownedCloseStep(work *site.Work, plan installPlan) site.Step {
+	if !plan.pinnedBootMAC {
+		return k.closeStep(plan)
+	}
+	return site.Step{Name: k.as().close, Idempotent: true, Send: func(ctx context.Context) error {
+		var window installWindow
+		found, err := work.Store().GetRecord(work.Device, installWindowRecord, work.Key(), &window)
+		if err != nil {
+			return err
+		}
+		if !found || window.Instance == "" || !httpsboot.ValidSecret(window.BootSecret) || window.Request.Operation != work.Key() || window.Request.Fence != work.Fence {
+			return httpsboot.ErrWindowConflict
+		}
+		return k.Endpoint.CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Instance: window.Instance, Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)})
+	}}
+}
+
 // undo closes the window and, when clearBoot is set because the arm may have
 // applied, sends the restore again unless it is done, which clears a boot
 // override that is still this install's. It never changes power and never
@@ -1683,7 +1781,7 @@ func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPla
 			unproven = append(unproven, "the boot override could not be shown cleared and may still be armed")
 		}
 	}
-	if work.Step(ctx, k.closeStep(plan)) == nil {
+	if work.Step(ctx, k.ownedCloseStep(work, plan)) == nil {
 		_ = work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key())
 	} else {
 		unproven = append(unproven, "the install window could not be shown closed")

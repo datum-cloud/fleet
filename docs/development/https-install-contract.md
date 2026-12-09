@@ -2,11 +2,9 @@
 
 [Development guide](README.md) · [Device custody](device-custody.md)
 
-Status: implemented and unwired. Custody admits a staff install and decides
-what proves it succeeded. The interfaces between the boot endpoint, the site
-worker, the installer and the installed OS are frozen in
-`internal/httpsboot/install_contract.go`. No endpoint, worker, installer or
-site serves an install yet; those land in later slices built on this one.
+Custody and the physical HTTPS worker implement this contract. The interfaces
+between the endpoint, site worker, installer and installed OS are in
+`internal/httpsboot/install_contract.go`.
 
 The frozen contract has changed twice, on purpose. The window no longer
 carries a source address: [No source address lists](#no-source-address-lists)
@@ -22,9 +20,35 @@ first boot, from that server, off the chosen disk, running the admitted image.
 Before this change, custody refused every staff installation with
 `CreatorNotPermitted`.
 
-Provider installations behave as before, with one tightening: a provider
-installation's success must now carry evidence. Every site's install worker
-already returns evidence with every success, so no real result changes.
+### Allocation-authorized physical HTTPS installations
+
+The Metal provider uses the allocation authority row, **not** a staff service
+request. It names the operation from the allocation name and Installation UID,
+and copies the allocation's `spec.httpsInstall.bootMACAddress`, `bootInterface`
+and `targetDisks` into the operation. The image digest names the installer's
+SHA256SUMS; the sole `os` download independently pins the raw OS image.
+
+Custody requires the matching allocation holder, an active allocation for the
+same Device incarnation, and matching allocation pins. It rejects a changed
+boot MAC. At admission and again before the courier sends the assignment,
+fresh discovery must account for every drive in the cleaned handoff. Fleet
+rebuilds the manifest under the allocation's pinned policy and compares every
+field, including serial, firmware and capacity. An added, changed, missing or
+unidentifiable non-target drive blocks dispatch too. The site checks the
+admission snapshot's Installation UID and boot MAC before opening a window;
+only that MAC is allowed, not every NIC the BMC can enumerate. The installer
+must find the target disk by serial, and success requires the same checked
+first-boot report as a staff install. Custody remains with the allocation.
+For allocation installs the endpoint starts with first-boot reports disabled.
+A valid early report gets HTTP 425 and is not retained; the installed reporter
+retries. After observing power on from disk, the worker confirms the endpoint
+instance, operation, fence and boot-secret digest over the evidence listener.
+Only that window can then accept the report. The confirmation can be replayed
+without repeating a power action. A legacy verified or closed journal without
+that phase cannot prove a customer installation.
+This path accepts plain UEFI network boot without a boot-network attachment
+or bootstrap payload. Generic provider installations without `httpsInstall`
+retain their previous evidence contract and cannot run on this HTTPS worker.
 
 ## The request
 
@@ -68,7 +92,8 @@ Custody's operations table gains one row:
 | `DeviceInstallation` | Staff | `serviceRequest` | `None` | generated | no |
 
 While it runs, the holder is `Service`; when it ends, `None`. The deadline is
-60 minutes (`ServiceInstallationDeadline`); a provider installation keeps its
+60 minutes (`ServiceInstallationDeadline`), also used for allocation-authorized
+physical HTTPS installs. A generic provider installation keeps its
 40 minutes or its virtual media phases.
 
 A staff installation is refused, ending `Failed` with nothing sent, when:

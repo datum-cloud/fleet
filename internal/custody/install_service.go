@@ -10,12 +10,17 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/httpsboot"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // ServiceInstallationDeadline is how long a staff installation may run: the
 // HTTPS boot, the install, the disk boot and the first-boot report.
 const ServiceInstallationDeadline = 60 * time.Minute
+
+const InstallWindowClosedStep = "install-close"
 
 // ReasonServiceInstallInputs means a staff installation's inputs are not
 // the one shape a staff installation may take: no bootstrap data, network
@@ -38,11 +43,11 @@ func serviceInstallation(installation *ops.DeviceInstallation) bool {
 	return installation.Spec.Authority.ServiceRequest != nil
 }
 
-// installationDeadline is a staff installation's fixed deadline, or the
+// installationDeadline is a physical HTTPS installation's fixed deadline, or the
 // delivery method's.
 func installationDeadline(operation ops.Operation) time.Duration {
 	installation := operation.(*ops.DeviceInstallation)
-	if serviceInstallation(installation) {
+	if serviceInstallation(installation) || installation.Spec.HTTPSInstall != nil {
 		return ServiceInstallationDeadline
 	}
 	return DeliveryDeadline(installation.Spec.Delivery)
@@ -64,20 +69,20 @@ func installationReasons() []Reason {
 	return append(reasons, deliveryReasons...)
 }
 
-// ServiceInstallSerial returns the serial of a staff installation's one
+// ServiceInstallSerial returns the serial of a physical installation's one
 // target disk.
 func ServiceInstallSerial(spec ops.DeviceInstallationSpec) (string, error) {
 	if len(spec.TargetDisks) != 1 {
-		return "", errors.New("a staff installation names exactly one target disk")
+		return "", errors.New("an HTTPS installation names exactly one target disk")
 	}
 	return httpsboot.ParseTargetDisk(spec.TargetDisks[0])
 }
 
-// ServiceInstallImage returns the URL and digest of a staff installation's
+// ServiceInstallImage returns the URL and digest of a physical installation's
 // one os download.
 func ServiceInstallImage(spec ops.DeviceInstallationSpec) (imageURL, digest string, err error) {
 	if len(spec.Image.Downloads) != 1 || spec.Image.Downloads[0].Name != httpsboot.OSDownloadName {
-		return "", "", errors.New("a staff installation lists exactly one download, named " + httpsboot.OSDownloadName)
+		return "", "", errors.New("an HTTPS installation lists exactly one download, named " + httpsboot.OSDownloadName)
 	}
 	return httpsboot.ParseOSImage(spec.Image.Downloads[0].Reference)
 }
@@ -98,19 +103,94 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
 		return refusal
 	}
+	if spec.HTTPSInstall != nil {
+		return refuse(ReasonServiceInstallInputs, "a staff installation cannot use allocation HTTPS install authority")
+	}
+	return checkHTTPSInstallShape(admission)
+}
+
+// SnapshotInstallationUID binds the physical worker's assignment to the
+// provider Installation incarnation whose deterministic name custody checked.
+const SnapshotInstallationUID = "installationUID"
+
+// CheckHTTPSInstallDispatch repeats the allocation checks against current discovery
+// before the courier releases an admitted physical installation to a site.
+func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inventory.Device, installation *ops.DeviceInstallation) *Refusal {
+	if c == nil || installation.Labels[ops.LabelDeviceUID] != string(device.UID) {
+		return refuse(ReasonDeviceIdentityMismatch, "the installation's Device incarnation cannot be verified")
+	}
+	now := c.now()
+	if refusal := c.identityCurrent(device, now); refusal != nil {
+		return refusal
+	}
+	return checkAllocationHTTPSInstall(ctx, &Admission{Reader: c.Client, Device: device, Operation: installation, Now: now})
+}
+
+func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Refusal {
+	installation := admission.Operation.(*ops.DeviceInstallation)
+	spec := installation.Spec
+	ref := spec.Authority.AllocationRef
+	requestUID := installation.Labels[ops.LabelInstallationUID]
+	if ref == nil || ref.Name == "" || requestUID == "" || installation.Name != InstallationName(ref.Name, requestUID) {
+		return refuse(ReasonNameMismatch, "the HTTPS install must name the allocation and the Installation incarnation it fulfills")
+	}
+	device := admission.Device
+	if inventory.LifecycleOf(device) != inventory.DeviceActive {
+		return refuse(ReasonDeviceNotActive, "the Device is not Active")
+	}
+	allocation := &metal.MachineAllocation{}
+	if admission.Reader == nil || admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: ref.Name}, allocation) != nil {
+		return refuse(ReasonHolderMismatch, "the allocation's pinned HTTPS install inputs cannot be read")
+	}
+	if allocation.Status.Phase != metal.AllocationActive || !allocation.DeletionTimestamp.IsZero() || allocation.Spec.AllocationOnly || allocation.Spec.DeviceRef.Name != device.Name || string(device.UID) == "" || allocation.Labels[ops.LabelDeviceUID] != string(device.UID) || allocation.Spec.HTTPSInstall == nil {
+		return refuse(ReasonHolderMismatch, "no active HTTPS install allocation names this Device incarnation")
+	}
+	if spec.BootInterface == "" || spec.BootInterface != allocation.Spec.BootInterface || !slices.Equal(spec.TargetDisks, allocation.Spec.TargetDisks) {
+		return refuse(ReasonTargetDisks, "the boot interface or target disk differs from the allocation")
+	}
+	mac, err := httpsboot.CanonicalMAC(allocation.Spec.HTTPSInstall.BootMACAddress)
+	if err != nil || spec.HTTPSInstall.BootMACAddress != mac {
+		return refuse(ReasonDeviceIdentityMismatch, "the boot MAC differs from the allocation pin")
+	}
+	var matches int
+	for _, iface := range device.Spec.Interfaces {
+		if iface.Name == spec.BootInterface {
+			observed, err := httpsboot.CanonicalMAC(iface.MACAddress)
+			if err != nil || observed != mac {
+				return refuse(ReasonDeviceIdentityMismatch, "the Device boot MAC differs from the allocation pin")
+			}
+			matches++
+		}
+	}
+	if matches != 1 {
+		return refuse(ReasonDeviceIdentityMismatch, "the Device does not name exactly one pinned boot interface")
+	}
+	proof := allocation.Spec.CleanHandoff
+	if proof == nil || proof.Wipe == "" || proof.Fence < 1 {
+		return refuse(ReasonTargetDisks, "the allocation does not identify a clean handoff")
+	}
+	current, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
+	if err != nil || !slices.Equal(current, allocation.Spec.Drives) {
+		return refuse(ReasonTargetDisks, "complete storage inventory does not match the allocation's cleaned drive manifest")
+	}
+	return checkHTTPSInstallShape(admission)
+}
+
+func checkHTTPSInstallShape(admission *Admission) *Refusal {
+	spec := admission.Operation.(*ops.DeviceInstallation).Spec
 	switch {
 	case spec.Bootstrap != nil:
-		return refuse(ReasonServiceInstallInputs, "a staff installation carries no bootstrap data")
+		return refuse(ReasonServiceInstallInputs, "an HTTPS installation carries no bootstrap data")
 	case spec.BootstrapSecretRef != nil:
 		// Resolving and sealing the Secret is not built yet, so naming one is
 		// refused before anything is read or sent.
 		return refuse(ReasonBootstrapUnsupported, NoBootstrapSecretYet)
 	case spec.Delivery != (ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}):
-		return refuse(ReasonServiceInstallInputs, "a staff installation is delivered by network boot only")
+		return refuse(ReasonServiceInstallInputs, "an HTTPS installation is delivered by network boot only")
 	case spec.BootNetwork != nil:
-		return refuse(ReasonServiceInstallInputs, "a staff installation carries no boot network: the site's DHCP is not synchronized")
+		return refuse(ReasonServiceInstallInputs, "an HTTPS installation carries no boot network: the site's DHCP is not synchronized")
 	case !slices.Equal(spec.Image.FirmwareModes, []string{httpsboot.BootModeUEFI}):
-		return refuse(ReasonServiceInstallInputs, "a staff installation's image lists exactly the UEFI firmware mode")
+		return refuse(ReasonServiceInstallInputs, "an HTTPS installation's image lists exactly the UEFI firmware mode")
 	}
 	if _, _, err := ServiceInstallImage(spec); err != nil {
 		return refuse(ReasonServiceInstallInputs, "%v", err)
@@ -192,18 +272,23 @@ func validateFirstBoot(first *ops.FirstBootEvidence) error {
 	return nil
 }
 
-// proveInstallation is the proof a staff installation succeeded: the
+// proveInstallation is the proof a physical HTTPS installation succeeded: the
 // installed OS reported from its first boot, from the admitted server, off
-// the target disk, running the admitted image in UEFI mode. A provider
+// the target disk, running the admitted image in UEFI mode. A generic provider
 // installation's proof is unchanged.
 func proveInstallation(operation ops.Operation, evidence *ops.InstallationEvidence) error {
 	installation := operation.(*ops.DeviceInstallation)
-	if !serviceInstallation(installation) {
+	if !serviceInstallation(installation) && installation.Spec.HTTPSInstall == nil {
 		return nil
+	}
+	if installation.Spec.HTTPSInstall != nil && !slices.ContainsFunc(evidence.Steps, func(step ops.StepEvidence) bool {
+		return step.Name == InstallWindowClosedStep && !step.CompletedAt.IsZero()
+	}) {
+		return errors.New("customer installation has no confirmed install window closure")
 	}
 	first := evidence.FirstBoot
 	if first == nil {
-		return errors.New("a staff installation succeeds only with the installed OS's first-boot report")
+		return errors.New("an HTTPS installation succeeds only with the installed OS's first-boot report")
 	}
 	// AcceptResult hands the proof custody's snapshot and admission time,
 	// and the time it accepts the result as the finish time.
