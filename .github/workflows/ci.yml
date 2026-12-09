@@ -95,8 +95,9 @@ jobs:
         if [ "${status:-0}" -ne 0 ]; then
           # What each failing test wrote, which sits just above its FAIL
           # line. The tail below can cut it off when later tests log a lot.
-          grep -E -B 60 '^\s*--- FAIL' "$RUNNER_TEMP/go-test.log" || true
-          grep -v -E '^\s*(=== (RUN|PAUSE|CONT|NAME)|--- PASS)' "$RUNNER_TEMP/go-test.log" | tail -n 400
+          quiet() { grep -v -E '^\s*(=== (RUN|PAUSE|CONT|NAME)|--- PASS)' "$RUNNER_TEMP/go-test.log"; }
+          quiet | grep -E -B 60 '^\s*--- FAIL' || true
+          quiet | tail -n 400
           exit "$status"
         fi
         ! grep -qE '^\s*--- SKIP' "$RUNNER_TEMP/go-test.log" || { echo 'a test skipped'; exit 1; }
