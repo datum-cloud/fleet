@@ -15,7 +15,7 @@ import { useMemo, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import { pluginBase } from './device-usage';
 import { CAPACITY_ORDER, CAPACITY_WORDS, FLEET_OVERVIEW_WORDS as W, HEALTH_WORDS, OPERATION_WORDS, SERVER_LIST_WORDS, STAGES, type CapacityKey, type OperationKey } from '../../../shared/wording';
-import { applyServerQuery, NO_SALE_RECORD, type Faceted, type ServerQuery } from '../lib/server-facets';
+import { applyServerQuery, NO_SALE_RECORD, NO_SUMMARY_REASONS, needsAttention, type Faceted, type ServerQuery } from '../lib/server-facets';
 import type { FacilitySummary, ServerPlacement } from '../lib/server-placement';
 import { CountChipGroup, Panel, Pill, stageKeyTone, type Count, type Tone } from './fleet-ui';
 import { Separator } from '@datum-cloud/datum-ui/separator';
@@ -44,7 +44,7 @@ const HEALTH_TONE = { ok: 'ok', 'needs-action': 'attention', unknown: 'unknown' 
 const fmt = (value: number) => value.toLocaleString('en-US');
 
 /** Reasons that say Fleet has no current summary: our missing data, not a staff action, so the queue leaves them out. */
-const NO_SUMMARY = new Set(['SummaryMissing', 'SummaryStale']);
+const NO_SUMMARY = new Set(NO_SUMMARY_REASONS);
 const kva = (va: number) => `${fmt(Math.round(va / 1000))} kVA`;
 
 export function FleetOverview({
@@ -125,7 +125,7 @@ function NeedsAttention({ items, linked }: { items: OverviewItem[]; linked: Link
     const byReason = new Map<string, { label: string; health: string; next: Map<string, number>; sites: Map<string, { label: string; count: number }> }>();
     for (const item of items) {
       const reason = item.values.reason;
-      if (!reason || NO_SUMMARY.has(reason.key)) continue;
+      if (!reason || !needsAttention(item.verdict)) continue;
       const entry = byReason.get(reason.key) ?? { label: reason.label, health: item.verdict.health, next: new Map(), sites: new Map() };
       if (item.verdict.next) entry.next.set(item.verdict.next, (entry.next.get(item.verdict.next) ?? 0) + 1);
       const facility = item.values.facility;
@@ -144,9 +144,12 @@ function NeedsAttention({ items, linked }: { items: OverviewItem[]; linked: Link
   const noSummary = linked({ reason: [...NO_SUMMARY] });
   const note = noSummary.count > 0 && <Text as="p" size="xs" textColor="muted" className="px-3 py-2" data-testid="fleet-plugin-overview-no-summary"><Link to={noSummary.to} className="fleet-link">{W.noSummaryNote(noSummary.count)}</Link></Text>;
   if (!reasons.length) {
+    // One message: the lime pill only when every server is accounted for; with some unsummarised, one line says both.
     return (
-      <Panel title={W.attention} aside={<Pill tone="ok">{W.nothingNeeds}</Pill>} flush testId="fleet-plugin-overview-attention">
-        {note || <Text as="p" size="sm" textColor="muted" className="px-3 py-2">{W.nothingNeeds}</Text>}
+      <Panel title={W.attention} aside={noSummary.count === 0 && <Pill tone="ok">{W.nothingNeeds}</Pill>} flush testId="fleet-plugin-overview-attention">
+        {noSummary.count > 0
+          ? <Text as="p" size="sm" textColor="muted" className="px-3 py-2" data-testid="fleet-plugin-overview-no-summary">{W.nothingNeedsButUnknown.lead} <Link to={noSummary.to} className="fleet-link">{W.noSummaryNote(noSummary.count)}</Link></Text>
+          : <Text as="p" size="sm" textColor="muted" className="px-3 py-2">{W.nothingNeeds}</Text>}
       </Panel>
     );
   }

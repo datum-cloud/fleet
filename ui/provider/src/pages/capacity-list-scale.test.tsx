@@ -242,6 +242,9 @@ describe('Servers › Overview at fleet scale', () => {
     const queue = screen.getByTestId('fleet-plugin-overview-attention');
     expect(queue.querySelector('[data-reason="SummaryMissing"]')).toBeNull();
     expect(within(queue).getByTestId('fleet-plugin-overview-no-summary')).toHaveTextContent('2,000 without a current summary');
+    // One message: no lime "Nothing needs attention" pill beside servers whose health is Unknown.
+    expect(within(queue).getByTestId('fleet-plugin-overview-no-summary')).toHaveTextContent(/^Nothing needs action\. 2,000 without a current summary/);
+    expect(within(queue).queryByText('Nothing needs attention.')).toBeNull();
     // Health counted from servers whose health is unknown reads Unknown, never OK.
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-health').map((pill) => pill.textContent)).toEqual(Array(5).fill('Unknown')), { timeout: 5000 });
   }, 60_000);

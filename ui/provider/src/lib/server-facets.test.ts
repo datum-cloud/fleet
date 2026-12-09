@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyServerQuery, facetOptions, groupServers, inView, readServerQuery, serverVerdict, viewCounts, writeServerQuery, type Faceted, type ServerQuery } from './server-facets';
+import { applyServerQuery, facetOptions, groupServers, inView, needsAttention, readServerQuery, serverVerdict, viewCounts, writeServerQuery, type Faceted, type ServerQuery } from './server-facets';
 import type { StageKey } from '../../../shared/wording';
 
 describe('serverVerdict', () => {
@@ -74,5 +74,17 @@ describe('facets, views and groups', () => {
     expect(readServerQuery(new URLSearchParams(params.toString()))).toEqual(query);
     expect(writeServerQuery(new URLSearchParams(), { view: 'all', facets: {}, group: 'none' }).toString()).toBe('');
     expect(readServerQuery(new URLSearchParams('view=bogus&group=bogus'))).toEqual({ view: 'all', facets: {}, group: 'none' });
+  });
+});
+
+describe('needs attention', () => {
+  it('counts a server whose health is not OK for a real reason, never one that only lacks a current summary', () => {
+    expect(needsAttention({ health: 'needs-action', reason: 'CommissioningFailed' })).toBe(true);
+    expect(needsAttention({ health: 'unknown', reason: 'DiscoveryStale' })).toBe(true);
+    expect(needsAttention({ health: 'unknown', reason: 'SummaryMissing' })).toBe(false);
+    expect(needsAttention({ health: 'unknown', reason: 'SummaryStale' })).toBe(false);
+    expect(needsAttention({ health: 'ok' })).toBe(false);
+    // The All servers tab uses the same test.
+    expect(inView('needs-attention', { health: 'unknown', reason: 'SummaryMissing', heldBy: 'None' })).toBe(false);
   });
 });
