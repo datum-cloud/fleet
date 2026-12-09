@@ -103,7 +103,18 @@ type SiteReconciler struct {
 
 	mu      sync.Mutex
 	stopped bool
-	running map[string]bool
+	// draining is set once the site was asked to stop: no worker starts,
+	// and the ones running finish.
+	draining bool
+	running  map[string]bool
+	// settling holds each handoff whose worker stopped and whose status
+	// has not been reconciled since, with the count of the stop. A drain
+	// waits for it, so a result the worker stored is published before the
+	// store is lost with the process.
+	settling map[string]int64
+	stops    int64
+	// changed wakes a drain when running or settling changed.
+	changed chan struct{}
 	// rejected holds each handoff refused once and never started again: one
 	// that is not this cell's, or is below the Device's stored fence.
 	rejected map[string]types.UID
@@ -123,6 +134,7 @@ func (r *SiteReconciler) init() {
 		r.base, r.stop = context.WithCancel(context.Background())
 		r.finished = make(chan event.GenericEvent, 1024)
 		r.running, r.rejected, r.retryAt = map[string]bool{}, map[string]types.UID{}, map[string]time.Time{}
+		r.settling, r.changed = map[string]int64{}, make(chan struct{}, 1)
 		r.published = map[string]Observation{}
 		// A worker stores its fence before it runs anything. Its handoff
 		// and the Device's report are woken then, so both carry the new
@@ -153,13 +165,14 @@ func (r *SiteReconciler) retryInterval() time.Duration {
 // SetupWithManager registers the handoff controller: an informer on this
 // cell's handoffs, and the channel a stopped worker wakes its handoff
 // through. It also registers the shutdown that stops every worker and waits
-// for it, so the manager returns only once no worker runs.
+// for it, so the manager returns only once no worker runs. A site that lets
+// running operations finish calls Drain before it stops the manager.
 func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Client == nil || r.Runner == nil || r.Runner.Store == nil || r.Runner.Results == nil || r.Namespace == "" || r.Cell == "" {
 		return errors.New("coordination: the site reconciler needs a client, a runner, a namespace and a cell")
 	}
 	r.init()
-	if err := mgr.Add(manager.RunnableFunc(r.drain)); err != nil {
+	if err := mgr.Add(manager.RunnableFunc(r.shutdown)); err != nil {
 		return err
 	}
 	if err := mgr.Add(manager.RunnableFunc(r.watchFiles)); err != nil {
@@ -209,9 +222,58 @@ func (r *SiteReconciler) overwritten(object client.Object) bool {
 	return !current.ObservedAt.Equal(wrote.ObservedAt) || !sameObservation(*current, wrote)
 }
 
-// drain runs until the manager stops, then stops every worker and waits for
-// it. No worker starts afterwards.
-func (r *SiteReconciler) drain(ctx context.Context) error {
+// Drain stops the site starting workers and returns once every worker that
+// was running has stopped and its handoff was reconciled since, so a result
+// it stored is published before the process ends and its store is lost. The
+// manager must keep running meanwhile: the workers, the status writes and
+// the site's lease all need it. Drain returns ctx's error when ctx ends
+// first; stopping the manager then cancels the workers that are left, and
+// they store no result.
+//
+// A worker that waits for a retry, for dispatch or for its payload is not
+// running, and is not started: the next site process starts it.
+func (r *SiteReconciler) Drain(ctx context.Context) error {
+	r.init()
+	r.mu.Lock()
+	r.draining = true
+	r.mu.Unlock()
+	for {
+		r.mu.Lock()
+		busy := len(r.running) + len(r.settling)
+		r.mu.Unlock()
+		if busy == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-r.changed:
+		}
+	}
+}
+
+// notify wakes a drain. The caller may hold mu.
+func (r *SiteReconciler) notify() {
+	select {
+	case r.changed <- struct{}{}:
+	default:
+	}
+}
+
+// settled records that the handoff was reconciled after the worker stop
+// counted stop, unless its worker has stopped again since.
+func (r *SiteReconciler) settled(name string, stop int64) {
+	r.mu.Lock()
+	if current, ok := r.settling[name]; ok && current == stop {
+		delete(r.settling, name)
+		r.notify()
+	}
+	r.mu.Unlock()
+}
+
+// shutdown runs until the manager stops, then stops every worker and waits
+// for it. No worker starts afterwards.
+func (r *SiteReconciler) shutdown(ctx context.Context) error {
 	<-ctx.Done()
 	r.mu.Lock()
 	r.stopped = true
@@ -225,6 +287,12 @@ func (r *SiteReconciler) drain(ctx context.Context) error {
 // starts its assignment's worker if it has none.
 func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
 	r.init()
+	// A worker that had stopped before this reconcile began has stored its
+	// result, if it has one, so this reconcile publishes it.
+	r.mu.Lock()
+	stop, stoppedWorker := r.settling[request.Name]
+	stoppedWorker = stoppedWorker && !r.running[request.Name]
+	r.mu.Unlock()
 	handoff := &MachineAllocationHandoff{}
 	if err := r.Client.Get(ctx, request.NamespacedName, handoff); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -233,6 +301,9 @@ func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Reques
 			delete(r.retryAt, request.Name)
 			delete(r.published, request.Name)
 			r.mu.Unlock()
+			if stoppedWorker {
+				r.settled(request.Name, stop)
+			}
 			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, err
@@ -246,6 +317,9 @@ func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Reques
 		result, err = r.reconcileReport(ctx, handoff)
 	default:
 		err = ErrNotDelivered
+	}
+	if stoppedWorker && (err == nil || errors.Is(err, ErrNotDelivered)) {
+		r.settled(request.Name, stop)
 	}
 	if errors.Is(err, ErrNotDelivered) {
 		// Nothing the site does changes this handoff; it is not retried.
@@ -419,7 +493,7 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 	dispatching := r.Dispatch == nil || r.Dispatch()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped || r.running[name] {
+	if r.stopped || r.draining || r.running[name] {
 		return 0
 	}
 	if refused, ok := r.rejected[name]; ok && refused == uid {
@@ -441,6 +515,9 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 		r.mu.Lock()
 		delete(r.running, name)
 		delete(r.retryAt, name)
+		r.stops++
+		r.settling[name] = r.stops
+		r.notify()
 		switch {
 		case err == nil:
 		case errors.Is(err, ErrNotDelivered) || errors.Is(err, site.ErrStaleFence):

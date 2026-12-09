@@ -68,7 +68,9 @@ spec:
       # Only the site container holds the API token, through the projected
       # volume below.
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 30
+      # Covers the site's drain, 30 minutes unless --drain-timeout says
+      # otherwise, and the 150 seconds it gives cancelled workers.
+      terminationGracePeriodSeconds: 1980
       containers:
         - name: site
           image: "${FLEET_SITE_IMAGE}"

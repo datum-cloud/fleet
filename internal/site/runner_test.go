@@ -886,3 +886,85 @@ func TestAFailingKindIsLoggedWithItsErrorAndStoredSanitized(t *testing.T) {
 		t.Fatalf("a redelivery logged again: %s", logged.String())
 	}
 }
+
+// recoveringKind is a kind whose effects outlive the site process. Recover
+// answers with outcome and records what the runner handed it.
+type recoveringKind struct {
+	*fakeKind
+	outcome  error
+	recovers atomic.Int32
+	refused  atomic.Pointer[custody.Refusal]
+	// expired reports whether the context Recover got had already ended.
+	expired atomic.Bool
+}
+
+func (*recoveringKind) StartBy() time.Duration       { return time.Minute }
+func (*recoveringKind) RecoverWithin() time.Duration { return time.Minute }
+
+func (k *recoveringKind) Recover(ctx context.Context, _ *Work, refused *custody.Refusal) error {
+	k.recovers.Add(1)
+	k.refused.Store(refused)
+	k.expired.Store(ctx.Err() != nil)
+	return k.outcome
+}
+
+// TestALateStartOfARecoverableKindIsRecoveredNotRun is a worker that starts
+// too long after admission, or after the deadline, with no journal: the
+// site process may have restarted in the middle of the operation. The
+// runner never runs the kind and never refuses it unseen. It asks the kind
+// to recover, and reports nothing ran only when the kind proved it.
+func TestALateStartOfARecoverableKindIsRecoveredNotRun(t *testing.T) {
+	unknown := &Cause{Message: "an earlier site process may have begun it; the outcome is unknown"}
+	proven := &custody.Refusal{Reason: ReasonStale, Message: "nothing is left to undo"}
+	for _, tc := range []struct {
+		name            string
+		outcome         error
+		pastDeadline    bool
+		noCredential    bool
+		reason, message string
+	}{
+		{name: "late and unknown", outcome: unknown, reason: ReasonStep, message: unknown.Message},
+		{name: "late and proven", outcome: proven, reason: ReasonStale, message: proven.Message},
+		{name: "late and silent", reason: ReasonStep, message: "the worker started too long after admission and its recovery reported nothing; the outcome is unknown"},
+		{name: "past the deadline and unknown", outcome: unknown, pastDeadline: true, reason: ReasonDeadline, message: "the operation's deadline passed; " + unknown.Message},
+		{name: "past the deadline and proven", outcome: proven, pastDeadline: true, reason: ReasonStale, message: proven.Message},
+		{name: "late and unreachable", outcome: unknown, noCredential: true, reason: ReasonStep, message: unknown.Message},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, testUUID)
+			kind := &recoveringKind{fakeKind: f.kind, outcome: tc.outcome}
+			f.runner.Kinds["DeviceInstallation"] = kind
+			if tc.noCredential {
+				f.access().Credentials = fixedCredentials{}
+			}
+			assignment := f.assignment(1, "op-recover")
+			assignment.AdmittedAt = time.Now().Add(-time.Hour)
+			if tc.pastDeadline {
+				assignment.Deadline = time.Now().Add(-time.Minute)
+			}
+			result, err := f.runner.Run(context.Background(), assignment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || result.Message != tc.message {
+				t.Fatalf("result = %+v", result)
+			}
+			if kind.recovers.Load() != 1 || kind.sends.Load() != 0 {
+				t.Fatalf("%d recoveries, %d sends", kind.recovers.Load(), kind.sends.Load())
+			}
+			if kind.expired.Load() {
+				t.Fatal("the recovery got a context that had already ended")
+			}
+			if refused := kind.refused.Load(); (refused != nil) != tc.noCredential {
+				t.Fatalf("the recovery was told the checks refused: %+v", refused)
+			}
+		})
+	}
+	// A start inside the window runs the kind as before.
+	f := newFixture(t, testUUID)
+	kind := &recoveringKind{fakeKind: f.kind, outcome: unknown}
+	f.runner.Kinds["DeviceInstallation"] = kind
+	if result, err := f.runner.Run(context.Background(), f.assignment(1, "op-on-time")); err != nil || result.Phase != ops.PhaseSucceeded || kind.recovers.Load() != 0 {
+		t.Fatalf("result = %+v, %v, %d recoveries", result, err, kind.recovers.Load())
+	}
+}

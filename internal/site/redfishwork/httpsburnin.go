@@ -42,6 +42,7 @@ type HTTPSBurnIn struct {
 var (
 	_ site.Kind         = HTTPSBurnIn{}
 	_ site.InputChecker = HTTPSBurnIn{}
+	_ site.Recoverer    = HTTPSBurnIn{}
 )
 
 // The burn-in's journaled steps, in order. There are never more than ten:
@@ -69,10 +70,11 @@ const burnInStatusStale = 5 * time.Minute
 const burnInUndoTimeout = 2 * time.Minute
 
 // HTTPSBurnInStartBy is how soon after admission a burn-in that has
-// journaled nothing must start, as an install must. The worker checks it
-// itself, after it has looked for a window an earlier site process left:
-// the site store does not outlive the process, so a late start may be a
-// restart in the middle of a run, which has to be undone and not refused.
+// journaled nothing must start, as an install must. A later start is
+// recovered, after the worker has looked for a window an earlier site
+// process left: the site store does not outlive the process, so a late
+// start may be a restart in the middle of a run, which has to be undone and
+// not refused.
 const HTTPSBurnInStartBy = HTTPSInstallStartBy
 
 func (k HTTPSBurnIn) statusStale() time.Duration {
@@ -249,7 +251,32 @@ type burnInRun struct {
 	unsent                 unsentWrites
 }
 
-func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, err error) {
+func (HTTPSBurnIn) StartBy() time.Duration { return HTTPSBurnInStartBy }
+
+// RecoverWithin covers the window lookup, the undo and the reads between.
+func (k HTTPSBurnIn) RecoverWithin() time.Duration {
+	return k.windowLookup() + burnInUndoTimeout + time.Minute
+}
+
+// Recover ends a burn-in whose worker starts too long after admission, or
+// after the deadline: it looks for a window an earlier site process left,
+// undoes the run it finds and reports the outcome unknown. It refuses as
+// Stale only when the endpoint answers that it holds no window.
+func (k HTTPSBurnIn) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
+	if refused != nil {
+		return lateStart(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")")
+	}
+	_, err := k.run(ctx, work, true)
+	return err
+}
+
+func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (any, error) {
+	return k.run(ctx, work, false)
+}
+
+// run is Run. recovering marks a start the runner found too late to begin
+// anything, which only looks for an earlier run and undoes it.
+func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) (evidence any, err error) {
 	plan, refusal := k.plan(work.Assignment)
 	if refusal != nil {
 		return nil, refusal
@@ -285,7 +312,7 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 	}
 	// A window the endpoint already holds for this operation was opened by a
 	// site process whose journal is gone, which may have booted the server.
-	late := core.now().After(work.AdmittedAt.Add(HTTPSBurnInStartBy))
+	late := recovering || core.now().After(work.AdmittedAt.Add(HTTPSBurnInStartBy))
 	switch status, found, err := k.lookup(ctx, core, plan, late); {
 	case err != nil && ctx.Err() != nil:
 		return nil, err

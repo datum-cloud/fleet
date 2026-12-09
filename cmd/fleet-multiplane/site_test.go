@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/bmcdiscovery"
@@ -153,4 +155,74 @@ type unreadCredentials struct{ t *testing.T }
 func (c unreadCredentials) Lookup(context.Context, string) (bmcdiscovery.Credential, bool, error) {
 	c.t.Error("a credential was read")
 	return bmcdiscovery.Credential{}, false, nil
+}
+
+// TestTheSiteServesUntilItsDrainEnds: a stop request does not stop the
+// manager. The drain runs first, with the manager still serving, and the
+// manager stops when the drain returns, whether it finished or its limit
+// passed.
+func TestTheSiteServesUntilItsDrainEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// limit is the drain limit, and finish whether the drain's work ends
+		// by itself; otherwise only the limit ends it.
+		limit  time.Duration
+		finish bool
+	}{
+		{name: "the drain finishes", limit: time.Hour, finish: true},
+		{name: "the limit passes", limit: 50 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, stop := context.WithCancel(context.Background())
+			draining, finish, cut := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			drain := func(ctx context.Context) error {
+				close(draining)
+				select {
+				case <-finish:
+					return nil
+				case <-ctx.Done():
+					close(cut)
+					return ctx.Err()
+				}
+			}
+			served := make(chan error, 1)
+			serving := make(chan context.Context, 1)
+			go func() {
+				served <- serveUntilDrained(ctx, tc.limit, drain, func(ctx context.Context) error {
+					serving <- ctx
+					<-ctx.Done()
+					return nil
+				})
+			}()
+			manager := <-serving
+			stop()
+			<-draining
+			if tc.finish {
+				// The manager serves for as long as the drain runs.
+				if manager.Err() != nil {
+					t.Fatal("the manager was stopped before the drain ended")
+				}
+				close(finish)
+			} else {
+				<-cut
+			}
+			select {
+			case err := <-served:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Minute):
+				t.Fatal("the manager was not stopped once the drain ended")
+			}
+		})
+	}
+	// A manager that stops by itself ends the site without a drain.
+	failed := errors.New("the manager failed")
+	err := serveUntilDrained(context.Background(), time.Hour, func(context.Context) error {
+		t.Error("a site whose manager failed drained")
+		return nil
+	}, func(context.Context) error { return failed })
+	if !errors.Is(err, failed) {
+		t.Fatalf("serveUntilDrained returned %v", err)
+	}
 }

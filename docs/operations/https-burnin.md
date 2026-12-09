@@ -489,8 +489,10 @@ Nothing new. The burn-in uses the four `FLEET_HTTPS_BOOT_*` settings an
 [install](https-install.md#configuring-a-site) uses, the same boot root and
 the same evidence token.
 
-The site Deployment's termination grace period is 150 seconds, so a site
-that is stopped has time to undo a run.
+A site that is asked to stop lets a running burn-in finish for up to 30
+minutes, then cancels it and gives it 150 seconds to undo the run. The site
+Deployment's termination grace period, 1980 seconds, covers both. See
+[rollouts and restarts](site-execution.md#rollouts-and-restarts).
 
 The boot endpoint must serve the burn-in image. The published endpoint image
 carries it at `/boot/burnin`, and the endpoint serves it from there with no

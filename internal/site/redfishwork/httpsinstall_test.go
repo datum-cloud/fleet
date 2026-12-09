@@ -58,9 +58,11 @@ type fakeEndpoint struct {
 	requests map[string]httpsboot.OpenRequest
 	secrets  map[string]string
 	// openSecret, when set, replaces the boot secret an open answers with.
-	openSecret  *string
-	opens       int
-	closes      int
+	openSecret *string
+	opens      int
+	closes     int
+	// ownedCloses counts the closes that named the window's owner.
+	ownedCloses int
 	openErr     error
 	unreachable bool
 	// dropOpen applies the open and then answers with an error, as a lost
@@ -246,6 +248,9 @@ func (e *fakeEndpoint) closeWindow(key string, owner *httpsboot.DiskBootConfirma
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.closes++
+	if owner != nil {
+		e.ownedCloses++
+	}
 	if e.onClose != nil {
 		e.onClose()
 	}
@@ -1431,6 +1436,148 @@ func TestHTTPSInstallRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
 	patches, resets := r.bootRequests()
 	if opens, _ := r.endpoint.counts(); len(patches) != len(patchesBefore) || len(resets) != len(resetsBefore) || opens != opensBefore {
 		t.Fatal("a late fresh start sent an effect")
+	}
+}
+
+// lateRestart stops the worker right after the BMC applied a Boot PATCH that
+// set the override to enabled, then starts a new site process with an empty
+// store at a time past now, which is long after the admission.
+func (r *installRun) lateRestart(t *testing.T, enabled string, now func(*installRun) time.Time) {
+	t.Helper()
+	r.work.Deadline = time.Now().Add(time.Hour)
+	r.stopAfterPatch(t, enabled)
+	r.restartSite()
+	r.runner.Now = func() time.Time { return now(r) }
+}
+
+func afterTheStartWindow(r *installRun) time.Time {
+	return r.work.AdmittedAt.Add(HTTPSInstallStartBy + time.Second)
+}
+
+func afterTheDeadline(r *installRun) time.Time { return r.work.Deadline.Add(time.Second) }
+
+// TestHTTPSInstallLateRestartUndoesAnArmedInstall is a site process that
+// restarts with the one-time boot armed and the window open, long after the
+// admission or after the operation's deadline. The new process has no
+// journal. It must not call the install stale or expired and walk away: it
+// finds the window, clears the override, closes the window and reports the
+// outcome unknown, so nothing frees the server's claims while it is armed.
+func TestHTTPSInstallLateRestartUndoesAnArmedInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		now    func(*installRun) time.Time
+		reason string
+		// customer is an allocation's install, whose window closes only for
+		// its owner. The new process holds no record of the window.
+		customer bool
+	}{
+		{name: "after the start window", now: afterTheStartWindow, reason: custody.ReasonStepFailed},
+		{name: "after the deadline", now: afterTheDeadline, reason: custody.ReasonDeadlineExceeded},
+		{name: "a customer install", now: afterTheStartWindow, reason: custody.ReasonStepFailed, customer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRun(t)
+			if tc.customer {
+				const allocation, requestUID = "alloc-example", "00000000-0000-4000-8000-000000000001"
+				spec := r.spec
+				spec.Authority = ops.Authority{AllocationRef: &ops.LocalReference{Name: allocation}}
+				spec.DeviceRef.Name = strings.TrimPrefix(device, "default/")
+				spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: mac}
+				r.reassign(t, spec)
+				r.work.Operation.Name = custody.InstallationName(allocation, requestUID)
+				r.work.Snapshot.Extra[custody.SnapshotInstallationUID] = requestUID
+				r.bmc.lab.operation = r.work.Key()
+				r.bmc.key = httpsboot.WindowKey(r.work.Key())
+			}
+			r.lateRestart(t, "Once", tc.now)
+			if !r.armed() {
+				t.Fatal("the first run did not stop with the override armed")
+			}
+			opensBefore, _ := r.endpoint.counts()
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || !strings.Contains(result.Message, "already holds this operation's install window") ||
+				!strings.Contains(result.Message, "the outcome is unknown") {
+				t.Fatalf("%+v", result)
+			}
+			if !custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) {
+				t.Fatalf("custody takes %q as proof that nothing ran", result.Reason)
+			}
+			if r.armed() || !r.restored() {
+				t.Fatal("the late restart left the override armed")
+			}
+			if status, _ := r.endpoint.window(r.bmc.key); !status.Closed || status.FetchOpen {
+				t.Fatal("the late restart left the window open")
+			}
+			if opens, _ := r.endpoint.counts(); opens != opensBefore {
+				t.Fatal("the late restart opened a window")
+			}
+			r.endpoint.mu.Lock()
+			owned := r.endpoint.ownedCloses
+			r.endpoint.mu.Unlock()
+			if tc.customer != (owned == 1) {
+				t.Fatalf("%d closes named the window's owner", owned)
+			}
+			if _, resets := r.bootRequests(); len(resets) != 0 || r.bmc.power() != "Off" {
+				t.Fatalf("the late restart changed power: %v", resets)
+			}
+		})
+	}
+}
+
+// TestHTTPSInstallLateStartThatProvesNothingRanIsStale is a worker whose
+// first start is late, as when the site was down while the install was
+// admitted. The endpoint holds no window of the operation and the server
+// has no override pending, so nothing ran and the refusal says so.
+func TestHTTPSInstallLateStartThatProvesNothingRanIsStale(t *testing.T) {
+	r := newInstallRun(t)
+	r.work.Deadline = time.Now().Add(time.Hour)
+	r.runner.Now = func() time.Time { return afterTheStartWindow(r) }
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStale || !strings.Contains(result.Message, "nothing is left to undo") {
+		t.Fatalf("%+v", result)
+	}
+	if custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) {
+		t.Fatal("a proven late start is reported as unknown")
+	}
+	patches, resets := r.bootRequests()
+	if opens, closes := r.endpoint.counts(); len(patches) != 0 || len(resets) != 0 || opens != 0 || closes != 0 {
+		t.Fatalf("a late start that found nothing sent an effect: %d patches, resets %v, %d opens, %d closes", len(patches), resets, opens, closes)
+	}
+}
+
+// TestHTTPSInstallLateRestartThatCannotTellIsUnknown is a late restart that
+// cannot prove nothing ran: the endpoint lost the window while the server
+// is still armed, or the endpoint does not answer. The worker sends nothing
+// and reports the outcome unknown, never stale.
+func TestHTTPSInstallLateRestartThatCannotTellIsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fault   func(*installRun)
+		message string
+	}{
+		{name: "window lost and override armed", fault: func(r *installRun) { r.endpoint.restart() }, message: "has a boot override or HTTP boot URI pending"},
+		{name: "endpoint unreachable", fault: func(r *installRun) {
+			r.endpoint.mu.Lock()
+			r.endpoint.unreachable = true
+			r.endpoint.mu.Unlock()
+		}, message: "could not reach the boot endpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.RecoverLookup = 50 * time.Millisecond
+			r.lateRestart(t, "Once", afterTheStartWindow)
+			tc.fault(r)
+			patchesBefore, _ := r.bootRequests()
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.Contains(result.Message, tc.message) ||
+				!strings.Contains(result.Message, "outcome is unknown") || !strings.Contains(result.Message, "sent nothing") {
+				t.Fatalf("%+v", result)
+			}
+			patches, resets := r.bootRequests()
+			if len(patches) != len(patchesBefore) || len(resets) != 0 || !r.armed() {
+				t.Fatalf("a worker that could not tell changed the server: %d patches after %d, resets %v", len(patches), len(patchesBefore), resets)
+			}
+		})
 	}
 }
 

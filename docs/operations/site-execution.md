@@ -90,8 +90,13 @@ controller, for the cell's handoffs.
 - **One active site.** The process holds the Lease
   `fleet-site.fleet.datumapis.com` in its own namespace before its
   controller runs, and releases it when it stops.
-- **Shutdown.** On a termination signal the site stops every worker, waits
-  for each to return, and then exits. A stopped worker stores no result.
+- **Shutdown.** On a termination signal the site drains. It starts no new
+  worker, lets the workers that run finish, and writes each result to its
+  handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
+  left it exits. After `--drain-timeout`, 30 minutes unless set, it cancels
+  the workers still running, waits up to 150 seconds for each to return,
+  and exits. A cancelled worker stores no result. See
+  [Rollouts and restarts](#rollouts-and-restarts).
 - **Probes and metrics.** `/healthz` and `/readyz` are served on port 8083
   and controller metrics on port 8082. The site is ready once its handoff
   cache has synced.
@@ -447,7 +452,39 @@ endpoint. They do not qualify a server or a cluster.
   assignment naming another cell and one below the Device's stored fence.
   The site starts neither, leaves its store unchanged and writes no result.
 
-## Restart
+## Rollouts and restarts
+
+A rollout of the site waits for the operations that run. The site
+Deployment uses `Recreate` with one replica, so the old Pod is gone before
+the new one starts, and the old process holds the site Lease until it
+exits: no two site processes run the same operation. The old process is
+sent a termination signal and drains:
+
+- An operation that runs when the signal arrives goes on to its end, and
+  its result is written to the handoff before the process exits. An OS
+  install that finishes inside the drain succeeds as if nothing rolled.
+- An assignment delivered during the drain is not started. The next site
+  process starts it. A kind with a start window, which is 2 minutes for
+  power, install and burn-in, then ends `Failed` with `Stale` if more than
+  that has passed since admission, with nothing sent. Create the operation
+  again. Avoid creating operations while a site rollout waits for an
+  install.
+- The drain lasts at most `--drain-timeout`, 30 minutes unless set. At the
+  limit the site cancels what still runs. A cancelled burn-in undoes its
+  run before it returns. A cancelled install does not: the next site
+  process finds it, as a restart does below.
+
+The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
+150 seconds the site gives cancelled workers, and a margin. The bundles set
+1980 seconds for the 30-minute limit. Raise both together. A kubelet that
+kills the process first turns the drain into a crash. A rollout can
+therefore stay in progress for up to 33 minutes, and a deploy tool that
+waits less reports a timeout while the site is still draining correctly.
+
+A drain covers a rollout, a scale-down and a node drain. It does not cover
+a crash, a kill, or a lost node: those are restarts.
+
+### Restart
 
 The site store lives in the site process's memory. A restarted site has no
 fences, journal or results. If the handoff already carries the result an
@@ -458,11 +495,44 @@ its first step. Replacing
 the Pod also stops every guest and discards its disk, boot evidence and
 console log.
 
-Nothing recovers work that was in flight. There is no journal to resume
-from, no record of which steps reached the hardware, and no protection
-against a step running twice across a restart. At an assignment's deadline
-the operation ends `Failed`, and custody handles it as it does any missed
-deadline.
+Nothing resumes work that was in flight. There is no journal to resume
+from and no record of which steps reached the hardware. An operation that
+was in flight when the process died ends `Failed`, and stays failed: Fleet
+does not retry it. Create it again.
+
+An install or a burn-in arms a one-time boot in the server's firmware and
+opens a window at the boot endpoint, and both outlive the site process. So
+a new site process that finds one of these operations with no journal, more
+than 2 minutes after its admission or after its deadline, does not run it
+and does not refuse it unseen. It recovers it:
+
+- It asks the boot endpoint for the operation's window. If the window is
+  there, an earlier process began the operation. The new process clears a
+  boot override that is still the operation's, closes the window, and for a
+  burn-in powers the server off. The operation ends `Failed` with
+  `StepFailed`, or `DeadlineExceeded` after the deadline, and a message
+  that says the outcome is unknown.
+- If it cannot reach the endpoint or the BMC, it sends nothing and ends the
+  operation the same way, naming what it could not check.
+- Only when the endpoint answers that it holds no window, and for an
+  install the server also shows no boot override pending, does the
+  operation end `Stale`, which says nothing ran.
+
+Fleet treats `StepFailed` and `DeadlineExceeded` as unknown and `Stale` as
+proof that nothing ran. A release frees a server's boot address and network
+claims only after proof, so a server left armed is never released as
+untouched.
+
+Two limits remain, both from keeping no journal that outlives the process:
+
+- A site process that restarts inside the 2-minute start window runs the
+  operation again from its first step. A restart or power-cycle request
+  sent just before the restart can therefore reach the server a second
+  time.
+- The boot endpoint forgets its windows when it restarts. If the site and
+  the endpoint both restart after an install restored the boot settings,
+  nothing is left to find, and the install ends `Stale` although the disk
+  may have been written.
 
 ## Secrets
 
