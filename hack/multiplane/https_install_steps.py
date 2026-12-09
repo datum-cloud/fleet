@@ -99,7 +99,7 @@ def lab(s):
 
 
 def config(s):
-    """The run's inputs: the pinned image, the installer digest and the boot
+    """The run's inputs: the pinned image and the boot
     root, written by acceptance-https-install.sh."""
     return json.loads((lab(s) / 'inputs.json').read_text())
 
@@ -190,7 +190,7 @@ def preflight(s):
     need((root / 'cmd/fleet-install').is_dir(), 'slice C: cmd/fleet-install')
     need((root / 'build/installer').is_dir(), 'slice C: build/installer')
     inputs = lab(s) / 'inputs.json'
-    need(inputs.exists(), 'inputs.json (pinned image URL and digest, installer digest, boot root)')
+    need(inputs.exists(), 'inputs.json (pinned image URL and digest, boot root)')
     if (s / 'cell-admin.yaml').exists():
         deploy = rf.kubectl(s, '-n', rf.SITE, 'get', 'deploy', 'fleet-site', '-o', 'json', check=False)
         spec = json.loads(deploy.stdout) if deploy.returncode == 0 else {}
@@ -280,7 +280,7 @@ def staff_install(s, label):
     body = {'apiVersion': 'fleet.datumapis.com/v1alpha1', 'kind': 'DeviceInstallation',
             'metadata': {'generateName': DEVICE + '-install-', 'namespace': PROVIDER_NS, 'labels': {'fleet.datumapis.com/device-uid': uid}},
             'spec': {'creator': {'username': who}, 'deviceRef': {'name': DEVICE}, 'authority': {'serviceRequest': {'reason': 'https-install acceptance: ' + label}},
-                     'image': {'name': 'fleet-installer', 'digest': c['installerDigest'], 'firmwareModes': ['UEFI'],
+                     'image': {'name': 'example-os', 'digest': c['imageDigest'], 'firmwareModes': ['UEFI'],
                                'downloads': [{'name': 'os', 'reference': '%s@%s' % (c['imageURL'], c['imageDigest'])}]},
                      'bootInterface': c['bootInterface'], 'targetDisks': ['serial:' + TARGET['diskSerial']], 'delivery': {'method': 'NetworkBoot'}}}
     out = json.loads(provider(s, 'create', '-o', 'json', '-f', '-', input=json.dumps(body)).stdout)

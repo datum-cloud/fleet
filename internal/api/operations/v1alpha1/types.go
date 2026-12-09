@@ -349,9 +349,11 @@ type BootNetworkInput struct {
 }
 
 type ImageInput struct {
-	ManifestDigest string `json:"manifestDigest,omitempty"`
-	Name           string `json:"name"`
-	Digest         string `json:"digest"`
+	// Name and Digest identify the image being installed. They do not name
+	// the installer: an HTTPS install site boots the installer of its own
+	// build, whatever the image.
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
 	// FirmwareModes are the image's firmware modes. The worker reads the
 	// server's mode again before it sends anything.
 	FirmwareModes []string `json:"firmwareModes,omitempty"`

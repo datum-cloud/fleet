@@ -324,8 +324,8 @@ spec:
     serviceRequest:
       reason: bring up edge worker
   image:
-    name: fleet-installer
-    digest: sha256:<installer SHA256SUMS digest>
+    name: <image name>
+    digest: sha256:<image digest>
     firmwareModes:
       - UEFI
     downloads:
@@ -1939,23 +1939,17 @@ These follow from decisions already made and are not open.
 
 ## Related ergonomics
 
-This design does not change `spec.image.digest`. The same question applies
-to it, and the recommendation is a follow-up.
+`spec.image.digest` once had to be the digest of the installer's
+`SHA256SUMS`, and the worker refused any value but its own build's. That pin
+is removed.
 
-- **What it is today.** The digest of the installer's `SHA256SUMS`. The
-  worker accepts exactly one value, its own build's, and refuses any other
-  with "the installation names installer ... and this site's build boots
-  ..." (`internal/site/redfishwork/httpsinstall.go`). The requester looks it
-  up for every build.
-- **Recommendation: resolve it at admission too, and keep it as an optional
-  pin.** The requester is not choosing anything: only one value can succeed.
-  Requiring it is a lookup per build, and it fails good requests whenever a
-  site rolls between the lookup and the install. A caller who wants "the
-  build I tested or refuse" keeps the pin.
-- **What the follow-up needs.** The coordinator does not know a site's
-  build today; only the site and the endpoint do. Each site would publish
-  its installer digest, admission would snapshot it as it will the bootstrap
-  digest, and the status would show the resolved value.
+- **What it is now.** `spec.image.name` and `spec.image.digest` identify the
+  image being installed, and the Installation reports them. An installation
+  names no installer. The site boots the installer of its own build, so a
+  site that rolls to a new build keeps installing the same images.
+- **What still protects the installer.** The site names its own installer
+  digest when it opens a window, and the endpoint refuses a window for an
+  installer it does not serve.
 - **Not the OS image.** The `os` download's `@sha256` digest stays required.
   It names content on a public mirror, and the digest is the only thing the
   installer trusts about it.

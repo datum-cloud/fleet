@@ -40,7 +40,8 @@ type HTTPSInstall struct {
 	// BootURL.WindowURL of the window's boot secret, never with this URL.
 	BootURL httpsboot.BootURL
 	// LoaderDigest and InstallerDigest are the sha256:<hex> digests of the
-	// loader and of the installer's SHA256SUMS the endpoint must serve.
+	// loader and of the installer's SHA256SUMS the endpoint must serve. They
+	// are the site build's own: an installation's image names neither.
 	LoaderDigest    string
 	InstallerDigest string
 	// RootPEM is the boot root. The worker enrolls it in Boot.Certificates
@@ -432,10 +433,6 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	}
 	if !slices.Equal(spec.Image.FirmwareModes, []string{httpsboot.BootModeUEFI}) {
 		return installPlan{}, &custody.Refusal{Reason: custody.ReasonImageIncompatible, Message: "an HTTPS installation's image lists exactly the UEFI firmware mode"}
-	}
-	if spec.Image.Digest != k.InstallerDigest {
-		return installPlan{}, unsupported("the installation names installer " + spec.Image.Digest + " and this site's build boots " + k.InstallerDigest +
-			"; name the installer of the build the site runs, or create the installation again once the site runs the build it was written for")
 	}
 	serial, err := custody.ServiceInstallSerial(spec)
 	if err != nil {

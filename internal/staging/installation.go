@@ -121,9 +121,6 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 		Phase:         InstallationInstalling,
 		ResolvedImage: &fleetv1.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest},
 	}
-	if manifest := operation.Spec.Image.ManifestDigest; manifest != "" {
-		status.ResolvedImage.Digest = manifest
-	}
 	var ready metav1.Condition
 	switch phase := operation.Status.Phase; {
 	case phase == ops.PhaseSucceeded:

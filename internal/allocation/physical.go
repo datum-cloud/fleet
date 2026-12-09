@@ -118,15 +118,13 @@ func physicalImage(allocation fleetv1.MachineAllocationSpec, request Installatio
 	if allocation.HTTPSInstall == nil && artifacts == nil {
 		return nil
 	}
-	if allocation.HTTPSInstall == nil || artifacts == nil || !artifactDigest.MatchString(artifacts.InstallerDigest) || !artifactDigest.MatchString(request.Image.Definition.Digest) || !slices.Equal(spec.Image.FirmwareModes, []string{fleetv1.FirmwareUEFI}) {
+	if allocation.HTTPSInstall == nil || artifacts == nil || !artifactDigest.MatchString(request.Image.Definition.Digest) || !slices.Equal(spec.Image.FirmwareModes, []string{fleetv1.FirmwareUEFI}) {
 		return fmt.Errorf("%w: a physical installation needs a UEFI HTTPS image and allocated target", ErrPhysicalInputs)
 	}
 	if _, _, err := httpsboot.ParseOSImage(artifacts.OSReference); err != nil || len(artifacts.OSReference) > 512 {
 		return fmt.Errorf("%w: invalid pinned HTTPS OS download", ErrPhysicalInputs)
 	}
 	spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: allocation.HTTPSInstall.BootMACAddress}
-	spec.Image.Digest = artifacts.InstallerDigest
-	spec.Image.ManifestDigest = request.Image.Definition.Digest
 	spec.Image.Downloads = []ops.DownloadInput{{Name: httpsboot.OSDownloadName, Reference: artifacts.OSReference}}
 	return nil
 }

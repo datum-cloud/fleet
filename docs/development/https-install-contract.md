@@ -25,8 +25,10 @@ Before this change, custody refused every staff installation with
 The Metal provider uses the allocation authority row, **not** a staff service
 request. It names the operation from the allocation name and Installation UID,
 and copies the allocation's `spec.httpsInstall.bootMACAddress`, `bootInterface`
-and `targetDisks` into the operation. The image digest names the installer's
-SHA256SUMS; the sole `os` download independently pins the raw OS image.
+and `targetDisks` into the operation. The image name and digest are the
+provider image's; the sole `os` download pins the raw OS image. Neither names
+an installer: the site boots the installer of its own build, and no check
+compares an installation with it.
 
 Custody requires the matching allocation holder, an active allocation for the
 same Device incarnation, and matching allocation pins. It rejects a changed
@@ -69,8 +71,8 @@ spec:
     serviceRequest:
       reason: <why>
   image:
-    name: fleet-installer
-    digest: sha256:<installer SHA256SUMS digest>
+    name: <image name>
+    digest: sha256:<image digest>
     firmwareModes:
       - UEFI
     downloads:

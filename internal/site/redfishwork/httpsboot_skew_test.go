@@ -52,7 +52,7 @@ func TestHTTPSInstallBuildSkewIsRefusedBeforeAnyWriteAndClears(t *testing.T) {
 			custody.ReasonTargetUnsupported, "the boot endpoint serves another loader than this site's build expects", 0},
 		"the site still expects the earlier installer": {
 			func(r *installRun) { r.worker.InstallerDigest = earlierBuildInstaller }, func(r *installRun) { r.worker.InstallerDigest = installInstaller },
-			custody.ReasonTargetUnsupported, "the installation names installer " + installInstaller + " and this site's build boots " + earlierBuildInstaller, 0},
+			custody.ReasonMediaWindowRefused, "the boot endpoint serves another installer than this site's build expects", 1},
 		"the site's settings contradict its build": {
 			func(r *installRun) { r.worker.Refuse = "a setting asserts another build" }, func(r *installRun) { r.worker.Refuse = "" },
 			ReasonUnsupportedTarget, "a setting asserts another build", 0},
@@ -96,6 +96,26 @@ func TestHTTPSInstallBuildSkewIsRefusedBeforeAnyWriteAndClears(t *testing.T) {
 			r.admitAgain("after-the-roll")
 			if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
 				t.Fatalf("once both run one build: %+v", result)
+			}
+		})
+	}
+}
+
+// An image names no installer, so one installation's inputs install on a
+// site whatever installer that site's build runs.
+func TestHTTPSInstallDoesNotDependOnTheSitesInstaller(t *testing.T) {
+	for name, installer := range map[string]string{"the build the image was published under": installInstaller, "a later build": "sha256:" + strings.Repeat("7", 64)} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			if r.spec.Image.Digest == installer {
+				t.Fatal("the installation's image names the site's installer")
+			}
+			r.worker.InstallerDigest, r.endpoint.installer = installer, installer
+			if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("on a site whose installer is %s: %+v", installer, result)
+			}
+			if request := r.endpoint.requests[r.bmc.key]; request.InstallerDigest != installer {
+				t.Fatalf("the window names installer %q, not the site's own", request.InstallerDigest)
 			}
 		})
 	}

@@ -468,9 +468,12 @@ type ImageDefinition struct {
 	Digest string `json:"digest"`
 }
 
+// HTTPSInstallArtifacts is what an HTTPS install writes to the disk. It
+// names no installer: a site installs the image with the installer of its
+// own build.
 type HTTPSInstallArtifacts struct {
-	InstallerDigest string `json:"installerDigest"`
-	OSReference     string `json:"osReference"`
+	// OSReference is the https URL of the raw OS image, pinned by digest.
+	OSReference string `json:"osReference"`
 }
 type MachineImageStatus struct {
 	// Resolved is the provider definition, for display. Admission reads

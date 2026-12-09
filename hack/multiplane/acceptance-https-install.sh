@@ -65,7 +65,6 @@ import json, pathlib, sys
 lab, digest, interface = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 (lab / 'inputs.json').write_text(json.dumps({
     'imageURL': sys.argv[4], 'imageDigest': digest,
-    'installerDigest': (lab / 'installer' / 'installer-digest').read_text().strip(),
     'loaderDigest': (lab / 'loader' / 'loader-digest').read_text().strip(),
     'rootPEM': (lab / 'pki' / 'root.pem').read_text(), 'bootInterface': interface}, indent=2) + '\n')
 PY
