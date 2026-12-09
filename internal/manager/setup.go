@@ -159,6 +159,9 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceCustody{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineAllocation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&inventory.Device{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			// An installation's phase and result wake the consumer's
+			// Installation that asked for it.
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceInstallation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			// An offering or assignment change can grant or withdraw a
 			// pending Machine's access.
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&providerv1.MachineOffering{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).

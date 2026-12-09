@@ -92,8 +92,13 @@ read access, verified root API-server routing, and webhook TLS trust before use.
 
 **Not execution authority:** a passed preflight is not a retained authorization
 decision. Physical manager startup rejects synthetic mode, and physical catalog
-publication does not install customer lifecycle handlers. Before enabling those
-handlers, resolve the retained caller's **current** identity and groups; check
+publication alone does not install customer lifecycle handlers.
+`--physical-customer-lifecycle` installs them: the Machine handler binds granted
+capacity and the Installation handler creates the allocation's one
+`DeviceInstallation` and reports its result, as the
+[site guide](../operations/site-execution.md#routing-a-providers-physical-devices)
+describes. That path takes the Installation's accepted create as its
+authorization and holds no quota claim. A stricter design would resolve the retained caller's **current** identity and groups; check
 source grants on verified provider offering/profile/image provenance, effective
 assignment or reservation, location and namespace lifetime and suspension; and
 fence revocation against bind. After the Machine has a UID, acquire its exact

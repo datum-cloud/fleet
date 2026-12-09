@@ -141,6 +141,8 @@ type Admission struct {
 	DigestKey *sealed.DigestKey
 	// AdmitBootstrapSecrets is the coordinator's Config.AdmitBootstrapSecrets.
 	AdmitBootstrapSecrets bool
+	// UnverifiedHandoff is the coordinator's Config.UnverifiedHandoff.
+	UnverifiedHandoff bool
 	// Bootstrap is set by a check that resolved a bootstrap Secret. The
 	// operation's status shows its record whether or not the operation is
 	// admitted, and admission writes its sealed copy before custody.

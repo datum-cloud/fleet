@@ -188,8 +188,17 @@ func StorageOf(device *inventory.Device) *inventory.ObservedStorage {
 			found = &systems[i]
 		}
 	}
-	if found == nil {
+	if found == nil || found.Storage == nil {
 		return nil
 	}
-	return found.Storage
+	// A USB drive with no capacity is an empty removable-media slot, such as
+	// a BMC's virtual media. It holds nothing to clean and no OS installs on
+	// it, so it is not one of the server's drives.
+	empty := func(drive inventory.ObservedDrive) bool { return drive.Protocol == "USB" && drive.CapacityBytes == 0 }
+	if !slices.ContainsFunc(found.Storage.Drives, empty) {
+		return found.Storage
+	}
+	storage := *found.Storage
+	storage.Drives = slices.DeleteFunc(slices.Clone(storage.Drives), empty)
+	return &storage
 }

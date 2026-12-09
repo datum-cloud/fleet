@@ -89,6 +89,9 @@ type ProviderEventReconciler struct {
 	ProviderVerifier ProjectVerifier
 	Reader           client.Reader
 	Handler          Handler
+	// Installation handles each of the consumer's Installations after its
+	// Machines. Nil wakes none.
+	Installation Handler
 }
 
 func (r ProviderEventReconciler) Reconcile(ctx context.Context, request ProviderEventRequest) (reconcile.Result, error) {
@@ -114,6 +117,25 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 			continue
 		}
 		outcome := r.Handler.ReconcileEvent(ctx, ProjectRequest{ClusterName: r.ConsumerCluster, AuthorityID: r.Consumer.AuthorityID, ProjectUID: r.Consumer.UID, Namespace: machine.Namespace, Name: machine.Name, UID: machine.UID})
+		if outcome.RetryError != nil {
+			return reconcile.Result{}, outcome.RetryError
+		}
+	}
+	if r.Installation == nil {
+		return reconcile.Result{}, nil
+	}
+	// An installation's result arrives as a provider event: the operation
+	// and the custody that names it change in the provider project.
+	var installations fleetv1.InstallationList
+	if err := r.Reader.List(ctx, &installations); err != nil {
+		return reconcile.Result{}, err
+	}
+	for i := range installations.Items {
+		installation := &installations.Items[i]
+		if installation.UID == "" {
+			continue
+		}
+		outcome := r.Installation.ReconcileEvent(ctx, ProjectRequest{ClusterName: r.ConsumerCluster, AuthorityID: r.Consumer.AuthorityID, ProjectUID: r.Consumer.UID, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID})
 		if outcome.RetryError != nil {
 			return reconcile.Result{}, outcome.RetryError
 		}
@@ -153,7 +175,7 @@ func (r ClusterProviderEventReconciler) Reconcile(ctx context.Context, request P
 		if runtime == nil || string(runtime.Binding.ClusterName) == r.Provider.RouteName || runtime.Binding.Project.SameLifetime(r.Provider) {
 			continue
 		}
-		_, err := ProviderEventReconciler{ConsumerCluster: runtime.Binding.ClusterName, Consumer: runtime.Binding.Project, Provider: r.Provider, ConsumerVerifier: runtime.Verifier, ProviderVerifier: r.ProviderVerifier, Reader: runtime.Reader, Handler: runtime.Machine}.Reconcile(ctx, request)
+		_, err := ProviderEventReconciler{ConsumerCluster: runtime.Binding.ClusterName, Consumer: runtime.Binding.Project, Provider: r.Provider, ConsumerVerifier: runtime.Verifier, ProviderVerifier: r.ProviderVerifier, Reader: runtime.Reader, Handler: runtime.Machine, Installation: runtime.Installation}.Reconcile(ctx, request)
 		failed = errors.Join(failed, err)
 	}
 	return reconcile.Result{}, failed

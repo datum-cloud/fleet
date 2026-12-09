@@ -122,7 +122,7 @@ func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inv
 	if refusal := c.identityCurrent(device, now); refusal != nil {
 		return refusal
 	}
-	return checkAllocationHTTPSInstall(ctx, &Admission{Reader: c.Client, Device: device, Operation: installation, Now: now})
+	return checkAllocationHTTPSInstall(ctx, &Admission{Reader: c.Client, Device: device, Operation: installation, Now: now, UnverifiedHandoff: c.Config.UnverifiedHandoff})
 }
 
 func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Refusal {
@@ -165,7 +165,7 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 		return refuse(ReasonDeviceIdentityMismatch, "the Device does not name exactly one pinned boot interface")
 	}
 	proof := allocation.Spec.CleanHandoff
-	if proof == nil || proof.Wipe == "" || proof.Fence < 1 {
+	if (proof == nil && !admission.UnverifiedHandoff) || (proof != nil && (proof.Wipe == "" || proof.Fence < 1)) {
 		return refuse(ReasonTargetDisks, "the allocation does not identify a clean handoff")
 	}
 	current, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))

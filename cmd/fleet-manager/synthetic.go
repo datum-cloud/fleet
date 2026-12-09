@@ -103,29 +103,35 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		return nil, nil, nil, err
 	}
 	log := ctrl.Log.WithName("custody")
-	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals, AdmitBootstrapSecrets: flags.bootstrapPayloads},
+	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals, AdmitBootstrapSecrets: flags.bootstrapPayloads, UnverifiedHandoff: flags.physicalUnverifiedHandoff},
 		BootstrapKey: bootstrapDigestKey(flags.bootstrapDigestKeyFile, log)}
 
 	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace)}
 	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
-	if !flags.syntheticStaging {
+	if !flags.syntheticStaging && !flags.physicalLifecycle {
 		return nil, loop, nil, nil
 	}
 	allocator := &allocation.Allocator{
-		// A Device the synthetic site does not enroll has no boot or install
-		// inputs here. It is bound allocation-only, and only to the project
-		// its capacity is reserved for.
-		AllocationOnly: func(name string) bool { _, ok := enrollment[namespace+"/"+name]; return !ok },
-		Provider:       provider, ProviderCreator: providerCreator,
+		Provider: provider, ProviderCreator: providerCreator,
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody: coordinator, Namespace: namespace,
 		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},
-		// The synthetic site enrolls one boot NIC and one disk per Device.
-		BootInterface: "primary", TargetDisks: []string{"disk-0"},
-		Sites: sites,
+		Sites:    sites,
 	}
+	if !flags.syntheticStaging {
+		// A physical server's boot interface and target disk come from its
+		// capacity. Capacity that names neither is bound allocation-only.
+		allocator.PhysicalHTTPS, allocator.UnverifiedHandoff = true, flags.physicalUnverifiedHandoff
+		return allocator, loop, nil, nil
+	}
+	// A Device the synthetic site does not enroll has no boot or install
+	// inputs here. It is bound allocation-only, and only to the project
+	// its capacity is reserved for.
+	allocator.AllocationOnly = func(name string) bool { _, ok := enrollment[namespace+"/"+name]; return !ok }
+	// The synthetic site enrolls one boot NIC and one disk per Device.
+	allocator.BootInterface, allocator.TargetDisks = "primary", []string{"disk-0"}
 	// Synthetic staging has no BMC discovery. The manager writes fixture
 	// discovery for the synthetic site's Devices instead.
 	discover := func(ctx context.Context) error {

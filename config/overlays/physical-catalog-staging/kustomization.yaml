@@ -17,6 +17,8 @@ patches:
                   - --leader-election-namespace=fleet-system
                   - --bootstrap-digest-key-file=/var/run/fleet/bootstrap-digest-key/key
                   - --physical-catalog-publication
+                  - --physical-customer-lifecycle
+                  - --physical-unverified-handoff
                 env:
                   - {$patch: delete, name: FLEET_PROVIDER_PROJECT_NAME}
                 volumeMounts:

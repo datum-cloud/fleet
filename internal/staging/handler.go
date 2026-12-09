@@ -24,6 +24,7 @@ import (
 	"go.datum.net/fleet/internal/allocation"
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/offering"
@@ -47,6 +48,9 @@ type Handler struct {
 	Project         controller.ProjectIdentity
 	ProviderProject controller.ProjectIdentity
 	Now             func() time.Time
+	// Images resolves an Installation's image. Nil leaves every project's
+	// Installation handler blocked.
+	Images *catalog.Catalog
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -487,13 +491,15 @@ func condition(kind string, status metav1.ConditionStatus, generation int64, rea
 	return metav1.Condition{Type: kind, Status: status, ObservedGeneration: generation, LastTransitionTime: metav1.Now(), Reason: reason, Message: message}
 }
 
-// preserveRequest carries forward the fields owned by the projectors: the
-// requested-hardware snapshot with its RequestResolved condition, and power.
+// preserveRequest carries forward the fields other writers own: the
+// projectors' requested-hardware snapshot with its RequestResolved
+// condition and power, and the installation handler's current installation.
 // This handler replaces Machine status wholesale and must never drop or
 // rewrite them.
 func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus {
 	next.RequestedHardware = current.RequestedHardware
 	next.Power = current.Power
+	next.CurrentInstallationRef = current.CurrentInstallationRef
 	if resolved := apiMeta.FindStatusCondition(current.Conditions, controller.ConditionRequestResolved); resolved != nil {
 		next.Conditions = append(next.Conditions, *resolved)
 	}
@@ -549,6 +555,9 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		handler := template
 		handler.Public, handler.Project = binding.Client, binding.Project
 		handlers.Machine = handler
+		if template.Images != nil {
+			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}
+		}
 		// The power projector reads the custody of the Machine's allocation
 		// in the provider project.
 		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, manager.PowerProjector{Client: binding.Client, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace})

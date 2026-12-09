@@ -21,10 +21,12 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/controller"
 	eventmanager "go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/projectdiscovery"
 	"go.datum.net/fleet/internal/staging"
+	"go.datum.net/fleet/internal/tenancy"
 	networkingv1 "go.datum.net/network-services-operator/api/v1alpha"
 	locationsv1alpha1 "go.miloapis.com/locations/api/v1alpha1"
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
@@ -39,6 +41,8 @@ type managerFlags struct {
 	configPath, leaderElectionNamespace string
 	physicalConfig                      string
 	physicalCatalog                     bool
+	physicalLifecycle                   bool
+	physicalUnverifiedHandoff           bool
 
 	syntheticStaging                                     bool
 	syntheticProviderURL, syntheticTokenFile             string
@@ -54,6 +58,8 @@ type managerFlags struct {
 func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
 	flags.BoolVar(&f.physicalCatalog, "physical-catalog-publication", false, "publish the physical staging provider's granted catalog without synthetic customer lifecycle handlers (requires --physical-site-config)")
+	flags.BoolVar(&f.physicalLifecycle, "physical-customer-lifecycle", false, "serve consumer projects' Machines and Installations on the physical site: bind a Machine to capacity its project is granted, and install on the boot interface and disk that capacity names (requires --physical-catalog-publication)")
+	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server without a verified wipe, and admit its installations; for a site with no physical wipe worker (requires --physical-customer-lifecycle)")
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
@@ -80,6 +86,12 @@ func (f *managerFlags) validate() error {
 	}
 	if f.physicalConfig != "" && f.syntheticStaging {
 		return errors.Join(errFlags, errors.New("synthetic lifecycle decisions cannot serve a physical site"))
+	}
+	if f.physicalLifecycle && (!f.physicalCatalog || f.syntheticStaging) {
+		return errors.Join(errFlags, errors.New("--physical-customer-lifecycle requires --physical-catalog-publication without --synthetic-staging"))
+	}
+	if f.physicalUnverifiedHandoff && !f.physicalLifecycle {
+		return errors.Join(errFlags, errors.New("--physical-unverified-handoff requires --physical-customer-lifecycle"))
 	}
 	if f.physicalCatalog && f.physicalConfig == "" {
 		return errors.Join(errFlags, errors.New("--physical-catalog-publication requires --physical-site-config without --synthetic-staging"))
@@ -180,9 +192,19 @@ func main() {
 			must(staging.SetupPublisher(mgr, projects, providerCluster, staging.PublisherOptions{ProviderProject: providerProject, ProviderVerifier: verifier}))
 			if flags.syntheticStaging {
 				must(mgr.GetLocalManager().Add(manager.RunnableFunc(discover)))
+			}
+			if allocator != nil {
 				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
+				if flags.physicalLifecycle {
+					// The publication record is the project's entitlement to
+					// an image, and Milo authorized the Installation's create.
+					template.Images = &catalog.Catalog{Provider: allocator.Provider, Publisher: tenancy.Project(providerProject.RouteName), Namespace: allocator.Namespace,
+						Authorize: func(context.Context, *fleetv1.Installation, *fleetv1.MachineImage, *fleetv1.MachineImage) error {
+							return nil
+						}}
+				}
 				setupOptions.HandlersFor = staging.ConsumerHandlers(eventmanager.DefaultHandlers, template)
 			} else {
 				must(mgr.GetLocalManager().Add(providerCluster))
