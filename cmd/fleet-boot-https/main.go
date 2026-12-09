@@ -288,6 +288,10 @@ type drainer interface {
 // until the last has ended and settle has passed, and gives up after timeout
 // with windows still live. It returns early with the error of a listener or
 // of the certificate watch that stopped.
+// errDrainTimeout ends a drain that gave up. The process exits non-zero
+// then, so an exit that abandoned live windows is told from a clean one.
+var errDrainTimeout = errors.New("the drain ran out before the endpoint's windows ended")
+
 func drain(server drainer, timeout, settle, interval time.Duration, errs <-chan error, event func(map[string]string)) error {
 	server.StartDrain()
 	event(map[string]string{"event": "draining", "liveWindows": strconv.Itoa(server.LiveWindows()), "timeout": timeout.String()})
@@ -299,7 +303,7 @@ func drain(server drainer, timeout, settle, interval time.Duration, errs <-chan 
 	case live := <-drained:
 		if live > 0 {
 			event(map[string]string{"event": "drain-timeout", "liveWindows": strconv.Itoa(live)})
-			return nil
+			return fmt.Errorf("%w with %d still live", errDrainTimeout, live)
 		}
 		event(map[string]string{"event": "drained"})
 		return nil

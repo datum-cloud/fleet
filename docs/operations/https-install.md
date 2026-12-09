@@ -811,7 +811,14 @@ minutes while an install is in flight, and no new install or burn-in starts
 in that time. The bundle sets `terminationGracePeriodSeconds` to 1920 to
 cover the drain. An environment that shortens it kills the endpoint with
 installs in flight. `-drain-timeout` has no variable: raising it needs the
-grace period raised with it.
+grace period raised with it. Nothing checks one against the other, and a
+grace period shorter than the drain kills the endpoint mid-drain.
+
+The 30 minutes cover an install. They do not cover every burn-in: a burn-in
+may run for 30 minutes on its own, and its window stays open longer than
+that. A redeploy during a long burn-in can still reach `drain-timeout`. The
+endpoint then exits with an error, the burn-in's outcome is unknown, and it
+stays failed.
 
 The drain covers what gives the endpoint notice: a rollout, a node drain, an
 eviction. It does not cover a crash, a kill or a lost node. The windows are
@@ -829,12 +836,15 @@ Three things in the bundle and around it make the drain work:
   readiness probe keeps passing. It needs no readiness change to turn new
   work away: it refuses new windows itself, and the Pod that replaces it
   does not exist yet.
-- **Traffic still reaches a terminating Pod.** Kubernetes takes a
-  terminating Pod out of a Service's ready endpoints whatever its probe
-  says. kube-proxy still sends to it while it is ready and no other Pod is,
-  which is the case here. A load balancer that follows ready endpoints
-  alone drops it, so the environment's Service sets
-  `publishNotReadyAddresses: true` for such a load balancer. Check it once
+- **Traffic must still reach a terminating Pod.** A terminating Pod is no
+  longer a ready endpoint of its Service, whatever its probe says. It is
+  listed as serving and terminating. Recent Kubernetes versions send to
+  such a Pod when the Service has no ready one, which is the case here.
+  That is not enough for every Service. A load balancer that follows ready
+  endpoints alone drops the Pod, and so does one that health-checks nodes
+  under `externalTrafficPolicy: Local`. The bundle ships no Service, so
+  this is the environment's to settle: `publishNotReadyAddresses: true`
+  keeps the Pod listed. This is not tested in the repository. Check it once
   per environment: restart the Deployment during an install and see that
   the install succeeds.
 

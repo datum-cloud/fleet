@@ -513,7 +513,7 @@ func TestDrainStopsWhenNothingIsLiveAndAtItsCap(t *testing.T) {
 	// timed.
 	held := &fakeDrainer{live: 2}
 	seen, emit = events()
-	if err := drain(held, 20*time.Millisecond, 0, time.Millisecond, make(chan error), emit); err != nil {
+	if err := drain(held, 20*time.Millisecond, 0, time.Millisecond, make(chan error), emit); !errors.Is(err, errDrainTimeout) {
 		t.Fatal(err)
 	}
 	if got := *seen; held.started == 0 || len(got) != 2 || got[0]["liveWindows"] != "2" || got[1]["event"] != "drain-timeout" || got[1]["liveWindows"] != "2" {
