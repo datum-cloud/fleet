@@ -11,7 +11,8 @@ import type { Inventory } from '../inventory';
 const NOW = Date.parse('2026-11-22T12:00:00Z');
 const BASE = '/plugins/metal-datumapis-com/inventory';
 const FEED_A = `${BASE}?kind=PowerFeed&record=example-feed-a&namespace=default`;
-const SERVER = `${BASE}?kind=Device&record=example-srv-a01-01&namespace=default`;
+// Servers open on the Server page; their PSU tiles are on its Hardware & cabling tab.
+const SERVER = `${BASE}?kind=Device&record=example-srv-a01-01&namespace=default&tab=hardware`;
 const RACK = `${BASE}?kind=Rack&record=example-rack-a01&namespace=default&tab=power`;
 
 /** Renders a page with the mock scenario, or with no provider at all (the production default). */
@@ -271,7 +272,7 @@ describe('device PSU telemetry', () => {
   });
 
   it('marks a faulted PSU with a glyph and words', () => {
-    open(`${BASE}?kind=Device&record=example-srv-a01-02&namespace=default`, 'high-load');
+    open(`${BASE}?kind=Device&record=example-srv-a01-02&namespace=default&tab=hardware`, 'high-load');
     const psu = screen.getByRole('button', { name: /^PSU 1:/ });
     expect(psu).toHaveAccessibleName(/status Fault \(Input over temperature\)/);
     expect(psu.querySelector('.inventory-port-mark')).toHaveTextContent('✕');

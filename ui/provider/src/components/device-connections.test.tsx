@@ -715,7 +715,7 @@ describe('component table', () => {
 describe('Device detail connection view', () => {
   it('appears on the Device page and links the recorded power cable from the port card', () => {
     const inventory = toInventory(fixturePhysicalClaims, fixturePhysicalDevices, fixturePhysicalRecords);
-    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={['/inventory?kind=Device&record=rack-01-u12-synthetic-0001&namespace=default']}><PhysicalInventory inventory={inventory} /></MemoryRouter></QueryClientProvider>);
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={['/inventory?kind=Device&record=rack-01-u12-synthetic-0001&namespace=default&tab=hardware']}><PhysicalInventory inventory={inventory} /></MemoryRouter></QueryClientProvider>);
     const section = screen.getByRole('region', { name: 'Components and connections' });
     expect(within(section).queryByRole('button', { name: 'Legend' })).toBeNull();
     fireEvent.click(within(section).getByRole('button', { name: 'Power supply 1: Cable recorded, to Feed A · Outlet 1, via Server power cable' }));

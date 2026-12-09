@@ -4,13 +4,13 @@ import type { StageKey } from '../../../shared/wording';
 
 describe('serverVerdict', () => {
   it('names the summary’s stage, health, reason and next step by the shared wording keys', () => {
-    expect(serverVerdict({ state: { stage: 'InUse', health: 'OK', heldBy: 'Customer', reasonCode: 'InUse' } })).toEqual({ stage: 'in-use', health: 'ok', heldBy: 'customer', reason: 'InUse' });
+    expect(serverVerdict({ state: { stage: 'InUse', health: 'OK', heldBy: 'Customer', reasonCode: 'InUse' } })).toEqual({ stage: 'in-use', health: 'ok', heldBy: 'Customer', reason: 'InUse' });
     expect(serverVerdict({ state: { stage: 'Reachable', health: 'NeedsAction', heldBy: 'None', reasonCode: 'BMCKeyNotApproved', next: 'Approve the BMC key' } }))
-      .toEqual({ stage: 'reachable', health: 'needs-action', heldBy: 'none', reason: 'BMCKeyNotApproved', next: 'Approve the BMC key' });
+      .toEqual({ stage: 'reachable', health: 'needs-action', heldBy: 'None', reason: 'BMCKeyNotApproved', next: 'Approve the BMC key' });
   });
 
   it('reads no summary as Unknown with no stage, never a stage it guessed', () => {
-    expect(serverVerdict({ state: { health: 'Unknown', reasonCode: 'SummaryMissing' } })).toEqual({ health: 'unknown', heldBy: 'none', reason: 'SummaryMissing' });
+    expect(serverVerdict({ state: { health: 'Unknown', reasonCode: 'SummaryMissing' } })).toEqual({ health: 'unknown', heldBy: 'None', reason: 'SummaryMissing' });
   });
 
   it('names the operation holding the server', () => {
@@ -24,7 +24,7 @@ describe('serverVerdict', () => {
 });
 
 const item = (stage: StageKey, health: 'ok' | 'needs-action' | 'unknown', facility?: string): Faceted => ({
-  verdict: { stage, health, heldBy: 'none', ...(health !== 'ok' && { reason: 'Other' }) },
+  verdict: { stage, health, heldBy: 'None', ...(health !== 'ok' && { reason: 'Other' }) },
   values: {
     stage: { key: stage, label: stage },
     health: { key: health, label: health },
@@ -32,7 +32,7 @@ const item = (stage: StageKey, health: 'ok' | 'needs-action' | 'unknown', facili
     facility: facility ? { key: facility, label: facility } : undefined,
     model: undefined,
     offering: undefined,
-    held: { key: 'none', label: 'No one' },
+    held: { key: 'None', label: 'No one' },
     customer: undefined,
   },
 });

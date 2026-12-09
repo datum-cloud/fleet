@@ -284,18 +284,8 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
 
 // ---- Servers list at fleet scale (asset-clarity §3, slice P1) ----
 
-/** Who holds a server now (DeviceCustody holder, staff words). */
-export type HeldByKey = 'none' | 'customer' | 'release' | 'service' | 'retired';
-
-export const HELD_BY_WORDS: Record<HeldByKey, { staff: string; customer: null }> = {
-  none: { staff: 'No one', customer: null },
-  customer: { staff: 'Customer', customer: null },
-  release: { staff: 'Release', customer: null },
-  service: { staff: 'Service', customer: null },
-  retired: { staff: 'Retired', customer: null },
-};
-
-export const HELD_BY_ORDER: readonly HeldByKey[] = ['customer', 'none', 'release', 'service', 'retired'];
+/** Held by, in the order the Servers list's facet lists it. */
+export const HELD_BY_ORDER: readonly HolderKey[] = ['Customer', 'None', 'Release', 'Service', 'Retired'];
 
 /**
  * Why a server needs action or reads Unknown, short enough for a facet. Keys
@@ -429,4 +419,140 @@ export const SERVER_LIST_WORDS = {
   /** The Stage facet's value for a server Device with no sale record. */
   noSaleRecord: 'No sale record',
   placementUnread: 'Some sites, facilities, racks or hardware models could not be read, so those facets and groups are incomplete.',
+} as const;
+
+// ---- Who holds a server (DeviceCustody.holder, through the summary) ----
+
+export type HolderKey = 'None' | 'Customer' | 'Release' | 'Service' | 'Retired';
+
+/** "Held by" words (proposal §2). Staff only. */
+export const HOLDER_WORDS: Record<HolderKey, { staff: string; customer: null }> = {
+  None: { staff: 'No one', customer: null },
+  Customer: { staff: 'Customer', customer: null },
+  Release: { staff: 'Being released', customer: null },
+  Service: { staff: 'Service', customer: null },
+  Retired: { staff: 'Retired', customer: null },
+};
+
+// ---- The Server page (proposal §3 "The Server page", slice 6) ----
+
+/**
+ * Every word the staff Server page shows that is not a stage, health, holder
+ * or machine word. Actions whose API is not built yet stay listed, disabled,
+ * with the reason in `notBuilt`; the slice that builds each is named so the
+ * reason goes away with it.
+ */
+export const SERVER_PAGE = {
+  kind: 'Server',
+  ladder: { label: 'Lifecycle stage', current: 'current stage', since: (age: string) => `since ${age}` },
+  actions: {
+    label: 'Server actions',
+    power: 'Power',
+    qualify: 'Qualify',
+    edit: 'Edit record',
+    more: 'More',
+    moreLabel: 'More server actions',
+    copyCli: 'Copy CLI command',
+    copied: 'Command copied',
+    copyFailed: 'Could not copy; the command is in the menu item’s tooltip',
+    takeOffSale: 'Take off sale',
+    reserve: 'Reserve',
+    retire: 'Retire',
+  },
+  notBuilt: {
+    qualify: 'Not available yet: Qualify needs the server-side qualification request (slice 13)',
+    edit: 'Edit is on the Inventory page for this Device',
+    takeOffSale: 'Not available yet: the sale dialog comes with slice 7',
+    reserve: 'Not available yet: reservations move to MachineAssignment (slice R3)',
+    retire: 'Not available yet: the ordered retire flow is slice 15',
+  },
+  ok: {
+    title: 'Is it OK?',
+    description: 'One verdict from Fleet’s server summary. Unknown is never shown as failed.',
+    health: 'Health',
+    stage: 'Stage',
+    reason: 'Why',
+    next: 'Next step',
+    nothing: 'Nothing to do',
+    nextUnknown: 'Not known without a current summary',
+    operation: 'Running now',
+    evidence: 'Evidence',
+    computed: (age: string) => `Summary computed ${age} ago`,
+    detail: 'Reasons as Fleet wrote them',
+  },
+  who: {
+    title: 'Who’s using it?',
+    description: 'From the server summary. Customer and project names are read from the host.',
+    holder: 'Held by',
+    customer: 'Customer',
+    project: 'Project',
+    machine: 'Machine',
+    allocation: 'Allocation',
+    reservedFor: 'Reserved for',
+    nobody: 'No one',
+    unknown: 'Unknown',
+    unknownReason: 'Fleet has no current summary for this server, so who holds it is not known.',
+  },
+  tabs: { overview: 'Overview', hardware: 'Hardware & cabling', operations: 'Operations', history: 'History' },
+  overview: {
+    sale: 'Sale',
+    saleDescription: 'From the server summary. Change the Location in the header.',
+    forSale: 'For sale',
+    on: 'On',
+    off: 'Off',
+    pool: 'Pool',
+    location: 'Location',
+    model: 'Model',
+    serial: 'Serial',
+    record: 'Records',
+    recordDescription: 'The API records behind this page.',
+    device: 'Device',
+    capacity: 'Sale record',
+    summary: 'Server summary',
+    none: 'None',
+  },
+  history: {
+    title: 'History',
+    placeholder: 'A timeline of changes, operations and notes comes with slice P5. Until then, power operations are on the Operations tab.',
+  },
+  hardware: {
+    uplinks: 'Network uplinks',
+    uplinksDescription: 'Peer from Cable records (lanes); link and speed as the server’s BMC last reported; traffic is the switch port’s counters.',
+    port: 'Port',
+    peer: 'Recorded peer (switch › port)',
+    speed: 'Speed',
+    link: 'Link (BMC)',
+    traffic: 'Switch traffic · 10 min',
+    noPorts: 'No network ports recorded.',
+    peersUnknown: 'Peers are unknown: Cable records cannot be read.',
+    uplinksNote: 'VLAN and bonding belong to networking. Switch-side state and LLDP come with slice RF4.',
+    power: 'Power',
+    powerDescription: 'Path from Cable records and PDU internal mappings. Draw is telemetry, shown with its age.',
+    psu: 'PSU',
+    feed: 'Feed',
+    outlet: 'PDU › outlet',
+    rated: 'Rated',
+    draw: 'Draw',
+    noPsus: 'No power inlets recorded.',
+    feedsUnknown: 'Feeds are unknown: Cable records cannot be read.',
+    powerNote: 'Draw needs the PDU collector (slice RF1). Outlet control is not offered.',
+    placement: 'Placement',
+    openRack: 'Open rack elevation',
+    components: 'Hardware',
+    componentsDescription: 'Recorded components and their cables.',
+    management: 'Hardware & management',
+    firmware: 'Firmware',
+    firmwareDescription: 'What Fleet records today: the BMC from discovery and each drive.',
+    bios: 'BIOS',
+    nic: 'NIC',
+    firmwareNote: 'BIOS, NIC and controller versions read Not recorded until slice RF3.',
+    bmcFirmware: 'BMC',
+    drive: (id: string) => `Drive ${id}`,
+    sensors: 'Sensors',
+    sensorsNote: 'No sensor collector yet (slice RF2). Never shown as OK.',
+    notRecorded: 'Not recorded',
+    notReported: 'Not reported',
+    readAgo: (age: string) => `read ${age} ago`,
+  },
+  noSummary: 'Fleet has not written a summary for this server yet.',
 } as const;

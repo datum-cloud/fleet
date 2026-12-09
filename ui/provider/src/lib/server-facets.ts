@@ -9,12 +9,12 @@ import {
   HEALTH_REASON_WORDS,
   HEALTH_WORDS,
   HELD_BY_ORDER,
-  HELD_BY_WORDS,
+  HOLDER_WORDS,
   SERVER_GROUP_WORDS,
   SERVER_LIST_WORDS,
   STAGES,
   type HealthKey,
-  type HeldByKey,
+  type HolderKey,
   type OperationKey,
   type ServerFacetKey,
   type ServerGroupKey,
@@ -22,7 +22,7 @@ import {
   type StageKey,
 } from '../../../shared/wording';
 import type { ServerPlacement } from './server-placement';
-import type { ServerHealth, ServerHolderType, ServerStage, ServerStateView } from './server-status';
+import type { ServerHealth, ServerStage, ServerStateView } from './server-status';
 
 // ---- Stage and health ----
 
@@ -35,7 +35,7 @@ export interface ServerVerdict {
   reason?: string;
   /** What staff do next, when there is something to do. */
   next?: string;
-  heldBy: HeldByKey;
+  heldBy: HolderKey;
   /** A running operation, when one holds the server. */
   operation?: OperationKey;
 }
@@ -50,7 +50,6 @@ const STAGE_KEY: Record<ServerStage, StageKey> = {
   Offered: 'offered', InUse: 'in-use', Releasing: 'releasing', Retired: 'retired',
 };
 const HEALTH_KEY: Record<ServerHealth, HealthKey> = { OK: 'ok', NeedsAction: 'needs-action', Unknown: 'unknown' };
-const HOLDER_KEY: Record<ServerHolderType, HeldByKey> = { None: 'none', Customer: 'customer', Release: 'release', Service: 'service', Retired: 'retired' };
 
 function operationOf(state: VerdictInput['state']): OperationKey | undefined {
   if (state.reasonCode === 'Reclaiming') return 'reclaiming';
@@ -75,7 +74,7 @@ export function serverVerdict({ state }: VerdictInput): ServerVerdict {
     health: HEALTH_KEY[state.health] ?? 'unknown',
     ...(state.reasonCode && { reason: state.reasonCode }),
     ...(state.next && { next: state.next }),
-    heldBy: HOLDER_KEY[state.heldBy ?? 'None'] ?? 'none',
+    heldBy: state.heldBy ?? 'None',
     ...(operation && { operation }),
   };
 }
@@ -122,7 +121,7 @@ export function facetValues(verdict: ServerVerdict, context: FacetContext): Face
     facility: placement.facility ? { key: placement.facility.name, label: placement.site ? `${placement.site.label} › ${placement.facility.label}` : placement.facility.label } : undefined,
     model: placement.model ? { key: placement.model.name, label: placement.model.label } : undefined,
     offering: context.offering,
-    held: { key: verdict.heldBy, label: HELD_BY_WORDS[verdict.heldBy].staff },
+    held: { key: verdict.heldBy, label: HOLDER_WORDS[verdict.heldBy]?.staff ?? verdict.heldBy },
     customer: organization ? { key: organization, label: organization } : undefined,
   };
 }
@@ -222,7 +221,7 @@ export function facetOptions(items: Faceted[], query: ServerQuery, facet: Server
   }
   const fixed = facet === 'stage' ? STAGES.map((s) => s.key) : facet === 'health' ? HEALTH_ORDER : facet === 'held' ? [...HELD_BY_ORDER] : undefined;
   if (fixed) {
-    const labels: Record<string, string> = facet === 'stage' ? STAGE_LABEL : facet === 'health' ? Object.fromEntries(HEALTH_ORDER.map((h) => [h, HEALTH_WORDS[h].staff])) : Object.fromEntries(HELD_BY_ORDER.map((h) => [h, HELD_BY_WORDS[h].staff]));
+    const labels: Record<string, string> = facet === 'stage' ? STAGE_LABEL : facet === 'health' ? Object.fromEntries(HEALTH_ORDER.map((h) => [h, HEALTH_WORDS[h].staff])) : Object.fromEntries(HELD_BY_ORDER.map((h) => [h, HOLDER_WORDS[h].staff]));
     const extra = (key: string, label: string) => (facet === 'stage' && (counts.has(key) || selected.has(key)) ? [{ key, label, count: counts.get(key)?.count ?? 0, selected: selected.has(key) }] : []);
     const none = [...extra(NO_SALE_RECORD, SERVER_LIST_WORDS.noSaleRecord), ...extra(NONE_KEY, FACET_NONE_WORDS.stage ?? '—')];
     return [
