@@ -295,9 +295,6 @@ root and the System. It has sent no write:
   download;
 - the spec names a bootstrap Secret, and the site holds no payload for it or
   one that does not match the digest custody recorded (`InputMismatch`);
-- the image digest is not the installer digest the site expects, which is
-  its build's. The message names both: `the installation names installer
-  sha256:… and this site's build boots sha256:…`;
 - the BMC reports no power state, or the server is powered on and the BMC
   offers neither `GracefulShutdown` nor `ForceOff`;
 - a boot override or an HTTP boot URI is already pending. That includes a
@@ -539,8 +536,8 @@ write, the read-back and the first boot.
 
 Each code passes the status contract's `[a-z-]{1,32}` check, which is the
 only check the endpoint and the site make, so an older endpoint or site
-passes a new code through unchanged. The site already refuses an installer
-whose digest is not the one its build was published with.
+passes a new code through unchanged. The site already refuses an endpoint
+that serves an installer other than the one its build was published with.
 
 ## Configuring a site
 
@@ -813,7 +810,12 @@ the repository out itself, so a value computed by another job cannot reach
 the bundle's files. The site image is the one thing the bundle already pins
 per build, which is why the digests travel in it.
 
-To read a build's digests, for an installation's `spec.image.digest`:
+An installation and a published image name neither digest. An image keeps
+installing after the site rolls to a build with another installer, and
+nothing has to be republished. A commissioning plan still pins the build's
+burn-in image or loader.
+
+To read a build's digests:
 
 ```sh
 go run ./hack/commissioning-request boot-digests --site-image ghcr.io/datum-cloud/fleet-site-runtime:<bundle tag>
@@ -844,7 +846,6 @@ passes once both sides run one build. Nothing is reset in between.
 | --- | --- |
 | The loader | `TargetUnsupported`: `the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create a staff installation again once both run the same build` |
 | The installer the endpoint serves | `MediaWindowRefused`: `the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create the installation again once both run the same build` |
-| The installer the installation names | `TargetUnsupported`: `the installation names installer sha256:… and this site's build boots sha256:…; name the installer of the build the site runs, or create the installation again once the site runs the build it was written for` |
 | The burn-in image a plan pins | `MediaWindowRefused`: `the site's boot endpoint serves another burn-in image than the plan pins; …` |
 
 An endpoint from before this change answers a plain 409 for an installer it

@@ -71,13 +71,13 @@ func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
 	if _, err := env.allocator.Install(env.ctx, allocation, request); !errors.Is(err, ErrPhysicalInputs) {
 		t.Fatalf("missing artifacts: %v", err)
 	}
-	artifacts := &fleetv1.HTTPSInstallArtifacts{InstallerDigest: "sha256:" + strings.Repeat("a", 64), OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
+	artifacts := &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
 	request.Image.Definition.HTTPSInstall = artifacts
 	operation, err := env.allocator.Install(env.ctx, allocation, request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if operation.Spec.HTTPSInstall == nil || *operation.Spec.HTTPSInstall != *allocation.Spec.HTTPSInstall || !slices.Equal(operation.Spec.TargetDisks, allocation.Spec.TargetDisks) || operation.Spec.Image.ManifestDigest != imageDigest || operation.Spec.Image.Digest != artifacts.InstallerDigest || !slices.Equal(operation.Spec.Image.Downloads, []ops.DownloadInput{{Name: httpsboot.OSDownloadName, Reference: artifacts.OSReference}}) {
+	if operation.Spec.HTTPSInstall == nil || *operation.Spec.HTTPSInstall != *allocation.Spec.HTTPSInstall || !slices.Equal(operation.Spec.TargetDisks, allocation.Spec.TargetDisks) || operation.Spec.Image.Digest != imageDigest || !slices.Equal(operation.Spec.Image.Downloads, []ops.DownloadInput{{Name: httpsboot.OSDownloadName, Reference: artifacts.OSReference}}) {
 		t.Fatalf("incorrect operation: %+v", operation.Spec)
 	}
 	artifacts.OSReference = "https://images.example/os.raw@sha256:" + strings.Repeat("c", 64)

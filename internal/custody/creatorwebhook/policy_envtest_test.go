@@ -156,7 +156,7 @@ func TestStandaloneCreatorPolicyAgainstAPIServer(t *testing.T) {
 	install := func(name string, ref *ops.BootstrapSecretReference) *ops.DeviceInstallation {
 		return &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{GenerateName: "server-example-install-", Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
 			OperationEnvelope:  ops.OperationEnvelope{Creator: ops.Creator{Username: name, UID: name + "-uid"}, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "service"}}},
-			Image:              ops.ImageInput{Name: "fleet-installer", Digest: "sha256:" + strings.Repeat("a", 64), FirmwareModes: []string{"UEFI"}},
+			Image:              ops.ImageInput{Name: "example-os", Digest: "sha256:" + strings.Repeat("a", 64), FirmwareModes: []string{"UEFI"}},
 			BootstrapSecretRef: ref, BootInterface: "eno1", TargetDisks: []string{"serial:S5XXNA0R123456"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
 		}}
 	}

@@ -76,6 +76,26 @@ proposal's API names are provisional. Each piece below is marked
   publisher roles write images, only the publisher writes records, and only
   the publisher and the Fleet provider read records.
 
+## What an HTTPS install image names
+
+A provider definition that a physical site can install sets
+`spec.definition.httpsInstall.osReference`, the `https` URL of the raw OS
+image with its `@sha256:<hex>` digest. With `spec.definition.digest`, the
+release digest, that is all an image says about what is installed.
+
+An image names no installer. A site installs every image with the installer
+of its own build, and nothing compares an image or an installation with that
+installer. A site that rolls to a build with another installer keeps
+installing the images already published, and no image has to be republished.
+The site still checks its own installer: it names its installer digest when
+it opens a boot window, and the endpoint refuses a window for an installer it
+does not serve. See [Following a build](../operations/https-install.md#following-a-build).
+
+The release digest never covered the installer. It identifies the image's
+artifact manifest and is chosen by the release owner; an operation carries it
+as `spec.image.digest` and the Installation reports it as
+`status.resolvedImage.digest`.
+
 ## Publish an approved release to one Milo project
 
 From the repository root, a provider operator can publish an **existing** release.

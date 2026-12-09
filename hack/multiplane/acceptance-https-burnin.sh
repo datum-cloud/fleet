@@ -58,7 +58,6 @@ lab = pathlib.Path(sys.argv[1])
 (lab / 'inputs.json').write_text(json.dumps({
     'burnInDigest': (lab / 'burnin' / 'burnin-digest').read_text().strip(),
     'otherBurnInDigest': (lab / 'burnin-other' / 'burnin-digest').read_text().strip(),
-    'installerDigest': (lab / 'installer' / 'installer-digest').read_text().strip(),
     'loaderDigest': (lab / 'loader' / 'loader-digest').read_text().strip(),
     'rootPEM': (lab / 'pki' / 'root.pem').read_text()}, indent=2) + '\n')
 PY

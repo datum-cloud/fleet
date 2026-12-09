@@ -35,6 +35,9 @@ const (
 	installImageURL  = "https://cloud.debian.example/debian-12-generic-amd64.raw"
 	installImageHex  = "5555555555555555555555555555555555555555555555555555555555555555"
 	installInstaller = "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+	// installRelease identifies the image an installation names. It is not
+	// the digest of any installer.
+	installRelease = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
 	installBootID    = "11111111-2222-4333-8444-555555555555"
 )
 
@@ -496,7 +499,7 @@ type installRun struct {
 
 func staffInstallSpec() ops.DeviceInstallationSpec {
 	spec := ops.DeviceInstallationSpec{
-		Image: ops.ImageInput{Name: "fleet-installer", Digest: installInstaller, FirmwareModes: []string{"UEFI"},
+		Image: ops.ImageInput{Name: "example-os", Digest: installRelease, FirmwareModes: []string{"UEFI"},
 			Downloads: []ops.DownloadInput{{Name: httpsboot.OSDownloadName, Reference: installImageURL + "@sha256:" + installImageHex}}},
 		BootInterface: "primary", TargetDisks: []string{httpsboot.TargetDisk(installSerial)}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
 	}
@@ -912,7 +915,7 @@ func TestHTTPSInstallArmWithoutModeIsCleared(t *testing.T) {
 
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
-		"provider-installation", "another-installer", "no-uefi", "no-mode-unoffered", "two-disks", "root-not-a-certificate", "no-fetch-window",
+		"provider-installation", "no-uefi", "no-mode-unoffered", "two-disks", "root-not-a-certificate", "no-fetch-window",
 		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected", "bootstrap-secret"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -957,8 +960,6 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 				spec := staffInstallSpec()
 				spec.Authority.ServiceRequest = nil
 				r.reassign(t, spec)
-			case "another-installer":
-				r.worker.InstallerDigest = "sha256:" + strings.Repeat("7", 64)
 			case "no-uefi":
 				r.bmc.mode = "Legacy"
 			case "no-mode-unoffered":

@@ -242,6 +242,11 @@ func TestMachineImageDefinitionAndSourceNeverChange(t *testing.T) {
 	source := func(project string) map[string]any {
 		return publisher("resourcemanager.miloapis.com", "Project", project)
 	}
+	httpsInstall := func(artifacts map[string]any) map[string]any {
+		image := definition("1.2", "Available")
+		image["spec"].(map[string]any)["definition"].(map[string]any)["httpsInstall"] = artifacts
+		return image
+	}
 	both := definition("1.2", "Available")
 	both["spec"].(map[string]any)["source"] = source("provider-example")["spec"].(map[string]any)["source"]
 	bareProject := publisher("resourcemanager.miloapis.com", "Project", "provider-example")
@@ -264,6 +269,9 @@ func TestMachineImageDefinitionAndSourceNeverChange(t *testing.T) {
 		allowed     bool
 	}{
 		{"a definition", definition("1.2", "Available"), nil, true},
+		{"an HTTPS install definition that names only its OS image", httpsInstall(map[string]any{"osReference": "https://images.example/os.raw@" + digest}), nil, true},
+		{"an HTTPS install definition without an OS image", httpsInstall(map[string]any{}), nil, false},
+		{"an HTTPS install definition with an unpinned OS image", httpsInstall(map[string]any{"osReference": "https://images.example/os.raw"}), nil, false},
 		{"a published copy", source("provider-example"), nil, true},
 		{"both a definition and a source", both, nil, false},
 		{"a definition without an availability", noAvailability, nil, false},

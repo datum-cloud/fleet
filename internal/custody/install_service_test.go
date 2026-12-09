@@ -31,7 +31,7 @@ func osReference() string {
 func serviceInstallSpec(device *inventory.Device) ops.DeviceInstallationSpec {
 	return ops.DeviceInstallationSpec{
 		OperationEnvelope: envelope(device, staffUser, service("install the first OS")),
-		Image: ops.ImageInput{Name: "fleet-installer", Digest: imageDigest, FirmwareModes: []string{"UEFI"},
+		Image: ops.ImageInput{Name: "example-os", Digest: imageDigest, FirmwareModes: []string{"UEFI"},
 			Downloads: []ops.DownloadInput{{Name: "os", Reference: osReference()}}},
 		BootInterface: "primary",
 		TargetDisks:   []string{"serial:EXAMPLE-SN-" + device.Name},
