@@ -88,11 +88,13 @@ type DeviceTypeSpec struct {
 	// Faceplate is optional. Unset means the layout is not recorded, and
 	// readers show grouped components instead of a drawing.
 	Faceplate *Faceplate `json:"faceplate,omitempty"`
-	// Role is what Devices of this model are for: server, network, power or
-	// passive. It is optional and mutable; unset means nobody has said, and
-	// a writer that cannot tell leaves it unset rather than guessing. Every
-	// Device of this type has this role (see RoleOf). It is a field selector.
-	Role DeviceRole `json:"role,omitempty"`
+	// Class is what kind of hardware this model is: server, network, power
+	// or passive. It is optional and mutable; unset means nobody has said,
+	// and a writer that cannot tell leaves it unset rather than guessing. It
+	// is the default for a Device of this model with no spec.function, not
+	// what every such box does: read a Device's effective function with
+	// FunctionOf, never the class directly. It is a field selector.
+	Class DeviceFunction `json:"class,omitempty"`
 }
 
 type Manufacturer struct {

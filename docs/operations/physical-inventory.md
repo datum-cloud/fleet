@@ -370,44 +370,53 @@ Network attachment needs a recorded switch interface. A server interface
 cabled to a breakout lane is reported as attachment unknown, because which
 switch interface carries a lane is the switch's configuration.
 
-## Device role
+## Device class and function
 
-A Device's role is its DeviceType's. `DeviceType.spec.role` says what Devices
-of that model are for:
+Two fields record what rack equipment is, with the same four values:
 
-| Role | For |
+| Value | For |
 | --- | --- |
 | `server` | A host Fleet can qualify and sell, with or without a BMC recorded yet |
 | `network` | Switches, routers, firewalls and console servers |
 | `power` | PDUs and other power distribution |
 | `passive` | Unpowered rack equipment: patch panels, cable managers, blanking panels |
 
-The role is optional and mutable. Unset means nobody has said; a writer that
-cannot tell leaves it unset rather than guessing. Admission rejects any other
-value. A Device with no `deviceTypeRef`, or whose DeviceType has no role, has
-no role. Devices carry no role field of their own, so one model cannot be a
-server in one rack and a switch in the next.
+- `DeviceType.spec.class` is what kind of hardware a model is. It is the
+  default for every Device of that model.
+- `Device.spec.function` is what one box is deployed as. Set it only when the
+  box differs from its model's class, such as an appliance model deployed as a
+  router in one rack and a compute host in the next.
 
-`kubectl get devicetypes` shows the role as the **Role** column, and it is a
-field selector. To find Devices by role, list the DeviceTypes in that role and
-then the Devices whose `spec.deviceTypeRef.name` names one of them:
+A Device's **effective function** is its `spec.function` when set, else its
+DeviceType's class, else none. In Go, `FunctionOf(device, deviceType)` in
+`internal/api/inventory/v1alpha1` returns it, and gives no class when the
+DeviceType passed is not the one the Device names. Every consumer that asks
+what a box does reads the effective function, never the class alone: the
+capacity registration picker, the Servers list's "is this a server" test, and
+facility card counts of PDUs and switches.
+
+Both fields are optional and mutable. Unset means nobody has said; a writer
+that cannot tell leaves them unset rather than guessing. Admission rejects any
+other value. Both are a default printer column and a field selector:
 
 ```sh
-kubectl get devicetypes -n <inventory-namespace> --field-selector spec.role=power
-kubectl get devicetypes -n <inventory-namespace> --field-selector spec.role=   # no role yet
+kubectl get devicetypes -n <inventory-namespace> --field-selector spec.class=power
+kubectl get devices -n <inventory-namespace> --field-selector spec.function=network
+kubectl get devices -n <inventory-namespace> --field-selector spec.function=   # follows its class
 ```
 
-In Go, `RoleOf(device, deviceType)` in `internal/api/inventory/v1alpha1`
-returns the role, and returns none when the DeviceType passed is not the one
-the Device names.
+A field selector reads one stored field, so it cannot return the effective
+function: a Device with no `spec.function` lists as empty even when its class
+says what it is. To list every Device whose effective function is power, list
+the Devices with `spec.function=power`, then the Devices with no function whose
+`spec.deviceTypeRef.name` names a DeviceType with `spec.class=power`.
 
-The role is a typed field rather than a label so admission can check it and
-the field selector can use it. The field selector needs CRD selectable fields,
-which are generally available from Kubernetes 1.32. Milo's API server is 1.37,
-and the tests run envtest 1.37. Registration does not read it yet: a capacity
+The fields are typed rather than labels so admission can check them and field
+selectors can use them. Field selectors need CRD selectable fields, which are
+generally available from Kubernetes 1.32. Milo's API server is 1.37, and the
+tests run envtest 1.37. Registration does not read either field yet: a capacity
 still needs the identity and BMC checks in
-[capacity registration](../development/inventory-capacity-registration.md),
-not a role.
+[capacity registration](../development/inventory-capacity-registration.md).
 
 ## Replacing hardware
 

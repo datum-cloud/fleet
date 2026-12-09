@@ -98,23 +98,31 @@ type DeviceSpec struct {
 	// Decommissioning to move to Retired, which is terminal. Only an Active
 	// Device can back new capacity.
 	Lifecycle DeviceLifecycle `json:"lifecycle,omitempty"`
+	// Function is what this box is deployed as: server, network, power or
+	// passive. It is optional and mutable. Unset means the box does what its
+	// model's DeviceType class says; set it when this box differs, such as an
+	// appliance model deployed as a router in one rack and a compute host in
+	// the next. Read the effective function with FunctionOf, never this field
+	// or the class alone. It is a field selector.
+	Function DeviceFunction `json:"function,omitempty"`
 }
 
-// DeviceRole is what a Device is for. It is recorded on the Device's
-// DeviceType (DeviceTypeSpec.Role), never on the Device.
-type DeviceRole string
+// DeviceFunction is one of the four kinds of rack equipment. It is the value
+// of both DeviceType.spec.class, what kind of hardware a model is, and
+// Device.spec.function, what one box is deployed as.
+type DeviceFunction string
 
 const (
-	// DeviceRoleServer is a host Fleet can qualify and sell, with or without a
-	// BMC recorded yet.
-	DeviceRoleServer DeviceRole = "server"
-	// DeviceRoleNetwork is a switch, router, firewall or console server.
-	DeviceRoleNetwork DeviceRole = "network"
-	// DeviceRolePower is a PDU, ATS or other power distribution unit.
-	DeviceRolePower DeviceRole = "power"
-	// DeviceRolePassive is unpowered rack equipment: a patch panel, cable
+	// DeviceFunctionServer is a host Fleet can qualify and sell, with or
+	// without a BMC recorded yet.
+	DeviceFunctionServer DeviceFunction = "server"
+	// DeviceFunctionNetwork is a switch, router, firewall or console server.
+	DeviceFunctionNetwork DeviceFunction = "network"
+	// DeviceFunctionPower is a PDU, ATS or other power distribution unit.
+	DeviceFunctionPower DeviceFunction = "power"
+	// DeviceFunctionPassive is unpowered rack equipment: a patch panel, cable
 	// manager or blanking panel.
-	DeviceRolePassive DeviceRole = "passive"
+	DeviceFunctionPassive DeviceFunction = "passive"
 )
 
 // DeviceLifecycle is the service state of a Device.
@@ -126,16 +134,28 @@ const (
 	DeviceRetired         DeviceLifecycle = "Retired"
 )
 
-// RoleOf returns the Device's role: the role of the DeviceType its
-// deviceTypeRef names. A Device with no deviceTypeRef has no role. deviceType
-// is the DeviceType the caller read for that reference; a nil or differently
-// named DeviceType yields no role rather than another type's.
-func RoleOf(device *Device, deviceType *DeviceType) DeviceRole {
-	if device == nil || device.Spec.DeviceTypeRef == nil || deviceType == nil ||
+// FunctionOf returns the Device's effective function: its own spec.function
+// when set, else the class of the DeviceType its deviceTypeRef names, else
+// none. Every consumer that asks what a box does (the capacity registration
+// picker, the Servers list's "is this a server" test, facility card counts)
+// must read this, never DeviceType.spec.class directly: two boxes of one
+// model can be deployed differently.
+//
+// deviceType is the DeviceType the caller read for the Device's reference; it
+// may be nil when the Device sets its own function. A nil or differently
+// named DeviceType contributes no class rather than another model's.
+func FunctionOf(device *Device, deviceType *DeviceType) DeviceFunction {
+	if device == nil {
+		return ""
+	}
+	if device.Spec.Function != "" {
+		return device.Spec.Function
+	}
+	if device.Spec.DeviceTypeRef == nil || deviceType == nil ||
 		deviceType.Name != device.Spec.DeviceTypeRef.Name || deviceType.Namespace != device.Namespace {
 		return ""
 	}
-	return deviceType.Spec.Role
+	return deviceType.Spec.Class
 }
 
 // LifecycleOf returns the Device's lifecycle, treating an unset value as
