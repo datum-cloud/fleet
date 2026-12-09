@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { SERVER_PAGE } from '../../../shared/wording';
 import { fixtureInventory, inventoryFixture } from './inventory-fixtures';
-import { ageWords, firmwareRows, isServerDevice, ladder, uplinkRows, whoFacts } from './server-page';
+import { ageWords, firmwareRows, isServerDevice, ladder, recordView, uplinkRows, whoFacts } from './server-page';
+import type { Device } from '../../../shared/fleet-api';
 import { serverState, SUMMARY_MAX_AGE_MS } from './server-status';
 import { summary } from '../test/server-status';
 
@@ -63,5 +64,34 @@ describe('ageWords', () => {
     expect(ageWords(4 * 60_000)).toBe('4 min');
     expect(ageWords(3 * 3_600_000)).toBe('3 h');
     expect(ageWords(3 * 86_400_000)).toBe('3 days');
+  });
+});
+
+describe('recordView: what the records say while the summary is missing', () => {
+  const device = (spec: Partial<Device['spec']> = {}, conditions: { type: string; status: 'True' | 'False' }[] = []) =>
+    ({ metadata: { name: 'd', namespace: 'default' }, spec: { claimRef: { name: 'c' }, identity: { model: 'm' }, ...spec }, status: { conditions } }) as unknown as Device;
+  const passed = { state: 'True' };
+
+  it('follows the projector’s ladder on the same records', () => {
+    expect(recordView(device()).stage).toBe('Planned');
+    expect(recordView(device({ identity: { model: 'm', serial: 'S1' } })).stage).toBe('Received');
+    expect(recordView(device({ identity: { model: 'm', serial: 'S1' }, reportedPlacement: { revision: 1, observedAt: '', reason: '', reference: '', rackRef: { name: 'r' } } })).stage).toBe('Racked');
+    expect(recordView(device({}, [{ type: 'Discovered', status: 'True' }, { type: 'Authenticated', status: 'True' }])).stage).toBe('Reachable');
+    expect(recordView(device(), { prepared: passed, allocationPolicy: 'Disabled' }).stage).toBe('Qualified');
+    expect(recordView(device(), { prepared: passed, allocationPolicy: 'Enabled', location: 'l' }).stage).toBe('Offered');
+    expect(recordView(device(), { prepared: passed, allocationPolicy: 'Enabled', location: 'l', machine: 'm1', machinePhase: 'Active' }).stage).toBe('InUse');
+    expect(recordView(device(), { machine: 'm1', machinePhase: 'Releasing' }).stage).toBe('Releasing');
+    expect(recordView(device({ lifecycle: 'Retired' })).stage).toBe('Retired');
+  });
+
+  it('answers sale, holder and qualification from the sale record, and nothing it cannot read', () => {
+    const view = recordView(device(), { name: 'cap', prepared: { state: 'False', reason: 'CommissioningFailed' }, allocationPolicy: 'Enabled', pool: 'p', location: 'l' });
+    expect(view.sale).toEqual({ name: 'cap', forSale: true, pool: 'p', location: 'l' });
+    expect(view.holder).toBe('None');
+    expect(view.qualification).toBe('failed');
+    // Allocations unread: who holds it is not said.
+    expect(recordView(device(), { bindingUnknown: true }).holder).toBeUndefined();
+    // No sale record: no sale facts at all.
+    expect(recordView(device()).sale).toBeUndefined();
   });
 });

@@ -11,7 +11,7 @@ import { Badge } from '@datum-cloud/datum-ui/badge';
 import { Card } from '@datum-cloud/datum-ui/card';
 import { Separator } from '@datum-cloud/datum-ui/separator';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useId, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { StatusBadge } from './status-badge';
 import './fleet-ui.css';
@@ -77,14 +77,16 @@ export function CountChipGroup({ items, keepZero = [] }: { items: Count[]; keepZ
 
 /** A panel: a card with a 40 px head strip (title, count, then a hint or actions on the right). */
 export function Panel({ title, count, aside, children, testId, flush = false }: { title: ReactNode; count?: ReactNode; aside?: ReactNode; children: ReactNode; testId?: string; flush?: boolean }) {
+  const id = useId();
   return (
-    <Card className="gap-0 overflow-hidden rounded-md py-0" data-testid={testId}>
+    <Card role="region" aria-labelledby={id} className="min-w-0 gap-0 overflow-hidden rounded-md py-0 shadow-none" data-testid={testId}>
       <div className="flex min-h-10 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-2">
-        <Text as="h2" size="sm" weight="semibold">{title}</Text>
+        <Text as="h2" id={id} size="sm" weight="semibold">{title}</Text>
         {count}
         {aside && <span className="ml-auto flex flex-wrap items-center gap-2">{aside}</span>}
       </div>
-      <div className={flush ? undefined : 'p-3'}>{children}</div>
+      {/* A wide table scrolls inside the panel, never the page. */}
+      <div className={flush ? 'min-w-0' : 'min-w-0 overflow-x-auto p-3'}>{children}</div>
     </Card>
   );
 }
@@ -130,4 +132,28 @@ export function shortAge(ms: number): string {
   if (seconds < 90) return `${seconds} s`;
   const minutes = Math.round(seconds / 60);
   return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+}
+
+export interface FactRow {
+  label: string;
+  value: ReactNode;
+  /** A short grey note after the value, such as "from records". */
+  hint?: string;
+}
+
+/** Dense "label  value" rows for a panel: 13 px values, small grey labels, a hairline between rows. */
+export function FactRows({ rows, testId }: { rows: FactRow[]; testId?: string }) {
+  return (
+    <dl className="divide-y text-sm" data-testid={testId}>
+      {rows.map((row) => (
+        <div key={row.label} className="flex gap-3 py-1.5">
+          <dt className="w-28 shrink-0 text-xs text-muted-foreground">{row.label}</dt>
+          <dd className="min-w-0 flex-1">
+            {row.value}
+            {row.hint && <Text size="xs" textColor="muted"> · {row.hint}</Text>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
