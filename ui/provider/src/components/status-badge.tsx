@@ -1,5 +1,6 @@
 import type { CapacityTone } from '../lib/capacity-state';
 import { Badge } from '@datum-cloud/datum-ui/badge';
+import './fleet-ui.css';
 
 export type BadgeType = 'success' | 'warning' | 'danger' | 'muted';
 
@@ -10,8 +11,8 @@ export type BadgeType = 'success' | 'warning' | 'danger' | 'muted';
 const STATUS_BADGE_CLASS = 'h-4 px-[5px] text-4xs leading-4 font-medium tracking-[0.3px] uppercase whitespace-nowrap';
 
 const TONE_CLASS: Record<BadgeType, string> = {
-  success:
-    'bg-green-100 text-green-800 border-green-200 dark:bg-green-900/20 dark:text-green-400 dark:border-green-800',
+  // OK and Free are lime on every Fleet page (proposal "Design system notes"); see fleet-ui.css.
+  success: 'fleet-lime',
   danger:
     'bg-red-100 text-red-800 border-red-200 dark:bg-red-900/20 dark:text-red-400 dark:border-red-800',
   warning:

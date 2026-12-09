@@ -25,6 +25,7 @@ import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
 import './capacity.css';
+import { Pill, stageTone } from './fleet-ui';
 import './server-list.css';
 
 /** The badge of a server no sale record names; its label is the Devices list's own. */
@@ -294,7 +295,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
     header: SERVER_LIST_WORDS.server,
     cell: ({ row }) => <ServerCell row={row.original} actions={actionsOf(row.original)} />,
   },
-  { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <Text data-testid="fleet-plugin-capacity-stage">{row.original.state.stageLabel}</Text> },
+  { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => (row.original.state.stage ? <Pill tone={stageTone(row.original.state.stage)} testId="fleet-plugin-capacity-stage">{row.original.state.stageLabel}</Pill> : <Text data-testid="fleet-plugin-capacity-stage">{row.original.state.stageLabel}</Text>) },
   { id: 'state', size: 150, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
   { id: 'operation', size: 110, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <Muted>{OPERATION_WORDS[row.original.verdict?.operation ?? 'none']}</Muted> },
   { id: 'reservedFor', size: 200, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
@@ -327,6 +328,7 @@ const OPEN_GROUP_ROWS = 200;
 export function CapacityTable({
   capacities,
   groups,
+  bare = false,
   onDelete,
   onReserve,
   onClear,
@@ -337,6 +339,8 @@ export function CapacityTable({
   capacities: CapacityTableRow[];
   /** The rows in groups (Group by); absent, one paged table. */
   groups?: ServerGroup<CapacityTableRow>[];
+  /** Inside a panel that draws the frame: no border of its own. */
+  bare?: boolean;
   onDelete: (capacity: CapacityTableRow) => void;
   onReserve?: (capacity: CapacityTableRow, mode: ReservationMode) => void;
   /** Says what a row's own action (Open to project) did. */
@@ -411,7 +415,7 @@ export function CapacityTable({
       defaultSort={[{ id: 'name', desc: false }]}
       className="space-y-6">
       {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
-      <ScrollFrame className="fleet-table fleet-phone-columns overflow-hidden rounded-lg border" data-testid="fleet-plugin-capacity-table">
+      <ScrollFrame className={`fleet-table fleet-phone-columns overflow-hidden${bare ? '' : ' rounded-lg border'}`} data-testid="fleet-plugin-capacity-table">
         <DataTable.Content emptyMessage={empty} />
       </ScrollFrame>
       {rows.length > SERVER_PAGE_SIZE && <DataTable.Pagination />}

@@ -6,6 +6,7 @@ import { Button } from '@datum-cloud/datum-ui/button';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { CapacityTable, filterCapacities, NOT_CAPACITY_LABEL, noDeviceLinkReason, ServerSearch, type CapacityFilters, type CapacityTableRow } from '../components/capacity-table';
 import { CopyLinkButton, FacetSidebar, GroupBySelect, ServerViewTabs } from '../components/server-list-controls';
+import { Panel, shortAge, StatStrip } from '../components/fleet-ui';
 import { ResultNote, useResult } from '../components/result-note';
 import { useServerActions } from '../components/server-actions';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
@@ -128,6 +129,16 @@ export default function CapacityList() {
     [query.facets, setQuery]
   );
   const hrefFor = useCallback((view: ServerViewKey) => `?${writeServerQuery(params, { ...query, view })}`, [params, query]);
+  // Every server by stage, before any filter: each total opens the list at that stage.
+  const stageTotals = useMemo(() => {
+    const all = rows?.flatMap((row) => (row.verdict && row.facets ? [{ verdict: row.verdict, values: row.facets }] : [])) ?? [];
+    return facetOptions(all, { view: 'all', facets: {}, group: 'none' }, 'stage').map((option) => ({
+      key: option.key,
+      label: option.label,
+      value: option.count.toLocaleString('en-US'),
+      to: `?${writeServerQuery(params, { view: 'all', facets: { stage: [option.key] }, group: query.group })}`,
+    }));
+  }, [rows, params, query.group]);
   const activeFacets = Object.values(query.facets).reduce((sum, values) => sum + (values?.length ?? 0), 0);
   const isEmpty = !isLoading && !error && !!rows && rows.length === 0 && (!!namespace || devicesRead.loaded || devicesRead.failed);
   const deletion = useDeleteMachineCapacity();
@@ -184,24 +195,33 @@ export default function CapacityList() {
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && shown && facetLists && counts && (
-        <div className="flex flex-col gap-6 md:flex-row md:items-start">
-          <FacetSidebar facets={facetLists} active={activeFacets} onToggle={toggleFacet} />
-          <div className="flex min-w-0 flex-1 flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />
-              <CopyLinkButton onResult={show} />
+        <div className="flex flex-col gap-4">
+          <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />
+          <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
+            <ServerSearch key={clears} search={filters.search} onSearch={(search) => setFilters({ search })} />
+            <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
+            <CopyLinkButton onResult={show} />
+            {filtered && (
+              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter" onClick={clear}>
+                Clear filters
+              </Button>
+            )}
+          </div>
+          <div className="flex flex-col gap-4 md:flex-row md:items-start">
+            <FacetSidebar facets={facetLists} active={activeFacets} onToggle={toggleFacet} onClear={clear} />
+            <div className="min-w-0 flex-1">
+              <Panel
+                flush
+                title={<ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />}
+                aside={
+                  <Text size="xs" textColor="muted">
+                    <span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>
+                    {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
+                  </Text>
+                }>
+                <CapacityTable bare capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} />
+              </Panel>
             </div>
-            <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
-              <ServerSearch key={clears} search={filters.search} onSearch={(search) => setFilters({ search })} />
-              <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
-              {filtered && (
-                <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter" onClick={clear}>
-                  Clear filters
-                </Button>
-              )}
-            </div>
-            <Text size="sm" textColor="muted" data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</Text>
-            <CapacityTable capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} />
           </div>
         </div>
       )}

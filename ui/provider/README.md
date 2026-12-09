@@ -224,6 +224,15 @@ Machine reads **In use**; API phase names stay in popovers.
   project and organization supply the names; a failed read keeps the resource
   name.
   See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).
+- **The Datum look** (proposal "Design system notes"). Fleet's staff pages share
+  a few parts in `src/components/fleet-ui.tsx`, composed from datum-ui: the
+  compact uppercase status pill, count chips, the panel with its head strip,
+  the "Label: value" stat strip and the dashed placeholder that names the
+  slice a missing field waits for (never a 0 or a green state). Status
+  colours are fixed: OK and Free lime, Needs action amber, Failed red,
+  Reserved and running info blue, In use navy on grey, Unknown grey. Lime is
+  datum-ui's `--card-tertiary` token, which no datum-ui class uses yet, so
+  `fleet-ui.css` carries that one rule.
 - **Servers at fleet scale** (asset-clarity slice P1). A sidebar of facets
   with counts sits beside the table: Stage (with **No sale record** for a
   server Device nobody registered), Health, Reason, Site › Facility, Hardware

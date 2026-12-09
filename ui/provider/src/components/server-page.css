@@ -1,50 +1,8 @@
-/* The Server page. Only what datum-ui has no part for: the read-only stage
-   ladder (datum-ui's Stepper is an interactive form stepper), the two-card
-   and two-column layouts, and the Next step box. Colours are the host's
-   theme variables, so light and dark both follow it. */
-
-.server-page-badges { display:inline-flex; gap:6px; margin-right:8px; vertical-align:middle; }
-
-.server-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.server-actions .inventory-management-compact,
-.server-actions .inventory-power-control { display:contents; }
-.server-action-off { display:inline-flex; }
-
-.server-answers { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
-
-.server-ladder { display:grid; grid-template-columns:repeat(9,minmax(0,1fr)); gap:2px; margin:0; padding:0; list-style:none; }
-.server-ladder li { display:flex; flex-direction:column; gap:2px; min-width:0; padding:6px 8px 4px; border-top:3px solid var(--border); color:var(--muted-foreground); font-size:12px; }
-.server-ladder li[data-state="passed"] { border-top-color:color-mix(in srgb, var(--primary) 45%, transparent); }
-.server-ladder li[data-state="current"] { border-top-color:var(--primary); color:var(--foreground); font-weight:600; background:color-mix(in srgb, var(--primary) 8%, transparent); }
-.server-ladder-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.server-ladder-since { font-weight:400; color:var(--muted-foreground); font-size:11px; }
-
-.server-answer-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
-.server-answer h2 { margin:0; font-size:15px; font-weight:600; }
-.server-answer .inventory-fields { grid-template-columns:minmax(0,1fr); gap:8px; font-size:13px; }
-.server-answer .inventory-fields > div { display:grid; grid-template-columns:120px minmax(0,1fr); gap:12px; }
-.server-next { margin-top:12px; padding:8px 12px; border:1px solid var(--border); border-radius:var(--radius); font-size:13px; }
-.server-next[data-tone="action"] { border-color:color-mix(in srgb, var(--warning) 55%, transparent); background:color-mix(in srgb, var(--warning) 10%, transparent); }
-.server-detail { margin-top:8px; font-size:12px; color:var(--muted-foreground); }
-.server-detail ul { margin:4px 0 0; padding-left:18px; }
-
-.server-hardware { display:grid; grid-template-columns:minmax(0,1fr) minmax(240px,320px); gap:24px; align-items:start; }
-.server-hardware-main,.server-hardware-side { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; min-width:0; }
-.server-hardware-side .inventory-fields { grid-template-columns:minmax(0,1fr); gap:6px; }
-.server-hardware [data-attention="none"],.server-hardware [data-attention="unavailable"] { color:var(--muted-foreground); }
-.server-hardware [data-attention="conflict"] { color:var(--destructive); }
-.server-hardware [data-tone="warning"] { color:var(--warning); }
-.server-overview { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
-
-@media(max-width:900px) {
-  .server-answer-grid,.server-hardware { grid-template-columns:minmax(0,1fr); }
-  .server-ladder { grid-template-columns:repeat(3,minmax(0,1fr)); row-gap:6px; }
-}
-@media(max-width:600px) {
-  .server-answer .inventory-fields > div { grid-template-columns:minmax(0,1fr); gap:2px; }
-}
-
-/* Nested fact sections size to their column, not to their widest table. */
+/* The Server page. Layout, type and colour are datum-ui and host utilities; these rules reach into shared
+   inventory parts the page reuses, which take no class of their own. */
+/* The inventory edit and power controls wrap their buttons; let them sit in the action bar's own row. */
+.server-actions .inventory-management-compact,.server-actions .inventory-power-control { display:contents; }
+/* Fact sections size to their grid column, not to their widest table. */
 .server-hardware .inventory-fact-section { grid-template-columns:minmax(0,1fr); }
-/* Four tabs do not fit a phone: the tab list scrolls sideways instead of widening the page. */
+/* The record page's tabs scroll sideways on a phone instead of widening the page. */
 .inventory-record-tabs [role="tablist"] { max-width:100%; overflow-x:auto; }
