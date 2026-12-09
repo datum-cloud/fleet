@@ -184,14 +184,14 @@ export default function CapacityList() {
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && shown && facetLists && counts && (
-        <div className="fleet-server-layout">
+        <div className="flex flex-col gap-6 md:flex-row md:items-start">
           <FacetSidebar facets={facetLists} active={activeFacets} onToggle={toggleFacet} />
-          <div className="fleet-server-main">
-            <div className="fleet-server-head">
+          <div className="flex min-w-0 flex-1 flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />
               <CopyLinkButton onResult={show} />
             </div>
-            <div className="inventory-toolbar fleet-server-toolbar" data-testid="fleet-plugin-capacity-filter">
+            <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
               <ServerSearch key={clears} search={filters.search} onSearch={(search) => setFilters({ search })} />
               <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
               {filtered && (

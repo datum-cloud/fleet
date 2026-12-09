@@ -238,7 +238,7 @@ function ServerCell({ row, actions }: { row: ShownRow; actions: RowAction[] }) {
   return (
     <div>
       <NameCell capacity={row} actions={actions} />
-      {where && <span className="fleet-server-where" data-testid="fleet-plugin-server-where">{where}</span>}
+      {where && <Text as="div" size="xs" textColor="muted" data-testid="fleet-plugin-server-where">{where}</Text>}
     </div>
   );
 }
@@ -254,21 +254,21 @@ function HealthCell({ row }: { row: ShownRow }) {
   return (
     <span data-health={row.verdict?.health}>
       <ServerStateBadge show="health" state={row.state} nextTo={to} />
-      {why && <span className="fleet-health-why" data-testid="fleet-plugin-server-health-why">{why}</span>}
+      {why && <Text as="div" size="xs" textColor="muted" data-testid="fleet-plugin-server-health-why">{why}</Text>}
     </span>
   );
 }
 
 // The next step as one button to the page where it is done: the Device's Hardware & management tab, or the
 // Device page for a server with no sale record. Without a Device page the step is plain text.
-function NextStepCell({ row }: { row: ShownRow }) {
+function NextStepCell({ row, wrap }: { row: ShownRow; wrap?: boolean }) {
   const { slug } = useParams();
   const next = row.verdict?.next ?? row.state.next;
   if (!next) return <Muted>—</Muted>;
   const linked = row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
   if (!linked) return <Muted>{next}</Muted>;
   const to = row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!);
-  return <LinkButton as={Link} href={to} type="secondary" theme="outline" size="small" className="fleet-next-step" data-testid="fleet-plugin-server-next">{next}</LinkButton>;
+  return <LinkButton as={Link} href={to} type="secondary" theme="outline" size="small" className={wrap ? 'h-auto whitespace-normal text-left' : undefined} data-testid="fleet-plugin-server-next">{next}</LinkButton>;
 }
 
 // Who is using it: the reservation's project (with its marks and fix), and the bound Machine under it.
@@ -281,12 +281,13 @@ function CustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; onRes
       {project
         ? <Tooltip message={project} hidden={(row.machineProjectLabel ?? project) === project}><Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-capacity-machine-project">{row.machineProjectLabel ?? project}</Link></Tooltip>
         : <ProjectCell row={row} onResult={onResult} onCreateMachine={onCreateMachine} />}
-      {(row.machine || row.bindingUnknown) && <span className="fleet-server-where"><MachineCell capacity={row} withProject={!project} /></span>}
+      {(row.machine || row.bindingUnknown) && <Text as="div" size="xs" textColor="muted"><MachineCell capacity={row} withProject={!project} /></Text>}
     </span>
   );
 }
 
-const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void, onCreateMachine?: CreateMachine, location = false): CapacityColumn[] => [
+// Grouped, cells wrap inside their sized columns, the Next step button with them.
+const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void, onCreateMachine?: CreateMachine, location = false, wrap = false): CapacityColumn[] => [
   {
     id: 'name',
     accessorKey: 'label', size: 180,
@@ -296,11 +297,11 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <Text data-testid="fleet-plugin-capacity-stage">{row.original.state.stageLabel}</Text> },
   { id: 'state', size: 150, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
   { id: 'operation', size: 110, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <Muted>{OPERATION_WORDS[row.original.verdict?.operation ?? 'none']}</Muted> },
-  { id: 'reservedFor', header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
+  { id: 'reservedFor', size: 200, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
   { id: 'offering', size: 170, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <Muted>{row.original.facets?.offering?.label ?? row.original.pool ?? '—'}</Muted> },
   ...(location ? [LOCATION_COLUMN] : []),
   { id: 'model', size: 160, header: SERVER_LIST_WORDS.model, cell: ({ row }) => <Muted>{row.original.placement?.model?.label ?? row.original.cpu ?? '—'}</Muted> },
-  { id: 'next', size: 210, header: SERVER_LIST_WORDS.next, cell: ({ row }) => <NextStepCell row={row.original} /> },
+  { id: 'next', size: 210, header: SERVER_LIST_WORDS.next, cell: ({ row }) => <NextStepCell row={row.original} wrap={wrap} /> },
 ];
 
 /** The row menu's entries, from the actions the row allows. */
@@ -352,8 +353,8 @@ export function CapacityTable({
   const rows = useMemo<ShownRow[]>(() => capacities.map(shownOf), [capacities, shownOf]);
   const location = spansLocations(capacities);
   const withActions = useMemo<CapacityColumn[]>(
-    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation), onResult, onCreateMachine, location),
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, location]
+    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation), onResult, onCreateMachine, location, !!groups),
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, location, !!groups]
   );
   const rowId = (capacity: ShownRow) => `${capacity.saleRecord === false ? 'device:' : ''}${capacity.namespace ?? ''}/${capacity.name}`;
   const empty = (
@@ -372,11 +373,11 @@ export function CapacityTable({
         id: group.id,
         // The counts follow the title, as in the design, so they stay in view when the table scrolls sideways.
         title: (
-          <span className="fleet-group-title">
+          <span className="inline-flex flex-wrap items-baseline gap-3">
             <span data-testid="fleet-plugin-server-group-title">{group.title}</span>
-            <span className="fleet-group-meta" data-testid="fleet-plugin-server-group-meta" data-count={group.rows.length}>
+            <Text size="xs" textColor="muted" weight="normal" data-testid="fleet-plugin-server-group-meta" data-count={group.rows.length}>
               {[SERVER_LIST_WORDS.servers(group.rows.length), ...group.stages.map((stage) => `${stage.count.toLocaleString('en-US')} ${stage.label}`)].join(' · ')}
-            </span>
+            </Text>
           </span>
         ),
         rows: [...group.rows].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })).map(shownOf),
@@ -386,8 +387,10 @@ export function CapacityTable({
   if (grouped) {
     const total = grouped.reduce((sum, group) => sum + group.rows.length, 0);
     return (
-      <div className="fleet-table fleet-phone-columns overflow-hidden rounded-lg border" data-testid="fleet-plugin-capacity-table" data-grouped="true">
+      // GroupedTable draws its own frame and scrolls sideways below the columns' sized width.
+      <div data-testid="fleet-plugin-capacity-table" data-grouped="true">
         <GroupedTable
+          cellClassName="whitespace-normal"
           // Remount when the grouping changes, so its open groups start over.
           key={grouped.map((group) => group.id).join('|')}
           columns={withActions}
