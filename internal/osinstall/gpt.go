@@ -142,16 +142,14 @@ type imageLayout struct {
 	ESP    gptPartition
 	Root   gptPartition
 	// RootUUID is the root filesystem's UUID and ESPSerial the ESP's FAT
-	// volume serial, both as blkid prints them. A Talos image's root is its
-	// XFS BOOT partition.
+	// volume serial, both as blkid prints them.
 	RootUUID  string
 	ESPSerial string
 }
 
 // readLayout finds the one ESP and the one root partition by GPT type, the
 // x86-64 root type first and a single Linux data partition otherwise, and
-// reads their filesystem identifiers. An image with no such root that is
-// laid out as Talos's metal image is read as Talos.
+// reads their filesystem identifiers.
 func readLayout(r io.ReaderAt, size int64) (imageLayout, error) {
 	table, err := readGPT(r)
 	if err != nil {

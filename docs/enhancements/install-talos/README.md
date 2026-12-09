@@ -111,7 +111,7 @@ that sends `Content-Length`, and name it with its digest in the
 | `readLayout` on Image Factory `metal-amd64.raw`, Talos v1.14.6, schematic `376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba` | ESP partition 1, BOOT partition 3, read as Talos |
 | Installer unit tests: layout, seed on the ESP, bootstrap refusal, missing loader, disarm | Pass, with `-race` |
 | Reporter unit tests: one report, retries, the 30-minute limit, no ESP, two ESPs, no config, a config that does not decode | Pass, with `-race` |
-| Extension image build | Builds; holds `manifest.yaml`, the service spec and the static binary where Talos reads them |
+| Extension image build | Built by hand with Docker; holds `manifest.yaml`, the service spec and the static binary where Talos reads them. No CI job builds it yet |
 | An install on real hardware | Not run |
 | The extension on a Talos node | Not run |
 

@@ -98,8 +98,7 @@ func reportConfig(config httpsboot.InstallConfig) ([]byte, error) {
 	return append(report, '\n'), nil
 }
 
-// mountRoot mounts the installed root partition at TargetDir, or for a
-// Talos image the ESP, where its report config goes.
+// mountRoot mounts the installed root partition at TargetDir.
 func (in *Installer) mountRoot(ctx context.Context, target disk, image stagedImage, options ...string) error {
 	if err := in.reverify(target); err != nil {
 		return err
