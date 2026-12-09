@@ -51,7 +51,10 @@ type Reporter struct {
 	Log      io.Writer
 }
 
-var ErrNoESP = errors.New("no partition is labelled EFI")
+var (
+	ErrNoESP = errors.New("no partition is labelled EFI")
+	errMount = errors.New("could not mount the partitions labelled EFI")
+)
 
 func (r *Reporter) logf(format string, args ...any) {
 	if r.Log != nil {
@@ -60,24 +63,51 @@ func (r *Reporter) logf(format string, args ...any) {
 }
 
 func (r *Reporter) Run(ctx context.Context) error {
-	parts, err := findESPs(r.Sys)
-	if err != nil {
-		return err
-	}
-	for _, p := range parts {
-		done, err := r.tryESP(ctx, p)
-		if err != nil || done {
+	now := r.now()
+	interval := max(r.Interval, minInterval)
+	deadline := now().Add(r.Limit)
+	for {
+		done, err := r.scan(ctx)
+		if done || (err != nil && !errors.Is(err, ErrNoESP) && !errors.Is(err, errMount)) {
+			return err
+		}
+		if now().Add(interval).After(deadline) {
+			return err
+		}
+		r.logf("%v; looking again in %s", err, interval)
+		if err := r.sleep(ctx, interval); err != nil {
 			return err
 		}
 	}
+}
+
+func (r *Reporter) scan(ctx context.Context) (bool, error) {
+	parts, err := findESPs(r.Sys)
+	if err != nil {
+		return false, err
+	}
+	var unmounted []string
+	for _, p := range parts {
+		done, err := r.tryESP(ctx, p)
+		if errors.Is(err, errMount) {
+			unmounted = append(unmounted, p.part)
+			continue
+		}
+		if err != nil || done {
+			return true, err
+		}
+	}
+	if len(unmounted) > 0 {
+		return false, fmt.Errorf("%w: %s", errMount, strings.Join(unmounted, ", "))
+	}
 	r.logf("no report config on %d partitions labelled EFI; nothing to report", len(parts))
-	return nil
+	return true, nil
 }
 
 func (r *Reporter) tryESP(ctx context.Context, p esp) (done bool, err error) {
 	if err := r.Mount.Mount("/dev/"+p.part, r.Dir); err != nil {
 		r.logf("mount /dev/%s: %v", p.part, err)
-		return false, nil
+		return false, errMount
 	}
 	defer func() {
 		r.Mount.Sync()
@@ -149,10 +179,7 @@ func (r *Reporter) measure(config Config, disk string) (httpsboot.InstallReport,
 }
 
 func (r *Reporter) post(ctx context.Context, config Config, disk string) (int, error) {
-	now := r.Now
-	if now == nil {
-		now = time.Now
-	}
+	now := r.now()
 	interval := max(r.Interval, minInterval)
 	deadline := now().Add(r.Limit)
 	client, clientErr := r.client(config.CA)
@@ -183,6 +210,13 @@ func (r *Reporter) post(ctx context.Context, config Config, disk string) (int, e
 			return status, err
 		}
 	}
+}
+
+func (r *Reporter) now() func() time.Time {
+	if r.Now != nil {
+		return r.Now
+	}
+	return time.Now
 }
 
 func (r *Reporter) client(caPEM string) (*http.Client, error) {

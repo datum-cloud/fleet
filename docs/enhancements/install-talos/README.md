@@ -46,10 +46,14 @@ posts, so the worker verifies it the same way.
 `cmd/fleet-talos-report`, packaged by `build/talos-extension.Dockerfile`
 as the extension service `fleet-first-boot-report`:
 
-1. Finds every partition whose `PARTNAME` is `EFI`. None is a clean exit.
-2. Mounts each in turn, skipping one that does not mount, and uses the
-   first that holds `fleet/report.json`. When none does, it exits
-   cleanly: every later boot runs the service and does nothing.
+1. Finds every partition whose `PARTNAME` is `EFI`, and mounts each in
+   turn, using the first that holds `fleet/report.json`.
+2. Looks again every 15 seconds for 30 minutes while no ESP is visible or
+   one does not mount, so a disk that enumerates late still reports. No
+   ESP by then is a clean exit. An ESP that never mounts fails the
+   service, and Talos restarts it.
+   When every ESP mounts and none holds the config, it exits cleanly:
+   every later boot runs the service and does nothing.
 3. Measures the system UUID, the serial of the disk that holds that ESP,
    the boot mode and the boot ID, and posts them with the token and the
    image digest, trusting only the CA in the config.
@@ -115,7 +119,7 @@ that sends `Content-Length`, and name it with its digest in the
 | --- | --- |
 | `readLayout` on Image Factory `metal-amd64.raw`, Talos v1.14.6, schematic `376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba` | ESP partition 1, BOOT partition 3, read as Talos |
 | Installer unit tests: layout, seed on the ESP, bootstrap refusal, missing loader, disarm | Pass, with `-race` |
-| Reporter unit tests: one report, retries, the 30-minute limit, no ESP, two ESPs, no config, a config that does not decode | Pass, with `-race` |
+| Reporter unit tests: one report, retries, the 30-minute limit, no ESP, an ESP that appears late or never mounts, two ESPs, no config, a config that does not decode | Pass, with `-race` |
 | Extension image build | Built by hand with Docker; holds `manifest.yaml`, the service spec and the static binary where Talos reads them. No CI job builds it yet |
 | An install on real hardware | Not run |
 | The extension on a Talos node | Not run |

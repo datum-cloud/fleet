@@ -199,15 +199,63 @@ func TestNoConfigPostsNothing(t *testing.T) {
 	}
 }
 
-func TestNoESPIsNothingToReport(t *testing.T) {
+func fakeClock(r *Reporter) *int {
+	clock := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	looks := 0
+	r.Now = func() time.Time { return clock }
+	r.Sleep = func(_ context.Context, d time.Duration) error { clock = clock.Add(d); looks++; return nil }
+	return &looks
+}
+
+func TestNoESPIsNothingToReportOnceTheLimitPasses(t *testing.T) {
 	none := talosSys()
 	delete(none, "sys/class/block/nvme0n1p1/uevent")
 	r, mounter, _ := newReporter(t, none, nil)
+	looks := fakeClock(r)
 	if err := r.Run(context.Background()); !errors.Is(err, ErrNoESP) {
 		t.Fatalf("run returned %v; want %v", err, ErrNoESP)
 	}
+	if *looks != 4 {
+		t.Fatalf("looked again %d times; want 4", *looks)
+	}
 	if len(mounter.mounted) != 0 {
 		t.Fatalf("mounted %v", mounter.mounted)
+	}
+}
+
+func TestAnESPThatAppearsLateIsReported(t *testing.T) {
+	sys := talosSys()
+	uevent := sys["sys/class/block/nvme0n1p1/uevent"]
+	delete(sys, "sys/class/block/nvme0n1p1/uevent")
+	e := newEndpoint(t)
+	r, _, log := newReporter(t, sys, e)
+	looks := fakeClock(r)
+	sleep := r.Sleep
+	r.Sleep = func(ctx context.Context, d time.Duration) error {
+		sys["sys/class/block/nvme0n1p1/uevent"] = uevent
+		return sleep(ctx, d)
+	}
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v\n%s", err, log)
+	}
+	if len(e.reports) != 1 || *looks != 1 {
+		t.Fatalf("%d reports after %d looks; want 1 after 1", len(e.reports), *looks)
+	}
+}
+
+func TestAnESPThatNeverMountsFailsTheRun(t *testing.T) {
+	e := newEndpoint(t)
+	r, mounter, _ := newReporter(t, talosSys(), e)
+	mounter.refuse = map[string]bool{"/dev/nvme0n1p1": true}
+	looks := fakeClock(r)
+	if err := r.Run(context.Background()); !errors.Is(err, errMount) {
+		t.Fatalf("run returned %v; want %v", err, errMount)
+	}
+	if *looks != 4 || len(mounter.mounted) != 5 || len(e.reports) != 0 {
+		t.Fatalf("%d looks, %d mounts, %d reports; want 4, 5, 0", *looks, len(mounter.mounted), len(e.reports))
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir, ConfigPath)); err != nil {
+		t.Fatalf("the config is gone: %v", err)
 	}
 }
 
