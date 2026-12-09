@@ -197,15 +197,16 @@ function build(): FleetScaleFixture {
       for (let u = 0; u < PER_RACK && r * PER_RACK + u < facility.servers; u++) {
         serial++;
         const kind = pick(random);
-        const name = `srv-${site}-${rackLabel.toLowerCase()}-${pad(u + 1)}`;
         const racked = kind !== 'unregistered-unracked';
+        // A server still on the receiving dock has a serial-based name, so nothing points it at a facility.
+        const name = racked ? `srv-${site}-${rackLabel.toLowerCase()}-${pad(u + 1)}` : `srv-dock-${pad(serial, 4)}`;
         devices.push({
           metadata: { name, namespace: INVENTORY_NAMESPACE, uid: `uid-${name}`, resourceVersion: '1' },
           spec: {
             claimRef: { name: `claim-${name}` },
             deviceTypeRef: { name: plan.model },
             identity: { manufacturer: 'Example Maker', model: model.model, serial: `EXS${pad(serial, 6)}` },
-            displayName: `${rackLabel.toLowerCase()}-${pad(u + 1)}.${site}`,
+            displayName: racked ? `${rackLabel.toLowerCase()}-${pad(u + 1)}.${site}` : `dock-${pad(serial, 4)}`,
             bmc: { endpoint: `https://bmc-${name}.example.invalid` },
             ...(racked && { reportedPlacement: { revision: 1, observedAt: '2026-11-01T00:00:00Z', reason: 'Racked', reference: 'synthetic', facilityRef: { name: facility.name }, rackRef: { name: rack }, position: 2 + u * 2, height: 1 } }),
           },
@@ -216,7 +217,7 @@ function build(): FleetScaleFixture {
         serverStatuses.push({
           metadata: { name, namespace: INVENTORY_NAMESPACE },
           status: {
-            displayName: `${rackLabel.toLowerCase()}-${pad(u + 1)}.${site}`,
+            displayName: racked ? `${rackLabel.toLowerCase()}-${pad(u + 1)}.${site}` : `dock-${pad(serial, 4)}`,
             deviceRef: { name },
             ...(registered && { machineCapacityRef: { name: `cap-${name}` } }),
             stage: said.stage,

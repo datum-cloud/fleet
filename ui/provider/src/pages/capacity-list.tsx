@@ -365,7 +365,7 @@ function withFacets(
   // While the summary is not current, the records the Server page falls back to give the stage and holder.
   const records = recordView(device ?? { metadata: { name: row.name }, spec: { claimRef: { name: '' }, identity: { model: '' } } } as Device, row.saleRecord === false ? undefined : row);
   const verdict = serverVerdict({ state: row.state, records });
-  const placement = placementOf(device);
+  const placement = placementOf(device, { location: row.location, pool: row.pool });
   const customer = row.machineProject ?? row.reservedFor;
   const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label].filter(Boolean).join(' ');
   return { ...row, verdict, placement, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }) }) };

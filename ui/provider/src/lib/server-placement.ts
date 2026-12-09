@@ -6,7 +6,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
+import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetScale } from './api';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { feedCapacity } from './power-capacity';
@@ -15,14 +15,22 @@ const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 
 const PLURALS = { Site: 'sites', Facility: 'facilities', Rack: 'racks', DeviceType: 'devicetypes', PowerFeed: 'powerfeeds' } as const;
 
-export async function placementRecords(): Promise<{ records: PhysicalRecord[]; failed: boolean }> {
+export async function placementRecords(): Promise<{ records: PhysicalRecord[]; claims: DeviceClaim[]; failed: boolean }> {
   if (USE_FIXTURES) {
-    const records = (await fleetScale())?.physical ?? (await import('./inventory-fixtures')).inventoryFixture.physical;
-    return { records, failed: false };
+    const fixture = (await fleetScale())?.physical ? undefined : (await import('./inventory-fixtures')).inventoryFixture;
+    const records = (await fleetScale())?.physical ?? fixture!.physical;
+    return { records, claims: fixture?.claims ?? [], failed: false };
   }
-  const results = await Promise.allSettled(Object.entries(PLURALS).map(async ([kind, plural]) =>
-    (await fetchInventoryCollection<PhysicalRecord>(plural)).map((record) => ({ ...record, kind: kind as PhysicalRecord['kind'] }))));
-  return { records: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])), failed: results.some((result) => result.status === 'rejected') };
+  const [claims, ...results] = await Promise.allSettled([
+    fetchInventoryCollection<DeviceClaim>('deviceclaims'),
+    ...Object.entries(PLURALS).map(async ([kind, plural]) =>
+      (await fetchInventoryCollection<PhysicalRecord>(plural)).map((record) => ({ ...record, kind: kind as PhysicalRecord['kind'] }))),
+  ]);
+  return {
+    records: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
+    claims: claims.status === 'fulfilled' ? claims.value : [],
+    failed: [claims, ...results].some((result) => result.status === 'rejected'),
+  };
 }
 
 export interface NamedPart {
@@ -71,9 +79,26 @@ export function facilitySummaries(records: PhysicalRecord[] = []): Map<string, F
   return out;
 }
 
+/**
+ * How a server's facility was found: its reported placement, its
+ * installation plan, the sale record's Location or pool, or the Device's
+ * name or labels. Anything but `reported` is an inference staff should see.
+ */
+export type PlacementSource = 'reported' | 'plan' | 'location' | 'pool' | 'device';
+
+/** What else names where a server is, when its Device reports no placement. */
+export interface PlacementHints {
+  /** The sale record's Location name. */
+  location?: string;
+  /** The sale record's pool. */
+  pool?: string;
+}
+
 export interface ServerPlacement {
   site?: NamedPart;
   facility?: NamedPart;
+  /** How the facility was found; absent when it was not. */
+  via?: PlacementSource;
   rack?: NamedPart;
   position?: number;
   model?: NamedPart;
@@ -82,19 +107,76 @@ export interface ServerPlacement {
 const codeOf = (record: PhysicalRecord) =>
   record.spec.code || record.spec.identifiers?.find((id) => id.type === 'PremisesCode')?.value || record.spec.displayName || record.metadata.name;
 
-/** A function from a Device to its placement, built from the records read. */
-export function placementIndex(records: PhysicalRecord[] = []): (device?: Device) => ServerPlacement {
+/**
+ * The facility a name points at: a facility's code or record name, or the
+ * code of a Site with exactly one facility, as a whole word of the name
+ * ("gpu-b300-yul3" names YUL3). A word that points at two facilities
+ * points at none.
+ */
+function facilityMatcher(records: PhysicalRecord[]): (text?: string) => string | undefined {
+  const byWord = new Map<string, Set<string>>();
+  const add = (word: string | undefined, facility: string) => {
+    const key = word?.trim().toLowerCase();
+    if (key) byWord.set(key, (byWord.get(key) ?? new Set()).add(facility));
+  };
+  for (const record of records.filter((r) => r.kind === 'Facility')) {
+    add(record.metadata.name, record.metadata.name);
+    add(codeOf(record), record.metadata.name);
+  }
+  for (const site of records.filter((r) => r.kind === 'Site')) {
+    const members = site.spec.facilityRefs ?? [];
+    if (members.length === 1) {
+      add(codeOf(site), members[0].name);
+      add(site.metadata.name, members[0].name);
+    }
+  }
+  return (text) => {
+    if (!text) return undefined;
+    const lower = text.toLowerCase();
+    for (const word of [lower, ...lower.split(/[^a-z0-9]+/)]) {
+      const found = byWord.get(word);
+      if (found?.size === 1) return [...found][0];
+    }
+    return undefined;
+  };
+}
+
+/**
+ * A function from a Device to its placement, built from the records read.
+ * The facility comes from the first of: the reported rack or facility, the
+ * installation plan's rack or facility, the sale record's Location, its
+ * pool, then the Device's name, display name and labels.
+ */
+export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceClaim[] = []): (device?: Device, hints?: PlacementHints) => ServerPlacement {
   const byKind = (kind: PhysicalRecord['kind']) => new Map(records.filter((r) => r.kind === kind).map((r) => [r.metadata.name, r]));
   const facilities = byKind('Facility');
   const racks = byKind('Rack');
   const types = byKind('DeviceType');
+  const plans = new Map(claims.map((claim) => [claim.metadata.name, claim]));
   const siteOfFacility = new Map<string, PhysicalRecord>();
   for (const site of records.filter((r) => r.kind === 'Site')) for (const ref of site.spec.facilityRefs ?? []) siteOfFacility.set(ref.name, site);
-  return (device) => {
+  const match = facilityMatcher(records);
+  const inferred = (device: Device, hints: PlacementHints): { facility: string; via: PlacementSource } | undefined => {
+    const plan = device.spec.claimRef ? plans.get(device.spec.claimRef.name)?.spec.placement : undefined;
+    const planned = plan?.facilityRef?.name ?? (plan?.rackRef ? racks.get(plan.rackRef.name)?.spec.facilityRef?.name : undefined);
+    if (planned) return { facility: planned, via: 'plan' };
+    const byLocation = match(hints.location);
+    if (byLocation) return { facility: byLocation, via: 'location' };
+    const byPool = match(hints.pool);
+    if (byPool) return { facility: byPool, via: 'pool' };
+    for (const text of [device.metadata.name, device.spec.displayName, ...Object.values(device.metadata.labels ?? {})]) {
+      const found = match(text);
+      if (found) return { facility: found, via: 'device' };
+    }
+    return undefined;
+  };
+  return (device, hints = {}) => {
     if (!device || device.metadata.namespace !== INVENTORY_NAMESPACE) return {};
     const placed = device.spec.reportedPlacement;
     const rackRecord = placed?.rackRef ? racks.get(placed.rackRef.name) : undefined;
-    const facilityName = placed?.facilityRef?.name ?? rackRecord?.spec.facilityRef?.name;
+    const reported = placed?.facilityRef?.name ?? rackRecord?.spec.facilityRef?.name;
+    const guess = reported ? undefined : inferred(device, hints);
+    const facilityName = reported ?? guess?.facility;
     const facilityRecord = facilityName ? facilities.get(facilityName) : undefined;
     const siteRecord = facilityName ? siteOfFacility.get(facilityName) : undefined;
     const typeName = device.spec.deviceTypeRef?.name;
@@ -102,7 +184,7 @@ export function placementIndex(records: PhysicalRecord[] = []): (device?: Device
     const modelName = typeName ?? device.spec.identity.model;
     return {
       ...(siteRecord && { site: { name: siteRecord.metadata.name, label: codeOf(siteRecord) } }),
-      ...(facilityName && { facility: { name: facilityName, label: facilityRecord ? codeOf(facilityRecord) : facilityName, ...(facilityRecord?.spec.displayName && { title: facilityRecord.spec.displayName }) } }),
+      ...(facilityName && { facility: { name: facilityName, label: facilityRecord ? codeOf(facilityRecord) : facilityName, ...(facilityRecord?.spec.displayName && { title: facilityRecord.spec.displayName }) }, via: reported ? 'reported' as const : guess!.via }),
       ...(placed?.rackRef && { rack: { name: placed.rackRef.name, label: (rackRecord?.spec.displayName ?? placed.rackRef.name).replace(/^Rack /, '') } }),
       ...(placed?.position !== undefined && { position: placed.position }),
       ...(modelName && { model: { name: modelName, label: typeRecord?.spec.displayName ?? device.spec.identity.model ?? modelName } }),
@@ -111,7 +193,7 @@ export function placementIndex(records: PhysicalRecord[] = []): (device?: Device
 }
 
 /** The placement records, read once; `failed` says some could not be read. */
-export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device) => ServerPlacement; facilities: Map<string, FacilitySummary>; failed: boolean } {
+export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; failed: boolean } {
   const read = useQuery({
     queryKey: [PLUGIN_ID, 'server-placement', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
     queryFn: placementRecords,
@@ -120,7 +202,7 @@ export function useServerPlacement(enabled: boolean): { placementOf: (device?: D
     refetchOnWindowFocus: false,
     retry: false,
   });
-  const placementOf = useMemo(() => placementIndex(read.data?.records), [read.data]);
+  const placementOf = useMemo(() => placementIndex(read.data?.records, read.data?.claims), [read.data]);
   const facilities = useMemo(() => facilitySummaries(read.data?.records), [read.data]);
   return { placementOf, facilities, failed: read.isError || !!read.data?.failed };
 }
