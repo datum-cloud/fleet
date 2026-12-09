@@ -38,6 +38,7 @@ describe('toMachineCapacity', () => {
       labels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' },
       location: 'example-location',
       allocationPolicy: 'Enabled',
+      cleaningPolicy: 'synthetic-tenant-reuse-v1',
       cpu: '24 cores / 48 threads · amd64',
       memory: '128Gi',
       prepared: { state: 'True', reason: 'Commissioned', message: 'the server passed commissioning under the current plan' },

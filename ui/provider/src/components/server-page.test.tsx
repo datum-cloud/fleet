@@ -7,7 +7,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HEALTH_WORDS, SERVER_PAGE, STAGES } from '../../../shared/wording';
+import { HEALTH_WORDS, SALE_WORDS, SERVER_PAGE, STAGES } from '../../../shared/wording';
 import { PhysicalInventory } from './physical-inventory';
 import { PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
 import { FIXTURE_INVENTORY_CAPACITIES, FIXTURE_INVENTORY_OFFERING } from '../lib/fixtures';
@@ -23,12 +23,13 @@ const NEEDS_ACTION = 'example-srv-a01-05';
 const IN_USE = 'example-srv-a01-01';
 const NO_SUMMARY = 'example-srv-a03-01';
 
-function show(name: string, { tab, summaries = fixtureServerStatuses() }: { tab?: string; summaries?: RawServerStatus[] } = {}) {
+function show(name: string, { tab, summaries = fixtureServerStatuses(), salePermission = { allowed: true } }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string } } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
   client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
   client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
   client.setQueryData(SERVER_STATUS_QUERY_KEY, summaries);
+  client.setQueryData([PLUGIN_ID, 'sale-permission', 'default'], salePermission);
   // The host labels a project "Organization / Project".
   client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-alpha'], 'Example Org / Alpha');
   client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-bravo'], 'Example Org / Bravo');
@@ -119,11 +120,29 @@ describe('Server page: header actions', () => {
     fireEvent.keyDown(actions.getByRole('button', { name: W.actions.moreLabel }), { key: 'Enter' });
     const menu = within(await screen.findByRole('menu'));
     expect(menu.getByRole('menuitem', { name: W.actions.copyCli })).not.toHaveAttribute('aria-disabled', 'true');
-    for (const [label, reason] of [[W.actions.takeOffSale, W.notBuilt.takeOffSale], [W.actions.reserve, W.notBuilt.reserve], [W.actions.retire, W.notBuilt.retire]]) {
+    for (const [label, reason] of [[W.actions.reserve, W.notBuilt.reserve], [W.actions.retire, W.notBuilt.retire]]) {
       const item = menu.getByRole('menuitem', { name: new RegExp(`^${label}`) });
       expect(item).toHaveAttribute('aria-disabled', 'true');
       expect(item).toHaveTextContent(reason);
     }
+  });
+});
+
+describe('Server page: Put up for sale / Take off sale', () => {
+  it('offers Take off sale on a server that is for sale, and opens the sale dialog', async () => {
+    show(HEALTHY);
+    const button = within(screen.getByTestId('fleet-plugin-server-actions')).getByRole('button', { name: W.actions.takeOffSale });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(await screen.findByTestId('fleet-plugin-sale-dialog')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent(SALE_WORDS.title(SALE_WORDS.takeOff, ''));
+  });
+
+  it('disables it with the reason when the staff user may not patch sale records', () => {
+    show(HEALTHY, { salePermission: { allowed: false, reason: SALE_WORDS.denied } });
+    const button = within(screen.getByTestId('fleet-plugin-server-actions')).getByRole('button', { name: W.actions.takeOffSale });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(SALE_WORDS.denied);
   });
 });
 

@@ -63,7 +63,7 @@ export default function CapacityList() {
   const [deleting, setDeleting] = useState<CapacityTableRow>();
   const { result, show, clear: clearResult } = useResult();
   // Reserve, Edit, Release, Take back and Deliver a machine: the same menu and dialogs as a project's Machines and a Machine's page.
-  const server = useServerActions({ show, clear: clearResult });
+  const server = useServerActions({ show, clear: clearResult, sale: true });
   // The Machine bound to each server comes from the provider's allocations.
   const allocations = useMachineAllocations(!!capacities?.length);
   const offerings = useMachineOfferings();
@@ -272,7 +272,7 @@ export default function CapacityList() {
                     {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
                   </Text>
                 }>
-                <CapacityTable bare capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} />
+                <CapacityTable bare capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} />
               </Panel>
             </div>
           </div>

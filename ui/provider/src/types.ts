@@ -69,6 +69,8 @@ export interface MachineCapacity {
   /** `spec.locationRef.name`: the Location the server is in. Unset, no new Machine is given it. */
   location?: string;
   allocationPolicy: string;
+  /** `spec.cleaningPolicyRef.name`: how Fleet wipes the server between customers. Empty until set. */
+  cleaningPolicy?: string;
   /** The Device incarnation the capacity was registered for. */
   deviceUID?: string;
   /** The project the capacity is reserved for, when the reservation names a Project. */
@@ -136,6 +138,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     labels: raw.metadata.labels ?? {},
     ...(raw.spec.locationRef?.name && { location: raw.spec.locationRef.name }),
     allocationPolicy: raw.spec.allocationPolicy ?? 'Disabled',
+    ...(raw.spec.cleaningPolicyRef?.name && { cleaningPolicy: raw.spec.cleaningPolicyRef.name }),
     deviceUID: raw.metadata.annotations?.['fleet.datumapis.com/registration-device-uid'],
     ...(raw.spec.reservedFor && {
       reservedForRef: raw.spec.reservedFor,

@@ -249,11 +249,39 @@ Machine reads **In use**; API phase names stay in popovers.
   operation holding a server). A facility card reads the facility's site,
   racks and recorded power feeds, with rated power at the 80% continuous
   limit; a facility whose feeds carry no rating says "Rating not recorded",
-  never 0. Address, PUE, measured draw, bandwidth and device counts by role
-  are dashed placeholders naming the slice they wait for. Without a current
-  server summary, stages and holders come from the same records the Server
-  page falls back to (`recordView`), marked "from records"; health stays
-  Unknown.
+  never 0. What Fleet does not track yet (address, PUE, measured draw,
+  devices by role, PDU and switch state, bandwidth) is one "Not yet
+  tracked" line under the cards. A server's facility comes from the first
+  of: its reported rack or facility, its installation plan, the sale
+  record's Location, its pool, then the Device's name or labels; a card says
+  how many it placed that way, servers nothing places get an **Unplaced**
+  card, and facilities without servers are one line, never a card that reads
+  0. A card's health pill comes from its servers: none without servers,
+  Unknown unless every one is OK. Without a current server summary, stages
+  and holders come from the same records the Server page falls back to
+  (`recordView`), marked "from records"; health stays Unknown, and Needs
+  attention leaves those servers out of the queue with one note under it.
+- **Put up for sale / Take off sale** (slice 7, journey J2) is one dialog,
+  from the Server page's action bar and the first entry of each row menu on
+  All servers, that sets a server's sale record (MachineCapacity): For sale
+  (`spec.allocationPolicy`), the pool label, the Location and the cleaning
+  policy, so staff never need `kubectl`. Take off sale changes For sale
+  alone, as admission requires, and says what happens to a reservation or a
+  machine on the server: nothing is evicted. The write is explicit, in two
+  steps. **Check changes** sends the merge patch as a server-side dry run
+  (`dryRun=All`, which runs registration admission) and shows each field
+  that will change, which offerings gain or lose the server, and any refusal
+  in plain words. Only then, with a reason and the confirm box ticked, does
+  the apply button write the same patch, guarded by the version read; a
+  change to the form asks for a new check. Each write carries the reason and
+  a request ID in `fleet.datumapis.com/change-reason`, which the activity
+  policies add to the History sentence. Where admission still refuses that
+  annotation (before fleet#441 is deployed), the dialog checks the change
+  without it and offers **Apply without recording the reason** as a separate,
+  labelled button. A dry run that comes back with a new version, or a write
+  with no answer, reads Unknown, never failed. The action is disabled with
+  the reason when a SelfSubjectAccessReview for patching sale records is
+  denied, and a project's pages do not offer it.
 - **Servers at fleet scale** (asset-clarity slice P1). A sidebar of facets
   with counts sits beside the table: Stage (with **No sale record** for a
   server Device nobody registered), Health, Reason, Site › Facility, Hardware

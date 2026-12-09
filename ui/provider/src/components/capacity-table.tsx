@@ -9,7 +9,9 @@ import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
-import { HEALTH_REASON_WORDS, OPERATION_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { HEALTH_REASON_WORDS, OPERATION_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { saleVerb } from '../lib/sale-settings';
+import type { SaleTarget } from './sale-dialog';
 import { useSearchDraft } from '../lib/use-search-draft';
 import type { CapacityRow } from '../types';
 import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
@@ -316,9 +318,20 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
 ];
 
 /** The row menu's entries, from the actions the row allows. */
-export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation): RowAction[] {
+/** Put up for sale / Take off sale in a row's menu: what opens the dialog, and why it is disabled when it is. */
+export interface SaleAction {
+  start: (target: SaleTarget) => void;
+  blocked?: string;
+}
+
+export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation, sale?: SaleAction): RowAction[] {
   const { actions, machineTarget } = row;
   const entries: RowAction[] = [];
+  // A server without a sale record has no menu: its row's next step says to register it.
+  if (sale && row.saleRecord !== false) {
+    const verb = saleVerb(row);
+    entries.push({ key: 'sale', label: `${verb === 'putUp' ? SALE_WORDS.putUp : SALE_WORDS.takeOff}…`, disabledReason: sale.blocked ?? (row.deleting ? SALE_WORDS.deleting : undefined), onSelect: () => sale.start({ capacity: row, label: row.label }) });
+  }
   if (onSetLocation && actions.setLocation) entries.push({ key: 'set-location', label: 'Set Location…', onSelect: () => onSetLocation(row) });
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Deliver a machine…', onSelect: () => onCreateMachine(machineTarget) });
   if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
@@ -345,6 +358,7 @@ export function CapacityTable({
   onResult,
   onCreateMachine,
   onSetLocation,
+  sale,
 }: {
   capacities: CapacityTableRow[];
   /** The rows in groups (Group by); absent, one paged table. */
@@ -359,6 +373,8 @@ export function CapacityTable({
   onCreateMachine?: CreateMachine;
   /** Opens Set Location for a server without one. */
   onSetLocation?: SetLocation;
+  /** Opens Put up for sale / Take off sale. */
+  sale?: SaleAction;
   /** Clears the filters; offered when they leave nothing to show. */
   onClear?: () => void;
 }) {
@@ -366,9 +382,11 @@ export function CapacityTable({
   const shownOf = useMemo(() => (capacity: CapacityTableRow): ShownRow => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }), [colliding]);
   const rows = useMemo<ShownRow[]>(() => capacities.map(shownOf), [capacities, shownOf]);
   const location = spansLocations(capacities);
+  const saleStart = sale?.start;
+  const saleBlocked = sale?.blocked;
   const withActions = useMemo<CapacityColumn[]>(
-    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation), onResult, onCreateMachine, location, !!groups),
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, location, !!groups]
+    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }), onResult, onCreateMachine, location, !!groups),
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, location, !!groups]
   );
   const rowId = (capacity: ShownRow) => `${capacity.saleRecord === false ? 'device:' : ''}${capacity.namespace ?? ''}/${capacity.name}`;
   const empty = (

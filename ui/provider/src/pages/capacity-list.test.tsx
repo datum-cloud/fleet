@@ -14,10 +14,17 @@ import { createMemoryRouter, MemoryRouter, Outlet, Route, RouterProvider, Routes
 import { SEARCH_DELAY_MS } from '../lib/use-search-draft';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chooseValue, openSelect, selectOptions } from '../test/field-select';
-import { SERVER_PAGE } from '../../../shared/wording';
+import { SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
 
 /** The release choice's switch: on takes the server back when the reservation ends. */
 const TAKE_BACK_SWITCH = 'Take the server back when the reservation ends';
+
+// Whether the staff user may change sale settings: allowed unless a test says otherwise.
+const salePermission = vi.hoisted(() => ({ blocked: undefined as string | undefined }));
+vi.mock('../components/sale-dialog', async () => ({
+  ...(await vi.importActual<typeof import('../components/sale-dialog')>('../components/sale-dialog')),
+  useSalePermission: () => salePermission.blocked,
+}));
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
@@ -79,7 +86,8 @@ async function rowAction(name: string, action: string) {
 /** The actions a row's menu lists, a disabled one followed by "(disabled)"; the menu is closed again. */
 async function menuActions(name: string): Promise<string[]> {
   const menu = await openMenu(name);
-  const actions = within(menu).getAllByRole('menuitem').map((item) => `${item.firstElementChild?.textContent ?? ''}${item.getAttribute('aria-disabled') === 'true' ? ' (disabled)' : ''}`);
+  // Put up for sale / Take off sale leads every menu; its own tests are in sale-dialog.test.tsx and below.
+  const actions = within(menu).getAllByRole('menuitem').map((item) => `${item.firstElementChild?.textContent ?? ''}${item.getAttribute('aria-disabled') === 'true' ? ' (disabled)' : ''}`).filter((action) => !/^(Put up for sale|Take off sale)…/.test(action));
   fireEvent.keyDown(menu, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   return actions;
@@ -404,6 +412,30 @@ describe('CapacityList', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
+  it('leads each row menu with Put up for sale or Take off sale, disabled with the reason when the role cannot patch', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    const sale = async (name: string) => within(await openMenu(name)).getAllByRole('menuitem')[0];
+    const allowed = await sale('central1-baremetal-03');
+    expect(allowed).toHaveTextContent(/^(Put up for sale|Take off sale)…$/);
+    expect(allowed).not.toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(allowed);
+    expect(await screen.findByTestId('fleet-plugin-sale-dialog')).toBeInTheDocument();
+  });
+
+  it('disables Put up for sale or Take off sale with the reason when the role cannot patch sale records', async () => {
+    salePermission.blocked = SALE_WORDS.denied;
+    try {
+      mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+      renderPage();
+      const [entry] = within(await openMenu('central1-baremetal-03')).getAllByRole('menuitem');
+      expect(entry).toHaveAttribute('aria-disabled', 'true');
+      expect(entry).toHaveTextContent(SALE_WORDS.denied);
+    } finally {
+      salePermission.blocked = undefined;
+    }
+  });
+
   it('deletes capacity once its name is typed, says what deleting does, and says it is done', async () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     remove.mockImplementation((_, options?: { onSuccess?: () => void }) => options?.onSuccess?.());
@@ -555,7 +587,8 @@ describe('CapacityList names', () => {
     ...toMachineOffering({ metadata: { name: RESERVED, resourceVersion: '3' }, spec: { profilePolicy: { allowedProfiles: [{ name: PROFILES[0].name }] }, capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true } } }),
     ...overrides,
   });
-  const writes = (method: string) => fetcher.mock.calls.filter(([, init]) => init?.method === method);
+  // A permission review is a POST that writes nothing.
+  const writes = (method: string) => fetcher.mock.calls.filter(([url, init]) => init?.method === method && !String(url).includes('selfsubjectaccessreviews'));
   /** The reserved-only offering as Fleet's status writes it once the class is in the project. */
   function publishedOffering(published: 'True' | 'False' = 'True') {
     return {
@@ -692,7 +725,7 @@ describe('CapacityList names', () => {
     expect(result).toHaveTextContent(/^Reserved Example server 01 for Example Org \/ Edge and created Machine example-server-01\.$/);
     expect(result).not.toHaveAttribute('data-tone');
     // The offering first, then the reservation, then the Machine.
-    const order = fetcher.mock.calls.filter(([, init]) => init?.method === 'POST' || init?.method === 'PATCH').map(([url, init]) => `${init!.method} ${String(url).replace(/.*\//, '')}`);
+    const order = fetcher.mock.calls.filter(([url, init]) => (init?.method === 'POST' || init?.method === 'PATCH') && !String(url).includes('selfsubjectaccessreviews')).map(([url, init]) => `${init!.method} ${String(url).replace(/.*\//, '')}`);
     expect(order).toEqual(['POST machineofferings', `PATCH ${CAPACITY}`, 'POST machines']);
     // In the customer project, as the class, a profile the server fits and the project's Location.
     expect(String(machineWrites()[0][0])).toMatch(new RegExp(`/projects/${PROJECT}/control-plane/apis/metal\\.datumapis\\.com/v1alpha1/namespaces/default/machines$`));

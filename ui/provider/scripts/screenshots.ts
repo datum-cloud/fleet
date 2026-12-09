@@ -57,8 +57,14 @@ async function capture(browser: Browser, base: string, entry: CapturePage, viewp
     await page.locator(entry.ready).first().waitFor({ state: 'visible', timeout: 15_000 });
     await page.evaluate(() => document.fonts.ready);
     // Bring each target to the middle of the viewport, open it, and capture what is on screen.
-    for (const selector of [entry.click ?? []].flat()) {
-      const target = page.locator(selector).first();
+    for (const step of [entry.click ?? []].flat()) {
+      if (typeof step !== 'string') {
+        const field = page.locator(step.fill).first();
+        await field.waitFor({ state: 'visible', timeout: 15_000 });
+        await field.fill(step.text);
+        continue;
+      }
+      const target = page.locator(step).first();
       await target.waitFor({ state: 'visible', timeout: 15_000 });
       await target.evaluate(element => element.scrollIntoView({ block: 'center' }));
       if (viewport.mobile) await target.tap();

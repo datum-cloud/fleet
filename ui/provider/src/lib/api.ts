@@ -31,7 +31,7 @@ export const PLUGIN_ID = 'metal.staff-portal.datumapis.com';
 // offering names the namespace and capacity pool it draws from.
 export const PROVIDER_PROJECT = 'datum-cloud';
 
-const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
+export const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 
 /**
  * The 2,000-server preview dataset when the preview asks for it
@@ -45,7 +45,7 @@ export async function fleetScale() {
 }
 const REFETCH_INTERVAL_MS = 10_000;
 
-const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
+export const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
 const PROVIDER_API = `/apis/${PROVIDER_METAL_API_GROUP}/v1alpha1`;
 const INVENTORY_API = '/apis/fleet.datumapis.com/v1alpha1';
 

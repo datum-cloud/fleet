@@ -9,6 +9,7 @@ import { ReserveCapacityDialog } from './reserve-capacity-dialog';
 import { SetLocationDialog, type LocationTarget } from './set-location-dialog';
 import type { Result } from './result-note';
 import { RowMenu } from './row-menu';
+import { SaleDialog, useSalePermission, type SaleTarget } from './sale-dialog';
 import { isReservedFor } from '../lib/capacity-state';
 import type { ServerStateView } from '../lib/server-status';
 import { capacityActions } from '../lib/reservation';
@@ -20,6 +21,10 @@ export interface ServerActions {
   startReserve: (capacity: CapacityTableRow, mode: ReservationMode) => void;
   startCreate: (target: MachineTarget, auto?: boolean) => void;
   startSetLocation: (capacity: LocationTarget) => void;
+  /** Opens Put up for sale / Take off sale; absent where the page does not offer it. */
+  startSale?: (target: SaleTarget) => void;
+  /** Why this staff user cannot change sale settings, or undefined when they can. */
+  saleBlocked?: string;
   /** The dialogs; render once on the page. */
   dialogs: ReactNode;
 }
@@ -29,10 +34,12 @@ export interface ServerActions {
  * said with `show`; `onWritten` then refreshes what the page reads beyond the
  * capacities, which every reservation write refreshes itself.
  */
-export function useServerActions({ show, clear, onWritten }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void }): ServerActions {
+export function useServerActions({ show, clear, onWritten, projectLabel, sale = false }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void; projectLabel?: (project: string) => string; /** Offer Put up for sale / Take off sale: the Servers list does, a project's pages do not. */ sale?: boolean }): ServerActions {
   const [reserving, setReserving] = useState<{ capacity: CapacityTableRow; mode: ReservationMode }>();
   const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
   const [locating, setLocating] = useState<LocationTarget>();
+  const [selling, setSelling] = useState<SaleTarget>();
+  const saleBlocked = useSalePermission('default', sale);
   // The latest refresh, so the callbacks below stay the same across renders.
   const written = useRef(onWritten);
   written.current = onWritten;
@@ -43,6 +50,10 @@ export function useServerActions({ show, clear, onWritten }: { show: (text: stri
   const startSetLocation = useCallback((capacity: LocationTarget) => {
     clear();
     setLocating(capacity);
+  }, [clear]);
+  const startSale = useCallback((target: SaleTarget) => {
+    clear();
+    setSelling(target);
   }, [clear]);
   // A line a row's own action (Open to project) just said stays while its Machine is created.
   const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
@@ -62,11 +73,13 @@ export function useServerActions({ show, clear, onWritten }: { show: (text: stri
     startReserve,
     startCreate,
     startSetLocation,
+    ...(sale && { startSale, saleBlocked }),
     dialogs: (
       <>
         <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={reserved} />
         <CreateMachineDialog target={creating?.target} auto={creating?.auto} onClose={() => setCreating(undefined)} onDone={created} />
         <SetLocationDialog capacity={locating} onClose={() => setLocating(undefined)} onDone={created} />
+        <SaleDialog target={selling} onClose={() => setSelling(undefined)} onDone={created} projectLabel={projectLabel} />
       </>
     ),
   };
@@ -111,6 +124,6 @@ export function offersServerMenu(capacity: MachineCapacity, project: string, mac
 }
 
 /** The Servers table's row menu for one server, outside the Servers tab: the same entries, without Delete. */
-export function ServerMenu({ row, actions }: { row: CapacityTableRow; actions: Pick<ServerActions, 'startReserve' | 'startCreate' | 'startSetLocation'> }) {
-  return <RowMenu label={`Actions for ${row.label}`} actions={capacityMenu(row, actions.startReserve, undefined, actions.startCreate, actions.startSetLocation)} />;
+export function ServerMenu({ row, actions }: { row: CapacityTableRow; actions: Pick<ServerActions, 'startReserve' | 'startCreate' | 'startSetLocation'> & Partial<Pick<ServerActions, 'startSale' | 'saleBlocked'>> }) {
+  return <RowMenu label={`Actions for ${row.label}`} actions={capacityMenu(row, actions.startReserve, undefined, actions.startCreate, actions.startSetLocation, actions.startSale && { start: actions.startSale, blocked: actions.saleBlocked })} />;
 }
