@@ -56,6 +56,7 @@ export const PAGES: CapturePage[] = [
   // Servers › Overview (slice P2) over the 2,000-server fixture: facility cards, then the capacity table.
   { name: 'servers-overview', path: '/plugins/metal-datumapis-com?fixture=fleet-scale', ready: '[data-testid="fleet-plugin-facility-card"]', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
   { name: 'servers-overview-table', path: '/plugins/metal-datumapis-com?fixture=fleet-scale&overview=table', ready: '[data-testid="fleet-plugin-overview-capacity"] table', viewports: ['desktop-light', 'desktop-dark'] },
+  { name: 'servers-overview-small', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-overview-attention"]', viewports: ['desktop-light', 'phone'] },
   // The Servers list at fleet scale: 2,000 synthetic servers over three sites (src/lib/fleet-scale-fixture.ts).
   { name: 'servers-fleet-scale', path: '/plugins/metal-datumapis-com?fixture=fleet-scale&tab=all', ready: '[data-testid="fleet-plugin-server-total"]', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
   { name: 'servers-fleet-scale-grouped', path: '/plugins/metal-datumapis-com?fixture=fleet-scale&view=needs-attention&group=rack', ready: '[data-testid="fleet-plugin-server-group-title"]', viewports: ['desktop-light', 'desktop-dark', 'phone'] },

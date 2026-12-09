@@ -201,8 +201,12 @@ describe('Servers › Overview at fleet scale', () => {
 
   it('opens on Overview, and every number opens All servers filtered to exactly that many rows', async () => {
     const view = renderAt(BASE);
-    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card')).toHaveLength(4), { timeout: 5000 });
+    // Four facilities, then the servers still on the dock that nothing places.
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-ams2', 'example-dfw3', 'example-dfw4', 'example-yul3', '-']), { timeout: 5000 });
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-totals')).toHaveTextContent('Servers: 2,000'), { timeout: 5000 });
+    // What Fleet does not track yet is one line, not a placeholder on every card.
+    expect(screen.queryAllByTestId('fleet-plugin-future')).toHaveLength(0);
+    expect(screen.getAllByTestId('fleet-plugin-not-tracked')).toHaveLength(1);
     const numbers = overviewNumbers();
     // Totals, reasons and their sites, stages, health, and each facility card's servers, health and running chips.
     expect(numbers.length).toBeGreaterThan(40);
@@ -234,5 +238,11 @@ describe('Servers › Overview at fleet scale', () => {
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-lifecycle').querySelector('[data-stage="in-use"]')).not.toBeNull(), { timeout: 5000 });
     expect(screen.getByTestId('fleet-plugin-overview-lifecycle').querySelector('[data-stage="offered"]')).not.toBeNull();
     expect(screen.getAllByTestId('fleet-plugin-overview-from-records')).toHaveLength(1);
+    // A missing summary is our gap, not a staff action: it is a note under the queue, never a queue row.
+    const queue = screen.getByTestId('fleet-plugin-overview-attention');
+    expect(queue.querySelector('[data-reason="SummaryMissing"]')).toBeNull();
+    expect(within(queue).getByTestId('fleet-plugin-overview-no-summary')).toHaveTextContent('2,000 without a current summary');
+    // Health counted from servers whose health is unknown reads Unknown, never OK.
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-health').map((pill) => pill.textContent)).toEqual(Array(5).fill('Unknown')), { timeout: 5000 });
   }, 60_000);
 });
