@@ -1,0 +1,1108 @@
+# HTTPS OS install
+
+A staff member creates one `DeviceInstallation` for a free, Active physical
+server. The [hardware cell site](site-execution.md#hardware-cell-deployment)
+installs the pinned OS image on the named disk by booting the server once
+over UEFI HTTPS. The installation reaches `Succeeded` only when the installed
+OS's first boot reports back and the report matches what was admitted:
+the server, the disk, the image and UEFI boot.
+
+The admission rules, the window API, `config.json` and the first-boot report
+are frozen in the [HTTPS install contract](../development/https-install-contract.md).
+Neither the site nor the boot endpoint is configured with a server's or a
+site's address: see [The boot endpoint](#the-boot-endpoint).
+This guide covers the site side: what the worker does, what the site needs,
+and what has been tested.
+
+## Status
+
+| Piece | State |
+| --- | --- |
+| Site worker, its refusals and undo | Built; unit tested with a fake BMC and a fake boot endpoint, including `-race` |
+| Site configuration | Built; unit tested; the hardware site render validates |
+| Install targets from inventory, with no per-Device site configuration | Built; unit tested with a synthetic BMC; the simulated acceptance runs a site with none |
+| Site-wide BMC proxy | Built; unit tested with a synthetic HTTP `CONNECT` and SOCKS5 proxy. Not run against a real BMC network |
+| Boot endpoint window client (slice B) | Merged. The site uses the endpoint's evidence client |
+| Installer (slice C) | Merged; in the lab it boots over HTTPS, fetches the pinned image from the public mirror and writes the target disk |
+| Lab BMC UEFI mode | Built; its self-tests pass in the UEFI image, and `virt-fw-vars --set-boot-uri` was run on Debian's `OVMF_VARS_4M.fd` |
+| Worker enrolls the boot root and powers the server off | Built; unit tested with a fake BMC that answers as the one observed AMI BMC did; the lab BMC self-tests cover its AMI owner GUID mode. The simulated acceptance with these steps has not passed in CI yet (see [What has run](#what-has-run)) |
+| Simulated acceptance (`https-install`) | Passed in CI before the worker prepared the server: the positive install and six negatives. Two of those negatives are now part of the positive install, and `neg-secure-boot` is new and has not run |
+| A build followed from the bundle | The publish run stamps the endpoint image by digest and builds a site image that carries its digests, and both were read back from the registry. Not proven: no published site image has run against a published endpoint, because the simulated acceptance builds the site locally and gives it the lab's digests through its settings; the endpoint's Deployment was rendered and validated and never applied to a cluster; and the bundle's Deployment carries no amd64 node selector, which an environment adds. See [Following a build](#following-a-build) |
+| Worker turns on the firmware's HTTP boot setting and powers the server on once to apply it | Built; unit tested with a fake BMC modelled on what one MSI CX171-S4056 did, and the setting finder against that board's BIOS attribute registry. On real hardware the BIOS write was accepted, and a boot into firmware setup applied nothing; the normal power on has not run there. See [Preparing the firmware](#preparing-the-firmware) |
+| Real hardware | The install has not run. One certificate enrollment exchange was observed on one BMC; see [Preparing the server](#preparing-the-server) |
+
+## The sequence
+
+The site runs the install as eight journaled steps, up to two more that
+prepare the server, and, before the window opens, up to five that prepare its
+firmware. Each step is written to the journal before its effect. A
+site process that resumes a step it finds journaled but not done reads the
+server to see whether the step took effect, and does not send it again. Three
+steps are the exception and are sent again, because sending them twice is
+safe: `install-power-off`, `install-restore` and `install-close`. A
+precondition that fails stops the step before it sends anything.
+
+Everything that can refuse the install is checked before the first write to
+the server. When the firmware needs preparing, that comes first, before the
+window opens, because its power-on self test does not fit in the window's
+fetch time. Then the window opens, at the endpoint, and only then does the
+worker enroll the root or power the server off.
+
+| # | Step | Effect |
+| --- | --- | --- |
+| 1 | `install-record` | Reads only. Records the boot settings to restore and the MACs the window will serve, after checking power, the boot override, Secure Boot, `Boot.Certificates` and the endpoint's loader |
+| 2 | `install-window` | Builds and validates the window request, then opens the install window at the boot endpoint with a fresh report token, and keeps the endpoint instance that answered in the window record. Nothing has been sent to the server yet |
+| | `install-enroll-root` | The first write to the server, and only when `Boot.Certificates` does not hold the boot root. One POST adds it, then the collection is read for up to 10 seconds until it shows the root's fingerprint. Nothing is deleted or replaced |
+| | `install-power-off` | Only when the server is powered on. `GracefulShutdown` with a 2-minute wait if the BMC offers it, then `ForceOff`, read back for up to 30 seconds |
+| 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL. Its journal entry pins the endpoint instance |
+| 4 | `install-power-on` | `Reset On`, read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
+| 5 | `install-restore` | One ETag-guarded PATCH clearing the override and the URI, then reads it cleared twice over a minute |
+| 6 | `disk-power-on` | `Reset On`. The firmware boots the boot entry the installer wrote. A resumed worker counts it sent only if the server is on |
+| 7 | `install-report-verified` | Waits for the first-boot report, received after the disk power on, and verifies it against the admitted inputs |
+| 8 | `install-close` | Closes the window. The site store keeps no token after this |
+
+The server ends powered on, running the installed OS. The evidence also
+names the `BootNext` and `BootOrder` the restore left, as `Boot####` names or
+a digest.
+
+### Preparing the firmware
+
+Firmware ignores a one-time `UefiHttp` override when it lists no UEFI HTTP
+boot option for the boot NIC, and boots the installed OS instead. On the MSI
+CX171-S4056 that is what the BIOS setting "IPv4 HTTP Support" set to
+`Disabled` does. The worker reads the System's `BootOptions` during
+`install-record`. When they report UEFI device paths and none is a `Uri()`
+boot over IPv4 on the boot NIC's MAC, the worker prepares the firmware:
+
+| Step | Effect |
+| --- | --- |
+| `install-firmware-plan` | Journals the setting, its old and new value, and the boot settings it read. Sends nothing |
+| `install-enroll-root` | Only when the root is not enrolled, so firmware takes it in the same power on |
+| `install-http-boot-enable` | Only when the setting is off and not already pending. One PATCH of that one attribute to the `@Redfish.Settings` object, with `If-Match` from the read and `@Redfish.SettingsApplyTime` `OnReset` when the BMC offers it. The answer is read back as pending or current |
+| `install-power-off` | Only when the server is on, as in [Preparing the server](#preparing-the-server): `GracefulShutdown` with its 2-minute wait, then `ForceOff` |
+| `install-firmware-power-on` | Reads the boot settings, and only while the server is off with no boot override and the settings the plan read, sends `Reset On`. No override is armed, so firmware runs a normal power-on self test |
+| `install-firmware-power-off` | At the first poll, every 5 seconds for up to 10 minutes, where nothing is pending for the setting and it reads enabled, the HTTP boot option is listed and the BMC no longer reports its boot certificates out of sync (`CertificateDataIncomplete`): `ForceOff`, read back for up to 30 seconds |
+
+**Why a normal power on.** On one CX171-S4056, a boot into firmware setup
+consumed the one-time override and applied nothing: for 10 minutes the
+setting stayed pending, the BIOS reported nothing to the BMC, and the boot
+options did not change. A sibling board given the same write and powered on
+normally ran two power-on self tests in that one power on and reported the
+applied setting and the HTTP boot option 5 minutes 51 seconds after the
+power on.
+
+**The installed OS may begin to boot before the power off.** The firmware
+goes on to boot once the setting applies, and the worker forces the server
+off at its next poll, so the OS on the disk may run for a few seconds. When
+the setting never applies, the OS runs for up to the full 10-minute wait
+before the forced power off. An install overwrites that disk. A burn-in
+does not, and the forced power off is what a power cut does to that OS.
+
+**The power on follows the server's own boot order.** With no override, a
+server whose boot order puts a network entry first may boot whatever the
+site's network serves it during the wait, not the disk.
+
+The worker forces the server off rather than asking it to shut down: an OS
+a few seconds into its boot rarely answers, and a graceful request would add
+its 2-minute wait to the budget. The worker refuses, with nothing sent, a
+preparation that needs the power on when the BMC does not offer `ForceOff`.
+
+The same steps run when the option is listed but the BMC reports a boot
+certificate firmware has not taken yet (`CertificateDataIncomplete`, matched
+on the Redfish message ID), with no setting written. **Unproven:** that
+message ID comes from the BMC's registry, and it is absent from the captures
+taken on the CX171-S4056, so its real form there is unknown.
+
+When the 10 minutes end without the firmware ready, the worker forces the
+server off and fails the install, saying what the BMC showed:
+
+- the BIOS reported nothing to the BMC, the setting still pending: the
+  current attributes and their ETag never changed. When the BMC serves no
+  ETag, or the first read came only after a failed one or a restart, the
+  message says Fleet could not tell whether the BIOS reported;
+- the BIOS reported, and the setting stayed pending or reads another value;
+- the setting reads applied, and no HTTP boot option is listed for the boot
+  NIC;
+- the BMC still reports the boot certificates out of sync, or they could
+  not be read.
+
+The message adds how many rounds of reads the BMC failed, as when it
+restarts itself during the wait; the wait reads it again at the next poll.
+
+A BIOS write the worker sent earlier and no power-on self test applied, as
+a failure or a restart after the write leaves it, is found as the only
+pending change, with exactly the setting's enabled value. The worker sends
+no second write and goes on to the power on. Any other pending BIOS change
+refuses the preparation.
+
+**A setting that never applies is tried again on every operation.** Each
+failure leaves the write pending, and the next install or burn-in adopts it,
+powers the server on and waits the full 10 minutes again. Nothing caps the
+retries; a person turns the setting on by hand, or stops sending operations
+to the Device.
+
+The worker finds the setting by what the BMC's BIOS attribute registry says
+about it, never by a vendor's attribute name. Exactly one attribute may
+describe itself as IPv4 HTTP boot support. It must be writable, not hidden
+and not greyed out, by its own flags and by the registry's dependencies on
+other attributes' current values, and have exactly an enabled and a disabled
+value. On the CX171-S4056 that is `NWSK006`, which `NWSK000` (the network
+stack) hides when it is `Disabled`.
+
+**The setting is left on.** Like the root, it is a capability the next
+install uses. The `Succeeded` message names it, with its old and new value,
+for example `Fleet turned on the firmware's IPv4 HTTP boot setting "IPv4
+HTTP Support" (NWSK006), from NWSK006Disabled to NWSK006Enabled, and left it
+on; it powered the server on once with no boot override for its firmware to
+apply the setting, and off again, before the install`. A failure message
+names the same changes. The step names stay in the journal; the evidence
+lists only the install's steps.
+
+The firmware steps take up to 17 minutes 35 seconds at their bound for a
+server that is off with the root enrolled, and 25 minutes 30 seconds for one
+that is on with no root, counting preparing the server. The worker refuses,
+before it sends anything, an operation whose deadline does not leave that
+and the 10 minutes of fetch window when it starts: at most about 36 of the
+60 minutes, so a staff install started inside its 2-minute start window
+fits. The power on is expected to take about 6 minutes, which leaves the
+image write about 40 minutes.
+
+A BMC that lists no boot options, as the lab BMC does, lists more than the
+read's bounds of 64 options over 8 pages, or reports no UEFI device paths,
+is not prepared: the install runs as before.
+
+**An interrupted preparation needs no person.** Nothing arms a boot
+override, so a site restart or a newer operation leaves at most a server
+that is on, with the write pending or applied. The next install or burn-in
+adopts a pending write, powers a running server off the normal way, and
+powers it on again only if the boot options and the BIOS still show it
+needs to. A resumed worker reads the boot settings again before its first
+power change, and stops, sending nothing, if they are not the ones the plan
+read, as when a person has booted the server into firmware setup.
+
+### Preparing the server
+
+The worker prepares the server itself, inside the open window and before the
+arm. Both steps are journaled only when they change something, and the
+evidence then lists them after `install-window`, so it shows that the worker
+enrolled the root or powered the server off.
+
+The fetch window is 20 minutes from the open, the longest the endpoint
+allows, so it also spans the prepare steps. A server that takes the full
+2-minute graceful wait and a forced power off leaves about 17 minutes of it.
+
+The worker refuses, before it sends anything, an operation whose deadline
+would leave less than 10 minutes of the fetch window once the server is
+ready. Those 10 minutes are for the server's power-on self test and for
+firmware, the loader and the installer to fetch what they boot. The time to
+get ready is taken at its bound: every wait the prepare steps allow, plus
+each BMC call at its 30-second timeout. That is nothing for a server that is
+off with the root enrolled, and just under 8 minutes for a running server
+with no root on a BMC that offers both a graceful shutdown and a forced
+power off. So an install needs between 10 and 18 minutes left before its
+deadline when it starts, and one that has less is refused before the server
+is enrolled or powered off.
+
+- **The boot root.** The worker posts the root to the System's
+  `Boot.Certificates` as `{"CertificateString": <PEM>, "CertificateType":
+  "PEM"}`. If the BMC answers 400 with `PropertyMissing` for
+  `#/Oem/Ami/OwnerGuid`, in its error code or its extended information and
+  from any version of the Base registry, the worker posts once more with
+  `Oem.Ami.OwnerGuid` set to Fleet's owner GUID,
+  `BD3E4FBD-506A-4E41-9DB1-1E20ED75F321` (`redfish.BootCertificateOwner`). No
+  other refusal is retried. A root already present is left alone. The
+  evidence names which POST the BMC took: `install-enroll-root`,
+  `install-enroll-root owner-guid`, or `install-enroll-root
+  owner-guid-unknown` when a resumed worker found the root enrolled by a POST
+  whose answer was lost.
+- **Reading `Boot.Certificates`.** The worker follows the collection's
+  `Members@odata.nextLink` pages, up to 8 pages and 64 members. A member that
+  is not exactly one PEM certificate, as a vendor bundle may be, is skipped:
+  it never matches the root. A member that cannot be read, or a collection
+  past those bounds, fails the read and refuses the install, so the worker
+  never posts a root the read did not reach. **Hazard:** a BMC that stores the
+  root in a form the read skips, such as a bundle, hides it. The enrollment's
+  read back then fails that install, and each later install posts the root
+  again.
+- **Power.** A powered-on server is powered off, which stops whatever it
+  runs. The install overwrites its disk anyway. A `GracefulShutdown` the BMC
+  refuses with a 4xx, or no longer offers, is followed by `ForceOff` at
+  once. One that fails any other way, a 5xx or a lost response, may have
+  been taken, so the worker waits the same 2 minutes for the server to go off
+  before it forces it.
+
+**Neither is undone.** The enrolled root stays in `Boot.Certificates` after
+the install, whatever its outcome, and a server the worker powered off stays
+off after a failure. Remove the root by hand to withdraw firmware's trust in
+the boot endpoint.
+
+**Observed on real hardware, once.** On one MSI CX171-S4056, whose BMC
+answers as `AMI MegaRAC Redfish Service`:
+
+- A certificate POST with the standard body was answered 400 with code
+  `Base.1.12.PropertyMissing` for `#/Oem/Ami/OwnerGuid`. The exact body is
+  the fixture `internal/redfish/testdata/ami-owner-guid-missing.json`, which
+  the unit fakes return. The lab BMC image carries a copy,
+  `hack/redfish-lab/ami-owner-guid-missing.json`, which its
+  `require-owner-guid` fault returns; a Go unit test fails when the two files
+  differ.
+- The same POST with an owner GUID was answered 201, with `Location`
+  `/redfish/v1/Systems/Self/Boot/Certificates/2` and a body that carries the
+  PEM, `CertificateType` `PEM` and `Oem.Ami.OwnerGuid` echoing the GUID in
+  upper case.
+- The collection held one vendor certificate, one PEM certificate with its
+  own `Oem.Ami.OwnerGuid`. The collection has `Members` and
+  `Members@odata.count`, and no `Actions`.
+
+Nothing else here has been observed on real hardware: not the power off, the
+arm, the boot, the delayed listing the read back allows for, or an install.
+
+Before the arm and before each power on, the worker reads the window again.
+It sends nothing if the window is gone, closed, on another endpoint instance
+than the one the arm journaled, or already holds a first-boot report.
+
+### Refused before anything is sent
+
+The site refuses the install, and the installation ends `Failed` with the
+reason, when any of the conditions below holds. Every one of them is refused
+before the site changes anything on the server. They differ in how far the
+site got toward the BMC. [Refused after the first
+write](#refused-after-the-first-write) lists the refusals that are not.
+
+Before the site reads a credential or opens a connection:
+
+- the site is not configured for HTTPS install;
+- the admitted snapshot lacks the Device's BMC
+  endpoint, system UUID, Redfish System ID or the BMC TLS key discovery
+  recorded. The message names the missing one.
+
+After the site read the Device's credential, and before it opens a
+connection:
+
+- the Device has no credential entry in `fleet-site-bmc`, or the approved
+  key there differs from the recorded key.
+
+After the site connected to the BMC. The site has by then verified the
+BMC's key, authenticated with the Device's credential and read the service
+root and the System. It has sent no write:
+
+- the BMC presents another key, in which case no credential was sent, cannot
+  be read, or reports another system UUID;
+- the installation is not a staff (`serviceRequest`) install;
+- the spec is not network boot only, names a boot network, names a sealed
+  payload in `spec.bootstrap`, lists a firmware mode other than `UEFI`, or
+  names other than one target disk by serial and one pinned `https` OS
+  download;
+- the spec names a bootstrap Secret, and the site holds no payload for it or
+  one that does not match the digest custody recorded (`InputMismatch`);
+- the image digest is not the installer digest the site expects, which is
+  its build's. The message names both: `the installation names installer
+  sha256:… and this site's build boots sha256:…`;
+- the BMC reports no power state, or the server is powered on and the BMC
+  offers neither `GracefulShutdown` nor `ForceOff`;
+- a boot override or an HTTP boot URI is already pending. That includes a
+  `BiosSetup` target in any state, armed or already consumed by a boot into
+  firmware setup: clear it by hand by setting `BootSourceOverrideEnabled` to
+  `Disabled` and `BootSourceOverrideTarget` to `None`, with the `If-Match` of
+  a fresh read of the System;
+- the system cannot be armed in UEFI mode or does not offer `UefiHttp`. The
+  BMC's `BootSourceOverrideMode` is the override's mode: `Legacy` refuses,
+  `UEFI` passes, and no mode passes only when the BMC lists `UEFI` in
+  `BootSourceOverrideMode@Redfish.AllowableValues`. The arm must still read
+  back `UEFI`, and the restore reads back cleared with `UEFI` or no mode;
+- Secure Boot is on. The worker does not turn it off: that takes a boot of
+  its own;
+- `Boot.Certificates` is absent, cannot be read, or holds more than the
+  read's bounds;
+- the site's boot root is not one PEM certificate with the configured
+  fingerprint;
+- the firmware needs preparing and the worker cannot do it. The message
+  names the setting, or says why there is none, and asks for it to be turned
+  on in the BIOS setup by hand. That is when the BMC serves no BIOS settings
+  object or attribute registry; the registry describes no HTTP boot setting,
+  or more than one; the setting is read-only, hidden or greyed out, also
+  through another setting such as the network stack; its values do not
+  plainly mean enabled and disabled; another BIOS change is pending; or the
+  BMC offers no `ForceOff`;
+- the operation's deadline leaves too little time to prepare the firmware and
+  then boot;
+- the boot endpoint is unreachable, fails TLS verification, or serves another
+  loader than the site's build expects. The last is what a run meets while
+  the endpoint and the site are on [different builds](#following-a-build);
+- the window request does not validate, or the operation's deadline would
+  leave less than 10 minutes of the fetch window once the server is ready;
+- the boot endpoint refuses the window (`MediaWindowRefused`). Its 409
+  covers a live window that already holds the Device or one of its boot
+  MACs and an endpoint with no room, and its 501 an endpoint with installs
+  off. A 409 for an installer it does not serve is named on its own: `the
+  boot endpoint serves another installer than this site's build expects`. A running server with no root
+  enrolled has by then been sent no enrollment and no reset;
+- the worker starts more than 2 minutes, the install's start window, after
+  admission with nothing journaled (`Stale`).
+
+A worker that resumes before the arm reads the server again and applies the
+same checks before it writes: power, the boot override, Secure Boot,
+`Boot.Certificates` and the endpoint's loader. It also refuses boot settings
+that no longer match the ones it recorded.
+
+### Refused after the first write
+
+These refusals come after the window is open, and may come after the worker
+enrolled the root or powered the server off. The site closes the window. It
+does not undo the enrollment or the power off, and the `Failed` message ends
+by naming what the worker did, for example "the worker powered the server off
+and enrolled the boot root before failing, and that is not undone". A step
+whose outcome the worker could not see is named as "may have".
+
+- the BMC answers the worker's own POST of the boot root with a 4xx other
+  than the missing AMI owner GUID, or stopped offering `Boot.Certificates`
+  after the read. Nothing was enrolled, and the message says so; enroll the
+  root by hand;
+- the boot settings changed or the server powered on between the read and
+  the arm. The arm was not sent;
+- the BMC reports no ETag, or refuses the conditional arm although nothing
+  changed, as a BMC with a weak ETag does. The arm was not sent or applied
+  nothing.
+
+A failure while the worker prepares the firmware, before the window opens,
+reads the power of a server the preparation powered on and forces it off if
+it reads on. The message says whether it read off, was powered off again,
+or could not be read and may still be on. A server the worker did not power
+on is left as it is. The setting and the root are not undone. The message
+names the setting, what the worker did and what it may have done, for
+example that it may have turned the setting on when the BMC's answer to the
+write was lost. A BMC that refuses the write with a 4xx changed nothing, and
+the message says so. A worker superseded by a newer operation for the Device
+sends nothing more, and the next install or burn-in powers the server off
+the normal way if it is still on. **A worker stopped from outside, by a site
+shutdown or a newer operation, skips this undo**: a server it powered on may
+stay on, with its OS running, until the next operation for the Device powers
+it off. Only a passed deadline runs it.
+
+**The undo cannot tell who powered the server on.** Once the worker has
+powered the server off after the setting applied, a person may power it on
+again. If a later read or step then fails, the undo reads the server on and
+forces it off. The message says the server read on after the worker had
+powered it off and may have been powered on by a person.
+
+A resumed worker that finds the power on journaled but not shown sent counts
+it sent only while the server reads on with the boot settings the plan read.
+Otherwise it fails, sends nothing, and says it may have powered the server
+on.
+
+A firmware preparation that succeeded and an install that then fails for
+another reason, such as a window the endpoint refuses, leaves the setting on
+and the server off.
+
+### Failure, undo and restart
+
+On any failure after the window opens, the site closes the window. If it
+armed the override and the restore is not done, it sends the restore again,
+which clears the override only if the settings are still the ones it set. A URI the BMC stored with a different
+case or an explicit default port still counts as its own. If the override or
+the window cannot be shown cleared and closed, the `Failed` message says so.
+
+**The undo changes power in one case only.** When the fetch window ends with
+nothing having fetched the installer's config, and the worker powered the
+server on, it powers it off again, as it was before the install:
+`GracefulShutdown` with the 2-minute wait, then `ForceOff`. It leaves the
+power alone when the server was on before the install, since the install
+powered it off and firmware may have booted the old OS, and when a newer
+operation holds the Device. Just before the power off it reads the window
+again, and leaves the power alone if the config was fetched or the installer
+reported after all, or if the window cannot be read. The message says which.
+Every other failure leaves power as it is.
+
+A failure while the worker prepares the server closes the window, which is
+already open, and clears no override, since nothing is armed. It does not
+change power and does not remove the root. The install fails as unproven
+when the enrollment's answer is lost, when the BMC accepts the root but no
+read within 10 seconds shows it, or when the server cannot be shown powered
+off. The message says which, and what the worker did or may have done to the
+server. An enrollment that was never sent is reported as not sent, never as
+an unknown outcome. Only the answer to the POST itself counts as a refusal:
+when a resumed worker's read of `Boot.Certificates` is refused, with a 401,
+403, 404 or 429, the earlier POST's outcome is still unknown, and the message
+says the worker may have enrolled the root.
+
+The worker fails when:
+
+- the installer reports `failed:<code>`;
+- the fetch window, 20 minutes, ends with no installer running. The message
+  says whether the config was consumed by a transfer that failed, and
+  otherwise how far the boot got: firmware fetched the loader and nothing
+  fetched the config; the BMC still holds the one-time override, so firmware
+  never took it, as when HTTP boot is off in its BIOS settings; or firmware
+  took the override and no request for the loader reached the endpoint, as
+  when it refuses the endpoint's certificate or cannot reach it. The endpoint
+  records requests, not TLS handshakes, so it cannot tell those two apart;
+- the endpoint takes a first-boot report before the disk boot;
+- the window closes;
+- the endpoint restarts and loses the window;
+- the server stays off without `written`;
+- the report does not match;
+- the deadline passes, 60 minutes for a staff install.
+
+Once the first-boot report is verified, the install succeeds. If the window
+then will not close after three tries, the evidence records
+`install-close failed; the window expires on its own` and the install still
+succeeds.
+
+The worker does not compare the endpoint's clock with the site's to order the
+report after the disk boot. A report taken before the disk power on fails the
+window check the site makes just before sending it. The endpoint's report
+time must fall within the 60-minute report deadline, with 1 minute of clock
+skew allowed, the same skew custody allows. A report stamped later fails with
+"the first-boot report was received after the report window's deadline".
+
+A worker that resumes in the same site process, after it was stopped and
+before the arm, does not repeat the enrollment: it reads `Boot.Certificates`
+and goes on only if the root is there. It does send the power off again. If
+the server reads off it sends no reset; if the server still reads on it
+sends `GracefulShutdown`, and `ForceOff` after the wait, a second time.
+
+The site store lives in memory. After a site restart the journal is gone:
+
+- If the handoff already carries this assignment's result, the site adopts
+  it and runs nothing.
+- If the endpoint still holds the operation's window, the rerun ends
+  unproven. An earlier process may have begun the install. The rerun closes
+  the window and clears an override that is still the install's, and never
+  powers the server on.
+- If neither survives, a start more than 2 minutes after admission is
+  refused as `Stale`.
+- A rerun that finds a firmware preparation cut short goes on as in
+  [Preparing the firmware](#preparing-the-firmware).
+
+One case remains. If the site and the endpoint both restart inside the
+2-minute start window, after the installer finished and the restore ran, the
+rerun finds a server that looks untouched and installs again. This is not
+expected on real hardware, where writing the image takes longer than 2
+minutes. A site store that survives a restart would close it.
+
+The site Deployment uses `Recreate`, so any change to it restarts the site
+and drops its journal. A site that follows a branch is rolled by every
+build of it, with nothing that holds the roll back for a running install:
+see [a build published during an operation](#a-build-published-during-an-operation).
+
+### Installer failure codes
+
+The installer posts one code with `failed`, and the `Failed` message reads
+`the installer failed before writing the disk: <code>`. The full error,
+which may hold URLs, is printed only on the server's console. The codes
+for the image download:
+
+| Code | What failed | Where to look |
+| --- | --- | --- |
+| `image-dns-no-resolver` | The image host is a name and the boot DHCP lease carried no DNS servers, so `/etc/resolv.conf` is empty. Refused before any request | The boot network's DHCP options |
+| `image-dns-failed` | A resolver was configured and it said the name does not exist, or the lookup kept failing | Outbound DNS from the boot network |
+| `image-connect-failed` | No TCP connection to the image host or a redirect target, on any attempt | Outbound HTTPS from the boot network |
+| `image-tls-failed` | The TLS handshake failed, including a certificate the system CA bundle does not trust or that is not yet or no longer valid | The server's clock, an intercepting proxy, or the mirror's certificate |
+| `image-redirect-refused` | A redirect to a non-https URL, or more than 5 | The image URL |
+| `image-request-failed` | The connection was made and dropped, or sent no answer headers for 60 seconds, on the last attempt | The mirror, or a middlebox on the path |
+| `image-http-status` | The mirror answered something other than 200 or 206. A 408, 429 or 5xx was retried first | The image URL |
+| `image-body-cut-first-quarter`, `-second-`, `-third-`, `-fourth-quarter` | The body was cut short, or sent nothing for 60 seconds, and the last attempt was cut too; the quarter is how far the furthest attempt got | The path to the mirror, or a middlebox that cuts long transfers |
+| `image-source-changed` | A resume came back as another object: another length, another `ETag` or `Last-Modified`, or a range not asked for | The mirror replaced the image mid-download |
+| `image-stage-failed` | The image could not be written to, or read back from, its RAM staging file | The installer's console |
+| `image-digest-mismatch` | The whole staged image is not the pinned SHA-256 | The image reference |
+| `image-size-unknown`, `image-too-large`, `insufficient-memory` | Unchanged | |
+| `dhcp-lease-lost` | The boot NIC's lease was lost or renewed to another address, before the write | The DHCP server or relay's renewals |
+
+Up to 8 image requests go out in all, first tries and resumes together, 2,
+4, 8, 16 and then 30 seconds apart, inside the image client's 30-minute
+budget, which an uninterrupted download had before. A request whose lookup
+fails for a temporary reason, that cannot connect, that gets no answer
+headers within 60 seconds or is dropped before them, or that is answered
+408, 429 or 5xx, is tried again. A name the resolver says does not exist,
+a certificate failure, a refused redirect, another 4xx and a missing
+resolver fail at once. When attempts or time run out, a body
+that was cut last reports its quarter, and any other last failure reports
+its own code.
+
+A body cut short, or silent for 60 seconds, is resumed with a `Range`
+request, sent to the URL the first request ended at after its redirects, so
+it reaches the server whose validators were kept. A resume names the strong
+`ETag`, or a `Last-Modified` that counts as strong, of the last whole-image
+answer in `If-Range`. A `206` is taken only for exactly the remaining bytes
+of the same length; a `200`, from a server that ignores the range or whose
+object changed, restarts from the first byte at the same length. Only the
+size and SHA-256 of the whole staged file decide whether it is kept.
+
+The first lease loss is final. A lease that lapses and is bound again to
+the same address still fails the install with `dhcp-lease-lost`, since the
+DHCP server may have handed the address to another host in the gap, and
+the installer keeps using it until it has posted the failure.
+
+**Known limit.** At its bound the download ends 30 minutes after it
+starts, which leaves about 20 minutes of the 60-minute deadline for the
+write, the read-back and the first boot.
+
+Each code passes the status contract's `[a-z-]{1,32}` check, which is the
+only check the endpoint and the site make, so an older endpoint or site
+passes a new code through unchanged. The site already refuses an installer
+whose digest is not the one its build was published with.
+
+## Configuring a site
+
+A hardware site with none of the settings below runs exactly as before and
+offers no install. All of them are optional objects in the Deployment.
+
+| Object | Key | Content |
+| --- | --- | --- |
+| ConfigMap `fleet-site-https-boot` (`envFrom`) | `FLEET_HTTPS_BOOT_URL` | The loader URL the BMC is armed with, e.g. `https://35.236.220.152/boot/v1/ipxe.efi` |
+| | `FLEET_HTTPS_BOOT_ROOT_FILE` | `/etc/fleet-https-boot/root.pem` |
+| | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://35.236.220.152:443` |
+| | `FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE` | `/var/run/fleet/https-boot/token` |
+| ConfigMap `fleet-site-https-boot-root` | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
+| Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
+| ConfigMap `fleet-site-delivery` | `methods` | `[{"method":"NetworkBoot"}]` |
+
+The four `FLEET_HTTPS_*` keys are all or none. A partial set stops the site at
+start and names the missing keys. None of them is a digest: a published site
+image carries the digests of the loader and the installer its own publish
+run built, and expects the endpoint to serve those. See
+[Following a build](#following-a-build).
+
+Two more keys are optional and belong in no published deployment:
+
+| Key | Content |
+| --- | --- |
+| `FLEET_HTTPS_BOOT_LOADER_DIGEST` | `sha256:<loader>` |
+| `FLEET_HTTPS_INSTALL_INSTALLER_DIGEST` | `sha256:<installer SHA256SUMS>` |
+
+A site image built without digests, as a release build, a local build and
+the simulated acceptance's are, takes both from these keys. Without them it
+still starts and runs power operations, and refuses every install and
+burn-in before it reads a credential, with `this site's image carries no
+boot digests and FLEET_HTTPS_BOOT_LOADER_DIGEST and
+FLEET_HTTPS_INSTALL_INSTALLER_DIGEST are not set, so the site runs no HTTPS
+install and no burn-in; …`. An empty digest is never compared with what the
+endpoint serves. On a published image each key is an assertion. One that names the build's digest
+changes nothing. One that names another, as a value left from an earlier
+build does, does not stop the site: it keeps running power operations and
+refuses every install and burn-in before it reads a credential, with
+`this site's FLEET_HTTPS_INSTALL_INSTALLER_DIGEST asserts sha256:…, and its
+build was published with sha256:…; remove the setting, which a published
+site no longer needs`.
+
+A hardware site also refuses
+`FLEET_HTTPS_BOOT_DEVICE`, `FLEET_HTTPS_BOOT_SOURCE` and
+`FLEET_HTTPS_BOOT_TRUST`, which belong to the
+[diagnostic](https-boot-diagnostic.md), so a site that still sets any of them
+no longer starts. `envFrom` turns every key of `fleet-site-https-boot` into
+a variable, so that ConfigMap holds the four settings and nothing else. The
+site reads the root and the token once at start. Both come from optional
+volumes, so a file that is not there does not stop the site: it runs power
+operations and refuses every install and burn-in before it reads a
+credential, with `this site's evidence token is unreadable, so the site
+runs no HTTPS install and no burn-in: FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE
+names a file that cannot be read; create key token in Secret
+fleet-site-https-boot-token and restart the site`, or the same for
+`FLEET_HTTPS_BOOT_ROOT_FILE`, key `root.pem` and ConfigMap
+`fleet-site-https-boot-root`. The site reads the file again only at its next
+start. A token or root that is there and malformed stops the site at start,
+as a malformed URL does.
+
+The site needs nothing that describes the server. It takes the BMC
+endpoint, the Redfish System, the system UUID and the BMC key from the
+admitted snapshot, which the coordinator fills from the Device and its
+discovery; see
+[the snapshot target](site-execution.md#the-snapshot-target).
+The server needs one credential entry, its three keys in the Secret
+`fleet-site-bmc`, and no SSH endpoint or host key. A site with no route of
+its own to the BMC network sets [one proxy](site-execution.md#reaching-bmcs)
+for all of its BMCs.
+
+A site with the settings above installs any Device whose snapshot names its
+BMC, once staff create the installation, and never names the address the
+server connects from. The site takes no enrollment file: one started with
+the removed `--config-file` flag stops and names the flag; see
+[removed configuration](site-execution.md#removed-configuration).
+
+Before the first install on a server, turn Secure Boot off. The worker
+enrolls the boot root and powers the server off
+[itself](#preparing-the-server).
+
+The boot network must give the installer what a download needs. Its DHCP
+must hand out DNS servers when the image URL names a host, and keep
+renewing the lease for the length of an install; the installer keeps its
+first address and fails with `dhcp-lease-lost` if the lease goes. The site
+must let the boot network send DNS and outbound HTTPS to the image host and
+to every host it redirects to. See
+[installer failure codes](#installer-failure-codes).
+
+## The boot endpoint
+
+`fleet-boot-https` takes no source address. `-allow` and `-evidence-allow`
+are removed, and it refuses to start with either.
+
+| Flag | Variable | Content |
+| --- | --- | --- |
+| `-boot-address` | `FLEET_BOOT_ADDRESS` | The IPv4 address firmware is armed with |
+| `-max-windows` | `FLEET_BOOT_MAX_WINDOWS` | The most windows, install and burn-in together, live at once: 1 to 64, 4 by default |
+| `-installer-dir` | `FLEET_BOOT_INSTALLER_DIR` | The installer files, `/boot/installer` by default. Installs are off when the default directory is absent and was not named, or when the flag is empty |
+| `-burnin-dir` | `FLEET_BOOT_BURNIN_DIR` | The burn-in image, `/boot/burnin` by default. Burn-in windows are refused when the default directory is absent and was not named, or when the flag is empty. See the [burn-in contract](../development/https-burnin-contract.md) |
+| `-loader-digest` | `FLEET_BOOT_LOADER_DIGEST` | Optional assertion, `sha256:<hex>`. The endpoint refuses to start when it names another digest than the loader has |
+| `-installer-digest` | `FLEET_BOOT_INSTALLER_DIGEST` | The same for the installer's `SHA256SUMS` |
+| `-burnin-digest` | `FLEET_BOOT_BURNIN_DIGEST` | The same for the burn-in image's `SHA256SUMS` |
+| `-loader` | | The loader file |
+| `-root` | | The PEM root built into the loader |
+| `-tls-cert`, `-tls-key` | | The serving pair, which must chain to the root and name the boot address |
+| `-listen`, `-evidence-listen` | | The public boot listener and the evidence listener |
+| `-evidence-token-file` | | The evidence bearer token |
+| `-health-file`, `-health-interval` | | The serving certificate's health, for the readiness probe |
+
+Each variable is the default of its flag. An unset or empty variable leaves
+the flag's own default, and a flag on the command line wins over its
+variable. A malformed value refuses the start and names what set it, such as
+`FLEET_BOOT_MAX_WINDOWS must be 1 to 64`. A directory named by a variable
+counts as named: it must be absolute and hold its image, and a start it
+stops says which setting named it, such as `FLEET_BOOT_INSTALLER_DIR names
+/boot/installer: httpsboot: the installer SHA256SUMS is unreadable`.
+
+The endpoint is told no digest. It hashes the loader, and the `SHA256SUMS`
+of the installer and of the burn-in image, checks every file against the
+`SHA256SUMS` that lists it, and names the three digests in its `serving`
+event:
+
+```json
+{"bootAddress":"203.0.113.10","burnInSHA256SUMS":"sha256:<hex>","event":"serving","installerSHA256SUMS":"sha256:<hex>","instance":"<id>","loaderSHA256":"sha256:<hex>","maxWindows":"4","notAfter":"2027-03-01T00:00:00Z","rootSHA256":"<hex>"}
+```
+
+A directory that is named, or whose digest is asserted, must hold its
+image: the endpoint refuses to start otherwise.
+
+The public port answers any address. The loader is public, and a source with
+no window gets 404 on every install route. The site worker may use either
+listener: the evidence and window routes are served on both, behind the
+bearer token.
+
+What protects an install, now that no address is configured:
+
+- **The window.** Install routes answer only while a staff installation's
+  window is open: one per Device, at most `-max-windows` live, a 20 minute
+  fetch window, and no two live windows share a MAC.
+- **The boot secret.** The endpoint mints 256 random bits for each window
+  and returns them to the worker, which arms the BMC with the window's own
+  loader URL:
+
+  ```text
+  https://<boot address>/boot/v1/b/<boot secret>/ipxe.efi
+  ```
+
+  Fetching that URL is the only request that pins a window to a source
+  address. The secret is never logged; the journal, the result evidence and
+  the BMC audit show the URL with `[redacted]` in its place, plus the
+  secret's SHA-256.
+- **The pin.** Every later request for the window, and the first-boot
+  report, must come from the pinned address. Anything else is answered 404,
+  as an unknown path is. The pinned address is in the window status, the
+  endpoint's `window-pinned` event and the result's `firstBoot.from`.
+- **The MAC list and the capability.** The next script is served only to
+  the pinned source, for a MAC the window names. It carries a 256-bit
+  capability, and the kernel, the initrd, the single-use config and the
+  installer status need it.
+- **The report token.** The first-boot report must carry the token the
+  config delivered, compared in constant time.
+- **The installer's system-UUID check.** The installer writes nothing unless
+  the machine's DMI UUID is the admitted one.
+- **The evidence bearer token.** Opening, reading and closing windows needs
+  it. A request without it gets 401 whether or not the window exists.
+- **The pinned installer and loader digests**, and TLS to a certificate
+  that chains to the root built into the loader.
+
+A caller on the internet who knows a boot MAC, and does not hold the boot
+secret, gets 404 on every install route, pins nothing, receives no
+capability, config or report token, and cannot stop the real server's
+install. The [contract](../development/https-install-contract.md#what-a-caller-without-the-secret-can-do)
+has the full account.
+
+**Nothing in front of the boot port may rewrite the client address.** The
+pin is the source address the endpoint sees. Behind a load balancer or NAT
+that substitutes its own address (SNAT), every caller looks like one
+source: once a server pins its window, anything else arriving through that
+translator is treated as the pinned server, and `firstBoot.from` on every
+result names the translator instead of the server. Expose the boot port
+with the client address preserved, for example a pass-through load balancer
+or a Service with `externalTrafficPolicy: Local`, and check that
+`firstBoot.from` on a first result is the server's own egress address.
+
+Upgrade the endpoint and the site workers together. A worker and an
+endpoint on different sides of this change refuse each other at the window
+step with "the install window was requested and its outcome is unknown",
+before anything is sent to a BMC.
+
+### Deploying the endpoint
+
+The bundle path `boot-https` (`config/boot-https`) is the endpoint's
+workload: one Deployment in the namespace `fleet-boot-https`. The publish
+run stamps its image by tag and digest. The Deployment passes no argument.
+It sets every `FLEET_BOOT_` variable in the table above on the container,
+each at the endpoint's default, so an environment changes a setting with a
+patch that names the variable:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-boot-https
+  namespace: fleet-boot-https
+spec:
+  template:
+    spec:
+      containers:
+        - name: fleet-boot-https
+          env:
+            - name: FLEET_BOOT_MAX_WINDOWS
+              value: "1"
+```
+
+The Deployment names both image directories, so an image that lacks the
+installer or the burn-in image refuses to start, where the endpoint would
+otherwise start, report Ready and serve only the loader. It asserts no
+digest.
+
+The bundle carries the workload and nothing that names an environment. The
+environment supplies the rest:
+
+| The environment supplies | Content |
+| --- | --- |
+| Namespace `fleet-boot-https` | Created before the bundle path is applied |
+| ConfigMap `fleet-boot-https`, key `boot-address` | The IPv4 address firmware is armed with |
+| Secret `fleet-boot-https-serving`, keys `tls.crt` and `tls.key` | A leaf for the boot address that chains to the boot root the image was built with |
+| Secret `fleet-boot-https-evidence-token`, key `token` | The bearer token site workers present |
+| A load balancer in front of port `boot` | It must keep the client address; see above |
+| NetworkPolicy, the certificate's issuer, a PodDisruptionBudget, node placement | The environment's choices |
+| Patches to the replica count or to a `FLEET_BOOT_` variable such as `FLEET_BOOT_MAX_WINDOWS` | Only if the environment needs them |
+
+The Pod does not start until the ConfigMap and both Secrets exist. The
+endpoint keeps its windows in memory, so the Deployment runs one replica
+with the `Recreate` strategy: a second replica behind the same address
+would answer for windows it never opened.
+`hack/validate-boot-https-render.sh` checks the render.
+
+The boot image is published from branch pushes only, so this path is
+supported only from a bundle a branch push published. A bundle published
+for a release or a tag, or from a branch that does not commit the boot
+root, names a boot image tag that was never published: the
+Pod stays in `ImagePullBackOff` and nothing is served. That bundle's site
+image carries no digests, so a site running it refuses every install and
+burn-in as described under [Configuring a site](#configuring-a-site).
+
+## Following a build
+
+Nothing is filled in by hand when Fleet is built. One publish run builds
+the boot image, reads the digests of what that image serves, builds the
+site image with them, and publishes one bundle that names both images:
+
+| Step of the publish run | Result |
+| --- | --- |
+| Build and push the boot image | The loader, the installer and the burn-in image, each with its `SHA256SUMS` |
+| `hack/boot-https/published-digests` | Resolves the pushed tag to the image's digest once, reads every platform by that digest, checks each file against its `SHA256SUMS`, and prints the three digests. Platforms that differ fail the run |
+| Build and push the site image | The three digests are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
+| Publish the bundle | `boot-https` names the boot image by tag and the digest the three were read from; `site/hardware` names the site image by its tag |
+
+The site's digests are fixed when its image is built. A site never asks the
+endpoint what it should expect: it fetches the loader the endpoint serves
+and compares it with its own digest, and it names its own installer digest
+when it opens a window. An endpoint that runs any other image than the one
+the site's build was published with is refused.
+
+The reusable bundle workflow stamps image tags and nothing else, and checks
+the repository out itself, so a value computed by another job cannot reach
+the bundle's files. The site image is the one thing the bundle already pins
+per build, which is why the digests travel in it.
+
+To read a build's digests, for an installation's `spec.image.digest`:
+
+```sh
+go run ./hack/commissioning-request boot-digests --site-image ghcr.io/datum-cloud/fleet-site-runtime:<bundle tag>
+```
+
+The tag is resolved to a digest once and the labels are read by that
+digest. The tool prints which image it read on standard error, and
+`siteImage` in its output:
+
+```json
+{
+  "siteImage": "ghcr.io/datum-cloud/fleet-site-runtime@sha256:<hex>",
+  "loader": "sha256:<hex>",
+  "installer": "sha256:<hex>",
+  "burnIn": "sha256:<hex>"
+}
+```
+
+### While the endpoint and the site roll
+
+The endpoint and the sites follow the same bundle from different clusters,
+so for a while one side runs the build before. A digest moves only when its
+file does, so most builds change nothing here. When one does, a run during
+the skew is refused before the first write to the BMC, and the next run
+passes once both sides run one build. Nothing is reset in between.
+
+| What differs | Refused with |
+| --- | --- |
+| The loader | `TargetUnsupported`: `the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create a staff installation again once both run the same build` |
+| The installer the endpoint serves | `MediaWindowRefused`: `the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create the installation again once both run the same build` |
+| The installer the installation names | `TargetUnsupported`: `the installation names installer sha256:… and this site's build boots sha256:…; name the installer of the build the site runs, or create the installation again once the site runs the build it was written for` |
+| The burn-in image a plan pins | `MediaWindowRefused`: `the site's boot endpoint serves another burn-in image than the plan pins; …` |
+
+An endpoint from before this change answers a plain 409 for an installer it
+does not serve, and the site then gives the older message that lists every
+cause of a 409.
+
+### A build published during an operation
+
+Every build of the followed branch rolls the endpoint and every site that
+follows it, whether or not a digest moved: the bundle names a new image for
+each. Both Deployments use `Recreate`, the endpoint keeps its windows in
+memory and the site keeps its journal in memory, and nothing holds a roll
+back while an install or a burn-in runs. A build published during an
+operation ends that operation. Start one when no publish run of the
+followed branch is in progress.
+
+How it ends depends on which side rolled when the site next looks. Each
+ends `Failed`, and never as a pass or a failed burn-in:
+
+| What rolled | An install ends | A burn-in ends |
+| --- | --- | --- |
+| The endpoint, with the site still running | `StepFailed`: `the boot endpoint restarted or lost the install window; the install's outcome is unknown`. The site clears its boot override and does not change power | `StepFailed`: `the boot endpoint restarted or lost the burn-in window; the burn-in's outcome is unknown; the boot override was cleared, the burn-in window was closed, the server was shown powered off` |
+| The site, with the endpoint still holding the window | `StepFailed`: `the boot endpoint already holds this operation's install window; the outcome is unknown`. The new site process closes the window, clears the override and does not change power | `StepFailed`: `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in`. The server is powered off, the override cleared and the window closed |
+| Both, before the new site process looks | `Stale`: `the worker started too long after admission`. Nothing is sent to the server | `Stale`, the same. Nothing is sent, and the image powers the server off by itself no later than the plan's duration plus 15 minutes after it started |
+
+After an install ends this way the server is left as it was: it may be on,
+and the installer may be running or may have written the disk. Create the
+installation again once the endpoint and the site run the new build. A new
+installation powers the server off and arms it again by itself. For a
+`Stale` end, first check on the BMC that no boot override is left.
+
+After a burn-in ends this way the capacity is not `Prepared`. Create the
+commissioning again once both sides run the new build, with a new plan if
+the build changed the burn-in image. For a `Stale` end, first check that
+the server is off, and power it off if it is still on after that time.
+
+A site process that starts within 2 minutes of admission, with both sides
+rolled, finds a server that looks untouched and starts the operation again,
+as [Failure, undo and restart](#failure-undo-and-restart) describes.
+
+### The endpoint client
+
+`newInstallEndpoint` in `cmd/fleet-multiplane/httpsinstall.go` builds the
+endpoint's evidence client from the `FLEET_HTTPS_BOOT_*` settings, pinned to
+the boot root and the boot address. An endpoint with installs off answers
+501, which the client maps to `ErrInstallsOff`; the worker refuses the
+install before any effect.
+
+## Tested offline
+
+```sh
+go test -race ./internal/site/redfishwork -run HTTPSInstall
+go test ./internal/site/... ./cmd/fleet-multiplane
+./hack/validate-hardware-site-render.sh
+```
+
+The worker tests drive a fake Redfish BMC and a fake boot endpoint. They
+cover:
+
+- a full success, proven by custody's evidence checks, including an
+  installer that reorders the boot entries and a BMC that serves its ETag
+  only as a header;
+- a refusal before effect for each precondition above, including a stale
+  ETag, a 412, a weak ETag, the server powered on before the arm and an
+  endpoint with installs off;
+- a server that is powered on and holds no boot root: the worker opens the
+  window, enrolls the root, with and without the AMI owner GUID retry, powers
+  the server off and installs, and the evidence names both steps and which
+  POST the BMC took;
+- a window the endpoint refuses for such a server, which sends the BMC no
+  enrollment, no reset and no PATCH;
+- a failed install after both writes, which leaves the root enrolled and the
+  server off, closes the window and names both writes in its message;
+- a BMC that refuses the root or offers no way to power off, a power-off
+  that never shows, an enrollment the read-back never shows or shows late,
+  an enrollment that was not sent, a restart after the enrollment was
+  journaled, and such a restart whose read of the collection is then
+  refused;
+- a `Boot.Certificates` collection of 64 members or 8 pages, which is read
+  whole, and one of 65 members or 9 pages, which is refused with nothing
+  enrolled;
+- an operation whose deadline leaves the fetch window one nanosecond short
+  of the minimum, which is refused with nothing sent, and one that leaves
+  exactly the minimum;
+- a resume before the first write onto a server that changed meanwhile,
+  which reads it again and refuses with nothing sent;
+- a resume after the power off was journaled: no reset to a server that reads
+  off, and the shutdown again to one that reads on;
+- a graceful shutdown the BMC fails with a 5xx, which still gets the graceful
+  wait, and one it refuses with a 4xx, which is forced off at once;
+- a rerun after a site restart, which ends unproven and undoes, and a late
+  fresh start, which is refused as stale;
+- a resume after an endpoint restart, which never re-arms or powers on;
+- a lost power-on response that is observed, and a power state reported
+  late;
+- a lost window-open response;
+- a first-boot report taken before the disk boot;
+- a BMC that normalises the stored URI;
+- failures with undo and no power change: an installer failure, the fetch
+  window passing with the config not received or consumed, the endpoint
+  restarting, each report mismatch and the deadline.
+
+The lab BMC's self-tests, BIOS and UEFI mode, run without the BMC image, and
+CI runs them:
+
+```sh
+./hack/redfish-lab/self-test.sh
+```
+
+## Simulated acceptance: `https-install`
+
+One staff `DeviceInstallation` installs the pinned Debian image on lab
+target A, a q35 OVMF machine with a target disk and a decoy disk, then the
+negatives run. Run it in CI or locally:
+
+```sh
+gh workflow run multiplane-acceptance.yml --ref <branch> -f mode=https-install
+task multiplane:https-install-acceptance
+```
+
+`run.sh --redfish --https-install` brings up the Redfish-mode topology with:
+
+- the cell site in hardware mode, from `config/site/redfish/https-install`;
+- the UEFI lab BMC and a site runtime with OVMF;
+- a provider identity, `install-staff`, that may create a
+  `DeviceInstallation`.
+
+Before the site is published, `hack/multiplane/https-install-prepare.sh`
+builds this run's lab root, endpoint, loader and installer. It also creates
+the site's BMC credentials, install settings and
+evidence token in the cell. The site holds nothing that describes target A: it
+takes the lab BMC's endpoint, System and key from the admitted snapshot, and
+the endpoint learns the address target A connects from. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
+negatives; it defaults to all five. A failed phase writes the lab's logs to
+`evidence/https-install`, with long tokens masked in the printed tails.
+
+| Phase | Proves |
+| --- | --- |
+| `unprepared` | Sets up the server nobody prepared: target A powered on, no certificate in `Boot.Certificates`, and a BMC that refuses a certificate without an AMI owner GUID |
+| `install`, `verify` | `Succeeded` only from the report; `firstBoot.rootDiskSerial` is the target; the decoy's digest is unchanged; the override is cleared; no window record left. The BMC audit shows one refused enrollment then one with the owner GUID, and one `ForceOff` then two power-ons; the evidence begins with `install-window`, `install-enroll-root owner-guid`, `install-power-off` and `install-arm`; the root is in `Boot.Certificates` afterwards. The installed root's seed, read with `debugfs`: `meta-data` names the host after the Device, the datasource file lists `NoCloud` only, and `user-data` is `0600` in a `0700` seed directory. The datasource file sorts last in the image's `cloud.cfg.d`, whose listing the run prints. After the first boot, read from a copy of the root with its journal replayed: cloud-init ran from `DataSourceNoCloud` with the window's instance ID, every stage ended with no error, and `/etc/hostname` is the Device's name |
+| `neg-secure-boot` | A refusal before the first write, end to end. Target A is powered on, holds no boot root and reports Secure Boot on: `Failed` for Secure Boot with no certificate POST, no reset, no boot PATCH and no window opened at the endpoint; the server is still on and the root still absent. The phase then enrolls the root again for the negatives that follow |
+| `neg-firmware-trust` | BMC lists the root but the firmware is not given it: the endpoint serves no loader, and the install fails when the 20-minute fetch window expires with its config not received; both disks unchanged |
+| `neg-wrong-uuid` | Guest SMBIOS UUID differs: `Failed` with the installer's `system-uuid-mismatch`; both disks unchanged |
+| `neg-endpoint-restart` | Endpoint restarted once the installer has posted `started`: `Failed` because the endpoint lost the window |
+| `neg-site-restart` | Site container restarted once the installer has posted `started`, its store empty: `Failed` with the outcome unknown, one arm. The lab stops the container alone, since its Pod also holds the target VM and the endpoint |
+
+The lab's one Device, `synthetic-device-central-01`, is a valid hostname, so the lab runs only the case where the seed names the host. A Device whose name has a label over 63 characters gets no `local-hostname`; the worker's and the installer's unit tests cover that case, and the offline checks in `hack/multiplane/test-https-install.py` prove the seed check would refuse a hostname written for such a Device.
+
+Before installation, preflight checks the runtime tools and runs the disk probe against two small synthetic ext4 filesystems: one with both report files present and one with both absent. This catches missing runtime dependencies and incompatible filesystem-tool output before booting a target. The HTTPS lab image includes Python for this probe.
+
+Each negative must fail for its own cause: the phase checks the worker's failure message, not only `Failed`, since about fifteen refusals share the `TargetUnsupported` reason. In the two restart negatives the installer keeps running after the site fails the install, so it writes the target, has `written` refused, disarms the disk and halts. The lab does not power the target off until it has settled on its own, then requires the target disk's digest to have changed and a Debian root to be readable on it. It reads that root with `debugfs` and requires both `/etc/fleet/report.json` and the first-boot report unit link to be absent. Only an explicit missing-path response proves absence; copy failures, read errors and ambiguous output fail the check. The decoy must be unchanged and the override cleared. The endpoint must log exactly one target request after the fault: the refused `written` status, logged as `other`. Any further request, including a refused report logged as `other`, fails the check. The restart negatives do not assert window closure from the site's store, because restarting the site empties that store.
+
+Before each negative, target A is powered off and its disk is emptied again, so every negative starts from the same blank target as the positive install. `neg-secure-boot` then removes the root, powers the target on and turns the lab's Secure Boot fault on, and undoes all three afterwards. For the others the root the positive install enrolled is still there, so a negative in which the worker enrolls a certificate or powers the server off fails. Otherwise firmware would boot the installed OS, which writes its own disk. A negative counts only the BMC requests made between its fault and the install's end.
+
+The lab pieces:
+
+- **BMC.** The [lab BMC](redfish-lab.md) with `FLEET_LAB_FIRMWARE=uefi`
+  serves:
+  - a UEFI boot override with an ETag;
+  - `HttpBootUri`;
+  - `Boot.Certificates`, passed to OVMF on `etc/edk2/https/cacerts`;
+  - `SecureBoot`;
+  - two NVMe drives with fixed serials;
+  - libvirt DHCP with no boot options.
+- **PKI and endpoint.** `hack/https-install-lab/` generates an RSA lab root
+  and runs the endpoint on the lab bridge, `192.168.77.1`, inside the site
+  runtime. The endpoint serves the leaf certificate alone, as staging does.
+- **OS image.** The installer trusts only the system CA bundle for the
+  image, as on a real server, so it fetches the pinned image from
+  `cloud.debian.org` itself. A mirror signed by the lab root is refused,
+  by design.
+- **Image egress.** The site runtime drops everything a target forwards off
+  the bridge except to the boot Service. With the `fleet-lab-image-egress`
+  ConfigMap, which the prepare script creates from the pin, it also admits
+  TCP 443 to any public address. It drops every private, shared, loopback,
+  link-local and multicast range first. The mirror's redirector picks a
+  backend per request, so an address list resolved once does not hold for
+  every download. `FLEET_LAB_IMAGE_EGRESS=pinned` admits only the
+  addresses the mirror and its redirects resolve to when the runtime
+  starts, and logs them in the run's evidence.
+- **Target DNS.** Targets resolve names through the bridge's dnsmasq,
+  which forwards every query to the Pod's DNS server
+  (`FLEET_LAB_TARGET_DNS=pod`). DNS is not filtered: a target can resolve
+  cluster Service names. It cannot connect to the private addresses they
+  resolve to.
+- **Egress check.** Before the install, the `egress` phase fetches the
+  image from a bridge address. It also proves the bridge still drops plain
+  HTTP to the mirror and HTTPS to the cluster API and cluster DNS Service
+  addresses. In pinned mode it also proves HTTPS to any other public
+  address is dropped.
+- **Store probe.** The negatives read the site store through a loopback
+  probe that only the `--lab-store-probe` flag turns on. It is a flag, not
+  an environment variable, so no ConfigMap loaded with `envFrom` can turn
+  it on at a real site.
+
+A report from another source carrying the right token is not run here. The
+lab's view of the site store never includes the report token, so no lab
+step can forge one. The endpoint's unit tests own that case, and the race
+between two sources for one window's pin.
+
+The lab endpoint and the lab site name no target address. `verify`
+fails unless the endpoint's log shows it pinned the window to target A's
+address and then served that address the window's loader URL, the one that
+carries the boot secret. No next script may be served before the pin.
+
+While the window is open and unpinned, `install` asks the endpoint for
+target A's next script from the site runtime, a source that knows the boot
+MAC and not the boot secret. `verify` fails unless every such request got
+404, the endpoint recorded each as an unknown path, and at least one
+arrived before the pin. The install must still succeed.
+
+The failure diagnostics strip boot secrets and capabilities from every
+console and BMC log before writing it to the evidence directory.
+
+### What has run
+
+The mode passed in CI (`multiplane-acceptance.yml`, `mode=https-install`)
+when a person enrolled the root and powered the server off first. It has not
+passed since the worker took over those two steps: that run starts from a
+powered-on target with no root enrolled and a BMC that wants the AMI owner
+GUID. `neg-secure-boot` was added with the change that opens the window
+before those steps and has not run in CI. The lab BMC offers `ForceOff` and no `GracefulShutdown`, so the lab
+never runs the graceful path. In the earlier runs the positive install
+reached `Succeeded` from the first-boot report, and each negative below
+failed with its own message:
+
+| Negative | Message | Target disk |
+| --- | --- | --- |
+| `neg-wrong-uuid` | the installer failed before writing the disk: `system-uuid-mismatch` | unchanged |
+| `neg-firmware-trust` | the fetch window ended with no installer running: its config was not received | unchanged; no loader served; failed 20 to 25 minutes after admission |
+| `neg-endpoint-restart` | the boot endpoint restarted or lost the install window; the outcome is unknown | **written**, then disarmed |
+| `neg-site-restart` | the boot endpoint already holds this operation's install window; the outcome is unknown | **written**, then disarmed |
+
+In both restart negatives the installer keeps going after the site has failed the install:
+
+1. It downloads the image and writes the target disk.
+2. It posts `written`, which the endpoint refuses because the window is gone.
+3. It removes the first-boot report's config and unit link from the installed root, then halts.
+
+The server stays powered on, halted, and nothing powers it off. The decoy is unchanged, the boot override is cleared, no further target request arrives after the refused `written` status. Window closure is not independently verified in these negatives. On real hardware, plan for a server left on with a written but disarmed disk after either restart. The lab does not check the firmware boot entries the installer removes.
+
+The restart negatives fault about 60 seconds after admission. A site process that comes back more than 2 minutes after admission (`HTTPSInstallStartBy`) refuses the install as stale before the worker runs, so nothing closes the window or clears the boot override. The lab has not exercised that case.
+
+The positive install's phases, from the window opening, in three runs:
+
+| Phase | Elapsed |
+| --- | --- |
+| Installer started | 54 to 59 seconds |
+| Image written | 3.4 to 4.5 minutes |
+| Installed OS boots from disk | 4.4 to 5.5 minutes |
+| Report verified | 4.7 to 5.7 minutes |
+
+The bounds the worker enforces:
+
+- An install that has journaled nothing must start within 2 minutes of admission (`HTTPSInstallStartBy`). The worker opened the window within seconds.
+- The 20-minute fetch window fails an install only if its installer never started.
+- The report window, and the whole install, end 60 minutes after admission.
+
+The `evidence` phase records this timeline and each negative's message in
+`evidence/https-install.json`, from the site journal and the endpoint's
+request log.

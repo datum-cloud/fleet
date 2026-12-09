@@ -1,0 +1,34 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-operations-viewer
+  annotations:
+    kubernetes.io/display-name: Fleet Device Operations Viewer
+    kubernetes.io/description: Read Device custody and operations. Does not read MachineAllocations, so it does not see which customer holds a Device.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/devicecustodies.get
+    - fleet.datumapis.com/devicecustodies.list
+    - fleet.datumapis.com/devicecustodies.watch
+    - fleet.datumapis.com/deviceinstallations.get
+    - fleet.datumapis.com/deviceinstallations.list
+    - fleet.datumapis.com/deviceinstallations.watch
+    - fleet.datumapis.com/devicewipes.get
+    - fleet.datumapis.com/devicewipes.list
+    - fleet.datumapis.com/devicewipes.watch
+    - fleet.datumapis.com/devicepoweroperations.get
+    - fleet.datumapis.com/devicepoweroperations.list
+    - fleet.datumapis.com/devicepoweroperations.watch
+    - fleet.datumapis.com/cleaningpolicies.get
+    - fleet.datumapis.com/cleaningpolicies.list
+    - fleet.datumapis.com/cleaningpolicies.watch
+    - fleet.datumapis.com/devicecommissionings.get
+    - fleet.datumapis.com/devicecommissionings.list
+    - fleet.datumapis.com/devicecommissionings.watch
+    - fleet.datumapis.com/devicecommissioningplans.get
+    - fleet.datumapis.com/devicecommissioningplans.list
+    - fleet.datumapis.com/devicecommissioningplans.watch
+    - fleet.datumapis.com/devicecommissioningplanapprovals.get
+    - fleet.datumapis.com/devicecommissioningplanapprovals.list
+    - fleet.datumapis.com/devicecommissioningplanapprovals.watch

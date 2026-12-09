@@ -1,0 +1,14 @@
+*
+!internal/
+!internal/hardwarequalification/
+!internal/hardwarequalification/*.go
+!internal/hardwaretelemetryadmission/
+!internal/hardwaretelemetryadmission/*.go
+!internal/hardwaretelemetryexecutor/
+!internal/hardwaretelemetryexecutor/*.go
+!third_party/
+!third_party/idrac_exporter/
+!third_party/idrac_exporter/REVISION
+!third_party/idrac_exporter/NOTICE
+!third_party/idrac_exporter/overlay/
+!third_party/idrac_exporter/overlay/**

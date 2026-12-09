@@ -1,0 +1,43 @@
+# Selected cell. Handoff CRD and namespace; prune false (see the hub copy).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: fleet-coordination, namespace: flux-system}
+spec:
+  interval: 10m
+  retryInterval: 30s
+  timeout: 5m
+  prune: false
+  wait: true
+  sourceRef: {kind: OCIRepository, name: fleet-gitops, namespace: flux-system}
+  path: ./config/multiplane/coordination
+---
+# Karmada push-mode member identity; its token is enrolled by bootstrap.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: fleet-federation, namespace: flux-system}
+spec:
+  interval: 10m
+  retryInterval: 30s
+  timeout: 5m
+  prune: true
+  wait: true
+  sourceRef: {kind: OCIRepository, name: fleet-gitops, namespace: flux-system}
+  path: ./config/multiplane/cell-federation
+  dependsOn:
+    - {name: fleet-coordination, namespace: flux-system}
+---
+# Site namespace, the site process's identity and RBAC, and the scoped Flux
+# identity of the services layer.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: fleet-site-base, namespace: flux-system}
+spec:
+  interval: 10m
+  retryInterval: 30s
+  timeout: 5m
+  prune: true
+  wait: true
+  sourceRef: {kind: OCIRepository, name: fleet-gitops, namespace: flux-system}
+  path: ./config/site/base
+  dependsOn:
+    - {name: fleet-coordination, namespace: flux-system}

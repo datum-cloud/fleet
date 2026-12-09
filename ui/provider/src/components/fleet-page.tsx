@@ -1,56 +1,35 @@
-import { PROVIDER_PROJECT } from '../lib/api';
-import { PageTitle } from '@datum-cloud/datum-ui/page-title';
-import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import type { ReactNode } from 'react';
-import { Link, useLocation, useParams } from 'react-router';
+import './physical-inventory.css';
 
-// One "Bare Metal" nav item with tabs for each resource, so the Operations menu
-// does not grow with every page. staff-portal adds no padding around plugin
-// pages, so this pads itself like the host's pages (p-6).
+/** Lists shorter than this are scanned by eye, so they show no search box. */
+export const SEARCH_MIN_ROWS = 10;
+
+// The frame every provider page shares. The host's left rail carries the
+// plugin's navigation (the `items` of its `portal.nav/platform` entry), so the
+// page draws no tabs of its own: a page with a title shows it as its heading,
+// with the page's action at the right end of the same row. Inventory titles
+// itself below its category switcher, so it passes no title. staff-portal adds no padding around plugin pages, so this pads
+// itself like the host's pages (p-6).
 export function FleetPage({
   testId,
+  title,
   actions,
   children,
 }: {
   testId: string;
+  /** The page's visible heading, named like its item in the host rail. */
+  title?: string;
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  const { slug } = useParams();
-  const { pathname } = useLocation();
-  const base = `/plugins/${slug}`;
-  // Capacity is the plugin root, where the nav item points, so staff-portal
-  // keeps the Operations sidebar for every tab under it.
-  const tabs = [
-    { label: 'Capacity', href: base },
-    { label: 'Profiles', href: `${base}/profiles` },
-    { label: 'Classes', href: `${base}/classes` },
-  ];
-  const active = tabs.slice(1).find((t) => pathname.startsWith(t.href))?.href ?? base;
-
   return (
     <div data-testid={testId} className="flex min-w-0 flex-col gap-6 p-4 sm:p-6">
-      <PageTitle
-        title="Bare Metal"
-        description={`Provider resources in ${PROVIDER_PROJECT}`}
-        actions={actions}
-      />
-      <div className="border-border border-b">
-        <Tabs value={active} className="gap-0">
-          <TabsList variant="line">
-            {tabs.map((tab) => (
-              <TabsLinkTrigger
-                key={tab.href}
-                value={tab.href}
-                href={tab.href}
-                linkComponent={Link}
-                className="text-xs md:py-2">
-                {tab.label}
-              </TabsLinkTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-      </div>
+      {(title || actions) && (
+        <div className="fleet-page-head">
+          {title && <h1>{title}</h1>}
+          {actions && <div className="fleet-page-actions">{actions}</div>}
+        </div>
+      )}
       {children}
     </div>
   );

@@ -1,0 +1,8 @@
+# The site process's namespace, identity and RBAC: what every site
+# composition needs, whichever provider its Deployment runs. The lab site
+# (config/site/base) and the hardware cell site (config/site/hardware) both
+# include it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - site.yaml

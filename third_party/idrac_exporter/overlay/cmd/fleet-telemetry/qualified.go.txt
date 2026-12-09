@@ -1,0 +1,172 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/mrlhansen/idrac_exporter/internal/collector"
+	qualification "github.com/mrlhansen/idrac_exporter/internal/hardwarequalification"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/expfmt"
+)
+
+type qualifiedSettings struct {
+	AssignmentFile      string `json:"assignment_file"`
+	MaxSampleAgeSeconds int    `json:"max_sample_age_seconds"`
+}
+type qualifiedTarget struct {
+	assignment qualification.Assignment
+	collector  *collector.FleetCollector
+	maxAge     time.Duration
+}
+
+func qualifiedHandler(settings settings, collectors map[string]*collector.FleetCollector, timeout time.Duration) (http.Handler, *tls.Config, error) {
+	unavailable := errors.New("invalid qualified source configuration")
+	if settings.QualifiedListener == nil {
+		return nil, nil, unavailable
+	}
+	listener := settings.QualifiedListener
+	paths := []string{settings.filename, listener.CertificateFile, listener.KeyFile, listener.ClientCAFile}
+	for target, config := range settings.Qualified {
+		if collectors[target] == nil || config.AssignmentFile == "" || config.MaxSampleAgeSeconds < 1 || config.MaxSampleAgeSeconds > 600 {
+			return nil, nil, unavailable
+		}
+		paths = append(paths, config.AssignmentFile)
+		if filename := settings.Targets[target].CAFile; filename != "" {
+			paths = append(paths, filename)
+		}
+	}
+	guard, err := qualification.NewGuard(paths)
+	if err != nil || !bytes.Equal(guard.Bytes(settings.filename), settings.body) {
+		return nil, nil, unavailable
+	}
+	tlsConfig, err := qualifiedTLS(listener, guard)
+	if err != nil {
+		return nil, nil, unavailable
+	}
+	targets := map[string]qualifiedTarget{}
+	for target, config := range settings.Qualified {
+		var assignment qualification.Assignment
+		body := guard.Bytes(config.AssignmentFile)
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&assignment) != nil || decoder.Decode(new(any)) != io.EOF || assignment.Validate() != nil || assignment.Target != target {
+			return nil, nil, unavailable
+		}
+		var presence struct {
+			Sensors []struct {
+				Component *uint32 `json:"component"`
+			} `json:"sensors"`
+		}
+		if json.Unmarshal(body, &presence) != nil {
+			return nil, nil, unavailable
+		}
+		for _, sensor := range presence.Sensors {
+			if sensor.Component == nil {
+				return nil, nil, unavailable
+			}
+		}
+		source := settings.Targets[target]
+		if source.CAFile != "" && !bytes.Equal(guard.Bytes(source.CAFile), settings.loadedCA[target]) {
+			return nil, nil, unavailable
+		}
+		if assignment.SystemUUID != source.PhysicalUUID || assignment.Endpoint != source.Endpoint || assignment.SystemPath != source.SystemPath || assignment.ChassisPath != source.ChassisPath {
+			return nil, nil, unavailable
+		}
+		targets[target] = qualifiedTarget{assignment: assignment, collector: collectors[target], maxAge: time.Duration(config.MaxSampleAgeSeconds) * time.Second}
+	}
+	if guard.Check() != nil {
+		return nil, nil, unavailable
+	}
+	scrape := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet {
+			writer.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		query, err := url.ParseQuery(request.URL.RawQuery)
+		if err != nil || len(query) != 2 || len(query["target"]) != 1 || len(query["revision"]) != 1 || query.Get("target") == "" || query.Get("revision") == "" {
+			http.Error(writer, "invalid qualified selection", http.StatusBadRequest)
+			return
+		}
+		target, found := targets[query.Get("target")]
+		if !found || query.Get("revision") != target.assignment.Revision() {
+			http.Error(writer, "qualified source unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(request.Context(), timeout)
+		defer cancel()
+		metrics, err := target.collector.CollectQualified(ctx, target.assignment, guard, target.maxAge)
+		if err != nil {
+			http.Error(writer, "qualified source unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		registry := prometheus.NewRegistry()
+		if registry.Register(bufferedMetrics(metrics)) != nil {
+			http.Error(writer, "qualified source unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		families, err := registry.Gather()
+		var body bytes.Buffer
+		if err == nil {
+			for _, family := range families {
+				if _, err = expfmt.MetricFamilyToText(&body, family); err != nil || body.Len() > 2<<20 {
+					err = unavailable
+					break
+				}
+			}
+		}
+		now := time.Now()
+		for _, family := range families {
+			for _, metric := range family.Metric {
+				observed := time.UnixMilli(metric.GetTimestampMs())
+				if metric.TimestampMs == nil || observed.After(now) || now.Sub(observed) >= target.maxAge {
+					err = unavailable
+				}
+			}
+		}
+		if err != nil || ctx.Err() != nil || guard.Check() != nil || request.TLS == nil || !qualifiedClient(*request.TLS, listener.ClientURISAN) {
+			http.Error(writer, "qualified source unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		writer.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		writer.Header().Set("Cache-Control", "no-store")
+		writer.WriteHeader(http.StatusOK)
+		_, _ = writer.Write(body.Bytes())
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/scrape/qualified", scrape)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || !qualifiedClient(*r.TLS, listener.ClientURISAN) {
+			http.Error(w, "qualified caller denied", http.StatusForbidden)
+			return
+		}
+		if guard.Check() != nil {
+			http.Error(w, "qualified source unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}), tlsConfig, nil
+}
+
+type bufferedMetrics []prometheus.Metric
+
+func (metrics bufferedMetrics) Describe(chan<- *prometheus.Desc) {}
+func (metrics bufferedMetrics) Collect(output chan<- prometheus.Metric) {
+	for _, metric := range metrics {
+		output <- metric
+	}
+}

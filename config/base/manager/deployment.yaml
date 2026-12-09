@@ -37,8 +37,8 @@ spec:
           # blocked and only requested hardware is resolved.
           args:
             - --config=/etc/fleet/manager/config.yaml
-            - --private-namespace=fleet-system-private
             - --leader-election-namespace=fleet-system
+            - --bootstrap-digest-key-file=/var/run/fleet/bootstrap-digest-key/key
           ports:
             - name: health
               containerPort: 8081
@@ -76,7 +76,10 @@ spec:
             - name: project-kubeconfig
               mountPath: /var/run/fleet/projects
               readOnly: true
-      # All three inputs are environment-owned and absent from this bundle.
+            - name: bootstrap-digest-key
+              mountPath: /var/run/fleet/bootstrap-digest-key
+              readOnly: true
+      # All four inputs are environment-owned and absent from this bundle.
       volumes:
         - name: config
           configMap:
@@ -98,3 +101,15 @@ spec:
             items:
               - key: value
                 path: kubeconfig
+        # The coordinator's 32-byte bootstrap digest key, as 64 hexadecimal
+        # characters. Optional: without it the manager starts, and only
+        # installations that name a bootstrap Secret are refused. Replacing
+        # the key takes a restart.
+        - name: bootstrap-digest-key
+          secret:
+            secretName: fleet-bootstrap-digest-key
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: key
+                path: key

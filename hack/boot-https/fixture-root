@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Write a throwaway public root to OUT_PEM for build checks before the staging
+# root exists. Its key is generated in a temporary directory and deleted
+# before this exits, so nothing can ever sign under it. The subject names it
+# a fixture; never commit it and never serve a loader built with it.
+set -euo pipefail
+pem=${1:?usage: fixture-root OUT_PEM}
+key=$(mktemp -d)
+trap 'rm -rf "$key"' EXIT
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$key/key.pem" -out "$pem" -days 2 \
+  -subj "/O=Fleet build fixture/CN=fleet-boot-https-fixture-root (not a boot root)" \
+  -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null
+rm -f "$key/key.pem"
+grep -q 'PRIVATE KEY' "$pem" && { echo "FAIL: $pem holds a key" >&2; exit 1; }
+echo "fixture_root_der_sha256=$(openssl x509 -in "$pem" -outform DER | shasum -a 256 | cut -d' ' -f1)"

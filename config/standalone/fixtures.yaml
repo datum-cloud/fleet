@@ -1,5 +1,8 @@
-apiVersion: metal.datumapis.com/v1alpha1
-kind: MachineClass
+# The provider's offering. Standalone has no publisher: the class below is
+# the fixture's hand-written consumer view of it, and the smoke test does not
+# check assignments, because it does not represent Milo admission.
+apiVersion: provider.metal.datumapis.com/v1alpha1
+kind: MachineOffering
 metadata: {name: standard-metal}
 spec:
   profilePolicy:
@@ -12,11 +15,64 @@ spec:
       selector: {matchLabels: {fleet.datumapis.com/capacity-pool: central-metal}}
 ---
 apiVersion: metal.datumapis.com/v1alpha1
+kind: MachineClass
+metadata: {name: standard-metal}
+spec:
+  source:
+    publisherRef: {kind: Namespace, name: fleet-provider}
+    machineOfferingRef: {name: standard-metal}
+---
+apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineProfile
 metadata: {name: general-purpose-24c-128g}
 spec:
   cpu: {architecture: amd64, cores: 24}
   memory: {capacity: 128Gi}
+---
+# The synthetic Device behind the capacity. The simulator site serves it, and
+# its fixture discovery writes the Device's status.
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: Device
+metadata:
+  name: synthetic-device-central-01
+  namespace: fleet-provider
+  labels: {fleet.datumapis.com/hardware-model: synthetic}
+spec:
+  claimRef: {name: synthetic-claim-central-01}
+  identity: {model: synthetic, serial: synthetic-serial-central-01, systemUUID: 00000000-0000-4000-8000-000000000021}
+  bmc: {endpoint: "https://[2001:db8::21]"}
+  interfaces: [{name: primary, macAddress: "02:00:00:00:00:21"}]
+---
+# The provider's one image release. The allocate phase publishes it into the
+# first consumer namespace, which stands in for a consumer project.
+apiVersion: metal.datumapis.com/v1alpha1
+kind: MachineImage
+metadata: {name: debian-12, namespace: fleet-provider}
+spec:
+  definition:
+    family: debian
+    version: "12"
+    architecture: amd64
+    firmwareModes: [UEFI]
+    bootstrapFormats: [NoCloud]
+    digest: "sha256:9f4ad8d8b8a6f6fc64d2cf2c7e70b9184b74f089adf8c36d84f4fcb99892f3cb"
+  availability: Available
+---
+# The synthetic site overwrites its one disk and reads it back, so the
+# fixture policy claims only Clear.
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: CleaningPolicy
+metadata:
+  name: synthetic-tenant-reuse-v1
+  namespace: fleet-provider
+spec:
+  assurance: Clear
+  rules:
+    - name: nvme-ssd
+      match: {protocol: NVMe, mediaType: SSD}
+      methods: [Overwrite]
+      verify: {mode: Full}
+      timePerTiB: 1h
 ---
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineCapacity
@@ -26,6 +82,7 @@ metadata:
   labels: {fleet.datumapis.com/capacity-pool: central-metal}
 spec:
   deviceRef: {name: synthetic-device-central-01}
+  locationRef: {name: us-central-1}
   allocationPolicy: Enabled
   cleaningPolicyRef: {name: synthetic-tenant-reuse-v1}
   reclaimPolicy: Retain
@@ -37,7 +94,6 @@ spec:
   machineClassRef: {name: standard-metal}
   machineProfileRef: {name: general-purpose-24c-128g}
   locationRef: {name: us-central-1}
-  powerState: "Off"
 ---
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Machine
@@ -46,7 +102,6 @@ spec:
   machineClassRef: {name: standard-metal}
   machineProfileRef: {name: general-purpose-24c-128g}
   locationRef: {name: us-central-1}
-  powerState: "Off"
 ---
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Installation
@@ -54,4 +109,25 @@ metadata: {name: debian-12, namespace: fleet-project-a}
 spec:
   machineRef: {name: allocation}
   expectedPredecessor: {type: None}
-  imageRef: {name: "debian-12@sha256:9f4ad8d8b8a6f6fc64d2cf2c7e70b9184b74f089adf8c36d84f4fcb99892f3cb"}
+  imageRef: {name: debian-12}
+  bootstrapConfigRef: {name: debian-12-bootstrap}
+---
+# The consumer's bootstrap data, in its own namespace. Synthetic values only.
+apiVersion: v1
+kind: Secret
+metadata: {name: debian-12-bootstrap, namespace: fleet-project-a}
+type: metal.datumapis.com/bootstrap
+stringData:
+  userData: |
+    #cloud-config
+    hostname: synthetic-example
+  sshAuthorizedKeys: |
+    ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticExampleOnly synthetic@example.com
+---
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Installation
+metadata: {name: debian-12-reinstall, namespace: fleet-project-a}
+spec:
+  machineRef: {name: allocation}
+  expectedPredecessor: {type: Installation, name: debian-12}
+  imageRef: {name: debian-12}
