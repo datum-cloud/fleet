@@ -126,6 +126,7 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 	}
 	// An installation's result arrives as a provider event: the operation
 	// and the custody that names it change in the provider project.
+	var failed error
 	var installations fleetv1.InstallationList
 	if err := r.Reader.List(ctx, &installations); err != nil {
 		return reconcile.Result{}, err
@@ -135,12 +136,12 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 		if installation.UID == "" {
 			continue
 		}
+		// One Installation that cannot be reported does not hold back the
+		// others.
 		outcome := r.Installation.ReconcileEvent(ctx, ProjectRequest{ClusterName: r.ConsumerCluster, AuthorityID: r.Consumer.AuthorityID, ProjectUID: r.Consumer.UID, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID})
-		if outcome.RetryError != nil {
-			return reconcile.Result{}, outcome.RetryError
-		}
+		failed = errors.Join(failed, outcome.RetryError)
 	}
-	return reconcile.Result{}, nil
+	return reconcile.Result{}, failed
 }
 
 // providerEventKey marks the context of a wake that a provider event fanned

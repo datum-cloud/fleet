@@ -68,15 +68,22 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		return manager.Outcome{RetryError: err}
 	}
 	held, err := h.Allocator.Get(ctx, h.machine(&machine))
-	if err != nil {
+	if errors.Is(err, allocation.ErrConflict) {
+		return h.refused(ctx, &installation, "MachineConflict", "The Machine's allocation belongs to another Machine.")
+	} else if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
-	if held == nil || held.Status.Phase != fleetv1.AllocationActive {
+	if held == nil {
 		return h.waiting(ctx, &installation, "MachineNotBound", "The Machine holds no server yet.")
 	}
 	operation := &ops.DeviceInstallation{}
 	key := client.ObjectKey{Namespace: h.Allocator.Namespace, Name: custody.InstallationName(held.Name, string(installation.UID))}
 	if err := h.Provider.Get(ctx, key, operation); apierrors.IsNotFound(err) {
+		// An operation that already exists is reported whatever became of
+		// the allocation since. Only a new one needs the server held.
+		if held.Status.Phase != fleetv1.AllocationActive {
+			return h.waiting(ctx, &installation, "MachineNotBound", "The Machine holds no server yet.")
+		}
 		previous := ""
 		if ref := machine.Status.CurrentInstallationRef; ref != nil {
 			previous = ref.Name
@@ -91,6 +98,8 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		switch {
 		case errors.Is(err, allocation.ErrPredecessor):
 			return h.refused(ctx, &installation, "PredecessorMismatch", "expectedPredecessor does not name the Machine's current installation.")
+		case errors.Is(err, allocation.ErrConflict):
+			return h.refused(ctx, &installation, "InstallationConflict", "Another installation exists under this Installation's name with other inputs.")
 		case errors.Is(err, allocation.ErrAllocationOnly):
 			return h.refused(ctx, &installation, "AllocationOnly", "Fleet does not install on this Machine's server.")
 		case errors.Is(err, allocation.ErrUnsupported), errors.Is(err, allocation.ErrPhysicalInputs), errors.Is(err, allocation.ErrNoDeliveryMethod):
