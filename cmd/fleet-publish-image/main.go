@@ -25,24 +25,44 @@ import (
 
 type project struct{ name, uid string }
 
+// options are the command's inputs.
+type options struct {
+	provider, consumer                                          project
+	kubeconfig, providerNS, consumerNS, image, imageUID, digest string
+}
+
+// parse reads the command line into its own flag set. A dependency registers
+// a kubeconfig flag on the process-wide set, so defining one there panics.
+func parse(name string, args []string) (options, error) {
+	var o options
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "explicit root Milo publisher kubeconfig")
+	flags.StringVar(&o.provider.name, "provider-project", "", "provider project name")
+	flags.StringVar(&o.provider.uid, "provider-uid", "", "expected provider project UID")
+	flags.StringVar(&o.consumer.name, "consumer-project", "", "customer project name")
+	flags.StringVar(&o.consumer.uid, "consumer-uid", "", "expected customer project UID")
+	flags.StringVar(&o.providerNS, "provider-namespace", "", "provider catalog namespace")
+	flags.StringVar(&o.consumerNS, "consumer-namespace", "", "destination namespace")
+	flags.StringVar(&o.image, "image", "", "approved provider MachineImage name")
+	flags.StringVar(&o.imageUID, "image-uid", "", "approved MachineImage UID")
+	flags.StringVar(&o.digest, "digest", "", "approved SHA-256 artifact-manifest digest")
+	if err := flags.Parse(args); err != nil {
+		return options{}, err
+	}
+	if flags.NArg() != 0 || o.kubeconfig == "" || len(validation.IsDNS1123Label(o.providerNS))+len(validation.IsDNS1123Label(o.consumerNS))+len(validation.IsDNS1123Subdomain(o.image)) != 0 || o.imageUID == "" || o.digest == "" {
+		flags.Usage()
+		return options{}, errors.New("missing or invalid arguments")
+	}
+	return o, nil
+}
+
 func main() {
-	var provider, consumer project
-	var kubeconfig, providerNS, consumerNS, image, imageUID, digest string
-	flag.StringVar(&kubeconfig, "kubeconfig", "", "explicit root Milo publisher kubeconfig")
-	flag.StringVar(&provider.name, "provider-project", "", "provider project name")
-	flag.StringVar(&provider.uid, "provider-uid", "", "expected provider project UID")
-	flag.StringVar(&consumer.name, "consumer-project", "", "customer project name")
-	flag.StringVar(&consumer.uid, "consumer-uid", "", "expected customer project UID")
-	flag.StringVar(&providerNS, "provider-namespace", "", "provider catalog namespace")
-	flag.StringVar(&consumerNS, "consumer-namespace", "", "destination namespace")
-	flag.StringVar(&image, "image", "", "approved provider MachineImage name")
-	flag.StringVar(&imageUID, "image-uid", "", "approved MachineImage UID")
-	flag.StringVar(&digest, "digest", "", "approved SHA-256 artifact-manifest digest")
-	flag.Parse()
-	if flag.NArg() != 0 || kubeconfig == "" || len(validation.IsDNS1123Label(providerNS))+len(validation.IsDNS1123Label(consumerNS))+len(validation.IsDNS1123Subdomain(image)) != 0 || imageUID == "" || digest == "" {
-		flag.Usage()
+	o, err := parse(os.Args[0], os.Args[1:])
+	if err != nil {
 		os.Exit(2)
 	}
+	provider, consumer := o.provider, o.consumer
+	kubeconfig, providerNS, consumerNS, image, imageUID, digest := o.kubeconfig, o.providerNS, o.consumerNS, o.image, o.imageUID, o.digest
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if err := run(ctx, kubeconfig, provider, consumer, providerNS, consumerNS, image, imageUID, digest); err != nil {
