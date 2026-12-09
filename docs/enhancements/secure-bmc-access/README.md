@@ -118,10 +118,11 @@ and the customer must connect within one minute of it becoming ready.
   records.
 - While a session is open, Fleet runs no other action on that server. A power
   change requested on the Machine waits until the session ends.
-- Deleting a Machine ends its session before Fleet cleans the server.
+- Deleting a Machine stops its session before Fleet cleans the server. The site
+  refuses the session's commands once the stop reaches it.
 - When Fleet cannot prove what a power or boot command did, the session result
-  says so, and the Machine shows its power as unknown until Fleet reads the
-  server again.
+  says so. After any session, the Machine shows its power as unknown until
+  Fleet reads the server again.
 
 ## Design details
 
@@ -132,6 +133,9 @@ and the customer must connect within one minute of it becoming ready.
   custody, holds custody for its whole lifetime, and runs under the custody
   fence like an installation or a power operation. This replaces the earlier
   draft's separate session binding, per-allocation epoch, and session journal.
+  It changes custody in one way: a kind can be marked stoppable, and the
+  coordinator can stop a running operation of that kind. See [Stopping a
+  session](#stopping-a-session).
 - **[Machine allocation and installation](../machine-lifecycle/README.md) and
   [PXE installation](../pxe-installation/README.md):** both describe a
   provisioning session that attaches to an admitted Installation with a
@@ -139,11 +143,14 @@ and the customer must connect within one minute of it becoming ready.
   session does not belong to an Installation, and there is no customer
   execution driver. See [Customer installs](#customer-installs). Both
   documents change to match once this proposal is accepted.
-- **[Boot delivery methods](../boot-delivery/README.md):** unchanged. Fleet's own
-  boot network and virtual media serve only Fleet operations. A session cannot
-  mount media.
-- **Fault tracking:** Fleet currently ends an operation whose outcome it cannot
-  prove as `Failed` and frees custody. Sessions follow the same rule. If Fleet
+- **[Boot delivery methods](../boot-delivery/README.md):** Fleet's own boot
+  network and virtual media serve only Fleet operations, and a session cannot
+  mount media. Its references to provisioning sessions and the customer Redfish
+  gateway change to match this proposal.
+- **Fault tracking:** the custody proposal defines unknown outcomes and
+  recovery holds, but [Fleet currently removes
+  them](../../development/device-custody.md#failed-operations): an operation
+  whose outcome Fleet cannot prove ends `Failed` and frees custody. Sessions follow the same rule. If Fleet
   later tracks unknown outcomes, sessions gain the same recovery holds as power.
 - **[Datum Compute instance shell sessions][compute-shell]:** the transport
   follows Compute's pattern. The platform admits a short-lived session, then the
@@ -201,7 +208,7 @@ spec:
   clientPublicKey: "ed25519:Hq3k...Zp0="
   ttl: 15m                      # at most 1h
 status:
-  phase: Ready                  # Pending | Ready | Ended
+  phase: Ready                  # Pending | Ready | Ending | Ended
   connectBefore: "2026-12-09T19:01:00Z"
   expiresAt: "2026-12-09T19:15:00Z"
   connection:
@@ -233,7 +240,8 @@ spec:
     managementSessionProfiles: [Observe, Power, Boot]
 ```
 
-The consumer's `MachineClass` shows the same list.
+`Power` and `Boot` require `powerControl: true`. The consumer's `MachineClass`
+shows the same list.
 
 #### DeviceManagementSession
 
@@ -245,12 +253,18 @@ the shared operation envelope.
 | Creator | The Fleet provider for Metal |
 | Authority | `allocationRef` |
 | Required holder | `Allocation` |
-| Inputs | Profile, client public key, expiry |
-| Name | The allocation's name and the customer session's name |
+| Inputs | Profile, client public key, lifetime |
+| Name | The allocation's name and a counter |
+| Stoppable | Yes |
 
 Like every operation, it carries no consumer project name. Staff find the
-customer through the MachineAllocation. Its deadline is the session's expiry,
-so the coordinator never holds custody for a session longer than one hour.
+customer through the MachineAllocation. Its name carries no text the customer
+chose.
+
+The coordinator sets the deadline at admission: admission time plus the
+session's lifetime. The customer's `expiresAt` shows that deadline. Like every
+operation, a session that the site never answers ends `Failed` once the
+deadline and the coordinator's clock-skew margin have passed.
 
 ### Admission
 
@@ -266,9 +280,17 @@ The Metal provider creates the Device operation only if all of these hold:
 The coordinator then admits the operation like any other, by one conditional
 update to custody. That update checks that custody is verified, that the holder
 is this allocation, that no other operation is active, and that the Device's
-identity still matches discovery. While a session holds custody, the
-customer's power requests on the Machine wait in `Pending` and run in order
-after it.
+identity still matches discovery.
+
+A session waits in `Pending` while an installation or power operation runs.
+If it is not admitted within five minutes, it ends with reason `Expired`, and
+the customer opens a new one.
+
+While a session holds custody, a power request from the Machine's `powerState`
+waits in `Pending` and runs after the session. Session commands never change
+`powerState`. The newest request wins: a `powerState` change the customer
+makes during a session runs once the session ends, even if the session set a
+different state.
 
 Session admission sets no physical state. An admitted session that nobody
 connects to ends at its connection deadline.
@@ -279,8 +301,9 @@ The site runs the session's gateway as the worker for this operation kind,
 under the same contract as the install, wipe, and power workers:
 
 - The gateway reads only its own Device's BMC credential. It checks the BMC's
-  pinned TLS key and the system's identity before it accepts the connector, and
-  again before each power or boot command.
+  pinned TLS key and the system's identity before it accepts the connector.
+  Unlike other workers, it checks them again before each power or boot command,
+  because a session runs much longer than a single operation.
 - The gateway records each power or boot command in the site journal before
   sending it. The journal refuses a command whose fence is below the site's
   stored fence.
@@ -330,23 +353,43 @@ session only. Closing the connector deletes the session.
 
 ### Ending a session
 
-A session ends when the customer deletes it, when its client disconnects, at
-its expiry, or when the Machine is deleted.
+A session ends when its client disconnects, at its deadline, when the customer
+deletes it, or when the Machine is deleted.
 
-- **Customer close or expiry:** the site closes the stream, finishes or abandons
-  the command in progress, and returns the result.
-- **Machine deletion:** the allocation's holder moves to `Release`, and the
-  release controller asks the coordinator to stop the session. The coordinator
-  delivers the stop to the site, the site ends the session and returns the
-  result, and only then is the release wipe admitted. If the site does not
-  answer, the session ends at its deadline. A session never lasts more than one
-  hour after release starts.
-- **Lost site:** the operation ends `Failed` at its deadline, as any other
-  operation does.
+- **Disconnect or deadline:** the site closes the stream, waits for the command
+  in progress to finish or reach its own time limit, and returns the result.
+- **Customer delete:** the session keeps a finalizer and moves to `Ending`. The
+  Metal provider stops publishing the connection details and asks the
+  coordinator to [stop the operation](#stopping-a-session). Once the result is
+  recorded on the session and in the activity log, the Metal provider removes
+  the finalizer.
+- **Machine deletion:** the allocation's holder moves to `Release`. The
+  coordinator stops the session because its authority no longer matches the
+  holder. The release wipe waits behind it like any other operation.
+- **Lost site:** the operation ends `Failed` once its deadline and the
+  clock-skew margin pass, as any other operation does. Until then, the release
+  wipe waits.
 
-A customer that deletes its session gives up access at once: the Metal provider
-stops publishing the connection details, and the stop reaches the site through
-the handoff.
+#### Stopping a session
+
+Custody today has no way to stop a running operation. A holder change does not
+raise the fence, so an installation that is running when its Machine is deleted
+runs to its result or deadline. A session cannot work that way: it would keep
+power and boot access for up to an hour after the customer lost the server.
+
+This proposal adds one rule to custody for kinds marked stoppable. The
+coordinator stops a running operation of such a kind when the operation's
+requester asks, or when the holder no longer matches the operation's
+authority. To stop it, the coordinator raises the fence of the active
+operation in the same custody update and delivers the operation again at the
+new fence. Nothing new is admitted, so admission rule 4 is unchanged.
+
+The site already stops a worker when a higher fence arrives for its Device, and
+the journal already refuses a step below the stored fence. The stopped gateway
+closes the stream and returns its result at the new fence, and the coordinator
+accepts that result as it accepts any other. Until the higher fence reaches the
+site, the session keeps working, so the time to stop equals the time to deliver
+through the site handoff.
 
 ### Results and failures
 
@@ -356,8 +399,9 @@ it sent was proven, or it sent none. It ends `Failed` when the gateway could not
 prove a command's effect, for example after a lost response that it could not
 settle by reading the server.
 
-After a session that sent a command, the Machine's power shows `Unknown` until
-discovery reads the server again. Fleet does not retry a session's commands.
+After any session, including an `Observe` session, the Machine's power shows
+`Unknown` until discovery reads the server again, because the session proves
+no power state to custody. Fleet does not retry a session's commands.
 
 ### Customer installs
 
@@ -370,10 +414,13 @@ install finishes, the customer's tool sets a one-time local-disk boot.
 Fleet does not track that install. The earlier draft bound provisioning
 sessions to an Installation with a customer execution driver, which needed
 Fleet's boot network to chain to the customer's PXE service. That path does not
-exist yet, and a customer network removes the need for it. Once a session sends
-a boot override, Fleet no longer reports the Machine's last Installation as the
-running OS. A later Fleet Installation still names that Installation as its
-predecessor.
+exist yet, and a customer network removes the need for it.
+
+Once a session sends a boot override, the Machine's `currentInstallationRef`
+stays set, so a later Fleet Installation still names it as its predecessor. The
+Machine adds a condition, `InstalledOSCurrent` `False` with reason
+`CustomerBootOverride`, which says that the server may no longer run that
+Installation's OS. A succeeded Fleet Installation clears the condition.
 
 ### Security
 
@@ -382,7 +429,7 @@ predecessor.
 | Stolen customer credential | IAM limits who can open sessions. Sessions are short and audited. |
 | Stolen session key | The key lives only in connector memory and works for one session and one connection. |
 | Compromised relay | The stream is end-to-end encrypted, and the relay holds no BMC credential. |
-| Session used after release | Custody admits a session only for the current holder, and release ends it before the wipe. The site refuses commands under an older fence. |
+| Session used after release | Custody admits a session only for the current holder. When the holder changes, the coordinator raises the session's fence, and the site refuses its commands once the higher fence arrives. The wipe waits for the session's result. |
 | Target confusion | The gateway acts only on the Device in its operation, never on an address in a request, header, or Redfish link. |
 | BMC replaced or swapped | The pinned TLS key and system identity are checked before connecting and before each command. |
 | Persistent BMC changes | The profile excludes accounts, firmware, network settings, and vendor actions. |
@@ -401,7 +448,7 @@ Record these decisions before implementation:
 - Whether the session relay is Compute's relay or a separate deployment.
 - Exact session limits: lifetime, connection window, commands per session, and
   request rate.
-- How the release controller asks the coordinator to stop an active session.
+- How long a stop may take to reach a site before it counts as an incident.
 - Which BMC models and firmware Fleet qualifies for the profile.
 
 ### Acceptance tests
@@ -415,8 +462,10 @@ Record these decisions before implementation:
 - Two customers' sessions never reach each other's servers. A reused Machine
   name cannot use an earlier session.
 - A power request on the Machine waits while a session is open, then runs.
-- Deleting the Machine during a session ends the session before the wipe is
-  admitted.
+- Deleting the Machine during a session raises the session's fence, the site
+  refuses the session's next command, and the wipe is admitted only after the
+  session's result.
+- Deleting the session records its result before the session object is gone.
 - A lost BMC response ends the session `Failed`, and the command is never sent
   twice.
 - A replayed connection signature and a second connector are refused.
@@ -467,7 +516,9 @@ result.
 
 - An open session blocks every other action on the server, including the
   customer's own power requests through the Metal API.
-- Session start waits for site delivery, which today can take minutes.
+- Session start and stop both wait for site delivery, which today can take
+  minutes.
+- Custody gains a stop rule that only sessions use for now.
 - A customer-installed OS is outside Fleet's installation records.
 - The connector is one more thing the customer runs.
 
