@@ -21,9 +21,8 @@ Metric names, labels, intervals, and timings are provisional. The
 reads and exporter coverage, reproduced gaps, and unverified integration.
 
 The implementation now includes a [pinned collector overlay](../../../third_party/idrac_exporter/README.md),
-a [consumer projection library](consumer-integration.md), a reserved
-[durable activation field](../../../internal/controller/telemetry-activation.md),
-and [disabled staging packaging](../../../config/hardware-telemetry/README.md).
+a [consumer projection library](consumer-integration.md), and
+[disabled staging packaging](../../../config/hardware-telemetry/README.md).
 Synthetic tests cover these components; they are not an end-to-end consumer
 service. Qualified read-only credentials, verified handoff activation, a fenced
 authority adapter, and tenant query/export isolation remain deployment gates.
