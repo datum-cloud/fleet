@@ -93,6 +93,9 @@ jobs:
         go test -race -count=1 -v "${run[@]}" $packages > "$RUNNER_TEMP/go-test.log" 2>&1 || status=$?
         grep -E '^(ok|FAIL|panic:|--- FAIL|--- SKIP)|^\s+--- (FAIL|SKIP)' "$RUNNER_TEMP/go-test.log" || true
         if [ "${status:-0}" -ne 0 ]; then
+          # What each failing test wrote, which sits just above its FAIL
+          # line. The tail below can cut it off when later tests log a lot.
+          grep -E -B 60 '^\s*--- FAIL' "$RUNNER_TEMP/go-test.log" || true
           grep -v -E '^\s*(=== (RUN|PAUSE|CONT|NAME)|--- PASS)' "$RUNNER_TEMP/go-test.log" | tail -n 400
           exit "$status"
         fi
