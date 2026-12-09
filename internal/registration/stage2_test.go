@@ -81,6 +81,19 @@ func TestOnlyTheStageTwoFieldsChange(t *testing.T) {
 			})
 		}
 	}
+	t.Run("an HTTPS install target", func(t *testing.T) {
+		handler, device := stageTwo(t)
+		target := func(c *metal.MachineCapacity) {
+			enable(c)
+			c.Spec.HTTPSInstall = &metal.HTTPSInstallTarget{BootInterface: "primary", TargetDiskSerial: "EXAMPLE0001"}
+		}
+		if response := handler.Handle(context.Background(), update(t, device, enable, target)); !response.Allowed {
+			t.Fatalf("setting the install target was denied: %+v", response.Result)
+		}
+		if response := handler.Handle(context.Background(), update(t, device, target, enable)); !response.Allowed {
+			t.Fatalf("clearing the install target was denied: %+v", response.Result)
+		}
+	})
 	for _, state := range []func(*metal.MachineCapacity){func(*metal.MachineCapacity) {}, enable} {
 		t.Run("a reservation", func(t *testing.T) {
 			handler, device := stageTwo(t)
