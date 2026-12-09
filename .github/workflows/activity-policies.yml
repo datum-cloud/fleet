@@ -1,0 +1,28 @@
+name: activity-policies
+# Validates Fleet's ActivityPolicies and runs their sentence tests offline in
+# the pinned activitytool image. hack/validate-activity-policies.sh, in the ci
+# workflow's harness job, checks the YAML matches its generator.
+on:
+  pull_request:
+    paths:
+      - config/milo/activity/**
+      - test/activity-policies/**
+      - .github/workflows/activity-policies.yml
+  push:
+    branches: [main, feat/manual-inventory-records]
+    paths:
+      - config/milo/activity/**
+      - test/activity-policies/**
+      - .github/workflows/activity-policies.yml
+permissions:
+  contents: read
+jobs:
+  test-activity-policies:
+    uses: datum-cloud/actions/.github/workflows/test-activity-policies.yaml@v1.31.0
+    with:
+      policies-path: config/milo/activity/policies
+      tests-path: test/activity-policies
+      fail-on-untested: true
+      # The latest milo-os/activity release. Staging's activity system follows
+      # milo-os/activity main, so CEL and template functions match or are newer.
+      activitytool-version: v0.11.0@sha256:b958b0e7929c38038b8e2aaba13ca9ddffcfae545b1a6ec03fa6100b15cdf08e

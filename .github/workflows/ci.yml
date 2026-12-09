@@ -2,41 +2,200 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feat/manual-inventory-records]
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
 permissions:
   contents: read
+# The checks run as parallel jobs, so wall time is the slowest job rather than
+# their sum. Each job restores its own Go build cache: the race-instrumented
+# test builds and the plain vet and tool builds never share compiled packages,
+# so one shared cache would hold only whichever job saved first. A cache key
+# changes with go.sum; a miss restores the newest older cache for the job.
 jobs:
-  validate:
+  # Every Go test runs once, with the race detector. No package is excluded
+  # from race runs by a build tag. The shards partition `go list ./...`: the
+  # rest shard takes every package the others do not name, so a new package
+  # is always tested. The custody and allocation packages run their
+  # envtest-backed tests one after another, so their tests are dealt
+  # round-robin across shards: three for custody and two for allocation,
+  # whose tests together come near go test's ten-minute package timeout.
+  # -count=1 keeps a restored cache from replaying results, and a skipped test
+  # fails the shard: every skip in this repository means a missing tool or
+  # envtest assets.
+  go-test:
+    name: go-test (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {shard: custody-1, packages: custody, part: 1, parts: 3}
+        - {shard: custody-2, packages: custody, part: 2, parts: 3}
+        - {shard: custody-3, packages: custody, part: 3, parts: 3}
+        - {shard: allocation-1, packages: allocation, part: 1, parts: 2}
+        - {shard: allocation-2, packages: allocation, part: 2, parts: 2}
+        - {shard: api, packages: api, part: 1, parts: 1}
+        - {shard: rest, packages: rest, part: 1, parts: 1}
     steps:
     - uses: actions/checkout@v6
     - uses: actions/setup-go@v6
-      with: {go-version-file: go.mod, cache: true}
+      with: {go-version-file: go.mod, cache: false}
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-test-${{ matrix.packages }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          go-test-${{ matrix.packages }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+          go-test-${{ matrix.packages }}-${{ runner.os }}-
+    - uses: actions/cache@v6
+      with:
+        path: ~/.local/share/kubebuilder-envtest
+        key: envtest-${{ runner.os }}-v0.25.2-1.37.0
+    # One registration test renders the published bundle with kustomize.
     - uses: imranismail/setup-kustomize@v2
       with: {kustomize-version: 5.8.1}
-    # Runs the manager's multi-project end-to-end test against real API
-    # servers; without these assets it is skipped.
+    # Runs the envtest-based tests against real API servers.
     - name: Install envtest assets
-      run: echo "KUBEBUILDER_ASSETS=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.2 use 1.37.0 -p path)" >> "$GITHUB_ENV"
-    - run: go test ./...
-    - run: go test -race ./...
+      run: |
+        assets=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.2 use 1.37.0 -p path)
+        test -x "$assets/kube-apiserver" && test -x "$assets/etcd"
+        echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
+    - name: go test -race (${{ matrix.shard }})
+      shell: bash
+      env:
+        PACKAGES: ${{ matrix.packages }}
+        PART: ${{ matrix.part }}
+        PARTS: ${{ matrix.parts }}
+      run: |
+        module=$(go list -m)
+        all=$(go list ./...)
+        case "$PACKAGES" in
+          custody) packages=$(grep -x "$module/internal/custody" <<<"$all") ;;
+          allocation) packages=$(grep -x "$module/internal/allocation" <<<"$all") ;;
+          api) packages=$(grep "^$module/internal/api/" <<<"$all") ;;
+          rest) packages=$(grep -vx -e "$module/internal/custody" -e "$module/internal/allocation" -e "$module/internal/api/.*" <<<"$all") ;;
+        esac
+        [ -n "$packages" ] || { echo "shard $PACKAGES has no packages"; exit 1; }
+        run=()
+        if [ "$PARTS" -gt 1 ]; then
+          # shellcheck disable=SC2086
+          tests=$(go test -race -list '.*' $packages | grep -E '^(Test|Example|Fuzz)')
+          mine=$(awk -v part="$PART" -v parts="$PARTS" '(NR - 1) % parts == part - 1' <<<"$tests" | paste -sd '|' -)
+          [ -n "$mine" ] || { echo "shard $PART of $PARTS has no tests"; exit 1; }
+          run=(-run "^($mine)\$")
+        fi
+        # shellcheck disable=SC2086
+        go test -race -count=1 -v "${run[@]}" $packages > "$RUNNER_TEMP/go-test.log" 2>&1 || status=$?
+        grep -E '^(ok|FAIL|panic:|--- FAIL|--- SKIP)|^\s+--- (FAIL|SKIP)' "$RUNNER_TEMP/go-test.log" || true
+        if [ "${status:-0}" -ne 0 ]; then
+          grep -v -E '^\s*(=== (RUN|PAUSE|CONT|NAME)|--- PASS)' "$RUNNER_TEMP/go-test.log" | tail -n 400
+          exit "$status"
+        fi
+        ! grep -qE '^\s*--- SKIP' "$RUNNER_TEMP/go-test.log" || { echo 'a test skipped'; exit 1; }
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/setup-go@v6
+      with: {go-version-file: go.mod, cache: false}
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-checks-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-checks-${{ runner.os }}-
+    - uses: imranismail/setup-kustomize@v2
+      with: {kustomize-version: 5.8.1}
     - run: go vet ./...
     - name: Validate pinned hardware telemetry exporter
       run: sh hack/build-hardware-telemetry.sh "$RUNNER_TEMP/fleet-hardware-telemetry"
     - run: go run ./test/acceptance/milo/cmd validate --root .
     - run: kustomize build config/base/crd >/dev/null
     - run: kustomize build config/milo >/dev/null
+    - run: kustomize build config/milo-synthetic >/dev/null
     - run: kustomize build config/overlays/management-plane >/dev/null
     - run: kustomize build config/overlays/synthetic-staging >/dev/null
+    - run: kustomize build config/overlays/physical-catalog-staging >/dev/null
     - run: kustomize build config/inventory >/dev/null
     - run: ./hack/validate-synthetic-staging-render.sh
     - run: ./hack/validate-overlay-isolation.sh
     - run: ./hack/test-overlay-isolation.sh
+    - run: ./hack/validate-bmc-credential-namespace.sh
+    - run: ./hack/test-bmc-credential-namespace.sh
     - run: ./hack/validate-standalone-render.sh
+    - run: ./hack/validate-hardware-site-render.sh
+    - run: ./hack/validate-boot-https-render.sh
     - run: ./hack/test-standalone-source-id.sh
     - run: ./hack/test-standalone-preflight.sh
     - run: ./hack/test-standalone-build-context.sh
+  # Script self-tests, shell lint and documentation links. None of them builds
+  # Go code.
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v6
+    - uses: imranismail/setup-kustomize@v2
+      with: {kustomize-version: 5.8.1}
+    - name: Install ripgrep for the link check and busybox for the udhcpc hook test
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep busybox-static
+    - run: ./hack/test-run-standalone-smoke.sh
+    - run: ./hack/validate-site-dhcp-render.sh
+    - run: python3 hack/dhcp/staging-proof-test.py
+    - run: ./hack/validate-network-boot-inactive.sh
     - run: ./hack/validate-doc-links.sh
+    - run: ./hack/validate-activity-policies.sh
+    - run: ./hack/multiplane/test-harness.sh
+    - run: ./hack/redfish-lab/self-test.sh
+    - run: shellcheck -S warning hack/multiplane/*.sh hack/local-vm/start-libvirt hack/local-vm/site-runtime hack/redfish-lab/self-test.sh
+    - run: shellcheck -S warning hack/boot-https/* hack/installer/pin-debian-image hack/installer/build-installer hack/installer/test-udhcpc-hook build/installer/init build/installer/udhcpc
+    - run: ./hack/installer/test-udhcpc-hook
+    - run: shellcheck -S warning hack/burnin/build-burnin hack/burnin/check-no-storage hack/burnin/e2e-qemu hack/burnin/test-check-no-storage.sh build/burnin/init
+    - run: ./hack/burnin/test-check-no-storage.sh
+    - run: ./hack/boot-https/test-lint-diag-script.sh
+    - run: ./hack/boot-https/test-image-build-guards.sh
+    - run: ./hack/boot-https/test-published-digests.sh
+    - run: ./hack/boot-https/check-root-fingerprints
+  # Builds the whole HTTPS boot image for both platforms, twice and without
+  # cache, against a throwaway root whose key is deleted at once, and fails
+  # unless both builds produce the same image and one x86-64 loader.
+  boot-https-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v6
+    - run: ./hack/boot-https/fixture-root "$RUNNER_TEMP/fixture-root.pem"
+    - run: ./hack/boot-https/check-image-build "$RUNNER_TEMP/fixture-root.pem" 203.0.113.10 "$RUNNER_TEMP/boot-https"
+  standalone-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/setup-go@v6
+      with: {go-version-file: go.mod, cache: true}
+    - uses: imranismail/setup-kustomize@v2
+      with: {kustomize-version: 5.8.1}
+    - name: Install pinned kind and kubectl
+      shell: bash
+      run: |
+        set -euo pipefail
+        go install sigs.k8s.io/kind@v0.31.0
+        directory=$(mktemp -d)
+        trap 'rm -rf "$directory"' EXIT
+        cd "$directory"
+        curl --fail --location --retry 3 --max-time 60 -o kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+        curl --fail --location --retry 3 --max-time 60 -o kubectl.sha256 https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl.sha256
+        echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
+        chmod +x kubectl
+        mkdir -p "$HOME/.local/bin"
+        mv kubectl "$HOME/.local/bin/kubectl"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+    - name: Run disposable standalone smoke
+      run: ./hack/run-standalone-smoke.sh
