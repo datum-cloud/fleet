@@ -1,27 +1,49 @@
 import { ApiError } from './api';
 import { MACHINE_FINALIZER } from '../../../shared/fleet-api';
+import type { PowerState } from '../../../shared/fleet-api';
 import type { RawMachine, RawMachineClass, RawMachineProfile } from '../types';
+
+// How long the fixture server takes to report a requested power state.
+const FIXTURE_POWER_DELAY_MS = 4_000;
 
 // Synthetic machines used while the Fleet API cannot be read
 // (VITE_FLEET_FIXTURES=true). Class, profile and location names come from
 // config/standalone/fixtures.yaml, and each status is what Fleet's standalone
 // runner writes (internal/standalone/runner.go): a powered-off handoff, a machine
 // waiting for capacity, and a deleted machine still held by the release
-// finalizer.
+// finalizer. A fourth machine is still connecting a second network interface,
+// so the list's Address column and the detail page's network have data. A
+// fifth is installing its OS, as the standalone runner's install phase
+// leaves it, so the detail page's Installing OS step has data.
+// Addresses are documentation ranges (RFC 5737, RFC 3849).
 
 const SPEC = {
   machineClassRef: { name: 'standard-metal' },
   machineProfileRef: { name: 'general-purpose-24c-128g' },
   locationRef: { name: 'us-central-1' },
-  powerState: 'Off',
 } as const;
 
 const PLACEMENT = { locationRef: { name: 'us-central-1' } };
+
+// What the requested-hardware projector pins from the exact profile; the
+// same on every machine here because they share one profile.
+const REQUESTED: NonNullable<RawMachine['status']>['requestedHardware'] = {
+  cpu: { architecture: 'amd64', cores: 24 },
+  memory: { capacity: '128Gi' },
+  source: {
+    machineGeneration: 1,
+    profileRef: { name: 'general-purpose-24c-128g' },
+    profileGeneration: 1,
+    profileDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+  },
+};
+const REQUEST_RESOLVED = { type: 'RequestResolved', status: 'True', reason: 'Resolved' } as const;
 
 const BOUND_STATUS: RawMachine['status'] = {
   phase: 'Ready',
   placement: PLACEMENT,
   acceptedProfileRef: { name: 'general-purpose-24c-128g' },
+  requestedHardware: REQUESTED,
   allocatedHardware: {
     observedAt: '2026-11-05T12:00:00Z',
     hardware: {
@@ -35,21 +57,33 @@ const BOUND_STATUS: RawMachine['status'] = {
     { type: 'Bound', status: 'True', reason: 'ExclusiveBinding' },
     { type: 'NetworkReady', status: 'True', reason: 'NoAttachmentsRequired' },
     { type: 'Ready', status: 'True', reason: 'PoweredOffHandoff' },
+    REQUEST_RESOLVED,
   ],
 };
 
 export const FIXTURE_MACHINES: RawMachine[] = [
   {
-    metadata: { name: 'example', namespace: 'default', finalizers: [MACHINE_FINALIZER] },
+    metadata: {
+      name: 'example',
+      namespace: 'default',
+      creationTimestamp: '2026-11-05T11:58:00Z',
+      finalizers: [MACHINE_FINALIZER],
+    },
     spec: SPEC,
     status: BOUND_STATUS,
   },
   {
-    metadata: { name: 'build-runner', namespace: 'default', finalizers: [MACHINE_FINALIZER] },
+    metadata: {
+      name: 'build-runner',
+      namespace: 'default',
+      creationTimestamp: '2026-11-06T09:15:00Z',
+      finalizers: [MACHINE_FINALIZER],
+    },
     spec: SPEC,
     status: {
       phase: 'Pending',
       placement: PLACEMENT,
+      requestedHardware: REQUESTED,
       conditions: [
         { type: 'Accepted', status: 'True', reason: 'SyntheticFixtureAccepted' },
         {
@@ -59,6 +93,7 @@ export const FIXTURE_MACHINES: RawMachine[] = [
           message: 'The only synthetic machine is allocated to another consumer.',
         },
         { type: 'Ready', status: 'False', reason: 'InsufficientCapacity' },
+        REQUEST_RESOLVED,
       ],
     },
   },
@@ -66,11 +101,71 @@ export const FIXTURE_MACHINES: RawMachine[] = [
     metadata: {
       name: 'old-worker',
       namespace: 'default',
+      creationTimestamp: '2026-10-20T08:00:00Z',
       deletionTimestamp: '2026-11-05T12:30:00Z',
       finalizers: [MACHINE_FINALIZER],
     },
     spec: SPEC,
     status: BOUND_STATUS,
+  },
+  {
+    metadata: {
+      name: 'web-1',
+      namespace: 'default',
+      creationTimestamp: '2026-11-04T16:40:00Z',
+      finalizers: [MACHINE_FINALIZER],
+    },
+    spec: { ...SPEC, powerState: 'On' },
+    status: {
+      ...BOUND_STATUS,
+      phase: 'Pending',
+      network: {
+        interfaces: [
+          {
+            name: 'primary',
+            network: { apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'default', name: 'production' },
+            addresses: [
+              { address: '192.0.2.10', family: 'IPv4', primary: true },
+              { address: '2001:db8::10', family: 'IPv6' },
+            ],
+            conditions: [{ type: 'Ready', status: 'True' }],
+          },
+          {
+            name: 'storage',
+            network: { apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'default', name: 'storage' },
+            conditions: [{ type: 'Ready', status: 'False', reason: 'NetworkPending' }],
+          },
+        ],
+      },
+      conditions: [
+        { type: 'Accepted', status: 'True', reason: 'SyntheticFixtureAccepted' },
+        { type: 'Bound', status: 'True', reason: 'ExclusiveBinding' },
+        { type: 'NetworkReady', status: 'False', reason: 'NetworkPending', message: 'Interface storage is waiting for an address.' },
+        { type: 'Ready', status: 'False', reason: 'NetworkPending' },
+        REQUEST_RESOLVED,
+      ],
+    },
+  },
+  {
+    metadata: {
+      name: 'train-03',
+      namespace: 'default',
+      creationTimestamp: '2026-12-08T09:00:00Z',
+      finalizers: [MACHINE_FINALIZER],
+    },
+    spec: { ...SPEC, initialInstallationRef: { name: 'ubuntu-24-04' }, powerState: 'On' },
+    status: {
+      ...BOUND_STATUS,
+      phase: 'Pending',
+      power: { state: 'On' },
+      conditions: [
+        { type: 'Accepted', status: 'True', reason: 'SyntheticFixtureAccepted', lastTransitionTime: '2026-12-08T09:00:05Z' },
+        { type: 'Bound', status: 'True', reason: 'ExclusiveBinding', lastTransitionTime: '2026-12-08T09:01:00Z' },
+        { type: 'NetworkReady', status: 'True', reason: 'NoAttachmentsRequired', lastTransitionTime: '2026-12-08T09:01:00Z' },
+        { type: 'Ready', status: 'Unknown', reason: 'Installing', message: 'The installation has not returned a result yet.', lastTransitionTime: '2026-12-08T09:03:00Z' },
+        REQUEST_RESOLVED,
+      ],
+    },
   },
 ];
 
@@ -92,6 +187,19 @@ export const fixtureMachines = {
     machines.push(created);
     return created;
   },
+  // Power records the intent now and reports it as observed a few seconds
+  // later, so the page shows the requested state in amber until then.
+  setPower: (name: string, state: PowerState): void => {
+    const index = machines.findIndex((c) => c.metadata.name === name);
+    if (index === -1) throw new ApiError(404, `machines "${name}" not found`);
+    machines[index] = { ...machines[index], spec: { ...machines[index].spec, powerState: state } };
+    setTimeout(() => {
+      const i = machines.findIndex((c) => c.metadata.name === name);
+      const machine = machines[i];
+      if (i === -1 || machine.spec.powerState !== state || !machine.status?.power) return;
+      machines[i] = { ...machine, status: { ...machine.status, power: { state } } };
+    }, FIXTURE_POWER_DELAY_MS);
+  },
   // Releasing keeps the Machine until Fleet frees its capacity and removes the
   // finalizer; nothing does that in fixture mode, so it stays Releasing.
   release: (name: string): void => {
@@ -106,12 +214,15 @@ export const fixtureMachines = {
   },
 };
 
-// A consumer project's catalog: standard-metal published from datum-cloud
-// with two profiles, and a second class whose publication has not resolved.
+// A consumer project's catalog: standard-metal published from the provider
+// project with two profiles, and a second class whose publication has not
+// resolved.
+const PUBLISHER = { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'datum-cloud' };
+
 export const FIXTURE_CLASSES: RawMachineClass[] = [
   {
     metadata: { name: 'standard-metal' },
-    spec: { source: { project: 'datum-cloud', name: 'standard-metal' } },
+    spec: { source: { publisherRef: PUBLISHER, machineOfferingRef: { name: 'standard-metal' } } },
     status: {
       evaluatedRevision: 'class-revision-example',
       resolvedClass: {
@@ -126,7 +237,7 @@ export const FIXTURE_CLASSES: RawMachineClass[] = [
   },
   {
     metadata: { name: 'high-memory-metal' },
-    spec: { source: { project: 'datum-cloud', name: 'high-memory-metal' } },
+    spec: { source: { publisherRef: PUBLISHER, machineOfferingRef: { name: 'high-memory-metal' } } },
     status: { conditions: [{ type: 'SourceResolved', status: 'Unknown' }] },
   },
 ];
@@ -134,13 +245,13 @@ export const FIXTURE_CLASSES: RawMachineClass[] = [
 export const FIXTURE_PROFILES: RawMachineProfile[] = [
   {
     metadata: { name: 'general-purpose-24c-128g' },
-    spec: { cpu: { architecture: 'amd64', cores: { min: 24 } }, memory: { capacity: { min: '128Gi' } } },
+    spec: { cpu: { architecture: 'amd64', cores: 24 }, memory: { capacity: '128Gi' } },
   },
   {
     metadata: { name: 'accelerated-32c-256g' },
     spec: {
-      cpu: { architecture: 'amd64', cores: { min: 32 } },
-      memory: { capacity: { min: '256Gi' } },
+      cpu: { architecture: 'amd64', cores: 32 },
+      memory: { capacity: '256Gi' },
       gpus: { count: { exact: 4 }, vendor: 'nvidia' },
     },
   },

@@ -73,7 +73,9 @@ onboarding and marketplace behavior are separate enhancements.
 - **MachineProfile:** Immutable hardware requirements published into the consumer
   project alongside an offering, or customer-authored when the class explicitly
   permits custom profiles. A profile describes desired shape; it neither selects
-  provider inventory nor grants allocation authority.
+  provider inventory nor grants allocation authority. CPU cores and memory
+  capacity are exact requests, not ranges. The coordinator pins the resolved
+  request in Machine status so listings need no profile lookup.
 - **Provider adapter configuration:** Reusable acquisition or hardware
   preparation requirements remain private to the selected provider adapter and
   do not decide which projects receive the capacity definition.
@@ -101,7 +103,7 @@ kind for the initial version.
 
 ## Publication example
 
-All Fleet shapes below are proposed. The provider project is `datum-metal`; the
+All Fleet shapes below are proposed. The provider project is `example-metal`; the
 consumer project is `acme`. Project identity comes from authenticated project API
 context, never from a namespace, label, or project name supplied in a Machine.
 API-server-local identity used to reject object recreation is retained privately;
@@ -110,11 +112,11 @@ projects can have separate API servers.
 The operator defines the source class in the provider project:
 
 ```yaml
-# Project context: datum-metal (provider). Project-scoped definition.
+# Project context: example-metal (provider). Project-scoped definition.
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineClass
 metadata:
-  name: datum-metal-standard
+  name: example-metal-standard
 spec:
   arch: amd64
   capabilities: [baremetal]
@@ -128,7 +130,7 @@ spec:
     powerControl: true
   capacity:
     machineCapacities:
-      namespace: infra-ops
+      namespace: fleet-ops
       selector:
         matchLabels:
           fleet.datumapis.com/capacity-pool: general-metal
@@ -158,8 +160,8 @@ metadata:
   name: metal-standard
 spec:
   source:
-    project: datum-metal
-    name: datum-metal-standard
+    project: example-metal
+    name: example-metal-standard
 status:
   resolvedClass:
     arch: amd64
@@ -201,7 +203,7 @@ metadata:
 spec:
   machineClassRef: {name: metal-standard}
   machineProfileRef: {name: standard-metal}
-  locationRef: {name: us-east-1}
+  locationRef: {name: region-1}
   powerState: "Off"
 ```
 
@@ -230,7 +232,8 @@ allocation. Its authorization and commit protocol must span the project APIs:
    delivery gives execution only the approved inputs it needs. Provider
    credentials remain in provider scope.
 4. Select MachineCapacity compatible with the resolved profile from the canonical class's authorized provider
-   project and explicit supply namespace. Revalidate physical eligibility,
+   project and explicit supply namespace. CPU cores and memory must equal the
+   pinned request; larger capacity is not substituted. Revalidate physical eligibility,
    preparation, network feasibility, and the admitted public requirements.
 5. Create one immutable, service-owned MachineAllocation and commit its quota hold
    with current source-use, entitlement, and source-policy preconditions. Its

@@ -6,4 +6,6 @@ resources:
   - consumer.yaml
   - publisher.yaml
   - provider.yaml
+  - provider-viewer.yaml
   - controller.yaml
+  - discovery.yaml

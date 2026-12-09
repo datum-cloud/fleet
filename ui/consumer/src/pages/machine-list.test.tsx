@@ -3,10 +3,14 @@ import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_MACHINES } from '../lib/fixtures';
 import { FIXTURE_CLASSES, FIXTURE_PROFILES } from '../lib/fixtures';
+import { FILTER_FNS, matchesSearch, statusOptions } from '../components/machine-table';
 import { toCatalog, toMachine } from '../types';
+import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { toast } from '@datum-cloud/datum-ui/toast';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async () => {
@@ -77,10 +81,13 @@ describe('MachineList', () => {
     expect(screen.getByTestId('fleet-plugin-restricted')).toBeInTheDocument();
   });
 
-  it('shows a retryable error on other failures', () => {
-    mockResult({ error: new ApiError(500, 'boom') });
+  it('shows a retryable error on other failures, without the API text', () => {
+    mockResult({ error: new ApiError(500, 'Request failed (500): /apis/metal.datumapis.com/v1alpha1/x') });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-error')).toBeInTheDocument();
+    const error = screen.getByTestId('fleet-plugin-error');
+    expect(error).toHaveTextContent("Couldn't load machines");
+    expect(document.body.innerHTML).not.toContain('/apis/');
+    expect(within(error).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 
   it('shows the empty state with a starter card per profile when the project has no machines', () => {
@@ -88,7 +95,7 @@ describe('MachineList', () => {
     renderPage();
     const empty = screen.getByTestId('fleet-plugin-machine-empty');
     expect(within(empty).getAllByTestId('fleet-plugin-profile-card')).toHaveLength(2);
-    expect(within(empty).getByText('datumctl apply -f machine.yaml')).toBeInTheDocument();
+    expect(empty).not.toHaveTextContent(/datumctl|Bound|coming soon|Use Compute|24 cores · 128Gi/);
     // The hero has its own Deploy button, so the header doesn't repeat it.
     expect(screen.getAllByRole('button', { name: /Deploy machine/ })).toHaveLength(1);
   });
@@ -110,23 +117,137 @@ describe('MachineList', () => {
       ['example', 'Ready'],
       ['build-runner', 'Waiting for capacity'],
       ['old-worker', 'Releasing'],
+      ['web-1', 'Preparing'],
+      ['train-03', 'Preparing'],
     ]) {
       const row = within(table).getByText(name).closest('tr');
       expect(row).not.toBeNull();
       expect(within(row as HTMLElement).getByText(phase)).toBeInTheDocument();
     }
-    expect(within(table).getAllByText('24 cores · amd64 · 128Gi')).toHaveLength(2);
+    // Every fixture has a creation time, so no Created cell is blank.
+    expect(within(table).getAllByText(/ ago$/)).toHaveLength(5);
+  });
+
+  // The shared wording test (ui/provider/src/wording.test.ts) holds staff
+  // pages to the same table; this holds the customer's list to it.
+  it('shows every shared machine word as the agreed customer word', () => {
+    const keys = Object.keys(MACHINE_WORDS) as MachineWordKey[];
+    mockResult({ data: keys.map((key) => toMachine(fixtureMachine(key))) });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    for (const key of keys) {
+      const row = within(table).getByText(`m-${key}`).closest('tr') as HTMLElement;
+      expect(within(row).getByTestId('fleet-plugin-machine-status'), key).toHaveTextContent(new RegExp(`^${MACHINE_WORDS[key].customer}$`));
+    }
+  });
+
+  const headers = () => screen.getAllByRole('columnheader').map((h) => h.textContent);
+
+  it('shows Address only when some machine has one, with the rest behind +N', () => {
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    const { unmount } = renderPage();
+    expect(headers()).toEqual(['Name', 'Status', 'Hardware profile', 'Location', 'Address', 'Power', 'Created', '']);
+    const row = within(screen.getByTestId('fleet-plugin-machine-table')).getByText('web-1').closest('tr') as HTMLElement;
+    expect(within(row).getByText('192.0.2.10')).toBeInTheDocument();
+    expect(within(row).getByLabelText('and 2001:db8::10')).toHaveTextContent('+1');
+    unmount();
+
+    mockResult({ data: FIXTURE_MACHINES.slice(0, 3).map(toMachine) });
+    renderPage();
+    expect(headers()).not.toContain('Address');
+  });
+
+  it('always shows Location, even with one place', () => {
+    mockResult({ data: FIXTURE_MACHINES.slice(0, 1).map(toMachine) });
+    renderPage();
+    expect(headers()).toContain('Location');
+    const row = within(screen.getByTestId('fleet-plugin-machine-table')).getByText('example').closest('tr') as HTMLElement;
+    expect(within(row).getByText('us-central-1')).toBeInTheDocument();
+  });
+
+  it('offers Status, Location and Class filters with the words the rows show', () => {
+    const machines = FIXTURE_MACHINES.map(toMachine);
+    const shown = [...machines.slice(0, 3), { ...machines[3], location: 'us-east-1', machineClass: 'gpu-metal' }];
+    expect(statusOptions(shown).map((o) => o.label)).toEqual(['Waiting for capacity', 'Preparing', 'Ready', 'Releasing']);
+    mockResult({ data: shown });
+    renderPage();
+    const filters = screen.getByTestId('fleet-plugin-machine-filters');
+    for (const label of ['Status: All', 'Location: All', 'Class: All']) {
+      expect(within(filters).getByText(label)).toBeInTheDocument();
+    }
+  });
+
+  it('narrows the rows to the chosen location', async () => {
+    const machines = FIXTURE_MACHINES.map(toMachine);
+    mockResult({ data: [...machines.slice(0, 3), { ...machines[3], location: 'us-east-1' }] });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    expect(within(table).getByText('example')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByTestId('fleet-plugin-machine-filters')).getByText('Location: All'));
+    fireEvent.click(await screen.findByRole('option', { name: 'us-east-1' }));
+    await waitFor(() => expect(within(table).queryByText('example')).not.toBeInTheDocument());
+    expect(within(table).getByText('web-1')).toBeInTheDocument();
+  });
+
+  it('filters by the customer word, so both kinds of Ready match Ready', () => {
+    expect(FILTER_FNS.word('ready', 'Ready')).toBe(true);
+    expect(FILTER_FNS.word('allocated', 'Ready')).toBe(true);
+    expect(FILTER_FNS.word('release-unproven', 'Releasing')).toBe(true);
+    expect(FILTER_FNS.word('waiting', 'Ready')).toBe(false);
+    expect(FILTER_FNS.word('waiting', '')).toBe(true);
+  });
+
+  it('shows requested power in amber only when it differs', () => {
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    const powers = within(table).getAllByTestId('fleet-plugin-power');
+    expect(powers.filter((p) => p.querySelector('.fleet-warn')).map((p) => p.getAttribute('aria-label'))).toEqual([
+      'Off, requested On',
+    ]);
+  });
+
+  it('searches the status labels shown, not the phases behind them', () => {
+    const machines = FIXTURE_MACHINES.map(toMachine);
+    const found = (q: string) => machines.filter((m) => matchesSearch(m, q)).map((m) => m.name);
+    expect(found('waiting')).toEqual(['build-runner']);
+    expect(found('Preparing')).toEqual(['web-1', 'train-03']);
+    expect(found('bound')).toEqual([]);
+    expect(found('192.0.2')).toEqual(['web-1']);
+  });
+
+  it('uses the same Release icon as the detail page', () => {
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    renderPage();
+    expect(screen.getByRole('button', { name: 'Release example' }).querySelector('svg')).toHaveClass('lucide-trash-2');
   });
 
   it('says why a class can not be deployed from yet', () => {
     const [cls] = FIXTURE_CLASSES;
-    const pending = { ...cls, spec: { source: { project: 'datum-cloud', name: 'central-metal' } }, status: {} };
+    const pending = { ...cls, spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'datum-cloud' }, machineOfferingRef: { name: 'central-metal' } } }, status: {} };
     vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog([pending], FIXTURE_PROFILES) } as never);
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     renderPage();
-    const note = screen.getByTestId('fleet-plugin-offering-unavailable');
-    expect(note).toHaveTextContent('is still being set up');
+    const card = screen.getByTestId('fleet-plugin-offering-unavailable');
+    expect(card).toHaveTextContent('Setting up');
+    expect(card).toHaveAttribute('aria-disabled', 'true');
+    expect(card).toHaveAccessibleName("standard-metal isn't ready to deploy from yet.");
     expect(screen.getByRole('button', { name: /Deploy machine/ })).toBeDisabled();
+  });
+
+  it('never shows a class condition message or the provider project', () => {
+    const failed = {
+      metadata: { name: 'broken-metal' },
+      spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'provider-project' }, machineOfferingRef: { name: 'broken-metal' } } },
+      status: { conditions: [{ type: 'SourceResolved', status: 'False' as const, reason: 'NotFound', message: 'Not published to tenant-b.' }] },
+    };
+    vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog([...FIXTURE_CLASSES, failed], FIXTURE_PROFILES) } as never);
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    renderPage();
+    const available = screen.getByTestId('fleet-plugin-available');
+    expect(within(available).getAllByTestId('fleet-plugin-offering-unavailable')).toHaveLength(2);
+    expect(available).not.toHaveTextContent(/Profiles from|resolve/);
+    expect(document.body.innerHTML).not.toMatch(/tenant-b|provider-project|datum-cloud|from datum/);
   });
 
   it('lists the profiles available to deploy under the table', () => {
@@ -140,20 +261,42 @@ describe('MachineList', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     renderPage();
     fireEvent.click(
-      screen.getByRole('button', { name: 'Deploy general-purpose-24c-128g from standard-metal' })
+      screen.getByRole('button', { name: 'Deploy general-purpose-24c-128g from standard-metal in us-central-1' })
     );
 
     const form = await screen.findByTestId('fleet-plugin-deploy-form');
-    expect(within(form).getByTestId('fleet-plugin-deploy-summary')).toHaveTextContent('standard-metal');
+    const summary = within(form).getByTestId('fleet-plugin-deploy-summary');
+    expect(summary).toHaveTextContent('24 cores128Giamd64');
+    expect(summary).not.toHaveTextContent(/standard-metal|us-central-1|None/);
     fireEvent.change(within(form).getByRole('textbox'), { target: { value: 'new-runner' } });
     fireEvent.click(screen.getByRole('button', { name: 'Deploy' }));
 
     await waitFor(() =>
       expect(createMock).toHaveBeenCalledWith(
-        { name: 'new-runner', machineClass: 'standard-metal', machineProfile: 'general-purpose-24c-128g' },
+        { name: 'new-runner', machineClass: 'standard-metal', machineProfile: 'general-purpose-24c-128g', location: 'us-central-1' },
         expect.anything()
       )
     );
+  });
+
+  it('reports a failed deploy in its own words, never the API text', async () => {
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    renderPage();
+    for (const [error, said] of [
+      [new ApiError(403, 'machines.metal.datumapis.com is forbidden: User "u" cannot create'), "You don't have permission to deploy machines in this project."],
+      [new ApiError(409, 'machines.metal.datumapis.com "new-runner" already exists'), 'A machine named new-runner already exists.'],
+      [new ApiError(500, 'Request failed (500)'), "Couldn't deploy the machine."],
+    ] as const) {
+      createMock.mockImplementationOnce((_input, { onError }) => onError(error));
+      vi.mocked(toast.error).mockClear();
+      fireEvent.click(screen.getByRole('button', { name: 'Deploy general-purpose-24c-128g from standard-metal in us-central-1' }));
+      const form = await screen.findByTestId('fleet-plugin-deploy-form');
+      fireEvent.change(within(form).getByRole('textbox'), { target: { value: 'new-runner' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(said));
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByTestId('fleet-plugin-deploy-form')).toBeNull());
+    }
   });
 
   it('links each machine to its detail page', () => {
@@ -172,6 +315,9 @@ describe('MachineList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Release example' }));
 
     const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent("You lose the server and the data on it. This can't be undone.");
+    expect(dialog).not.toHaveTextContent(/pool/);
+    expect(within(dialog).getByRole('textbox')).toHaveAttribute('placeholder', 'example');
     const confirm = within(dialog).getByRole('button', { name: 'Release' });
     expect(confirm).toBeDisabled();
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'example' } });

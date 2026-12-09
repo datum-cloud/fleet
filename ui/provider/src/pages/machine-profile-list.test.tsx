@@ -1,12 +1,13 @@
 import MachineProfileList from './machine-profile-list';
+import MachineOfferingList from './machine-offering-list';
 import { toRawMachineProfile } from '../components/create-profile-dialog';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
-import { fixtureClasses, fixtureProfiles } from '../lib/fixtures';
-import { toMachineClass, toMachineProfile } from '../types';
+import { FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
+import { toMachineOffering, toMachineProfile } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async () => {
@@ -15,7 +16,9 @@ vi.mock('../lib/api', async () => {
     ...actual,
     useMachineProfiles: vi.fn(),
     useCreateMachineProfile: vi.fn(),
-    useMachineClasses: vi.fn(),
+    useMachineOfferings: vi.fn(),
+    useMachineCapacities: vi.fn(),
+    useOfferingAssignments: vi.fn(),
     useDeleteMachineProfile: vi.fn(),
   };
 });
@@ -59,6 +62,7 @@ function mockList(result: { data?: unknown; isLoading?: boolean; error?: unknown
 function mockCreate(result: { error?: unknown; isPending?: boolean } = {}) {
   useCreateMock.mockReturnValue({
     mutate,
+    mutateAsync: async (...args: unknown[]) => mutate(...args),
     reset: vi.fn(),
     error: null,
     isPending: false,
@@ -66,13 +70,20 @@ function mockCreate(result: { error?: unknown; isPending?: boolean } = {}) {
   } as never);
 }
 
-function renderPage() {
+function Where() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="where">{`${pathname}${search}`}</output>;
+}
+
+// Hardware profiles are a tab on Offerings; the old Profiles path redirects there.
+function renderPage(entry = '/plugins/metal-datumapis-com/offerings?tab=profiles') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/plugins/metal-datumapis-com/profiles']}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/plugins/:slug/profiles" element={<MachineProfileList />} />
+          <Route path="/plugins/:slug/offerings" element={<><MachineOfferingList /><Where /></>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>
@@ -85,20 +96,28 @@ beforeEach(() => {
   mockCreate();
   remove.mockReset();
   mockDelete(api.useDeleteMachineProfile);
-  vi.mocked(api.useMachineClasses).mockReturnValue({
-    data: fixtureClasses.list().map(toMachineClass),
+  vi.mocked(api.useMachineOfferings).mockReturnValue({
+    data: FIXTURE_OFFERINGS.slice(0, 1).map(toMachineOffering),
   } as never);
+  vi.mocked(api.useMachineCapacities).mockReturnValue({ data: [], error: null } as never);
+  vi.mocked(api.useOfferingAssignments).mockReturnValue({ data: [], isLoading: false, error: null, refetch: vi.fn() } as never);
 });
 
-describe('MachineProfileList', () => {
-  it('links the Capacity and Profiles tabs under the plugin mount', () => {
+describe('Hardware profiles', () => {
+  it('redirects the old Profiles page to the Hardware profiles tab on Offerings', () => {
+    mockList({ data: [] });
+    renderPage('/plugins/metal-datumapis-com/offerings?tab=profiles');
+    expect(screen.getByTestId('where')).toHaveTextContent('/plugins/metal-datumapis-com/offerings?tab=profiles');
+    expect(screen.getByRole('tab', { name: /^Hardware profiles/ })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('is a tab on Offerings, with Create hardware profile beside the heading', () => {
     mockList({ data: [] });
     renderPage();
-    expect(screen.getByRole('tab', { name: 'Capacity' }).closest('a')).toHaveAttribute(
-      'href',
-      '/plugins/metal-datumapis-com'
-    );
-    expect(screen.getByRole('tab', { name: 'Profiles' })).toHaveAttribute('data-state', 'active');
+    const heading = screen.getByRole('heading', { level: 1, name: 'Offerings' });
+    expect(within(heading.closest('.fleet-page-head') as HTMLElement).getByRole('button', { name: 'Create hardware profile' })).toBeInTheDocument();
+    expect(within(screen.getByRole('tablist', { name: 'Offerings views' })).getAllByRole('tab').map((tab) => tab.textContent?.replace(/\s*\d+$/, ''))).toEqual(['Offerings', 'Access grants', 'Hardware profiles']);
+    expect(screen.queryByRole('tab', { name: 'Servers' })).toBeNull();
   });
 
   it('shows the restricted state on a 403', () => {
@@ -118,47 +137,51 @@ describe('MachineProfileList', () => {
     renderPage();
     const table = screen.getByTestId('fleet-plugin-profile-table');
     const tr = within(table).getByText('general-purpose-24c-128g').closest('tr') as HTMLElement;
-    expect(within(tr).getByText('≥ 24 cores · amd64')).toBeInTheDocument();
-    expect(within(tr).getByText('≥ 128Gi')).toBeInTheDocument();
+    expect(within(tr).getByText('24 cores · amd64')).toBeInTheDocument();
+    expect(within(tr).getByText('128Gi')).toBeInTheDocument();
     expect(within(tr).getByText('None')).toBeInTheDocument();
   });
 
   it('creates a profile from the dialog', async () => {
     mockList({ data: [] });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: /Create profile/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Create hardware profile/ }));
     const form = await screen.findByTestId('fleet-plugin-create-profile-form');
     const input = (name: string) =>
       form.querySelector(`input[name="${name}"]`) as HTMLInputElement;
     fireEvent.change(input('name'), { target: { value: 'compute-32c-256g' } });
-    fireEvent.change(input('minCores'), { target: { value: '32' } });
-    fireEvent.change(input('minMemory'), { target: { value: '256Gi' } });
+    fireEvent.change(input('cores'), { target: { value: '32' } });
+    fireEvent.change(input('memory'), { target: { value: '256Gi' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     await waitFor(() => expect(mutate).toHaveBeenCalled());
     expect(mutate.mock.calls[0][0]).toEqual({
       metadata: { name: 'compute-32c-256g' },
       spec: {
-        cpu: { architecture: 'amd64', cores: { min: 32 } },
-        memory: { capacity: { min: '256Gi' } },
+        cpu: { architecture: 'amd64', cores: 32 },
+        memory: { capacity: '256Gi' },
       },
     });
+    // The dialog closes and the page says what was done.
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created hardware profile compute-32c-256g.');
+    expect(screen.queryByTestId('fleet-plugin-create-profile-form')).toBeNull();
   });
 
   it('shows a failed create inside the dialog', async () => {
     mockList({ data: [] });
     mockCreate({ error: new ApiError(403, 'machineprofiles.metal.datumapis.com is forbidden') });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: /Create profile/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Create hardware profile/ }));
     const form = await screen.findByTestId('fleet-plugin-create-profile-form');
-    expect(within(form).getByText(/is forbidden/)).toBeInTheDocument();
+    expect(within(form).getByText('Permission denied (403)')).toBeInTheDocument();
+    expect(within(form).queryByText(/is forbidden/)).toBeNull();
   });
 
-  it('names the classes that allow a profile before deleting it', async () => {
+  it('names the offerings that include a profile before deleting it', async () => {
     mockList({ data: fixtureProfiles.list().map(toMachineProfile) });
     renderPage();
     const form = await confirmDelete('general-purpose-24c-128g');
-    expect(within(form).getByText(/Allowed by standard-metal/)).toBeInTheDocument();
+    expect(within(form).getByText(/Offered by Standard metal\./)).toBeInTheDocument();
     await waitFor(() => expect(remove).toHaveBeenCalled());
     expect(remove.mock.calls[0][0]).toBe('general-purpose-24c-128g');
   });
@@ -166,7 +189,7 @@ describe('MachineProfileList', () => {
 
 describe('toRawMachineProfile', () => {
   it('adds GPUs only when a count is given', () => {
-    const base = { name: 'p', architecture: 'arm64', minCores: 8, minMemory: '32Gi' } as const;
+    const base = { name: 'p', architecture: 'arm64', cores: 8, memory: '32Gi' } as const;
     expect(toRawMachineProfile(base).spec.gpus).toBeUndefined();
     expect(toRawMachineProfile({ ...base, minGpus: 2, gpuVendor: 'nvidia' }).spec.gpus).toEqual({
       count: { min: 2 },

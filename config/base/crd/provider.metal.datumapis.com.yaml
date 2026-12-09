@@ -1,0 +1,188 @@
+# The provider side of the Metal catalog. Both kinds live only in the
+# provider project; consumers hold no permission on this group and see the
+# publisher-managed MachineClass and MachineProfile copies instead.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machineofferings.provider.metal.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: provider.metal.datumapis.com
+  names: {kind: MachineOffering, listKind: MachineOfferingList, plural: machineofferings, singular: machineoffering}
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources: {status: {}}
+    additionalPrinterColumns:
+    - {name: ReservedOnly, type: boolean, jsonPath: .spec.capacity.reservedOnly}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            required: [profilePolicy, capacity]
+            properties:
+              profilePolicy:
+                type: object
+                properties:
+                  allowedProfiles:
+                    type: array
+                    maxItems: 64
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [name]
+                    x-kubernetes-validations:
+                    - {rule: 'self.all(p, self.exists_one(q, q.name == p.name))', message: profile names must be unique}
+                    items:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: {type: string, minLength: 1, maxLength: 253}
+                  customProfiles:
+                    type: object
+                    properties:
+                      enabled: {type: boolean}
+              access:
+                type: object
+                properties:
+                  consoleModes:
+                    type: array
+                    maxItems: 8
+                    items: {type: string, minLength: 1}
+                  powerControl: {type: boolean}
+              # Fleet's supply selection. It is never published to a consumer.
+              capacity:
+                type: object
+                required: [machineCapacities]
+                properties:
+                  machineCapacities:
+                    type: object
+                    required: [namespace]
+                    properties:
+                      namespace: {type: string, minLength: 1, maxLength: 63}
+                      selector: {type: object, x-kubernetes-preserve-unknown-fields: true}
+                  # Only capacity within the selector reserved for the
+                  # requesting project is taken, and a reservation alone
+                  # grants the offering to its project.
+                  reservedOnly: {type: boolean}
+          # Written only by Fleet's offering status reconciler.
+          status:
+            type: object
+            properties:
+              observedGeneration: {type: integer, format: int64}
+              reservations:
+                type: array
+                maxItems: 256
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [project]
+                x-kubernetes-validations:
+                - {rule: 'self.all(r, self.exists_one(q, q.project == r.project))', message: each project is listed once}
+                items:
+                  type: object
+                  required: [project, published, reason]
+                  properties:
+                    project: {type: string, minLength: 1, maxLength: 253}
+                    published: {type: string, enum: ['True', 'False', Unknown]}
+                    reason: {type: string, enum: [Published, PublicationPending, PublicationConflict, NotEngaged, DeliveryUnknown]}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machineofferingassignments.provider.metal.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: provider.metal.datumapis.com
+  names: {kind: MachineOfferingAssignment, listKind: MachineOfferingAssignmentList, plural: machineofferingassignments, singular: machineofferingassignment}
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources: {status: {}}
+    additionalPrinterColumns:
+    - {name: Offering, type: string, jsonPath: .spec.machineOfferingRef.name}
+    - {name: State, type: string, jsonPath: .spec.state}
+    - {name: Published, type: string, jsonPath: '.status.conditions[?(@.type=="Published")].status'}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            required: [machineOfferingRef, audience, state]
+            x-kubernetes-validations:
+            - {rule: 'self.machineOfferingRef == oldSelf.machineOfferingRef', message: machineOfferingRef is immutable}
+            - {rule: 'self.audience == oldSelf.audience', message: audience is immutable}
+            properties:
+              machineOfferingRef:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string, minLength: 1, maxLength: 253}
+              profiles:
+                type: object
+                required: [mode]
+                x-kubernetes-validations:
+                - rule: 'self.mode == "Selected" ? has(self.allowedProfiles) && size(self.allowedProfiles) > 0 : !has(self.allowedProfiles)'
+                  message: Selected needs a nonempty list of allowed profiles and AllSupported forbids one
+                properties:
+                  mode: {type: string, enum: [AllSupported, Selected]}
+                  allowedProfiles:
+                    type: array
+                    maxItems: 32
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [name]
+                    x-kubernetes-validations:
+                    - {rule: 'self.all(p, self.exists_one(q, q.name == p.name))', message: profile names must be unique}
+                    items:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: {type: string, minLength: 1, maxLength: 253}
+              audience:
+                type: object
+                x-kubernetes-validations:
+                - rule: 'has(self.entitledProjects) != has(self.projectRef)'
+                  message: an audience is exactly one of entitledProjects or projectRef
+                properties:
+                  entitledProjects:
+                    type: object
+                    required: [enabled]
+                    properties:
+                      enabled:
+                        type: boolean
+                        x-kubernetes-validations:
+                        - {rule: 'self == true', message: entitledProjects.enabled must be true}
+                  # A plain project name. It grants only while that project is
+                  # an engaged consumer of the service.
+                  projectRef:
+                    type: object
+                    required: [name]
+                    properties:
+                      name: {type: string, minLength: 1, maxLength: 253}
+              state: {type: string, enum: [Active, Suspended]}
+          status:
+            type: object
+            properties:
+              observedGeneration: {type: integer, format: int64}
+              delivery:
+                type: object
+                required: [eligibleProjects, publishedProjects]
+                properties:
+                  eligibleProjects: {type: integer, format: int32, minimum: 0}
+                  publishedProjects: {type: integer, format: int32, minimum: 0}
+              conditions:
+                type: array
+                items: {type: object, x-kubernetes-preserve-unknown-fields: true}

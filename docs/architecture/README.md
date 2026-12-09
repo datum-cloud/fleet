@@ -45,33 +45,56 @@ Key principles to carry into the detailed design:
 For subsystem-specific contracts, use the [functionality map](../functionality/README.md).
 For manifests and environment responsibilities rather than proposed topology,
 use the [operations guide](../operations/README.md).
+
 ## Service and API model
 
 The customer-facing **Bare Metal** service uses `metal.datumapis.com`. Fleet
-manages physical infrastructure beneath it. The intended coordination API uses
-`coordination.fleet.datumapis.com` for admitted work between management and
-locations. API groups separate contracts and permissions, not necessarily
+manages physical infrastructure beneath it. The coordination API,
+`coordination.fleet.datumapis.com`, carries admitted work between management
+and locations. API groups separate contracts and permissions, not necessarily
 processes or service-catalog entries.
 
 ## API boundaries
 
+The repository packages 31 kinds in four API groups as alpha CRDs at
+`v1alpha1`. The table lists each group's kinds and the CRD file that defines
+them. `config.fleet.datumapis.com/v1alpha1` is not a served API: it is the
+`FleetManager` configuration file the manager reads at startup
+(`internal/projectdiscovery/config.go`).
+
 | Group | Resources and responsibility | Status |
 | --- | --- | --- |
-| `metal.datumapis.com` | `MachineClass`: offerings and consumer references. `MachineProfile`: hardware requirements. `MachineCapacity`: provider supply. `Machine`: customer allocation and runtime intent. `MachineAllocation`: protected allocation identity. `Installation`: immutable OS installation or reinstall request. | Six alpha CRDs at `v1alpha1`. Production admission and real providers remain incomplete. |
-| `fleet.datumapis.com` | Physical inventory: `Facility`, `Rack`, `DeviceClaim`, `Device`, `Cable`, and `PowerFeed`. Physical preparation and provider execution remain operator responsibilities. | Proposed inventory APIs; no physical inventory CRDs or real provider executor are implemented here. |
-| `coordination.fleet.datumapis.com` | Intended management-to-location execution handoff, retaining exact allocation identity, location, admitted inputs, release intent, and execution evidence. `MachineAllocationHandoff` is a candidate resource. | Architecture decision only on the current main implementation: no coordination CRD or cell controller is packaged. Replaces the earlier prototype name `internal.fleet.datumapis.com`. |
+| `metal.datumapis.com` | Eight kinds in `config/base/crd/metal.datumapis.com.yaml`. Cluster-scoped: `MachineClass`, the publisher-managed consumer view of a provider offering, and `MachineProfile`, hardware requirements. Namespaced: `MachineCapacity`, provider supply for one Device; `Machine`, customer allocation and runtime intent; `MachineAllocation`, protected allocation identity; `Installation`, an immutable OS installation or reinstall request; `MachineImage`, one digest-pinned OS image release; and `MachineImagePublication`, the protected record that a consumer image was published from a provider image. | Eight alpha CRDs, installed by `config/milo`, `config/milo-synthetic`, `config/standalone` and the management-plane overlay. See [OS images and bootstrap data](../development/machine-images.md) for the image kinds. Production admission and real providers remain incomplete. |
+| `provider.metal.datumapis.com` | Two cluster-scoped kinds in `config/base/crd/provider.metal.datumapis.com.yaml`. `MachineOffering` owns the provider's class definition; `MachineOfferingAssignment` controls acquisition access, and for a reserved-only offering a capacity reservation also grants it. MachineClass is only a one-hop published consumer view; MachineProfile remains immutable requirements in Metal. | Two alpha CRDs, read by the staging publisher and by synthetic staging's acquisition check; see [Provider offerings and consumer access](../development/provider-offerings.md). Installation and management capability policy on the offering remains proposed. |
+| `fleet.datumapis.com` (physical inventory) | Ten namespaced kinds in `config/components/inventory/crds/fleet.datumapis.com.yaml`: `Manufacturer` and `DeviceType` (hardware models), `Site`, `Facility`, `Rack`, `PowerPanel`, `PowerFeed`, `Cable`, `DeviceClaim` (a planned installation) and `Device` (one piece of hardware). Physical preparation and provider execution remain operator responsibilities. | Operator-written records in the provider project. `config/milo` registers the CRDs, ProtectedResources and inventory roles in Milo through `config/components/inventory`; see [physical inventory](../operations/physical-inventory.md). `config/inventory` and `config/standalone` install the CRDs only. Device status has one writer, read-only [BMC discovery](../operations/bmc-discovery.md); every other kind's status has no writer. Registering a Device causes no hardware effect; [inventory-backed capacity registration](../development/inventory-capacity-registration.md) reads Devices. |
+| `fleet.datumapis.com` (device operations) | Nine namespaced kinds in `config/components/device-operations/crds/`: `DeviceCustody`, who holds a Device and the one operation running on it; the operations `DevicePowerOperation`, `DeviceInstallation`, `DeviceWipe` and `DeviceCommissioning`; `DeviceCommissioningPlan` and `DeviceCommissioningPlanApproval`; `CleaningPolicy`; and `SealedPayload`, one operation's bootstrap data. Served only in provider project control planes. | Implemented; the custody coordinator is the only writer of custody and of operation status. `config/milo` installs the component with its creator webhook, `config/milo-synthetic` without the webhook, and `config/standalone` installs the CRDs only. Commissioning is implemented and inert, and nothing creates power operations yet; see [Device custody and operations](../development/device-custody.md#status). |
+| `coordination.fleet.datumapis.com` | Management-to-location execution handoff, retaining exact allocation identity, location, admitted inputs, release intent, and execution evidence. Two namespaced kinds in `config/multiplane/coordination/crd.yaml`: `MachineAllocationHandoff`, one admitted operation for one cell, and `MachineAllocationPayload`, its bootstrap payload, a dedicated kind so RBAC never needs Secrets. | Alpha CRDs installed in the `fleet-coordination` namespace on the Karmada API and every participating cell, never in Milo project control planes. The coordinator creates handoffs, and the cell's [site process](../operations/site-execution.md) writes their status. Exercised by the opt-in [multi-plane acceptance harness](../operations/multiplane.md); no production overlay installs it. Replaces the earlier prototype name `internal.fleet.datumapis.com`. |
 
 MachineCapacity and MachineAllocation belong to the Metal allocation contract
 but remain provider- or service-owned. Membership in the customer service's API
-group does not make every resource customer-accessible. The lifecycle still
-stores protected allocation custody in service-owned Secrets; the
-MachineAllocation CRD does not replace that storage automatically.
+group does not make every resource customer-accessible. Protected allocation
+custody lives on `DeviceCustody`, one per Device, and an allocation's private
+facts live on its MachineAllocation. The earlier Secret-backed custody records
+are deleted; see
+[Device custody and operations](../development/device-custody.md).
 
 Device identifies hardware, MachineCapacity offers its capacity, Machine is the
 customer's durable handle, MachineAllocation identifies the exclusive binding,
 and Installation identifies an OS incarnation. Managed NodeClaim identity stays
 above allocation. These identities and lifetimes remain separate. Standalone
 and managed consumers use the same allocator and installation contract.
+
+Metal is the common public contract, independent of provider implementation.
+Fleet is optional for fulfillment. Allocations retain accepted offering identity,
+contract/profile and installation/management capabilities. Catalog or assignment
+withdrawal blocks new allocations, not retained runtime rights. Current action,
+image, secret and endpoint permissions and explicit safety/suspension controls
+still apply; cleanup uses retained obligations rather than acquisition grants.
+The [PXE design](../enhancements/pxe-installation/README.md) defines the proposed
+immutable managedImage/delegatedPXE union, exclusive execution drivers, and
+completion assurance. Managed consumers require qualified assurance, not merely
+an Installation Ready condition. These changes specify the target design without
+compatibility or migration machinery for earlier drafts.
 
 The broader proposals describe managed clusters, node services, image catalogs,
 and OS policy. Their implementation and final group placement remain separate
@@ -84,31 +107,39 @@ not create additional service registrations for them.
 | --- | --- | --- |
 | Metal provider definitions and capacity | Provider Milo project control plane | Authorized providers define offerings and capacity policy; the shared allocator owns allocation transitions. |
 | Metal customer Machines and Installations | Consumer Milo project control plane | Authorized customers write requests; lifecycle controllers publish status. Published offering references retain publisher ownership. |
-| Protected allocation custody | Service-owned private storage | The allocator retains exact identities, authority, and cleanup obligations before effects. |
-| Fleet physical inventory | Intended operator/provider infrastructure control planes | Inventory and provider controllers own their respective facts and execution contracts; exact scopes and deployment remain proposed. |
-| Coordination intent | Intended Karmada federation hub | Management writes admitted handoff intent. |
-| Coordination replicas and execution | Intended selected location/cell | Federation delivers intent; the cell executes location work and reports status directly to the hub. |
+| Protected allocation custody and device operations | Provider Milo project control plane | The custody coordinator is the only writer of `DeviceCustody` and of operation status. It retains exact identities, authority, and cleanup obligations before effects. |
+| Fleet physical inventory | Provider Milo project control plane | Operators write records through the Flux writer or the staff portal; read-only BMC discovery writes Device status. |
+| Coordination intent | Karmada federation hub | Management writes admitted handoff intent. |
+| Coordination replicas and execution | Selected location/cell | Federation delivers intent; the cell executes location work and writes cell-local results only. |
+| Reflected execution results | Karmada federation hub | Karmada reflects results from the selected cell; management validates them before public projection. |
 
 The coordination design requires its CRD on the federation hub and participating
 cells, not in customer Milo project control planes. Management owns handoff
-intent and the selected cell owns execution status. The management process's
-deployment cluster is not implicitly the authoritative handoff store.
+intent; the selected cell owns local execution results, and Karmada alone reflects
+them to the hub. Cells receive no hub or consumer-project API credentials. The
+management process's deployment cluster is not implicitly the authoritative handoff store.
 
 Management retains admission and reservation authority before creating a
 handoff. Federation targets the selected location, and the cell asks networking
-to prepare the admitted interfaces. Current location evidence is projected into
-the customer's Metal resource. Release requires verified location cleanup before
-provider cleanup and quota settlement complete. Missing, stale, or uncertain
+to prepare the admitted interfaces. The status path is cell-local result ->
+Karmada reflection -> management validation -> public projection. Validation checks
+selected cell, allocation, operation identity/revision, executor fence, and evidence
+freshness. Wrong-cell, stale, conflicting, or partition-delayed results cannot
+advance readiness; reflected status itself is not authority. Release requires
+verified location cleanup before provider cleanup and quota settlement complete. Missing, stale, or uncertain
 execution evidence remains unknown.
 
 Networking/IPAM and Galactic retain authority over attachments, addresses,
 switch configuration, and routing. A coordination reference is neither a
 customer source-use grant nor independent provider execution authority.
 
-Current main implements location resolution and event routing, not this complete
-federation topology. Standalone namespaces are project stand-ins; synthetic
-staging is a test mode. Neither establishes production federation or hardware
-readiness. See the [implementation status](../development/README.md).
+The coordination CRDs, the coordinator's handoff writer and the cell site
+process run in the opt-in
+[multi-plane acceptance harness](../operations/multiplane.md), with actual
+Karmada delivery. No production overlay installs this federation
+topology. Standalone namespaces are project stand-ins; synthetic staging is a
+test mode. Neither establishes production federation or hardware readiness. See
+the [implementation status](../development/README.md).
 
 ## Service registration and rollout
 
@@ -134,8 +165,7 @@ under new identities or delete old authority records to bypass cleanup.
 Environment-owned overlays must update service references and publication rules
 before enabling the renamed service. No live environment is changed by this PR.
 
-Repository, Go module, binaries, private record labels and Secret types, and
-release finalizers retain Fleet names. They are implementation identities.
+Repository, Go module, binaries, and release finalizers retain Fleet names. They are implementation identities.
 The [design context](design.md) and [source proposals](../proposals/fleet-management/README.md)
 provide the lifecycle rationale; this document supersedes their provisional
 API naming where broader resource placement remains unresolved.

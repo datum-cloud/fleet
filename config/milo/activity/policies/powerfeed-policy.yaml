@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Written by hack/activity-policies/policies.py; do not edit by hand.
+#
+# A PowerFeed is one circuit that powers devices in a rack.
+# netbox-provider's rules come first; every later rule is a person's or Fleet's.
+#
+# Rules are tried in order and the first match wins. The activity processor
+# sees failed and dry-run requests too, so every rule requires no dryRun, and a
+# code below 300 unless it reads the object. Milo records request and response
+# bodies only at the RequestResponse audit level: a rule that reads the object
+# requires has(audit.responseObject.spec), which a refused request's Status
+# lacks, and a later rule describes the same change from its name alone.
+#
+# A reason is read from the change-reason annotation in the request, so a
+# later write cannot inherit an old one; a JSON Patch request is a list, hence
+# its type check. Fleet's controllers authenticate as
+# system:<name>@fleet.datumapis.com and read as "Fleet".
+#
+# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# because this CEL has no variables or optional fields to shorten it. Device
+# links carry the Device's UID so the History tab can find them, and map
+# lookups turn an action or phase into words.
+apiVersion: activity.miloapis.com/v1alpha1
+kind: ActivityPolicy
+metadata:
+  name: fleet.datumapis.com-powerfeed
+spec:
+  resource:
+    apiGroup: fleet.datumapis.com
+    kind: PowerFeed
+  auditRules:
+    # netbox-provider writes by server-side apply, so its create is a patch
+    # answered 201. Its rules require its authenticated identity, so another
+    # caller's write falls through to the rules that name that caller.
+    - name: import-create
+      match: >-
+        actor == 'system:netbox-provider@netbox.miloapis.com'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code == 201
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.metadata)
+        && has(audit.responseObject.metadata.labels)
+        && 'netbox.miloapis.com/id' in audit.responseObject.metadata.labels
+        && 'netbox.miloapis.com/type' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.metadata.annotations)
+        && 'netbox.miloapis.com/mapping-revision'
+        in audit.responseObject.metadata.annotations
+      summary: >-
+        netbox-provider imported power feed {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
+        ({{ audit.responseObject.metadata.labels['netbox.miloapis.com/type'] }}
+        #{{ audit.responseObject.metadata.labels['netbox.miloapis.com/id'] }}, mapping
+        {{
+        audit.responseObject.metadata.annotations['netbox.miloapis.com/mapping-revision']
+        }})
+
+    - name: import-create-without-body
+      match: >-
+        actor == 'system:netbox-provider@netbox.miloapis.com'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code == 201
+        && !audit.requestURI.contains('dryRun=')
+      summary: >-
+        netbox-provider imported power feed {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
+
+    # After a create, netbox-provider writes once more to record its digest. The
+    # generation is still 1 then, so that write is not described. The API server
+    # sets generation on every object.
+    - name: import-update
+      match: >-
+        actor == 'system:netbox-provider@netbox.miloapis.com'
+        && !has(audit.objectRef.subresource)
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.metadata)
+        && has(audit.responseObject.metadata.labels)
+        && 'netbox.miloapis.com/id' in audit.responseObject.metadata.labels
+        && 'netbox.miloapis.com/type' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.metadata.annotations)
+        && 'netbox.miloapis.com/mapping-revision'
+        in audit.responseObject.metadata.annotations
+        && audit.responseObject.metadata.generation > 1
+      summary: >-
+        netbox-provider updated power feed {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }} from NetBox
+        ({{ audit.responseObject.metadata.labels['netbox.miloapis.com/type'] }}
+        #{{ audit.responseObject.metadata.labels['netbox.miloapis.com/id'] }}, mapping
+        {{
+        audit.responseObject.metadata.annotations['netbox.miloapis.com/mapping-revision']
+        }})
+
+    # When another writer created the record first, netbox-provider applies an
+    # empty configuration to give up its fields, which removes its labels.
+    - name: release
+      match: >-
+        actor == 'system:netbox-provider@netbox.miloapis.com'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.metadata)
+        && !(has(audit.responseObject.metadata.labels) && 'netbox.miloapis.com/id'
+        in audit.responseObject.metadata.labels)
+      summary: >-
+        netbox-provider released its fields on power feed
+        {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef)
+        : link(audit.objectRef.name, audit.objectRef) }}
+
+    - name: import-update-without-body
+      match: >-
+        actor == 'system:netbox-provider@netbox.miloapis.com'
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && !has(audit.responseObject.metadata)
+      summary: >-
+        netbox-provider updated power feed
+        {{ link(audit.objectRef.name, audit.objectRef) }} from NetBox
+
+    - name: create
+      match: >-
+        audit.verb == 'create'
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} added power feed
+        {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef) :
+        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations)
+        && 'fleet.datumapis.com/change-reason'
+        in audit.requestObject.metadata.annotations ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}
+
+    # A create with generateName is named only in the response.
+    - name: create-generated
+      match: >-
+        audit.verb == 'create'
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.metadata)
+      summary: >-
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} added power feed
+        {{ has(audit.responseObject.spec) && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.responseObject) :
+        link(audit.responseObject.metadata.name, audit.responseObject) }}{{
+        type(audit.requestObject) == map && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations)
+        && 'fleet.datumapis.com/change-reason'
+        in audit.requestObject.metadata.annotations ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}
+
+    - name: delete
+      match: >-
+        audit.verb == 'delete'
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+      summary: >-
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} deleted power feed
+        {{ audit.objectRef.name }}
+
+    # Fleet's own writes, such as finalizers, are not described.
+    - name: update
+      match: >-
+        !actor.startsWith('system:')
+        && audit.verb in ['update', 'patch']
+        && !has(audit.objectRef.subresource)
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+      summary: >-
+        {{ link(actor, actorRef) }} changed power feed {{ has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.displayName)
+        ? link(audit.responseObject.spec.displayName, audit.objectRef) :
+        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations)
+        && 'fleet.datumapis.com/change-reason'
+        in audit.requestObject.metadata.annotations ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}

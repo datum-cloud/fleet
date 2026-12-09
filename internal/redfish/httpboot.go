@@ -1,0 +1,467 @@
+package redfish
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/stmcginnis/gofish"
+	"github.com/stmcginnis/gofish/schemas"
+)
+
+// URIState is what a System reports for Boot.HttpBootUri. Null and Empty
+// both carry no URI but are different values, and some BMCs accept only one
+// of them in a PATCH.
+type URIState string
+
+const (
+	URIAbsent URIState = "Absent"
+	URINull   URIState = "Null"
+	URIEmpty  URIState = "Empty"
+	URIValue  URIState = "Value"
+)
+
+// BootSettings is one read of a System's boot override, HTTP boot URI, boot
+// order and power state.
+type BootSettings struct {
+	PowerState      string   `json:"powerState"`
+	OverrideEnabled string   `json:"overrideEnabled"`
+	OverrideTarget  string   `json:"overrideTarget"`
+	OverrideMode    string   `json:"overrideMode"`
+	URIState        URIState `json:"uriState"`
+	URI             string   `json:"uri,omitempty"`
+	BootNext        string   `json:"bootNext"`
+	BootOrder       []string `json:"bootOrder"`
+	Manufacturer    string   `json:"manufacturer"`
+	Model           string   `json:"model"`
+	// AllowedTargets, AllowedEnabled and AllowedModes are the advertised
+	// override values.
+	AllowedTargets []string `json:"-"`
+	AllowedEnabled []string `json:"-"`
+	AllowedModes   []string `json:"-"`
+	certificates   string
+	secureBoot     string
+	bootOptions    string
+	bios           string
+	etag           string
+}
+
+// SameBootOrder reports whether BootOrder and BootNext are identical.
+func (b BootSettings) SameBootOrder(other BootSettings) bool {
+	return b.BootNext == other.BootNext && slices.Equal(b.BootOrder, other.BootOrder)
+}
+
+// CarriesNoURI reports whether HttpBootUri holds no URI.
+func (b BootSettings) CarriesNoURI() bool { return b.URIState == URINull || b.URIState == URIEmpty }
+
+// UEFIOverride reports whether the override can be armed in UEFI mode: its
+// mode is UEFI, or none is reported and UEFI is among the allowed modes.
+func (b BootSettings) UEFIOverride() bool { return uefiOverride(b.OverrideMode, b.AllowedModes) }
+
+type bootDocument struct {
+	ODataID      string `json:"@odata.id"`
+	ODataEtag    string `json:"@odata.etag"`
+	ID           string `json:"Id"`
+	UUID         string `json:"UUID"`
+	PowerState   string `json:"PowerState"`
+	Manufacturer string `json:"Manufacturer"`
+	Model        string `json:"Model"`
+	Boot         struct {
+		Enabled        string          `json:"BootSourceOverrideEnabled"`
+		Target         string          `json:"BootSourceOverrideTarget"`
+		Mode           string          `json:"BootSourceOverrideMode"`
+		URI            json.RawMessage `json:"HttpBootUri"`
+		BootNext       string          `json:"BootNext"`
+		BootOrder      []string        `json:"BootOrder"`
+		AllowedTargets []string        `json:"BootSourceOverrideTarget@Redfish.AllowableValues"`
+		AllowedEnabled []string        `json:"BootSourceOverrideEnabled@Redfish.AllowableValues"`
+		AllowedModes   []string        `json:"BootSourceOverrideMode@Redfish.AllowableValues"`
+		Certificates   struct {
+			ID string `json:"@odata.id"`
+		} `json:"Certificates"`
+		BootOptions struct {
+			ID string `json:"@odata.id"`
+		} `json:"BootOptions"`
+	} `json:"Boot"`
+	SecureBoot struct {
+		ID string `json:"@odata.id"`
+	} `json:"SecureBoot"`
+	Bios struct {
+		ID string `json:"@odata.id"`
+	} `json:"Bios"`
+}
+
+func readBoot(api *gofish.APIClient, sys System) (BootSettings, error) {
+	resp, err := api.Get(sys.Path)
+	var doc bootDocument
+	if err == nil {
+		err = json.NewDecoder(resp.Body).Decode(&doc)
+	}
+	var header string
+	if resp != nil {
+		header = resp.Header.Get("ETag")
+	}
+	schemas.DeferredCleanupHTTPResponse(resp)
+	if err != nil {
+		return BootSettings{}, classify(err)
+	}
+	if doc.ID != sys.ID || !strings.EqualFold(doc.UUID, sys.UUID) {
+		return BootSettings{}, fmt.Errorf("%w: retained System path changed identity", ErrIdentity)
+	}
+	settings := BootSettings{PowerState: doc.PowerState, OverrideEnabled: doc.Boot.Enabled, OverrideTarget: doc.Boot.Target, OverrideMode: doc.Boot.Mode,
+		BootNext: doc.Boot.BootNext, BootOrder: doc.Boot.BootOrder, Manufacturer: doc.Manufacturer, Model: doc.Model,
+		AllowedTargets: doc.Boot.AllowedTargets, AllowedEnabled: doc.Boot.AllowedEnabled, AllowedModes: doc.Boot.AllowedModes, etag: doc.ODataEtag}
+	if settings.etag == "" {
+		settings.etag = header
+	}
+	if len(settings.BootOrder) > 64 || len(settings.BootNext) > 64 {
+		return BootSettings{}, errors.New("redfish: boot order exceeds its bound")
+	}
+	switch raw := strings.TrimSpace(string(doc.Boot.URI)); raw {
+	case "":
+		settings.URIState = URIAbsent
+	case "null":
+		settings.URIState = URINull
+	default:
+		var value string
+		if err := json.Unmarshal(doc.Boot.URI, &value); err != nil || len(value) > 2048 {
+			return BootSettings{}, errors.New("redfish: unreadable HttpBootUri")
+		}
+		settings.URIState, settings.URI = URIValue, value
+		if value == "" {
+			settings.URIState = URIEmpty
+		}
+	}
+	if doc.Boot.Certificates.ID != "" {
+		path, err := cleanPath(doc.Boot.Certificates.ID)
+		if err != nil || !strings.HasPrefix(path, sys.Path+"/") {
+			return BootSettings{}, fmt.Errorf("%w: boot certificates outside the System", ErrIdentity)
+		}
+		settings.certificates = path
+	}
+	if doc.SecureBoot.ID != "" {
+		path, err := cleanPath(doc.SecureBoot.ID)
+		if err != nil || !strings.HasPrefix(path, sys.Path+"/") {
+			return BootSettings{}, fmt.Errorf("%w: SecureBoot outside the System", ErrIdentity)
+		}
+		settings.secureBoot = path
+	}
+	for _, linked := range []struct {
+		id   string
+		into *string
+		name string
+	}{{doc.Boot.BootOptions.ID, &settings.bootOptions, "BootOptions"}, {doc.Bios.ID, &settings.bios, "Bios"}} {
+		if linked.id == "" {
+			continue
+		}
+		path, err := cleanPath(linked.id)
+		if err != nil || !strings.HasPrefix(path, sys.Path+"/") {
+			return BootSettings{}, fmt.Errorf("%w: %s outside the System", ErrIdentity, linked.name)
+		}
+		*linked.into = path
+	}
+	return settings, nil
+}
+
+// Secure Boot states as SecureBoot reports them.
+const (
+	SecureBootEnabled    = "Enabled"
+	SecureBootDisabled   = "Disabled"
+	SecureBootUnreported = "Unreported"
+)
+
+// SecureBoot reads, with GETs only, whether UEFI Secure Boot is on now or
+// will be on at the next boot. A System without a SecureBoot resource is
+// Unreported.
+func (c *Client) SecureBoot(ctx context.Context, sys System) (string, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return "", err
+	}
+	settings, err := readBoot(api, sys)
+	if err != nil {
+		return "", err
+	}
+	if settings.secureBoot == "" {
+		return SecureBootUnreported, nil
+	}
+	var doc struct {
+		Enable  *bool  `json:"SecureBootEnable"`
+		Current string `json:"SecureBootCurrentBoot"`
+	}
+	if err := getJSON(api, settings.secureBoot, &doc); err != nil {
+		return "", err
+	}
+	switch {
+	case doc.Enable == nil && doc.Current == "":
+		return SecureBootUnreported, nil
+	case (doc.Enable != nil && *doc.Enable) || doc.Current == SecureBootEnabled:
+		return SecureBootEnabled, nil
+	}
+	return SecureBootDisabled, nil
+}
+
+// BootSettings reads the System's boot settings and re-checks its identity.
+func (c *Client) BootSettings(ctx context.Context, sys System) (BootSettings, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return BootSettings{}, err
+	}
+	return readBoot(api, sys)
+}
+
+// ClearStyle is how a BMC accepts an HttpBootUri that carries no URI.
+type ClearStyle string
+
+const (
+	ClearWithNull        ClearStyle = "Null"
+	ClearWithEmptyString ClearStyle = "Empty"
+)
+
+// HTTPBootURIClearStyle is the one HTTP boot quirk Fleet knows: this
+// model's BMC rejects a null HttpBootUri with 400 and nothing applied, and
+// accepts the empty string. Its BMC names the manufacturer either way.
+// Every other System gets the schema's null.
+func HTTPBootURIClearStyle(manufacturer, model string) ClearStyle {
+	manufacturer = strings.TrimSpace(manufacturer)
+	msi := strings.EqualFold(manufacturer, "MSI") || strings.EqualFold(manufacturer, "Micro-Star International Co., Ltd.")
+	if msi && strings.EqualFold(strings.TrimSpace(model), "CX171-S4056") {
+		return ClearWithEmptyString
+	}
+	return ClearWithNull
+}
+
+// ErrBootChanged means the read made just before a boot PATCH did not show
+// the settings the caller owns. Nothing was sent.
+var ErrBootChanged = errors.New("redfish: boot settings are not the ones this operation owns")
+
+// ErrUnguarded means the System reports no ETag, so a boot PATCH could not
+// be made conditional on what was read. Nothing was sent.
+var ErrUnguarded = errors.New("redfish: the System reports no ETag for a conditional boot PATCH")
+
+// SetHTTPBootOnce reads the System and, only if owns accepts that read,
+// sends exactly one PATCH arming a one-time UEFI HTTP boot from uri with
+// If-Match set to that read's ETag, then reads all four values back. Enabled
+// and Mode are always sent: some BMCs reject a Boot PATCH without them. A
+// refused precondition or a rejected request is returned, never retried.
+func (c *Client) SetHTTPBootOnce(ctx context.Context, sys System, uri string, owns func(BootSettings) bool) error {
+	return c.patchBoot(ctx, sys, map[string]any{"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "UefiHttp", "BootSourceOverrideMode": "UEFI", "HttpBootUri": uri}, owns,
+		func(b BootSettings) bool {
+			return b.OverrideEnabled == "Once" && b.OverrideTarget == "UefiHttp" && b.OverrideMode == "UEFI" && b.URIState == URIValue && b.URI == uri
+		})
+}
+
+// ClearHTTPBoot reads the System and, only if owns accepts that read, sends
+// exactly one PATCH conditional on its ETag disabling the override in UEFI
+// mode and clearing HttpBootUri in the given style, and reads it back.
+func (c *Client) ClearHTTPBoot(ctx context.Context, sys System, style ClearStyle, owns func(BootSettings) bool) error {
+	var uri any
+	switch style {
+	case ClearWithNull:
+	case ClearWithEmptyString:
+		uri = ""
+	default:
+		return errors.New("redfish: unknown HttpBootUri clear style")
+	}
+	return c.patchBoot(ctx, sys, map[string]any{"BootSourceOverrideEnabled": "Disabled", "BootSourceOverrideTarget": "None", "BootSourceOverrideMode": "UEFI", "HttpBootUri": uri}, owns,
+		func(b BootSettings) bool { return Cleared(b) })
+}
+
+// Cleared reports a disabled override with no HTTP boot URI, in UEFI mode
+// or in none: a BMC may report no mode for an override that is disabled.
+func Cleared(b BootSettings) bool {
+	return b.OverrideEnabled == "Disabled" && (b.OverrideTarget == "None" || b.OverrideTarget == "") && (b.OverrideMode == "UEFI" || b.OverrideMode == "") && b.CarriesNoURI()
+}
+
+func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any, owns, applied func(BootSettings) bool) error {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return err
+	}
+	before, err := readBoot(api, sys)
+	if err != nil {
+		return err
+	}
+	if owns == nil || !owns(before) {
+		return ErrBootChanged
+	}
+	if before.etag == "" {
+		return ErrUnguarded
+	}
+	resp, err := api.PatchWithHeaders(sys.Path, map[string]any{"Boot": boot}, map[string]string{"If-Match": before.etag})
+	schemas.DeferredCleanupHTTPResponse(resp)
+	if err != nil {
+		return classify(err)
+	}
+	after, err := readBoot(api, sys)
+	if err != nil {
+		return err
+	}
+	if !applied(after) {
+		return errors.New("redfish: boot settings not observed after PATCH")
+	}
+	return nil
+}
+
+// BootCertificate is one certificate in a System's HTTPS boot trust store.
+type BootCertificate struct {
+	ID string `json:"id"`
+	// SHA256 is the hex SHA-256 of the certificate's DER encoding.
+	SHA256 string `json:"sha256"`
+}
+
+// The bounds of one Boot.Certificates read.
+const (
+	maxBootCertificates     = 64
+	maxBootCertificatePages = 8
+)
+
+// BootCertificates lists the System's Boot.Certificates with GETs only,
+// following Members@odata.nextLink within the collection. A member that is
+// not exactly one PEM certificate, as a vendor's bundle may be, is left out:
+// it can never match a fingerprint, so it is never taken for a certificate
+// Fleet enrolled. A member that cannot be read, or a collection past its
+// bounds, fails the whole read, so a certificate the read did not reach is
+// never reported absent.
+func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertificate, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := readBoot(api, sys)
+	if err != nil {
+		return nil, err
+	}
+	if settings.certificates == "" {
+		return nil, fmt.Errorf("%w: Boot.Certificates", ErrUnsupported)
+	}
+	paths, more, err := walkMembers(api, settings.certificates, maxBootCertificates, maxBootCertificatePages)
+	switch {
+	case errors.Is(err, errOutsideCollection):
+		return nil, fmt.Errorf("%w: boot certificate outside the collection", ErrIdentity)
+	case err != nil:
+		return nil, err
+	case more:
+		return nil, errors.New("redfish: boot certificate collection exceeds its bound")
+	}
+	var out []BootCertificate
+	for _, path := range paths {
+		var doc struct {
+			ID     string `json:"Id"`
+			String string `json:"CertificateString"`
+		}
+		if err := getJSON(api, path, &doc); err != nil {
+			return nil, err
+		}
+		if fingerprint, err := BootCertificateSHA256(doc.String); err == nil {
+			out = append(out, BootCertificate{ID: clipID(doc.ID), SHA256: fingerprint})
+		}
+	}
+	return out, nil
+}
+
+// BootCertificateSHA256 is the hex SHA-256 of the DER encoding of a body
+// that is exactly one PEM certificate.
+func BootCertificateSHA256(certificate string) (string, error) {
+	block, rest := pem.Decode([]byte(strings.TrimSpace(certificate)))
+	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
+		return "", errors.New("redfish: a boot certificate is one PEM certificate")
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		return "", errors.New("redfish: boot certificate does not parse")
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// ErrNotSent marks a failure of a write that is known to have sent no
+// write: the request was refused or failed before it was sent.
+var ErrNotSent = errors.New("redfish: the write was not sent")
+
+// BootCertificateOwner is the UEFI signature owner GUID Fleet sends when a
+// BMC will not enroll a boot certificate without one. It names Fleet as the
+// agent that enrolled the certificate and is the same on every server, so an
+// operator can tell Fleet's entry from a vendor's. It was generated once for
+// this purpose and must not change.
+const BootCertificateOwner = "BD3E4FBD-506A-4E41-9DB1-1E20ED75F321"
+
+// EnrollBootCertificate adds one PEM certificate to the System's
+// Boot.Certificates with a POST of the standard body. A BMC that answers
+// HTTP 400 PropertyMissing for Oem/Ami/OwnerGuid, as AMI MegaRAC does, is
+// sent the same body once more with BootCertificateOwner; owner reports
+// that. No other answer is retried, and no certificate is replaced or
+// deleted. A failure before the first POST wraps ErrNotSent. The caller
+// reads the collection back.
+func (c *Client) EnrollBootCertificate(ctx context.Context, sys System, certificate string) (owner bool, err error) {
+	certificate = strings.TrimSpace(certificate)
+	unsent := func(err error) error { return fmt.Errorf("%w: %w", ErrNotSent, err) }
+	if _, err := BootCertificateSHA256(certificate); err != nil {
+		return false, unsent(err)
+	}
+	api, err := c.connect(ctx)
+	if err != nil {
+		return false, unsent(err)
+	}
+	settings, err := readBoot(api, sys)
+	if err != nil {
+		return false, unsent(err)
+	}
+	if settings.certificates == "" {
+		return false, unsent(fmt.Errorf("%w: Boot.Certificates", ErrUnsupported))
+	}
+	body := map[string]any{"CertificateString": certificate + "\n", "CertificateType": "PEM"}
+	resp, err := api.Post(settings.certificates, body)
+	schemas.DeferredCleanupHTTPResponse(resp)
+	if ownerRequired(err) {
+		owner = true
+		body["Oem"] = map[string]any{"Ami": map[string]string{"OwnerGuid": BootCertificateOwner}}
+		resp, err = api.Post(settings.certificates, body)
+		schemas.DeferredCleanupHTTPResponse(resp)
+	}
+	return owner, classify(err)
+}
+
+// ownerRequired reports the one refusal EnrollBootCertificate answers with
+// its owner GUID: HTTP 400 whose error names PropertyMissing for
+// Oem/Ami/OwnerGuid.
+func ownerRequired(err error) bool {
+	var refused *schemas.Error
+	if !errors.As(err, &refused) || refused.HTTPReturnedStatusCode != http.StatusBadRequest {
+		return false
+	}
+	missing := func(id, text string, pointers ...string) bool {
+		if !strings.HasSuffix(id, ".PropertyMissing") {
+			return false
+		}
+		for _, pointer := range append(pointers, text) {
+			if strings.Contains(pointer, "Oem/Ami/OwnerGuid") {
+				return true
+			}
+		}
+		return false
+	}
+	if missing(refused.Code, refused.Message) {
+		return true
+	}
+	for _, info := range refused.ExtendedInfos {
+		if missing(info.MessageID, info.Message, append(append([]string(nil), info.MessageArgs...), info.RelatedProperties...)...) {
+			return true
+		}
+	}
+	return false
+}
+
+func clipID(id string) string {
+	if len(id) > 64 {
+		return id[:64]
+	}
+	return id
+}

@@ -5,6 +5,10 @@ stage: alpha
 
 # Machine allocation and installation
 
+> Superseded for now: Fleet does not yet track unknown operation outcomes. An
+> operation that cannot be proven ends as failed, and the caller submits a
+> new one. The unknown-outcome behavior described below is the later design.
+
 [Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md)
 
 - [Summary](#summary)
@@ -38,9 +42,9 @@ stage: alpha
 
 ## Summary
 
-Fleet will let consumers allocate and install machines in their project.
-Five public resources define the contract: `MachineClass`, `MachineProfile`,
-`MachineCapacity`, `Machine`, and `Installation`. Fleet keeps immutable
+Metal defines the common public contract; Fleet is an optional provider
+implementation. Consumers use `MachineClass`, `MachineProfile`, `Machine`, and
+`Installation`; providers expose supply through `MachineCapacity`. Fleet keeps immutable
 allocation and operation records in the provider project. These internal records retain
 ownership, execution authority, exact inputs, and cleanup obligations.
 
@@ -78,8 +82,9 @@ consumer.
 ### Non-goals
 
 This enhancement excludes procurement, full physical inventory, real BMC and
-console access, network implementation, image-catalog management, OS policy
-composition, managed clusters, `NodeClaim`, rollouts, and node services.
+console access, network implementation, OS policy composition, managed
+clusters, `NodeClaim`, rollouts, and node services. The [OS images
+enhancement](../machine-images/README.md) proposes the image catalog.
 
 The later bare-metal release must qualify real hardware, network handoff,
 cleaning, and a supported non-Talos OS. Simulated results do not satisfy that gate.
@@ -126,7 +131,9 @@ machine. Deleting a completed Installation leaves the OS and allocation in place
 
 ### Resource relationships across projects
 
-Classes describe provider offerings; profiles describe hardware requirements.
+MachineOffering owns provider policy; MachineClass publishes its consumer view.
+MachineOfferingAssignment controls acquisition access; profiles contain immutable
+hardware requirements, not installation or management policy.
 An offering can support several profiles, and a profile can serve several
 offerings. Consumers can define custom profiles where the offering permits them.
 
@@ -192,53 +199,49 @@ not copy an opaque revision, UID, or epoch between requests.
 
 #### MachineClass
 
-Provider operators own definitions; the publication service owns consumer
-references. The example uses provider types from the
-[bare-metal proposal][allocation].
+Provider operators own `MachineOffering` in `provider.metal.datumapis.com`;
+MachineClass is a publisher-owned one-hop consumer view, never a provider policy
+definition. MachineOfferingAssignment controls acquisition access. These proposed
+contracts replace earlier draft shapes without migration or compatibility rules;
+they do not describe the current alpha CRD implementation.
 
 ```yaml
-apiVersion: metal.datumapis.com/v1alpha1
-kind: MachineClass
-# Classes span the provider project so namespaces can share an offering.
+apiVersion: provider.metal.datumapis.com/v1alpha1
+kind: MachineOffering
 metadata:
   name: standard-metal
-# The definition owns offering policy; profiles own hardware requirements.
-# Its mode cannot change after creation.
 spec:
-  # Named profiles select provider-local contracts by name.
-  # Fleet retains their resolved identities internally.
-  # Custom profiles default to disabled and require provider validation.
   profilePolicy:
     allowedProfiles:
       - name: accelerated-16c-64g
     customProfiles:
       enabled: false
-
-  # Access describes supported operations, not permission to perform them.
-  # The first implementation supports power control but no console sessions.
-  access:
-    consoleModes: []
-    powerControl: true
-
-  # Capacity limits selection to existing supply in one provider namespace.
-  # Labels identify candidates; they confer no eligibility or purchase authority.
-  capacity:
-    machineCapacities:
-      namespace: infra-ops
-      selector:
-        matchLabels:
-          fleet.datumapis.com/capacity-pool: general-metal
-
-    # Provider backend qualification and BMC enrollment are private cell state.
-    # Public classes select admitted capacity, not an implementation-specific CRD.
-
-# The projector reports the definition that the class evaluator accepted.
-# Acceptance validates the offering; it does not reserve or promise capacity.
+  capabilities:
+    installation:
+      sourceModes: [ManagedImage, DelegatedPXE]
+      executionDrivers: [ProviderAutomatic, CustomerRedfish]
+      completionContracts:
+        - {mode: VerifiedImage, assurance: QualifiedImage}
+        - {mode: CustomerCallback, assurance: DelegatedContract}
+    management:
+      profiles: [ReadOnly, Provisioning]
+      provisioningSteps: [OneTimePXE, Reset, LocalDisk]
+      powerControl: true
 status:
-  evaluatedRevision: class-revision-example
+  evaluatedRevision: offering-revision-example
   conditions:
-    - {type: Accepted, status: "True"}
+    - type: Accepted
+      status: "True"
+      observedGeneration: 1
+      lastTransitionTime: "2026-11-14T12:00:00Z"
+      reason: OfferingValid
+      message: "Profile and capability contracts accepted; no capacity reserved."
 ```
+
+The offering is a portable service promise. Fleet inventory selectors, executor
+configuration, and BMC enrollment belong to private provider implementation state,
+not MachineOffering. The permitted source/driver/completion combinations and
+management steps follow the [PXE contract](../pxe-installation/README.md).
 
 An offering must allow named profiles, custom profiles, or both. Enabling custom
 profiles still requires provider validation of the complete configuration at the
@@ -246,7 +249,7 @@ requested location.
 
 Approval applies to a profile's lifetime. A missing or recreated profile blocks
 its entry. The provider must select a new name or remove and re-add the entry in
-separate accepted class revisions to approve a replacement.
+separate accepted offering revisions to approve a replacement.
 
 Publication, quota, image, and network policy remain separate from the definition.
 The publication service creates the consumer reference:
@@ -262,6 +265,8 @@ metadata:
 # cannot become a definition or override its policy.
 spec:
   source:
+    apiGroup: provider.metal.datumapis.com
+    kind: MachineOffering
     project: provider
     name: standard-metal
 
@@ -270,8 +275,8 @@ spec:
 status:
   # The revision identifies the evaluated offering independently of this
   # reference object's generation. It does not grant source-use permission.
-  evaluatedRevision: class-revision-example
-  resolvedClass:
+  evaluatedRevision: offering-revision-example
+  resolvedOffering:
     # Publication maps allowed provider profiles to protected local copies.
     # These local names do not expose provider inventory or grant use.
     profilePolicy:
@@ -279,15 +284,19 @@ status:
         - name: accelerated-16c-64g
       customProfiles:
         enabled: false
-    access:
-      consoleModes: []
-      powerControl: true
+    capabilities:
+      installation:
+        sourceModes: [ManagedImage, DelegatedPXE]
+        executionDrivers: [ProviderAutomatic, CustomerRedfish]
+      management:
+        profiles: [ReadOnly, Provisioning]
+        powerControl: true
   conditions:
     - {type: SourceResolved, status: "True"}
 ```
 
-Resolution follows one hop to a definition and rejects cycles, chains, and mixed
-modes. Fleet checks current offering policy and authorization at Machine admission;
+Resolution follows one hop to MachineOffering and rejects cycles, chains, and
+consumer-authored policy overrides. Fleet checks current offering policy and authorization at Machine admission;
 accepted Machines retain the source identities, revision, and requirements through
 later edits. [Publication and access rules](#authorization-and-publication)
 control who receives and may use an offering.
@@ -306,13 +315,14 @@ metadata:
 # Immutable requirements can serve several offerings without coupling hardware
 # choices to capacity ownership, price, location, or provisioning credentials.
 spec:
-  # Cores count physical cores across sockets. Memory describes installed RAM,
-  # not memory left available after the OS starts.
+  # CPU and memory are exact requests, not ranges. Cores count physical cores
+  # across sockets. Memory describes installed RAM, not memory left available
+  # after the OS starts.
   cpu:
     architecture: amd64
-    cores: {min: 16}
+    cores: 16
   memory:
-    capacity: {min: "64Gi"}
+    capacity: "64Gi"
 
   # GPU memory applies to each matching device, not their combined memory.
   gpus:
@@ -342,12 +352,62 @@ status:
     - {type: Accepted, status: "True"}
 ```
 
-Admission requires CPU architecture and memory capacity. Numeric constraints use
-inclusive `min` and optional `max`, or `exact` alone. Counts are integers,
-capacities are byte quantities, and speeds are bits per second (`10G` means
-10 billion bits per second). Negative values, empty constraints, inverted bounds,
-duplicate group names, and unknown units or required capabilities are invalid.
-An omitted constraint imposes no requirement; GPU count `exact: 0` excludes GPUs.
+A profile requests **exact** CPU and memory (implemented). `cpu.architecture`,
+`cpu.cores`, and `memory.capacity` are required. Cores is a positive integer.
+Memory is a positive integer byte quantity with an optional binary (`Ki`
+through `Ei`) or decimal (`k`, `M` through `E`) suffix, such as `32Gi`.
+Minimums, maximums, ranges, and fractional, milli, signed, or exponent forms
+are rejected by CRD validation, and Fleet revalidates stored objects before
+use. The allocator matches only capacity whose observed cores and installed
+memory equal the request; quantities compare by value, so `128Gi` equals
+`131072Mi`. A larger machine is never silently substituted.
+
+This is a breaking `v1alpha1` change made without conversion, deprecated
+fields, or migration logic. A stored profile with the former
+`cores: {min: ...}` or `capacity: {min: ...}` shape no longer decodes and must
+be deleted and recreated with exact values before upgrading the manager.
+
+Private asset, claim custody, and Milo authority records embed the accepted
+requirements as the exact `MachineProfileSpec` (implemented). Fleet keeps no
+decoder for an earlier record shape. A private record whose requirements do
+not decode as the exact shape is undecodable. It never produces
+`requestedHardware`, `allocatedHardware`, or readiness, and it is never
+rewritten. It blocks only the claim it belongs to (implemented):
+
+- The coordinator attributes an undecodable record by its
+  `fleet.datumapis.com/claim-uid` label, never by its body. Scans across
+  claims skip a record labeled for another claim. A record with no claim label
+  could belong to any claim, so it fails every claim-scoped scan closed: one
+  hand-edited Secret with no label halts allocation, installation, and release
+  for every claim until it is removed.
+- A claim released while it only proposes an asset whose undecodable record
+  is labeled for another claim never held that asset, so it is released and
+  the record is left in place to keep fencing the asset.
+- Allocation, installation admission, network refresh, Milo authority recovery,
+  and release fail closed for the attributed claim. Synthetic staging reports
+  the Machine as `Bound=False` and `Ready=False`, reason
+  `UnreadablePrivateRecord`, without a retry loop. Release never removes the
+  finalizer through such a record.
+- Allocation never proposes an asset whose record, or whose previous claim's
+  custody record, cannot be decoded. Without the record there is no proof the
+  asset was released or of its epoch. A `Released` record kept for epoch
+  fencing that cannot be decoded therefore keeps its asset out of allocation
+  rather than restarting its epoch below a stale operation.
+- Each such record is logged and counted in
+  `fleet_private_lifecycle_record_undecodable_total`, labeled by record type.
+
+Fleet has no automated recovery. An operator disables allocation on the
+affected capacity, deletes the Machine, removes its finalizer by hand, then
+deletes that claim's private record Secrets. The
+[implementation status](../../development/device-custody.md)
+lists the steps.
+
+GPU, disk, and interface requirements keep numeric constraints with inclusive
+`min` and optional `max`, or `exact` alone. Counts are integers, capacities are
+byte quantities, and speeds are bits per second (`10G` means 10 billion bits per
+second). Negative values, empty constraints, inverted bounds, duplicate group
+names, and unknown units or required capabilities are invalid. An omitted
+constraint imposes no requirement; GPU count `exact: 0` excludes GPUs.
 
 Counts apply to matching devices. Each interface entry requires one port; disk
 groups and interface entries cannot share a device. Missing observations cannot
@@ -370,7 +430,7 @@ kind: MachineCapacity
 # gets a new resource lifetime; labels only group capacity for selection.
 metadata:
   name: lab-server-01
-  namespace: infra-ops
+  namespace: fleet-ops
   labels:
     fleet.datumapis.com/capacity-pool: general-metal
 spec:
@@ -481,7 +541,7 @@ spec:
       # Omission requests none. Delete is the default and requires verified release.
       addresses: []
       reclaimPolicy: Delete
-  # Off is the default so creating a Machine does not request runtime power-on.
+  # Unset leaves power unmanaged, so creating a Machine requests no power change.
   # On expresses intent; authorization and activation gates still control effects.
   powerState: "On"
 
@@ -491,6 +551,19 @@ status:
   # Admission retains the selected local profile through source deletion.
   acceptedProfileRef:
     name: accelerated-16c-64g
+  # The exact request resolved from the profile, pinned when first resolved.
+  # It needs no allocation and never changes after acceptance.
+  requestedHardware:
+    cpu:
+      architecture: amd64
+      cores: 16
+    memory:
+      capacity: "64Gi"
+    source:
+      machineGeneration: 1
+      profileRef: {name: accelerated-16c-64g}
+      profileGeneration: 1
+      profileDigest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
   # Allocation captures this hardware snapshot and its observation time.
   # Later observations can change readiness without rewriting the snapshot.
   allocatedHardware:
@@ -550,12 +623,17 @@ status:
   power:
     state: "On"
   conditions:
+    - {type: RequestResolved, status: "True", reason: Resolved}
     - {type: Accepted, status: "True"}
     - {type: Bound, status: "True"}
     - {type: Ready, status: "True"}
     - {type: NetworkReady, status: "True"}
     - {type: Releasing, status: "False"}
 ```
+
+The example requests 16 cores and 64Gi but shows a larger allocated snapshot to
+illustrate that the fields are distinct. With exact matching implemented, a
+bound Machine's allocated CPU and memory equal its request.
 
 Machine creation captures caller identity without reserving capacity. Missing
 dependencies leave the Machine pending. Superseded power intent generations cannot
@@ -564,13 +642,72 @@ dispatch new work.
 A named profile must be the provider-approved profile or its protected published
 copy. Matching names or requirements do not establish that relationship. Other
 profiles take the custom path, including profiles from another provider. The
-class must permit custom profiles, the adapter must accept the complete
+offering must permit custom profiles, the adapter must accept the complete
 configuration, and published sources still require use permission.
 
-A MachineAllocation retains its accepted requirements and hardware snapshot through source
-changes or deletion. Later observations can change readiness, but a bound Machine
+A MachineAllocation retains the accepted offering identity and contract, immutable
+profile requirements, installation/management capabilities, and hardware snapshot
+through source changes or deletion. Offering/assignment withdrawal blocks new
+allocations, not retained runtime rights; reinstall still checks current action,
+image, secret and endpoint permissions and explicit safety/suspension controls.
+Cleanup remains authorized by retained obligations, even after withdrawal. Later observations can change readiness, but a bound Machine
 never moves to another Machine. Owner references cannot replace Fleet's release
 protocol.
+
+##### Requested hardware
+
+Implemented. `status.requestedHardware` lets listings show what a Machine asked
+for without resolving its MachineProfile client-side. It differs from
+`status.allocatedHardware`, which remains the snapshot of hardware actually
+assigned and stays absent until allocation.
+
+- **Resolution.** A controller copies `cpu` and `memory` exactly from the
+  referenced MachineProfile in the Machine's project. It records provenance in
+  `source`: `machineGeneration` is the Machine generation at resolution,
+  `profileRef` and `profileGeneration` identify the profile, and `profileDigest`
+  is `sha256:` over the complete resolved profile spec. Status exposes names,
+  generations, and a digest, not object UIDs. A same-name recreation with equal
+  contents yields an equal digest and an equal request.
+- **Pinning.** The first successful resolution accepts the request and pins the
+  snapshot. The resolver never resolves a pinned snapshot again, and a CRD
+  transition rule rejects any status write that changes or removes it. Profile
+  specs are already immutable, so the remaining hazards are deletion and
+  same-name recreation; neither changes the snapshot. The Machine's
+  `machineProfileRef` is immutable, so the snapshot cannot describe another
+  profile. Later Machine generations, such as power-intent changes, keep the
+  original `machineGeneration`. Synthetic staging rejects allocation with
+  `Accepted=False`, reason `RequestedHardwareConflict`, when the current
+  profile no longer requests the pinned values.
+- **Unresolved is explicit.** Until resolution succeeds, the snapshot is absent
+  and `RequestResolved=False` carries one of `ProfileNotFound`,
+  `ProfileDeleting`, or `ProfileInvalid` (the stored profile is not an exact
+  request). Fleet never defaults, infers, or chooses a value. An unknown
+  profile read result is retried and written as neither success nor failure.
+  `RequestResolved=True` uses reason `Resolved`. The condition reports request
+  resolution only: it does not imply admission, authorization, capacity, or
+  readiness.
+- **Writer.** `fleet-manager`'s requested-hardware projector is the only
+  controller writer of `requestedHardware` and `RequestResolved`, in every
+  environment. The manager builds one projector per engaged project (every
+  project with an Active `metal` ServiceConsumer, or the one named project in
+  single mode), bound to that project's identity and client. Other Machine
+  status writers carry both fields forward unchanged. The standalone smoke
+  runner applies the same resolve-once function to its fixture Machines.
+- **Enablement.** Resolution needs only read access to Machines and
+  MachineProfiles and `machines.updateStatus` in the project; the controller
+  role already grants these, and it must apply in every consuming project. It
+  runs in every configuration, including production, where no provider is
+  configured and every lifecycle handler stays blocked. It needs no
+  `--synthetic-staging`, provider, allocation, or quota. The code, roles, and
+  manifests are implemented and tested; production configuration,
+  credentials, and role bindings are environment-owned and not yet wired.
+  Until they are, production Machines stay unresolved.
+- **Listings.** The Machine printer columns show `Requested CPU` and
+  `Requested Memory` from `status.requestedHardware`. `Profile`,
+  `Allocated CPU`, and `Allocated Memory` are wide columns (priority 1), shown
+  with `-o wide`. They keep the assigned hardware visible without placing two
+  similarly named CPU and memory pairs in the default listing. MachineProfile
+  listings show `Architecture`, `CPU`, and `Memory`.
 
 An allocation-only Machine can accept a later first Installation without changing
 its initial handoff gate. [Allocation ordering](#allocation-and-quota-integration)
@@ -606,29 +743,55 @@ metadata:
   name: example-os-1
   namespace: default
 # The entire spec is immutable so recovery uses the same authorized inputs.
-# Machine and approved image are required. Fleet checks install and image-use
-# permissions and internally pins the Machine lifetime, image artifacts, and digests.
 spec:
   machineRef: {name: example}
   # This required precondition prevents competing installs from replacing
   # an unexpected OS. None identifies a blank allocation with no admitted install.
   expectedPredecessor:
     type: None
-  imageRef: {name: qualified-linux}
-
-  # Optional bootstrap data comes from a Secret in this namespace under
-  # explicit caller authority. Protected copies of its identity, digest, and bytes
-  # preserve the accepted input through Secret changes or deletion.
-  bootstrapConfigRef: {name: example-bootstrap}
+  source:
+    managedImage:
+      imageRef: {name: qualified-linux}
+      bootstrapConfigRef: {name: example-bootstrap}
+  execution:
+    driver: ProviderAutomatic
+  completion:
+    mode: VerifiedImage
+    requiredAssurance: QualifiedImage
+    postCompletionBoot: LocalDisk
 
 # The projector reports the retained installation outcome, not guest health.
 status:
+  sourceMode: ManagedImage
+  completionMode: VerifiedImage
+  assurance: QualifiedImage
   completedAt: "2026-10-27T12:00:00Z"
   conditions:
     - {type: Accepted, status: "True"}
     - {type: Executing, status: "False"}
     - {type: Ready, status: "True"}
 ```
+
+Exactly one non-null `source.managedImage` or `source.delegatedPXE` is required;
+both, neither, and mixed member fields are invalid. The entire spec, including
+predecessor, driver, and explicit completion mode/required assurance, is immutable.
+The [delegated example](api-examples.md#delegated-pxe-installation) uses the same
+allocation and predecessor rules. ManagedImage requires VerifiedImage /
+QualifiedImage; delegated PXE initially supports CustomerCallback /
+DelegatedContract only, with LocalDisk completion for both. Pending or unknown
+work has no achieved assurance. Ready describes completion of this explicit
+contract, not guest health. Managed consumers must require QualifiedImage at
+admission and activation/join (including initial-installation gates); delegated
+Ready cannot satisfy them.
+
+A provisioning-profile management session must bind an already admitted
+Installation and its exact operation. ProviderAutomatic and CustomerRedfish are
+mutually exclusive drivers, not independent boot authorities. CustomerRedfish is
+initially permitted only for delegated PXE. Sessions, automatic PXE, runtime power,
+and release share per-allocation serialization and provider fencing. Session
+closure and callbacks do not prove a running installer stopped. Independent
+executor fencing, PXE/network revocation, and local boot evidence are mandatory;
+unknown work holds the allocation. See the [shared BMC execution contract](../pxe-installation/README.md#shared-bmc-and-installation-execution).
 
 A reinstall names the Machine's current `status.currentInstallationRef` in
 `spec.expectedPredecessor`:
@@ -646,7 +809,7 @@ with one nonempty name. `None` is valid only for a verified blank allocation tha
 has never admitted an installation. Fleet resolves the named predecessor in the
 same project and namespace and privately pins its exact incarnation and allocation;
 name reuse cannot replace it. A predecessor reference does not replace install or
-image-use permission.
+the current permissions required by the selected installation source.
 
 Admission atomically consumes the precondition and retains the operation before
 effects. Only one request can win. A retry of that request recovers its retained
@@ -708,12 +871,15 @@ Each resource defines its conditions:
 
 - **MachineProfile:** `Accepted` validates structure without promising class
   compatibility, authorization, or supply.
-- **MachineClass:** `Accepted` requires a resolved profile policy and provider
-  contract. `SourceResolved` requires an authorized, resolved definition. Neither
-  condition promises capacity or grants every reader source-use permission.
+- **MachineOffering:** `Accepted` validates provider profile and capability policy;
+  it neither reserves capacity nor grants acquisition access.
+- **MachineClass:** `SourceResolved` requires an authorized, resolved one-hop
+  offering. It promises neither capacity nor source-use permission to every reader.
 - **Machine:** `Prepared` requires preparation evidence; `Healthy` requires health
   evidence. `Available` also requires eligible policy and no live allocation or
   cleanup obligation.
+- **Machine:** `RequestResolved` reports only whether the exact requested CPU
+  and memory were resolved and pinned (see [requested hardware](#requested-hardware)).
 - **Machine:** `Accepted` requires retained identity and validated inputs;
   `Bound` requires a committed allocation. `Ready` requires network and power
   handoff, plus verified installation when required. An allocation-only Machine
@@ -721,12 +887,15 @@ Each resource defines its conditions:
   remains true until cleanup and quota release finish.
 - **Installation:** `Accepted` requires an admitted operation with exact inputs.
   `Executing=False` alone cannot establish success. `Ready=True` and `completedAt`
-  require verified installation and platform handoff, not guest health. Verified
+  require the explicit completion contract, achieved assurance, executor fencing,
+  and platform handoff, not guest health. Managed consumers require QualifiedImage
+  even when a delegated Installation is Ready. Verified
   failure or cancellation yields `Ready=False`; an uncertain outcome yields
   `Unknown`.
 
-Status omits unresolved results: a Machine has no placement or hardware snapshot
-before allocation, no accepted profile before admission, and no current Installation
+Status omits unresolved results: a Machine has no requested-hardware snapshot
+before profile resolution, no placement or allocated-hardware snapshot before
+allocation, no accepted profile before admission, and no current Installation
 before verified success. The Machine omits `currentInstallationRef` before its
 first successful installation or while work or recovery makes the current result
 unknown.
@@ -810,7 +979,8 @@ The initial deployment accepts enrollment only from operator-controlled provider
 #### Request authority
 
 Machine admission checks the initiating principal's local create permission,
-provider-project `machineclasses.use`, and local `machineprofiles.use`. Published
+provider-project `machineofferings.use` and effective acquisition access through
+MachineOfferingAssignment, and local `machineprofiles.use`. Published
 profiles also require `machineprofiles.use` on their canonical provider source;
 custom profiles require no provider-profile grant. Cross-project checks preserve
 the caller and change only the target scope, as the [IPClass checker][ipam-class-use]
@@ -830,8 +1000,10 @@ use current Machine permissions and the retained contract; the creator's departu
 does not reclaim the machine.
 
 Each action needs separate admission. Installations require Machine `install`,
-image-use permission, and access to bootstrap input. Power changes retain their
-own caller and generation. Network resolution checks the caller's network-use
+image-use permission for managed images, and current secret/endpoint permissions
+for their selected source. They use retained capabilities rather than reacquiring
+a withdrawn offering or assignment; explicit safety/suspension still applies.
+Power changes retain their own caller and generation. Network resolution checks the caller's network-use
 permission in each selected namespace and the required address authority. These
 checks are Fleet integration requirements, not permissions granted by references.
 
@@ -847,7 +1019,7 @@ The following are protected service records, not fields a customer authors:
 
 ```text
 (consumer project, local class name + private incarnation evidence)
-  -> (provider project, definition name + private incarnation evidence, contract digest)
+  -> (provider project, MachineOffering name + private incarnation evidence, contract digest)
 (consumer project, local profile name + private incarnation evidence)
   -> (provider project, source profile name + private incarnation evidence, requirements)
 ```
@@ -878,8 +1050,9 @@ Retain the following information:
 - **Identity:** immutable `metadata.name`, state, consumer and provider project
   context, customer Machine and provider MachineCapacity names, their private
   object-incarnation evidence, request digest, and canonical asset identity.
-- **Accepted contract:** class and local/source profile names with private
-  incarnation evidence and contract digests, exact
+- **Accepted contract:** offering identity, accepted contract revision and
+  installation/management capabilities, class publication provenance, and
+  local/source profile names with private incarnation evidence and digests, exact
   requirements, dependency identities/content, provider configuration/catalog
   revision, hardware snapshot, and logical-to-physical device mapping.
 - **Authority:** authenticated principal, authorization decision,
@@ -1024,11 +1197,10 @@ contract first.
 ### Provider execution and recovery
 
 Typed resolvers supply image inputs, network evidence, and provider access;
-missing required evidence blocks dispatch. Operator-installed, project-scoped
-image fixtures provide immutable artifacts, permissions, compatibility, and
-bootstrap behavior without accepting arbitrary URLs. A future catalog can
-implement that resolver. Private fixtures also resolve provider and cleaning
-records without adding public provider APIs.
+missing required evidence blocks dispatch. The [published image
+catalog](../machine-images/README.md) supplies image inputs and bootstrap
+behavior without accepting arbitrary URLs. Private fixtures resolve provider
+and cleaning records without adding public provider APIs.
 
 Persist dispatch intent before sending commands. Retries reuse the operation ID
 and exact plan; a changed plan with the same key conflicts. After a lost response,
@@ -1063,8 +1235,10 @@ sessions. Lifecycle integration must handle these triggers:
 - **Project or entitlement suspension:** Deny new allocations, installations, and
   consumer power actions. Bring committed work to a safe boundary and allow
   authorized release without automatically wiping active machines.
-- **Class/profile withdrawal or Machine disablement:** Block future allocations,
-  preserve active contracts, and admit reclaim separately.
+- **Offering/assignment/profile withdrawal or capacity disablement:** Block future
+  allocations, preserve active contracts and retained runtime capabilities, and
+  admit reclaim separately. Runtime safety/suspension is an explicit control, not
+  an inference from catalog withdrawal; cleanup remains authorized.
 
 Milo's [project controller][milo-cleanup] waits for cleanup before reclaiming the
 control plane, while [suspension admission][milo-suspension] permits deletes and
@@ -1154,7 +1328,7 @@ release without Milo downtime or machine reprovisioning.
 
 #### Does enabling the feature change any default behavior?
 
-No. MachineCapacity resources default to `Disabled` and Machines to power `Off`.
+No. MachineCapacity resources default to `Disabled`, and a Machine without `powerState` leaves its power unmanaged.
 Creating or importing records cannot trigger provisioning.
 
 #### Can operators disable the feature after enabling it?
@@ -1326,6 +1500,35 @@ correctness violations.
 - 2026-11-03: Added the standalone persistent provider simulator with retained
   operation inputs, executor fencing, cleanup authority retirement, and
   deterministic lost-response recovery. It has no real hardware authority.
+- 2026-11-17: Made MachineProfile CPU and memory exact requests and added the
+  pinned `Machine.status.requestedHardware` snapshot, the `RequestResolved`
+  condition, its resolver, and requested-hardware printer columns.
+- 2026-11-18: Retained private records written before exact CPU and memory
+  decode again for release only. Live Machines report `LegacyCustodyRecord`
+  instead of looping, and deletion releases them through verified cleanup.
+- 2026-11-23: Removed the decoder and release path for private records written
+  before exact CPU and memory, the `LegacyCustodyRecord` reason, and the
+  installation-record v1 upgrader. Records in older shapes or schema versions
+  are invalid.
+- 2026-11-23: An undecodable private record blocks only the claim its
+  `claim-uid` label names, plus the asset it fences, instead of every claim on
+  the coordinator. It is reported as `UnreadablePrivateRecord` and counted in
+  `fleet_private_lifecycle_record_undecodable_total`.
+- 2026-11-24: Release from a selection skips an undecodable proposed asset
+  record labeled for another claim. Every lifecycle decode reports through one
+  decoder.
+- 2026-12-04: Added the provider offering and access APIs as alpha. A
+  MachineOffering is the provider's only class definition; a MachineClass is
+  only the published consumer view. Assignments grant an offering, or some of
+  its profiles, to every entitled consumer or to one named project, and can be
+  suspended. Synthetic staging publishes each consumer's catalog from the
+  assignments and checks current access before a new allocation; withdrawing
+  access never affects an existing allocation. This differs from the proposal
+  in three ways. The offering carries the capacity selector Fleet allocates
+  from, which the proposal keeps in private provider state; it is never
+  published. Assignments name no service. Installation and management
+  capability policy is not on the offering yet, and the access check is the
+  synthetic service's own decision, not caller-preserving admission.
 
 ## Drawbacks
 

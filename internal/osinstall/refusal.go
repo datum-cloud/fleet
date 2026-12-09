@@ -1,0 +1,165 @@
+package osinstall
+
+import "errors"
+
+// Codes the installer posts with a failed status. Each is [a-z-]{1,32}.
+// Each code belongs to one side of the write: the first group is decided
+// before the target disk is written, the second only once writing may have
+// begun. MayHaveWritten tells them apart.
+const (
+	CodeStatusUnreachable   = "status-unreachable"
+	CodeTrustMismatch       = "trust-root-mismatch"
+	CodeSystemUUID          = "system-uuid-unreadable"
+	CodeWrongServer         = "system-uuid-mismatch"
+	CodeNotUEFI             = "not-uefi"
+	CodeEFIVars             = "efi-vars-unavailable"
+	CodeDiskProbe           = "disk-probe-failed"
+	CodeDiskAbsent          = "target-disk-absent"
+	CodeDiskAmbiguous       = "target-disk-ambiguous"
+	CodeDiskReadOnly        = "target-disk-read-only"
+	CodeDiskSectorSize      = "target-disk-sector-size"
+	CodeDiskInUse           = "target-disk-in-use"
+	CodeDiskMember          = "target-disk-member"
+	CodeSignatureAmbiguous  = "target-signature-ambiguous"
+	CodeSignatureUnreadable = "target-signature-unreadable"
+	CodeDiskTooSmall        = "target-disk-too-small"
+	CodeDiskChanged         = "target-disk-changed"
+	CodeMemory              = "insufficient-memory"
+	CodeImageSize           = "image-size-unknown"
+	CodeImageTooLarge       = "image-too-large"
+	CodeLeaseLost           = "dhcp-lease-lost"
+	CodeImageNoResolver     = "image-dns-no-resolver"
+	CodeImageDNS            = "image-dns-failed"
+	CodeImageConnect        = "image-connect-failed"
+	CodeImageTLS            = "image-tls-failed"
+	CodeImageRedirect       = "image-redirect-refused"
+	CodeImageRequest        = "image-request-failed"
+	CodeImageHTTPStatus     = "image-http-status"
+	CodeImageChanged        = "image-source-changed"
+	CodeImageStage          = "image-stage-failed"
+	CodeImageDigest         = "image-digest-mismatch"
+	CodeImageLayout         = "image-layout"
+	CodeFSUUIDCollision     = "fs-uuid-collision"
+	CodePartUUIDCollision   = "part-uuid-collision"
+
+	CodeBootstrapDigest      = "bootstrap-digest-mismatch"
+	CodeBootstrapUndecodable = "bootstrap-undecodable"
+
+	CodeWrite              = "write-failed"
+	CodeReadback           = "readback-mismatch"
+	CodePartitionTable     = "partition-table-failed"
+	CodeDiskChangedWritten = "target-changed-after-write"
+	CodeSeed               = "seed-failed"
+	CodeBootEntry          = "boot-entry-failed"
+	CodeUnmount            = "unmount-failed"
+
+	CodeBootstrapNoCloudInit = "bootstrap-no-cloud-init"
+	CodeBootstrapReadback    = "bootstrap-readback-mismatch"
+
+	// CodeWrittenUnreachable is never posted: the install was written and
+	// disarmed, but the endpoint did not take written.
+	CodeWrittenUnreachable = "written-unreachable"
+	CodeWrittenConflict    = "written-conflict"
+	// CodeInternal is an error that is not a Refusal. It counts as after
+	// the write, since nothing proves otherwise.
+	CodeInternal = "internal"
+)
+
+// CodeImageCut is the image body cut short with every resume used up,
+// indexed by the quarter of the image the furthest attempt reached.
+var CodeImageCut = [4]string{
+	"image-body-cut-first-quarter",
+	"image-body-cut-second-quarter",
+	"image-body-cut-third-quarter",
+	"image-body-cut-fourth-quarter",
+}
+
+// mayHaveWritten maps every code to whether the target disk may have been
+// written when it is returned.
+var mayHaveWritten = map[string]bool{
+	CodeStatusUnreachable:   false,
+	CodeTrustMismatch:       false,
+	CodeSystemUUID:          false,
+	CodeWrongServer:         false,
+	CodeNotUEFI:             false,
+	CodeEFIVars:             false,
+	CodeDiskProbe:           false,
+	CodeDiskAbsent:          false,
+	CodeDiskAmbiguous:       false,
+	CodeDiskReadOnly:        false,
+	CodeDiskSectorSize:      false,
+	CodeDiskInUse:           false,
+	CodeDiskMember:          false,
+	CodeSignatureAmbiguous:  false,
+	CodeSignatureUnreadable: false,
+	CodeDiskTooSmall:        false,
+	CodeDiskChanged:         false,
+	CodeMemory:              false,
+	CodeImageSize:           false,
+	CodeImageTooLarge:       false,
+	CodeLeaseLost:           false,
+	CodeImageNoResolver:     false,
+	CodeImageDNS:            false,
+	CodeImageConnect:        false,
+	CodeImageTLS:            false,
+	CodeImageRedirect:       false,
+	CodeImageRequest:        false,
+	CodeImageHTTPStatus:     false,
+	CodeImageChanged:        false,
+	CodeImageStage:          false,
+	CodeImageCut[0]:         false,
+	CodeImageCut[1]:         false,
+	CodeImageCut[2]:         false,
+	CodeImageCut[3]:         false,
+	CodeImageDigest:         false,
+	CodeImageLayout:         false,
+	CodeFSUUIDCollision:     false,
+	CodePartUUIDCollision:   false,
+
+	CodeBootstrapDigest:      false,
+	CodeBootstrapUndecodable: false,
+
+	CodeWrite:              true,
+	CodeReadback:           true,
+	CodePartitionTable:     true,
+	CodeDiskChangedWritten: true,
+	CodeSeed:               true,
+	CodeBootEntry:          true,
+	CodeUnmount:            true,
+
+	CodeBootstrapNoCloudInit: true,
+	CodeBootstrapReadback:    true,
+
+	CodeWrittenUnreachable: true,
+	CodeWrittenConflict:    true,
+	CodeInternal:           true,
+}
+
+// MayHaveWritten reports whether a refusal with code may come after the
+// target disk was written. An unknown code may have.
+func MayHaveWritten(code string) bool {
+	wrote, known := mayHaveWritten[code]
+	return wrote || !known
+}
+
+// Refusal is an install that stopped, with the code it posts.
+type Refusal struct {
+	Code string
+	Err  error
+}
+
+func (r *Refusal) Error() string { return r.Code + ": " + r.Err.Error() }
+
+func (r *Refusal) Unwrap() error { return r.Err }
+
+func refuse(code string, err error) error { return &Refusal{Code: code, Err: err} }
+
+// RefusalCode returns err's code, or CodeInternal when err is not a
+// Refusal.
+func RefusalCode(err error) string {
+	var r *Refusal
+	if errors.As(err, &r) {
+		return r.Code
+	}
+	return CodeInternal
+}

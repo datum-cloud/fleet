@@ -133,8 +133,11 @@ datumctl metal profiles get general-purpose --project example-project
 
 Class details show eligible locations, allowed profiles, whether custom profiles
 are permitted, and advertised power/console capabilities. Profile details show
-CPU architecture and cores, memory, disk requirements, and interface slots.
-Requested minimums are not displayed as allocated hardware.
+CPU architecture, exact cores and memory, disk requirements, and interface slots.
+Machine listings show the requested CPU and memory pinned in
+`status.requestedHardware` (implemented printer columns). Allocated hardware
+appears only in wide output and details, so a request is never presented as
+assigned hardware.
 
 Discovery is not a capacity reservation, price quote, or grant to use a source
 offering. Only expose authorized availability summaries, with observation times
@@ -155,7 +158,7 @@ datumctl metal machines wait worker-01 \
 ```
 
 Require exactly one of `--allocate-only` or `--image` so the handoff is deliberate.
-Allocation-only defaults to power off and no network attachments. Its ready
+Allocation-only sets power Off and no network attachments. Its ready
 message explicitly says: “Allocation handoff complete; no OS installation was
 requested; desired power is Off.” It does not claim a bootable machine, guest
 connectivity, or application health.

@@ -1,0 +1,35 @@
+# Scoped Flux identity for the site services layer, created with the site
+# namespace. kustomize-controller impersonates this ServiceAccount, so the
+# layer can write only Deployments, Services and ConfigMaps in fleet-site. It
+# cannot write volumes, RBAC or handoffs. Source authors remain trusted: the
+# services layer chooses the privileged runtime image, and the same source
+# owns this admin-applied base.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: fleet-site-services-reconciler, namespace: flux-system}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: fleet-site-services-reconciler, namespace: fleet-site}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [services, configmaps]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Read-only, for kstatus health checks of the Deployment.
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: fleet-site-services-reconciler, namespace: fleet-site}
+subjects:
+  - {kind: ServiceAccount, name: fleet-site-services-reconciler, namespace: flux-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: fleet-site-services-reconciler}
