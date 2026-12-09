@@ -222,7 +222,8 @@ type MachineCapacitySpec struct {
 	// consumer's Machines are allocated it. The provider sets and clears
 	// it. A server an allocation already holds stays with it unless
 	// ReservationReleasePolicy is Reclaim.
-	ReservedFor *TypedReference `json:"reservedFor,omitempty"`
+	ReservedFor            *TypedReference `json:"reservedFor,omitempty"`
+	PhysicalBindProjectUID string          `json:"physicalBindProjectUID,omitempty"`
 	// ReservationReleasePolicy says what happens to a Machine bound through
 	// a reserved-only offering when ReservedFor stops naming its consumer,
 	// because the reservation was cleared or moved: Retain keeps the

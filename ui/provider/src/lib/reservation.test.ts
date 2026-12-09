@@ -74,14 +74,14 @@ describe('capacity reservation view', () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ data: {} }), { status: 200 }));
     vi.stubGlobal('fetch', fetch);
     await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '41' }, project: 'customer', reclaim: false });
-    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '42' }, reclaim: true });
+    await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '42', hasPhysicalBindProjectUID: true }, reclaim: true });
     await reserveCapacity({ capacity: { name: 'capacity-a', namespace: 'default', resourceVersion: '43' }, reclaim: true, policyOnly: true });
     const [[url, reserve], [, clear], [, policy]] = fetch.mock.calls as unknown as [string, RequestInit][];
     expect(url).toMatch(/\/namespaces\/default\/machinecapacities\/capacity-a$/);
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(reserve).toMatchObject({ method: 'PATCH', headers: { 'Content-Type': 'application/merge-patch+json' } });
     expect(JSON.parse(reserve.body as string)).toEqual({ metadata: { resourceVersion: '41' }, spec: { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'customer' }, reservationReleasePolicy: 'Retain' } });
-    expect(JSON.parse(clear.body as string)).toEqual({ metadata: { resourceVersion: '42' }, spec: { reservedFor: null, reservationReleasePolicy: 'Reclaim' } });
+    expect(JSON.parse(clear.body as string)).toEqual({ metadata: { resourceVersion: '42' }, spec: { reservedFor: null, physicalBindProjectUID: null, reservationReleasePolicy: 'Reclaim' } });
     // The choice alone leaves the reservation untouched.
     expect(JSON.parse(policy.body as string)).toEqual({ metadata: { resourceVersion: '43' }, spec: { reservationReleasePolicy: 'Reclaim' } });
   });

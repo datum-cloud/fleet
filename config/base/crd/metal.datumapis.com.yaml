@@ -180,6 +180,8 @@ spec:
             - rule: >-
                 self.deviceRef == oldSelf.deviceRef
               message: physical-device identity is immutable
+            - rule: '!has(self.physicalBindProjectUID) || (has(self.reservedFor) && self.reservedFor.kind == "Project")'
+              message: physical bind evidence requires a Project reservation
             - rule: self.cleaningPolicyRef.name != '' || self.allocationPolicy == 'Disabled'
               message: unconfigured cleaning policy is permitted only for Disabled records
             properties:
@@ -225,6 +227,7 @@ spec:
               # beside reservedFor so it is still read after the reservation
               # is cleared.
               reservationReleasePolicy: {type: string, enum: [Retain, Reclaim], default: Retain}
+              physicalBindProjectUID: {type: string, minLength: 1, maxLength: 128}
           status:
             type: object
             properties:

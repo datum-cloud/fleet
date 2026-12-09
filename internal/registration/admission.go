@@ -225,6 +225,15 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 	if !onlyStageTwoFields(previous, next) {
 		return errors.New(mutationDisabled)
 	}
+	if next.Spec.PhysicalBindProjectUID != "" && (previous.Spec.PhysicalBindProjectUID != next.Spec.PhysicalBindProjectUID || !reflect.DeepEqual(previous.Spec.ReservedFor, next.Spec.ReservedFor)) {
+		project, err := handler.Resolve(ctx, name)
+		if err != nil || !project.Identity.Valid() || project.Identity.RouteName != name {
+			return errors.New("provider project lifetime is unavailable")
+		}
+		if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("update", metal.GroupVersion, "machinecapacities", next.Name)); err != nil {
+			return err
+		}
+	}
 	enabled := func(capacity metal.MachineCapacity) bool { return capacity.Spec.AllocationPolicy == "Enabled" }
 	unchanged := previous.Spec.AllocationPolicy == next.Spec.AllocationPolicy && reflect.DeepEqual(previous.Spec.CleaningPolicyRef, next.Spec.CleaningPolicyRef) && previous.Labels[PoolLabel] == next.Labels[PoolLabel]
 	switch {
@@ -289,6 +298,7 @@ func onlyStageTwoFields(previous, next metal.MachineCapacity) bool {
 	strip := func(capacity metal.MachineCapacity) metal.MachineCapacity {
 		capacity.Spec.AllocationPolicy, capacity.Spec.CleaningPolicyRef, capacity.Spec.ReservedFor, capacity.Spec.ReservationReleasePolicy = "", metal.LocalReference{}, nil, ""
 		capacity.Spec.LocationRef = nil
+		capacity.Spec.PhysicalBindProjectUID = ""
 		capacity.Status = metal.MachineCapacityStatus{}
 		labels := map[string]string{}
 		for key, value := range capacity.Labels {
@@ -386,6 +396,9 @@ func (handler *Handler) evaluate(ctx context.Context, name string, request admis
 	}
 	if capacity.Name == "" || capacity.Name != request.Name || capacity.Namespace != InventoryNamespace || capacity.GenerateName != "" || !capacity.DeletionTimestamp.IsZero() {
 		return errors.New("an explicit capacity name in the default namespace is required")
+	}
+	if capacity.Spec.PhysicalBindProjectUID != "" {
+		return errors.New("inert registration cannot issue physical bind evidence")
 	}
 	if capacity.Spec.AllocationPolicy != "Disabled" || capacity.Spec.ReclaimPolicy != "Retain" || capacity.Spec.CleaningPolicyRef.Name != "" || !reflect.DeepEqual(capacity.Status, metal.MachineCapacityStatus{}) || len(capacity.OwnerReferences) != 0 || len(capacity.Finalizers) != 0 {
 		return errors.New("only Disabled/Retain registration with an explicitly unconfigured cleaning policy and no status or ownership is supported")

@@ -10,6 +10,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	providerapi "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	capacityregistration "go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/milo"
@@ -125,7 +126,10 @@ func (verifier Verifier) Check(ctx context.Context, pin Inputs, actor authentica
 	if !staging.CurrentPublishedPair(pin.Provider, &class, &offered, &local, &source) {
 		return errors.New("physical catalog source or supported pair changed")
 	}
-	if !physicalReservation(&offered, &capacity, &machine, device.Name, pin.Consumer.RouteName) {
+	if registered, ok := capacity.Annotations[capacityregistration.RegisteredDeviceUID]; ok && registered != string(device.UID) {
+		return errors.New("capacity was registered for a different Device UID")
+	}
+	if !physicalReservation(&offered, &capacity, &machine, device.Name, pin.Consumer) {
 		return errors.New("candidate no longer matches the physical reservation")
 	}
 	identity := allocation.MachineOf(manager.ProjectConsumer(pin.Consumer, consumer.Client), &machine)
@@ -149,8 +153,8 @@ func (verifier Verifier) Check(ctx context.Context, pin Inputs, actor authentica
 	return err
 }
 
-func physicalReservation(offered *providerapi.MachineOffering, capacity *metal.MachineCapacity, machine *metal.Machine, device, project string) bool {
+func physicalReservation(offered *providerapi.MachineOffering, capacity *metal.MachineCapacity, machine *metal.Machine, device string, project controller.ProjectIdentity) bool {
 	pool := offered.Spec.Capacity.MachineCapacities
 	selector, err := metav1.LabelSelectorAsSelector(&pool.Selector)
-	return err == nil && project != "" && offered.Spec.Capacity.ReservedOnly && pool.Namespace == capacity.Namespace && selector.Matches(labels.Set(capacity.Labels)) && offering.ReservedProject(capacity) == project && capacity.Spec.AllocationPolicy == "Enabled" && capacity.Spec.LocationRef != nil && *capacity.Spec.LocationRef == machine.Spec.LocationRef && capacity.Spec.DeviceRef.Name == device
+	return err == nil && project.Valid() && capacity.Spec.PhysicalBindProjectUID == string(project.UID) && offered.Spec.Capacity.ReservedOnly && pool.Namespace == capacity.Namespace && selector.Matches(labels.Set(capacity.Labels)) && offering.ReservedProject(capacity) == project.RouteName && capacity.Spec.AllocationPolicy == "Enabled" && capacity.Spec.LocationRef != nil && *capacity.Spec.LocationRef == machine.Spec.LocationRef && capacity.Spec.DeviceRef.Name == device
 }

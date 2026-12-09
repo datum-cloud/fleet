@@ -156,7 +156,7 @@ func (journal Journal) checkSelection(ctx context.Context, selection bindSelecti
 	return journal.validTime(decision.CreatedAt)
 }
 
-func (journal Journal) RetainSelection(ctx context.Context, pin Inputs, reservation ReservationIntent, actor authentication.UserInfo) error {
+func (journal Journal) RetainSelection(ctx context.Context, pin Inputs, actor authentication.UserInfo) error {
 	key := IntentKey{pin.Provider, pin.Consumer, pin.Machine.UID}
 	api, err := journal.storage(ctx, key)
 	if err != nil {
@@ -166,7 +166,7 @@ func (journal Journal) RetainSelection(ctx context.Context, pin Inputs, reservat
 	if err != nil {
 		return err
 	}
-	selection := bindSelection{decision, reservation, pin}
+	selection := bindSelection{decision, ReservationIntent{Consumer: pin.Consumer, Capacity: pin.Capacity}, pin}
 	if err := journal.checkSelection(ctx, selection, actor); err != nil {
 		return err
 	}
