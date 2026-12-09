@@ -102,6 +102,9 @@ describe('Server page: is it OK, and who is using it?', () => {
     expect(whoCard().getByRole('link', { name: 'web-01' })).toBeInTheDocument();
     expect(current()).toHaveTextContent(/^In use/);
     expect(screen.queryByTestId('fleet-plugin-server-next')).toBeNull();
+    // The header's Sale badge says the same stage, from the same records, never only Unknown.
+    const sale = screen.getByTestId('fleet-plugin-device-usage').querySelector('[data-from="records"]');
+    expect(sale).toHaveTextContent(new RegExp(`^In use · ${HEALTH_WORDS.unknown.staff} · ${W.records.hint}$`));
   });
 });
 
