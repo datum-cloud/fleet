@@ -913,7 +913,7 @@ func TestHTTPSInstallArmWithoutModeIsCleared(t *testing.T) {
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
 		"provider-installation", "another-installer", "no-uefi", "no-mode-unoffered", "two-disks", "root-not-a-certificate", "no-fetch-window",
-		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected", "bootstrap-secret"} {
+		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-draining", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected", "bootstrap-secret"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
 			windowed, enrollments := false, 0
@@ -983,6 +983,11 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 			case "installs-off":
 				r.endpoint.openErr, windowed = installsOffError(t), true
 				r.bmc.lab.power, r.bmc.certificate = "On", false
+			case "endpoint-draining":
+				// The endpoint is being redeployed and opened nothing: the
+				// refusal is proven, never an unknown outcome.
+				r.endpoint.openErr, windowed = httpsboot.ErrDraining, true
+				r.bmc.lab.power, r.bmc.certificate = "On", false
 			case "endpoint-installer-digest":
 				r.endpoint.installer, windowed = "sha256:"+strings.Repeat("8", 64), true
 				r.bmc.lab.power, r.bmc.certificate = "On", false
@@ -1004,6 +1009,9 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 			}
 			result, _ := r.run(t)
 			if scenario == "bootstrap-secret" && (result.Reason != custody.ReasonInputMismatch || result.Message != "the bootstrap payload was not delivered") {
+				t.Fatalf("result = %+v", result)
+			}
+			if scenario == "endpoint-draining" && (result.Reason != custody.ReasonMediaWindowRefused || !strings.Contains(result.Message, "restarting") || !strings.Contains(result.Message, "nothing was sent to the server") || strings.Contains(result.Message, "unknown")) {
 				t.Fatalf("result = %+v", result)
 			}
 			patches, resets := r.bootRequests()

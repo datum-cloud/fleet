@@ -158,7 +158,8 @@ var _ WindowAPI = (*EvidenceClient)(nil)
 // 501 to ErrInstallsOff. refusal is the answer's RefusalHeader, which tells
 // a missing or different burn-in image, and a different installer, from the
 // other 501 and 409 answers. body tells a bootstrap digest mismatch from the
-// other 400 answers.
+// other 400 answers. 503 with RefusalDraining is ErrDraining; a 503 without
+// it, such as one a proxy answers, says nothing about the window.
 func windowError(code int, refusal string, body []byte) error {
 	switch {
 	case code == http.StatusBadRequest && refusal == "" && strings.TrimSpace(string(body)) == BootstrapMismatchMessage:
@@ -169,6 +170,8 @@ func windowError(code int, refusal string, body []byte) error {
 		return ErrBurnInImage
 	case code == http.StatusConflict && refusal == RefusalOtherInstaller:
 		return ErrInstallerImage
+	case code == http.StatusServiceUnavailable && refusal == RefusalDraining:
+		return ErrDraining
 	}
 	switch code {
 	case http.StatusConflict:
@@ -188,7 +191,8 @@ func windowError(code int, refusal string, body []byte) error {
 // sent. A burn-in request, one whose Kind is WindowKindBurnIn, opens a
 // burn-in window: ErrBurnInOff and ErrBurnInImage say the endpoint has no
 // burn-in image or another one, and an endpoint from before burn-in windows
-// answers ErrWindowInvalid.
+// answers ErrWindowInvalid. ErrDraining says the endpoint is stopping and
+// opened nothing.
 func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request OpenRequest) (OpenedWindow, error) {
 	if err := request.Validate(key); err != nil {
 		return OpenedWindow{}, fmt.Errorf("%w: %v", ErrWindowInvalid, err)

@@ -254,6 +254,8 @@ type installs struct {
 	// byBoot holds each window whose boot secret still opens it, under the
 	// secret's SHA-256.
 	byBoot map[string]*window
+	// draining is set once the endpoint is stopping: it opens no new window.
+	draining bool
 }
 
 type window struct {
@@ -283,6 +285,7 @@ type window struct {
 	configTaken    bool
 
 	closed      bool
+	closedAt    time.Time
 	reportPhase string
 	served      Served
 	installer   InstallerStatus
@@ -558,6 +561,14 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "the window key is taken", http.StatusConflict)
 		return
 	}
+	// A stopping endpoint opens nothing new: the process that replaces it
+	// would not hold the window. The repeat of a live window's open, above,
+	// is still answered, because that window is served until it ends.
+	if i.draining {
+		w.Header().Set(RefusalHeader, RefusalDraining)
+		http.Error(w, "the endpoint is stopping and opens no new window", http.StatusServiceUnavailable)
+		return
+	}
 	if err := lifetime(request, now); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -628,7 +639,7 @@ func (i *installs) close(w http.ResponseWriter, key string, owner *DiskBootConfi
 		return
 	}
 	if found != nil && !found.closed {
-		found.closed = true
+		found.closed, found.closedAt = true, i.server.now()
 		i.retire(found)
 		emitted.add(map[string]string{"event": "window-closed", "window": key, "device": found.device})
 	}
