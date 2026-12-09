@@ -203,7 +203,7 @@ func marked(object *metav1.PartialObjectMetadata) bool {
 	return false
 }
 
-const mutationDisabled = "registered capacity changes only its allocation policy, cleaning policy, pool label, reservation and reservation release policy; registration annotations cannot be added, changed or removed"
+const mutationDisabled = "registered capacity changes only its allocation policy, cleaning policy, pool label, reservation, reservation release policy and HTTPS install target; registration annotations cannot be added, changed or removed"
 
 // evaluateUpdate admits an update of registered capacity that changes only
 // the allocation policy, the cleaning policy reference, the pool label, the
@@ -284,11 +284,13 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 
 // onlyStageTwoFields reports whether an update changes nothing but the
 // allocation policy, the cleaning policy reference, the pool label, the
-// Location, the reservation and the reservation release policy.
+// Location, the reservation, the reservation release policy and the HTTPS
+// install target.
 func onlyStageTwoFields(previous, next metal.MachineCapacity) bool {
 	strip := func(capacity metal.MachineCapacity) metal.MachineCapacity {
 		capacity.Spec.AllocationPolicy, capacity.Spec.CleaningPolicyRef, capacity.Spec.ReservedFor, capacity.Spec.ReservationReleasePolicy = "", metal.LocalReference{}, nil, ""
 		capacity.Spec.LocationRef = nil
+		capacity.Spec.HTTPSInstall = nil
 		capacity.Status = metal.MachineCapacityStatus{}
 		labels := map[string]string{}
 		for key, value := range capacity.Labels {
