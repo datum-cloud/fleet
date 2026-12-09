@@ -17,9 +17,9 @@ marked **implemented and verified**, **implemented and inert**, or
 | C: cutover | MachineAllocations and quota claims named from the Machine UID, allocation and release on custody, the delivery loop, the simulator, local VM and Redfish sites, the creator webhook in the production Milo root, the manager's power projector, and deletion of the Secret-backed records and executors. See [Cutover](#cutover-increment-c). | **Implemented.** Verified by unit tests, tests against a real API server, the standalone smoke (`task standalone:test`), and both multi-plane runs, local VM and Redfish. |
 | D: end-to-end failure scenarios | Harness phases and evidence checks for the #174 acceptance tests, and the two site fixes they found. See [Failure scenarios](#failure-scenarios-increment-d). | **Implemented and verified** by unit tests and both multi-plane runs, local VM and Redfish. |
 | Commissioning, step 1 | `DeviceCommissioning`, `DeviceCommissioningPlan` and `DeviceCommissioningPlanApproval`: CRDs, ProtectedResources, roles, the creator webhook route, the kind and its rows, plan qualification and the current plan. See [Commissioning](#commissioning). | **Implemented and inert.** Verified by tests against a real API server. No site runs a commissioning worker yet, and no mode creates one. |
-| Power P1: control plane | `DevicePowerOperation`, its registry entry, rows, checks and evidence, its roles, and the Device field for offered reset types. See [Device power operations](#device-power-operations). | **Implemented.** The kind ships with the component in every root C wires, and the creator webhook, standalone's creator policy and each coordinator's access cover it. Nothing creates power operations yet. Discovery records the reset types each server offers. |
+| Power P1: control plane | `DevicePowerOperation`, its registry entry, rows, checks and evidence, its roles, and the Device field for offered reset types. See [Device power operations](#device-power-operations). | **Implemented.** The kind ships with the component in every root C wires, and the creator webhook, standalone's creator policy and each coordinator's access cover it. Customer power, P3 below, creates them. Discovery records the reset types each server offers. |
 | Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
-| Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. No running provider calls it yet. |
+| Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
 
 ## What Increment A adds
@@ -1492,7 +1492,8 @@ operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173,
 pinned at `d6744ab`) on this foundation. Step P1, the control plane, is
 **implemented**: the coordinator admits power operations in
 every mode the cutover wires. Step P2, the site worker, is **implemented**
-behind the site worker contract. Nothing creates power operations yet. It
+behind the site worker contract. Only the manager's customer power request
+creates power operations, under `--physical-customer-lifecycle`. It
 follows [Adding an operation kind](#adding-an-operation-kind), and adds the
 two [foundation seams](#foundation-seams-power-added) below. The worker
 changes no coordinator behavior and no site framework code, and adds only
@@ -1538,7 +1539,7 @@ lab](../operations/redfish-lab.md) describes.
 | When it is due | When `powerState` differs from the Machine's observed power, or when this allocation's request for another action has not run yet, so a newer request replaces it. A Machine generation runs at most one power operation, so power that drifts after it succeeded is not corrected until the generation changes. Observed power must be `On` or `Off`, so power not yet observed, or `Unknown`, asks for nothing, and no server is forced to a state before its power is known. |
 | Observed power | The manager's power projector stays the only writer of `Machine.status.power`. It reports the newer of discovery's power state and the state custody's last succeeded power operation proved, a tie going to the operation. When any other operation finished at or after discovery's read, power is `Unknown` until discovery reads it again, because that operation may have changed it. |
 | Simulator | The simulator site registers a power worker for its simulated servers, and its fixture discovery reports each server's power and offers every action. A restart is proven only by the server's reset time moving to the command. The reset step journals the power read before the command and the send time. A resumed run, whether the step finished or not, reports both, and never treats the command's effect as a server that needed none. A test-only fault makes a server ignore resets, so a power operation ends `Failed`. |
-| Not yet wired | No running provider calls the power request. The synthetic staging provider accepts only Machines that ask for power `Off`, and the harness runners do not change power. |
+| Not yet verified | The manager's power projector makes the power request under `--physical-customer-lifecycle`. No run on a physical site has verified it. The synthetic staging provider does not make it: it accepts only Machines whose power is unset or `Off`, and the harness runners do not change power. |
 
 ### Foundation seams power added
 

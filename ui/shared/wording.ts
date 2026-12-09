@@ -228,6 +228,7 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   SyntheticFixtureAccepted: { customer: 'Accepted' },
   AccessNotGranted: { staff: { label: 'Not granted', sentence: 'No active access grant gives this project the offering or hardware profile.' } },
   AuthorizationUnavailable: { customer: "Couldn't check access" },
+  InitialInstallationUnsupported: { customer: 'Initial installation not supported' },
   QuotaPending: { customer: 'Checking quota' },
   QuotaDenied: { customer: 'Over quota' },
   DependenciesPending: { customer: 'In progress' },
@@ -279,5 +280,6 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   Installing: { customer: MACHINE_STEP_WORDS.Installed.customer },
   // Hand-over
   PoweredOffHandoff: { customer: 'Handed over' },
+  ServerHandedOver: { customer: 'Handed over' },
   SyntheticHandoffReady: { customer: 'Handed over' },
 };

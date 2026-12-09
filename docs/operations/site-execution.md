@@ -162,6 +162,15 @@ reports `Ready` only when that operation succeeded, which needs the installed
 OS's first-boot report and the closed install window. Bootstrap data, network
 interfaces and quota are not served on this path.
 
+On this path the manager also serves a bound Machine's `spec.powerState`.
+After each power projection it asks the allocator for the power the Machine
+states, and the allocator creates a `DevicePowerOperation` only when one is
+due, as [customer power](../development/device-custody.md#device-power-operations)
+describes. An unset `powerState` leaves power unmanaged. A Machine that sets
+`spec.initialInstallationRef` is refused with `InitialInstallationUnsupported`:
+create the Machine without it, then an Installation that names the Machine.
+The simulator overlay does not serve power and still refuses `powerState: On`.
+
 The cell has no worker that wipes physical drives, so no server can show a
 verified wipe. `--physical-unverified-handoff` binds a server without one and
 admits its installations; without the flag such a bind is refused. For the same
