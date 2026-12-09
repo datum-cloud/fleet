@@ -38,7 +38,7 @@ export type RawMachineOffering = Omit<SharedMachineOffering, 'spec'> & {
  * given to none.
  */
 export type RawMachineCapacity = Omit<SharedMachineCapacity, 'spec'> & {
-  spec: SharedMachineCapacity['spec'] & { locationRef?: LocalReference };
+  spec: SharedMachineCapacity['spec'] & { locationRef?: LocalReference; physicalBindProjectUID?: string };
 };
 
 export type { AssignmentState, Condition, RawMachineOfferingAssignment, RawMachineProfile };
@@ -73,6 +73,7 @@ export interface MachineCapacity {
   deviceUID?: string;
   /** The project the capacity is reserved for, when the reservation names a Project. */
   reservedFor?: string;
+  hasPhysicalBindProjectUID?: boolean;
   /** The reservation as written: a Project or a Namespace. */
   reservedForRef?: ConsumerRef;
   /** `spec.reservationReleasePolicy` is Reclaim: removing or moving the reservation takes the server back from the Machine bound through it. Absent reads as Retain. */
@@ -136,6 +137,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     labels: raw.metadata.labels ?? {},
     ...(raw.spec.locationRef?.name && { location: raw.spec.locationRef.name }),
     allocationPolicy: raw.spec.allocationPolicy ?? 'Disabled',
+    ...(raw.spec.physicalBindProjectUID && { hasPhysicalBindProjectUID: true }),
     deviceUID: raw.metadata.annotations?.['fleet.datumapis.com/registration-device-uid'],
     ...(raw.spec.reservedFor && {
       reservedForRef: raw.spec.reservedFor,

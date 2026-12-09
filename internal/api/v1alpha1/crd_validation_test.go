@@ -340,6 +340,23 @@ func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
 		reserved map[string]any
 		allowed  bool
 	}{
+		{"physical bind Project", map[string]any{"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "consumer-example"}, true},
+		{"physical bind Namespace", map[string]any{"kind": "Namespace", "name": "consumer-example"}, false},
+		{"physical bind without reservation", nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			object := capacity(test.reserved)
+			object["spec"].(map[string]any)["physicalBindProjectUID"] = "consumer-uid"
+			if errs := validateObject(t, crd, object, nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", test.allowed, errs)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name     string
+		reserved map[string]any
+		allowed  bool
+	}{
 		{"shared", nil, true},
 		{"a Milo Project", map[string]any{"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "consumer-example"}, true},
 		{"a standalone Namespace", map[string]any{"kind": "Namespace", "name": "consumer-example"}, true},

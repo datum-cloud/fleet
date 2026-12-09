@@ -259,11 +259,12 @@ export interface ReservationWrite {
  * someone else changed the capacity first, the API answers 409 and nothing
  * is written.
  */
-export async function reserveCapacity({ capacity, project, reclaim, policyOnly }: ReservationWrite & { capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion'> }): Promise<void> {
+export async function reserveCapacity({ capacity, project, reclaim, policyOnly }: ReservationWrite & { capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion' | 'hasPhysicalBindProjectUID'> }): Promise<void> {
   const patch = {
     metadata: { resourceVersion: capacity.resourceVersion },
     spec: {
       ...(!policyOnly && { reservedFor: project ? projectRef(project) : null }),
+      ...(!policyOnly && capacity.hasPhysicalBindProjectUID && { physicalBindProjectUID: null }),
       reservationReleasePolicy: reclaim ? 'Reclaim' : 'Retain',
     },
   };
@@ -302,7 +303,7 @@ export class ReservationError extends Error {
 }
 
 export interface ReservationRequest extends ReservationWrite {
-  capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion' | 'pool' | 'labels'>;
+  capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion' | 'pool' | 'labels' | 'hasPhysicalBindProjectUID'>;
   /** For a reservation: the offering step that lets the project use the server. */
   step?: ReservedOfferingStep;
 }

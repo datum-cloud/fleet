@@ -12,6 +12,7 @@ import (
 	"go.datum.net/fleet/internal/controller"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -47,6 +48,24 @@ func update(t *testing.T, device *inventory.Device, old func(*metal.MachineCapac
 func enable(capacity *metal.MachineCapacity) {
 	capacity.Spec.AllocationPolicy, capacity.Spec.CleaningPolicyRef.Name = "Enabled", "tenant-reuse"
 	capacity.Labels = map[string]string{PoolLabel: "general"}
+}
+
+func TestPhysicalBindReservationNeedsProviderUpdate(t *testing.T) {
+	handler, device := stageTwo(t)
+	handler.Authorize = func(_ context.Context, project Project, actor authenticationv1.UserInfo, attrs authorizationv1.ResourceAttributes) error {
+		if project.Identity.RouteName != "provider" || actor.Username != "operator" || attrs != inventoryAccess("update", metal.GroupVersion, "machinecapacities", CapacityName(device.UID)) {
+			t.Fatal("unexpected issuance authorization")
+		}
+		return context.Canceled
+	}
+	request := update(t, device, enable, func(capacity *metal.MachineCapacity) {
+		enable(capacity)
+		capacity.Spec.ReservedFor = &metal.TypedReference{APIGroup: "resourcemanager.miloapis.com", Kind: "Project", Name: "consumer-example"}
+		capacity.Spec.PhysicalBindProjectUID = "consumer-uid"
+	})
+	if response := handler.Handle(t.Context(), request); response.Allowed || response.Result.Message != context.Canceled.Error() {
+		t.Fatalf("expected denied issuance, got %+v", response.Result)
+	}
 }
 
 func TestOnlyTheStageTwoFieldsChange(t *testing.T) {
@@ -87,6 +106,7 @@ func TestOnlyTheStageTwoFieldsChange(t *testing.T) {
 			reserved := func(c *metal.MachineCapacity) {
 				state(c)
 				c.Spec.ReservedFor = &metal.TypedReference{APIGroup: "resourcemanager.miloapis.com", Kind: "Project", Name: "consumer-example"}
+				c.Spec.PhysicalBindProjectUID = "consumer-uid"
 			}
 			if response := handler.Handle(context.Background(), update(t, device, state, reserved)); !response.Allowed {
 				t.Fatalf("reserving capacity was denied: %+v", response.Result)

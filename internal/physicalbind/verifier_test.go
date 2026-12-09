@@ -3,6 +3,7 @@ package physicalbind
 import (
 	providerapi "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/tenancy"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -39,7 +40,15 @@ func TestPhysicalBindRequiresSelectedReservation(t *testing.T) {
 	machine := metal.Machine{Spec: metal.MachineSpec{LocationRef: location}}
 	capacity := metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "inventory", Labels: map[string]string{"pool": "west"}}, Spec: metal.MachineCapacitySpec{AllocationPolicy: "Enabled", DeviceRef: metal.LocalReference{Name: "server"}, ReservedFor: &project, LocationRef: &location}}
 	offered := providerapi.MachineOffering{Spec: providerapi.MachineOfferingSpec{Capacity: providerapi.CapacityPolicy{ReservedOnly: true, MachineCapacities: providerapi.MachineSelector{Namespace: "inventory", Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "west"}}}}}}
-	check := func() bool { return physicalReservation(&offered, &capacity, &machine, "server", "customer") }
+	identity := controller.ProjectIdentity{AuthorityID: "authority", RouteName: "customer", UID: "current"}
+	check := func() bool { return physicalReservation(&offered, &capacity, &machine, "server", identity) }
+	for _, uid := range []string{"", "former-customer"} {
+		capacity.Spec.PhysicalBindProjectUID = uid
+		if check() {
+			t.Fatalf("accepted reservation UID %q", uid)
+		}
+	}
+	capacity.Spec.PhysicalBindProjectUID = string(identity.UID)
 	if !check() {
 		t.Fatal("exact reservation refused")
 	}

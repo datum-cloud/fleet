@@ -12,6 +12,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	providerapi "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	capacityregistration "go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/milo"
@@ -139,13 +140,37 @@ func TestPhysicalBindRecoversExactSelection(t *testing.T) {
 	}
 	providerPin := func(obj client.Object) ObjectPin { return pin(providerAPI, obj, client.ObjectKeyFromObject(obj)) }
 	inputs := Inputs{Consumer: consumer, Provider: provider, Machine: pin(consumerAPI, machine, client.ObjectKeyFromObject(machine)), Class: pin(consumerAPI, &metal.MachineClass{}, client.ObjectKey{Name: offered.Name}), Profile: pin(consumerAPI, &metal.MachineProfile{}, client.ObjectKey{Name: profile.Name}), Offering: providerPin(offered), SourceProfile: providerPin(profile), Capacity: providerPin(capacity), Device: providerPin(device), Custody: providerPin(custody), CustodyFence: custody.Spec.Fence, EntitlementUID: entitlement.UID, ClaimUID: claim.UID}
-	reservation := ReservationIntent{Consumer: consumer, Capacity: inputs.Capacity}
-	wrong := reservation
-	wrong.Consumer.UID = "former-customer"
-	if journal.RetainSelection(ctx, inputs, wrong, actor) == nil {
-		t.Fatal("ignored reservation owner lifetime")
+	if journal.RetainSelection(ctx, inputs, actor) == nil {
+		t.Fatal("accepted name-only capacity reservation")
 	}
-	if err := journal.RetainSelection(ctx, inputs, reservation, actor); err != nil {
+	patch, err := ReservationPatch(provider, consumer, inputs.Capacity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := providerAPI.Patch(ctx, capacity, patch); err != nil {
+		t.Fatal(err)
+	}
+	if err := providerAPI.Patch(ctx, capacity, patch); err == nil {
+		t.Fatal("reissued a decision against a stale provider revision")
+	}
+	if journal.RetainSelection(ctx, inputs, actor) == nil {
+		t.Fatal("accepted evidence from a later revision")
+	}
+	inputs.Capacity = providerPin(capacity)
+	capacity.Annotations = map[string]string{capacityregistration.RegisteredDeviceUID: "prior-device-uid"}
+	if err := providerAPI.Update(ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	inputs.Capacity = providerPin(capacity)
+	if err := journal.RetainSelection(ctx, inputs, actor); err == nil || err.Error() != "capacity was registered for a different Device UID" {
+		t.Fatalf("accepted replacement Device or failed for the wrong reason: %v", err)
+	}
+	capacity.Annotations[capacityregistration.RegisteredDeviceUID] = string(device.UID)
+	if err := providerAPI.Update(ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	inputs.Capacity = providerPin(capacity)
+	if err := journal.RetainSelection(ctx, inputs, actor); err != nil {
 		t.Fatal(err)
 	}
 	restarted := Journal{Verifier: journal.Verifier}
