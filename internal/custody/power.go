@@ -14,8 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PowerDeadline bounds one power operation at the site: the two-minute
-// start-by window, four BMC requests of at most 30 seconds each, the
+// PowerDeadline bounds one power operation at the site: two minutes for
+// delivery and the site's checks, four BMC requests of at most 30 seconds each, the
 // three-minute observation of the outcome, and a minute of margin.
 const PowerDeadline = 8 * time.Minute
 

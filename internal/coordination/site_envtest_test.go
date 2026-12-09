@@ -164,7 +164,7 @@ func startSite(t *testing.T, kind site.Kind, configure func(*managedSite)) *mana
 	}
 	s.runner.Payloads = HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: namespace, Cell: cellName}
 	s.reconciler = &SiteReconciler{
-		BootstrapPayloads: true, Client: mgr.GetClient(), Namespace: namespace, Cell: cellName, Runner: s.runner,
+		BootstrapPayloads: true, Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Namespace: namespace, Cell: cellName, Runner: s.runner,
 		Dispatch: s.dispatch.Load,
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			return []custody.OfferedMethod{{Method: ops.DeliveryNetworkBoot}}, nil

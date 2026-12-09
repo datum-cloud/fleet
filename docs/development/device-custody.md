@@ -79,15 +79,71 @@ holds the highest fence the site has seen and the journal. It also holds per-ope
 records, such as boot admissions, and the site's copy of results.
 
 A site that restarts forgets all of it: every fence, every journal and any run
-in progress. It then reports no fence for its Devices. If the coordinator
-delivers the running assignment again before its deadline, the site runs it
-from its first step, with no journal of the steps it already sent. Otherwise
-the operation ends `Failed` at its deadline. The coordinator's fence is in custody and never falls,
-so the next admission is above every fence the site used before.
+in progress. It then reports no fence for its Devices. The coordinator's fence
+is in custody and never falls, so the next admission is above every fence the
+site used before.
 
 This holds for every site, the physical cell included. A cell runs one
 long-lived site process that owns the store, receives the handoffs and runs
 each kind's worker in the same process. No site claims a volume.
+
+### The begun record
+
+**Implemented and verified** for a cell's site, by unit tests and by tests
+against a real API server. The lab suites have not been run with it.
+
+A store that does not outlive the process cannot say whether an earlier
+process started an operation. One record in the cluster does. Before a kind
+runs, which is before its first effect on a server or a boot endpoint, the
+runner writes a begun record for that exact admission and waits for the
+write to be confirmed. If it is not confirmed, the kind does not run, nothing
+is sent and no result is stored.
+
+- **Where.** The `began` field of the status of the assignment's
+  `MachineAllocationHandoff`: the operation, the fence and the time. The
+  handoff is one admission of one operation, and its status is the surface
+  the site already writes. A record that names another operation, fence,
+  assignment digest or cell is not the assignment's record.
+- **One writer.** The site, through the status subresource, as for results.
+  The coordinator and the manager never write it. No kind, permission, volume
+  or database was added, and the handoff schema did not change: its status
+  already takes the site's observation as it is.
+- **Read from the API server.** A worker with no journal reads its handoff
+  from the API server before it decides, because a cache that is behind would
+  show no record for an operation an earlier process began.
+- **Lease.** A draining process keeps its Lease and writes records and
+  results until the drain ends. A process that lost its Lease stops its
+  workers and writes no record.
+
+What a worker does when it starts:
+
+| Journal in this process | Begun record | Before the deadline | After the deadline |
+| --- | --- | --- | --- |
+| Yes | Not read | Resumes: a journaled step is observed, not sent again | A kind that must not run twice is recovered; any other ends `DeadlineExceeded` |
+| No | None | Runs from its first step, however long ago it was admitted | `Stale`: no site process began it, so nothing ran |
+| No | Present, and the kind must not run twice | Recovered, never run. Outcome unknown (`StepFailed`) | Recovered. Outcome unknown (`DeadlineExceeded`) |
+| No | Present, and the kind runs again safely | Runs again from its first step | `DeadlineExceeded` |
+
+A kind that must not run twice implements `Recoverer`: the HTTPS install, the
+HTTPS burn-in and the power operation. Its recovery may undo what it finds,
+such as its own window at the boot endpoint and its own boot override, and
+it never reports that nothing ran: once the record is there, nothing a
+server shows afterwards proves it. Every other kind is written to run again
+from its first step and keeps doing so. `Stale` is therefore reported only
+for an operation that no site process began.
+
+This replaced the start-by window. A kind no longer refuses because its
+worker started late: lateness alone says nothing about whether an earlier
+process began the operation, and it failed operations that were created
+while a site was rolling out although nothing had run.
+
+The simulator's site has no handoff, since it is reached over the site API,
+and reaches no real server. It keeps its begun records in memory, so after a
+restart it runs a redelivered assignment from its first step.
+
+Not done, and not proposed here: the record does not say how far an
+operation got, so nothing is resumed after a restart. That would need a
+journal that outlives the process.
 
 ### What the framework owns
 
@@ -827,7 +883,7 @@ no sealed store call, no snapshot field and no status field.
 | --- | --- |
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
 | `DeviceWipe` | 40 minutes, the Redfish executor's cleanup bound |
-| `DevicePowerOperation` | 8 minutes: the two-minute start-by window, four BMC requests of at most 30 seconds, the three-minute observation, and a minute of margin |
+| `DevicePowerOperation` | 8 minutes: two minutes for delivery and the site's checks, four BMC requests of at most 30 seconds, the three-minute observation, and a minute of margin |
 
 The worker stops at the deadline exactly (Increment B). The coordinator
 ends the operation `Failed` with `DeadlineExceeded` only after the deadline
@@ -1103,7 +1159,7 @@ these seams. Each is decided here.
 | 5 | Kinds register their refusal reasons | Each reason is declared with where it is raised. The registry refuses a malformed name, a shared name, a duplicate, or a missing source. A coordinator refusal, or a site result, with an undeclared reason is recorded as `UndeclaredReason`.  The site framework's own reasons are shared, and the Redfish workers' reasons are declared on their kinds. | Implemented and inert |
 | 7 | End-to-end proof that Milo enforces the CRD rules | The `custody-crd-rules` phase of both local end-to-end runs installs only these CRDs into the provider project, requires the project API to refuse 14 forbidden writes, eleven of them to the commissioning kinds, and removes them. | Implemented and verified in the local end-to-end runs |
 | 8 | Journal steps carry a kind's payload | A step records a payload of at most 1 KiB, such as the send time or the power state before, journaled before it is sent. A later observation reads it back. | Implemented and inert |
-| 9 | Delivery carries the admission time, and kinds declare a start-by window | A kind that implements `StartBy` refuses as `Stale` when its worker starts later than the window after admission, with nothing sent. A worker resuming steps an earlier worker sent is not stale. A kind whose effects outlive the site process implements `Recoverer` too: its late start, or a start after the deadline, is handed to `Recover`, which undoes what an earlier process left and reports `Stale` only when it proved nothing ran: no window at the boot endpoint, no boot override pending and the server powered off, within the deadline. A start after the deadline always ends `DeadlineExceeded`. | Implemented and inert |
+| 9 | Delivery carries the admission time, and the site records that it began | The site writes a begun record to the assignment's handoff status before a kind runs. A worker with no journal and no record runs before the deadline and ends `Stale` after it, with nothing sent. A kind that must not run twice implements `Recoverer`: found with a record and no journal, or with a journal after the deadline, it is handed to `Recover`, which undoes what an earlier process left and always reports the outcome unknown. See [the begun record](#the-begun-record). The start-by window this replaced is removed. | Implemented and verified |
 | 10 | The TLS and identity check is separate from install capabilities | The framework verifies the pin and the System only, through the Redfish client's identity walk. Each kind checks the capabilities it uses, such as the Pxe and Hdd boot targets, and drives the System through a connection bound to it. | Implemented and inert |
 | 11 | A worker refusal with nothing sent ends `Failed` | It ends `Failed` under the operation's fence and returns a `Service` holder to `None`. | Implemented and inert |
 | 12 | The single writer of `Machine.status.power` | The manager's `PowerProjector` is the only writer. It reports the power state discovery last observed. A Machine with no active allocation has no power. The harness runners call the same projection. A power operation's evidence becomes a second source when the power kind exists. | Implemented and verified by the standalone smoke, which reads the projected state |
@@ -1463,8 +1519,8 @@ four seams. It needs no change to the coordinator. The test-only kinds in
    its observation needs, and an `Observe` that reads the server and that
    payload to show whether the step took effect, for a resumed worker or
    a lost response. Mark a step `Idempotent` only if sending it twice is
-   harmless. Implement `site.StartBy` if the work must begin soon after
-   admission. Return the
+   harmless. Implement `site.Recoverer` if the kind must not run a second
+   time once a site process began it. Return the
    typed evidence. The framework owns the fence, the journal, the credential
    lookup, the TLS pin and identity checks, the deadline, and result delivery,
    and a kind never implements them. A Redfish kind reads its connection from
@@ -1519,7 +1575,7 @@ governed.
 | Piece | Decision |
 | --- | --- |
 | Before the command | The framework checks the credential, the pin and the System's identity. The worker then checks the expected system UUID against that System (`SystemUUIDMismatch`) and that the BMC still offers the action (`ResetTypeNotOffered`). It reads the power state once: a transition state refuses with `PowerStateNotSettled`, and a restart or power cycle of a server that is off refuses with `NotPoweredOn`. Each refusal sends nothing and ends `Failed`. |
-| Start-by window | Two minutes after admission. A later start with nothing sent ends `Failed` with the shared reason `Stale`. |
+| Late and repeated starts | No start-by window. A power operation that no site process began runs at any time before its deadline, and ends `Stale` with nothing sent after it. One that a site process began, found by a later process with no journal, is never sent again: it ends `StepFailed` with the outcome unknown. See [the begun record](#the-begun-record). |
 | Already in the requested state | `On` of a server that is on and `ForceOff` of one that is off send nothing and succeed, with no `requestSentAt`. |
 | The one reset | One journaled step. Its payload records when the command was sent, the power state read before it, and the BMC's `LastResetTime` as the baseline. A response the BMC returns refusing the command is an error. A lost response is not: the worker watches for the effect. |
 | Success | `On` and `ForceOff`: the requested state appears within three minutes of the command. A restart or power cycle: the BMC's `LastResetTime` moves past the baseline, or the worker sees the server off, and then the server is on again. `resetEvidence` records which. When the BMC reported no reset time before the command, only seeing the server off proves a restart. A restart the server made by itself between the baseline read and the command would also move the reset time; the window is one request long, and the BMC's clock is not trusted enough to compare against the send time. |
@@ -1569,11 +1625,9 @@ around here.
   operation. The power phases
   need real BMC discovery in the Redfish run, or fixture discovery that
   reports the server's power.
-- **The two-minute start window against delivery latency.** A power worker
-  that starts more than two minutes after admission refuses as `Stale`, with
-  nothing sent. The multi-plane harness allows up to about eight minutes for
-  Karmada delivery and the site's next pass, so a slow delivery would fail a
-  power operation safely once a run creates one.
+- **Delivery latency.** A power worker has no start window, so a slow
+  delivery no longer fails a power operation. It runs when it is delivered,
+  if its deadline has not passed.
 - **A swap before the command is reported as `DeviceIdentityMismatch`.** The
   framework verifies the System's identity before a kind runs, with the
   shared reason. #173 names this refusal `SystemUUIDMismatch` at the worker.
@@ -1622,7 +1676,9 @@ Increment B's site tests run with `go test -race ./internal/site/...`:
 | Every pre-effect refusal, stale assignments, deadlines, result deletion, payload validation | `TestPreEffectRefusalsSendNothing`, `TestAStaleAssignmentIsRefusedAndStoresNothing`, `TestAWorkerStopsAtItsDeadline`, `TestResultsAreDeletedOnceTheCoordinatorAnswers`, `TestAssignmentValidation` |
 | One worker per assignment, final results, shutdown at each stage, an older worker that does not stop, a fence raised between journal and send | `TestARedeliveryWhileTheSameOperationRunsStoresNothing`, `TestACopyWaitingForTheLockReturnsTheStoredResult`, `TestAStoredResultSurvivesARedelivery`, `TestAWorkerStoppedFromOutsideStoresNoResult`, `TestAShutdownWhileWaitingForTheRunLockStoresNothing`, `TestAShutdownDuringTheChecksStoresNothing`, `TestANewerAssignmentThatCannotStopTheOlderWorkerSendsNothing`, `TestAFenceRaisedBetweenJournalAndSendStopsTheStep` |
 | Per-Device credentials, the fence report | `TestSecretCredentialsGetOnlyTheDevicesOwnSecret`, `TestReportGivesTheCoordinatorTheFenceSeen` |
-| Step payloads, the start-by window, identity separate from capabilities, a resumed worker that cannot reach the BMC | `TestAStepPayloadIsJournaledAndReadBack`, `TestALateStartIsStaleAndSendsNothing`, `TestIdentityIsSeparateFromInstallCapabilities`, `TestAResumedWorkerThatCannotReachTheBMCFails` |
+| Step payloads, identity separate from capabilities, a resumed worker that cannot reach the BMC | `TestAStepPayloadIsJournaledAndReadBack`, `TestIdentityIsSeparateFromInstallCapabilities`, `TestAResumedWorkerThatCannotReachTheBMCFails` |
+| The begun record: confirmed before the first effect and nothing sent without it; no record runs however old and ends `Stale` past the deadline; a record with no journal is recovered and never `Stale`; a stopped run resumes; a kind that may run twice runs again | `TestTheBegunRecordIsConfirmedBeforeTheFirstEffect`, `TestANeverBegunAssignmentRunsHoweverOld`, `TestABegunAssignmentWithNoJournalIsRecoveredNotRun`, `TestAStoppedRunResumesWhateverTheRecordSays`, `TestABegunKindThatMayRunTwiceRunsAgain` |
+| The record on the handoff: written before the kind runs and kept by later writes; an unconfirmed write or a lost answer; another fence, operation, digest or cell ignored; a stopping or draining site; an operation created during a drain run by the next site; a begun one recovered by the next site; a site that lost its Lease | `go test ./internal/coordination -run 'Begun|Record|Drain|Lease|EarlierSite'` |
 | Install and wipe against a simulated BMC, one power-on per phase after an interruption in either phase, the power-off bound, fenced boot admission, bootstrap data the installer verifies on disk, bootstrap refused without a payload | `TestAWorkerInterruptedInTheDiskPhaseResumes`, `TestAServerThatNeverPowersOffEndsTheStep`, `TestInstallationRunsBothPhasesWithOneOnEach`, `TestWipeChecksTheEnrolledDisk`, `TestAnInterruptedWorkerResumesWithoutASecondOn`, `TestOnlyTheCurrentFenceHasAnOpenBootAdmission`, `TestTheInstallerVerifiesBootstrapDataOverRedfish`, `TestBootstrapWithoutAPayloadSendsNothing` |
 
 Increment C's tests run with `task test:envtest`, and the smoke runs with

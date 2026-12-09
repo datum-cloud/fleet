@@ -922,7 +922,7 @@ func TestHTTPSInstallAppliesItsOwnPendingWrite(t *testing.T) {
 }
 
 // interrupt runs the install until stop fires, then restarts the site, so
-// the next run has no journal.
+// the next run has no journal and finds the begun record.
 func (r *installRun) interrupt(t *testing.T, arm func(stop func())) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -936,62 +936,46 @@ func (r *installRun) interrupt(t *testing.T, arm func(stop func())) {
 	r.restartSite()
 }
 
-// A site restart after the BIOS write and before the power on leaves the
-// server off with the write pending. The next run adopts the write and
-// applies it.
-func TestHTTPSInstallRestartBeforeThePowerOn(t *testing.T) {
-	r, fw := newFirmwareRun(t)
-	r.interrupt(t, func(stop func()) { fw.writeHook = stop })
-	r.bmc.mu.Lock()
-	fw.writeHook = nil
-	r.bmc.mu.Unlock()
-	result, _ := r.run(t)
-	_, resets := r.bootRequests()
-	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "ForceOff", "On", "On"}) {
-		t.Fatalf("%+v after resets %v", result, resets)
-	}
-	if _, _, _, writes := fw.state(r.bmc.diagBMC); writes != 1 {
-		t.Fatalf("%d BIOS writes", writes)
-	}
-}
-
-// A site restart while the firmware applies the setting leaves the server
-// on with the write still pending. The next run adopts the write, shuts the
-// server down the normal way and powers it on again to apply it.
-func TestHTTPSInstallRestartDuringTheWait(t *testing.T) {
-	r, fw := newFirmwareRun(t)
-	fw.reportAfter = 1000
-	r.interrupt(t, func(stop func()) { fw.onPost = stop })
-	r.bmc.mu.Lock()
-	fw.onPost, fw.reportAfter = nil, 2
-	r.bmc.mu.Unlock()
-	result, _ := r.run(t)
-	_, resets := r.bootRequests()
-	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "GracefulShutdown", "On", "ForceOff", "On", "On"}) {
-		t.Fatalf("%+v after resets %v", result, resets)
-	}
-	if _, _, _, writes := fw.state(r.bmc.diagBMC); writes != 1 {
-		t.Fatalf("%d BIOS writes", writes)
-	}
-}
-
-// A site restart once the setting applied and before the power off leaves
-// the server on, with the HTTP boot option listed. The next run finds the
-// firmware ready, prepares nothing, and powers the server off as an install
-// powers off any running server.
-func TestHTTPSInstallRestartAfterTheSettingApplied(t *testing.T) {
-	r, fw := newFirmwareRun(t)
-	r.interrupt(t, func(stop func()) { fw.onApply = stop })
-	r.bmc.mu.Lock()
-	fw.onApply = nil
-	r.bmc.mu.Unlock()
-	result, _ := r.run(t)
-	_, resets := r.bootRequests()
-	if result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "GracefulShutdown", "On", "On"}) {
-		t.Fatalf("%+v after resets %v", result, resets)
-	}
-	if journal := r.journal(t); slices.Contains(journal, installFlow.firmware.plan) {
-		t.Fatalf("journal %v", journal)
+// A site restart during the firmware preparation leaves the begun record
+// and no journal: the server may be off with the BIOS write pending, on
+// while the firmware applies it, or on with the setting applied. The next
+// site process does not run the install again, however soon it starts. It
+// sends the server nothing more and reports the outcome unknown, so staff
+// read what the server shows before they install again.
+func TestHTTPSInstallRestartDuringTheFirmwarePreparationIsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		arm     func(*fakeFirmware, func())
+		disarm  func(*fakeFirmware)
+		message string
+	}{
+		{name: "before the power on", message: "That does not show that nothing ran",
+			arm: func(fw *fakeFirmware, stop func()) { fw.writeHook = stop }, disarm: func(fw *fakeFirmware) { fw.writeHook = nil }},
+		{name: "while the firmware applies the setting", message: "the server is not powered off",
+			arm: func(fw *fakeFirmware, stop func()) { fw.reportAfter, fw.onPost = 1000, stop }, disarm: func(fw *fakeFirmware) { fw.onPost, fw.reportAfter = nil, 2 }},
+		{name: "after the setting applied", message: "the server is not powered off",
+			arm: func(fw *fakeFirmware, stop func()) { fw.onApply = stop }, disarm: func(fw *fakeFirmware) { fw.onApply = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, fw := newFirmwareRun(t)
+			r.interrupt(t, func(stop func()) { tc.arm(fw, stop) })
+			r.bmc.mu.Lock()
+			tc.disarm(fw)
+			r.bmc.mu.Unlock()
+			patchesBefore, resetsBefore := r.bootRequests()
+			_, _, _, writesBefore := fw.state(r.bmc.diagBMC)
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.Contains(result.Message, tc.message) || !strings.Contains(result.Message, "outcome is unknown") {
+				t.Fatalf("%+v", result)
+			}
+			patches, resets := r.bootRequests()
+			_, _, _, writes := fw.state(r.bmc.diagBMC)
+			opens, _ := r.endpoint.counts()
+			if len(patches) != len(patchesBefore) || !slices.Equal(resets, resetsBefore) || writes != writesBefore || opens != 0 {
+				t.Fatalf("the next process sent the server something: %d patches after %d, resets %v after %v, %d BIOS writes after %d, %d window opens",
+					len(patches), len(patchesBefore), resets, resetsBefore, writes, writesBefore, opens)
+			}
+		})
 	}
 }
 

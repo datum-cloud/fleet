@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
 )
@@ -82,9 +83,23 @@ type Observation struct {
 	ObservedAt       time.Time           `json:"observedAt"`
 	Fence            FenceReport         `json:"fence"`
 	Result           *custody.SiteResult `json:"result,omitempty"`
+	// Began is the site's record, on an assignment's handoff, that it began
+	// the assignment. Nil means no site process began it.
+	Began *Began `json:"began,omitempty"`
 	// Delivery is the site enrollment's delivery declaration, on a report
 	// handoff. Nil means the site could not read a valid one.
 	Delivery *DeliveryDeclaration `json:"delivery,omitempty"`
+}
+
+// Began is the site's record that it began one assignment: the operation and
+// the fence it ran under, and when the record was written. The site writes
+// it, and waits for the API server to confirm the write, before the
+// assignment's first effect on a server or a boot endpoint. A handoff with
+// no record and no result was begun by no site process, so nothing ran.
+type Began struct {
+	Operation ops.OperationReference `json:"operation"`
+	Fence     int64                  `json:"fence"`
+	At        time.Time              `json:"at"`
 }
 
 // DeliveryDeclaration is the delivery methods the site's enrollment

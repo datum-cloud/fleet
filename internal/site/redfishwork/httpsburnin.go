@@ -69,14 +69,6 @@ const burnInStatusStale = 5 * time.Minute
 // burnInUndoTimeout bounds the undo of a run that failed or was stopped.
 const burnInUndoTimeout = 2 * time.Minute
 
-// HTTPSBurnInStartBy is how soon after admission a burn-in that has
-// journaled nothing must start, as an install must. A later start is
-// recovered, after the worker has looked for a window an earlier site
-// process left: the site store does not outlive the process, so a late
-// start may be a restart in the middle of a run, which has to be undone and
-// not refused.
-const HTTPSBurnInStartBy = HTTPSInstallStartBy
-
 func (k HTTPSBurnIn) statusStale() time.Duration {
 	if k.StatusStale > 0 {
 		return k.StatusStale
@@ -251,21 +243,19 @@ type burnInRun struct {
 	unsent                 unsentWrites
 }
 
-func (HTTPSBurnIn) StartBy() time.Duration { return HTTPSBurnInStartBy }
-
 // RecoverWithin covers the window lookup, the undo and the reads between.
 func (k HTTPSBurnIn) RecoverWithin() time.Duration {
 	return k.windowLookup() + burnInUndoTimeout + time.Minute
 }
 
-// Recover ends a burn-in whose worker starts too long after admission, or
-// after the deadline: it looks for a window an earlier site process left,
-// undoes the run it finds and reports the outcome unknown. It refuses as
-// Stale only when the endpoint answers that it holds no window and the
-// server reads back powered off with nothing armed, as nothingRan describes.
+// Recover ends a burn-in the site recorded as begun and holds no journal
+// of, or one stopped here that starts again after the deadline: it looks for
+// a window an earlier site process left, undoes the run it finds and reports
+// the outcome unknown. It never reports that nothing ran, as began
+// describes.
 func (k HTTPSBurnIn) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lateStart(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")")
+		return lostJournal(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")")
 	}
 	_, err := k.run(ctx, work, true)
 	return err
@@ -275,8 +265,8 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (any, error) {
 	return k.run(ctx, work, false)
 }
 
-// run is Run. recovering marks a start the runner found too late to begin
-// anything, which only looks for an earlier run and undoes it.
+// run is Run. recovering marks a start the runner found begun by an earlier
+// site process, which only looks for that run and undoes it.
 func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) (evidence any, err error) {
 	plan, refusal := k.plan(work.Assignment)
 	if refusal != nil {
@@ -313,15 +303,14 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	}
 	// A window the endpoint already holds for this operation was opened by a
 	// site process whose journal is gone, which may have booted the server.
-	late := recovering || core.now().After(work.AdmittedAt.Add(HTTPSBurnInStartBy))
-	switch status, found, err := k.lookup(ctx, core, plan, late); {
+	switch status, found, err := k.lookup(ctx, core, plan, recovering); {
 	case err != nil && ctx.Err() != nil:
 		return nil, err
-	case err != nil && late:
-		// Nothing says whether an earlier process sent the server anything,
-		// so nothing is powered off blind.
-		return nil, &site.Cause{Message: "this site process started long after the burn-in was admitted and could not reach the boot endpoint for " + k.windowLookup().String() +
-			" to learn whether an earlier process began it. This worker sent nothing: the server's power and boot override were not verified, and a burn-in window may stay open until it expires. " +
+	case err != nil && recovering:
+		// Nothing says what the earlier process sent the server, so nothing
+		// is powered off blind.
+		return nil, &site.Cause{Message: "an earlier site process began this burn-in and its journal was lost, and this one could not reach the boot endpoint for " + k.windowLookup().String() +
+			" to learn what it left. This worker sent nothing: the server's power and boot override were not verified, and a burn-in window may stay open until it expires. " +
 			"Check that the server is off and its boot override is clear before commissioning again; the burn-in's outcome is unknown"}
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
@@ -331,9 +320,9 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 		run.adopted = true
 		return nil, &site.Cause{Message: "the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in; its outcome is unknown"}
 	}
-	if late {
-		// No window is not proof that nothing ran: the server is read too.
-		return nil, nothingRan(ctx, work, burnInFlow.noun)
+	if recovering {
+		// No window is not proof that nothing ran.
+		return nil, began(ctx, work, burnInFlow.noun)
 	}
 	inspected, phase, mismatches, err := Commissioning{}.preflight(ctx, work, plan.spec)
 	if err != nil {
@@ -440,11 +429,11 @@ func (k HTTPSBurnIn) windowLookup() time.Duration {
 // lookup asks the endpoint for the operation's window. A late start may be
 // a restart in the middle of a run, so it keeps asking an endpoint it cannot
 // reach until windowLookup has passed.
-func (k HTTPSBurnIn) lookup(ctx context.Context, core HTTPSInstall, plan burnInPlan, late bool) (httpsboot.WindowStatus, bool, error) {
+func (k HTTPSBurnIn) lookup(ctx context.Context, core HTTPSInstall, plan burnInPlan, recovering bool) (httpsboot.WindowStatus, bool, error) {
 	until := time.Now().Add(k.windowLookup())
 	for {
 		status, found, err := core.Endpoint.Window(ctx, plan.boot.key)
-		if err == nil || !late || !time.Now().Before(until) {
+		if err == nil || !recovering || !time.Now().Before(until) {
 			return status, found, err
 		}
 		if err := sleep(ctx, core.poll()); err != nil {

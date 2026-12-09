@@ -352,8 +352,9 @@ def verify(s):
 SENT_NOTHING = (('enrollments', []), ('resets', []), ('patches', 0), ('loaderRequests', 0), ('disksUnchanged', True), ('windowsLeftOpen', 0), ('windowRecords', 0))
 ENDED_OFF = (('arms', 1), ('powerState', 'Off'), ('overrideCleared', True), ('disksUnchanged', True), ('windowsLeftOpen', 0), ('windowRecords', 0), ('enrollments', []))
 NOT_PREPARED = {'status': 'False', 'reason': 'CommissioningFailed'}
-# How long after admission a burn-in with no journal may still start
-# (redfishwork.HTTPSBurnInStartBy), and when neg-site-restart stops the site.
+# neg-site-restart stops the site once the run has begun: later than START_BY
+# seconds after admission, at RESTART_AFTER. The next site process finds the
+# begun record and no journal, so it recovers the run and never runs it again.
 START_BY, RESTART_AFTER = 120, 135
 CAUSES = {
     'neg-secure-boot': {'phase': 'Failed', 'reason': 'TargetUnsupported', 'message': 'Secure Boot is on; firmware would refuse the unsigned loader.',

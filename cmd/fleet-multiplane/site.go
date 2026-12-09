@@ -253,8 +253,11 @@ const probeAddress = "127.0.0.1:8090"
 // the site store, which lives in its memory: its handoff controller runs
 // every delivered assignment and reports fences and results on the
 // handoffs, and it serves network boots and the DHCP reservation feed from
-// the same store. A restart forgets the store; an assignment the
-// coordinator still delivers then runs from its first step.
+// the same store. A restart forgets the store. The record that the site
+// began an assignment is in the assignment's handoff status and outlives the
+// process: an assignment still delivered after a restart runs from its first
+// step when no site process began it, and is recovered, not run again, when
+// one did.
 //
 // When the context ends the site drains: it starts no worker, lets the
 // running ones finish and publish their results for up to the drain
@@ -290,7 +293,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	// payloads, so it reads them from the API server, never a cache.
 	runner.Payloads = coordination.HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell}
 	reconciler := &coordination.SiteReconciler{
-		Client: mgr.GetClient(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
 		Dispatch: options.dispatching, ConfigFiles: []string{options.dispatchFile, options.deliveryFile}, BootstrapPayloads: options.bootstrapPayloads,
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			data, err := os.ReadFile(options.deliveryFile)

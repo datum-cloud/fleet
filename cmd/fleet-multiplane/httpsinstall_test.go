@@ -114,6 +114,7 @@ func refusedBeforeTheBMC(t *testing.T, install *redfishwork.HTTPSInstall, says s
 	t.Helper()
 	store := site.NewStore(nil)
 	runner := hardware.Runner("cell-example", store, site.NewResults(store), t.TempDir(), nil)
+	runner.Begun = &site.ProcessBeginnings{}
 	runner.Kinds["DeviceInstallation"] = *install
 	runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}
 	result, err := runner.Run(t.Context(), installAssignment(t))
@@ -279,6 +280,8 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	if err != nil || len(servers) != 0 {
 		t.Fatal(err)
 	}
+	// The site's handoff controller is the record of begun assignments.
+	runner.Begun = &site.ProcessBeginnings{}
 	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DevicePowerOperation"}) {
 		t.Fatalf("kinds without the HTTPS environment = %v", kinds)
 	}
@@ -296,6 +299,8 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The site's handoff controller is the record of begun assignments.
+	runner.Begun = &site.ProcessBeginnings{}
 	install, ok := runner.Kinds["DeviceInstallation"].(redfishwork.HTTPSInstall)
 	if !ok || install.Endpoint == nil || install.InstallerDigest == "" {
 		t.Fatalf("kinds = %v", runner.Kinds)
@@ -333,6 +338,8 @@ func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The site's handoff controller is the record of begun assignments.
+	runner.Begun = &site.ProcessBeginnings{}
 	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
 		t.Fatalf("site %s runs %v", runner.Site, kinds)
 	}

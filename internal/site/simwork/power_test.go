@@ -26,7 +26,7 @@ const (
 func powerRunner(t *testing.T) *site.Runner {
 	t.Helper()
 	store := site.NewStore(nil)
-	return &site.Runner{Site: "site-example-a", Store: store, Results: site.NewResults(store), Poll: 10 * time.Millisecond,
+	return &site.Runner{Begun: &site.ProcessBeginnings{}, Site: "site-example-a", Store: store, Results: site.NewResults(store), Poll: 10 * time.Millisecond,
 		Access: fixture.Access{Enrollment: fixture.Enrollment{device: {BMCEndpoint: endpoint, SystemUUID: uuid, BMCPublicKeySHA256: key, Disks: []string{"disk-0"}}}},
 		Kinds:  map[string]site.Kind{"DevicePowerOperation": Power{}}}
 }
