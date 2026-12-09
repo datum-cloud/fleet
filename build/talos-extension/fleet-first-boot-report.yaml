@@ -1,0 +1,22 @@
+name: fleet-first-boot-report
+depends:
+  - network:
+      - addresses
+      - connectivity
+restart: untilSuccess
+container:
+  entrypoint: /fleet-talos-report
+  mounts:
+    - source: /dev
+      destination: /dev
+      type: bind
+      options:
+        - rbind
+        - rshared
+        - rw
+    - source: /sys
+      destination: /sys
+      type: bind
+      options:
+        - rbind
+        - ro

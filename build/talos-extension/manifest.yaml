@@ -1,0 +1,9 @@
+version: v1alpha1
+metadata:
+  name: fleet-first-boot-report
+  version: "${VERSION}"
+  author: Datum Technology
+  description: Reports a Fleet HTTPS install's first boot to the Fleet boot endpoint.
+  compatibility:
+    talos:
+      version: ">= v1.14.0"
