@@ -567,10 +567,10 @@
     "reasons": [
      {
       "reason": "NotCommissioned",
-      "message": "The server has not passed qualification."
+      "message": "The server has not been qualified."
      }
     ],
-    "summary": "The server has not passed qualification.",
+    "summary": "The server has not been qualified.",
     "next": "Qualify the server",
     "heldBy": {
      "type": "None",
