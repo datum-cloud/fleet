@@ -1,0 +1,28 @@
+# Lab BMC: the unmodified DMTF Redfish Interface Emulator 1.2.2 plus the
+# lab-only libvirt adapter. The upstream tree comes from the named build
+# context "upstream", which the harness fills from the release archive only
+# after verifying its SHA-256 (hack/redfish-lab/upstream.sh). Python
+# dependencies are hash-pinned; apt resolution of libvirt-clients is not
+# reproducible (the same caveat as the site image). Built with
+# --build-arg FLEET_LAB_FIRMWARE=uefi it also carries OVMF and a hash-pinned
+# virt-firmware for the https-install acceptance mode; the default build is
+# unchanged.
+FROM python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libvirt-clients && rm -rf /var/lib/apt/lists/*
+COPY requirements.lock /tmp/requirements.lock
+RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements.lock && rm /tmp/requirements.lock
+ARG FLEET_LAB_FIRMWARE=bios
+COPY requirements-uefi.lock /tmp/requirements-uefi.lock
+RUN if [ "$FLEET_LAB_FIRMWARE" = uefi ]; then \
+      apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ovmf && rm -rf /var/lib/apt/lists/* && \
+      python3 -m venv /opt/virt-firmware && \
+      /opt/virt-firmware/bin/pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements-uefi.lock; \
+    fi && rm /tmp/requirements-uefi.lock
+ENV FLEET_LAB_FIRMWARE=$FLEET_LAB_FIRMWARE
+COPY --from=upstream . /opt/redfish-emulator
+COPY emulator-config.json populate-config.json targets.json firmware.json /etc/fleet-bmc/
+COPY fleet_lab_adapter.py test_adapter.py test_adapter_uefi.py fake_virsh.py fake_virt_fw_vars.py ami-owner-guid-missing.json /opt/fleet-lab/
+RUN chmod 755 /opt/fleet-lab/*.py
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENTRYPOINT ["python3", "/opt/fleet-lab/fleet_lab_adapter.py"]
+CMD ["serve"]
