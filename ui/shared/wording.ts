@@ -449,7 +449,7 @@ export const FLEET_OVERVIEW_WORDS = {
     noRacks: 'No racks recorded',
     running: 'Running',
     /** Servers whose facility was inferred, not reported: by what. */
-    inferred: (count: number, by: string) => `${count.toLocaleString('en-US')} placed by ${by}, no rack recorded`,
+    inferred: (count: number, by: string) => `${count.toLocaleString('en-US')} placed by ${by}: no placement reported`,
     via: { plan: 'installation plan', location: 'Location', pool: 'pool name', device: 'Device name' } as Record<string, string>,
     allServers: 'All servers »',
     elevations: 'Elevations',
