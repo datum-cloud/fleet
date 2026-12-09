@@ -409,9 +409,6 @@ still needs the identity and BMC checks in
 [capacity registration](../development/inventory-capacity-registration.md),
 not a role.
 
-`Device.spec.role` existed briefly before the role moved to DeviceType. It was
-removed before anything read it, and no staging Device had set it.
-
 ## Replacing hardware
 
 To replace the hardware, create a new Device with its own name and identity
