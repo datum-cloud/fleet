@@ -235,6 +235,12 @@ func (p EngagedPublisher) Reconcile(ctx context.Context, request mcreconcile.Req
 		// Not engaged: its engagement replays its Namespaces.
 		return reconcile.Result{}, nil
 	}
+	release, ok := runtime.Acquire()
+	if !ok {
+		// Departing: its next engagement replays its Namespaces.
+		return reconcile.Result{}, nil
+	}
+	defer release()
 	if isProvider(p.Options.ProviderProject, runtime.Binding.ClusterName, runtime.Binding.Project) {
 		// The provider project is never a publication consumer.
 		return reconcile.Result{}, nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -63,6 +64,36 @@ func TestNoProviderResolvesRequestedHardwareWithoutLifecycleEffects(t *testing.T
 	})
 }
 
+// settledValue returns a snapshot once it has stopped changing for a settling
+// period, so a negative window starts from a settled baseline instead of its
+// first sample. Work that keeps arriving never settles and fails the caller.
+func settledValue[T any](t *testing.T, description string, snapshot func() T) T {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	last, stableSince := snapshot(), time.Now()
+	for time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		current := snapshot()
+		if !reflect.DeepEqual(current, last) {
+			last, stableSince = current, time.Now()
+			continue
+		}
+		if time.Since(stableSince) >= 500*time.Millisecond {
+			return last
+		}
+	}
+	t.Fatalf("%s never settled: %v", description, last)
+	var zero T
+	return zero
+}
+
+// disengagedState is everything the departure test holds still: east's
+// lifecycle request count and its Machine.
+type disengagedState struct {
+	handled int
+	machine *fleetv1.Machine
+}
+
 // When a project leaves the consumer set, the manager only stops reconciling
 // it: no handler runs and no status is rewritten. Re-engagement resumes.
 func TestDisengageStopsReconcilingWithoutRewrite(t *testing.T) {
@@ -81,7 +112,10 @@ func TestDisengageStopsReconcilingWithoutRewrite(t *testing.T) {
 	provider.Disengage("east")
 	eventually(t, "unbound", func() bool { return f.projects.Get("east") == nil && !f.tracker.Engaged("east") })
 	eventually(t, "project sources stopped", func() bool { return machineInformer.HandlerCount() == 0 })
-	handled, machine := recorder.count("east"), getMachine(t, east, "m")
+	before := settledValue(t, "east's state after departure", func() disengagedState {
+		return disengagedState{recorder.count("east"), getMachine(t, east, "m")}
+	})
+	handled, machine := before.handled, before.machine
 
 	// A stale queued request and project events arrive after departure.
 	machineInformer.EmitUpdate(machine, machine)

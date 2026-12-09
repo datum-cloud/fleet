@@ -56,7 +56,7 @@ COPY --from=loader-build /out/ /
 # linux/amd64 only, from the same pinned Debian snapshot, and every file in
 # the archive carries a fixed time, so rebuilds give the same SHA256SUMS.
 # The installer trusts the boot root baked in below to fetch its config.
-FROM --platform=$BUILDPLATFORM golang:1.26.4-alpine@sha256:3ad57304ad93bbec8548a0437ad9e06a455660655d9af011d58b993f6f615648 AS installer-go
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS installer-go
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -157,7 +157,7 @@ RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
 FROM scratch AS burnin
 COPY --from=burnin-build /out/ /
 
-FROM --platform=$BUILDPLATFORM golang:1.26.4-alpine@sha256:3ad57304ad93bbec8548a0437ad9e06a455660655d9af011d58b993f6f615648 AS server-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS server-build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./

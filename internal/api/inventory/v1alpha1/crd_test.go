@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
+	strictyaml "sigs.k8s.io/yaml"
 )
 
 var (
@@ -39,13 +41,17 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	reader := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
 	out := map[string]*extensionsv1.CustomResourceDefinition{}
 	for {
 		var crd extensionsv1.CustomResourceDefinition
-		if err := decoder.Decode(&crd); err == io.EOF {
+		document, err := reader.Read()
+		if err == io.EOF {
 			return out
 		} else if err != nil {
+			t.Fatal(err)
+		}
+		if err := strictyaml.UnmarshalStrict(document, &crd); err != nil {
 			t.Fatal(err)
 		}
 		if crd.Name != "" {
@@ -238,6 +244,12 @@ func TestInvalidDevicesAreRejected(t *testing.T) {
 		"plain-http BMC":       func(d *Device) { d.Spec.BMC.Endpoint = "http://192.0.2.100" },
 		"BMC with credentials": func(d *Device) { d.Spec.BMC.Endpoint = "https://admin:secret@192.0.2.100" },
 		"BMC not a URL":        func(d *Device) { d.Spec.BMC.Endpoint = "192.0.2.100" },
+		"BMC with a query":     func(d *Device) { d.Spec.BMC.Endpoint = "https://192.0.2.100/redfish?token=x" },
+		"BMC with a fragment":  func(d *Device) { d.Spec.BMC.Endpoint = "https://192.0.2.100/#pw=x" },
+		"BMC with a path":      func(d *Device) { d.Spec.BMC.Endpoint = "https://192.0.2.100/session/x" },
+		"BMC with no host":     func(d *Device) { d.Spec.BMC.Endpoint = "https://:443" },
+		"BMC with parameters":  func(d *Device) { d.Spec.BMC.Endpoint = "https://192.0.2.100;token=x" },
+		"BMC with empty port":  func(d *Device) { d.Spec.BMC.Endpoint = "https://192.0.2.100:/" },
 	} {
 		device := syntheticDevice()
 		mutate(&device)
@@ -249,6 +261,24 @@ func TestInvalidDevicesAreRejected(t *testing.T) {
 	delete(withoutClaim["spec"].(map[string]any), "claimRef")
 	if errs := admit(t, "Device", withoutClaim, nil); len(errs) == 0 {
 		t.Error("device without a claim reference accepted")
+	}
+}
+
+func TestBMCEndpointsWithAHostAndPortAreAdmitted(t *testing.T) {
+	for _, endpoint := range []string{
+		"https://192.0.2.100",
+		"https://192.0.2.100/",
+		"https://192.0.2.100:8443",
+		"https://bmc.example.invalid",
+		"https://bmc.example.invalid:443/",
+		"https://[2001:db8::1]",
+		"https://[2001:db8::1]:443",
+	} {
+		device := syntheticDevice()
+		device.Spec.BMC.Endpoint = endpoint
+		if errs := admit(t, "Device", object(t, device), nil); len(errs) > 0 {
+			t.Errorf("%s rejected: %v", endpoint, errs)
+		}
 	}
 }
 

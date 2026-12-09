@@ -111,25 +111,29 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 	if err := r.Reader.List(ctx, &machines); err != nil {
 		return reconcile.Result{}, err
 	}
+	var retryErrors []error
 	for i := range machines.Items {
+		if err := ctx.Err(); err != nil {
+			retryErrors = append(retryErrors, err)
+			break
+		}
 		machine := &machines.Items[i]
 		if machine.UID == "" {
 			continue
 		}
 		outcome := r.Handler.ReconcileEvent(ctx, ProjectRequest{ClusterName: r.ConsumerCluster, AuthorityID: r.Consumer.AuthorityID, ProjectUID: r.Consumer.UID, Namespace: machine.Namespace, Name: machine.Name, UID: machine.UID})
 		if outcome.RetryError != nil {
-			return reconcile.Result{}, outcome.RetryError
+			retryErrors = append(retryErrors, outcome.RetryError)
 		}
 	}
 	if r.Installation == nil {
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, errors.Join(retryErrors...)
 	}
 	// An installation's result arrives as a provider event: the operation
 	// and the custody that names it change in the provider project.
-	var failed error
 	var installations fleetv1.InstallationList
 	if err := r.Reader.List(ctx, &installations); err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, errors.Join(append(retryErrors, err)...)
 	}
 	for i := range installations.Items {
 		installation := &installations.Items[i]
@@ -139,9 +143,11 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 		// One Installation that cannot be reported does not hold back the
 		// others.
 		outcome := r.Installation.ReconcileEvent(ctx, ProjectRequest{ClusterName: r.ConsumerCluster, AuthorityID: r.Consumer.AuthorityID, ProjectUID: r.Consumer.UID, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID})
-		failed = errors.Join(failed, outcome.RetryError)
+		if outcome.RetryError != nil {
+			retryErrors = append(retryErrors, outcome.RetryError)
+		}
 	}
-	return reconcile.Result{}, failed
+	return reconcile.Result{}, errors.Join(retryErrors...)
 }
 
 // providerEventKey marks the context of a wake that a provider event fanned
@@ -176,8 +182,19 @@ func (r ClusterProviderEventReconciler) Reconcile(ctx context.Context, request P
 		if runtime == nil || string(runtime.Binding.ClusterName) == r.Provider.RouteName || runtime.Binding.Project.SameLifetime(r.Provider) {
 			continue
 		}
-		_, err := ProviderEventReconciler{ConsumerCluster: runtime.Binding.ClusterName, Consumer: runtime.Binding.Project, Provider: r.Provider, ConsumerVerifier: runtime.Verifier, ProviderVerifier: r.ProviderVerifier, Reader: runtime.Reader, Handler: runtime.Machine, Installation: runtime.Installation}.Reconcile(ctx, request)
-		failed = errors.Join(failed, err)
+		failed = errors.Join(failed, r.wake(ctx, runtime, request))
 	}
 	return reconcile.Result{}, failed
+}
+
+// wake runs one engaged project's fan-out while holding its reconcile lease,
+// so departure and re-engagement drain it. A project that is departing is
+// skipped: it replays its Machines when it engages again.
+func (r ClusterProviderEventReconciler) wake(ctx context.Context, runtime *ProjectRuntime, request ProviderEventRequest) error {
+	if !runtime.acquire() {
+		return nil
+	}
+	defer runtime.reconcileMu.RUnlock()
+	_, err := ProviderEventReconciler{ConsumerCluster: runtime.Binding.ClusterName, Consumer: runtime.Binding.Project, Provider: r.Provider, ConsumerVerifier: runtime.Verifier, ProviderVerifier: r.ProviderVerifier, Reader: runtime.Reader, Handler: runtime.Machine, Installation: runtime.Installation}.Reconcile(ctx, request)
+	return err
 }

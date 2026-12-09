@@ -87,6 +87,24 @@ credentials. Partitions or uncertain results never imply readiness or settlement
 
 ## Lifecycle and authority contracts
 
+Hardware telemetry follows a separate
+[ownership boundary](../enhancements/hardware-telemetry/README.md#telemetry-ownership-boundary):
+Fleet supplies trusted static target, owner-label, and sensor assignments to the
+[qualified exporter](../enhancements/hardware-telemetry/trusted-assignment.md).
+The exporter validates physical readings and sample freshness, without inventory
+polling or assignment expiry. The control plane owns stale ownership and target
+removal; its registration/removal controller is subsequent, unimplemented work.
+The standalone publisher library retains its separate inventory-read contract;
+
+resource-metrics generates control-plane metadata from
+[Fleet-owned policies](../enhancements/hardware-telemetry/resource-metadata.md);
+shared telemetry handles ingestion, storage, federation, and customer query/export
+authorization. These are complementary feeds, not a synchronous metrics join.
+Sensor readings never belong in Kubernetes status, and metadata observations do
+not establish provisioning or allocation authority. Customer rollout and read
+authorization require independent qualification; this boundary is not a claim
+of deployed behavior.
+
 1. **Preserve distinct identities.** DeviceClaim describes an approved physical
    installation; Device identifies an actual asset; MachineCapacity represents
    provider supply; a customer Machine receives one immutable MachineAllocation;

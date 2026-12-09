@@ -129,10 +129,35 @@ type CableLane struct {
 	B  CableEndpoint `json:"b"`
 }
 
+type CableLength struct {
+	Value string `json:"value"`
+	Unit  string `json:"unit"`
+}
+
 type CableSpec struct {
+	Length           *CableLength `json:"length,omitempty"`
+	Color            string       `json:"color,omitempty"`
 	PhysicalMetadata `json:",inline"`
 	Medium           string      `json:"medium"`
 	Lanes            []CableLane `json:"lanes"`
+}
+
+type InstalledComponent struct {
+	Label          string `json:"label,omitempty"`
+	Component      `json:",inline"`
+	MaximumDrawW   *int32 `json:"maximumDrawW,omitempty"`
+	AllocatedDrawW *int32 `json:"allocatedDrawW,omitempty"`
+	FeedLeg        string `json:"feedLeg,omitempty"`
+}
+
+type PanelReference struct {
+	Name string `json:"name"`
+	UID  string `json:"uid"`
+}
+
+type PowerPanelSpec struct {
+	PhysicalMetadata `json:",inline"`
+	FacilityRef      LocalReference `json:"facilityRef"`
 }
 
 type PowerSupply struct {
@@ -142,13 +167,18 @@ type PowerSupply struct {
 	Phase    string `json:"phase,omitempty"`
 }
 
+type PowerFeedTermination Component
+
 type PowerFeedSpec struct {
-	PhysicalMetadata `json:",inline"`
-	FacilityRef      LocalReference      `json:"facilityRef"`
-	RackRef          *LocalReference     `json:"rackRef,omitempty"`
-	Supply           *PowerSupply        `json:"supply,omitempty"`
-	Terminations     []Component         `json:"terminations"`
-	UpstreamSources  []ExternalReference `json:"upstreamSources,omitempty"`
+	PanelRef              *PanelReference `json:"panelRef,omitempty"`
+	Designation           string          `json:"designation,omitempty"`
+	MaxUtilizationPercent *int32          `json:"maxUtilizationPercent,omitempty"`
+	PhysicalMetadata      `json:",inline"`
+	FacilityRef           LocalReference         `json:"facilityRef"`
+	RackRef               *LocalReference        `json:"rackRef,omitempty"`
+	Supply                *PowerSupply           `json:"supply,omitempty"`
+	Terminations          []PowerFeedTermination `json:"terminations"`
+	UpstreamSources       []ExternalReference    `json:"upstreamSources,omitempty"`
 }
 
 type Facility struct {
@@ -165,6 +195,11 @@ type Cable struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 	Spec              CableSpec `json:"spec"`
+}
+type PowerPanel struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              PowerPanelSpec `json:"spec"`
 }
 type PowerFeed struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -186,6 +221,11 @@ type CableList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []Cable `json:"items"`
 }
+type PowerPanelList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []PowerPanel `json:"items"`
+}
 type PowerFeedList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
@@ -199,6 +239,11 @@ func (in *Facility) DeepCopyObject() runtime.Object {
 }
 func (in *Rack) DeepCopyObject() runtime.Object  { out := new(Rack); deepCopy(in, out); return out }
 func (in *Cable) DeepCopyObject() runtime.Object { out := new(Cable); deepCopy(in, out); return out }
+func (in *PowerPanel) DeepCopyObject() runtime.Object {
+	out := new(PowerPanel)
+	deepCopy(in, out)
+	return out
+}
 func (in *PowerFeed) DeepCopyObject() runtime.Object {
 	out := new(PowerFeed)
 	deepCopy(in, out)
@@ -216,6 +261,11 @@ func (in *RackList) DeepCopyObject() runtime.Object {
 }
 func (in *CableList) DeepCopyObject() runtime.Object {
 	out := new(CableList)
+	deepCopy(in, out)
+	return out
+}
+func (in *PowerPanelList) DeepCopyObject() runtime.Object {
+	out := new(PowerPanelList)
 	deepCopy(in, out)
 	return out
 }

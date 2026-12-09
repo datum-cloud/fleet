@@ -3,6 +3,9 @@ on:
   pull_request:
   push:
     branches: [main, feat/manual-inventory-records]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
 permissions:
   contents: read
 # The checks run as parallel jobs, so wall time is the slowest job rather than
@@ -111,6 +114,8 @@ jobs:
     - uses: imranismail/setup-kustomize@v2
       with: {kustomize-version: 5.8.1}
     - run: go vet ./...
+    - name: Validate pinned hardware telemetry exporter
+      run: sh hack/build-hardware-telemetry.sh "$RUNNER_TEMP/fleet-hardware-telemetry"
     - run: go run ./test/acceptance/milo/cmd validate --root .
     - run: kustomize build config/base/crd >/dev/null
     - run: kustomize build config/milo >/dev/null
