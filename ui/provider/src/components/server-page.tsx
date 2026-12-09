@@ -14,7 +14,10 @@ import { useQueries } from '@tanstack/react-query';
 import { Check, ChevronDown } from 'lucide-react';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
-import { HEALTH_WORDS, HOLDER_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { HEALTH_WORDS, HOLDER_WORDS, SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { displayLabel } from '../lib/display-names';
+import { saleVerb } from '../lib/sale-settings';
+import { SaleDialog, useSalePermission } from './sale-dialog';
 import type { RawDevice } from '../inventory';
 import { PROVIDER_PROJECT } from '../lib/api';
 import { machineHref, projectHref } from '../lib/links';
@@ -205,7 +208,6 @@ function MoreMenu({ device }: { device: RawDevice }) {
     void navigator.clipboard.writeText(command).then(() => setMessage(W.actions.copied), () => setMessage(W.actions.copyFailed));
   };
   const off = [
-    { key: 'take-off-sale', label: W.actions.takeOffSale, reason: W.notBuilt.takeOffSale },
     { key: 'reserve', label: W.actions.reserve, reason: W.notBuilt.reserve },
     { key: 'retire', label: W.actions.retire, reason: W.notBuilt.retire },
   ];
@@ -225,12 +227,34 @@ function MoreMenu({ device }: { device: RawDevice }) {
   </>;
 }
 
-/** Power ▾, Qualify, Edit record, More. `edit` is the inventory edit control, labelled Edit record. */
+/**
+ * Put up for sale or Take off sale, by the sale record's For sale. Disabled,
+ * with the reason as its tooltip, when there is no sale record or this staff
+ * user may not patch sale records. What the write did shows beside it.
+ */
+function SaleButton({ device }: { device: RawDevice }) {
+  const capacity = useDeviceCapacity(true).byDevice?.get(device.metadata.name)?.[0];
+  const blocked = useSalePermission(device.metadata.namespace ?? 'default', !!capacity);
+  const projectLabel = useProjectLabels([capacity?.reservedFor, capacity?.machineProject]);
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState('');
+  const label = (capacity ? saleVerb(capacity) : 'putUp') === 'putUp' ? W.actions.putUpForSale : W.actions.takeOffSale;
+  const reason = !capacity ? SALE_WORDS.noSaleRecord : capacity.deleting ? SALE_WORDS.deleting : blocked;
+  return <>
+    {reason ? <NotBuilt label={label} reason={reason} />
+      : <Button type="secondary" theme="outline" size="small" htmlType="button" onClick={() => { setDone(''); setOpen(true); }} data-testid="fleet-plugin-server-sale">{label}</Button>}
+    {done && <Text size="xs" textColor="muted" role="status" data-testid="fleet-plugin-server-sale-done">{done}</Text>}
+    <SaleDialog target={open && capacity ? { capacity, label: displayLabel(device) } : undefined} onClose={() => setOpen(false)} onDone={setDone} projectLabel={projectLabel} />
+  </>;
+}
+
+/** Power ▾, Qualify, Put up for sale or Take off sale, Edit record, More. `edit` is the inventory edit control, labelled Edit record. */
 export function ServerActions({ device, edit, refresh }: { device: RawDevice; edit: ReactNode; refresh?: ReactNode }) {
   return <div className="server-actions flex flex-wrap items-center gap-2" role="group" aria-label={W.actions.label} data-testid="fleet-plugin-server-actions">
     {refresh}
     <DevicePowerControl device={device} menu label={W.actions.power} />
     <NotBuilt label={W.actions.qualify} reason={W.notBuilt.qualify} />
+    <SaleButton device={device} />
     {edit}
     <MoreMenu device={device} />
   </div>;

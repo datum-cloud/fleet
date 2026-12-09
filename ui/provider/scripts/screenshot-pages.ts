@@ -32,8 +32,11 @@ export interface CapturePage {
   element?: string;
   /** Viewport names to capture; defaults to every viewport that is not opt-in. */
   viewports?: string[];
-  /** Selectors to click (tap, on touch viewports) in order after `ready`, such as a port tile and then its card's More. */
-  click?: string | string[];
+  /**
+   * Selectors to click (tap, on touch viewports) in order after `ready`, such as a port tile and then its card's More.
+   * A `{ fill, text }` step types text into a field instead, such as a dialog's reason.
+   */
+  click?: string | (string | { fill: string; text: string })[];
 }
 
 export const VIEWPORTS: Viewport[] = [
@@ -68,6 +71,9 @@ export const PAGES: CapturePage[] = [
   // A server no profile fits: Reserve is blocked, with the way to Profiles.
   { name: 'capacity-reserve-no-fit', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-03"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone'] },
   // Release: what the project loses.
+  { name: 'sale-put-up', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-07"]', 'role=menuitem[name=/^Put up for sale…/]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'sale-put-up-preflight', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-07"]', 'role=menuitem[name=/^Put up for sale…/]', { fill: '[data-testid="fleet-plugin-sale-reason"]', text: 'Qualified; rack A01 ready for sale' }, '[data-testid="fleet-plugin-sale-check"]', '[data-testid="fleet-plugin-sale-confirm"]'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
+  { name: 'sale-take-off-preflight', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-04"]', 'role=menuitem[name=/^Take off sale…/]', { fill: '[data-testid="fleet-plugin-sale-reason"]', text: 'PDU swap in rack A01, change CHG-77' }, '[data-testid="fleet-plugin-sale-check"]'], viewports: ['desktop-light', 'phone'] },
   { name: 'capacity-release', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-04"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light'] },
   // Machines across consumer projects: every state the tab derives, one project's view, a bound and a waiting Machine.
   // A reservation that takes the server back when it ends, with its Machine running: Release names the Machine and turns destructive; Edit pre-fills the choice.
