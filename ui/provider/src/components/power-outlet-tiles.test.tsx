@@ -134,7 +134,7 @@ describe('outlet and PSU cards', () => {
   });
 
   it('keeps Telemetry in the card body, with the collector as its tooltip, for a PSU too', () => {
-    open(`${BASE}?kind=Device&record=${FIXTURE_NAMES.server}&namespace=default`, 'normal');
+    open(`${BASE}?kind=Device&record=${FIXTURE_NAMES.server}&namespace=default&tab=hardware`, 'normal');
     fireEvent.click(screen.getByRole('button', { name: /^PSU 1: Cable recorded/ }));
     const card = screen.getByRole('dialog', { name: 'PSU 1 details' });
     const telemetry = card.querySelector('.inventory-port-card-telemetry')!;
@@ -206,7 +206,7 @@ describe('a single-feed device in the fixtures', () => {
     const rows = [cell.closest('tr')!, cell.closest('tr')!.nextElementSibling!];
     expect(rows.map(row => row.textContent)).toEqual([expect.stringMatching(/PSU 1Outlet 4 on PDU a01 \(rear left\)/), expect.stringMatching(/^PSU 2Outlet 5 on PDU a01 \(rear left\)/)]);
     view.unmount();
-    open(`${BASE}?kind=Device&record=${FIXTURE_NAMES.singleFeedServer}&namespace=default`);
+    open(`${BASE}?kind=Device&record=${FIXTURE_NAMES.singleFeedServer}&namespace=default&tab=hardware`);
     expect(screen.getByRole('button', { name: /^PSU 1: Cable recorded, to PDU a01 \(rear left\) · Outlet 4/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^PSU 2: Cable recorded, to PDU a01 \(rear left\) · Outlet 5/ })).toBeInTheDocument();
   });

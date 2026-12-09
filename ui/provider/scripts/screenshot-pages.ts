@@ -95,7 +95,13 @@ export const PAGES: CapturePage[] = [
   { name: 'rack-power-redundancy', path: record('Rack', 'example-rack-a01', '&tab=power'), ready: '.inventory-rack-tab[data-tab="power"]' },
   { name: 'rack-page-cables', path: record('Rack', 'example-rack-a01', '&tab=cables'), ready: '.inventory-rack-tab[data-tab="cables"] table' },
   { name: 'rack-page-phone-sheet', path: record('Rack', 'example-rack-a01', '&selectedKind=Device&selected=example-srv-a01-01'), ready: '.inventory-rack-panel[data-variant="sheet"] .inventory-faceplate', viewports: ['phone'] },
-  { name: 'server-detail', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-connections' },
+  // The Server page (slice 6): a server in use, a healthy free one, one needing action, one Fleet has no summary for, and its Hardware & cabling tab.
+  { name: 'server-detail', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-who"]' },
+  { name: 'server-page-healthy', path: record('Device', 'example-srv-a02-03'), ready: '[data-testid="fleet-plugin-server-ok"]' },
+  { name: 'server-page-needs-action', path: record('Device', 'example-srv-a01-05'), ready: '[data-testid="fleet-plugin-server-ok"]' },
+  { name: 'server-page-no-summary', path: record('Device', 'example-srv-a03-01'), ready: '[data-testid="fleet-plugin-server-ok"]' },
+  { name: 'server-page-hardware', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.server-hardware table' },
+  { name: 'server-page-more', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-more"]', click: '[data-testid="fleet-plugin-server-more"]', viewports: ['desktop-light', 'phone'] },
   // The secondary tab and the Record section that closes every record page.
   { name: 'device-hardware', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '[data-tab="hardware"] .inventory-fact-section', element: '.inventory-record-tabs', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   // BMC discovery in the Hardware & management tab: matched, identity mismatch, key not approved.
@@ -105,21 +111,21 @@ export const PAGES: CapturePage[] = [
   { name: 'device-discovery-none', path: record('Device', 'example-srv-a02-02', '&tab=hardware'), ready: '[data-tab="hardware"] .inventory-fact-section', element: '.inventory-record-tabs', viewports: ['desktop-light', 'phone'] },
   // Staff power: the header control and fact, the dialog and its destructive confirmation, the Operations tab, and a server with an operation running.
   { name: 'device-power-header', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-power-control button', element: '.inventory-record-header', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
-  { name: 'device-power-dialog', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-power-control button:not([disabled])', click: '.inventory-power-control button', viewports: ['desktop-light', 'phone'] },
+  { name: 'device-power-dialog', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-power-control button:not([disabled])', click: ['[data-testid="fleet-plugin-power-menu"]', 'role=menuitem[name="Force restart"]'], viewports: ['desktop-light', 'phone'] },
   { name: 'device-power-operations', path: record('Device', 'example-srv-a01-01', '&tab=operations'), ready: '[data-tab="operations"] table', element: '.inventory-record-tabs', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'device-power-running', path: record('Device', 'example-srv-a01-05', '&tab=operations'), ready: '[data-tab="operations"] table', viewports: ['desktop-light', 'phone'] },
-  { name: 'device-location', path: record('Device', 'example-srv-a01-01', '&tab=location'), ready: '[data-tab="location"] .inventory-fields', element: '.inventory-record-tabs', viewports: ['desktop-light', 'phone'] },
+  { name: 'device-location', path: record('Device', 'example-leaf-a01', '&tab=location'), ready: '[data-tab="location"] .inventory-fields', element: '.inventory-record-tabs', viewports: ['desktop-light', 'phone'] },
   { name: 'record-footer', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-record-footer', element: '.inventory-record-footer', viewports: ['desktop-light', 'phone'] },
   // Device detail for a model without a layout (grouped tiles), and the one component table.
   { name: 'device-detail-no-layout', path: record('Device', 'example-app-a01'), ready: '.inventory-connections' },
   // `view=table` is no longer a choice: it falls back to the default page, picture and table.
-  { name: 'device-table', path: record('Device', 'example-srv-a01-01', '&view=table'), ready: '.inventory-connection-table', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
+  { name: 'device-table', path: record('Device', 'example-srv-a01-01', '&view=table&tab=hardware'), ready: '.inventory-connection-table', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'leaf-connections', path: record('Device', 'example-leaf-a01'), ready: '.inventory-connections', element: '.inventory-connections' },
   // Both rack faces: full depth on both (muted far side), reversed leaf,
   // half-depth rear equipment and unknown depth.
   { name: 'rack-depth-faces', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-faces', element: '.inventory-elevation' },
   // Ports grouped by chassis face, with derived rack faces.
-  { name: 'server-connections-by-face', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-connections', element: '.inventory-connections' },
+  { name: 'server-connections-by-face', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-connections', element: '.inventory-connections' },
   // A Cable whose ends land on opposite rack faces carries a check note, shown in the port's card.
   { name: 'opposite-face-check', path: record('Device', 'example-app-a01'), ready: '.inventory-port-grid', click: tile('net0') },
   // Detail and list pages for each kind, for page-design review.
@@ -153,13 +159,13 @@ export const PAGES: CapturePage[] = [
   { name: 'device-usage-unregistrable', path: record('Device', 'example-srv-a03-04'), ready: '[data-testid="fleet-plugin-device-usage"] li', element: '.inventory-record-header', viewports: ['desktop-light', 'phone'] },
   { name: 'cables-list', path: `${INVENTORY}?kind=Cable`, ready: '[data-testid="fleet-plugin-inventory-table"]' },
   { name: 'racks-list', path: `${INVENTORY}?kind=Rack`, ready: '[data-testid="fleet-plugin-inventory-table"]' },
-  { name: 'denied-peer-connections', path: record('Device', 'example-srv-a01-01', '&fixture=power-feeds-denied'), ready: '.inventory-connections', element: '.inventory-connections' },
+  { name: 'denied-peer-connections', path: record('Device', 'example-srv-a01-01', '&fixture=power-feeds-denied&tab=hardware'), ready: '.inventory-connections', element: '.inventory-connections' },
   // Port tiles: the 1U server, the 48+8-port leaf, an open card, and a denied peer's card.
-  { name: 'ports-server', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-port-grid', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
+  { name: 'ports-server', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-port-grid', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'ports-leaf', path: record('Device', 'example-leaf-a01'), ready: '.inventory-port-grid', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'ports-leaf-card', path: record('Device', 'example-leaf-a01'), ready: '.inventory-port-grid', click: tile('swp49'), viewports: CONNECTION_VIEWPORTS },
-  { name: 'ports-server-conflict-card', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-port-grid', click: tile('eth1'), viewports: CONNECTION_VIEWPORTS },
-  { name: 'ports-denied-peer-card', path: record('Device', 'example-srv-a01-01', '&fixture=power-feeds-denied'), ready: '.inventory-port-grid', click: tile('psu-2'), viewports: CONNECTION_VIEWPORTS },
+  { name: 'ports-server-conflict-card', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-port-grid', click: tile('eth1'), viewports: CONNECTION_VIEWPORTS },
+  { name: 'ports-denied-peer-card', path: record('Device', 'example-srv-a01-01', '&fixture=power-feeds-denied&tab=hardware'), ready: '.inventory-port-grid', click: tile('psu-2'), viewports: CONNECTION_VIEWPORTS },
   // The same shared faceplate in the rack side panel: the leaf's unlabelled tiles, and an open card.
   { name: 'rack-leaf-faceplate', path: record('Rack', 'example-rack-a01', '&selectedKind=Device&selected=example-leaf-a01'), ready: '.inventory-faceplate .inventory-port-grid', element: '.inventory-faceplate', viewports: CONNECTION_VIEWPORTS },
   { name: 'rack-leaf-card', path: record('Rack', 'example-rack-a01', '&selectedKind=Device&selected=example-leaf-a01'), ready: '.inventory-faceplate .inventory-port-grid', click: `.inventory-faceplate ${tile('swp37')}`, viewports: CONNECTION_VIEWPORTS },
@@ -171,13 +177,13 @@ export const PAGES: CapturePage[] = [
   { name: 'power-feed-mismatch', path: record('PowerFeed', 'example-feed-a', '&telemetry=mismatch'), ready: '.inventory-power-path' },
   { name: 'power-feed-no-telemetry', path: record('PowerFeed', 'example-feed-a', '&telemetry=none'), ready: '.inventory-power-path' },
   { name: 'power-feed-outlet-card', path: record('PowerFeed', 'example-feed-a'), ready: '.inventory-power-path', click: `.inventory-power-strip[aria-label="PDU a01 (rear left) outlets"] ${tile('outlet-1')}` },
-  { name: 'device-psu-card', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-port-grid', click: tile('psu-1') },
+  { name: 'device-psu-card', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-port-grid', click: tile('psu-1') },
   // A server whose PSUs both reach Feed A through one PDU: "Single feed (recorded)".
-  { name: 'device-single-feed', path: record('Device', 'example-srv-a01-05'), ready: '.inventory-connections' },
+  { name: 'device-single-feed', path: record('Device', 'example-srv-a01-05', '&tab=hardware'), ready: '.inventory-connections' },
   // Faceplates drawn from DeviceType layouts: the 1U server and the 48+8 leaf,
   // an open card on a dense face, the no-layout fallback, mini faceplates in
   // the elevation at each level of detail, and the drawing in the rack panel.
-  { name: 'faceplate-server', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-drawing', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
+  { name: 'faceplate-server', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-drawing', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'faceplate-storage', path: record('Device', 'example-sto-a01-03'), ready: '.inventory-drawing', element: '.inventory-connections', viewports: ['desktop-light'] },
   { name: 'faceplate-switch', path: record('Device', 'example-leaf-a01'), ready: '.inventory-drawing', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'faceplate-switch-card', path: record('Device', 'example-leaf-a01'), ready: '.inventory-drawing', click: `.inventory-drawing ${tile('swp49')}`, viewports: CONNECTION_VIEWPORTS },

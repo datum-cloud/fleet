@@ -1,0 +1,219 @@
+// The staff Server page's content, worked out from records and Fleet's server
+// summary (proposal §3 "The Server page", slice 6). Nothing here decides a
+// server's stage or health: the summary does (server-status.ts). This file
+// only lays the summary and the records out as the page's rows, so tests can
+// check them without rendering.
+
+import type { Device, ObservedNetworkInterface, PhysicalRecord } from '../../../shared/fleet-api';
+import { HOLDER_WORDS, SERVER_PAGE, STAGES, type StageKey, type StageWords } from '../../../shared/wording';
+import type { Inventory } from '../inventory';
+import { deviceConnections, interfaceAddresses, linkStateWords, peerName, type ConnectionLink } from './device-connections';
+import { hostNics, linkState, speedWords, staleReason } from './device-discovery';
+import { feedCapacity, ratingWords } from './power-capacity';
+import { psuFeeds } from './power-paths';
+import { isServer, sameModelAsServer } from './device-capacity';
+import type { RawServerStatus, ServerStage, ServerStateView } from './server-status';
+
+const WORDS = SERVER_PAGE.hardware;
+
+/**
+ * Whether a Device gets the Server page: the Servers list's own test
+ * (server-list.ts), so a server reads the same on both pages. Once
+ * DeviceType.spec.role lands (decision D19, revised), that role replaces it.
+ */
+export function isServerDevice(device: Device, devices: Device[], namedByCapacity = false): boolean {
+  return isServer(device, namedByCapacity) || sameModelAsServer(device, devices);
+}
+
+const STAGE_KEYS: Record<ServerStage, StageKey> = {
+  Planned: 'planned', Received: 'received', Racked: 'racked', Reachable: 'reachable', Qualified: 'qualified',
+  Offered: 'offered', InUse: 'in-use', Releasing: 'releasing', Retired: 'retired',
+};
+
+export interface LadderStep extends StageWords {
+  /** Passed, the server's stage now, or not reached. Every step is 'unknown' without a summary. */
+  state: 'passed' | 'current' | 'ahead' | 'unknown';
+}
+
+/** The nine stages with the summary's stage marked. Without a summary no stage is marked. */
+export function ladder(stage: ServerStage | undefined): LadderStep[] {
+  const current = stage ? STAGES.findIndex(step => step.key === STAGE_KEYS[stage]) : -1;
+  return STAGES.map((step, index) => ({
+    ...step,
+    state: current < 0 ? 'unknown' : index < current ? 'passed' : index === current ? 'current' : 'ahead',
+  }));
+}
+
+/** "4 min", "3 h", "2 days": a short age. */
+export function ageWords(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0 min';
+  const minutes = Math.round(ms / 60_000);
+  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} s`;
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
+}
+
+// ---- Who's using it ----
+
+export interface WhoFacts {
+  holder: string;
+  /** The organization, when the project's host label names one. */
+  customer?: string;
+  project?: { name: string; label: string };
+  machine?: { namespace: string; name: string; project?: string };
+  allocation?: string;
+  reservedFor?: { name: string; label: string };
+  /** Set when the summary is missing or stale: nothing here may be read as idle. */
+  unknown?: string;
+}
+
+/**
+ * The holder, project and customer from the summary. The host labels a
+ * project "Organization / Project"; the organization part is the customer.
+ * A stale or missing summary says who holds the server is unknown, never
+ * "No one".
+ */
+export function whoFacts(status: RawServerStatus | undefined, state: ServerStateView, projectLabel: (name: string) => string): WhoFacts {
+  const summary = status?.status;
+  if (!summary || !state.current) return { holder: SERVER_PAGE.who.unknown, unknown: SERVER_PAGE.who.unknownReason };
+  const held = summary.heldBy;
+  const project = held.project ?? (held.consumerRef?.kind === 'Project' ? held.consumerRef.name : undefined);
+  const split = (name: string) => {
+    const label = projectLabel(name);
+    const at = label.indexOf(' / ');
+    return at > 0 ? { customer: label.slice(0, at), label: label.slice(at + 3) } : { label };
+  };
+  const projectWords = project ? split(project) : undefined;
+  const reserved = summary.reservedFor?.kind === 'Project' ? summary.reservedFor.name : undefined;
+  return {
+    holder: HOLDER_WORDS[held.type]?.staff ?? held.type,
+    ...(projectWords?.customer && { customer: projectWords.customer }),
+    ...(project && projectWords && { project: { name: project, label: projectWords.label } }),
+    ...(held.machine && { machine: { ...held.machine, ...(project && { project }) } }),
+    ...(held.allocationPhase && { allocation: held.allocationPhase }),
+    ...(reserved && { reservedFor: { name: reserved, label: projectLabel(reserved) } }),
+  };
+}
+
+// ---- Hardware & cabling: uplinks ----
+
+export interface UplinkRow {
+  componentID: string;
+  port: string;
+  /** "leaf-a01 › swp3", or why no peer is known. */
+  peer: string;
+  /** The switch end, for its traffic, when a readable Device is cabled. */
+  peerRef?: { namespace?: string; name: string; port: string };
+  /** The Device link, when the peer is a readable Device. */
+  peerDevice?: { namespace?: string; name: string };
+  attention?: 'conflict' | 'none' | 'unavailable';
+  speed: string;
+  link: string;
+  linkTone?: 'warning';
+}
+
+const mac = (value?: string) => (value ?? '').toLowerCase().replace(/[^0-9a-f]/g, '');
+
+/** Every NIC the BMC reported, host and management, unless the reading came from another endpoint. */
+function observedNics(device: Device): ObservedNetworkInterface[] {
+  const inventory = device.status?.discovery?.inventory;
+  if (!inventory || staleReason(inventory, device)) return [];
+  return [...hostNics(device), ...(inventory.managers ?? []).flatMap(manager => manager.networkInterfaces ?? [])];
+}
+
+function peerWords(links: ConnectionLink[]): Pick<UplinkRow, 'peer' | 'peerRef' | 'peerDevice' | 'attention'> {
+  if (!links.length || links.every(link => link.state === 'none')) return { peer: WORDS.notRecorded, attention: 'none' };
+  if (links.some(link => link.state === 'conflict')) return { peer: linkStateWords.conflict, attention: 'conflict' };
+  const link = links.find(item => item.state === 'cabled');
+  const peer = link?.peer;
+  if (!peer || peer.access !== 'readable') return { peer: linkStateWords.unavailable, attention: 'unavailable' };
+  const port = peer.componentName ?? peer.componentID ?? '?';
+  return {
+    peer: `${peerName(peer)} › ${port}`,
+    ...(peer.kind === 'Device' && peer.name && { peerRef: { name: peer.name, port }, peerDevice: { name: peer.name } }),
+  };
+}
+
+/**
+ * One row per recorded network port: its Cable peer, and the link and speed
+ * the BMC last reported for the NIC with the port's recorded MAC address.
+ * Undefined when Cables cannot be read, so the page says peers are unknown
+ * rather than listing every port as uncabled.
+ */
+export function uplinkRows(device: Device, inventory: Inventory): UplinkRow[] | undefined {
+  const connections = deviceConnections(device, inventory);
+  if (connections.cableAccess === 'denied') return undefined;
+  const macs = interfaceAddresses(device).byComponent;
+  const nics = observedNics(device);
+  return (device.spec.components ?? []).filter(component => component.type === 'NetworkPort').map(component => {
+    const links = connections.links.filter(link => link.componentID === component.id);
+    const address = mac(macs.get(component.id));
+    const nic = address ? nics.find(item => mac(item.macAddress) === address) : undefined;
+    const peer = peerWords(links);
+    const namespace = device.metadata.namespace;
+    const state = nic && linkState(nic);
+    return {
+      componentID: component.id,
+      port: component.name,
+      ...peer,
+      ...(peer.peerRef && { peerRef: { ...peer.peerRef, namespace } }),
+      ...(peer.peerDevice && { peerDevice: { ...peer.peerDevice, namespace } }),
+      speed: speedWords(nic?.speedMbps) ?? WORDS.notReported,
+      link: state?.label ?? WORDS.notReported,
+      ...(state?.tone && { linkTone: 'warning' as const }),
+    };
+  });
+}
+
+// ---- Hardware & cabling: power ----
+
+export interface PowerRow {
+  componentID: string;
+  psu: string;
+  feed: string;
+  feedRef?: { namespace?: string; name: string };
+  outlet: string;
+  rated: string;
+}
+
+/** One row per PSU: the feed its recorded path reaches, the PDU outlet on the way, and the feed's rating. */
+export function powerRows(device: Device, inventory: Inventory): PowerRow[] | undefined {
+  const psus = psuFeeds(device, inventory);
+  if (!psus) return undefined;
+  const namespace = device.metadata.namespace;
+  return psus.map(psu => {
+    const feed = psu.feed && inventory.physical.find(record => record.kind === 'PowerFeed' && record.metadata.namespace === namespace && record.metadata.name === psu.feed!.name) as PhysicalRecord | undefined;
+    return {
+      componentID: psu.componentID,
+      psu: psu.name,
+      feed: psu.feed?.label ?? psu.unknown ?? WORDS.notRecorded,
+      ...(psu.feed && { feedRef: { namespace, name: psu.feed.name } }),
+      outlet: psu.via ? `${psu.via.label} › ${psu.via.outlet}` : WORDS.notRecorded,
+      rated: feed ? ratingWords(feedCapacity(feed.spec.supply)) : WORDS.notRecorded,
+    };
+  });
+}
+
+// ---- Hardware & cabling: firmware ----
+
+export interface FirmwareRow { part: string; version: string; source?: string }
+
+/**
+ * The versions Fleet records today: each BMC manager's firmware and each
+ * drive's, from discovery. BIOS, NIC and controller versions are not read
+ * yet (slice RF3), so they are named and read Not recorded.
+ */
+export function firmwareRows(device: Device, now: number): FirmwareRow[] {
+  const inventory = device.status?.discovery?.inventory;
+  const fresh = inventory && !staleReason(inventory, device);
+  const source = inventory && fresh ? WORDS.readAgo(ageWords(now - Date.parse(inventory.observedAt))) : undefined;
+  const managers = fresh ? inventory!.managers ?? [] : [];
+  const drives = fresh ? (inventory!.systems ?? []).flatMap(system => system.storage?.drives ?? []) : [];
+  const rows: FirmwareRow[] = managers.length
+    ? managers.map(manager => ({ part: managers.length > 1 ? `${WORDS.bmcFirmware} ${manager.id}` : WORDS.bmcFirmware, version: manager.firmwareVersion ?? WORDS.notReported, source }))
+    : [{ part: WORDS.bmcFirmware, version: WORDS.notRecorded }];
+  for (const drive of drives) rows.push({ part: WORDS.drive(drive.id), version: drive.firmware ?? WORDS.notReported, source });
+  rows.push({ part: WORDS.bios, version: WORDS.notRecorded }, { part: WORDS.nic, version: WORDS.notRecorded });
+  return rows;
+}
