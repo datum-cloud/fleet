@@ -144,6 +144,13 @@ export interface ServerStateView {
   allocationPhase?: string;
   /** An operation custody records as running. */
   operation?: string;
+  /** Its kind, as custody names it (DevicePowerOperation, …). */
+  operationKind?: string;
+  /**
+   * The first reason code Fleet wrote, or SummaryMissing and SummaryStale
+   * when no current summary was read: the Servers list's Reason facet.
+   */
+  reasonCode?: string;
   /** When the summary was computed. */
   computedAt?: string;
   /** Fleet's summary was read and is fresh. False when it is missing, unreadable or stale: nothing here then says the server is idle. */
@@ -189,7 +196,7 @@ export function serverState(
   { missing = 'none', projectLabel, now = Date.now() }: { missing?: MissingSummary; projectLabel?: (project: string) => string; now?: number } = {}
 ): ServerStateView {
   const summary = status?.status;
-  if (!summary) return { stageLabel: '—', health: 'Unknown', label: HEALTH_LABEL.Unknown, tone: HEALTH_TONE.Unknown, reason: MISSING[missing], raw: [], current: false };
+  if (!summary) return { stageLabel: '—', health: 'Unknown', label: HEALTH_LABEL.Unknown, tone: HEALTH_TONE.Unknown, reason: MISSING[missing], raw: [], reasonCode: 'SummaryMissing', current: false };
   let reason = summary.summary || `${STAGE_LABEL[summary.stage] ?? summary.stage}.`;
   if (projectLabel) {
     const projects = [summary.heldBy.project, summary.reservedFor?.kind === 'Project' ? summary.reservedFor.name : undefined].filter((p): p is string => !!p);
@@ -211,7 +218,8 @@ export function serverState(
     heldBy: summary.heldBy.type,
     ...(summary.heldBy.summary && { heldBySummary: projectLabel && summary.heldBy.project ? summary.heldBy.summary.replace(summary.heldBy.project, projectLabel(summary.heldBy.project)) : summary.heldBy.summary }),
     ...(summary.heldBy.allocationPhase && { allocationPhase: summary.heldBy.allocationPhase }),
-    ...(summary.operation && { operation: `${summary.operation.kind} ${summary.operation.name}` }),
+    ...(summary.operation && { operation: `${summary.operation.kind} ${summary.operation.name}`, operationKind: summary.operation.kind }),
+    ...(reasonCodeOf(summary) && { reasonCode: reasonCodeOf(summary) }),
     computedAt: summary.computedAt,
     current: true,
   };
@@ -225,10 +233,23 @@ export function serverState(
       reason: Number.isFinite(age) ? `Fleet last summarised this server ${ageWords(age)} ago, so its state now is not known.` : 'Fleet’s summary of this server has no computed time.',
       next: undefined,
       raw: [`Last summary: ${reason}`, ...raw],
+      reasonCode: 'SummaryStale',
       current: false,
     };
   }
   return view;
+}
+
+// Reasons that name what holds the server or where it stands, not a problem. A held
+// server with a problem lists its state first and the problem after it (withProblem
+// in internal/serverstatus/verdict.go); the problem is the reason worth filtering by.
+const STATE_REASONS = new Set(['Available', 'Reserved', 'InUse', 'Allocating', 'Releasing', 'Reclaiming', 'InService', 'Retired', 'OperationRunning', 'Held']);
+
+/** The reason code the Servers list files a server under: its first problem when it has one, else its first reason. */
+function reasonCodeOf(summary: NonNullable<RawServerStatus['status']>): string | undefined {
+  const reasons = summary.reasons ?? [];
+  if (summary.health !== 'OK') return (reasons.find((r) => !STATE_REASONS.has(r.reason)) ?? reasons[0])?.reason;
+  return reasons[0]?.reason;
 }
 
 /** Summaries by the sale record and by the Device they name. */
@@ -256,7 +277,11 @@ export const summaryForDevice = (index: ServerStatusIndex, device: { metadata: {
 
 /** Every summary in the provider project, across namespaces. */
 export async function fetchServerStatuses(): Promise<RawServerStatus[]> {
-  if (USE_FIXTURES) return (await import('./server-status-fixtures')).fixtureServerStatuses();
+  if (USE_FIXTURES) {
+    const scale = await import('./fleet-scale-fixture');
+    if (scale.fleetScaleSelected()) return scale.fleetScaleServerStatuses();
+    return (await import('./server-status-fixtures')).fixtureServerStatuses();
+  }
   return listAllProvider<RawServerStatus>(`${INVENTORY_API}/serverstatuses`);
 }
 

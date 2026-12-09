@@ -560,8 +560,8 @@ describe('Phone columns', () => {
     renderPage(BASE);
     const servers = await screen.findByTestId('fleet-plugin-capacity-table');
     expect(servers).toHaveClass('fleet-phone-columns');
-    // An unreserved server a Machine uses names that Machine's project in the phone's Project column, since Machine starts off screen.
-    await waitFor(() => expect(within(servers).getByText('central1-baremetal-02').closest('tr')!.querySelector('.fleet-phone-only [data-testid="fleet-plugin-capacity-machine-project"]')).toHaveAttribute('href', `${MACHINES}?project=example-project-bravo`));
+    // An unreserved server a Machine uses names that Machine's project in the Customer column.
+    await waitFor(() => expect(within(servers).getByText('central1-baremetal-02').closest('tr')!.querySelector('[data-testid="fleet-plugin-capacity-machine-project"]')).toHaveAttribute('href', `${MACHINES}?project=example-project-bravo`));
     const reserved = within(servers).getByText('central1-baremetal-04').closest('tr')!;
     expect(reserved.querySelector('[data-testid="fleet-plugin-capacity-machine-project"]')).toBeNull();
   });

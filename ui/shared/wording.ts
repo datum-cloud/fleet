@@ -281,3 +281,152 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   PoweredOffHandoff: { customer: 'Handed over' },
   SyntheticHandoffReady: { customer: 'Handed over' },
 };
+
+// ---- Servers list at fleet scale (asset-clarity §3, slice P1) ----
+
+/** Who holds a server now (DeviceCustody holder, staff words). */
+export type HeldByKey = 'none' | 'customer' | 'release' | 'service' | 'retired';
+
+export const HELD_BY_WORDS: Record<HeldByKey, { staff: string; customer: null }> = {
+  none: { staff: 'No one', customer: null },
+  customer: { staff: 'Customer', customer: null },
+  release: { staff: 'Release', customer: null },
+  service: { staff: 'Service', customer: null },
+  retired: { staff: 'Retired', customer: null },
+};
+
+export const HELD_BY_ORDER: readonly HeldByKey[] = ['customer', 'none', 'release', 'service', 'retired'];
+
+/**
+ * Why a server needs action or reads Unknown, short enough for a facet. Keys
+ * are the reason codes Fleet writes (the capacity conditions today; the server
+ * summary's `reasons[].reason` later), plus a few the list derives itself.
+ */
+export const HEALTH_REASON_WORDS: Record<string, string> = {
+  // Written by Fleet's server summary (internal/serverstatus/verdict.go).
+  Available: 'Available',
+  Reserved: 'Reserved',
+  NotRegistered: 'Not for sale yet',
+  AllocationDisabled: 'Not for sale',
+  NoLocation: 'No location',
+  BMCUnreachable: 'BMC unreachable',
+  BMCKeyNotApproved: 'BMC key not approved',
+  BMCKeyChanged: 'BMC key changed',
+  BMCAuthFailed: 'BMC sign-in failed',
+  BMCNotRead: 'Hardware not read',
+  BMCNotRecorded: 'No BMC recorded',
+  BMCKeyShared: 'BMC key shared',
+  IdentityMismatch: 'Identity mismatch',
+  CheckPending: 'Health check behind',
+  DiscoveryPending: 'Waiting for discovery',
+  NotChecked: 'Not checked yet',
+  CheckIncomplete: 'Check incomplete',
+  NotHealthy: 'Unhealthy',
+  NotPrepared: 'Not prepared',
+  NotAllocatable: 'Not allocatable',
+  AvailabilityUnknown: 'Availability unknown',
+  AllocationPhaseUnknown: 'Allocation unclear',
+  AllocationsAmbiguous: 'Several allocations',
+  CapacityAmbiguous: 'Several sale records',
+  NoInventoryRecord: 'No inventory record',
+  NoRecords: 'No records',
+  ReclaimRefused: 'Take back refused',
+  // Capacity conditions the summary passes through.
+  DeviceUnidentified: 'No serial recorded',
+  DeviceReplaced: 'Device replaced',
+  NotCommissioned: 'Not qualified',
+  CommissioningFailed: 'Qualification failed',
+  NoCurrentPlan: 'No qualification plan',
+  PlanAmbiguous: 'Several qualification plans',
+  PlanChanged: 'Qualification plan changed',
+  DiscoveryNotCurrent: 'Discovery stale',
+  IdentityChanged: 'Identity changed',
+  CustodyMissing: 'No custody record',
+  IdentityConflict: 'Duplicate device',
+  CleaningPolicyUnresolved: 'Cleaning policy missing',
+  CleaningPolicyUnknown: 'Cleaning policy unchecked',
+  // The list's own, when no current summary was read.
+  SummaryMissing: 'No summary',
+  SummaryStale: 'Summary out of date',
+};
+
+/** A running operation, as the Operation column says it. */
+export const OPERATION_WORDS = {
+  allocating: 'Allocating',
+  wiping: 'Wiping',
+  reclaiming: 'Taking back',
+  service: 'Staff work',
+  power: 'Power',
+  running: 'Operation running',
+  none: '—',
+} as const;
+export type OperationKey = keyof typeof OPERATION_WORDS;
+
+/** The facets in the sidebar, in order, with their headings. */
+export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'facility' | 'model' | 'offering' | 'held' | 'customer';
+
+export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
+  stage: 'Stage',
+  health: 'Health',
+  reason: 'Reason',
+  facility: 'Site › Facility',
+  model: 'Hardware model',
+  offering: 'Offering',
+  held: 'Held by',
+  customer: 'Customer',
+};
+
+/** What a facet value reads when the server has none. */
+export const FACET_NONE_WORDS: Partial<Record<ServerFacetKey, string>> = {
+  stage: 'No summary',
+  facility: 'No placement',
+  model: 'No model',
+  offering: 'No offering',
+  customer: 'No customer',
+};
+
+/** Group by: the choices above the table. */
+export type ServerGroupKey = 'none' | 'facility' | 'rack' | 'stage' | 'offering' | 'customer';
+
+export const SERVER_GROUP_WORDS: Record<ServerGroupKey, string> = {
+  none: 'No grouping',
+  facility: 'Facility',
+  rack: 'Rack',
+  stage: 'Stage',
+  offering: 'Offering',
+  customer: 'Customer',
+};
+
+/** Built-in views: tabs above the table. Each is a preset of facet values in the address. */
+export type ServerViewKey = 'all' | 'needs-attention' | 'for-sale' | 'in-use' | 'retiring';
+
+export const SERVER_VIEW_WORDS: Record<ServerViewKey, string> = {
+  all: 'All',
+  'needs-attention': 'Needs attention',
+  'for-sale': 'For sale',
+  'in-use': 'In use',
+  retiring: 'Retiring',
+};
+
+/** The Servers table's column headings and the list's own lines. */
+export const SERVER_LIST_WORDS = {
+  server: 'Server',
+  stage: 'Stage',
+  health: 'Health',
+  operation: 'Operation',
+  customer: 'Customer',
+  machine: 'Machine',
+  offering: 'Offering',
+  model: 'Model',
+  next: 'Next step',
+  groupBy: 'Group by',
+  filters: 'Filters',
+  copyLink: 'Copy link',
+  copied: 'Link copied',
+  copyFailed: "Couldn't copy the link",
+  servers: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'server' : 'servers'}`,
+  showMore: (count: number) => `Show ${count.toLocaleString('en-US')} more`,
+  /** The Stage facet's value for a server Device with no sale record. */
+  noSaleRecord: 'No sale record',
+  placementUnread: 'Some sites, facilities, racks or hardware models could not be read, so those facets and groups are incomplete.',
+} as const;

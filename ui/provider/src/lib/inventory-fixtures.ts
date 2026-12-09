@@ -560,6 +560,8 @@ export const FIXTURE_SCENARIOS: Record<string, InventoryKind[]> = {
   'power-feeds-denied': ['PowerFeed'],
   'devices-denied': ['Device'],
   'cables-denied': ['Cable'],
+  // The Servers list's 2,000 synthetic servers (fleet-scale-fixture.ts). Inventory pages keep these records.
+  'fleet-scale': [],
 };
 
 export function fixtureInventory(scenario: string | null | undefined = 'default'): Inventory {

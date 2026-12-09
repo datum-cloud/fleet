@@ -48,9 +48,9 @@ Machine reads **In use**; API phase names stay in popovers.
   refuses this) show as that Device's one row, as Fleet's summary reports it.
   When the Device list cannot be read the page says so and lists
   MachineCapacities alone; a pool or namespace view always lists
-  MachineCapacities alone. Search and project, pool, stage and health filters
-  are held in the URL as `q`, `project`, `pool`, `stage`, `health` and
-  `namespace`; `server` narrows the list to one server by a typed key:
+  MachineCapacities alone. The search box matches names, serial, asset tag,
+  BMC address, place and customer project. `project`, `pool` and `namespace`
+  come from other pages' links; `server` narrows the list to one server by a typed key:
   `device:<namespace>/<name>` for a server with a Device (the Devices list's
   Sale column links here), `capacity:<namespace>/<name>` for a
   MachineCapacity with none. The two never match each other, so a
@@ -71,10 +71,10 @@ Machine reads **In use**; API phase names stay in popovers.
   touch, never the page: Server (with its row menu, pinned on the left), Stage
   and Project (the reservation's project, or the project of the Machine using
   an unreserved server) share the screen's width and wrap, so nothing needs
-  scrolling to read them; Machine, pool, CPU and memory, one line each, are a
-  swipe away. A Location column (`spec.locationRef`) appears only when the
+  scrolling to read them; the rest are a swipe away. A Location column (`spec.locationRef`) appears only when the
   listed servers are in more than one Location, a server without one counting
-  as its own. A server without a Location is never given to a new Machine: Fleet
+  as its own, and no server's facility is known (the Server cell then says
+  where it is). A server without a Location is never given to a new Machine: Fleet
   reads it Qualified and Needs action, Reserve is unavailable, and its
   menu offers **Set Location**, a dialog with the provider project's usable
   Locations (one: a one-click confirm; several: one select; none: one blocked
@@ -224,6 +224,27 @@ Machine reads **In use**; API phase names stay in popovers.
   project and organization supply the names; a failed read keeps the resource
   name.
   See [reserved capacity](../../docs/development/device-custody.md#reserved-capacity-and-allocation-only-binding).
+- **Servers at fleet scale** (asset-clarity slice P1). A sidebar of facets
+  with counts sits beside the table: Stage (with **No sale record** for a
+  server Device nobody registered), Health, Reason, Site › Facility, Hardware
+  model, Offering, Held by and Customer (the organization). Each option's
+  count is the number of servers it would show given every other active
+  filter; options within one facet are OR'd, facets are AND'd. Built-in view
+  tabs (All, Needs attention, For sale, In use, Retiring) carry their counts;
+  Group by (Facility, Rack, Stage, Offering, Customer) uses datum-ui
+  `GroupedTable`, each group headed by its server and stage counts; groups
+  over 200 servers start closed. Ungrouped, the table pages 50 rows at a time.
+  Columns: Server (with Facility · Rack · U under it), Stage, Health (with
+  the reason's short word), Operation, Customer, Offering, Model, Next step
+  (a button to the Device page where the step is done). Everything lives in
+  the URL: `view`, `group`, and one repeated parameter per facet value
+  (`stage`, `health`, `reason`, `facility`, `model`, `offering`, `held`,
+  `customer`), so **Copy link** reproduces the list. The verdict comes from
+  one function, `serverVerdict` (`lib/server-facets.ts`), which only names
+  the summary's values by the shared wording keys; all words are in
+  `ui/shared/wording.ts`. Placement reads Sites, Facilities, Racks and Device
+  types once; when some cannot be read the page says the placement facets are
+  incomplete. On a phone the facets fold behind a Filters button.
 - **Machines** (`machines`) lists every Machine in every consumer project,
   bound or not: its project ("organization / project"), one state in staff
   words from the shared wording table (an installed binding reads **Ready**,
@@ -547,6 +568,14 @@ fixture build replaces every API read with synthetic data:
 Add `?fixture=<scenario>` to a preview URL to deny whole collections, as a
 403 would: `power-feeds-denied`, `devices-denied` or `cables-denied`
 (`FIXTURE_SCENARIOS`). The scenario is read once per page load.
+
+`?fixture=fleet-scale` swaps the Servers list's records for 2,000 synthetic
+servers over three sites and four facilities (`src/lib/fleet-scale-fixture.ts`),
+with offerings, allocations and server summaries to match. Its summaries
+follow the projector's rules for each kind of server but are written out, not
+derived by the projector, since the fixture Devices carry no discovery
+evidence. `capacity-list-scale.test.tsx` checks every facet count and group
+against the rows it filters to, and that a copied address reproduces the list.
 
 Power telemetry is mocked the same way. Normal builds use the `none`
 telemetry source, so power views read "Not reported" and "No telemetry

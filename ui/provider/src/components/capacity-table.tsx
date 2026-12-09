@@ -1,17 +1,20 @@
-import { FieldSelect } from './field-select';
 import { MakeUsable, type ReservationFix } from './make-usable';
 import { RowMenu, type RowAction } from './row-menu';
 import { ServerStateBadge, StatePopover } from './state-popover';
-import { HEALTH_LABEL, HEALTH_ORDER, STAGE_LABEL, STAGE_ORDER, type ServerStateView } from '../lib/server-status';
+import type { ServerStateView } from '../lib/server-status';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { capacityServerKey, deviceHardwareHref, deviceHref, deviceServerKey, machineHref, projectHref } from '../lib/links';
 import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
+import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
+import type { ServerPlacement } from '../lib/server-placement';
+import { HEALTH_REASON_WORDS, OPERATION_WORDS, SERVER_LIST_WORDS } from '../../../shared/wording';
 import { useSearchDraft } from '../lib/use-search-draft';
 import type { CapacityRow } from '../types';
-import { Button } from '@datum-cloud/datum-ui/button';
+import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
+import { GroupedTable } from '@datum-cloud/datum-ui/grouped-table';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -22,6 +25,7 @@ import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
 import './capacity.css';
+import './server-list.css';
 
 /** The badge of a server no sale record names; its label is the Devices list's own. */
 export const NOT_CAPACITY_LABEL = 'No sale record';
@@ -49,6 +53,14 @@ export interface CapacityTableRow extends CapacityRow {
   machineTarget?: MachineTarget;
   /** The Machine to create once Open to project has written the offering. */
   usableTarget?: MachineTarget;
+  /** Stage, health, held by, operation and next step (serverVerdict). */
+  verdict?: ServerVerdict;
+  /** The facet values the sidebar counts it under. */
+  facets?: FacetValues;
+  /** Site › Facility › Rack › U and model, from the Device and the placement records. */
+  placement?: ServerPlacement;
+  /** More the search matches: the Device's serial, asset tag and BMC address, and where the server is. */
+  searchText?: string;
 }
 
 // A row as the table shows it. When another row shares its label, the row's
@@ -117,7 +129,7 @@ export function matchesCapacitySearch(capacity: CapacityTableRow, search: string
   if (!needle) return true;
   return [
     capacity.label, capacity.name, capacity.device, capacity.pool, capacity.location, capacity.reservedForLabel, capacity.reservedFor,
-    capacity.machine, capacity.machineProjectLabel, capacity.machineProject, capacity.state.stageLabel, capacity.state.label, capacity.state.reason,
+    capacity.machine, capacity.machineProjectLabel, capacity.machineProject, capacity.state.stageLabel, capacity.state.label, capacity.state.reason, capacity.searchText,
   ]
     .filter(Boolean)
     .join(' ')
@@ -128,7 +140,7 @@ export function matchesCapacitySearch(capacity: CapacityTableRow, search: string
 // The Machine an allocation binds to the server, by its name. Its project
 // follows when the row does not already name it as the reservation; the
 // Machine's namespace/name and the project's resource name are the tooltip.
-function MachineCell({ capacity }: { capacity: CapacityRow }) {
+function MachineCell({ capacity, withProject = true }: { capacity: CapacityRow; withProject?: boolean }) {
   const { slug } = useParams();
   if (capacity.bindingUnknown) {
     return (
@@ -139,7 +151,7 @@ function MachineCell({ capacity }: { capacity: CapacityRow }) {
   }
   if (!capacity.machine) return <Muted>—</Muted>;
   const project = capacity.machineProjectLabel ?? capacity.machineProject;
-  const showProject = project && capacity.machineProject !== capacity.reservedFor;
+  const showProject = withProject && project && capacity.machineProject !== capacity.reservedFor;
   const identifiers = [`${capacity.machineNamespace ? `${capacity.machineNamespace}/` : ''}${capacity.machine}`, capacity.machineProject && `project ${capacity.machineProject}`].filter(Boolean).join(' · ');
   return (
     <Tooltip message={identifiers}>
@@ -150,27 +162,6 @@ function MachineCell({ capacity }: { capacity: CapacityRow }) {
         {showProject && <Muted> · {project}</Muted>}
       </span>
     </Tooltip>
-  );
-}
-
-// The health Fleet's summary gives, with its reason and next step; every
-// next step is an action on the server, done from its Device page's Hardware
-// & management tab, so it links there whenever the server has a Device page.
-// A server with no sale record is registered from its Device page.
-function HealthCell({ row }: { row: ShownRow }) {
-  const { slug } = useParams();
-  const onDevice = row.state.next && row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
-  const to = !onDevice ? undefined : row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!);
-  return <ServerStateBadge show="health" state={row.state} nextTo={to} />;
-}
-
-// The stage as a word, then its health: one column, so the phone layout keeps Server, Stage and Project together.
-function StageCell({ row }: { row: ShownRow }) {
-  return (
-    <>
-      <Text data-testid="fleet-plugin-capacity-stage">{row.state.stageLabel}</Text>{' '}
-      <HealthCell row={row} />
-    </>
   );
 }
 
@@ -225,27 +216,91 @@ export type CreateMachine = (target: MachineTarget, auto?: boolean) => void;
 /** Opens Set Location for a server. */
 export type SetLocation = (row: CapacityTableRow) => void;
 
-/** Whether the listed servers are in more than one Location, a server without one counting as its own: only then is Location a column. */
-export function spansLocations(rows: Pick<CapacityTableRow, 'location'>[]): boolean {
+/**
+ * Whether the listed servers are in more than one Location, a server without one counting as its own: only then
+ * is Location a column. Once any server's facility is known, the Server cell says where it is instead.
+ */
+export function spansLocations(rows: Pick<CapacityTableRow, 'location' | 'placement'>[]): boolean {
+  if (rows.some((row) => row.placement?.facility)) return false;
   return new Set(rows.map((row) => row.location ?? '')).size > 1;
 }
 
 const LOCATION_COLUMN: CapacityColumn = { id: 'location', header: 'Location', cell: ({ row }) => <Muted>{row.original.location ?? '—'}</Muted> };
 
+/** Where the server is: "YUL3 · A02 · U6". */
+export function placementLine(placement?: ServerPlacement): string | undefined {
+  if (!placement?.facility && !placement?.rack) return undefined;
+  return [placement.facility?.label, placement.rack?.label, placement.position !== undefined && `U${placement.position}`].filter(Boolean).join(' · ');
+}
+
+function ServerCell({ row, actions }: { row: ShownRow; actions: RowAction[] }) {
+  const where = placementLine(row.placement);
+  return (
+    <div>
+      <NameCell capacity={row} actions={actions} />
+      {where && <span className="fleet-server-where" data-testid="fleet-plugin-server-where">{where}</span>}
+    </div>
+  );
+}
+
+// Health is the badge (Fleet's summary, as serverState words it), with its reason, next step and reason codes in
+// the popover. Under it, the reason's short word, so a scan of the column says why without opening each one.
+function HealthCell({ row }: { row: ShownRow }) {
+  const { slug } = useParams();
+  const onDevice = row.state.next && row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
+  const to = !onDevice ? undefined : row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!);
+  const code = row.verdict?.reason;
+  const why = code && HEALTH_REASON_WORDS[code] && HEALTH_REASON_WORDS[code] !== row.state.label ? HEALTH_REASON_WORDS[code] : undefined;
+  return (
+    <span data-health={row.verdict?.health}>
+      <ServerStateBadge show="health" state={row.state} nextTo={to} />
+      {why && <span className="fleet-health-why" data-testid="fleet-plugin-server-health-why">{why}</span>}
+    </span>
+  );
+}
+
+// The next step as one button to the page where it is done: the Device's Hardware & management tab, or the
+// Device page for a server with no sale record. Without a Device page the step is plain text.
+function NextStepCell({ row }: { row: ShownRow }) {
+  const { slug } = useParams();
+  const next = row.verdict?.next ?? row.state.next;
+  if (!next) return <Muted>—</Muted>;
+  const linked = row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
+  if (!linked) return <Muted>{next}</Muted>;
+  const to = row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!);
+  return <LinkButton as={Link} href={to} type="secondary" theme="outline" size="small" className="fleet-next-step" data-testid="fleet-plugin-server-next">{next}</LinkButton>;
+}
+
+// Who is using it: the reservation's project (with its marks and fix), and the bound Machine under it.
+function CustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; onResult?: (result: string) => void; onCreateMachine?: CreateMachine }) {
+  const { slug } = useParams();
+  // Unreserved and in use: the customer is the Machine's project.
+  const project = !row.reservedFor && !row.reservedForRef && row.machineProject;
+  return (
+    <span className="flex flex-col">
+      {project
+        ? <Tooltip message={project} hidden={(row.machineProjectLabel ?? project) === project}><Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-capacity-machine-project">{row.machineProjectLabel ?? project}</Link></Tooltip>
+        : <ProjectCell row={row} onResult={onResult} onCreateMachine={onCreateMachine} />}
+      {(row.machine || row.bindingUnknown) && <span className="fleet-server-where"><MachineCell capacity={row} withProject={!project} /></span>}
+    </span>
+  );
+}
+
 const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void, onCreateMachine?: CreateMachine, location = false): CapacityColumn[] => [
   {
     id: 'name',
-    accessorKey: 'label',
-    header: 'Server',
-    cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
+    accessorKey: 'label', size: 180,
+    header: SERVER_LIST_WORDS.server,
+    cell: ({ row }) => <ServerCell row={row.original} actions={actionsOf(row.original)} />,
   },
-  { id: 'state', header: 'Stage', cell: ({ row }) => <StageCell row={row.original} /> },
-  { id: 'reservedFor', header: () => <><span className="fleet-wide-only">Reserved for</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <ProjectCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
-  { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
-  { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
+  { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <Text data-testid="fleet-plugin-capacity-stage">{row.original.state.stageLabel}</Text> },
+  { id: 'state', size: 150, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
+  { id: 'operation', size: 110, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <Muted>{OPERATION_WORDS[row.original.verdict?.operation ?? 'none']}</Muted> },
+  { id: 'reservedFor', header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
+  { id: 'offering', size: 170, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <Muted>{row.original.facets?.offering?.label ?? row.original.pool ?? '—'}</Muted> },
   ...(location ? [LOCATION_COLUMN] : []),
-  { id: 'cpu', header: 'CPU', cell: ({ row }) => <Muted>{row.original.cpu ?? '—'}</Muted> },
-  { id: 'memory', header: 'Memory', cell: ({ row }) => <Muted>{row.original.memory ?? '—'}</Muted> },
+  { id: 'model', size: 160, header: SERVER_LIST_WORDS.model, cell: ({ row }) => <Muted>{row.original.placement?.model?.label ?? row.original.cpu ?? '—'}</Muted> },
+  { id: 'next', size: 210, header: SERVER_LIST_WORDS.next, cell: ({ row }) => <NextStepCell row={row.original} /> },
 ];
 
 /** The row menu's entries, from the actions the row allows. */
@@ -262,8 +317,15 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   return entries;
 }
 
+/** Rows a page of the ungrouped table shows. */
+export const SERVER_PAGE_SIZE = 50;
+
+/** Groups larger than this start closed, so a grouped fleet opens on its group headers. */
+const OPEN_GROUP_ROWS = 200;
+
 export function CapacityTable({
   capacities,
+  groups,
   onDelete,
   onReserve,
   onClear,
@@ -272,6 +334,8 @@ export function CapacityTable({
   onSetLocation,
 }: {
   capacities: CapacityTableRow[];
+  /** The rows in groups (Group by); absent, one paged table. */
+  groups?: ServerGroup<CapacityTableRow>[];
   onDelete: (capacity: CapacityTableRow) => void;
   onReserve?: (capacity: CapacityTableRow, mode: ReservationMode) => void;
   /** Says what a row's own action (Open to project) did. */
@@ -283,37 +347,71 @@ export function CapacityTable({
   /** Clears the filters; offered when they leave nothing to show. */
   onClear?: () => void;
 }) {
-  const rows = useMemo<ShownRow[]>(() => {
-    const colliding = collidingLabels(capacities.map((capacity) => capacity.label));
-    return capacities.map((capacity) => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }));
-  }, [capacities]);
+  const colliding = useMemo(() => collidingLabels(capacities.map((capacity) => capacity.label)), [capacities]);
+  const shownOf = useMemo(() => (capacity: CapacityTableRow): ShownRow => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }), [colliding]);
+  const rows = useMemo<ShownRow[]>(() => capacities.map(shownOf), [capacities, shownOf]);
   const location = spansLocations(capacities);
   const withActions = useMemo<CapacityColumn[]>(
     () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation), onResult, onCreateMachine, location),
     [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, location]
   );
+  const rowId = (capacity: ShownRow) => `${capacity.saleRecord === false ? 'device:' : ''}${capacity.namespace ?? ''}/${capacity.name}`;
+  const empty = (
+    <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">
+      <Text textColor="muted">Nothing matches these filters.</Text>
+      {onClear && (
+        <Button type="secondary" theme="outline" size="small" htmlType="button" onClick={onClear}>
+          Clear filters
+        </Button>
+      )}
+    </span>
+  );
+  const grouped = useMemo(
+    () =>
+      groups?.map((group) => ({
+        id: group.id,
+        // The counts follow the title, as in the design, so they stay in view when the table scrolls sideways.
+        title: (
+          <span className="fleet-group-title">
+            <span data-testid="fleet-plugin-server-group-title">{group.title}</span>
+            <span className="fleet-group-meta" data-testid="fleet-plugin-server-group-meta" data-count={group.rows.length}>
+              {[SERVER_LIST_WORDS.servers(group.rows.length), ...group.stages.map((stage) => `${stage.count.toLocaleString('en-US')} ${stage.label}`)].join(' · ')}
+            </span>
+          </span>
+        ),
+        rows: [...group.rows].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })).map(shownOf),
+      })),
+    [groups, shownOf]
+  );
+  if (grouped) {
+    const total = grouped.reduce((sum, group) => sum + group.rows.length, 0);
+    return (
+      <div className="fleet-table fleet-phone-columns overflow-hidden rounded-lg border" data-testid="fleet-plugin-capacity-table" data-grouped="true">
+        <GroupedTable
+          // Remount when the grouping changes, so its open groups start over.
+          key={grouped.map((group) => group.id).join('|')}
+          columns={withActions}
+          groups={grouped}
+          getRowId={rowId}
+          defaultExpanded={total <= OPEN_GROUP_ROWS ? 'all' : grouped.slice(0, 1).filter((group) => group.rows.length <= OPEN_GROUP_ROWS).map((group) => group.id)}
+          empty={empty}
+        />
+      </div>
+    );
+  }
   return (
     <DataTable.Client
       data={rows}
       columns={withActions}
-      getRowId={(capacity) => `${capacity.saleRecord === false ? 'device:' : ''}${capacity.namespace ?? ''}/${capacity.name}`}
+      getRowId={rowId}
+      pageSize={SERVER_PAGE_SIZE}
       defaultSort={[{ id: 'name', desc: false }]}
       className="space-y-6">
       {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
       <ScrollFrame className="fleet-table fleet-phone-columns overflow-hidden rounded-lg border" data-testid="fleet-plugin-capacity-table">
-        <DataTable.Content
-          emptyMessage={
-            <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">
-              <Text textColor="muted">Nothing matches these filters.</Text>
-              {onClear && (
-                <Button type="secondary" theme="outline" size="small" htmlType="button" onClick={onClear}>
-                  Clear filters
-                </Button>
-              )}
-            </span>
-          }
-        />
+        <DataTable.Content emptyMessage={empty} />
       </ScrollFrame>
+      {rows.length > SERVER_PAGE_SIZE && <DataTable.Pagination />}
     </DataTable.Client>
   );
 }
@@ -322,12 +420,10 @@ export function CapacityTable({
 
 export interface CapacityFilters {
   search: string;
+  /** A project, from a link: its reservation or its Machine's project. */
   project: string;
+  /** A pool, from an offering's link. */
   pool: string;
-  /** A stage, as the API names it, or NOT_CAPACITY for a server with no sale record. */
-  stage: string;
-  /** A health, as the API names it. */
-  health: string;
   /** One server, by its typed key (serverKey): the Devices list links here with its Device's. */
   server?: string;
 }
@@ -352,67 +448,18 @@ export function filterCapacities(rows: CapacityTableRow[], filters: CapacityFilt
     (row) =>
       (!filters.project || row.reservedFor === filters.project || row.machineProject === filters.project) &&
       (!filters.pool || row.pool === filters.pool) &&
-      (!filters.stage || (filters.stage === NOT_CAPACITY ? row.saleRecord === false : row.saleRecord !== false && row.state.stage === filters.stage)) &&
-      (!filters.health || row.state.health === filters.health) &&
       (!filters.server || serverKey(row) === filters.server) &&
       matchesCapacitySearch(row, filters.search)
   );
 }
 
 /** The search box: it keeps its own text and applies it after a typing pause, or at once on Enter. */
-function ServerSearch({ search, onSearch }: { search: string; onSearch: (value: string) => void }) {
+export function ServerSearch({ search, onSearch }: { search: string; onSearch: (value: string) => void }) {
   const { draft, change, flush } = useSearchDraft(search, onSearch);
   return (
     <Label className="inventory-search fleet-capacity-search">
       <Search size={18} aria-hidden="true" />
       <Input type="search" aria-label="Search servers" placeholder="Search servers…" value={draft} onChange={(event) => change(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') flush(); }} />
     </Label>
-  );
-}
-
-/**
- * Search and the project, pool, stage and health filters in one row. Choices list
- * only what the rows hold; projects read by their labels.
- */
-export function CapacityToolbar({
-  rows,
-  filters,
-  projectLabel,
-  onChange,
-  onClear,
-  searchKey,
-}: {
-  rows: CapacityTableRow[];
-  filters: CapacityFilters;
-  projectLabel: (project: string) => string;
-  onChange: (next: Partial<CapacityFilters>) => void;
-  /** Clears every filter; shown only while one applies. */
-  onClear?: () => void;
-  /** Changing it remounts the search box, dropping text not yet applied (Clear filters). */
-  searchKey?: number;
-}) {
-  const projects = [...new Set(rows.flatMap((row) => [row.reservedFor, row.machineProject]).filter((p): p is string => !!p))]
-    .map((value) => ({ value, label: projectLabel(value), hint: projectLabel(value) === value ? undefined : value }))
-    .sort((a, b) => a.label.localeCompare(b.label));
-  const pools = [...new Set(rows.map((row) => row.pool).filter((p): p is string => !!p))].sort().map((value) => ({ value, label: value }));
-  const stagesPresent = new Set<string>(rows.flatMap((row) => (row.state.stage && row.saleRecord !== false ? [row.state.stage] : [])));
-  const stages: { value: string; label: string }[] = STAGE_ORDER.filter((key) => stagesPresent.has(key) || key === filters.stage).map((value) => ({ value, label: STAGE_LABEL[value] }));
-  const healthPresent = new Set<string>(rows.map((row) => row.state.health));
-  const health = HEALTH_ORDER.filter((key) => healthPresent.has(key) || key === filters.health).map((value) => ({ value, label: HEALTH_LABEL[value] }));
-  const unregistered = rows.some((row) => row.saleRecord === false);
-  if (unregistered || filters.stage === NOT_CAPACITY) stages.push({ value: NOT_CAPACITY, label: NOT_CAPACITY_LABEL });
-  return (
-    <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
-      <ServerSearch key={searchKey} search={filters.search} onSearch={(search) => onChange({ search })} />
-      <FieldSelect aria-label="Filter by project" value={filters.project} onValueChange={(project) => onChange({ project })} none="All projects" options={projects} />
-      <FieldSelect aria-label="Filter by pool" value={filters.pool} onValueChange={(pool) => onChange({ pool })} none="All pools" options={pools} />
-      <FieldSelect aria-label="Filter by stage" value={filters.stage} onValueChange={(stage) => onChange({ stage })} none="All stages" options={stages} />
-      <FieldSelect aria-label="Filter by health" value={filters.health} onValueChange={(health) => onChange({ health })} none="Any health" options={health} />
-      {onClear && (
-        <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter" onClick={onClear}>
-          Clear filters
-        </Button>
-      )}
-    </div>
   );
 }
