@@ -13,7 +13,9 @@
 // URL, which carries a boot secret only the worker, the BMC and this
 // endpoint hold, and the evidence and window routes are guarded by the
 // bearer token. The pin needs the client's real source address, so nothing
-// in front of the boot port may rewrite it.
+// in front of the boot port may rewrite it. Told to stop, it refuses new
+// windows and serves the live ones until they end, for at most
+// -drain-timeout: its windows are in memory and end with the process.
 package main
 
 import (
@@ -62,7 +64,7 @@ type config struct {
 	burnInDir, burnInDigest                                                                 string
 	installerDirSet, burnInDirSet                                                           bool
 	maxWindows                                                                              int
-	healthEvery                                                                             time.Duration
+	healthEvery, drainTimeout, drainSettle                                                  time.Duration
 	// fromEnv names, per flag, the environment variable its value came from.
 	fromEnv map[string]string
 }
@@ -110,6 +112,8 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&c.burnInDigest, "burnin-digest", "", "asserts the burn-in SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
 	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most windows, install and burn-in together, open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
+	fs.DurationVar(&c.drainTimeout, "drain-timeout", httpsboot.DefaultDrainTimeout, "the longest a stopping endpoint waits for its live windows to end; the Pod's termination grace period must cover it")
+	fs.DurationVar(&c.drainSettle, "drain-settle", httpsboot.DefaultDrainSettle, "how long a stopping endpoint keeps answering after its last window ended")
 	for _, removed := range []string{"allow", "evidence-allow"} {
 		fs.Func(removed, "removed: the endpoint takes no source address list", func(string) error {
 			return errors.New("the flag is removed: the endpoint takes no source address list")
@@ -139,6 +143,9 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	c.installerDirSet, c.burnInDirSet = explicit["installer-dir"] || installerFromEnv, explicit["burnin-dir"] || burnInFromEnv
 	if c.maxWindows < 1 || c.maxWindows > httpsboot.MaxWindowsLimit {
 		return c, fmt.Errorf("%s must be 1 to %d", c.setting("max-windows"), httpsboot.MaxWindowsLimit)
+	}
+	if c.drainTimeout <= 0 || c.drainSettle < 0 || c.drainSettle > c.drainTimeout {
+		return c, errors.New("-drain-timeout must be positive and -drain-settle between zero and it")
 	}
 	for name, digest := range map[string]string{"loader-digest": c.digest, "installer-digest": c.installerDigest, "burnin-digest": c.burnInDigest} {
 		if digest != "" && !sha256Digest.MatchString(digest) {
@@ -238,15 +245,23 @@ func run(args []string, stdout io.Writer) error {
 	encoder.Encode(serving)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	// The watch outlives the signal: a draining endpoint still serves, so it
+	// still re-checks its certificate and still writes its health.
+	watching, stopWatching := context.WithCancel(context.Background())
+	defer stopWatching()
 	errs := make(chan error, 3)
 	go func() { errs <- boot.Serve(tls.NewListener(bootListener, httpsboot.BootTLSConfig(reloader))) }()
 	go func() { errs <- ev.Serve(tls.NewListener(evidenceListener, httpsboot.EvidenceTLSConfig(reloader))) }()
-	go func() { errs <- watch(ctx, reloader, c.healthFile, c.healthEvery) }()
+	go func() { errs <- watch(watching, reloader, c.healthFile, c.healthEvery) }()
 	select {
 	case <-ctx.Done():
+		// A second signal stops the process at once.
+		cancel()
+		err = drain(server, c.drainTimeout, c.drainSettle, time.Second, errs, func(event map[string]string) { encoder.Encode(event) })
 	case err = <-errs:
 	}
-	shutdown, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	stopWatching()
+	shutdown, stop := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer stop()
 	boot.Shutdown(shutdown)
 	ev.Shutdown(shutdown)
@@ -254,6 +269,47 @@ func run(args []string, stdout io.Writer) error {
 		err = nil
 	}
 	return err
+}
+
+// shutdownTimeout is how long requests in flight get once the endpoint has
+// drained or given up.
+const shutdownTimeout = 10 * time.Second
+
+// drainer is the part of httpsboot.Server a stopping endpoint uses.
+type drainer interface {
+	StartDrain()
+	LiveWindows() int
+	Drain(ctx context.Context, interval, settle time.Duration) int
+}
+
+// drain is what the endpoint does when it is told to stop. A new process
+// would hold none of this one's windows, so every install and burn-in in
+// flight would fail. It refuses new windows, keeps serving the live ones
+// until the last has ended and settle has passed, and gives up after timeout
+// with windows still live. It returns early with the error of a listener or
+// of the certificate watch that stopped.
+// errDrainTimeout ends a drain that gave up. The process exits non-zero
+// then, so an exit that abandoned live windows is told from a clean one.
+var errDrainTimeout = errors.New("the drain ran out before the endpoint's windows ended")
+
+func drain(server drainer, timeout, settle, interval time.Duration, errs <-chan error, event func(map[string]string)) error {
+	server.StartDrain()
+	event(map[string]string{"event": "draining", "liveWindows": strconv.Itoa(server.LiveWindows()), "timeout": timeout.String()})
+	ctx, stop := context.WithTimeout(context.Background(), timeout)
+	defer stop()
+	drained := make(chan int, 1)
+	go func() { drained <- server.Drain(ctx, interval, settle) }()
+	select {
+	case live := <-drained:
+		if live > 0 {
+			event(map[string]string{"event": "drain-timeout", "liveWindows": strconv.Itoa(live)})
+			return fmt.Errorf("%w with %d still live", errDrainTimeout, live)
+		}
+		event(map[string]string{"event": "drained"})
+		return nil
+	case err := <-errs:
+		return err
+	}
 }
 
 // content is what the endpoint serves and the digests it derived from it.

@@ -324,7 +324,7 @@ func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 		"too-long": custody.ReasonBurnInDuration, "too-short": custody.ReasonBurnInDuration, "secure-boot-on": custody.ReasonTargetUnsupported,
 		"pending-override": custody.ReasonTargetUnsupported, "wrong-loader": custody.ReasonTargetUnsupported, "endpoint-unreachable": custody.ReasonTargetUnsupported,
 		"no-force-off": custody.ReasonTargetUnsupported, "another-server": custody.ReasonDeviceIdentityMismatch, "no-burnin-image": custody.ReasonMediaWindowRefused,
-		"other-burnin-image": custody.ReasonMediaWindowRefused, "window-conflict": custody.ReasonMediaWindowRefused, "window-invalid": custody.ReasonMediaWindowRefused,
+		"other-burnin-image": custody.ReasonMediaWindowRefused, "window-conflict": custody.ReasonMediaWindowRefused, "window-invalid": custody.ReasonMediaWindowRefused, "endpoint-draining": custody.ReasonMediaWindowRefused,
 		"no-fetch-window": custody.ReasonDeadlineExceeded, "no-endpoint-client": site.ReasonUnsupportedKind, "not-staff": site.ReasonUnsupportedKind, "bad-boot-root": site.ReasonUnsupportedKind,
 		"too-many-cores": ReasonInputs, "too-little-memory": ReasonInputs,
 	} {
@@ -379,6 +379,8 @@ func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 				r.endpoint.openErr, opens = httpsboot.ErrWindowConflict, 1
 			case "window-invalid":
 				r.endpoint.openErr, opens = httpsboot.ErrWindowInvalid, 1
+			case "endpoint-draining":
+				r.endpoint.openErr, opens, message = httpsboot.ErrDraining, 1, "restarting and opens no new window until it is back; nothing was sent to the server"
 			case "no-fetch-window":
 				// The deadline leaves less than the fetch margin after the
 				// prepare steps.

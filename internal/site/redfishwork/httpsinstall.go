@@ -1226,6 +1226,8 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			return "the boot endpoint refused the site's token for the install window"
 		case errors.Is(err, httpsboot.ErrWindowInvalid):
 			return "the boot endpoint found the install window request invalid"
+		case errors.Is(err, httpsboot.ErrDraining):
+			return drainingRefusal
 		case errors.Is(err, httpsboot.ErrInstallsOff):
 			return "the boot endpoint serves no install windows"
 		}
@@ -1337,6 +1339,11 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 	}
 	return window, false, &custody.Refusal{Reason: reason, Message: message}
 }
+
+// drainingRefusal words the refusal of an endpoint that is stopping. It
+// opened no window, so nothing was sent to the server and the same request
+// succeeds once the endpoint is back.
+const drainingRefusal = "the boot endpoint is restarting and opens no new window until it is back; nothing was sent to the server. Try again in a few minutes"
 
 // openError is the boot endpoint's answer to the window open itself.
 type openError struct{ err error }
