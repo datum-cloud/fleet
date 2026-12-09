@@ -193,7 +193,7 @@ func newFixture(t *testing.T, uuid string) *fixture {
 	b := newBMC(t, uuid)
 	kind := &fakeKind{steps: []string{"power-off", "boot"}}
 	runner := &Runner{
-		Site: "site-example-a", Store: store, Results: NewResults(store),
+		Site: "site-example-a", Store: store, Results: NewResults(store), Begun: &ProcessBeginnings{},
 		Access: &RedfishAccess{
 			Credentials: fixedCredentials{credential: bmcdiscovery.Credential{Username: "operator", Password: "synthetic-secret", Pin: b.pin()}, found: true},
 			Targets:     StaticTargets{testDevice: {Device: "server-example-001", Endpoint: b.server.URL, SystemID: "A", SystemUUID: testUUID}},
@@ -506,36 +506,136 @@ func TestAResumedWorkerThatCannotReachTheBMCFails(t *testing.T) {
 	if result.Phase != ops.PhaseFailed || result.Reason != ReasonCredentialMissing {
 		t.Fatalf("result = %+v", result)
 	}
-	// A worker started after its deadline sends nothing.
-	g := newFixture(t, testUUID)
-	late := g.assignment(1, "op-late")
-	late.AdmittedAt, late.Deadline = time.Now().Add(-time.Minute), time.Now().Add(-time.Second)
-	result, _ = g.runner.Run(context.Background(), late)
-	if result.Phase != ops.PhaseFailed || result.Reason != ReasonDeadline || g.bmc.count(any_) != 0 {
-		t.Fatalf("result = %+v", result)
+}
+
+// orderedBeginnings is a begun record that notes how many sends the kind had
+// made when each record was confirmed, and can fail.
+type orderedBeginnings struct {
+	ProcessBeginnings
+	kind       *fakeKind
+	sendsAt    []int32
+	read, fail error
+}
+
+func (b *orderedBeginnings) Began(ctx context.Context, assignment Assignment) (bool, error) {
+	if b.read != nil {
+		return false, b.read
+	}
+	return b.ProcessBeginnings.Began(ctx, assignment)
+}
+
+func (b *orderedBeginnings) Begin(ctx context.Context, assignment Assignment) error {
+	if b.fail != nil {
+		return b.fail
+	}
+	b.sendsAt = append(b.sendsAt, b.kind.sends.Load())
+	return b.ProcessBeginnings.Begin(ctx, assignment)
+}
+
+// TestTheBegunRecordIsConfirmedBeforeTheFirstEffect: the runner writes the
+// record before the kind runs, so before anything is sent, and a worker
+// whose record cannot be read or confirmed sends nothing and stores no
+// result, so it is started again.
+func TestTheBegunRecordIsConfirmedBeforeTheFirstEffect(t *testing.T) {
+	f := newFixture(t, testUUID)
+	begun := &orderedBeginnings{kind: f.kind}
+	f.runner.Begun = begun
+	assignment := f.assignment(1, "op-begun")
+	if result, err := f.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	if len(begun.sendsAt) != 1 || begun.sendsAt[0] != 0 || f.kind.sends.Load() != 2 {
+		t.Fatalf("the record was confirmed after %v sends of %d", begun.sendsAt, f.kind.sends.Load())
+	}
+	if began, _ := begun.Began(context.Background(), assignment); !began {
+		t.Fatal("no record was kept")
+	}
+	for name, configure := range map[string]func(*orderedBeginnings){
+		"the write is not confirmed": func(b *orderedBeginnings) { b.fail = errors.New("the API server did not answer") },
+		"the record cannot be read":  func(b *orderedBeginnings) { b.read = errors.New("the API server did not answer") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFixture(t, testUUID)
+			failing := &orderedBeginnings{kind: g.kind}
+			configure(failing)
+			g.runner.Begun = failing
+			assignment := g.assignment(1, "op-unconfirmed")
+			if result, err := g.runner.Run(context.Background(), assignment); err == nil {
+				t.Fatalf("the worker went on: %+v", result)
+			}
+			if g.kind.runs.Load() != 0 || g.kind.sends.Load() != 0 || g.bmc.count(notGet) != 0 {
+				t.Fatalf("%d runs, %d sends, %d writes to the BMC", g.kind.runs.Load(), g.kind.sends.Load(), g.bmc.count(notGet))
+			}
+			if _, found, _ := g.runner.Results.Get(testDevice, assignment.Operation, assignment.Fence); found {
+				t.Fatal("a result was stored")
+			}
+			// Once the record can be written the same assignment runs.
+			failing.fail, failing.read = nil, nil
+			if result, err := g.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("result = %+v, %v", result, err)
+			}
+		})
+	}
+	// A runner with no record at all runs nothing.
+	h := newFixture(t, testUUID)
+	h.runner.Begun = nil
+	if _, err := h.runner.Run(context.Background(), h.assignment(1, "op-no-record")); err == nil || h.kind.runs.Load() != 0 {
+		t.Fatalf("err = %v, %d runs", err, h.kind.runs.Load())
 	}
 }
 
-// startingKind must start within one second of admission.
-type startingKind struct{ *fakeKind }
+// TestANeverBegunAssignmentRunsHoweverOld: an assignment with no begun
+// record was begun by no site process, so nothing ran. Inside its deadline
+// it runs, however long ago it was admitted, as one created while the site
+// was draining must. Past its deadline it ends as nothing ran, with nothing
+// read from or sent to the server.
+func TestANeverBegunAssignmentRunsHoweverOld(t *testing.T) {
+	for _, recoverable := range []bool{false, true} {
+		f := newFixture(t, testUUID)
+		kind := &recoveringKind{fakeKind: f.kind}
+		if recoverable {
+			f.runner.Kinds["DeviceInstallation"] = kind
+		}
+		old := f.assignment(1, "op-old")
+		old.AdmittedAt, old.Deadline = time.Now().Add(-6*time.Hour), time.Now().Add(time.Hour)
+		result, err := f.runner.Run(context.Background(), old)
+		if err != nil || result.Phase != ops.PhaseSucceeded || f.kind.sends.Load() != 2 || kind.recovers.Load() != 0 {
+			t.Fatalf("recoverable %t: result = %+v, %v, %d sends, %d recoveries", recoverable, result, err, f.kind.sends.Load(), kind.recovers.Load())
+		}
 
-func (startingKind) StartBy() time.Duration { return time.Second }
+		g := newFixture(t, testUUID)
+		kind = &recoveringKind{fakeKind: g.kind}
+		if recoverable {
+			g.runner.Kinds["DeviceInstallation"] = kind
+		}
+		expired := g.assignment(1, "op-expired")
+		expired.AdmittedAt, expired.Deadline = time.Now().Add(-6*time.Hour), time.Now().Add(-time.Second)
+		result, err = g.runner.Run(context.Background(), expired)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Phase != ops.PhaseFailed || result.Reason != ReasonStale || !strings.Contains(result.Message, "before any site process began it") {
+			t.Fatalf("recoverable %t: result = %+v", recoverable, result)
+		}
+		if g.bmc.count(any_) != 0 || g.kind.runs.Load() != 0 || kind.recovers.Load() != 0 {
+			t.Fatalf("recoverable %t: %d BMC requests, %d runs, %d recoveries", recoverable, g.bmc.count(any_), g.kind.runs.Load(), kind.recovers.Load())
+		}
+		if began, _ := g.runner.Begun.Began(context.Background(), expired); began {
+			t.Fatal("an assignment that never ran was recorded as begun")
+		}
+	}
+}
 
-func TestALateStartIsStaleAndSendsNothing(t *testing.T) {
-	f := newFixture(t, testUUID)
-	f.runner.Kinds["DeviceInstallation"] = startingKind{f.kind}
-	late := f.assignment(1, "op-stale")
-	late.AdmittedAt = time.Now().Add(-time.Minute)
-	result, err := f.runner.Run(context.Background(), late)
-	if err != nil {
+// TestAStoppedRunResumesWhateverTheRecordSays: a run stopped in this process
+// left its journal, so the runner resumes it without asking the record.
+func TestAStoppedRunResumesWhateverTheRecordSays(t *testing.T) {
+	g := newFixture(t, testUUID)
+	g.runner.Kinds["DeviceInstallation"] = &recoveringKind{fakeKind: g.kind}
+	resumed := g.assignment(1, "op-resume-late")
+	resumed.AdmittedAt = time.Now().Add(-time.Hour)
+	if err := g.runner.Begun.Begin(context.Background(), resumed); err != nil {
 		t.Fatal(err)
 	}
-	if result.Phase != ops.PhaseFailed || result.Reason != ReasonStale || f.bmc.count(any_) != 0 || f.kind.sends.Load() != 0 {
-		t.Fatalf("result = %+v", result)
-	}
-	// A worker resuming steps an earlier worker sent is not stale.
-	g := newFixture(t, testUUID)
-	g.runner.Kinds["DeviceInstallation"] = startingKind{g.kind}
 	if err := g.runner.Store.Raise(testDevice, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -543,10 +643,22 @@ func TestALateStartIsStaleAndSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.kind.observe = func(context.Context, json.RawMessage) (bool, error) { return true, nil }
-	resumed := g.assignment(1, "op-resume-late")
-	resumed.AdmittedAt = time.Now().Add(-time.Minute)
 	if result, _ := g.runner.Run(context.Background(), resumed); result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("resumed result = %+v", result)
+	}
+}
+
+// TestABegunKindThatMayRunTwiceRunsAgain: a kind that is not a Recoverer is
+// written to run again from its first step, and does when an earlier site
+// process began it and lost its journal.
+func TestABegunKindThatMayRunTwiceRunsAgain(t *testing.T) {
+	f := newFixture(t, testUUID)
+	assignment := f.assignment(1, "op-again")
+	if err := f.runner.Begun.Begin(context.Background(), assignment); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.runner.Run(context.Background(), assignment); err != nil || result.Phase != ops.PhaseSucceeded || f.kind.sends.Load() != 2 {
+		t.Fatalf("result = %+v, %v, %d sends", result, err, f.kind.sends.Load())
 	}
 }
 
@@ -561,9 +673,11 @@ func TestRunWaitsForItsFenceWatcher(t *testing.T) {
 		phase ops.Phase
 	}{
 		{name: "succeeded", phase: ops.PhaseSucceeded},
-		{name: "stale", phase: ops.PhaseFailed, setup: func(f *fixture, a *Assignment) {
-			f.runner.Kinds["DeviceInstallation"] = startingKind{f.kind}
-			a.AdmittedAt = time.Now().Add(-time.Minute)
+		{name: "recovered", phase: ops.PhaseFailed, setup: func(f *fixture, a *Assignment) {
+			f.runner.Kinds["DeviceInstallation"] = &recoveringKind{fakeKind: f.kind}
+			if err := f.runner.Begun.Begin(context.Background(), *a); err != nil {
+				t.Fatal(err)
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -898,7 +1012,6 @@ type recoveringKind struct {
 	expired atomic.Bool
 }
 
-func (*recoveringKind) StartBy() time.Duration       { return time.Minute }
 func (*recoveringKind) RecoverWithin() time.Duration { return time.Minute }
 
 func (k *recoveringKind) Recover(ctx context.Context, _ *Work, refused *custody.Refusal) error {
@@ -908,28 +1021,31 @@ func (k *recoveringKind) Recover(ctx context.Context, _ *Work, refused *custody.
 	return k.outcome
 }
 
-// TestALateStartOfARecoverableKindIsRecoveredNotRun is a worker that starts
-// too long after admission, or after the deadline, with no journal: the
-// site process may have restarted in the middle of the operation. The
-// runner never runs the kind and never refuses it unseen. It asks the kind
-// to recover, and reports nothing ran only when the kind proved it within
-// the deadline. Past the deadline the outcome stays DeadlineExceeded.
-func TestALateStartOfARecoverableKindIsRecoveredNotRun(t *testing.T) {
-	unknown := &Cause{Message: "an earlier site process may have begun it; the outcome is unknown"}
-	proven := &custody.Refusal{Reason: ReasonStale, Message: "nothing is left to undo"}
+// TestABegunAssignmentWithNoJournalIsRecoveredNotRun is a worker that finds
+// a begun record and no journal: an earlier site process began the
+// operation and lost its journal. The runner never runs the kind again, at
+// any age. It asks the kind to recover and reports the outcome unknown,
+// whatever the recovery returns: a recovery that claims nothing ran is not
+// believed, so the result never carries the reason that says so.
+func TestABegunAssignmentWithNoJournalIsRecoveredNotRun(t *testing.T) {
+	unknown := &Cause{Message: "an earlier site process began it; the outcome is unknown"}
+	claimed := &custody.Refusal{Reason: ReasonStale, Message: "the server is off, so nothing ran"}
+	const unproven = "an earlier site process began the operation and its recovery could not tell what ran; the outcome is unknown"
 	for _, tc := range []struct {
 		name            string
 		outcome         error
+		justAdmitted    bool
 		pastDeadline    bool
 		noCredential    bool
 		reason, message string
 	}{
-		{name: "late and unknown", outcome: unknown, reason: ReasonStep, message: unknown.Message},
-		{name: "late and proven", outcome: proven, reason: ReasonStale, message: proven.Message},
-		{name: "late and silent", reason: ReasonStep, message: "the worker started too long after admission and its recovery reported nothing; the outcome is unknown"},
-		{name: "past the deadline and unknown", outcome: unknown, pastDeadline: true, reason: ReasonDeadline, message: "the operation's deadline passed; " + unknown.Message},
-		{name: "past the deadline and proven", outcome: proven, pastDeadline: true, reason: ReasonDeadline, message: "the operation's deadline passed; " + proven.Message},
-		{name: "late and unreachable", outcome: unknown, noCredential: true, reason: ReasonStep, message: unknown.Message},
+		{name: "unknown", outcome: unknown, reason: ReasonStep, message: unknown.Message},
+		{name: "just admitted", outcome: unknown, justAdmitted: true, reason: ReasonStep, message: unknown.Message},
+		{name: "claims nothing ran", outcome: claimed, reason: ReasonStep, message: unproven},
+		{name: "silent", reason: ReasonStep, message: unproven},
+		{name: "past the deadline", outcome: unknown, pastDeadline: true, reason: ReasonDeadline, message: "the operation's deadline passed; " + unknown.Message},
+		{name: "past the deadline and claims nothing ran", outcome: claimed, pastDeadline: true, reason: ReasonDeadline, message: "the operation's deadline passed; " + unproven},
+		{name: "unreachable", outcome: unknown, noCredential: true, reason: ReasonStep, message: unknown.Message},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, testUUID)
@@ -939,9 +1055,16 @@ func TestALateStartOfARecoverableKindIsRecoveredNotRun(t *testing.T) {
 				f.access().Credentials = fixedCredentials{}
 			}
 			assignment := f.assignment(1, "op-recover")
-			assignment.AdmittedAt = time.Now().Add(-time.Hour)
+			if !tc.justAdmitted {
+				assignment.AdmittedAt = time.Now().Add(-time.Hour)
+			}
 			if tc.pastDeadline {
 				assignment.Deadline = time.Now().Add(-time.Minute)
+			}
+			// An earlier site process recorded that it began the assignment;
+			// this one holds no journal of it.
+			if err := f.runner.Begun.Begin(context.Background(), assignment); err != nil {
+				t.Fatal(err)
 			}
 			result, err := f.runner.Run(context.Background(), assignment)
 			if err != nil {
@@ -950,8 +1073,8 @@ func TestALateStartOfARecoverableKindIsRecoveredNotRun(t *testing.T) {
 			if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || result.Message != tc.message {
 				t.Fatalf("result = %+v", result)
 			}
-			if kind.recovers.Load() != 1 || kind.sends.Load() != 0 {
-				t.Fatalf("%d recoveries, %d sends", kind.recovers.Load(), kind.sends.Load())
+			if kind.recovers.Load() != 1 || kind.runs.Load() != 0 || kind.sends.Load() != 0 {
+				t.Fatalf("%d recoveries, %d runs, %d sends", kind.recovers.Load(), kind.runs.Load(), kind.sends.Load())
 			}
 			if kind.expired.Load() {
 				t.Fatal("the recovery got a context that had already ended")
@@ -961,11 +1084,14 @@ func TestALateStartOfARecoverableKindIsRecoveredNotRun(t *testing.T) {
 			}
 		})
 	}
-	// A start inside the window runs the kind as before.
+	// A record of an earlier fence is not this assignment's: it runs.
 	f := newFixture(t, testUUID)
 	kind := &recoveringKind{fakeKind: f.kind, outcome: unknown}
 	f.runner.Kinds["DeviceInstallation"] = kind
-	if result, err := f.runner.Run(context.Background(), f.assignment(1, "op-on-time")); err != nil || result.Phase != ops.PhaseSucceeded || kind.recovers.Load() != 0 {
+	if err := f.runner.Begun.Begin(context.Background(), f.assignment(1, "op-refenced")); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.runner.Run(context.Background(), f.assignment(2, "op-refenced")); err != nil || result.Phase != ops.PhaseSucceeded || kind.recovers.Load() != 0 {
 		t.Fatalf("result = %+v, %v, %d recoveries", result, err, kind.recovers.Load())
 	}
 }

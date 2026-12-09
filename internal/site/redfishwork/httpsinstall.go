@@ -182,14 +182,6 @@ const minInstallFetch = 10 * time.Minute
 // as not observed. Some BMCs report the new power state seconds late.
 const powerOnObserve = 10 * time.Second
 
-// HTTPSInstallStartBy is how soon after admission an install that has
-// journaled nothing must start, the same bound power operations use. The
-// coordinator dispatches an admitted install at once, so a fresh start later
-// than this is a site process that restarted and may have lost the journal
-// of an install it began. Repeating that install is never safe, so the
-// runner calls Recover in place of Run, and a new admission is needed.
-const HTTPSInstallStartBy = 2 * time.Minute
-
 // installRecoverLookup bounds how long a recovery keeps asking an
 // unreachable endpoint for the operation's window, and installRecoverWithin
 // the whole recovery: the lookup, the reads of the server and the undo.
@@ -199,8 +191,6 @@ const (
 )
 
 var _ site.Recoverer = HTTPSInstall{}
-
-func (HTTPSInstall) StartBy() time.Duration { return HTTPSInstallStartBy }
 
 func (k HTTPSInstall) RecoverWithin() time.Duration {
 	if k.RecoverLookup > 0 {
@@ -216,33 +206,31 @@ func (k HTTPSInstall) recoverLookup() time.Duration {
 	return installRecoverLookup
 }
 
-// lateStart is the message of a recovery that could not look: the worker
+// lostJournal is the message of a recovery that could not look: the worker
 // sent nothing, so anything an earlier process left is still in place.
-func lateStart(noun, why string) error {
-	return &site.Cause{Message: "this site process started long after the " + noun + " was admitted, or after its deadline, and " + why +
+func lostJournal(noun, why string) error {
+	return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost, and " + why +
 		". This worker sent nothing: the server's power and boot override were not verified, and a window may stay open at the boot endpoint until it expires. " +
 		"Check that the server's boot override is clear before running it again; the " + noun + "'s outcome is unknown"}
 }
 
-// Recover ends an install whose worker starts too long after admission, or
-// after the deadline, with no journal: a site process that restarted may
-// have begun the install and lost its journal, with the one-time boot armed
-// and the window open. It asks the endpoint for the operation's window. One
-// it finds is the earlier process's: it clears a boot override that is
-// still this install's, closes the window and reports the outcome unknown.
-// It never changes power and never continues the install.
+// Recover ends an install the site recorded as begun and holds no journal
+// of: an earlier site process began it and lost its journal, perhaps with
+// the one-time boot armed and the window open. It asks the endpoint for the
+// operation's window. One it finds is the earlier process's: it clears a
+// boot override that is still this install's, closes the window and reports
+// the outcome unknown. It never changes power and never continues the
+// install.
 //
-// It refuses as Stale, which says nothing ran, only when the endpoint
-// answers that it holds no window of the operation and the server reads
-// back powered off with no override or boot URI pending, as nothingRan
-// describes. Anything else is reported as unknown, with nothing sent.
+// It never reports that nothing ran. With no window left it reads the server
+// only to say what it shows, as began describes.
 func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lateStart(installFlow.noun, "the worker could not check the server ("+refused.Message+")")
+		return lostJournal(installFlow.noun, "the worker could not check the server ("+refused.Message+")")
 	}
 	plan, refusal := k.plan(work)
 	if refusal != nil {
-		return lateStart(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")")
+		return lostJournal(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")")
 	}
 	// A journal of this operation was written by this process: an earlier
 	// run here was stopped and this one starts after the deadline. What it
@@ -271,7 +259,7 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 			return err
 		}
 		if !time.Now().Before(until) || sleep(ctx, k.poll()) != nil {
-			return lateStart(installFlow.noun, "the worker could not reach the boot endpoint to learn whether an earlier process began it")
+			return lostJournal(installFlow.noun, "the worker could not reach the boot endpoint to learn what it left")
 		}
 	}
 	switch {
@@ -280,39 +268,38 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 	case found:
 		return k.undo(ctx, work, plan, installRecord{}, true, true, &site.Cause{Message: adoptedWindow})
 	}
-	return nothingRan(ctx, work, installFlow.noun)
+	return began(ctx, work, installFlow.noun)
 }
 
-// nothingRan is what a late start reports once the endpoint has answered
-// that it holds no window of the operation. No window proves little by
-// itself: the endpoint forgets its windows when it restarts, and an earlier
-// process may have restored the boot settings with the installer or the
-// burn-in image already running. Stale lets a later release free the
-// server's boot address and network claims, so it is returned only when the
-// server also reads back powered off with no boot override or boot URI
-// pending. A server that is on, or one whose power or boot settings cannot
-// be read, is reported as unknown. Nothing is sent either way.
-func nothingRan(ctx context.Context, work *site.Work, noun string) error {
+// began is what a recovery reports once the endpoint has answered that it
+// holds no window of the operation. The site recorded that it began the
+// operation, and the endpoint forgets its windows when it restarts, so
+// nothing the server shows now proves that nothing ran: a server that is
+// off with its boot settings clear may hold a disk the installer wrote
+// before an earlier process restored them. The outcome is always unknown.
+// The server is read only so the message can say what staff will find, and
+// nothing is sent.
+func began(ctx context.Context, work *site.Work, noun string) error {
 	unknown := func(why string, err error) error {
-		return &site.Cause{Message: "the worker started too long after admission. The boot endpoint holds no window of this operation, and " + why +
+		return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost. The boot endpoint holds no window of this operation, and " + why +
 			". This worker sent nothing; the " + noun + "'s outcome is unknown", Err: err}
 	}
 	connection := conn(work)
 	if connection == nil {
-		return unknown("this site does not reach the server to show that nothing ran", nil)
+		return unknown("this site does not reach the server to read what it shows", nil)
 	}
 	settings, err := connection.BMC.BootSettings(ctx, connection.System)
 	switch {
 	case err != nil:
-		return unknown("the server's power and boot settings could not be read to show that nothing ran", err)
+		return unknown("the server's power and boot settings could not be read", err)
 	case !redfish.Cleared(settings):
 		return unknown("the server has a boot override or HTTP boot URI pending that nothing records as this "+noun+"'s. It was left in place: clear the boot override before running the "+noun+" again", nil)
 	case settings.PowerState == "":
-		return unknown("the server's power state could not be read to show that nothing ran", nil)
+		return unknown("the server's power state could not be read", nil)
 	case settings.PowerState != "Off":
-		return unknown("the server is not powered off (its power state is "+settings.PowerState+"), so an earlier site process may have booted it for this "+noun+" and nothing here can tell. Check what the server is running before running the "+noun+" again", nil)
+		return unknown("the server is not powered off (its power state is "+settings.PowerState+"), so it may be running what the earlier process booted. Check what the server is running before running the "+noun+" again", nil)
 	}
-	return &custody.Refusal{Reason: custody.ReasonStale, Message: "the worker started too long after admission. The boot endpoint holds no window of this operation, and the server is powered off with no boot override pending, so nothing is left to undo; this worker sent nothing"}
+	return unknown("the server is powered off with no boot override pending, so nothing is left to undo. That does not show that nothing ran: the earlier process may have written the disk before it restored the boot settings. Check the disk before relying on it", nil)
 }
 
 // adoptedWindow is the cause of a run that found its window already open.

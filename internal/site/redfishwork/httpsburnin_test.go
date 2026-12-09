@@ -167,6 +167,15 @@ func (r *burnInTest) runWith(ctx context.Context) (custody.SiteResult, error) {
 }
 
 // run runs the burn-in and has custody check any evidence it returns.
+// restartSite gives the test a new site process: an empty store, and the
+// begun records the cluster kept.
+func (r *burnInTest) restartSite(t *testing.T) {
+	t.Helper()
+	begun := r.runner.Begun
+	r.runner = runner(t, r.bmc.lab)
+	r.runner.Begun = begun
+}
+
 func (r *burnInTest) run(t *testing.T) (custody.SiteResult, ops.CommissioningEvidence) {
 	t.Helper()
 	result, err := r.runWith(context.Background())
@@ -698,7 +707,7 @@ func TestHTTPSBurnInFreshStartOnAnExistingWindowIsUnknown(t *testing.T) {
 	r.bmc.lab.mu.Lock()
 	r.bmc.lab.power = "On"
 	r.bmc.lab.mu.Unlock()
-	r.runner = runner(t, r.bmc.lab)
+	r.restartSite(t)
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
 		t.Fatalf("%+v", result)
@@ -707,9 +716,8 @@ func TestHTTPSBurnInFreshStartOnAnExistingWindowIsUnknown(t *testing.T) {
 }
 
 // A site process that restarts in the middle of a run has an empty store and
-// an admission older than the start window. It still finds the window on
-// the endpoint and undoes the run; it does not refuse it as stale and leave
-// the server running.
+// finds the begun record. It finds the window on the endpoint and undoes the
+// run; it does not run the burn-in again or leave the server running.
 func TestHTTPSBurnInRestartedSiteUndoesALateRun(t *testing.T) {
 	r := newBurnInTest(t)
 	first, _ := r.run(t)
@@ -722,8 +730,7 @@ func TestHTTPSBurnInRestartedSiteUndoesALateRun(t *testing.T) {
 	r.bmc.lab.mu.Lock()
 	r.bmc.lab.power = "On"
 	r.bmc.lab.mu.Unlock()
-	r.runner = runner(t, r.bmc.lab)
-	r.work.AdmittedAt = time.Now().Add(-5 * time.Minute)
+	r.restartSite(t)
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
 		t.Fatalf("%+v", result)
@@ -747,7 +754,7 @@ func TestHTTPSBurnInRestartedSiteUndoesARunPastItsDeadline(t *testing.T) {
 	r.bmc.lab.mu.Lock()
 	r.bmc.lab.power = "On"
 	r.bmc.lab.mu.Unlock()
-	r.runner = runner(t, r.bmc.lab)
+	r.restartSite(t)
 	deadline := r.work.Deadline
 	r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
 	result, _ := r.run(t)
@@ -847,8 +854,7 @@ func TestHTTPSBurnInLateStartWithAnUnreachableEndpoint(t *testing.T) {
 		r.bmc.lab.mu.Lock()
 		r.bmc.lab.power = "On"
 		r.bmc.lab.mu.Unlock()
-		r.runner = runner(t, r.bmc.lab)
-		r.work.AdmittedAt = time.Now().Add(-5 * time.Minute)
+		r.restartSite(t)
 		return r
 	}
 	t.Run("never answers", func(t *testing.T) {
@@ -881,12 +887,43 @@ func TestHTTPSBurnInLateStartWithAnUnreachableEndpoint(t *testing.T) {
 	})
 }
 
-// A burn-in whose first start is late, with no window at the endpoint, is
-// reported as nothing ran only when the server also reads back powered off
-// with nothing armed, and only within the deadline. A server that is on may
-// be running the image an earlier site process booted, after the endpoint
-// lost its window. The worker sends nothing either way.
-func TestHTTPSBurnInLateFirstStart(t *testing.T) {
+// A burn-in no site process began has no begun record. Inside its deadline
+// it runs, however long ago it was admitted, as one created while the site
+// was draining must. Past its deadline it ends as nothing ran, with nothing
+// sent.
+func TestHTTPSBurnInNoProcessBegan(t *testing.T) {
+	t.Run("within the deadline it runs", func(t *testing.T) {
+		r := newBurnInTest(t)
+		r.work.AdmittedAt = time.Now().Add(-3 * time.Hour)
+		if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%+v", result)
+		}
+	})
+	t.Run("past the deadline nothing ran", func(t *testing.T) {
+		r := newBurnInTest(t)
+		r.bmc.lab.mu.Lock()
+		r.bmc.lab.power = "On"
+		r.bmc.lab.mu.Unlock()
+		deadline := r.work.Deadline
+		r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
+		result, _ := r.run(t)
+		if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStale || !strings.Contains(result.Message, "before any site process began it") || r.writes() != 0 {
+			t.Fatalf("%+v, %d writes", result, r.writes())
+		}
+		if custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) {
+			t.Fatalf("custody takes %q as unproven", result.Reason)
+		}
+		if opens, closes := r.endpoint.counts(); opens != 0 || closes != 0 || r.bmc.power() != "On" {
+			t.Fatalf("a burn-in no process began changed something: %d opens, %d closes, power %s", opens, closes, r.bmc.power())
+		}
+	})
+}
+
+// A burn-in found with the begun record, no journal and no window at the
+// endpoint is never reported as nothing ran, whatever the server shows: a
+// server that is off with nothing armed may have run the image before the
+// endpoint lost its window. The worker sends nothing.
+func TestHTTPSBurnInBegunWithNoWindowIsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		power           string
@@ -895,7 +932,7 @@ func TestHTTPSBurnInLateFirstStart(t *testing.T) {
 		pastDeadline    bool
 		reason, message string
 	}{
-		{name: "off within the deadline", power: "Off", reason: custody.ReasonStale, message: "nothing is left to undo"},
+		{name: "off within the deadline", power: "Off", reason: custody.ReasonStepFailed, message: "That does not show that nothing ran"},
 		{name: "off past the deadline", power: "Off", pastDeadline: true, reason: custody.ReasonDeadlineExceeded, message: "the operation's deadline passed"},
 		{name: "on within the deadline", power: "On", reason: custody.ReasonStepFailed, message: "the server is not powered off"},
 		{name: "on past the deadline", power: "On", pastDeadline: true, reason: custody.ReasonDeadlineExceeded, message: "the server is not powered off"},
@@ -918,19 +955,20 @@ func TestHTTPSBurnInLateFirstStart(t *testing.T) {
 			if tc.pastDeadline {
 				deadline := r.work.Deadline
 				r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
-			} else {
-				r.work.AdmittedAt = time.Now().Add(-HTTPSBurnInStartBy - time.Second)
+			}
+			// An earlier site process recorded that it began the burn-in.
+			if err := r.runner.Begun.Begin(context.Background(), r.work); err != nil {
+				t.Fatal(err)
 			}
 			result, _ := r.run(t)
 			if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || !strings.Contains(result.Message, tc.message) || !strings.Contains(result.Message, "sent nothing") || r.writes() != 0 {
 				t.Fatalf("%+v, %d writes", result, r.writes())
 			}
-			stale := tc.reason == custody.ReasonStale
-			if custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) == stale {
-				t.Fatalf("custody takes %q as unproven = %v", result.Reason, !stale)
+			if !custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) {
+				t.Fatalf("custody takes %q as proof that nothing ran", result.Reason)
 			}
 			if opens, closes := r.endpoint.counts(); opens != 0 || closes != 0 || r.bmc.power() != tc.power {
-				t.Fatalf("a late burn-in changed something: %d opens, %d closes, power %s", opens, closes, r.bmc.power())
+				t.Fatalf("a recovery that found nothing changed something: %d opens, %d closes, power %s", opens, closes, r.bmc.power())
 			}
 		})
 	}

@@ -160,7 +160,7 @@ func newFixture(t *testing.T) *rig {
 		hub: &Hub{BootstrapPayloads: true, API: hubAPI, Namespace: namespace, Cell: cellName},
 		// Dispatch is off, so reconciling a handoff only reports it; a test
 		// runs an assignment's worker itself, with work.
-		cell: &SiteReconciler{BootstrapPayloads: true, Client: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }},
+		cell: &SiteReconciler{BootstrapPayloads: true, Client: cellAPI, Reader: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }},
 		fed:  federation{t: t, hub: hubAPI, cell: cellAPI, clusterFor: cellName},
 	}
 }
@@ -710,7 +710,7 @@ func TestARestartedSiteAdoptsTheResultItAlreadyReported(t *testing.T) {
 	store := site.NewStore(nil)
 	results := site.NewResults(store)
 	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: f.runner.Access, Kinds: f.runner.Kinds, Poll: 10 * time.Millisecond}
-	f.cell = &SiteReconciler{BootstrapPayloads: true, Client: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner}
+	f.cell = &SiteReconciler{BootstrapPayloads: true, Client: f.cell.Client, Reader: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner}
 	f.observe()
 	f.cell.workers.Wait()
 	if starts := f.cell.starts.Load(); starts != 0 {
@@ -751,7 +751,7 @@ func TestFederationCarriesASecretInstallationsPayloadOnlyWhenSet(t *testing.T) {
 	if err := off.Deliver(f.ctx, assignment, &payload); !errors.Is(err, ErrBootstrapUnsupported) {
 		t.Fatalf("a hub without the setting: %v", err)
 	}
-	cellOff := &SiteReconciler{Client: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: f.runner}
+	cellOff := &SiteReconciler{Client: f.cell.Client, Reader: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: f.runner}
 	if err := cellOff.work(f.ctx, assignment); !errors.Is(err, ErrBootstrapUnsupported) {
 		t.Fatalf("a cell without the setting: %v", err)
 	}

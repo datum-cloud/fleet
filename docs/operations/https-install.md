@@ -163,8 +163,8 @@ server that is off with the root enrolled, and 25 minutes 30 seconds for one
 that is on with no root, counting preparing the server. The worker refuses,
 before it sends anything, an operation whose deadline does not leave that
 and the 10 minutes of fetch window when it starts: at most about 36 of the
-60 minutes, so a staff install started inside its 2-minute start window
-fits. The power on is expected to take about 6 minutes, which leaves the
+60 minutes, so a staff install that starts soon after its admission
+fits, and one that waited out a long site rollout may not. The power on is expected to take about 6 minutes, which leaves the
 image write about 40 minutes.
 
 A BMC that lists no boot options, as the lab BMC does, lists more than the
@@ -334,12 +334,11 @@ root and the System. It has sent no write:
   off. A 409 for an installer it does not serve is named on its own: `the
   boot endpoint serves another installer than this site's build expects`. A running server with no root
   enrolled has by then been sent no enrollment and no reset;
-- the worker starts more than 2 minutes, the install's start window, after
-  admission with nothing journaled and before the deadline, the boot
-  endpoint holds no window of the operation, and the server is powered off
-  with no boot override pending (`Stale`). A late start that finds a
-  window, a pending override or a server that is not off is not a refusal:
-  see
+- the operation's deadline passed before any site process began it
+  (`Stale`). The site records in the cluster that it began an install
+  before the install's first effect, so an install with no such record was
+  sent nothing. An install that has the record and no journal is not a
+  refusal: see
   [Failure, undo and restart](#failure-undo-and-restart).
 
 A worker that resumes before the arm reads the server again and applies the
@@ -464,49 +463,45 @@ and goes on only if the root is there. It does send the power off again. If
 the server reads off it sends no reset; if the server still reads on it
 sends `GracefulShutdown`, and `ForceOff` after the wait, a second time.
 
-The site store lives in memory. After a site restart the journal is gone:
+The site store lives in memory, so after a site restart the journal is
+gone. What is left is the begun record: before an install's first effect on
+the server or the endpoint, the site writes to the install's handoff status
+that it began it, and waits for the API server to confirm the write. See
+[the begun record](site-execution.md#the-begun-record). A new site process
+reads it:
 
 - If the handoff already carries this assignment's result, the site adopts
   it and runs nothing.
-- If the endpoint still holds the operation's window, the rerun ends
-  unproven. An earlier process may have begun the install. The rerun closes
-  the window and clears an override that is still the install's, and never
-  powers the server on.
-- A start more than 2 minutes after admission, or after the deadline, never
-  runs the install. It looks for the window first. A window that is there
-  is closed and the override cleared, as above, and the install ends
-  `StepFailed`, or `DeadlineExceeded` after the deadline, with the outcome
-  unknown. A customer install's window closes only for its owner, so the
-  new process closes it with the owner the endpoint reports for it.
-- A late start that cannot reach the endpoint keeps asking for 2 minutes,
-  then sends nothing and ends `StepFailed`: `the server's power and boot
-  override were not verified, and a window may stay open at the boot
-  endpoint until it expires`. So does one whose BMC checks fail.
-- A late start that finds no window reads the server's boot settings. An
-  override or HTTP boot URI still pending means the endpoint lost the
-  window of an install that armed the server. The worker cannot prove the
-  override is its own, so it leaves it and ends `StepFailed`: `Clear the
-  boot override before installing again`.
-- A late start that finds no window and no pending override reads the
-  server's power state too. A server that is on may be running the
-  installer or the OS an earlier process booted, so the install ends
-  `StepFailed` with the outcome unknown and nothing sent. So does one whose
-  power state cannot be read. This includes an install whose first start
-  was late for a server that was already running, such as a reinstall
-  created while the site was draining: the worker cannot tell that nothing
-  began it.
-- Only a late start before the deadline that finds no window, no pending
-  override and the server powered off is refused as `Stale`: nothing is
-  left to undo. After the deadline the same evidence ends
-  `DeadlineExceeded`, which is unknown.
-- A rerun that finds a firmware preparation cut short goes on as in
-  [Preparing the firmware](#preparing-the-firmware).
+- If there is no begun record, no site process sent anything for the
+  install. Before the deadline the new process runs it from its first step,
+  however long ago it was admitted. This is what happens to an install
+  created while the site was rolling out: it runs once the new process is
+  up, also for a server that is powered on. After the deadline it ends
+  `Stale`, with nothing sent.
+- If there is a begun record, an earlier process began the install. The new
+  process never runs it again, however soon it starts. It recovers it, and
+  the install ends `StepFailed`, or `DeadlineExceeded` after the deadline,
+  with the outcome unknown:
 
-One case remains. If the site and the endpoint both restart inside the
-2-minute start window, after the installer finished and the restore ran, the
-rerun finds a server that looks untouched and installs again. This is not
-expected on real hardware, where writing the image takes longer than 2
-minutes. A site store that survives a restart would close it.
+| What the recovery finds | What it does |
+| --- | --- |
+| The endpoint still holds the operation's window | Closes the window and clears an override that is still the install's. It never powers the server on or off. A customer install's window closes only for its owner, so the new process closes it with the owner the endpoint reports for it |
+| The endpoint cannot be reached | Keeps asking for 2 minutes, then sends nothing: `the server's power and boot override were not verified, and a window may stay open at the boot endpoint until it expires`. The same when the BMC checks fail |
+| No window, and an override or HTTP boot URI is pending | Sends nothing. The endpoint lost the window of an install that armed the server, and the worker cannot prove the override is its own, so it leaves it: `clear the boot override before running the install again` |
+| No window, no override pending, and the server is on | Sends nothing. The server may be running the installer or the OS the earlier process booted. The same when the power state cannot be read |
+| No window, no override pending, and the server is off | Sends nothing. Nothing is left to undo, and the disk may still have been written: `That does not show that nothing ran` |
+
+The last row used to end `Stale`. It is the case where the site and the
+endpoint both restarted after the installer finished and the restore ran:
+the server looks untouched and its disk holds a new OS. With the begun
+record it ends unknown, so a release does not free the server's boot
+address and network claims as if nothing had happened.
+
+An install interrupted while the worker prepared the firmware, before its
+window opened, is recovered the same way and ends unknown. Its message says
+whether the server is on. The firmware setting the earlier process wrote is
+left as it is, and the next install finds and adopts it as
+[Preparing the firmware](#preparing-the-firmware) describes.
 
 The site Deployment uses `Recreate`, so any change to it replaces the site
 process and drops its journal. The old process drains first: a running
@@ -514,8 +509,14 @@ install goes on to its end for up to 30 minutes before the process exits,
 and an install that needs longer is cancelled and then recovered by the new
 process as a restart is. A crash or a lost node gets no drain. In both
 cases the install ends `Failed` with the outcome unknown and stays failed.
+An install created during the rollout is different: nothing began it, so
+the new process runs it.
 See [rollouts and restarts](site-execution.md#rollouts-and-restarts) and
 [a build published during an operation](#a-build-published-during-an-operation).
+
+The first rollout of a site build that writes the begun record has a
+one-time requirement: see
+[rolling out the begun record](site-execution.md#rolling-out-the-begun-record).
 
 ### Installer failure codes
 
@@ -1004,7 +1005,8 @@ burn-in:
 | --- | --- | --- |
 | The endpoint, with the site still running | `StepFailed`: `the boot endpoint restarted or lost the install window; the install's outcome is unknown`. The site clears its boot override and does not change power | `StepFailed`: `the boot endpoint restarted or lost the burn-in window; the burn-in's outcome is unknown; the boot override was cleared, the burn-in window was closed, the server was shown powered off` |
 | The site, with the endpoint still holding the window | `StepFailed`: `the boot endpoint already holds this operation's install window; the outcome is unknown`. The new site process closes the window, clears the override and does not change power | `StepFailed`: `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in`. The server is powered off, the override cleared and the window closed |
-| Both, before the new site process looks | `StepFailed` with the outcome unknown if the server is powered on or still has a boot override pending, which is left in place. `Stale` only if it is off with none pending. `DeadlineExceeded` after the deadline. Nothing is sent to the server | The same: `Stale` only for a server that is off with no override pending. Nothing is sent, and the image powers the server off by itself no later than the plan's duration plus 15 minutes after it started |
+| Both, before the new site process looks | `StepFailed` with the outcome unknown, whatever the server shows: the site's begun record says an earlier process began the install. A boot override that is still pending is left in place. `DeadlineExceeded` after the deadline. Nothing is sent to the server | The same, never `Stale`. Nothing is sent, and the image powers the server off by itself no later than the plan's duration plus 15 minutes after it started |
+| Either or both, for an operation created during the roll that no site process began | It runs once the new site process is up, if its deadline leaves it the time | The same |
 
 After an install ends this way the server is left as it was: it may be on,
 and the installer may be running or may have written the disk. Create the
@@ -1017,9 +1019,9 @@ commissioning again once both sides run the new build, with a new plan if
 the build changed the burn-in image. For an end that left the server on, first check that
 the server is off, and power it off if it is still on after that time.
 
-A site process that starts within 2 minutes of admission, with both sides
-rolled, finds a server that looks untouched and starts the operation again,
-as [Failure, undo and restart](#failure-undo-and-restart) describes.
+A new site process never starts an operation again that an earlier one
+began, however soon it comes back, as
+[Failure, undo and restart](#failure-undo-and-restart) describes.
 
 ### The endpoint client
 
@@ -1071,9 +1073,11 @@ cover:
   off, and the shutdown again to one that reads on;
 - a graceful shutdown the BMC fails with a 5xx, which still gets the graceful
   wait, and one it refuses with a 4xx, which is forced off at once;
+- an install no site process began, which runs however long ago it was
+  admitted and ends `Stale` with nothing sent once its deadline passed;
 - a rerun after a site restart, which ends unproven and undoes;
-- a late restart, after the start window or after the deadline, which
-  clears the armed override, closes the window, also a customer install's,
+- a restart that finds the begun record, seconds after admission or after
+  the deadline, which clears the armed override, closes the window, also a customer install's,
   and ends unknown; one that cannot reach the endpoint, or finds the window
   lost and the override armed, which sends nothing and ends unknown; and a
   late fresh start that finds no window and no override, which is refused
@@ -1228,7 +1232,7 @@ In both restart negatives the installer keeps going after the site has failed th
 
 The server stays powered on, halted, and nothing powers it off. The decoy is unchanged, the boot override is cleared, no further target request arrives after the refused `written` status. Window closure is not independently verified in these negatives. On real hardware, plan for a server left on with a written but disarmed disk after either restart. The lab does not check the firmware boot entries the installer removes.
 
-The restart negatives fault about 60 seconds after admission. A site process that comes back more than 2 minutes after admission (`HTTPSInstallStartBy`) recovers the install instead: it closes the window and clears the boot override without running anything. Offline tests cover that case; the lab has not exercised it.
+The restart negatives fault about 60 seconds after admission. These runs predate the begun record. Then a site process that came back within 2 minutes of admission ran the install again and found the window, and one that came back later recovered it. Now the new process recovers the install whenever it comes back: it closes the window and clears the boot override without running anything. Both paths report the same message. Offline tests cover the recovery; the lab has not been run again since.
 
 The positive install's phases, from the window opening, in three runs:
 
@@ -1241,7 +1245,7 @@ The positive install's phases, from the window opening, in three runs:
 
 The bounds the worker enforces:
 
-- An install that has journaled nothing must start within 2 minutes of admission (`HTTPSInstallStartBy`). The worker opened the window within seconds.
+- An install has no start window: one that no site process began runs at any time before its deadline. In these runs the worker opened the window within seconds of admission.
 - The 20-minute fetch window fails an install only if its installer never started.
 - The report window, and the whole install, end 60 minutes after admission.
 

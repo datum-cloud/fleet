@@ -389,7 +389,7 @@ func runner(t *testing.T, l *lab) *site.Runner {
 	l.store = store
 	config := Config{fixtureSeeds: true, ConsoleRoot: filepath.Dir(l.console), BootRoot: l.bootRoot, Poll: 10 * time.Millisecond, OffGrace: 2 * time.Second}
 	return &site.Runner{
-		Site: "site-example-a", Store: store, Results: site.NewResults(store),
+		Site: "site-example-a", Store: store, Results: site.NewResults(store), Begun: &site.ProcessBeginnings{},
 		Access: site.RedfishAccess{Credentials: credentials{pin: l.pin()},
 			Targets: site.StaticTargets{device: {Device: "server-example-001", Endpoint: l.server.URL, SystemID: "A", SystemUUID: uuid, DiskBytes: diskBytes, Console: filepath.Base(l.console)}}},
 		Kinds: map[string]site.Kind{"DeviceInstallation": Installation{config}, "DeviceWipe": Wipe{config}},

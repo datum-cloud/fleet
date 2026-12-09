@@ -440,6 +440,11 @@ endpoint. They do not qualify a server or a cluster.
 - **One worker per Device.** The site holds a run lock per Device. A newer
   assignment raises the fence and the older worker stops at its next step. A
   handoff that is redelivered while its assignment runs starts nothing.
+- **The site records that it began.** Before a worker's first effect on a
+  server or on the boot endpoint, the site writes a begun record to the
+  assignment's handoff status and waits for the API server to confirm it. A
+  worker whose record is not confirmed sends nothing and is started again.
+  See [The begun record](#the-begun-record).
 - **The site reports only what it holds.** It publishes the Device's fence,
   its delivery declaration and the stored result of the assignment. The coordinator accepts only this cell's observation of exactly
   the assignment the handoff carries, at its fence, and then labels
@@ -463,22 +468,25 @@ sent a termination signal and drains:
 - An operation that runs when the signal arrives goes on to its end, and
   its result is written to the handoff before the process exits. An OS
   install that finishes inside the drain succeeds as if nothing rolled.
-- An assignment delivered during the drain is not started. The next site
-  process starts it. A kind with a start window, which is 2 minutes for
-  power, install and burn-in, then ends `Failed` if more than that has
-  passed since admission, with nothing sent. A power operation ends
-  `Stale`. An install or a burn-in ends `Stale` only when the new process
-  can show that nothing ran, as [Restart](#restart) describes: the server
-  must be powered off. An install created during a drain for a server that
-  is powered on, such as a reinstall of a running server, therefore ends
-  `StepFailed` with the outcome unknown, because the new process cannot
-  tell that the earlier one never started it. Create the operation again.
-  Avoid creating operations while a site rollout waits for an install.
+- An assignment delivered during the drain is not started and gets no
+  begun record. The next site process finds it with no record, so it knows
+  that nothing ran, and runs it, however long the drain took, as long as
+  the operation's deadline has not passed. An install, a burn-in or a power
+  operation created during a rollout therefore runs once the rollout is
+  done. Its deadline still counts from its admission, so it has only the
+  time that is left to finish in. A staff install has 60 minutes and needs
+  about 36 of them when it starts, so one that waited longer than about 24
+  minutes is refused before anything is sent. A power operation has 8
+  minutes. One whose deadline passed before any site process began it ends
+  `Stale`, with nothing sent, or `DeadlineExceeded` if the coordinator
+  ended it first. Both are safe: create the operation again. A rollout
+  that waits for nothing takes seconds; one waits this long only while an
+  install or a burn-in is running.
 - The drain lasts at most `--drain-timeout`, 30 minutes unless set. At the
   limit the site cancels what still runs. A cancelled burn-in undoes its
   run before it returns. A cancelled install does not: the next site
-  process finds it late, as a restart does below, and it ends unknown
-  unless that process can show that nothing ran.
+  process finds its begun record and no journal, recovers it as a restart
+  does below, and it ends with its outcome unknown.
 
 The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
 150 seconds the site gives cancelled workers, and a margin. The bundles set
@@ -490,61 +498,127 @@ waits less reports a timeout while the site is still draining correctly.
 A drain covers a rollout, a scale-down and a node drain. It does not cover
 a crash, a kill, or a lost node: those are restarts.
 
+### The begun record
+
+The site store lives in the site process's memory, so a new site process
+cannot tell from its store whether an earlier one started an operation. The
+begun record is what tells it.
+
+- **Where it is.** The record is the `began` field of the status of the
+  assignment's own `MachineAllocationHandoff`, beside the fence and the
+  result. It names the operation and the fence the site ran it under, and
+  when it was written. A handoff is one admission of one operation, so a
+  record can never be taken for another attempt: one that names another
+  operation, another fence, another assignment digest or another cell is
+  ignored.
+- **Who writes it.** Only the site, through the status subresource it
+  already writes the result through. It needs no new permission and no new
+  kind. Karmada reflects it to the hub with the rest of the observation;
+  the coordinator does not read it.
+- **When.** After the site's own checks and the kind's read-only checks
+  pass, and before the kind runs. The worker waits for the API server to
+  accept the write. If the write fails, the worker sends nothing, stores no
+  result, and is started again after the retry interval.
+- **Reading it.** A worker that has no journal reads the handoff from the
+  API server, not from the site's cache, before it decides anything. If the
+  record cannot be read the worker sends nothing and is started again.
+- **Draining and the Lease.** A draining process keeps its Lease and its
+  API connection until the drain ends, so its workers still write records
+  and results. A process that lost its Lease stops its workers and writes
+  no record: a worker that had not begun sends nothing.
+
+The record is one field on an object that already exists. It is not a
+journal: it says that the site began the operation, not how far it got.
+
 ### Restart
 
-The site store lives in the site process's memory. A restarted site has no
-fences, journal or results. If the handoff already carries the result an
-earlier process reported for an assignment, the restarted site adopts that
-result and does not run the assignment again. Any other assignment the
-coordinator still delivers, and has not marked answered, then runs again from
-its first step. Replacing
-the Pod also stops every guest and discards its disk, boot evidence and
-console log.
+A restarted site has no fences, journal or results. If the handoff already
+carries the result an earlier process reported for an assignment, the
+restarted site adopts that result and does not run the assignment again.
+For any other assignment the coordinator still delivers, the new process
+reads the begun record:
 
-Nothing resumes work that was in flight. There is no journal to resume
-from and no record of which steps reached the hardware. An operation that
+| What the new process finds | Before the deadline | After the deadline |
+| --- | --- | --- |
+| No begun record | It runs the operation from its first step, however old it is | `Stale`: nothing ran, nothing sent |
+| A begun record, and the kind is an install, a burn-in or a power operation | It recovers the operation and never runs it again. `StepFailed`, outcome unknown | The same recovery. `DeadlineExceeded`, outcome unknown |
+| A begun record, and the kind is written to run again (virtual media installs, wipes, the other commissioning methods, the local VM kinds) | It runs the operation again from its first step, as before | `DeadlineExceeded` |
+
+Nothing resumes work that was in flight: the record does not say which
+steps reached the hardware. An install, a burn-in or a power operation that
 was in flight when the process died ends `Failed`, and stays failed: Fleet
-does not retry it. Create it again.
+does not retry it. Create it again. Running an operation that no site
+process began is not a retry.
 
 An install or a burn-in arms a one-time boot in the server's firmware and
-opens a window at the boot endpoint, and both outlive the site process. So
-a new site process that finds one of these operations with no journal, more
-than 2 minutes after its admission or after its deadline, does not run it
-and does not refuse it unseen. It recovers it:
+opens a window at the boot endpoint, and both outlive the site process. The
+recovery looks for them:
 
-- It asks the boot endpoint for the operation's window. If the window is
-  there, an earlier process began the operation. The new process clears a
-  boot override that is still the operation's, closes the window, and for a
-  burn-in powers the server off. The operation ends `Failed` with
-  `StepFailed`, or `DeadlineExceeded` after the deadline, and a message
-  that says the outcome is unknown.
-- If it cannot reach the endpoint or the BMC, it sends nothing and ends the
-  operation the same way, naming what it could not check.
-- If the endpoint answers that it holds no window, the new process reads
-  the server. The operation ends `Stale`, which says nothing ran, only when
-  the server is powered off with no boot override or HTTP boot URI pending,
-  and only before the operation's deadline. A server that is powered on, a
-  pending override, or a power state or boot settings that cannot be read
-  end it `StepFailed` with the outcome unknown: the endpoint forgets its
-  windows when it restarts, so a running server may be running what an
-  earlier process booted. After the deadline it ends `DeadlineExceeded`
-  whatever the server shows. Nothing is sent in any of these cases.
+| What the recovery finds | What it does | Outcome |
+| --- | --- | --- |
+| The boot endpoint still holds the operation's window | Clears a boot override that is still the operation's and closes the window, also for a customer install. Powers a burn-in's server off | Unknown |
+| The boot endpoint or the BMC cannot be reached | Sends nothing. The message names what it could not check | Unknown |
+| No window, and a boot override or HTTP boot URI is pending | Sends nothing and leaves the override in place | Unknown |
+| No window, no override pending, and the server is powered on | Sends nothing: the server may be running what the earlier process booted | Unknown |
+| No window, no override pending, and the power state cannot be read | Sends nothing | Unknown |
+| No window, no override pending, and the server is powered off | Sends nothing. Nothing is left to undo, but the earlier process may have written the disk before it restored the boot settings | Unknown |
+
+Unknown is `StepFailed` before the operation's deadline and
+`DeadlineExceeded` after it. A recovery never reports `Stale`: with a begun
+record, nothing the server shows afterwards proves that nothing ran. The
+boot endpoint forgets its windows when it restarts, so a server that is off
+with clear boot settings and no window may hold a newly written disk.
+
+The recovery of a power operation sends and reads nothing. The earlier
+process may have sent its one command, so the command is never sent a
+second time, and the operation ends with its outcome unknown.
 
 Fleet treats `StepFailed` and `DeadlineExceeded` as unknown and `Stale` as
 proof that nothing ran. A release frees a server's boot address and network
-claims only after proof, so a server left armed or running is never
-released as untouched.
+claims only after proof. `Stale` now comes only from an operation that no
+site process began before its deadline, so a server left armed, running or
+written is never released as untouched.
 
-Two limits remain, both from keeping no journal that outlives the process:
+Limits that remain:
 
-- A site process that restarts inside the 2-minute start window runs the
-  operation again from its first step. A restart or power-cycle request
-  sent just before the restart can therefore reach the server a second
-  time.
-- The boot endpoint forgets its windows when it restarts. If the site and
-  the endpoint both restart while the server is off with its boot settings
-  restored, nothing is left to find, and an install found before its
-  deadline ends `Stale` although the disk may have been written.
+- An install or a burn-in interrupted while it prepares the server's
+  firmware, before its window opens, ends unknown like any other. The
+  recovery does not undo a firmware setting the earlier process wrote. The
+  operation's message says what the server shows.
+- The record lives on the cell's copy of the handoff. If that copy is
+  deleted and created again while its operation is in flight, the record is
+  lost with it and the next site process runs the operation again. The same
+  holds for a result that was not yet answered.
+- The coordinator fails an operation `DeadlineExceeded` on its own once the
+  deadline and its skew margin pass with no result. An operation no site
+  process began can therefore end `DeadlineExceeded` and not `Stale` when
+  no site process was running to report it in that time.
+
+### Rolling out the begun record
+
+This is a one-time requirement for the first rollout of a site build that
+writes the begun record. A site build from before it wrote no record. An
+operation such a process began and did not finish therefore has no record,
+and the first new process would take it for one that nobody began and run
+it again.
+
+Roll that build while no operation is in flight at the site:
+
+1. Check that the site's assignment handoffs all carry a result, or wait
+   for the ones that run.
+2. Roll the site. The old process drains, so operations it runs still
+   finish. Do not let the drain reach its limit, and do not force the Pod
+   to stop: an operation cancelled or killed by the old build is the case
+   to avoid.
+3. If an operation was cancelled or killed by the old build anyway, do not
+   let the new site run it. Delete the operation, or turn the site's
+   dispatch off, and check the server's boot override and power before
+   creating the operation again.
+
+An install the old build left with its window still open at the boot
+endpoint is caught regardless: the new run finds the window, undoes it and
+ends unknown. After the first rollout every site process writes the record,
+and this section no longer applies.
 
 ## Secrets
 

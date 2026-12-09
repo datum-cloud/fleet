@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -130,31 +131,71 @@ type Step struct {
 	Idempotent bool
 }
 
-// StartBy is implemented by a kind whose work must begin soon after
-// admission. A worker that has sent nothing and starts later than the
-// window after the admission time refuses as Stale.
-type StartBy interface {
-	StartBy() time.Duration
+// Beginnings is the site's record, kept where it outlives the process, that
+// it began an assignment. The runner writes the record before a kind runs,
+// which is before the first effect on a server or a boot endpoint, and reads
+// it when it finds an assignment its store holds no journal of. An absent
+// record then proves that no site process sent anything for the assignment;
+// a record with no journal means an earlier process began it and what it
+// did is not known.
+type Beginnings interface {
+	// Began reports whether a record exists for exactly this assignment: its
+	// operation and its fence. A record of another fence or another
+	// operation is not one. It reads the record's authoritative copy, never
+	// one that may be behind.
+	Began(ctx context.Context, assignment Assignment) (bool, error)
+	// Begin writes the record and returns nil only once the write is
+	// confirmed. It is safe to call again for the same assignment.
+	Begin(ctx context.Context, assignment Assignment) error
 }
 
-// Recoverer is a kind whose effects outlive the site process, such as a
-// boot override armed in a server's firmware or a window open at the boot
-// endpoint. The site store does not outlive the process, so a worker that
-// journaled nothing and starts later than StartBy after admission, or after
-// the operation's deadline, may follow a site process that began the
-// operation and lost its journal. The runner then calls Recover in place of
-// Run, with RecoverWithin to finish in, whatever the operation's deadline.
+// ProcessBeginnings keeps the records in the process's memory. It suits a
+// site that reaches no real server, such as the simulator, and tests: a
+// restart forgets every record, so an assignment delivered again runs from
+// its first step.
+type ProcessBeginnings struct {
+	mu    sync.Mutex
+	began map[string]bool
+}
+
+func (b *ProcessBeginnings) Began(_ context.Context, assignment Assignment) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.began[assignment.Device+"/"+assignment.Key()], nil
+}
+
+func (b *ProcessBeginnings) Begin(ctx context.Context, assignment Assignment) error {
+	if err := ctx.Err(); err != nil {
+		return context.Cause(ctx)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.began == nil {
+		b.began = map[string]bool{}
+	}
+	b.began[assignment.Device+"/"+assignment.Key()] = true
+	return nil
+}
+
+// Recoverer is a kind that must not be run a second time once it has begun,
+// such as an install that arms a boot override in a server's firmware and
+// opens a window at the boot endpoint, or a power command. The site store
+// does not outlive the process, so an assignment found with a begun record
+// and no journal was begun by an earlier site process that lost its journal.
+// The runner then calls Recover in place of Run, with RecoverWithin to
+// finish in, whatever the operation's deadline. It also calls Recover for a
+// run stopped in this process that starts again after the deadline.
 //
 // Recover looks for what an earlier process left, undoes what it finds and
 // returns the failure to report. It never begins or resumes the operation.
-// It returns a *custody.Refusal only when it proved that nothing ran; any
-// other error reports the outcome as unknown. The refusal is reported only
-// for a start within the deadline: past it the runner reports
-// DeadlineExceeded, which is unknown, whatever Recover returns. refused, when set, is why the
-// framework's checks could not prepare the server's connection; Connection
-// is then unset and Recover sends the server nothing.
+// The outcome it reports is always unknown: with a begun record, nothing
+// read from the server now can show that nothing ran. refused, when set, is
+// why the framework's checks could not prepare the server's connection;
+// Connection is then unset and Recover sends the server nothing.
+//
+// A kind that is not a Recoverer is written to run again from its first
+// step, and does so when it is found begun with no journal.
 type Recoverer interface {
-	StartBy
 	RecoverWithin() time.Duration
 	Recover(ctx context.Context, work *Work, refused *custody.Refusal) error
 }
@@ -268,6 +309,9 @@ type Runner struct {
 	// VM and simulator executors add their own in Increment C.
 	Access Access
 	Kinds  map[string]Kind
+	// Begun is the site's record that it began an assignment. A runner
+	// without one runs nothing.
+	Begun Beginnings
 	// Payloads holds delivered bootstrap payloads. A site without it
 	// refuses any operation that carries bootstrap data.
 	Payloads Payloads
@@ -372,6 +416,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if err := assignment.Validate(); err != nil {
 		return custody.SiteResult{}, err
 	}
+	if r.Begun == nil {
+		return custody.SiteResult{}, errors.New("site: a runner needs its record of begun assignments")
+	}
 	// A redelivered assignment that already has a result returns it.
 	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
 		return stored, err
@@ -427,14 +474,31 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	work.sent = slices.ContainsFunc(journal, func(entry Entry) bool { return entry.Operation == assignment.Key() })
 	kind := r.Kinds[assignment.Operation.Kind]
 	past := !r.now().Before(assignment.Deadline)
-	late := false
-	if starting, ok := kind.(StartBy); ok {
-		late = !work.sent && r.now().After(assignment.AdmittedAt.Add(starting.StartBy()))
+	// With no journal here, the begun record says whether any site process
+	// began this assignment. lost is a record with no journal: an earlier
+	// process began the assignment and what it did is not known.
+	lost := false
+	if !work.sent {
+		began, err := r.Begun.Began(ctx, assignment)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return custody.SiteResult{}, context.Cause(ctx)
+		case err != nil:
+			// Without the record nothing can be decided. The worker stops
+			// with no result and is started again.
+			return custody.SiteResult{}, fmt.Errorf("site: the begun record could not be read; nothing was sent: %w", err)
+		case !began && past:
+			// No site process began it, so nothing ran, and it is too late
+			// to begin.
+			return fail(ReasonStale, "the operation's deadline passed before any site process began it; nothing was sent", nil)
+		}
+		lost = began
 	}
-	// A late or expired start of a kind whose effects outlive the process is
-	// recovered: an earlier site process may have begun it.
+	// A kind that must not run twice is recovered, not run, when an earlier
+	// process began it, and when a run stopped here starts after the
+	// deadline. Any other kind runs again from its first step.
 	recoverer, _ := kind.(Recoverer)
-	if !late && !past {
+	if !lost && !past {
 		recoverer = nil
 	}
 	parent := ctx
@@ -461,14 +525,8 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		<-watching
 	}()
 
-	switch {
-	case recoverer != nil:
-	case past:
+	if recoverer == nil && past {
 		return fail(ReasonDeadline, errDeadline.Error(), nil)
-	case late:
-		// A kind that must start soon after admission refuses a late start,
-		// but a worker that resumes finishes what an earlier run began.
-		return fail(ReasonStale, "the worker started too long after admission", nil)
 	}
 	refusal := r.prepare(ctx, work)
 	if refusal != nil && parent.Err() != nil {
@@ -479,17 +537,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		if parent.Err() != nil {
 			return custody.SiteResult{}, context.Cause(parent)
 		}
+		// A recovery never proves that nothing ran: whatever it returns, a
+		// refusal included, is reported as unknown.
 		var proven *custody.Refusal
-		switch {
-		case errors.As(err, &proven) && past:
-			// Past the deadline nothing ties what the server shows now to
-			// this operation: it may have run and finished long ago. The
-			// outcome stays unknown, whatever the recovery found.
-			return fail(ReasonDeadline, errDeadline.Error()+"; "+proven.Message, err)
-		case errors.As(err, &proven):
-			return fail(proven.Reason, proven.Message, err)
-		case err == nil:
-			err = &Cause{Message: "the worker started too long after admission and its recovery reported nothing; the outcome is unknown"}
+		if err == nil || errors.As(err, &proven) {
+			err = &Cause{Message: "an earlier site process began the operation and its recovery could not tell what ran; the outcome is unknown", Err: err}
 		}
 		reason, message := outcomeReason(ctx, err), sanitize(err)
 		if past && reason == ReasonStep {
@@ -499,6 +551,15 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	if refusal != nil {
 		return fail(refusal.Reason, refusal.Message, nil)
+	}
+	// The record is written and confirmed before the kind runs, so before
+	// its first effect. A worker that cannot confirm it sends nothing and
+	// stores no result: it is started again.
+	if err := r.Begun.Begin(ctx, assignment); err != nil {
+		if parent.Err() != nil {
+			return custody.SiteResult{}, context.Cause(parent)
+		}
+		return custody.SiteResult{}, fmt.Errorf("site: the begun record could not be written; nothing was sent: %w", err)
 	}
 	evidence, err := kind.Run(ctx, work)
 	// A worker stopped from outside, such as a Pod being shut down, stores

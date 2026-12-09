@@ -66,8 +66,10 @@ type deviceState struct {
 
 // Store is the site's per-Device fence store and journal, kept in the
 // process's memory. A site that restarts forgets every fence, journal,
-// record and result, and any run in progress. If the coordinator delivers a
-// running assignment again, the site runs it from its first step.
+// record and result, and any run in progress. What outlives it is the
+// runner's Beginnings: when the coordinator delivers an assignment again,
+// the runner runs it from its first step if no site process began it, and
+// recovers it if one did and its kind must not run twice.
 type Store struct {
 	backing *memory
 	now     func() time.Time
