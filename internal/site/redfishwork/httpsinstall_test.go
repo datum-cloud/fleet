@@ -1421,29 +1421,59 @@ func (r *installRun) armed() bool {
 	return r.bmc.enabled == "Once" && r.bmc.target == "UefiHttp"
 }
 
-// TestHTTPSInstallRefusesAFreshStartAfterTheStartWindow is a site stopped
-// after the restore, with the server off and its boot settings cleared, whose
-// process and boot endpoint then both restart. Neither the journal nor the
-// window survives, so only the late start shows the install may have run.
-func TestHTTPSInstallRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
-	r := newInstallRun(t)
-	r.work.Deadline = time.Now().Add(time.Hour)
-	r.stopAfterPatch(t, "Disabled")
-	if !r.restored() || r.bmc.power() != "Off" {
-		t.Fatal("the first run did not stop after the restore with the server off")
-	}
-	patchesBefore, resetsBefore := r.bootRequests()
-	opensBefore, _ := r.endpoint.counts()
-	r.endpoint.restart()
-	r.restartSite()
-	r.runner.Now = func() time.Time { return r.work.AdmittedAt.Add(HTTPSInstallStartBy + time.Second) }
-	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStale {
-		t.Fatalf("%+v", result)
-	}
-	patches, resets := r.bootRequests()
-	if opens, _ := r.endpoint.counts(); len(patches) != len(patchesBefore) || len(resets) != len(resetsBefore) || opens != opensBefore {
-		t.Fatal("a late fresh start sent an effect")
+// TestHTTPSInstallStoppedAfterTheRestoreIsFoundLate is a worker stopped from
+// outside after the restore, as a drain that reached its limit stops one,
+// with the server off and its boot settings cleared. The next site process
+// has no journal and finds the install late. It ends unknown unless the
+// endpoint holds no window, the settings are cleared and the server is off:
+// that last case is the documented gap, where neither the journal nor the
+// window survived and nothing shows the install may have run.
+func TestHTTPSInstallStoppedAfterTheRestoreIsFoundLate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// endpointRestarts loses the window; poweredOn is a server found
+		// running, as one the installer or the installed OS booted.
+		endpointRestarts, poweredOn bool
+		now                         func(*installRun) time.Time
+		reason, message             string
+	}{
+		{name: "window still held", now: afterTheStartWindow, reason: custody.ReasonStepFailed, message: "already holds this operation's install window"},
+		{name: "window lost and server on", endpointRestarts: true, poweredOn: true, now: afterTheStartWindow, reason: custody.ReasonStepFailed, message: "the server is not powered off"},
+		{name: "window lost and server off", endpointRestarts: true, now: afterTheStartWindow, reason: site.ReasonStale, message: "nothing is left to undo"},
+		{name: "window lost and server off, past the deadline", endpointRestarts: true, now: afterTheDeadline, reason: custody.ReasonDeadlineExceeded, message: "the operation's deadline passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.work.Deadline = time.Now().Add(time.Hour)
+			r.stopAfterPatch(t, "Disabled")
+			if !r.restored() || r.bmc.power() != "Off" {
+				t.Fatal("the first run did not stop after the restore with the server off")
+			}
+			if tc.endpointRestarts {
+				r.endpoint.restart()
+			}
+			if tc.poweredOn {
+				r.bmc.lab.mu.Lock()
+				r.bmc.lab.power = "On"
+				r.bmc.lab.mu.Unlock()
+			}
+			patchesBefore, resetsBefore := r.bootRequests()
+			opensBefore, _ := r.endpoint.counts()
+			r.restartSite()
+			r.runner.Now = func() time.Time { return tc.now(r) }
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || !strings.Contains(result.Message, tc.message) {
+				t.Fatalf("%+v", result)
+			}
+			unproven := custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}})
+			if unproven != (tc.reason != site.ReasonStale) {
+				t.Fatalf("custody takes %q as unproven = %v", result.Reason, unproven)
+			}
+			patches, resets := r.bootRequests()
+			if opens, _ := r.endpoint.counts(); len(resets) != len(resetsBefore) || opens != opensBefore || (tc.endpointRestarts && len(patches) != len(patchesBefore)) {
+				t.Fatal("a late fresh start sent an effect")
+			}
+		})
 	}
 }
 
@@ -1532,24 +1562,55 @@ func TestHTTPSInstallLateRestartUndoesAnArmedInstall(t *testing.T) {
 	}
 }
 
-// TestHTTPSInstallLateStartThatProvesNothingRanIsStale is a worker whose
-// first start is late, as when the site was down while the install was
-// admitted. The endpoint holds no window of the operation and the server
-// has no override pending, so nothing ran and the refusal says so.
-func TestHTTPSInstallLateStartThatProvesNothingRanIsStale(t *testing.T) {
-	r := newInstallRun(t)
-	r.work.Deadline = time.Now().Add(time.Hour)
-	r.runner.Now = func() time.Time { return afterTheStartWindow(r) }
-	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStale || !strings.Contains(result.Message, "nothing is left to undo") {
-		t.Fatalf("%+v", result)
-	}
-	if custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) {
-		t.Fatal("a proven late start is reported as unknown")
-	}
-	patches, resets := r.bootRequests()
-	if opens, closes := r.endpoint.counts(); len(patches) != 0 || len(resets) != 0 || opens != 0 || closes != 0 {
-		t.Fatalf("a late start that found nothing sent an effect: %d patches, resets %v, %d opens, %d closes", len(patches), resets, opens, closes)
+// TestHTTPSInstallLateFirstStart is a worker whose first start is late, as
+// when the site was down or draining while the install was admitted. The
+// endpoint holds no window of the operation and the server has no override
+// pending. That is reported as nothing ran only for a server that is also
+// powered off, and only within the deadline: a server that is on may be
+// running what an earlier process booted, and past the deadline nothing
+// ties what the server shows to this operation.
+func TestHTTPSInstallLateFirstStart(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		power           string
+		unreadable      bool
+		now             func(*installRun) time.Time
+		reason, message string
+	}{
+		{name: "off within the deadline", power: "Off", now: afterTheStartWindow, reason: site.ReasonStale, message: "nothing is left to undo"},
+		{name: "off past the deadline", power: "Off", now: afterTheDeadline, reason: custody.ReasonDeadlineExceeded, message: "the operation's deadline passed"},
+		{name: "on within the deadline", power: "On", now: afterTheStartWindow, reason: custody.ReasonStepFailed, message: "the server is not powered off"},
+		{name: "on past the deadline", power: "On", now: afterTheDeadline, reason: custody.ReasonDeadlineExceeded, message: "the server is not powered off"},
+		{name: "power state unreadable", power: "Off", unreadable: true, now: afterTheStartWindow, reason: custody.ReasonStepFailed, message: "power state could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.work.Deadline = time.Now().Add(time.Hour)
+			r.bmc.lab.mu.Lock()
+			r.bmc.lab.power = tc.power
+			r.bmc.lab.mu.Unlock()
+			if tc.unreadable {
+				r.bmc.diagBMC.mu.Lock()
+				r.bmc.powerState = new(string)
+				r.bmc.diagBMC.mu.Unlock()
+			}
+			r.runner.Now = func() time.Time { return tc.now(r) }
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || !strings.Contains(result.Message, tc.message) {
+				t.Fatalf("%+v", result)
+			}
+			stale := tc.reason == site.ReasonStale
+			if !stale && (!strings.Contains(result.Message, "outcome is unknown") && tc.reason != custody.ReasonDeadlineExceeded || !strings.Contains(result.Message, "sent nothing")) {
+				t.Fatalf("%+v", result)
+			}
+			if custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) == stale {
+				t.Fatalf("custody takes %q as unproven = %v", result.Reason, !stale)
+			}
+			patches, resets := r.bootRequests()
+			if opens, closes := r.endpoint.counts(); len(patches) != 0 || len(resets) != 0 || opens != 0 || closes != 0 {
+				t.Fatalf("a late start that found nothing sent an effect: %d patches, resets %v, %d opens, %d closes", len(patches), resets, opens, closes)
+			}
+		})
 	}
 }
 

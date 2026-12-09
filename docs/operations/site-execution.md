@@ -465,14 +465,20 @@ sent a termination signal and drains:
   install that finishes inside the drain succeeds as if nothing rolled.
 - An assignment delivered during the drain is not started. The next site
   process starts it. A kind with a start window, which is 2 minutes for
-  power, install and burn-in, then ends `Failed` with `Stale` if more than
-  that has passed since admission, with nothing sent. Create the operation
-  again. Avoid creating operations while a site rollout waits for an
-  install.
+  power, install and burn-in, then ends `Failed` if more than that has
+  passed since admission, with nothing sent. A power operation ends
+  `Stale`. An install or a burn-in ends `Stale` only when the new process
+  can show that nothing ran, as [Restart](#restart) describes: the server
+  must be powered off. An install created during a drain for a server that
+  is powered on, such as a reinstall of a running server, therefore ends
+  `StepFailed` with the outcome unknown, because the new process cannot
+  tell that the earlier one never started it. Create the operation again.
+  Avoid creating operations while a site rollout waits for an install.
 - The drain lasts at most `--drain-timeout`, 30 minutes unless set. At the
   limit the site cancels what still runs. A cancelled burn-in undoes its
   run before it returns. A cancelled install does not: the next site
-  process finds it, as a restart does below.
+  process finds it late, as a restart does below, and it ends unknown
+  unless that process can show that nothing ran.
 
 The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
 150 seconds the site gives cancelled workers, and a margin. The bundles set
@@ -514,14 +520,20 @@ and does not refuse it unseen. It recovers it:
   that says the outcome is unknown.
 - If it cannot reach the endpoint or the BMC, it sends nothing and ends the
   operation the same way, naming what it could not check.
-- Only when the endpoint answers that it holds no window, and for an
-  install the server also shows no boot override pending, does the
-  operation end `Stale`, which says nothing ran.
+- If the endpoint answers that it holds no window, the new process reads
+  the server. The operation ends `Stale`, which says nothing ran, only when
+  the server is powered off with no boot override or HTTP boot URI pending,
+  and only before the operation's deadline. A server that is powered on, a
+  pending override, or a power state or boot settings that cannot be read
+  end it `StepFailed` with the outcome unknown: the endpoint forgets its
+  windows when it restarts, so a running server may be running what an
+  earlier process booted. After the deadline it ends `DeadlineExceeded`
+  whatever the server shows. Nothing is sent in any of these cases.
 
 Fleet treats `StepFailed` and `DeadlineExceeded` as unknown and `Stale` as
 proof that nothing ran. A release frees a server's boot address and network
-claims only after proof, so a server left armed is never released as
-untouched.
+claims only after proof, so a server left armed or running is never
+released as untouched.
 
 Two limits remain, both from keeping no journal that outlives the process:
 
@@ -530,9 +542,9 @@ Two limits remain, both from keeping no journal that outlives the process:
   sent just before the restart can therefore reach the server a second
   time.
 - The boot endpoint forgets its windows when it restarts. If the site and
-  the endpoint both restart after an install restored the boot settings,
-  nothing is left to find, and the install ends `Stale` although the disk
-  may have been written.
+  the endpoint both restart while the server is off with its boot settings
+  restored, nothing is left to find, and an install found before its
+  deadline ends `Stale` although the disk may have been written.
 
 ## Secrets
 

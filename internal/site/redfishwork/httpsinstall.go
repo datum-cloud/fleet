@@ -232,9 +232,9 @@ func lateStart(noun, why string) error {
 // It never changes power and never continues the install.
 //
 // It refuses as Stale, which says nothing ran, only when the endpoint
-// answers that it holds no window of the operation and the server's boot
-// settings read back with no override or boot URI pending. Anything it
-// cannot read is reported as unknown, with nothing sent.
+// answers that it holds no window of the operation and the server reads
+// back powered off with no override or boot URI pending, as nothingRan
+// describes. Anything else is reported as unknown, with nothing sent.
 func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
 		return lateStart(installFlow.noun, "the worker could not check the server ("+refused.Message+")")
@@ -279,19 +279,39 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 	case found:
 		return k.undo(ctx, work, plan, installRecord{}, true, true, &site.Cause{Message: adoptedWindow})
 	}
-	// No window proves little by itself: the endpoint forgets its windows
-	// when it restarts. The server must also show nothing armed.
+	return nothingRan(ctx, work, installFlow.noun)
+}
+
+// nothingRan is what a late start reports once the endpoint has answered
+// that it holds no window of the operation. No window proves little by
+// itself: the endpoint forgets its windows when it restarts, and an earlier
+// process may have restored the boot settings with the installer or the
+// burn-in image already running. Stale lets a later release free the
+// server's boot address and network claims, so it is returned only when the
+// server also reads back powered off with no boot override or boot URI
+// pending. A server that is on, or one whose power or boot settings cannot
+// be read, is reported as unknown. Nothing is sent either way.
+func nothingRan(ctx context.Context, work *site.Work, noun string) error {
+	unknown := func(why string, err error) error {
+		return &site.Cause{Message: "the worker started too long after admission. The boot endpoint holds no window of this operation, and " + why +
+			". This worker sent nothing; the " + noun + "'s outcome is unknown", Err: err}
+	}
 	connection := conn(work)
+	if connection == nil {
+		return unknown("this site does not reach the server to show that nothing ran", nil)
+	}
 	settings, err := connection.BMC.BootSettings(ctx, connection.System)
 	switch {
 	case err != nil:
-		return &site.Cause{Message: "the worker started too long after admission. The boot endpoint holds no window of this operation, and the server's boot settings could not be read to show nothing is armed. " +
-			"This worker sent nothing; the install's outcome is unknown", Err: err}
+		return unknown("the server's power and boot settings could not be read to show that nothing ran", err)
 	case !redfish.Cleared(settings):
-		return &site.Cause{Message: "the worker started too long after admission. The boot endpoint holds no window of this operation, and the server has a boot override or HTTP boot URI pending that nothing records as this install's. " +
-			"This worker sent nothing and left it in place. Clear the boot override before installing again; the install's outcome is unknown"}
+		return unknown("the server has a boot override or HTTP boot URI pending that nothing records as this "+noun+"'s. It was left in place: clear the boot override before running the "+noun+" again", nil)
+	case settings.PowerState == "":
+		return unknown("the server's power state could not be read to show that nothing ran", nil)
+	case settings.PowerState != "Off":
+		return unknown("the server is not powered off (its power state is "+settings.PowerState+"), so an earlier site process may have booted it for this "+noun+" and nothing here can tell. Check what the server is running before running the "+noun+" again", nil)
 	}
-	return &custody.Refusal{Reason: custody.ReasonStale, Message: "the worker started too long after admission. The boot endpoint holds no window of this operation and the server has no boot override pending, so nothing is left to undo; this worker sent nothing"}
+	return &custody.Refusal{Reason: custody.ReasonStale, Message: "the worker started too long after admission. The boot endpoint holds no window of this operation, and the server is powered off with no boot override pending, so nothing is left to undo; this worker sent nothing"}
 }
 
 // adoptedWindow is the cause of a run that found its window already open.

@@ -261,7 +261,8 @@ func (k HTTPSBurnIn) RecoverWithin() time.Duration {
 // Recover ends a burn-in whose worker starts too long after admission, or
 // after the deadline: it looks for a window an earlier site process left,
 // undoes the run it finds and reports the outcome unknown. It refuses as
-// Stale only when the endpoint answers that it holds no window.
+// Stale only when the endpoint answers that it holds no window and the
+// server reads back powered off with nothing armed, as nothingRan describes.
 func (k HTTPSBurnIn) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
 		return lateStart(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")")
@@ -331,7 +332,8 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 		return nil, &site.Cause{Message: "the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in; its outcome is unknown"}
 	}
 	if late {
-		return nil, &custody.Refusal{Reason: custody.ReasonStale, Message: "the worker started too long after admission, and the boot endpoint holds no window of this operation to undo; this worker sent nothing"}
+		// No window is not proof that nothing ran: the server is read too.
+		return nil, nothingRan(ctx, work, burnInFlow.noun)
 	}
 	inspected, phase, mismatches, err := Commissioning{}.preflight(ctx, work, plan.spec)
 	if err != nil {

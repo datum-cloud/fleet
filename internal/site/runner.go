@@ -148,7 +148,9 @@ type StartBy interface {
 // Recover looks for what an earlier process left, undoes what it finds and
 // returns the failure to report. It never begins or resumes the operation.
 // It returns a *custody.Refusal only when it proved that nothing ran; any
-// other error reports the outcome as unknown. refused, when set, is why the
+// other error reports the outcome as unknown. The refusal is reported only
+// for a start within the deadline: past it the runner reports
+// DeadlineExceeded, which is unknown, whatever Recover returns. refused, when set, is why the
 // framework's checks could not prepare the server's connection; Connection
 // is then unset and Recover sends the server nothing.
 type Recoverer interface {
@@ -479,6 +481,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		}
 		var proven *custody.Refusal
 		switch {
+		case errors.As(err, &proven) && past:
+			// Past the deadline nothing ties what the server shows now to
+			// this operation: it may have run and finished long ago. The
+			// outcome stays unknown, whatever the recovery found.
+			return fail(ReasonDeadline, errDeadline.Error()+"; "+proven.Message, err)
 		case errors.As(err, &proven):
 			return fail(proven.Reason, proven.Message, err)
 		case err == nil:

@@ -254,11 +254,15 @@ says so in the operation's message.
   if it is on, and wait for the window to expire before commissioning
   again: at most 60 minutes after it opened.
 - **A late restart after the endpoint lost the window.** The endpoint and
-  the site both restarted, or the window's report time passed. The run ends
-  `Stale`, and the worker sends nothing. The image may still be running: it
-  powers the server off by itself no later than the plan's duration plus 15
-  minutes after it started. Check the server's power state after that time
-  and power it off if it is still on.
+  the site both restarted, or the window's report time passed. The worker
+  reads the server and sends nothing. A server that is powered on, has a
+  boot override pending or cannot be read ends the run `StepFailed` with
+  the outcome unknown: the image may still be running, and it powers the
+  server off by itself no later than the plan's duration plus 15 minutes
+  after it started. Check the server's power state after that time and
+  power it off if it is still on. The run ends `Stale` only when the server
+  is off with no override pending and the deadline has not passed; after
+  the deadline it ends `DeadlineExceeded`.
 
 - **An early restart that cannot reach the boot endpoint.** A site process
   that starts within 2 minutes of admission asks the endpoint once. If the

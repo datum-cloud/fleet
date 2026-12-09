@@ -912,7 +912,8 @@ func (k *recoveringKind) Recover(ctx context.Context, _ *Work, refused *custody.
 // too long after admission, or after the deadline, with no journal: the
 // site process may have restarted in the middle of the operation. The
 // runner never runs the kind and never refuses it unseen. It asks the kind
-// to recover, and reports nothing ran only when the kind proved it.
+// to recover, and reports nothing ran only when the kind proved it within
+// the deadline. Past the deadline the outcome stays DeadlineExceeded.
 func TestALateStartOfARecoverableKindIsRecoveredNotRun(t *testing.T) {
 	unknown := &Cause{Message: "an earlier site process may have begun it; the outcome is unknown"}
 	proven := &custody.Refusal{Reason: ReasonStale, Message: "nothing is left to undo"}
@@ -927,7 +928,7 @@ func TestALateStartOfARecoverableKindIsRecoveredNotRun(t *testing.T) {
 		{name: "late and proven", outcome: proven, reason: ReasonStale, message: proven.Message},
 		{name: "late and silent", reason: ReasonStep, message: "the worker started too long after admission and its recovery reported nothing; the outcome is unknown"},
 		{name: "past the deadline and unknown", outcome: unknown, pastDeadline: true, reason: ReasonDeadline, message: "the operation's deadline passed; " + unknown.Message},
-		{name: "past the deadline and proven", outcome: proven, pastDeadline: true, reason: ReasonStale, message: proven.Message},
+		{name: "past the deadline and proven", outcome: proven, pastDeadline: true, reason: ReasonDeadline, message: "the operation's deadline passed; " + proven.Message},
 		{name: "late and unreachable", outcome: unknown, noCredential: true, reason: ReasonStep, message: unknown.Message},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
