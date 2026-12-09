@@ -881,9 +881,12 @@ The webhook admits an update of capacity with a Device attached that changes
 only `spec.allocationPolicy`, `spec.cleaningPolicyRef`, the
 `fleet.datumapis.com/capacity-pool` label, `spec.locationRef`,
 `spec.reservedFor`, `spec.reservationReleasePolicy` and `spec.httpsInstall`.
-Every other change, including the Device, the expectations, the registration
-annotations and other labels, is denied. Planned capacity and the attach
-follow [their own rules](#what-may-change-and-when).
+It also admits the `fleet.datumapis.com/change-reason` annotation, beside any
+of those changes or alone: it describes the request for the activity record
+and grants nothing. Every other change, including the Device, the
+expectations, the registration annotations and other labels and annotations,
+is denied. Planned capacity and the attach follow
+[their own rules](#what-may-change-and-when).
 
 - While the capacity is `Disabled`, the first three fields change freely.
 - While it is `Enabled`, the only permitted change to them is to `Disabled`.
