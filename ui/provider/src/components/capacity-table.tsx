@@ -9,7 +9,7 @@ import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
-import { HEALTH_REASON_WORDS, OPERATION_WORDS, SERVER_LIST_WORDS } from '../../../shared/wording';
+import { HEALTH_REASON_WORDS, OPERATION_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
 import { useSearchDraft } from '../lib/use-search-draft';
 import type { CapacityRow } from '../types';
 import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
@@ -25,7 +25,8 @@ import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
 import './capacity.css';
-import { Pill, stageTone } from './fleet-ui';
+import { Pill, stageKeyTone, stageTone } from './fleet-ui';
+import { STAGE_LABEL } from '../lib/server-facets';
 import './server-list.css';
 
 /** The badge of a server no sale record names; its label is the Devices list's own. */
@@ -272,6 +273,15 @@ function NextStepCell({ row, wrap }: { row: ShownRow; wrap?: boolean }) {
   return <LinkButton as={Link} href={to} type="secondary" theme="outline" size="small" className={wrap ? 'h-auto whitespace-normal text-left' : undefined} data-testid="fleet-plugin-server-next">{next}</LinkButton>;
 }
 
+// The summary's stage; without a current summary, the stage the records imply, marked as such (as the Server page's ladder).
+function StageCell({ row }: { row: ShownRow }) {
+  const { verdict, state } = row;
+  if (verdict?.fromRecords && verdict.stage) {
+    return <span className="inline-flex flex-col gap-0.5"><Pill tone={stageKeyTone(verdict.stage)} testId="fleet-plugin-capacity-stage">{STAGE_LABEL[verdict.stage]}</Pill><Text size="xs" textColor="muted">{SERVER_PAGE.records.hint}</Text></span>;
+  }
+  return state.stage ? <Pill tone={stageTone(state.stage)} testId="fleet-plugin-capacity-stage">{state.stageLabel}</Pill> : <Text data-testid="fleet-plugin-capacity-stage">{state.stageLabel}</Text>;
+}
+
 // Who is using it: the reservation's project (with its marks and fix), and the bound Machine under it.
 function CustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; onResult?: (result: string) => void; onCreateMachine?: CreateMachine }) {
   const { slug } = useParams();
@@ -295,7 +305,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
     header: SERVER_LIST_WORDS.server,
     cell: ({ row }) => <ServerCell row={row.original} actions={actionsOf(row.original)} />,
   },
-  { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => (row.original.state.stage ? <Pill tone={stageTone(row.original.state.stage)} testId="fleet-plugin-capacity-stage">{row.original.state.stageLabel}</Pill> : <Text data-testid="fleet-plugin-capacity-stage">{row.original.state.stageLabel}</Text>) },
+  { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <StageCell row={row.original} /> },
   { id: 'state', size: 150, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
   { id: 'operation', size: 110, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <Muted>{OPERATION_WORDS[row.original.verdict?.operation ?? 'none']}</Muted> },
   { id: 'reservedFor', size: 200, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },

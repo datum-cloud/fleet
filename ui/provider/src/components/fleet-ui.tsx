@@ -31,11 +31,12 @@ const CHIP = 'h-5 rounded-sm px-1.5 py-0 text-xs font-medium whitespace-nowrap';
 // Tones the shared StatusBadge carries in staff-portal's own colours.
 const STATUS_TONE = { ok: 'success', attention: 'warning', fault: 'danger', unknown: 'muted' } as const;
 // Info and in use use datum-ui's colour tokens.
-const TONE_CLASS: Record<'info' | 'inUse', string> = { info: 'border-transparent bg-info-100 text-info-500', inUse: 'border-transparent bg-muted text-foreground' };
+const TONE_CLASS: Record<'info' | 'inUse', string> = { info: '', inUse: 'border-transparent bg-muted text-foreground' };
 
 /** One state word, uppercase and compact: a stage, a health, a component's state, a result. */
 export function Pill({ tone, children, testId }: { tone: Tone; children: ReactNode; testId?: string }) {
-  if (tone === 'info' || tone === 'inUse') return <Badge theme="light" data-tone={tone} data-testid={testId} className={`inline-flex w-fit items-center ${PILL} ${TONE_CLASS[tone]}`}>{children}</Badge>;
+  // Info is datum-ui's own light info badge; in use is navy on grey.
+  if (tone === 'info' || tone === 'inUse') return <Badge type={tone === 'info' ? 'info' : undefined} theme="light" data-tone={tone} data-testid={testId} className={`inline-flex w-fit items-center ${PILL} ${TONE_CLASS[tone]}`}>{children}</Badge>;
   return <span data-testid={testId}><StatusBadge type={STATUS_TONE[tone]}>{children}</StatusBadge></span>;
 }
 
@@ -53,7 +54,7 @@ const CHIP_TYPE: Record<Tone, { type: 'tertiary' | 'warning' | 'danger' | 'info'
   ok: { type: 'tertiary', theme: 'light', className: 'fleet-lime' },
   attention: { type: 'warning', theme: 'light', className: 'border-amber-200 bg-amber-100 text-amber-800' },
   fault: { type: 'danger', theme: 'light' },
-  info: { type: 'info', theme: 'light', className: 'bg-info-100 text-info-500' },
+  info: { type: 'info', theme: 'light' },
   inUse: { type: 'muted', theme: 'light', className: 'bg-muted text-foreground' },
   unknown: { type: 'muted', theme: 'light' },
 };
@@ -70,9 +71,9 @@ export function CountChip({ item }: { item: Count }) {
 }
 
 /** A row of count chips. Zero counts are left out unless `keepZero` names them. */
-export function CountChipGroup({ items, keepZero = [] }: { items: Count[]; keepZero?: string[] }) {
+export function CountChipGroup({ items, keepZero = [], nowrap = false }: { items: Count[]; keepZero?: string[]; nowrap?: boolean }) {
   const shown = items.filter((item) => item.count > 0 || keepZero.includes(item.key));
-  return <span className="inline-flex flex-wrap items-center gap-1">{shown.map((item) => <CountChip key={item.key} item={item} />)}</span>;
+  return <span className={`inline-flex items-center gap-1 ${nowrap ? '' : 'flex-wrap'}`}>{shown.map((item) => <CountChip key={item.key} item={item} />)}</span>;
 }
 
 /** A panel: a card with a 40 px head strip (title, count, then a hint or actions on the right). */
@@ -122,6 +123,9 @@ export function Future({ children }: { children: ReactNode }) {
 
 /** A stage's pill colour: Offered is lime, In use navy on grey, Releasing info blue, the rest grey. */
 export const stageTone = (stage?: ServerStage): Tone => (stage === 'Offered' ? 'ok' : stage === 'InUse' ? 'inUse' : stage === 'Releasing' ? 'info' : 'unknown');
+
+/** The same colours by the shared wording's stage keys. */
+export const stageKeyTone = (stage?: string): Tone => (stage === 'offered' ? 'ok' : stage === 'in-use' ? 'inUse' : stage === 'releasing' ? 'info' : 'unknown');
 
 /** A health's pill colour. Unknown is grey, never red. */
 export const healthTone = (health: ServerHealth): Tone => (health === 'OK' ? 'ok' : health === 'NeedsAction' ? 'attention' : 'unknown');

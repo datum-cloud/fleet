@@ -22,14 +22,19 @@ import { joinServers } from '../lib/server-list';
 import { indexServerStatuses, missingFrom, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, type MissingSummary, type RawServerStatus } from '../lib/server-status';
 import { applyServerQuery, FACET_KEYS, facetOptions, facetValues, groupServers, readServerQuery, serverVerdict, viewCounts, writeServerQuery, type FacetValue, type ServerQuery } from '../lib/server-facets';
 import { useServerPlacement } from '../lib/server-placement';
+import { recordView } from '../lib/server-page';
 import type { Device } from '../../../shared/fleet-api';
-import { SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
+import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { useCallback, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
+import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
+import { FleetOverview, type OverviewRows, type OverviewView } from '../components/fleet-overview';
 
 // Filters other pages link here with, and the search box. Facets, the view and grouping are the rest of the address (server-facets.ts).
 const FILTER_KEYS = ['q', 'project', 'pool', 'server'] as const;
+/** Every parameter that belongs to All servers: an address with one opens that tab. */
+const LIST_KEYS: string[] = [...FILTER_KEYS, 'namespace', 'view', 'group', ...FACET_KEYS];
 
 export default function CapacityList() {
   const { data: all, isLoading, error, refetch } = useMachineCapacities();
@@ -163,6 +168,41 @@ export default function CapacityList() {
   };
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace || activeFacets > 0;
 
+  // Overview is the first tab (decision D14). An address that names a list filter, a view or a grouping opens All servers.
+  const { pathname } = useLocation();
+  const tab: 'overview' | 'all' = params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
+  const overviewView: OverviewView = params.get('overview') === 'table' ? 'table' : 'cards';
+  const overviewRows: OverviewRows = (['facility', 'model', 'offering'] as const).find((key) => key === params.get('by')) ?? 'facility';
+  // Other parameters (the preview's fixture choice, for one) ride along on every link.
+  const carried = useCallback(() => {
+    const next = new URLSearchParams(params);
+    for (const key of [...LIST_KEYS, 'tab', 'overview', 'by']) next.delete(key);
+    return next;
+  }, [params]);
+  const tabHref = useCallback((to: 'overview' | 'all') => {
+    const next = carried();
+    if (to === 'all') next.set('tab', 'all');
+    const query = next.toString();
+    return query ? `${pathname}?${query}` : pathname;
+  }, [carried, pathname]);
+  const listHref = useCallback((facets: ServerQuery['facets'], group: ServerQuery['group'] = 'none') => {
+    const next = carried();
+    next.set('tab', 'all');
+    return `${pathname}?${writeServerQuery(next, { view: 'all', facets, group })}`;
+  }, [carried, pathname]);
+  const overviewHref = useCallback((change: { view?: OverviewView; rows?: OverviewRows }) => {
+    const next = new URLSearchParams(params);
+    const view = change.view ?? overviewView;
+    const by = change.rows ?? overviewRows;
+    if (view === 'table') next.set('overview', 'table'); else next.delete('overview');
+    if (view === 'table' && by !== 'facility') next.set('by', by); else next.delete('by');
+    const query = next.toString();
+    return query ? `${pathname}?${query}` : pathname;
+  }, [params, pathname, overviewView, overviewRows]);
+  const overviewItems = useMemo(() => rows?.flatMap((row) => (row.verdict && row.facets ? [{ verdict: row.verdict, values: row.facets, placement: row.placement }] : [])) ?? [], [rows]);
+  const fromRecords = overviewItems.some((item) => item.verdict.fromRecords);
+  const updated = summaries.dataUpdatedAt > 0 ? SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt)) : undefined;
+
   return (
     <FleetPage title="Servers" testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} />}>
       {isLoading && <LoadingState />}
@@ -194,7 +234,20 @@ export default function CapacityList() {
         </Alert>
       )}
 
-      {!isLoading && !error && rows && rows.length > 0 && shown && facetLists && counts && (
+      {!isLoading && !error && rows && rows.length > 0 && (
+        <Tabs value={tab} activationMode="manual">
+          <TabsList aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
+            <TabsLinkTrigger value="overview" href={tabHref('overview')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.overview}</TabsLinkTrigger>
+            <TabsLinkTrigger value="all" href={tabHref('all')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.all}</TabsLinkTrigger>
+          </TabsList>
+        </Tabs>
+      )}
+
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && (
+        <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} overviewHref={overviewHref} view={overviewView} rows={overviewRows} updated={updated} fromRecords={fromRecords} />
+      )}
+
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (
         <div className="flex flex-col gap-4">
           <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />
           <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
@@ -309,9 +362,11 @@ function withFacets(
   offerings: MachineOffering[] | undefined,
   projectLabel: (project: string) => string
 ): CapacityTableRow {
-  const verdict = serverVerdict(row);
+  // While the summary is not current, the records the Server page falls back to give the stage and holder.
+  const records = recordView(device ?? { metadata: { name: row.name }, spec: { claimRef: { name: '' }, identity: { model: '' } } } as Device, row.saleRecord === false ? undefined : row);
+  const verdict = serverVerdict({ state: row.state, records });
   const placement = placementOf(device);
   const customer = row.machineProject ?? row.reservedFor;
   const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label].filter(Boolean).join(' ');
-  return { ...row, verdict, placement, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), ...(row.saleRecord === false && { saleRecord: false as const }) }) };
+  return { ...row, verdict, placement, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }) }) };
 }

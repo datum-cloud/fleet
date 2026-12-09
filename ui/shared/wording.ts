@@ -353,7 +353,7 @@ export const OPERATION_WORDS = {
 export type OperationKey = keyof typeof OPERATION_WORDS;
 
 /** The facets in the sidebar, in order, with their headings. */
-export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'facility' | 'model' | 'offering' | 'held' | 'customer';
+export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
 
 export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
   stage: 'Stage',
@@ -364,16 +364,105 @@ export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
   offering: 'Offering',
   held: 'Held by',
   customer: 'Customer',
+  capacity: 'Capacity',
+  operation: 'Running now',
 };
+
+/**
+ * What a server adds to capacity (proposal §3a): Free and Reserved are
+ * Offered; Not ready is Received through Qualified, plus Releasing, so staff
+ * see what is coming.
+ */
+export type CapacityKey = 'free' | 'reserved' | 'in-use' | 'not-ready' | 'retired';
+export const CAPACITY_WORDS: Record<CapacityKey, string> = {
+  free: 'Free',
+  reserved: 'Reserved',
+  'in-use': 'In use',
+  'not-ready': 'Not ready',
+  retired: 'Retired',
+};
+export const CAPACITY_ORDER: readonly CapacityKey[] = ['free', 'reserved', 'in-use', 'not-ready', 'retired'];
 
 /** What a facet value reads when the server has none. */
 export const FACET_NONE_WORDS: Partial<Record<ServerFacetKey, string>> = {
+  capacity: 'No sale stage',
   stage: 'No summary',
   facility: 'No placement',
   model: 'No model',
   offering: 'No offering',
   customer: 'No customer',
 };
+
+/** Servers › Overview (proposal §3a, slice P2). */
+export const FLEET_OVERVIEW_WORDS = {
+  tabs: { label: 'Servers', overview: 'Overview', all: 'All servers' },
+  totals: 'Fleet totals',
+  servers: 'Servers',
+  inUse: 'In use',
+  free: 'Free',
+  needsAction: 'Needs action',
+  unknown: 'Unknown',
+  running: 'Running',
+  retired: 'Retired',
+  attention: 'Needs attention',
+  attentionHint: 'Each row opens All servers filtered to that reason',
+  reason: 'Reason',
+  sites: 'Sites',
+  nextStep: 'Next step',
+  nothingNeeds: 'Nothing needs attention.',
+  lifecycle: 'Lifecycle',
+  lifecycleHint: (servers: string) => `${servers} · each stage opens All servers at that stage`,
+  health: 'Health',
+  unknownNote: 'Unknown is never counted as failed',
+  capacity: 'Capacity by site',
+  view: 'View',
+  cards: 'Cards',
+  table: 'Table',
+  by: 'Rows',
+  bySite: 'Site',
+  byModel: 'Hardware model',
+  byOffering: 'Offering',
+  total: 'Total',
+  sold: 'Sold',
+  rated: 'Rated power',
+  measured: 'Measured draw',
+  capacityNote: 'Not ready = Received through Qualified, plus Releasing: what is coming. Rated = recorded feed supply at the 80% continuous limit. Each number opens All servers with that filter.',
+  runningNow: 'Running now',
+  runningHint: 'Operations Fleet records as holding a server',
+  nothingRunning: 'Nothing is running.',
+  bulkFuture: 'Bulk requests · needs the task queue (slice 19)',
+  // A facility card (proposal §3a, "Facility cards").
+  card: {
+    healthPill: (count: number) => `${count.toLocaleString('en-US')} need action`,
+    ok: 'OK',
+    unknown: 'Unknown',
+    address: 'Street address · needs RF5',
+    pue: 'PUE · colo meter',
+    power: 'Power',
+    rated: (kw: string) => `Rated ${kw} cont.`,
+    feeds: (count: number) => `${count} ${count === 1 ? 'feed' : 'feeds'}`,
+    ratingMissing: 'Rating not recorded',
+    noFeeds: 'No feeds recorded',
+    draw: 'Draw · needs RF1',
+    servers: 'Servers',
+    health: 'Health',
+    racks: 'Racks',
+    withServers: 'with servers',
+    noServers: 'none in records',
+    devices: 'Devices',
+    devicesFuture: 'By role · needs fleet#425',
+    network: 'PDUs, switches',
+    networkFuture: 'Counts · fleet#425 · state RF1, RF4',
+    bandwidth: 'Bandwidth',
+    bandwidthFuture: 'In / Out · needs RF4',
+    running: 'Running now',
+    allServers: 'All servers »',
+    elevations: 'Elevations',
+    feedsLink: 'Power feeds',
+  },
+  noPlacement: 'No placement recorded',
+  fromRecords: 'Stages come from records until Fleet’s server summary is current; health reads Unknown.',
+} as const;
 
 /** Group by: the choices above the table. */
 export type ServerGroupKey = 'none' | 'facility' | 'rack' | 'stage' | 'offering' | 'customer';

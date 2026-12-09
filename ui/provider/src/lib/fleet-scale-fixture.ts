@@ -169,6 +169,12 @@ function build(): FleetScaleFixture {
   const physical: PhysicalRecord[] = [
     ...SITES.map((site): PhysicalRecord => ({ kind: 'Site', metadata: meta(site.name), spec: { displayName: site.displayName, code: site.code, facilityRefs: FACILITIES.filter((f) => f.site === site.name).map((f) => ({ name: f.name })) } })),
     ...FACILITIES.map((facility): PhysicalRecord => ({ kind: 'Facility', metadata: meta(facility.name), spec: { displayName: facility.code, code: facility.code, locationRef: { name: facility.location } } })),
+    // Two feeds per four racks; DFW4's supply ratings are not recorded, so its card says so rather than showing 0.
+    ...FACILITIES.flatMap((facility) => Array.from({ length: Math.ceil(facility.servers / PER_RACK / 2) }, (_, index): PhysicalRecord => ({
+      kind: 'PowerFeed',
+      metadata: meta(`${facility.name}-feed-${pad(index + 1)}`),
+      spec: { displayName: `${facility.code} feed ${index + 1}`, facilityRef: { name: facility.name }, ...(facility.code !== 'DFW4' && { supply: { type: 'AC', phase: 'three', voltageV: 415, currentA: 32 } }) },
+    }))),
     ...Object.entries(MODELS).map(([name, model]): PhysicalRecord => ({ kind: 'DeviceType', metadata: meta(name), spec: { displayName: model.displayName, model: model.model, manufacturerRef: { name: 'example-maker' } } })),
   ];
   const devices: Device[] = [];

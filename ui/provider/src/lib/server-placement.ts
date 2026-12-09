@@ -9,10 +9,11 @@ import { useMemo } from 'react';
 import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetScale } from './api';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { feedCapacity } from './power-capacity';
 
 const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 
-const PLURALS = { Site: 'sites', Facility: 'facilities', Rack: 'racks', DeviceType: 'devicetypes' } as const;
+const PLURALS = { Site: 'sites', Facility: 'facilities', Rack: 'racks', DeviceType: 'devicetypes', PowerFeed: 'powerfeeds' } as const;
 
 export async function placementRecords(): Promise<{ records: PhysicalRecord[]; failed: boolean }> {
   if (USE_FIXTURES) {
@@ -29,6 +30,45 @@ export interface NamedPart {
   name: string;
   /** What staff read. */
   label: string;
+  /** A facility's display name, beside its code. */
+  title?: string;
+}
+
+/** One facility as the Fleet overview's card reads it: its site, racks and recorded power feeds. */
+export interface FacilitySummary {
+  name: string;
+  code: string;
+  title?: string;
+  site?: NamedPart;
+  racks: string[];
+  feeds: number;
+  /** Feeds whose supply rating is incomplete: they add nothing to the rated total. */
+  unrated: number;
+  /** The sum of the rated feeds at the 80% continuous limit, in VA. */
+  continuousVA: number;
+}
+
+export function facilitySummaries(records: PhysicalRecord[] = []): Map<string, FacilitySummary> {
+  const out = new Map<string, FacilitySummary>();
+  const site = new Map<string, NamedPart>();
+  for (const record of records.filter((r) => r.kind === 'Site')) for (const ref of record.spec.facilityRefs ?? []) site.set(ref.name, { name: record.metadata.name, label: codeOf(record) });
+  for (const record of records.filter((r) => r.kind === 'Facility')) {
+    const name = record.metadata.name;
+    out.set(name, { name, code: codeOf(record), ...(record.spec.displayName && { title: record.spec.displayName }), ...(site.get(name) && { site: site.get(name) }), racks: [], feeds: 0, unrated: 0, continuousVA: 0 });
+  }
+  for (const record of records) {
+    const facility = record.spec.facilityRef?.name;
+    const entry = facility ? out.get(facility) : undefined;
+    if (!entry) continue;
+    if (record.kind === 'Rack') entry.racks.push(record.metadata.name);
+    if (record.kind === 'PowerFeed') {
+      entry.feeds++;
+      const capacity = feedCapacity(record.spec.supply);
+      if (capacity.continuousVA === undefined) entry.unrated++;
+      else entry.continuousVA += capacity.continuousVA;
+    }
+  }
+  return out;
 }
 
 export interface ServerPlacement {
@@ -62,7 +102,7 @@ export function placementIndex(records: PhysicalRecord[] = []): (device?: Device
     const modelName = typeName ?? device.spec.identity.model;
     return {
       ...(siteRecord && { site: { name: siteRecord.metadata.name, label: codeOf(siteRecord) } }),
-      ...(facilityName && { facility: { name: facilityName, label: facilityRecord ? codeOf(facilityRecord) : facilityName } }),
+      ...(facilityName && { facility: { name: facilityName, label: facilityRecord ? codeOf(facilityRecord) : facilityName, ...(facilityRecord?.spec.displayName && { title: facilityRecord.spec.displayName }) } }),
       ...(placed?.rackRef && { rack: { name: placed.rackRef.name, label: (rackRecord?.spec.displayName ?? placed.rackRef.name).replace(/^Rack /, '') } }),
       ...(placed?.position !== undefined && { position: placed.position }),
       ...(modelName && { model: { name: modelName, label: typeRecord?.spec.displayName ?? device.spec.identity.model ?? modelName } }),
@@ -71,7 +111,7 @@ export function placementIndex(records: PhysicalRecord[] = []): (device?: Device
 }
 
 /** The placement records, read once; `failed` says some could not be read. */
-export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device) => ServerPlacement; failed: boolean } {
+export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device) => ServerPlacement; facilities: Map<string, FacilitySummary>; failed: boolean } {
   const read = useQuery({
     queryKey: [PLUGIN_ID, 'server-placement', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
     queryFn: placementRecords,
@@ -81,5 +121,6 @@ export function useServerPlacement(enabled: boolean): { placementOf: (device?: D
     retry: false,
   });
   const placementOf = useMemo(() => placementIndex(read.data?.records), [read.data]);
-  return { placementOf, failed: read.isError || !!read.data?.failed };
+  const facilities = useMemo(() => facilitySummaries(read.data?.records), [read.data]);
+  return { placementOf, facilities, failed: read.isError || !!read.data?.failed };
 }

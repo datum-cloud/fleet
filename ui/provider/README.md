@@ -233,6 +233,27 @@ Machine reads **In use**; API phase names stay in popovers.
   Reserved and running info blue, In use navy on grey, Unknown grey. Lime is
   datum-ui's `--card-tertiary` token, which no datum-ui class uses yet, so
   `fleet-ui.css` carries that one rule.
+- **Servers › Overview** (slice P2; decision D14) is the first tab of Servers,
+  beside **All servers**. An address that names a list filter, a view or a
+  grouping (or `tab=all`) opens All servers; a bare one opens Overview. It
+  shows fleet totals, a Needs attention queue grouped by reason with its
+  sites and next step, the lifecycle as a proportional stage bar with a
+  health row, capacity by site as facility cards (or, with `overview=table`,
+  a table by site, hardware model or offering, `by=model|offering`), and
+  what is running now. Every number is a link to All servers with a facet
+  filter, and each count is worked out by that same filter
+  (`applyServerQuery`), so the link always opens exactly that many rows; the
+  fleet-scale page test follows every link to check it. Two facets serve it:
+  **Capacity** (Free, Reserved, In use, Not ready, Retired; Not ready is
+  Received through Qualified plus Releasing) and **Running now** (the
+  operation holding a server). A facility card reads the facility's site,
+  racks and recorded power feeds, with rated power at the 80% continuous
+  limit; a facility whose feeds carry no rating says "Rating not recorded",
+  never 0. Address, PUE, measured draw, bandwidth and device counts by role
+  are dashed placeholders naming the slice they wait for. Without a current
+  server summary, stages and holders come from the same records the Server
+  page falls back to (`recordView`), marked "from records"; health stays
+  Unknown.
 - **Servers at fleet scale** (asset-clarity slice P1). A sidebar of facets
   with counts sits beside the table: Stage (with **No sale record** for a
   server Device nobody registered), Health, Reason, Site › Facility, Hardware

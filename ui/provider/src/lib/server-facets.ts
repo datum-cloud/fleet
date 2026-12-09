@@ -11,6 +11,10 @@ import {
   HELD_BY_ORDER,
   HOLDER_WORDS,
   SERVER_GROUP_WORDS,
+  CAPACITY_ORDER,
+  CAPACITY_WORDS,
+  OPERATION_WORDS,
+  type CapacityKey,
   SERVER_LIST_WORDS,
   STAGES,
   type HealthKey,
@@ -38,11 +42,15 @@ export interface ServerVerdict {
   heldBy: HolderKey;
   /** A running operation, when one holds the server. */
   operation?: OperationKey;
+  /** The stage and holder come from the records, because no current summary exists. */
+  fromRecords?: boolean;
 }
 
 /** What serverVerdict reads from a Servers row: Fleet's summary as the page shows it (serverState). */
 export interface VerdictInput {
-  state: Pick<ServerStateView, 'stage' | 'health' | 'next' | 'heldBy' | 'allocationPhase' | 'operationKind' | 'reasonCode'>;
+  state: Pick<ServerStateView, 'stage' | 'health' | 'next' | 'heldBy' | 'allocationPhase' | 'operationKind' | 'reasonCode'> & { current?: boolean };
+  /** What the records imply (recordView in server-page.ts), used while the summary is not current. */
+  records?: { stage: ServerStage; holder?: HolderKey };
 }
 
 const STAGE_KEY: Record<ServerStage, StageKey> = {
@@ -67,8 +75,18 @@ function operationOf(state: VerdictInput['state']): OperationKey | undefined {
  * here derives a verdict; it only names the summary's values by the shared
  * wording keys.
  */
-export function serverVerdict({ state }: VerdictInput): ServerVerdict {
+export function serverVerdict({ state, records }: VerdictInput): ServerVerdict {
   const operation = operationOf(state);
+  // Without a current summary the stage and holder come from the records, as on the Server page; health stays the summary's (Unknown).
+  if (state.current === false && records) {
+    return {
+      stage: STAGE_KEY[records.stage],
+      health: HEALTH_KEY[state.health] ?? 'unknown',
+      ...(state.reasonCode && { reason: state.reasonCode }),
+      heldBy: records.holder ?? 'None',
+      fromRecords: true,
+    };
+  }
   return {
     ...(state.stage && { stage: STAGE_KEY[state.stage] }),
     health: HEALTH_KEY[state.health] ?? 'unknown',
@@ -103,6 +121,19 @@ export interface FacetContext {
   customerProject?: string;
   /** False for a server Device with no sale record: its Stage facet value is NO_SALE_RECORD, as the Devices list names it. */
   saleRecord?: false;
+  /** Reserved for a project: an offered server then counts as Reserved, not Free. */
+  reserved?: boolean;
+}
+
+/** What a server adds to capacity (CAPACITY_WORDS). */
+export function capacityOf(verdict: Pick<ServerVerdict, 'stage'>, reserved = false): CapacityKey | undefined {
+  switch (verdict.stage) {
+    case 'offered': return reserved ? 'reserved' : 'free';
+    case 'in-use': return 'in-use';
+    case 'retired': return 'retired';
+    case undefined: return undefined;
+    default: return 'not-ready';
+  }
 }
 
 /** The Stage facet's value for a server with no sale record. */
@@ -123,12 +154,14 @@ export function facetValues(verdict: ServerVerdict, context: FacetContext): Face
     offering: context.offering,
     held: { key: verdict.heldBy, label: HOLDER_WORDS[verdict.heldBy]?.staff ?? verdict.heldBy },
     customer: organization ? { key: organization, label: organization } : undefined,
+    capacity: (() => { const key = context.saleRecord === false ? undefined : capacityOf(verdict, context.reserved); return key ? { key, label: CAPACITY_WORDS[key] } : undefined; })(),
+    operation: verdict.operation ? { key: verdict.operation, label: OPERATION_WORDS[verdict.operation] } : undefined,
   };
 }
 
 // ---- The address: view, facets, grouping ----
 
-export const FACET_KEYS: ServerFacetKey[] = ['stage', 'health', 'reason', 'facility', 'model', 'offering', 'held', 'customer'];
+export const FACET_KEYS: ServerFacetKey[] = ['stage', 'health', 'reason', 'capacity', 'facility', 'model', 'offering', 'held', 'customer', 'operation'];
 export const VIEW_KEYS: ServerViewKey[] = ['all', 'needs-attention', 'for-sale', 'in-use', 'retiring'];
 export const GROUP_KEYS: ServerGroupKey[] = ['none', 'facility', 'rack', 'stage', 'offering', 'customer'];
 
@@ -212,16 +245,16 @@ export function facetOptions(items: Faceted[], query: ServerQuery, facet: Server
   for (const item of items) {
     if (!inView(query.view, item.verdict) || !inFacets(item.values, query.facets, facet)) continue;
     const value = item.values[facet];
-    // A healthy server has no reason; it is not a "none" choice under Reason.
-    if (!value && facet === 'reason') continue;
+    // A healthy server has no reason, and an idle one no operation: neither is a "none" choice.
+    if (!value && (facet === 'reason' || facet === 'operation')) continue;
     const key = valueKey(value);
     const entry = counts.get(key) ?? { label: value?.label ?? FACET_NONE_WORDS[facet] ?? '—', count: 0 };
     entry.count++;
     counts.set(key, entry);
   }
-  const fixed = facet === 'stage' ? STAGES.map((s) => s.key) : facet === 'health' ? HEALTH_ORDER : facet === 'held' ? [...HELD_BY_ORDER] : undefined;
+  const fixed = facet === 'stage' ? STAGES.map((s) => s.key) : facet === 'health' ? HEALTH_ORDER : facet === 'held' ? [...HELD_BY_ORDER] : facet === 'capacity' ? [...CAPACITY_ORDER] : undefined;
   if (fixed) {
-    const labels: Record<string, string> = facet === 'stage' ? STAGE_LABEL : facet === 'health' ? Object.fromEntries(HEALTH_ORDER.map((h) => [h, HEALTH_WORDS[h].staff])) : Object.fromEntries(HELD_BY_ORDER.map((h) => [h, HOLDER_WORDS[h].staff]));
+    const labels: Record<string, string> = facet === 'stage' ? STAGE_LABEL : facet === 'health' ? Object.fromEntries(HEALTH_ORDER.map((h) => [h, HEALTH_WORDS[h].staff])) : facet === 'capacity' ? CAPACITY_WORDS : Object.fromEntries(HELD_BY_ORDER.map((h) => [h, HOLDER_WORDS[h].staff]));
     const extra = (key: string, label: string) => (facet === 'stage' && (counts.has(key) || selected.has(key)) ? [{ key, label, count: counts.get(key)?.count ?? 0, selected: selected.has(key) }] : []);
     const none = [...extra(NO_SALE_RECORD, SERVER_LIST_WORDS.noSaleRecord), ...extra(NONE_KEY, FACET_NONE_WORDS.stage ?? '—')];
     return [

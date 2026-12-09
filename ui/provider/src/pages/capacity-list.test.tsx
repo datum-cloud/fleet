@@ -14,6 +14,7 @@ import { createMemoryRouter, MemoryRouter, Outlet, Route, RouterProvider, Routes
 import { SEARCH_DELAY_MS } from '../lib/use-search-draft';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chooseValue, openSelect, selectOptions } from '../test/field-select';
+import { SERVER_PAGE } from '../../../shared/wording';
 
 /** The release choice's switch: on takes the server back when the reservation ends. */
 const TAKE_BACK_SWITCH = 'Take the server back when the reservation ends';
@@ -106,7 +107,15 @@ function mockResult(result: { data?: unknown; isLoading?: boolean; error?: unkno
   } as never);
 }
 
+/** The All servers tab: Servers opens on Overview, so the list's tests ask for the list. */
+function allServers(entry: string): string {
+  const url = new URL(entry, 'http://host.invalid');
+  if (!url.searchParams.has('tab')) url.searchParams.set('tab', 'all');
+  return `${url.pathname}?${url.searchParams}`;
+}
+
 function renderPage(entry = '/plugins/metal-datumapis-com') {
+  entry = allServers(entry);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -152,11 +161,10 @@ describe('CapacityList', () => {
     expect(within(row).getByRole('button', { name: 'Register server' })).toBeDisabled();
   });
 
-  it('draws no page tabs or More menu: the host rail is the navigation, and the only tabs are the built-in views', () => {
+  it('draws no More menu: the host rail is the navigation; its tabs are Overview / All servers and the built-in views', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.getAllByRole('tablist')).toHaveLength(1);
-    expect(screen.getByRole('tablist')).toHaveAccessibleName('Server views');
+    expect(screen.getAllByRole('tablist').map((list) => list.getAttribute('aria-label'))).toEqual(['Servers', 'Server views']);
     expect(screen.queryByTestId('fleet-plugin-more')).toBeNull();
   });
 
@@ -275,7 +283,8 @@ describe('CapacityList', () => {
     expect(health('central1-baremetal-01')).toHaveAttribute('aria-label', 'Unknown: Fleet last summarised this server 10 min ago, so its state now is not known.');
     expect(within(row(table, 'central1-baremetal-01')).getByTestId('fleet-plugin-capacity-stage')).toHaveTextContent('Offered');
     expect(health('central1-baremetal-02')).toHaveAttribute('aria-label', 'Unknown: Fleet has not written a summary for this server yet.');
-    expect(within(row(table, 'central1-baremetal-02')).getByTestId('fleet-plugin-capacity-stage')).toHaveTextContent('—');
+    // With no summary, the stage is the one its records imply, and says so; health stays Unknown.
+    expect(within(row(table, 'central1-baremetal-02')).getByText(SERVER_PAGE.records.hint)).toBeInTheDocument();
   });
 
   it('turns a summary Unknown once it ages, even when the polled data does not change', () => {
@@ -306,7 +315,9 @@ describe('CapacityList', () => {
   it('speaks of Servers, Projects and Pools in its own text, never capacity or Bound', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-capacity-list').textContent).not.toMatch(/\bBound\b|capacity|Class\b/i);
+    // "Capacity" is the staff word for a count of servers (proposal §2): the facet that counts Free, Reserved, In use and Not ready. A server is never "capacity".
+    const text = (screen.getByTestId('fleet-plugin-capacity-list').textContent ?? '').replace(/Capacity(?=Free|Reserved|In use|Not ready|Retired)/g, '');
+    expect(text).not.toMatch(/\bBound\b|capacity|Class\b/i);
     expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
   });
 
@@ -2258,7 +2269,7 @@ describe('CapacityList names', () => {
     });
     const router = createMemoryRouter(
       [{ id: 'host', path: '/', loader, element: <Outlet />, children: [{ path: 'plugins/:slug', element: <CapacityList /> }] }],
-      { initialEntries: ['/plugins/metal-datumapis-com'] }
+      { initialEntries: [allServers('/plugins/metal-datumapis-com')] }
     );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
@@ -2348,7 +2359,8 @@ describe('CapacityList names', () => {
     // The address holds no search yet; the typed text is still waiting for the pause.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'Example' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
-    await waitFor(() => expect(host.router.state.location.search).toBe(''));
+    // Clear filters keeps the tab: the list stays open, with no filter.
+    await waitFor(() => expect(host.router.state.location.search).toBe('?tab=all'));
     expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
     await new Promise((resolve) => setTimeout(resolve, SEARCH_DELAY_MS + 50));
     expect(host.query()).toBeNull();
