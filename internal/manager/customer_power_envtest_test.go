@@ -25,6 +25,7 @@ import (
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
+	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/site"
@@ -435,6 +436,69 @@ func TestCustomerPower(t *testing.T) {
 		e.discover(p.device)
 		if observed := p.project(); observed != "On" {
 			t.Fatalf("observed power after discovery read it again = %q", observed)
+		}
+	})
+
+	t.Run("the projector requests the Machine's power in the event that projects it", func(t *testing.T) {
+		operations := func(p *powered) []string {
+			t.Helper()
+			var list ops.DevicePowerOperationList
+			if err := e.admin.List(e.ctx, &list, client.InNamespace(namespace)); err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, operation := range list.Items {
+				if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == p.allocation.Name {
+					names = append(names, operation.Name)
+				}
+			}
+			return names
+		}
+		event := func(p *powered, requests *allocation.Allocator) {
+			t.Helper()
+			project := controller.ProjectIdentity{AuthorityID: "authority-example", RouteName: p.owner.Consumer.Name, UID: p.owner.ConsumerUID}
+			request := ProjectRequest{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: p.machine.Namespace, Name: p.machine.Name, UID: p.machine.UID}
+			projector := PowerProjector{Client: e.admin, Project: project, Provider: e.admin, Namespace: namespace, Requests: requests}
+			if outcome := projector.ReconcileEvent(e.ctx, request); outcome.RetryError != nil {
+				t.Fatal(outcome.RetryError)
+			}
+		}
+		// A projector with no allocator only projects.
+		p := e.allocateWithPower(41, "On")
+		event(p, nil)
+		if names := operations(p); len(names) != 0 {
+			t.Fatalf("a projector with no allocator created %v", names)
+		}
+		// One event reads the server off, reports it, and asks for On.
+		p.machine.Status.Power = nil
+		if err := e.admin.Status().Update(e.ctx, p.machine); err != nil {
+			t.Fatal(err)
+		}
+		event(p, e.allocator)
+		want := custody.PowerName(p.allocation.Name, p.machine.Generation)
+		if names := operations(p); len(names) != 1 || names[0] != want {
+			t.Fatalf("operations = %v, want %s", names, want)
+		}
+		operation := &ops.DevicePowerOperation{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: want}}
+		if phase := e.ended(operation); phase != ops.PhaseSucceeded || operation.Spec.Action != ops.PowerOn {
+			t.Fatalf("power %s ended %s: %s", operation.Spec.Action, phase, operation.Status.Message)
+		}
+		// The event that reports the proven state asks for nothing more.
+		event(p, e.allocator)
+		if observed := p.project(); observed != "On" {
+			t.Fatalf("observed power = %q", observed)
+		}
+		if names := operations(p); len(names) != 1 {
+			t.Fatalf("operations = %v", names)
+		}
+		// An unset powerState asks for nothing, whatever the server's state.
+		unmanaged := e.allocateWithPower(42, "")
+		unmanaged.setServer(func(s *simwork.Server) { s.Power = "On" })
+		time.Sleep(1100 * time.Millisecond)
+		e.discover(unmanaged.device)
+		event(unmanaged, e.allocator)
+		if names := operations(unmanaged); len(names) != 0 {
+			t.Fatalf("an unmanaged Machine created %v", names)
 		}
 	})
 

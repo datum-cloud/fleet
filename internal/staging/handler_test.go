@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
@@ -175,6 +176,48 @@ func TestHandlerStatusWritesPreserveStatusPower(t *testing.T) {
 		assertCondition(t, got, tt.condition, tt.status, tt.reason)
 		if got.Status.Power == nil || got.Status.Power.State != "On" {
 			t.Fatalf("%s: status.power = %#v, want On preserved", tt.name, got.Status.Power)
+		}
+	}
+}
+
+// TestHandlerServesPowerWhereTheSiteDoes requires a handler whose site serves
+// power to hand over a Machine that asks for On, in wording that names no
+// simulator, and every handler to refuse an initial installation by name.
+func TestHandlerServesPowerWhereTheSiteDoes(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	s.server(2)
+	handler := s.handler()
+	handler.ServePower = true
+	for _, state := range []string{"On", "Off"} {
+		claim := s.claim("served-" + strings.ToLower(state))
+		current := s.get(claim)
+		current.Spec.PowerState = state
+		if err := s.public.Update(s.ctx, current); err != nil {
+			t.Fatal(err)
+		}
+		drive(t, s.ctx, handler, consumerProject, claim, 2)
+		got := s.get(claim)
+		assertPhase(t, got, "Ready")
+		assertCondition(t, got, "Ready", metav1.ConditionTrue, "ServerHandedOver")
+		for _, condition := range got.Status.Conditions {
+			if text := strings.ToLower(condition.Reason + " " + condition.Message); strings.Contains(text, "synthetic") {
+				t.Fatalf("%s: condition %s names the simulator: %s: %s", state, condition.Type, condition.Reason, condition.Message)
+			}
+		}
+	}
+	for name, handler := range map[string]Handler{"initial-served": handler, "initial-simulated": s.handler()} {
+		claim := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}, Spec: fleetv1.MachineSpec{
+			MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName},
+			LocationRef: fleetv1.LocalReference{Name: locationName}, InitialInstallationRef: &fleetv1.LocalReference{Name: "installation-example"},
+		}}
+		s.createIn(s.public, claim)
+		drive(t, s.ctx, handler, consumerProject, claim, 2)
+		got := s.get(claim)
+		assertPhase(t, got, "Pending")
+		assertCondition(t, got, "Accepted", metav1.ConditionFalse, "InitialInstallationUnsupported")
+		if contains(got.Finalizers, allocation.MachineFinalizer) {
+			t.Fatalf("%s: a refused Machine holds the allocation finalizer", name)
 		}
 	}
 }

@@ -32,6 +32,10 @@ type PowerProjector struct {
 	Provider client.Reader
 	// Namespace is the Devices' namespace in the provider project.
 	Namespace string
+	// Requests, when set, asks for the power the Machine's spec.powerState
+	// states, after each projection and against the power just projected.
+	// Nil serves no power request.
+	Requests *allocation.Allocator
 }
 
 func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectRequest) Outcome {
@@ -40,37 +44,72 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 	}
 	consumer := ProjectConsumer(p.Project, p.Client)
 	machine := allocation.Machine{Consumer: consumer.Ref, ConsumerUID: consumer.UID, Namespace: request.Namespace, Name: request.Name, UID: request.UID}
-	if err := ProjectPower(ctx, p.Client, p.Provider, p.Namespace, machine); err != nil {
+	current, err := projectPower(ctx, p.Client, p.Provider, p.Namespace, machine)
+	if err != nil || current == nil || p.Requests == nil {
 		return Outcome{RetryError: err}
 	}
-	return Outcome{}
+	return Outcome{RetryError: requestPower(ctx, p.Requests, machine, current)}
+}
+
+// requestPower asks the allocator for the Machine's power intent. The
+// allocator decides whether an operation is due. A Machine that is being
+// deleted, holds no active allocation, or holds a server Fleet does no work
+// on asks for nothing.
+func requestPower(ctx context.Context, allocator *allocation.Allocator, machine allocation.Machine, current *fleetv1.Machine) error {
+	if current.DeletionTimestamp != nil || current.Spec.PowerState == "" {
+		return nil
+	}
+	held, err := allocator.Get(ctx, machine)
+	if errors.Is(err, allocation.ErrConflict) || (err == nil && held == nil) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err = allocator.Power(ctx, held, machine, current)
+	// ErrUnsupported covers an allocation-only server. A conflict is a
+	// request this generation already made with other inputs. None of these
+	// changes on a retry; the next Machine generation asks again.
+	if errors.Is(err, allocation.ErrReleased) || errors.Is(err, allocation.ErrUnsupported) || errors.Is(err, allocation.ErrConflict) {
+		return nil
+	}
+	return err
 }
 
 // ProjectPower writes one Machine's status.power. The harness runners call
 // it for their fixtures, so this stays the only power writer.
 func ProjectPower(ctx context.Context, consumer client.Client, provider client.Reader, namespace string, machine allocation.Machine) error {
+	_, err := projectPower(ctx, consumer, provider, namespace, machine)
+	return err
+}
+
+// projectPower writes one Machine's status.power and returns the Machine as
+// written, or nil when this Machine no longer exists.
+func projectPower(ctx context.Context, consumer client.Client, provider client.Reader, namespace string, machine allocation.Machine) (*fleetv1.Machine, error) {
 	if consumer == nil || provider == nil || namespace == "" || !machine.Valid() {
-		return errors.New("power projection requires both projects and an exact Machine")
+		return nil, errors.New("power projection requires both projects and an exact Machine")
 	}
-	var current fleetv1.Machine
-	if err := consumer.Get(ctx, client.ObjectKey{Namespace: machine.Namespace, Name: machine.Name}, &current); apierrors.IsNotFound(err) {
-		return nil
+	current := &fleetv1.Machine{}
+	if err := consumer.Get(ctx, client.ObjectKey{Namespace: machine.Namespace, Name: machine.Name}, current); apierrors.IsNotFound(err) {
+		return nil, nil
 	} else if err != nil {
-		return err
+		return nil, err
 	}
 	if current.UID != machine.UID {
-		return nil
+		return nil, nil
 	}
 	want, err := power(ctx, provider, namespace, machine)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if samePower(current.Status.Power, want) {
-		return nil
+		return current, nil
 	}
 	updated := current.DeepCopyObject().(*fleetv1.Machine)
 	updated.Status.Power = want
-	return consumer.Status().Update(ctx, updated)
+	if err := consumer.Status().Update(ctx, updated); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 func samePower(a, b *fleetv1.PowerStatus) bool {

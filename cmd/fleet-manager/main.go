@@ -204,6 +204,8 @@ func main() {
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
 				if flags.physicalLifecycle {
+					// A physical site runs the power worker.
+					template.ServePower = true
 					// The publication record is the project's entitlement to
 					// an image, and Milo authorized the Installation's create.
 					template.Images = &catalog.Catalog{Provider: allocator.Provider, Publisher: tenancy.Project(providerProject.RouteName), Namespace: allocator.Namespace,

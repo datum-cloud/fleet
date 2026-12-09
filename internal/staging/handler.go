@@ -34,8 +34,9 @@ import (
 // Handler is an event-driven synthetic provider and claim coordinator for
 // one engaged consumer project. It uses the real durable allocator but
 // substitutes an explicit synthetic admission decision and provider
-// observation. It accepts only claims whose power is unset, so unmanaged,
-// or Off, and network interfaces only when its allocator has a network
+// observation. It never serves an initial installation. Unless ServePower
+// is set it accepts only claims whose power is unset, so unmanaged, or Off.
+// It accepts network interfaces only when its allocator has a network
 // owner. A new allocation is placed only on capacity in the Machine's
 // Location, and it also needs current access:
 // an Active MachineOfferingAssignment, or for a reserved-only offering a
@@ -51,6 +52,10 @@ type Handler struct {
 	// Images resolves an Installation's image. Nil leaves every project's
 	// Installation handler blocked.
 	Images *catalog.Catalog
+	// ServePower accepts a Machine that asks for power On and has the power
+	// projector request spec.powerState. Unset is the simulator, whose
+	// servers are handed over off.
+	ServePower bool
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -76,8 +81,12 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if claim.DeletionTimestamp != nil {
 		return h.release(ctx, claim.Namespace, claim.UID, &claim)
 	}
-	if !poweredOff(claim.Spec.PowerState) || claim.Spec.InitialInstallationRef != nil {
-		return h.rejected(ctx, &claim, "UnsupportedSyntheticRequest", "Synthetic staging accepts Machines without an initial installation whose power is unmanaged or Off.")
+	// The field is immutable, so this never refuses a Machine already bound.
+	if claim.Spec.InitialInstallationRef != nil {
+		return h.rejected(ctx, &claim, "InitialInstallationUnsupported", "Fleet does not serve spec.initialInstallationRef. Create the Machine without it, then create an Installation that names the Machine.")
+	}
+	if !h.ServePower && !poweredOff(claim.Spec.PowerState) {
+		return h.rejected(ctx, &claim, "UnsupportedSyntheticRequest", "Synthetic staging accepts Machines whose power is unmanaged or Off.")
 	}
 
 	var namespace corev1.Namespace
@@ -158,6 +167,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		networkStatus = nil
 	}
 	ready := condition("Ready", metav1.ConditionTrue, claim.Generation, "PoweredOffHandoff", "The synthetic powered-off handoff is ready.")
+	if h.ServePower {
+		ready = condition("Ready", metav1.ConditionTrue, claim.Generation, "ServerHandedOver", "The server is bound to this Machine and handed over.")
+	}
 	phase := "Ready"
 	if networkCondition.Status != metav1.ConditionTrue {
 		ready = condition("Ready", metav1.ConditionFalse, claim.Generation, networkCondition.Reason, networkCondition.Message)
@@ -224,7 +236,7 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 		return nil, h.dependency(ctx, claim, "MachineProfilePending", err)
 	}
 	if !publishedBy(class, h.ProviderProject) {
-		return nil, h.rejected(ctx, claim, "UnresolvedPublication", "Synthetic allocation requires a publisher-owned class with a current resolved source.")
+		return nil, h.rejected(ctx, claim, "UnresolvedPublication", "The MachineClass is not one the provider published with a current resolved source.")
 	}
 	// The class's publisher must be the provider incarnation that
 	// published it.
@@ -452,8 +464,8 @@ func profilePublished(profile *fleetv1.MachineProfile) bool {
 }
 
 const (
-	admissionReason  = "SyntheticCrossProjectAdmission"
-	admissionMessage = "Accepted through the explicit synthetic cross-project publication and allocation boundary."
+	admissionReason  = "Admitted"
+	admissionMessage = "Fleet admitted this Machine's request."
 )
 
 func (h Handler) removeFinalizer(ctx context.Context, key client.ObjectKey, uid types.UID) error {
@@ -559,8 +571,13 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}
 		}
 		// The power projector reads the custody of the Machine's allocation
-		// in the provider project.
-		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, manager.PowerProjector{Client: binding.Client, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace})
+		// in the provider project, and asks for the Machine's power intent
+		// where the site serves it.
+		power := manager.PowerProjector{Client: binding.Client, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace}
+		if template.ServePower {
+			power.Requests = template.Allocator
+		}
+		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, power)
 		return handlers, nil
 	}
 }
