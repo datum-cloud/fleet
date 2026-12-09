@@ -10,6 +10,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/sealed"
 )
 
 // Payload is an operation's sealed bootstrap data, delivered to the site
@@ -38,12 +39,22 @@ type Payloads interface {
 // Sealed returns the sealed reference in an assignment's admitted inputs,
 // or nil. The reference is read from the inputs, whose digest the
 // coordinator admitted, so a transport cannot substitute another payload.
+// For inputs that name a bootstrap Secret, it is derived from the digest
+// custody recorded in the admission snapshot and the operation's name.
 func (a Assignment) Sealed() *ops.SealedInput {
 	var inputs struct {
-		Bootstrap *ops.SealedInput `json:"bootstrap"`
+		Bootstrap          *ops.SealedInput              `json:"bootstrap"`
+		BootstrapSecretRef *ops.BootstrapSecretReference `json:"bootstrapSecretRef"`
 	}
 	if json.Unmarshal(a.Inputs, &inputs) != nil {
 		return nil
+	}
+	if inputs.BootstrapSecretRef != nil && inputs.Bootstrap == nil {
+		record := sealed.RecordFromSnapshot(&a.Snapshot)
+		if record == nil {
+			return nil
+		}
+		return &ops.SealedInput{Ref: sealed.Name(a.Operation.Name, record.Digest), Digest: record.Digest}
 	}
 	return inputs.Bootstrap
 }

@@ -60,3 +60,8 @@ spec:
     - fleet.datumapis.com/sealedpayloads.list
     - fleet.datumapis.com/sealedpayloads.watch
     - fleet.datumapis.com/sealedpayloads.delete
+    # For a staff installation that names a bootstrap Secret, the
+    # coordinator reads that one Secret by name at admission and seals its
+    # copy. It gets no list, watch or write on Secrets.
+    - fleet.datumapis.com/sealedpayloads.create
+    - core.miloapis.com/secrets.get

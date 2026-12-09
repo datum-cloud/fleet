@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/sealed"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -23,14 +25,10 @@ const ServiceInstallationDeadline = 60 * time.Minute
 const InstallWindowClosedStep = "install-close"
 
 // ReasonServiceInstallInputs means a staff installation's inputs are not
-// the one shape a staff installation may take: no bootstrap data, network
+// the one shape a staff installation may take: no sealed payload, network
 // boot with no boot network, a UEFI image, one pinned https os download and
 // one target disk named by serial.
 const ReasonServiceInstallInputs = "ServiceInstallInputs"
-
-// NoBootstrapSecretYet is the refusal for an installation that names a
-// bootstrap Secret while this build cannot resolve one.
-const NoBootstrapSecretYet = "this Fleet build does not install from a bootstrap Secret yet; create the installation without bootstrapSecretRef"
 
 // FirstBootClockSkew is how far the boot endpoint's clock may run ahead of
 // the coordinator's when it stamps the first-boot report.
@@ -59,6 +57,7 @@ func installationDeadline(operation ops.Operation) time.Duration {
 func installationReasons() []Reason {
 	reasons := []Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth},
 		{Name: ReasonServiceInstallInputs, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator}}
+	reasons = append(reasons, bootstrapReasons...)
 	reasons = append(reasons, networkBootReasons...)
 	for _, reason := range workerReasons {
 		if reason.Name == ReasonTargetDisks {
@@ -180,11 +179,9 @@ func checkHTTPSInstallShape(admission *Admission) *Refusal {
 	spec := admission.Operation.(*ops.DeviceInstallation).Spec
 	switch {
 	case spec.Bootstrap != nil:
-		return refuse(ReasonServiceInstallInputs, "an HTTPS installation carries no bootstrap data")
-	case spec.BootstrapSecretRef != nil:
-		// Resolving and sealing the Secret is not built yet, so naming one is
-		// refused before anything is read or sent.
-		return refuse(ReasonBootstrapUnsupported, NoBootstrapSecretYet)
+		return refuse(ReasonServiceInstallInputs, "an HTTPS installation cannot name a sealed payload")
+	case spec.Authority.AllocationRef != nil && spec.BootstrapSecretRef != nil:
+		return refuse(ReasonBootstrapUnsupported, "allocation HTTPS installation does not support bootstrap data")
 	case spec.Delivery != (ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}):
 		return refuse(ReasonServiceInstallInputs, "an HTTPS installation is delivered by network boot only")
 	case spec.BootNetwork != nil:
@@ -274,8 +271,10 @@ func validateFirstBoot(first *ops.FirstBootEvidence) error {
 
 // proveInstallation is the proof a physical HTTPS installation succeeded: the
 // installed OS reported from its first boot, from the admitted server, off
-// the target disk, running the admitted image in UEFI mode. A generic provider
-// installation's proof is unchanged.
+// the target disk, running the admitted image in UEFI mode. One that names a
+// bootstrap Secret also needs the installer to have verified, on disk, the
+// digest custody recorded at admission. A generic provider installation's proof
+// is unchanged.
 func proveInstallation(operation ops.Operation, evidence *ops.InstallationEvidence) error {
 	installation := operation.(*ops.DeviceInstallation)
 	if !serviceInstallation(installation) && installation.Spec.HTTPSInstall == nil {
@@ -296,6 +295,12 @@ func proveInstallation(operation ops.Operation, evidence *ops.InstallationEviden
 	snapshot := status.Snapshot
 	if snapshot == nil || status.AdmittedAt == nil || status.FinishedAt == nil {
 		return errors.New("the admission snapshot and times are not recorded, so the report cannot be checked")
+	}
+	if installation.Spec.BootstrapSecretRef != nil {
+		record := sealed.RecordFromSnapshot(snapshot)
+		if record == nil || evidence.InstallerVerifiedBootstrap != record.Digest {
+			return errors.New("the installer did not verify the admitted bootstrap data on disk")
+		}
 	}
 	switch reported := first.ReportedAt.Time; {
 	case reported.Before(status.AdmittedAt.Time):
@@ -352,4 +357,28 @@ func apiServerGeneratedName(name, generateName string) bool {
 		}
 	}
 	return true
+}
+
+var verifiedDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// validateVerifiedBootstrap bounds the digest the installer verified on
+// disk, for every phase. An installation that names a sealed payload, or
+// none, must carry exactly that payload's digest, or none. One that names a
+// bootstrap Secret may carry none, as a failure before the installer's
+// check does; proveInstallation compares it with custody's record.
+func validateVerifiedBootstrap(installation *ops.DeviceInstallation, verified string) error {
+	if installation.Spec.BootstrapSecretRef != nil {
+		if verified != "" && !verifiedDigest.MatchString(verified) {
+			return errors.New("the evidence's verified bootstrap digest is not sha256:<hex>")
+		}
+		return nil
+	}
+	want := ""
+	if reference := installation.Spec.Bootstrap; reference != nil {
+		want = reference.Digest
+	}
+	if verified != want {
+		return errors.New("the evidence does not prove the installer verified the admitted bootstrap data on disk")
+	}
+	return nil
 }

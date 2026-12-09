@@ -232,6 +232,9 @@ type siteOptions struct {
 	// site. It is a flag, not an environment variable, so a ConfigMap an
 	// environment loads with envFrom cannot switch it on.
 	labStoreProbe bool
+	// bootstrapPayloads runs assignments whose bootstrap payload federation
+	// delivers beside them. It is a flag for the same reason.
+	bootstrapPayloads bool
 }
 
 // probeAddress is where the site process answers the lab's closed-boot
@@ -274,7 +277,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	runner.Payloads = coordination.HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell}
 	reconciler := &coordination.SiteReconciler{
 		Client: mgr.GetClient(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
-		Dispatch: options.dispatching, ConfigFiles: []string{options.dispatchFile, options.deliveryFile},
+		Dispatch: options.dispatching, ConfigFiles: []string{options.dispatchFile, options.deliveryFile}, BootstrapPayloads: options.bootstrapPayloads,
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			data, err := os.ReadFile(options.deliveryFile)
 			if err != nil {

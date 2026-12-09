@@ -25,6 +25,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/simwork"
@@ -156,10 +157,10 @@ func newFixture(t *testing.T) *rig {
 	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: fixture.Access{Enrollment: enrollment}, Kinds: map[string]site.Kind{"DeviceWipe": simwork.Wipe{}}, Poll: 10 * time.Millisecond}
 	return &rig{
 		t: t, ctx: context.Background(), store: store, results: results, snapshot: snapshot, runner: runner,
-		hub: &Hub{fixtureSeeds: true, API: hubAPI, Namespace: namespace, Cell: cellName},
+		hub: &Hub{BootstrapPayloads: true, API: hubAPI, Namespace: namespace, Cell: cellName},
 		// Dispatch is off, so reconciling a handoff only reports it; a test
 		// runs an assignment's worker itself, with work.
-		cell: &SiteReconciler{fixtureSeeds: true, Client: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }},
+		cell: &SiteReconciler{BootstrapPayloads: true, Client: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }},
 		fed:  federation{t: t, hub: hubAPI, cell: cellAPI, clusterFor: cellName},
 	}
 }
@@ -500,7 +501,7 @@ func TestTheHubSweepsPayloadsNoOperationNeeds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	other := &Hub{fixtureSeeds: true, API: f.hub.API, Namespace: namespace, Cell: "cell-example-b"}
+	other := &Hub{BootstrapPayloads: true, API: f.hub.API, Namespace: namespace, Cell: "cell-example-b"}
 	foreign, foreignPayload := f.sealedWipe(5, "00000000-0000-4000-8000-000000000143")
 	if err := other.Deliver(f.ctx, foreign, &foreignPayload); err != nil {
 		t.Fatal(err)
@@ -709,7 +710,7 @@ func TestARestartedSiteAdoptsTheResultItAlreadyReported(t *testing.T) {
 	store := site.NewStore(nil)
 	results := site.NewResults(store)
 	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: f.runner.Access, Kinds: f.runner.Kinds, Poll: 10 * time.Millisecond}
-	f.cell = &SiteReconciler{fixtureSeeds: true, Client: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner}
+	f.cell = &SiteReconciler{BootstrapPayloads: true, Client: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner}
 	f.observe()
 	f.cell.workers.Wait()
 	if starts := f.cell.starts.Load(); starts != 0 {
@@ -724,5 +725,45 @@ func TestARestartedSiteAdoptsTheResultItAlreadyReported(t *testing.T) {
 	}
 	if again, err := f.hub.Results(f.ctx); err != nil || len(again) != 1 || again[0].Result.Phase != reported[0].Result.Phase {
 		t.Fatalf("the hub no longer holds the result: %+v %v", again, err)
+	}
+}
+
+// TestFederationCarriesASecretInstallationsPayloadOnlyWhenSet: a payload
+// whose reference custody's snapshot derives travels only when the hub and
+// the cell both carry bootstrap payloads.
+func TestFederationCarriesASecretInstallationsPayloadOnlyWhenSet(t *testing.T) {
+	f := newFixture(t)
+	f.runner.Payloads = HandoffPayloads{Reader: f.cell.Client, Namespace: namespace, Cell: cellName}
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000141")
+	data := []byte(`{"userData":"#cloud-config\n"}`)
+	salt := make([]byte, 32)
+	digest := sealed.Digest(salt, data)
+	var inputs map[string]any
+	_ = json.Unmarshal(assignment.Inputs, &inputs)
+	inputs["bootstrapSecretRef"] = map[string]string{"name": "edge-worker-cloud-init"}
+	assignment.Inputs, _ = json.Marshal(inputs)
+	sum := sha256.Sum256(assignment.Inputs)
+	assignment.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
+	assignment.Snapshot.Extra = map[string]string{sealed.SnapshotDigest: digest}
+	payload := site.Payload{Ref: sealed.Name(assignment.Operation.Name, digest), Digest: digest, Salt: salt, Data: data}
+
+	off := &Hub{API: f.fed.hub, Namespace: namespace, Cell: cellName}
+	if err := off.Deliver(f.ctx, assignment, &payload); !errors.Is(err, ErrBootstrapUnsupported) {
+		t.Fatalf("a hub without the setting: %v", err)
+	}
+	cellOff := &SiteReconciler{Client: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: f.runner}
+	if err := cellOff.work(f.ctx, assignment); !errors.Is(err, ErrBootstrapUnsupported) {
+		t.Fatalf("a cell without the setting: %v", err)
+	}
+	if err := f.hub.Deliver(f.ctx, assignment, &payload); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	f.fed.syncPayloads()
+	if err := f.work(AssignmentName(assignment)); err != nil {
+		t.Fatal(err)
+	}
+	if result, found, _ := f.results.Get(device, assignment.Operation, assignment.Fence); !found || result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("result %+v, found %v", result, found)
 	}
 }

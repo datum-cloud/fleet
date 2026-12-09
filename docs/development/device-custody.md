@@ -686,12 +686,9 @@ digits), and keeps the reference immutable with the rest of the spec.
 - **Where it does not run.** Synthetic staging and the multi-plane local Milo
   register no creator webhook, so nothing checks the caller there. Custody's
   refusal below is what holds there.
-- **Not yet admitted.** Custody refuses every installation that names a Secret
-  until the coordinator can resolve one: a staff installation with
-  `BootstrapUnsupported`, "this Fleet build does not install from a bootstrap
-  Secret yet; create the installation without bootstrapSecretRef"; any other
-  requester with `BootstrapUnsupported`, "only a staff installation names a
-  bootstrap Secret"; and an installation that also sets `spec.bootstrap` with
+- **Other requesters.** Custody refuses any requester but staff with
+  `BootstrapUnsupported`, "only a staff installation names a bootstrap
+  Secret", and an installation that also sets `spec.bootstrap` with
   `ServiceInstallInputs`, "an installation names a bootstrap Secret or a
   sealed payload, not both". The HTTPS install worker also refuses one, with
   `BootstrapUnsupported`.
@@ -699,6 +696,58 @@ digits), and keeps the reference immutable with the rest of the spec.
   no resource name as "every Secret in the project", denying the holder of a
   grant on one Secret, was not run. The tests run Kubernetes RBAC in a real
   API server, which does.
+
+### Resolving a bootstrap Secret
+
+Step 7 of the [cloud-init install
+enhancement](../enhancements/install-cloud-init/README.md#implementation-plan).
+At admission of a staff installation that names a Secret, after the staff
+shape checks and before the delivery and network checks, the coordinator:
+
+1. Refuses `BootstrapUnsupported` if it holds no digest key, without reading
+   the Secret.
+2. Reads the Secret once, by name, through to the API server, with its own
+   identity. Not found is `BootstrapNotFound`. Forbidden is
+   `BootstrapUnavailable`. Any other error leaves the installation `Pending`
+   with `BootstrapUnavailable` and a `waiting:` message until the staff expiry.
+3. Checks the type `fleet.datumapis.com/cloud-init`, the one key `user-data`,
+   that it is not empty, UTF-8, at most 64 KiB, and at most 96 KiB encoded.
+   Each failure is `BootstrapInvalid`, with the design's message.
+4. Computes the digest: the salt is HMAC-SHA256 of the Secret's UID under the
+   key, and the digest is `sha256(salt || {"userData": ...})`, the sealed
+   store's encoding. A pinned `digest` that differs is
+   `BootstrapDigestMismatch`, and the message names the current digest.
+5. Refuses `BootstrapUnsupported` unless the coordinator's
+   `AdmitBootstrapSecrets` setting is on and every site serving the Device
+   carries payloads. `fleet-manager --bootstrap-payloads` turns on both the
+   setting and the hub's payload carriage; it is off by default.
+6. On admission, deletes any other copy for the operation, writes the
+   `SealedPayload` named `sealed.Name(operation, digest)` with no
+   `allocationName`, then writes the operation's admission record and custody.
+   Custody's snapshot records the Secret's name, UID, resourceVersion, the
+   digest and the key ID, and the status copies them to
+   `status.resolvedBootstrap`, with the admission time.
+
+An installation refused after step 4 still shows `status.resolvedBootstrap`,
+stamped with the refusal time. One refused earlier shows none, and one that
+names no Secret is not affected by any of this: no Secret read, no key use,
+no sealed store call, no snapshot field and no status field.
+
+- **Proof.** A success needs `installerVerifiedBootstrap` equal to the digest
+  in custody's snapshot. A result of any phase may carry no digest, or one
+  in `sha256:<hex>` form.
+- **The sweep.** A copy for an installation that names a Secret is deleted
+  once the installation ends, or once its status snapshot names another
+  digest. Before custody's snapshot is copied it is kept. A copy whose
+  installation is gone and that names no allocation is deleted without an
+  allocation read.
+- **The key.** `fleet-manager --bootstrap-digest-key-file` names a file of 64
+  hexadecimal characters. The base Deployment mounts it from the optional
+  Secret `fleet-bootstrap-digest-key`, key `key`. A missing or unusable file
+  is no key: the manager starts, logs the file and, for a usable key, its ID,
+  and never the key. Replacing the key takes a restart.
+- **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
+  and `sealedpayloads.create`, and no other verb on Secrets.
 
 ### Admission
 
@@ -836,8 +885,9 @@ remains.
   MachineAllocations, so it does not see which customer holds a server.
 - Bootstrap data lives in the [sealed store](machine-images.md). Only the
   coordinator role can read it, the installation requester can only create
-  it, and no role reads a Secret or a bootstrap payload. A test walks every
-  role the repository ships to check this.
+  it, and only the coordinator reads a Secret, with `get` alone, to resolve
+  a staff installation's bootstrap Secret. A test walks every role the
+  repository ships to check this.
 
 ### Other decisions
 

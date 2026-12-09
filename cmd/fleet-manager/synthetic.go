@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -21,6 +22,7 @@ import (
 	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
+	"go.datum.net/fleet/internal/sealed"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/siteapi"
 )
@@ -89,7 +91,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		}
 	}
 	if physical != nil {
-		if err := physical.attach(sites); err != nil {
+		if err := physical.attach(sites, flags.bootstrapPayloads); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -100,8 +102,9 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	if err := principals.Validate(); err != nil {
 		return nil, nil, nil, err
 	}
-	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals}}
 	log := ctrl.Log.WithName("custody")
+	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals, AdmitBootstrapSecrets: flags.bootstrapPayloads},
+		BootstrapKey: bootstrapDigestKey(flags.bootstrapDigestKeyFile, log)}
 
 	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace)}
 	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector,
@@ -173,4 +176,26 @@ func readEnrollment(path string) (fixture.Enrollment, error) {
 		return nil, err
 	}
 	return enrollment, nil
+}
+
+// bootstrapDigestKey reads the coordinator's bootstrap digest key. A key
+// that is not configured, missing or unusable is no key: installations that
+// name a bootstrap Secret are refused, and no other installation is
+// affected, so the manager starts either way. The log names the file and
+// the key's ID, never the key.
+func bootstrapDigestKey(path string, log logr.Logger) *sealed.DigestKey {
+	if path == "" {
+		return nil
+	}
+	key, err := sealed.ReadDigestKey(path)
+	switch {
+	case errors.Is(err, sealed.ErrNoDigestKey):
+		log.Info("no bootstrap digest key; installations that name a bootstrap Secret are refused", "file", path)
+		return nil
+	case err != nil:
+		log.Error(err, "the bootstrap digest key is unusable; installations that name a bootstrap Secret are refused", "file", path)
+		return nil
+	}
+	log.Info("bootstrap digest key loaded", "file", path, "keyID", key.ID())
+	return key
 }

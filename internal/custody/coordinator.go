@@ -13,6 +13,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/sealed"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,6 +69,11 @@ type Config struct {
 	// DiscoveryMaxAge is how old the last complete discovery may be for
 	// identity to count as current. It defaults to twice DiscoveryInterval.
 	DiscoveryMaxAge time.Duration
+	// AdmitBootstrapSecrets lets an installation that names a bootstrap
+	// Secret be admitted once the Secret resolves. Off, the Secret is
+	// resolved and the installation is refused BootstrapUnsupported. The
+	// manager's --bootstrap-payloads sets it.
+	AdmitBootstrapSecrets bool
 }
 
 const (
@@ -106,6 +112,9 @@ type Coordinator struct {
 	Registry *Registry
 	Sites    Sites
 	Config   Config
+	// BootstrapKey is the digest key for bootstrap Secrets. Without one, an
+	// installation that names a Secret is refused before the Secret is read.
+	BootstrapKey *sealed.DigestKey
 	// Now is the clock. Tests inject one.
 	Now func() time.Time
 }
@@ -415,7 +424,12 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 	snapshot := active.Snapshot
 	admitted, deadline := active.AdmittedAt, active.Deadline
-	return ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: active.Fence}, Phase: active.Phase, Fence: active.Fence, AdmittedAt: &admitted, Deadline: &deadline, InputDigest: active.InputDigest, Snapshot: &snapshot}
+	status := ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: active.Fence}, Phase: active.Phase, Fence: active.Fence, AdmittedAt: &admitted, Deadline: &deadline, InputDigest: active.InputDigest, Snapshot: &snapshot}
+	if record := sealed.RecordFromSnapshot(&snapshot); record != nil {
+		record.ResolvedAt = admitted
+		status.ResolvedBootstrap = record
+	}
+	return status
 }
 
 func resultStatus(result ops.OperationResult, current *ops.OperationStatus) ops.OperationStatus {
@@ -423,6 +437,7 @@ func resultStatus(result ops.OperationResult, current *ops.OperationStatus) ops.
 	status := ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, Message: result.Message, Fence: result.Fence, FinishedAt: &finished, Evidence: result.Evidence}
 	// Keep what admission recorded.
 	status.Admission, status.AdmittedAt, status.Deadline, status.InputDigest, status.Snapshot = current.Admission, current.AdmittedAt, current.Deadline, current.InputDigest, current.Snapshot
+	status.ResolvedBootstrap = current.ResolvedBootstrap
 	return status
 }
 
@@ -449,6 +464,11 @@ func statusEqual(left, right ops.OperationStatus) bool {
 				truncated := metav1.NewTime((*value).Time.UTC().Truncate(time.Second))
 				*value = &truncated
 			}
+		}
+		if status.ResolvedBootstrap != nil {
+			resolved := *status.ResolvedBootstrap
+			resolved.ResolvedAt = metav1.NewTime(resolved.ResolvedAt.UTC().Truncate(time.Second))
+			status.ResolvedBootstrap = &resolved
 		}
 		if status.Evidence != nil {
 			status.Evidence = status.Evidence.DeepCopy()
@@ -575,6 +595,8 @@ type decision struct {
 	// retry means a check could not decide; the operation waits and is
 	// checked again.
 	retry bool
+	// bootstrap is the bootstrap Secret a check resolved, admitted or not.
+	bootstrap *sealed.Resolved
 }
 
 // undecidedRetry is how soon a check that could not decide runs again.
@@ -684,6 +706,11 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 	if d.phase.Ended() {
 		finished := metav1.NewTime(c.now())
 		want.FinishedAt = &finished
+		if d.bootstrap != nil {
+			record := d.bootstrap.Record
+			record.ResolvedAt = finished
+			want.ResolvedBootstrap = &record
+		}
 	} else if current.Phase == d.phase && current.Reason == d.reason {
 		return false, nil
 	}
@@ -699,9 +726,6 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	envelope := operation.Envelope()
 	class := cfg.Principals.Classify(envelope.Creator)
 	pending := operation.OperationStatus().Phase == ops.PhasePending
-	fail := func(reason, format string, args ...any) decision {
-		return decision{phase: ops.PhaseFailed, reason: reason, message: fmt.Sprintf(format, args...)}
-	}
 	if class == CreatorStaff && !now.Before(operation.GetCreationTimestamp().Add(cfg.StaffExpiry)) {
 		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a staff operation must be admitted within " + cfg.StaffExpiry.String()}
 	}
@@ -749,12 +773,22 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 		return fail(ReasonOperationInProgress, "another operation is running, and staff operations never wait")
 	}
-	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval}
+	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval,
+		DigestKey: c.BootstrapKey, AdmitBootstrapSecrets: cfg.AdmitBootstrapSecrets}
 	// A declaration that cannot be read counts as not current: a check that
 	// needs it waits instead of deciding.
 	if offers, known, err := Offered(ctx, c.Sites, device); err == nil {
 		admission.Offered, admission.OfferedKnown = offers, known
 	}
+	d := c.check(ctx, kind, admission)
+	d.bootstrap = admission.Bootstrap
+	return d
+}
+
+// check runs the kind's own checks and the shared identity and key checks
+// for an operation every row and holder precondition admits.
+func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admission) decision {
+	operation, custody, device, row, now := admission.Operation, admission.Custody, admission.Device, admission.Row, admission.Now
 	// Rule 7, the kind's own checks, runs before the shared identity and
 	// key checks, so a kind's more specific reason, such as a system UUID
 	// that is not recorded, is the one reported.
@@ -792,6 +826,11 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 	}
 	return decision{row: row, extra: extra}
+}
+
+// fail is a decision that ends the operation Failed.
+func fail(reason, format string, args ...any) decision {
+	return decision{phase: ops.PhaseFailed, reason: reason, message: fmt.Sprintf(format, args...)}
 }
 
 // waitingSince is when the operation could first have been admitted: when it
@@ -901,6 +940,13 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 		Creator:            operation.Envelope().Creator,
 	}
 	spec.ActiveOperation = active
+	// The sealed copy exists before custody names the operation, so the
+	// courier never delivers an admission whose payload is missing.
+	if d.bootstrap != nil {
+		if ready, err := c.seal(ctx, operation, d.bootstrap.Payload); err != nil || !ready {
+			return Outcome{Changed: true}, err
+		}
+	}
 	// The operation records the admission before custody names it, so
 	// custody never names an object that cannot prove it is the one
 	// admitted. A conflict here admits nothing; the next pass decides again.

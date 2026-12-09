@@ -69,7 +69,10 @@ func CacheOptions(namespace, cell string) cache.Options {
 // worker stops, and when a file the site reads its configuration from
 // changes. Its status is written only when what the site holds changed.
 type SiteReconciler struct {
-	fixtureSeeds bool // Enabled only by in-package tests; never configurable by a deployment.
+	// BootstrapPayloads lets the site run an assignment whose bootstrap
+	// payload federation delivers beside it. Off, such an assignment is
+	// not run.
+	BootstrapPayloads bool
 
 	// Client reads handoffs from the cell's cache and writes their status.
 	Client    client.Client
@@ -523,7 +526,7 @@ func (r *SiteReconciler) wake(name string) {
 // work runs one validated assignment through the site runner and returns
 // when it stored a result or stopped. It never writes status.
 func (r *SiteReconciler) work(ctx context.Context, assignment site.Assignment) error {
-	if !r.fixtureSeeds && assignment.Sealed() != nil {
+	if !r.BootstrapPayloads && assignment.Sealed() != nil {
 		return ErrBootstrapUnsupported
 	}
 	// Federation can deliver the handoff before the payload object. The

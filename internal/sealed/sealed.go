@@ -1,12 +1,17 @@
-// Package sealed is the sealed store for customer bootstrap data. The Fleet
-// provider for Metal reads a customer's bootstrap Secret, validates it, and
-// copies it into one SealedPayload per operation. The operation carries only
-// the payload's name and digest. The coordinator checks the payload at
-// admission and deletes it once nothing needs it; the federation courier
-// delivers it to the operation's site.
+// Package sealed is the sealed store for bootstrap data. The Fleet provider
+// for Metal reads a customer's bootstrap Secret, validates it, and copies it
+// into one SealedPayload per operation; the operation carries only the
+// payload's name and digest. For a staff installation that names a
+// cloud-init Secret, the coordinator reads the Secret at admission and makes
+// the copy itself; custody records the digest. The coordinator deletes a
+// payload once nothing needs it; the federation courier delivers it to the
+// operation's site.
 //
-// The digest covers a random salt and the data, so a staff member who can
-// read the operation cannot confirm a guessed SSH key against it.
+// The digest covers a salt and the data, so a staff member who can read the
+// operation cannot confirm a guessed value against it. A customer payload's
+// salt is random. A staff payload's salt is derived from the coordinator's
+// digest key and the Secret's UID, so equal content in one Secret has one
+// digest that a caller can pin.
 package sealed
 
 import (
@@ -177,7 +182,9 @@ func Ended(phase ops.Phase) bool {
 
 // Sweep deletes every payload in the namespace that nothing can need
 // again: one whose operation has ended, one whose operation names another
-// payload, and one with no operation whose allocation is no longer Active.
+// payload or was admitted under another digest, one with no operation and
+// no allocation, and one with no operation whose allocation is no longer
+// Active.
 // An allocation that is not Active cannot admit an install, so the last
 // rule never removes a payload admission still needs. Each delete carries
 // the payload's UID as a precondition.
@@ -212,11 +219,20 @@ func unneeded(ctx context.Context, api client.Client, payload *ops.SealedPayload
 	operation := &ops.DeviceInstallation{}
 	err := api.Get(ctx, client.ObjectKey{Namespace: payload.Namespace, Name: payload.Spec.OperationName}, operation)
 	if err == nil {
+		if Ended(operation.Status.Phase) {
+			return true, nil
+		}
+		if operation.Spec.BootstrapSecretRef != nil {
+			return sealedFromSecretUnneeded(operation, payload), nil
+		}
 		named := operation.Spec.Bootstrap != nil && operation.Spec.Bootstrap.Ref == payload.Name
-		return !named || Ended(operation.Status.Phase), nil
+		return !named, nil
 	}
 	if !apierrors.IsNotFound(err) {
 		return false, err
+	}
+	if payload.Spec.AllocationName == "" {
+		return true, nil
 	}
 	allocation := &fleetv1.MachineAllocation{}
 	err = api.Get(ctx, client.ObjectKey{Namespace: payload.Namespace, Name: payload.Spec.AllocationName}, allocation)
@@ -227,4 +243,17 @@ func unneeded(ctx context.Context, api client.Client, payload *ops.SealedPayload
 		return false, err
 	}
 	return allocation.Status.Phase != fleetv1.AllocationActive, nil
+}
+
+// sealedFromSecretUnneeded decides for a running installation that names a
+// bootstrap Secret. Once custody's snapshot is copied to its status, only the
+// copy its digest names is needed; one under another digest was left by a
+// custody write that failed. Before that, every copy is kept: the operation
+// is admitted or ends within the staff expiry.
+func sealedFromSecretUnneeded(operation *ops.DeviceInstallation, payload *ops.SealedPayload) bool {
+	record := RecordFromSnapshot(operation.Status.Snapshot)
+	if record == nil {
+		return false
+	}
+	return payload.Name != Name(operation.Name, record.Digest)
 }
