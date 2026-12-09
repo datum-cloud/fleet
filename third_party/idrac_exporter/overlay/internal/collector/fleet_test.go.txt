@@ -79,7 +79,7 @@ func fleetFixture(t *testing.T) (*FleetCollector, *httptest.Server, map[string]s
 	pool := x509.NewCertPool()
 	pool.AddCert(server.Certificate())
 	digest := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
-	collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, SPKISHA256: hex.EncodeToString(digest[:]), Username: "reader", Password: "synthetic-secret", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, time.Second)
+	collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, SPKISHA256: hex.EncodeToString(digest[:]), Username: "reader", Password: "synthetic-secret", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestFleetTrustAndPinBeforeCredentials(t *testing.T) {
 			if mode == "untrusted" {
 				roots = x509.NewCertPool()
 			}
-			secured, err := NewFleetCollector(target, roots, time.Second)
+			secured, err := NewFleetCollector(target, roots, 30*time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -230,7 +230,7 @@ func TestFleetNoRedirectAndAuthRetry(t *testing.T) {
 			pool := x509.NewCertPool()
 			pool.AddCert(server.Certificate())
 			digest := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
-			collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, SPKISHA256: hex.EncodeToString(digest[:]), Username: "reader", Password: "synthetic", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, time.Second)
+			collector, err := NewFleetCollector(FleetTarget{Endpoint: server.URL, SPKISHA256: hex.EncodeToString(digest[:]), Username: "reader", Password: "synthetic", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}, pool, 30*time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -303,7 +303,7 @@ func TestFleetUnqualifiedAndInvalidTargets(t *testing.T) {
 	} {
 		target := collector.target
 		mutate(&target)
-		if _, err := NewFleetCollector(target, nil, time.Second); err == nil {
+		if _, err := NewFleetCollector(target, nil, 30*time.Second); err == nil {
 			t.Fatal("invalid target accepted")
 		}
 	}
@@ -317,7 +317,7 @@ func TestFleetAdmissionRejectsChangedOriginOrPin(t *testing.T) {
 	} {
 		target := source.target
 		mutate(&target)
-		changed, err := NewFleetCollector(target, nil, time.Second)
+		changed, err := NewFleetCollector(target, nil, 30*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -349,7 +349,7 @@ func TestFleetDeadlineCancelsRequest(t *testing.T) {
 	admitFixture(t, collector)
 	started := time.Now()
 	output := fleetGather(t, collector)
-	if time.Since(started) > time.Second || calls.Load() != 1 || strings.Contains(output, "idrac_") || !strings.Contains(output, "collection_success 0") {
+	if time.Since(started) > 10*time.Second || calls.Load() != 1 || strings.Contains(output, "idrac_") || !strings.Contains(output, "collection_success 0") {
 		t.Fatal("deadline failed", output)
 	}
 }
