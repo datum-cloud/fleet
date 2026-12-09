@@ -240,7 +240,7 @@ func TestQualifiedListenerConfigurationFailsClosed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = buildHandlers(loaded, time.Second); err == nil || strings.Contains(err.Error(), "synthetic-secret") {
+			if _, err = buildHandlers(loaded, 30*time.Second); err == nil || strings.Contains(err.Error(), "synthetic-secret") {
 				t.Fatal("unsafe configuration acceptance/error", err)
 			}
 			if f.bmcCalls.Load() != 0 {
