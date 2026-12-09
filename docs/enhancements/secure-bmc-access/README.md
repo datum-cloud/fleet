@@ -133,9 +133,9 @@ and the customer must connect within one minute of it becoming ready.
   custody, holds custody for its whole lifetime, and runs under the custody
   fence like an installation or a power operation. This replaces the earlier
   draft's separate session binding, per-allocation epoch, and session journal.
-  It changes custody in one way: a kind can be marked stoppable, and the
-  coordinator can stop a running operation of that kind. See [Stopping a
-  session](#stopping-a-session).
+  It changes custody and the site contract in one place: a kind can be marked
+  stoppable, and the coordinator can stop a running operation of that kind.
+  See [Stopping a session](#stopping-a-session).
 - **[Machine allocation and installation](../machine-lifecycle/README.md) and
   [PXE installation](../pxe-installation/README.md):** both describe a
   provisioning session that attaches to an admitted Installation with a
@@ -150,8 +150,9 @@ and the customer must connect within one minute of it becoming ready.
 - **Fault tracking:** the custody proposal defines unknown outcomes and
   recovery holds, but [Fleet currently removes
   them](../../development/device-custody.md#failed-operations): an operation
-  whose outcome Fleet cannot prove ends `Failed` and frees custody. Sessions follow the same rule. If Fleet
-  later tracks unknown outcomes, sessions gain the same recovery holds as power.
+  whose outcome Fleet cannot prove ends `Failed` and frees custody. Sessions
+  follow the same rule. If Fleet later tracks unknown outcomes, sessions gain
+  the same recovery holds as power.
 - **[Datum Compute instance shell sessions][compute-shell]:** the transport
   follows Compute's pattern. The platform admits a short-lived session, then the
   client connects straight to the site through an encrypted relay, and the
@@ -358,7 +359,10 @@ deletes it, or when the Machine is deleted.
 
 - **Disconnect or deadline:** the site closes the stream, waits for the command
   in progress to finish or reach its own time limit, and returns the result.
-- **Customer delete:** the session keeps a finalizer and moves to `Ending`. The
+- **Customer delete before admission:** the Metal provider cancels the pending
+  operation and removes the session.
+- **Customer delete after admission:** the session keeps a finalizer and moves
+  to `Ending`. The
   Metal provider stops publishing the connection details and asks the
   coordinator to [stop the operation](#stopping-a-session). Once the result is
   recorded on the session and in the activity log, the Metal provider removes
@@ -377,19 +381,33 @@ raise the fence, so an installation that is running when its Machine is deleted
 runs to its result or deadline. A session cannot work that way: it would keep
 power and boot access for up to an hour after the customer lost the server.
 
-This proposal adds one rule to custody for kinds marked stoppable. The
-coordinator stops a running operation of such a kind when the operation's
-requester asks, or when the holder no longer matches the operation's
-authority. To stop it, the coordinator raises the fence of the active
-operation in the same custody update and delivers the operation again at the
-new fence. Nothing new is admitted, so admission rule 4 is unchanged.
+This proposal adds a stop for kinds marked stoppable. The coordinator stops a
+running operation of such a kind when its requester asks, or when the holder no
+longer matches the operation's authority:
 
-The site already stops a worker when a higher fence arrives for its Device, and
-the journal already refuses a step below the stored fence. The stopped gateway
-closes the stream and returns its result at the new fence, and the coordinator
-accepts that result as it accepts any other. Until the higher fence reaches the
-site, the session keeps working, so the time to stop equals the time to deliver
-through the site handoff.
+1. In one custody update, the coordinator marks the active operation as
+   stopping and raises its fence. The deadline does not change. Nothing new is
+   admitted, so admission rule 4 is unchanged.
+2. The coordinator delivers a stop assignment: the same operation at the new
+   fence, marked as a stop.
+3. The site raises its stored fence. The running gateway sees the higher fence,
+   closes the stream, and stops. The journal refuses any further command from
+   it. As with any worker stopped from outside, the gateway stores no result.
+4. The site never starts a gateway for a stop assignment. It reads the
+   session's journal, reads the server for any command that was journaled but
+   not marked done, and stores the session's result at the new fence.
+5. The coordinator accepts that result as it accepts any other, because the
+   active operation now carries the new fence.
+
+Until the stop reaches the site, the session keeps working, so the time to stop
+equals the time to deliver through the site handoff. If the site never answers,
+the operation ends `Failed` at its original deadline plus the clock-skew
+margin.
+
+This changes two contracts, and both documents change to match: custody in
+[Device custody and operations](../device-operations/README.md), and the site
+framework's [older-worker stop and results
+rules](../../development/device-custody.md#what-the-framework-owns).
 
 ### Results and failures
 
