@@ -129,8 +129,6 @@ Device-only states are covered case by case in `verdict_test.go`.
 
 Where the summary differs from the Servers page today:
 
-- It uses the staff words for next steps (Qualify, Put up for sale) instead of
-  "Commission" and "Enable allocation".
 - It reads custody's holder directly instead of parsing the `Available`
   message, when custody exists.
 - It does not resolve project display labels or organizations: `heldBy` and
