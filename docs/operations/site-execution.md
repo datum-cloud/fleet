@@ -602,6 +602,11 @@ operation such a process began and did not finish therefore has no record,
 and the first new process would take it for one that nobody began and run
 it again.
 
+The same holds past the deadline, and for every kind: an operation the
+old build began and did not finish is then reported as one nothing ran for,
+which lets a release free the server's boot address and network claims
+although the server may have been changed.
+
 Roll that build while no operation is in flight at the site:
 
 1. Check that the site's assignment handoffs all carry a result, or wait

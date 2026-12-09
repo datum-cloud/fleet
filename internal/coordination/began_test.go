@@ -241,6 +241,39 @@ func TestOnlyThisAttemptsRecordCounts(t *testing.T) {
 	}
 }
 
+// TestAnotherProcessesRecordIsNotThisOnes: two site processes can overlap
+// for a moment, and both can find no record when they start. Whichever
+// writes second finds the other's record. It must not take that record for
+// its own confirmation and run: it stops, and its next start recovers.
+func TestAnotherProcessesRecordIsNotThisOnes(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000307")
+	name := f.deliverWipe(assignment)
+	if began, err := f.cell.Began(f.ctx, assignment); err != nil || began {
+		t.Fatalf("began = %v, %v", began, err)
+	}
+	// The other process writes its record after this one looked.
+	handoff := &MachineAllocationHandoff{}
+	if err := f.cell.Client.Get(f.ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, handoff); err != nil {
+		t.Fatal(err)
+	}
+	theirs := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: time.Now().UTC().Add(-time.Minute).Truncate(time.Second)}
+	handoff.Status.Observation = &Observation{Cell: cellName, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON), ObservedAt: theirs.At, Began: &theirs}
+	if err := f.cell.Client.Status().Update(f.ctx, handoff); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.cell.Begin(f.ctx, assignment); !errors.Is(err, ErrBegunElsewhere) {
+		t.Fatalf("began over another process's record: %v", err)
+	}
+	if left := f.began(name); left == nil || !left.At.Equal(theirs.At) {
+		t.Fatalf("the other process's record became %+v", left)
+	}
+	// The next start reads the record as an earlier process's and recovers.
+	if began, err := f.cell.Began(f.ctx, assignment); err != nil || !began {
+		t.Fatalf("began = %v, %v", began, err)
+	}
+}
+
 // TestAStoppingSiteWritesNoRecord: once the site stops its workers, as it
 // does when it loses its lease, it writes no record, so a worker that was
 // about to begin sends nothing.
