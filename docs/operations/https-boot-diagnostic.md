@@ -275,7 +275,9 @@ after the ECDHE suites; the evidence listener accepts ECDHE only.
 `publish.yml` builds `ghcr.io/datum-cloud/fleet-boot-https` from
 `build/boot-https.Dockerfile` with the staging root's public certificate,
 committed at `build/boot-https/roots/staging.pem`. Without that file the job
-is skipped, and nothing builds against a placeholder.
+is skipped, and nothing builds against a placeholder. The image is published
+from pushes to `main` only; a pull request builds it against a throwaway
+root and pushes nothing.
 `hack/boot-https/root-present` refuses a file holding a key or more than one
 certificate.
 

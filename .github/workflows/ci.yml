@@ -2,7 +2,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, feat/manual-inventory-records]
+    branches: [main]
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
@@ -40,10 +40,10 @@ jobs:
         - {shard: api, packages: api, part: 1, parts: 1}
         - {shard: rest, packages: rest, part: 1, parts: 1}
     steps:
-    - uses: actions/checkout@v6
-    - uses: actions/setup-go@v6
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: false}
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/go-build
@@ -52,12 +52,12 @@ jobs:
         restore-keys: |
           go-test-${{ matrix.packages }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
           go-test-${{ matrix.packages }}-${{ runner.os }}-
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.local/share/kubebuilder-envtest
         key: envtest-${{ runner.os }}-v0.25.2-1.37.0
     # One registration test renders the published bundle with kustomize.
-    - uses: imranismail/setup-kustomize@v2
+    - uses: imranismail/setup-kustomize@2ba527d4d055ab63514ba50a99456fc35684947f # v2
       with: {kustomize-version: 5.8.1}
     # Runs the envtest-based tests against real API servers.
     - name: Install envtest assets
@@ -101,17 +101,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-    - uses: actions/checkout@v6
-    - uses: actions/setup-go@v6
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: false}
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/go-build
           ~/go/pkg/mod
         key: go-checks-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
         restore-keys: go-checks-${{ runner.os }}-
-    - uses: imranismail/setup-kustomize@v2
+    - uses: imranismail/setup-kustomize@2ba527d4d055ab63514ba50a99456fc35684947f # v2
       with: {kustomize-version: 5.8.1}
     - run: go vet ./...
     - name: Validate pinned hardware telemetry exporter
@@ -141,8 +141,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-    - uses: actions/checkout@v6
-    - uses: imranismail/setup-kustomize@v2
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: imranismail/setup-kustomize@2ba527d4d055ab63514ba50a99456fc35684947f # v2
       with: {kustomize-version: 5.8.1}
     - name: Install ripgrep for the link check and busybox for the udhcpc hook test
       run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep busybox-static
@@ -170,17 +170,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
     - run: ./hack/boot-https/fixture-root "$RUNNER_TEMP/fixture-root.pem"
     - run: ./hack/boot-https/check-image-build "$RUNNER_TEMP/fixture-root.pem" 203.0.113.10 "$RUNNER_TEMP/boot-https"
   standalone-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-    - uses: actions/checkout@v6
-    - uses: actions/setup-go@v6
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: true}
-    - uses: imranismail/setup-kustomize@v2
+    - uses: imranismail/setup-kustomize@2ba527d4d055ab63514ba50a99456fc35684947f # v2
       with: {kustomize-version: 5.8.1}
     - name: Install pinned kind and kubectl
       shell: bash

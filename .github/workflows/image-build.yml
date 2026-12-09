@@ -1,0 +1,73 @@
+name: Image build
+
+# Builds every image the publish workflows push, without logging in to a
+# registry and without pushing. A pull request that breaks a Dockerfile, or
+# the code an image compiles, fails here instead of after it merges. Images
+# are published only from main and release tags, by the publish workflows.
+#
+# The build arguments match the publish workflows', except that the site
+# image is built without boot digests, as it is for a release tag: no boot
+# image is published for a pull request to read them from. The boot image is
+# not built here, because the ci workflow's boot-https-image job already
+# builds all of it for both platforms on every pull request.
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fleet
+            dockerfile: build/manager.Dockerfile
+            platforms: linux/amd64,linux/arm64
+          - image: fleet-site-runtime
+            dockerfile: build/site-runtime.Dockerfile
+            platforms: linux/amd64,linux/arm64
+          - image: fleet-consumer-ui-plugin
+            dockerfile: build/ui-plugin.Dockerfile
+            platforms: linux/amd64
+            build-args: |
+              PLUGIN=consumer
+          - image: fleet-provider-ui-plugin
+            dockerfile: build/ui-plugin.Dockerfile
+            platforms: linux/amd64
+            build-args: |
+              PLUGIN=provider
+          - image: fleet-hardware-telemetry
+            dockerfile: build/hardware-telemetry.Dockerfile
+            platforms: linux/amd64,linux/arm64
+          - image: fleet-device-hardware-publisher
+            dockerfile: build/device-hardware-publisher.Dockerfile
+            platforms: linux/amd64,linux/arm64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          platforms: ${{ matrix.platforms }}
+      # The cache is read and never written: a pull request's cache would
+      # crowd out the one main's publish runs keep.
+      - name: Build without pushing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          platforms: ${{ matrix.platforms }}
+          cache-from: type=gha
+          build-args: |
+            VERSION=v0.0.0-pr-${{ github.event.pull_request.number }}
+            GIT_COMMIT=${{ github.event.pull_request.head.sha }}
+            GIT_TREE_STATE=clean
+            ${{ matrix.build-args }}

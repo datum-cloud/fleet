@@ -777,6 +777,11 @@ its job, because each skip here means a missing tool or envtest assets.
 Render, kustomize and script checks run in their own jobs. The documentation
 link check needs ripgrep and fails without it.
 
+A pull request also builds every published image without pushing it. Images
+and the Kustomize bundle are published only from `main` and from release tags;
+the [published artifacts](../../config/README.md#published-artifacts) section
+lists their tags.
+
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
 

@@ -217,7 +217,8 @@ mapping before live publication. Synthetic tests do not establish those facts.
 The separate [publisher workflow](../../../.github/workflows/publish-device-hardware-publisher.yml)
 uses the same pinned reusable image publisher as the other Fleet images. It builds
 `ghcr.io/datum-cloud/fleet-device-hardware-publisher` for `linux/amd64` and
-`linux/arm64` on pushes and published releases, or manual dispatch. It does not
+`linux/arm64` on pushes to `main` and release tags, or a manual dispatch from
+either. A pull request builds the image without pushing it. The workflow does not
 update the manager, raw collector, or kustomize bundle. Image publication depends
 on a focused race-test and vet job in that workflow, including manual and release
 runs. Existing CI also includes the publisher in `go test ./...`, race tests, and

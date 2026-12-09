@@ -9,7 +9,7 @@ on:
       - test/activity-policies/**
       - .github/workflows/activity-policies.yml
   push:
-    branches: [main, feat/manual-inventory-records]
+    branches: [main]
     paths:
       - config/milo/activity/**
       - test/activity-policies/**
