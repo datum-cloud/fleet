@@ -12,6 +12,7 @@ import { hostNics, linkState, speedWords, staleReason } from './device-discovery
 import { feedCapacity, ratingWords } from './power-capacity';
 import { psuFeeds } from './power-paths';
 import { isServer, sameModelAsServer } from './device-capacity';
+import { serverVerdict, type ServerVerdict, type VerdictInput } from './server-facets';
 import type { RawServerStatus, ServerStage, ServerStateView } from './server-status';
 
 const WORDS = SERVER_PAGE.hardware;
@@ -284,4 +285,14 @@ export function recordView(device: Device, capacity?: CapacityRecord): RecordVie
     ...(capacity?.machine && { machine: { namespace: capacity.machineNamespace, name: capacity.machine, project: capacity.machineProject } }),
     ...(qualification && { qualification }),
   };
+}
+
+/**
+ * A server's verdict on every page that lists it (the Servers list, the rack
+ * elevation): Fleet's summary as serverState reads it, with the records'
+ * stage and holder while that summary is not current. One function, so a
+ * server never reads one stage on the list and another on its rack.
+ */
+export function deviceVerdict(state: VerdictInput['state'], device: Device, capacity?: CapacityRecord): ServerVerdict {
+  return serverVerdict({ state, records: recordView(device, capacity) });
 }

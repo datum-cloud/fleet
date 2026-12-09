@@ -293,7 +293,7 @@ export function RackSummary({ rack, inventory }: { rack: PhysicalRecord; invento
     <span>{!facility ? 'Facility not recorded' : inventory.issues?.Facility ? 'Facility unavailable' : facilityRecord ? <Link to={inventoryHref('Facility', rack.metadata.namespace, facility)}>{displayLabel(facilityRecord)}</Link> : 'Facility record not found'}</span>
     <span>{rack.spec.heightUnits === undefined ? 'Height not recorded' : `${rack.spec.heightUnits}U`}</span>
     {overlaps > 0 && <Link className="inventory-issue-badge" data-kind="overlap" to={elevationHref}><Badge type="danger" theme="light"><span aria-hidden="true">! </span>{overlaps} placements disagree</Badge></Link>}
-    {unpositioned > 0 && <Link className="inventory-issue-badge" data-kind="unpositioned" to={elevationHref}><Badge type="warning" theme="light"><span aria-hidden="true">? </span>{unpositioned} without a position</Badge></Link>}
+    {unpositioned > 0 && <Link className="inventory-issue-badge" data-kind="unpositioned" to={elevationHref}><Badge type="warning" theme="light">{unpositioned} without a position</Badge></Link>}
   </span>;
 }
 
@@ -431,7 +431,7 @@ export function RackDetail({ rack, inventory }: { rack: PhysicalRecord; inventor
         {issues.length > 0 && <div className="inventory-rack-issues" role="region" aria-label="Rack issues">
           {issues.map(issue => <p key={`${issue.kind}/${issue.slots.map(slot => slot.key).join('|')}`} className="inventory-banner" data-kind={issue.kind}>
             <span aria-hidden="true" className="inventory-banner-glyph">!</span>
-            <span>{issue.text} {issue.slots.map((slot, index) => <span key={slot.key}>{index > 0 && ', '}<Link to={selectHref(slot)}>{slotName(slot)}</Link>{slot.basis === 'Planned-slot fallback' && ' (planned-slot fallback)'}</span>)}</span>
+            <span>{issue.text} {issue.slots.map((slot, index) => <span key={slot.key}>{index > 0 && ', '}<Link to={selectHref(slot)}>{slotName(slot)}</Link>{slot.basis === 'Planned-slot fallback' && ` (${issue.kind === 'unpositioned' ? RACK_WORDS.issue.noUnit : RACK_WORDS.issue.planOnly})`}</span>)}</span>
           </p>)}
         </div>}
         <RackServersSummary rack={rack} slots={slots} servers={servers} inventory={inventory} />

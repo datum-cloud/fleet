@@ -780,6 +780,13 @@ export const RACK_WORDS = {
   notRecorded: 'not recorded',
   notRecordedHint: 'No record places equipment here. Unknown, not free.',
   planned: 'Planned slot',
+  /** Why a device named in a rack banner is placed where it is: plain words, never "planned-slot fallback". */
+  issue: {
+    /** Its installation plan names the rack but no unit, and it reports no placement. */
+    noUnit: 'no unit recorded',
+    /** Its place comes from its installation plan: nothing reports where it is. */
+    planOnly: 'planned, no placement reported',
+  },
   fromRecordsMark: '*',
   /** A server unit's stage and health, for its tooltip and accessible name. */
   mark: (stage: string, fromRecords: boolean, health: string) => `stage ${stage}${fromRecords ? ' from records' : ''}, health ${health}`,

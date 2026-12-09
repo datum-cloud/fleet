@@ -1,9 +1,9 @@
 // Which rack Devices are servers, and each server's stage and health, read
 // the way the Servers list reads them: the same server test
 // (isServerDevice, with the sale records and hardware models), Fleet's
-// summary through serverState, the records' stage while no summary is
-// current (recordView), and serverVerdict to name them. The rack page and
-// the facility's rack table use it, so a rack never disagrees with the list.
+// summary through serverState, and the records' stage while no summary is
+// current, all through deviceVerdict, the one function the Servers list
+// uses. The rack page uses it, so a rack never disagrees with the list.
 
 import { useCallback, useMemo } from 'react';
 import type { Device } from '../../../shared/fleet-api';
@@ -11,8 +11,7 @@ import type { HealthKey, StageKey } from '../../../shared/wording';
 import type { Inventory } from '../inventory';
 import { useDeviceCapacity } from './device-capacity';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
-import { serverVerdict } from './server-facets';
-import { isServerDevice, recordView } from './server-page';
+import { deviceVerdict, isServerDevice } from './server-page';
 import { serverState, summaryForDevice } from './server-status';
 
 export interface RackServerMark {
@@ -43,7 +42,7 @@ export function useRackServers(inventory: Inventory, enabled = true): RackServer
     if (!isServer(device)) return undefined;
     const summary = read.summaries && summaryForDevice(read.summaries, device);
     const state = serverState(summary, { missing: read.summariesMissing ?? 'pending', now: read.summariesNow });
-    const verdict = serverVerdict({ state, records: recordView(device, capacityOf(device)) });
+    const verdict = deviceVerdict(state, device, capacityOf(device));
     return { ...(verdict.stage && { stage: verdict.stage }), health: verdict.health, ...(verdict.fromRecords && { fromRecords: true }) };
   }, [isServer, read.summaries, read.summariesMissing, read.summariesNow, capacityOf]);
   return { isServer, markOf };

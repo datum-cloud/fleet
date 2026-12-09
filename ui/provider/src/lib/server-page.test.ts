@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SERVER_PAGE } from '../../../shared/wording';
 import { fixtureInventory, inventoryFixture } from './inventory-fixtures';
-import { ageWords, firmwareRows, isServerDevice, ladder, recordView, uplinkRows, whoFacts } from './server-page';
+import { ageWords, deviceVerdict, firmwareRows, isServerDevice, ladder, recordView, uplinkRows, whoFacts } from './server-page';
 import type { Device } from '../../../shared/fleet-api';
 import { serverState, SUMMARY_MAX_AGE_MS } from './server-status';
 import { summary } from '../test/server-status';
@@ -93,5 +93,20 @@ describe('recordView: what the records say while the summary is missing', () => 
     expect(recordView(device(), { bindingUnknown: true }).holder).toBeUndefined();
     // No sale record: no sale facts at all.
     expect(recordView(device()).sale).toBeUndefined();
+  });
+});
+
+describe('deviceVerdict: one stage for the Servers list and the rack', () => {
+  // Synthetic records only.
+  const device = { metadata: { name: 'example-srv', namespace: 'default' }, spec: { claimRef: { name: 'p' }, identity: { model: 'X', serial: 'SYNTH-1' } } } as unknown as Device;
+  const noSummary = { health: 'Unknown' as const, current: false };
+  it('follows the allocation as it is released, from records while no summary is current', () => {
+    expect(deviceVerdict(noSummary, device, { allocationPolicy: 'Enabled', machine: 'm', machinePhase: 'Active' }).stage).toBe('in-use');
+    expect(deviceVerdict(noSummary, device, { allocationPolicy: 'Enabled', machine: 'm', machinePhase: 'Releasing' }).stage).toBe('releasing');
+    // Once released, no allocation binds the server: its sale record alone decides.
+    expect(deviceVerdict(noSummary, device, { allocationPolicy: 'Enabled', location: 'example-loc', prepared: { state: 'True' } }).stage).toBe('offered');
+  });
+  it('takes a current summary\'s stage over the records', () => {
+    expect(deviceVerdict({ stage: 'Qualified', health: 'OK', current: true }, device, { machine: 'm', machinePhase: 'Active' }).stage).toBe('qualified');
   });
 });
