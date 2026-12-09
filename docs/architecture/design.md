@@ -11,12 +11,19 @@ replacement for the source proposals or a claim that their APIs exist.
 | --- | --- | --- |
 | [infra #5782: Fleet infrastructure management service](https://github.com/datum-cloud/infra/pull/5782) | `51781e2456367be82281e1443ca56d0686311133` | Service architecture, inventory, shared allocation, capacity publication, provisioning, OS configuration, and cluster lifecycle. Open draft at review time. |
 | [infra #7705: Node services and consumer pool gates](https://github.com/datum-cloud/infra/pull/7705) | `a712d2d3aaddcdc4d81c09d7f4cdd139bef06631` | Node services, consumer-owned pool sizing and gates, procurement guardrails, and regional independence. Open; targets the #5782 proposal branch. |
+| [fleet #174: Device custody and operations](https://github.com/datum-cloud/fleet/pull/174) | `d4d17f9b4a34307d190efb0cea59dde2f26662ee` | Per-Device custody, one operation envelope, admission by conditional custody update, site fencing, recovery holds and custody rebuild. Open draft; [implementation status](../development/device-custody.md). |
 
 Read the [core proposal at its reviewed revision][proposal] and the
 [extension at its reviewed revision][extension]. The latter includes the core
 proposal plus the extension. The [combined proposal](../proposals/fleet-management/README.md),
 examples, and diagrams now live in this repository. The [migration record](../proposals/fleet-management/MIGRATION.md)
 preserves provenance and outstanding review points; the original discussions remain in `infra`.
+
+The implemented [stage-1 registration decision](../development/inventory-capacity-registration.md)
+allows explicitly unconfigured cleaning only for inert Disabled/Retain records.
+It uses stateless project-plane admission against live Devices, plus optional
+Device deletion protection, not allocation custody or provider enrollment. Enabling and preparation remain forbidden until
+their policy resolution and authorization contracts are implemented.
 
 ## Problem and intended outcome
 
@@ -32,13 +39,15 @@ and coordinated changes above that shared service.
 
 ## Subsystem boundaries
 
-All names below describe proposed resources, not implemented schemas.
+The names below come from the source proposals. Those the
+[API boundaries](README.md#api-boundaries) table lists as CRDs are implemented
+alpha schemas; the rest describe proposed resources.
 
 | Subsystem | Responsibilities and principal resources |
 | --- | --- |
 | Inventory | `Facility`, `Rack`, `DeviceClaim`, `Device`, `Cable`, and `PowerFeed`: approved installation plans, actual assets, physical reservations, and verification evidence. |
-| Capacity publication | Provider `MachineClass` definitions and consumer-local references; discovery and safe summaries through service enablement and IAM. Publication does not reserve capacity or grant source-use permission. |
-| Machine allocation | Provider `MachineCapacity`, customer `Machine`, and private `MachineAllocation`: exclusive reservation, admission of consumer operations, activation, and release across provider and consumer projects. |
+| Capacity publication | Provider `MachineOffering` definitions, `MachineOfferingAssignment` access grants, and consumer-local `MachineClass` views; discovery and safe summaries through service enablement and IAM. Publication does not reserve capacity or grant source-use permission. A reserved-only offering sells only servers reserved for the requesting project, and a reservation alone grants it to that project. |
+| Machine allocation | Provider `MachineCapacity`, customer `Machine`, and private `MachineAllocation`: exclusive reservation, admission of consumer operations, activation, and release across provider and consumer projects. A reservation's release policy decides whether removing it takes back a server bound through a reserved-only offering; the customer's Machine is kept and reports the reclaim. |
 | Bare-metal provisioning | Typed provider resources and adapters: execute admitted preparation, installation, power, console, and cleanup operations against exact assets. Backend workflows remain private. |
 | OS configuration | `MachineImage`, `InterfaceClass`, `Installation`, and `OSConfigPolicy`: approved artifacts, immutable installation requests, configuration composition, and one selected executor per incarnation. |
 | Cluster lifecycle | `Site`, `Cluster`, `MachinePool`, `NodeClaim`, and `Rollout`: placement policy, capacity, membership, logical node continuity, and admission of bounded configuration changes. |
@@ -57,7 +66,44 @@ logical attachments, address allocation, and switch configuration. Galactic owns
 fabric and routing intent. DNS, certificates, and service addresses stay with
 their owning services. Fleet consumes these contracts and their evidence.
 
+The implemented [Site identity and Facility membership subset](../development/site-facility-relationship.md)
+is observational only. Proposed Site placement policy remains unimplemented;
+membership does not change the actual Location/ServiceAvailability authority.
+
+The [PXE enhancement](../enhancements/pxe-installation/README.md) defines the target
+Metal installation contract, with Fleet as an optional provider implementation.
+It supersedes older image-only examples for current design work without rewriting
+the pinned source history. Installation has exactly one managedImage/delegatedPXE
+source, consumes its predecessor atomically, and retains explicit completion mode,
+assurance and one execution driver. Provisioning Redfish sessions attach to that
+admitted operation, never independent boot authority. Installation, runtime power,
+and release share serialization/fencing; session closure or callbacks do not prove
+executor shutdown. Managed consumers require QualifiedImage assurance.
+
+For Fleet execution, management writes hub intent, the selected cell writes only
+local results, Karmada reflects them, management validates exact identity, fence
+and freshness, and the projector publishes public status. Cells have no hub
+credentials. Partitions or uncertain results never imply readiness or settlement.
+
 ## Lifecycle and authority contracts
+
+Hardware telemetry follows a separate
+[ownership boundary](../enhancements/hardware-telemetry/README.md#telemetry-ownership-boundary):
+Fleet supplies trusted static target, owner-label, and sensor assignments to the
+[qualified exporter](../enhancements/hardware-telemetry/trusted-assignment.md).
+The exporter validates physical readings and sample freshness, without inventory
+polling or assignment expiry. The control plane owns stale ownership and target
+removal; its registration/removal controller is subsequent, unimplemented work.
+The standalone publisher library retains its separate inventory-read contract;
+
+resource-metrics generates control-plane metadata from
+[Fleet-owned policies](../enhancements/hardware-telemetry/resource-metadata.md);
+shared telemetry handles ingestion, storage, federation, and customer query/export
+authorization. These are complementary feeds, not a synchronous metrics join.
+Sensor readings never belong in Kubernetes status, and metadata observations do
+not establish provisioning or allocation authority. Customer rollout and read
+authorization require independent qualification; this boundary is not a claim
+of deployed behavior.
 
 1. **Preserve distinct identities.** DeviceClaim describes an approved physical
    installation; Device identifies an actual asset; MachineCapacity represents
@@ -85,6 +131,8 @@ their owning services. Fleet consumes these contracts and their evidence.
    digests, target identities, predecessor preconditions, execution authority,
    and operation correlation. Timeouts mean unknown outcomes; recover the existing
    operation before retrying. A controller lease alone cannot fence a remote worker.
+   Superseded for now: Fleet does not track unknown outcomes, so a timed-out
+   operation ends `Failed` and the caller submits a new one.
 6. **Admit configuration changes explicitly.** Mutable catalog or policy changes
    produce candidates. Per-node approval pins retained content, including during
    partial rollout and repair. Conflicting configuration contributions fail

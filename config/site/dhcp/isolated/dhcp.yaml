@@ -1,0 +1,140 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: fleet-dhcp-proof
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: fleet-dhcp-proof
+  ports:
+    - name: dhcp
+      port: 67
+      protocol: UDP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fleet-dhcp-proof
+spec:
+  serviceName: fleet-dhcp-proof
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-dhcp-proof
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fleet-dhcp-proof
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "67"
+      initContainers:
+        - name: control-directory
+          image: docker.cloudsmith.io/isc/docker/kea-dhcp4:3.0.3@sha256:ab73f52bca146a8df749490d464ca3b3f21cd00e114e6ed01cbb85b1bfc5ca32
+          command: [/bin/sh, -ec, 'mkdir -p /run/kea/control && chmod 0750 /run/kea/control']
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: run
+              mountPath: /run/kea
+      containers:
+        - name: kea
+          image: docker.cloudsmith.io/isc/docker/kea-dhcp4:3.0.3@sha256:ab73f52bca146a8df749490d464ca3b3f21cd00e114e6ed01cbb85b1bfc5ca32
+          command: [/lib/ld-musl-x86_64.so.1, /usr/sbin/kea-dhcp4]
+          args: [-c, /etc/kea/kea-dhcp4.conf]
+          env:
+            - name: KEA_CONTROL_SOCKET_DIR
+              value: /run/kea/control
+          ports:
+            - name: dhcp
+              containerPort: 67
+              protocol: UDP
+          readinessProbe:
+            exec:
+              command: [/bin/sh, -ec, 'test -S /run/kea/control/kea4-ctrl-socket']
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - name: base
+              mountPath: /etc/kea
+              readOnly: true
+            - name: run
+              mountPath: /run/kea
+            - name: leases
+              mountPath: /var/lib/kea
+        - name: sync
+          image: ghcr.io/datum-cloud/fleet:replace-me
+          command: [/fleet-dhcp-sync]
+          args:
+            - -feed=$(FLEET_DHCP_FEED_URL)
+            - -token-file=/etc/fleet-dhcp/token
+            - -ca-file=/etc/fleet-dhcp-ca/ca.crt
+            - -kea-socket=/run/kea/control/kea4-ctrl-socket
+            - -base-config=/etc/kea/kea-dhcp4.conf
+          env:
+            - name: FLEET_DHCP_FEED_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: fleet-dhcp-proof-settings
+                  key: feed-url
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - name: base
+              mountPath: /etc/kea
+              readOnly: true
+            - name: run
+              mountPath: /run/kea
+            - name: token
+              mountPath: /etc/fleet-dhcp
+              readOnly: true
+            - name: ca
+              mountPath: /etc/fleet-dhcp-ca
+              readOnly: true
+      volumes:
+        - name: base
+          configMap:
+            name: fleet-dhcp-proof-base
+        - name: run
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: leases
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        - name: token
+          secret:
+            secretName: fleet-dhcp-proof-sync
+            defaultMode: 0440
+        - name: ca
+          secret:
+            secretName: fleet-dhcp-proof-feed-ca
+            defaultMode: 0440

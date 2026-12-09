@@ -1,11 +1,12 @@
-// Package v1alpha1 holds the six observational physical inventory kinds in
-// fleet.datumapis.com. A DeviceClaim describes one planned installation by
-// typed placement without accepting it.
+// Package v1alpha1 holds the observational physical inventory kinds in
+// fleet.datumapis.com: Manufacturer, DeviceType, Site, Facility, Rack,
+// PowerPanel, PowerFeed, Cable, DeviceClaim and Device. A DeviceClaim
+// describes one planned installation by typed placement without accepting it.
 //
-// All are operator-written records. None has a controller. Registering a
-// Device authorizes no hardware effect and creates or changes no
-// MachineCapacity. Status is reserved for future collectors and verifiers and
-// has no writer.
+// All are operator-written records. Registering a Device authorizes no
+// hardware effect and creates or changes no MachineCapacity. Device status has
+// one writer, read-only BMC discovery (internal/bmcdiscovery); every other
+// kind's status is reserved and has no writer.
 package v1alpha1
 
 import (
@@ -81,7 +82,7 @@ type DeviceSpec struct {
 	ModelShape          *ModelShape          `json:"modelShape,omitempty"`
 	AssetTag            string               `json:"assetTag,omitempty"`
 	ProviderHostRef     *ExternalReference   `json:"providerHostRef,omitempty"`
-	Components          []Component          `json:"components,omitempty"`
+	Components          []InstalledComponent `json:"components,omitempty"`
 	InternalMappings    []InternalMapping    `json:"internalMappings,omitempty"`
 	ServiceAssociations []ServiceAssociation `json:"serviceAssociations,omitempty"`
 	TopologyAuthority   string               `json:"topologyAuthority,omitempty"`
@@ -97,7 +98,27 @@ type DeviceSpec struct {
 	// Decommissioning to move to Retired, which is terminal. Only an Active
 	// Device can back new capacity.
 	Lifecycle DeviceLifecycle `json:"lifecycle,omitempty"`
+	// Role is what the asset is for: server, network, power or passive. It is
+	// optional and mutable; unset means nobody has said. A writer that cannot
+	// tell leaves it unset rather than guessing. It is a field selector.
+	Role DeviceRole `json:"role,omitempty"`
 }
+
+// DeviceRole is what a Device is for.
+type DeviceRole string
+
+const (
+	// DeviceRoleServer is a host Fleet can qualify and sell, with or without a
+	// BMC recorded yet.
+	DeviceRoleServer DeviceRole = "server"
+	// DeviceRoleNetwork is a switch, router, firewall or console server.
+	DeviceRoleNetwork DeviceRole = "network"
+	// DeviceRolePower is a PDU, ATS or other power distribution unit.
+	DeviceRolePower DeviceRole = "power"
+	// DeviceRolePassive is unpowered rack equipment: a patch panel, cable
+	// manager or blanking panel.
+	DeviceRolePassive DeviceRole = "passive"
+)
 
 // DeviceLifecycle is the service state of a Device.
 type DeviceLifecycle string
@@ -179,9 +200,136 @@ type Interface struct {
 	MACAddress string `json:"macAddress,omitempty"`
 }
 
-// DeviceStatus is reserved for collectors and verifiers to report drift and
-// mismatch. It never carries identity. Nothing writes it yet.
-type DeviceStatus struct{}
+// DeviceStatus is what read-only BMC discovery observed, and how it compares
+// with spec. BMC discovery is its only writer, through the status subresource;
+// it never writes spec. Observed identity here is evidence only: spec.identity
+// stays the authoritative, immutable record, and a mismatch is reported as a
+// condition, never corrected.
+type DeviceStatus struct {
+	// ObservedGeneration is the spec generation the conditions were computed
+	// against.
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// Discovery holds the latest observations. A failed attempt never clears
+	// them: each keeps its own time and endpoint.
+	Discovery *DeviceDiscovery `json:"discovery,omitempty"`
+	// Conditions are Reachable, Authenticated, Discovered, IdentityMatched,
+	// PublicKeyUnique and ResetTypesRead.
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// Device status condition types and reasons.
+const (
+	ConditionReachable       = "Reachable"
+	ConditionAuthenticated   = "Authenticated"
+	ConditionDiscovered      = "Discovered"
+	ConditionIdentityMatched = "IdentityMatched"
+	ConditionPublicKeyUnique = "PublicKeyUnique"
+	ConditionResetTypesRead  = "ResetTypesRead"
+)
+
+// DeviceDiscovery is the retained BMC observation of a Device.
+type DeviceDiscovery struct {
+	// LastAttemptAt is when discovery last contacted the BMC.
+	LastAttemptAt *metav1.Time `json:"lastAttemptAt,omitempty"`
+	// LastAttemptEndpoint is the spec.bmc.endpoint of that attempt.
+	LastAttemptEndpoint string `json:"lastAttemptEndpoint,omitempty"`
+	// TLS is the certificate the BMC last presented in an unauthenticated
+	// handshake.
+	TLS *ObservedTLS `json:"tls,omitempty"`
+	// ServiceRoot is the last anonymous read of /redfish/v1.
+	ServiceRoot *ObservedServiceRoot `json:"serviceRoot,omitempty"`
+	// Inventory is the last complete authenticated read.
+	Inventory *ObservedInventory `json:"inventory,omitempty"`
+}
+
+// ObservedTLS identifies the BMC's TLS key. PublicKeySHA256 is the value an
+// operator verifies out of band and approves in the credential Secret.
+type ObservedTLS struct {
+	ObservedAt      metav1.Time  `json:"observedAt"`
+	Endpoint        string       `json:"endpoint"`
+	PublicKeySHA256 string       `json:"publicKeySHA256"`
+	NotAfter        *metav1.Time `json:"notAfter,omitempty"`
+	SelfSigned      bool         `json:"selfSigned,omitempty"`
+}
+
+// ObservedServiceRoot is the unauthenticated Redfish service root.
+type ObservedServiceRoot struct {
+	ObservedAt     metav1.Time `json:"observedAt"`
+	Endpoint       string      `json:"endpoint"`
+	RedfishVersion string      `json:"redfishVersion,omitempty"`
+	UUID           string      `json:"uuid,omitempty"`
+	Vendor         string      `json:"vendor,omitempty"`
+	Product        string      `json:"product,omitempty"`
+}
+
+// ObservedInventory is one complete, authenticated, read-only inventory.
+type ObservedInventory struct {
+	ObservedAt metav1.Time       `json:"observedAt"`
+	Endpoint   string            `json:"endpoint"`
+	Managers   []ObservedManager `json:"managers,omitempty"`
+	Systems    []ObservedSystem  `json:"systems,omitempty"`
+}
+
+// ObservedManager is one Redfish Manager, the BMC itself.
+type ObservedManager struct {
+	ID                string                     `json:"id"`
+	Model             string                     `json:"model,omitempty"`
+	FirmwareVersion   string                     `json:"firmwareVersion,omitempty"`
+	NetworkInterfaces []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
+}
+
+// ObservedSystem is one Redfish ComputerSystem. PowerState is an observation
+// only; discovery never changes power. ResetTypes are the ComputerSystem.Reset
+// types the BMC advertises for the System, read but never invoked.
+// ResetTypesObserved is true only when discovery read an advertised list of
+// them, which may be empty; otherwise the offered types are unknown. Readers
+// use it rather than whether ResetTypes is empty, which is not serialized.
+type ObservedSystem struct {
+	ID                 string                     `json:"id"`
+	UUID               string                     `json:"uuid,omitempty"`
+	Manufacturer       string                     `json:"manufacturer,omitempty"`
+	Model              string                     `json:"model,omitempty"`
+	SerialNumber       string                     `json:"serialNumber,omitempty"`
+	SKU                string                     `json:"sku,omitempty"`
+	PowerState         string                     `json:"powerState,omitempty"`
+	NetworkInterfaces  []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
+	ResetTypes         []string                   `json:"resetTypes,omitempty"`
+	ResetTypesObserved bool                       `json:"resetTypesObserved,omitempty"`
+	// Storage is the System's drives. Nil means the BMC reported no Storage
+	// collection, which is unknown, not a verified empty list.
+	Storage *ObservedStorage `json:"storage,omitempty"`
+}
+
+// ObservedStorage is every drive a System's Storage collection reports.
+type ObservedStorage struct {
+	Drives []ObservedDrive `json:"drives,omitempty"`
+}
+
+// ObservedDrive is one Redfish Drive. The serial number is an identity claim
+// to match, not proof.
+type ObservedDrive struct {
+	ID            string `json:"id"`
+	SerialNumber  string `json:"serialNumber,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Firmware      string `json:"firmware,omitempty"`
+	Protocol      string `json:"protocol,omitempty"`
+	MediaType     string `json:"mediaType,omitempty"`
+	CapacityBytes int64  `json:"capacityBytes,omitempty"`
+	// EncryptionStatus is what the BMC reports. It cannot tell always-on
+	// encryption from encryption a customer enabled.
+	EncryptionStatus string `json:"encryptionStatus,omitempty"`
+	// InVolume means the drive backs a RAID volume, so the host does not
+	// address it directly.
+	InVolume bool `json:"inVolume,omitempty"`
+}
+
+// ObservedNetworkInterface is one Redfish EthernetInterface.
+type ObservedNetworkInterface struct {
+	ID         string `json:"id"`
+	MACAddress string `json:"macAddress,omitempty"`
+	LinkStatus string `json:"linkStatus,omitempty"`
+	SpeedMbps  int64  `json:"speedMbps,omitempty"`
+}
 
 type DeviceClaimList struct {
 	metav1.TypeMeta `json:",inline"`
@@ -197,7 +345,7 @@ type DeviceList struct {
 
 func addKnown(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &Manufacturer{}, &ManufacturerList{}, &DeviceType{}, &DeviceTypeList{})
-	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerFeed{}, &PowerFeedList{})
+	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerPanel{}, &PowerPanelList{}, &PowerFeed{}, &PowerFeedList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

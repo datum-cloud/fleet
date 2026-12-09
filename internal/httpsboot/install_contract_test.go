@@ -1,0 +1,641 @@
+package httpsboot
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"net/netip"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+var (
+	contractEndpoint = netip.MustParseAddr("192.0.2.152")
+	contractSource   = "192.0.2.22"
+	contractOp       = "deviceinstallation.server-example-install-abcde.7"
+	contractCap      = strings.Repeat("c", 64)
+	contractToken    = strings.Repeat("a", 64)
+	contractDigest   = "sha256:" + strings.Repeat("d", 64)
+)
+
+func contractRoot(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "synthetic install root"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func renderedConfig(t *testing.T) InstallConfig {
+	t.Helper()
+	key := WindowKey(contractOp)
+	return InstallConfig{
+		Version:    InstallConfigVersion,
+		Operation:  key,
+		SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
+		TargetDisk: TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: DefaultMinDiskBytes},
+		Image:      ImageConfig{URL: "https://cloud.debian.org/images/cloud/bookworm/20260101-0000/debian-12-generic-amd64-20260101-0000.raw", Digest: contractDigest},
+		Report:     ReportConfig{URL: ReportURL(contractEndpoint, key), Token: contractToken},
+		TrustPEM:   contractRoot(t),
+	}
+}
+
+func openRequest(t *testing.T) OpenRequest {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	return OpenRequest{Device: "default/server-example", Operation: contractOp, Fence: 7, MACs: []string{"02:00:00:00:00:01", "02:00:00:00:00:02"},
+		InstallerDigest: contractDigest, FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour), Config: renderedConfig(t)}
+}
+
+func TestWindowKeyMatchesTheSiteKey(t *testing.T) {
+	key := WindowKey(contractOp)
+	if !ValidWindowKey(key) || len(key) != 16 {
+		t.Fatalf("key %q", key)
+	}
+	if WindowKey(contractOp) != key || WindowKey(contractOp+"x") == key {
+		t.Fatal("the key is not a stable function of the operation")
+	}
+}
+
+func TestRoutesRoundTrip(t *testing.T) {
+	mac := "02:00:00:00:00:0a"
+	if got, ok := ParseNextPath(NextPath(mac)); !ok || got != mac {
+		t.Fatalf("next path %q round trip = %q %v", NextPath(mac), got, ok)
+	}
+	if NextPath(mac) != "/boot/v1/next/02-00-00-00-00-0a" {
+		t.Fatalf("next path = %s", NextPath(mac))
+	}
+	for _, file := range []string{WindowKernel, WindowInitrd, WindowConfig, WindowStatusFile} {
+		capability, got, ok := ParseWindowPath(WindowPath(contractCap, file))
+		if !ok || capability != contractCap || got != file {
+			t.Fatalf("window path %s round trip failed", file)
+		}
+	}
+	if got, ok := ParseBootSecretPath(BootSecretPath(contractCap)); !ok || got != contractCap {
+		t.Fatal("boot secret path round trip failed")
+	}
+	if BootSecretPath(contractCap) != "/boot/v1/b/"+contractCap+"/ipxe.efi" {
+		t.Fatalf("boot secret path = %s", BootSecretPath(contractCap))
+	}
+	if strings.Contains(RedactedBootSecretPath, contractCap) || !strings.HasPrefix(RedactedBootSecretPath, BootSecretPrefix) || !strings.HasSuffix(RedactedBootSecretPath, "/"+BootSecretLoader) {
+		t.Fatalf("redacted boot secret path = %s", RedactedBootSecretPath)
+	}
+	for _, path := range []string{
+		BootSecretPrefix + contractCap, BootSecretPrefix + contractCap + "/", BootSecretPath(contractCap) + "/x", BootSecretPath(contractCap[:63]), BootSecretPath(contractCap + "0"),
+		BootSecretPath(strings.ToUpper(contractCap)), BootSecretPrefix + contractCap + "/vmlinuz", BootSecretPrefix + "/ipxe.efi", RedactedBootSecretPath, LoaderPath, WindowPath(contractCap, WindowKernel),
+	} {
+		if _, ok := ParseBootSecretPath(path); ok {
+			t.Errorf("%s parsed as a window loader route", path)
+		}
+	}
+	key := WindowKey(contractOp)
+	if got, ok := ParseReportPath(ReportPath(key)); !ok || got != key {
+		t.Fatal("report path round trip failed")
+	}
+	if got, closing, ok := ParseEvidenceWindowPath(EvidenceWindowPath(key)); !ok || closing || got != key {
+		t.Fatal("evidence window path round trip failed")
+	}
+	if got, closing, ok := ParseEvidenceWindowPath(EvidenceWindowClosePath(key)); !ok || !closing || got != key {
+		t.Fatal("evidence close path round trip failed")
+	}
+	for _, path := range []string{
+		"/boot/v1/next/02:00:00:00:00:0a", "/boot/v1/next/02-00-00-00-00-0A", "/boot/v1/next/",
+		WindowPath(strings.Repeat("C", 64), WindowConfig), WindowPath(contractCap, "other"), WindowPath(contractCap[:63], WindowConfig), WindowPath(contractCap, WindowConfig) + "/x",
+		ReportPath("short"), ReportPath(key + "/x"), EvidenceWindowPath(key) + "/open", EvidenceWindowPath(strings.ToUpper(key)), BootSecretPath(contractCap),
+	} {
+		_, okNext := ParseNextPath(path)
+		_, _, okWindow := ParseWindowPath(path)
+		_, okReport := ParseReportPath(path)
+		_, _, okEvidence := ParseEvidenceWindowPath(path)
+		if okNext || okWindow || okReport || okEvidence {
+			t.Errorf("%s parsed as a route", path)
+		}
+	}
+}
+
+func TestNextScriptAndCmdline(t *testing.T) {
+	mac := "02:00:00:00:00:0a"
+	script := string(NextScript(contractEndpoint, contractCap, mac))
+	want := "#!ipxe\n" +
+		"kernel --timeout 120000 https://192.0.2.152/boot/v1/w/" + contractCap + "/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/" + contractCap + "/config.json fleet.mac=02:00:00:00:00:0a console=tty0 quiet loglevel=3\n" +
+		"initrd --timeout 900000 https://192.0.2.152/boot/v1/w/" + contractCap + "/installer.cpio.gz\n" +
+		"boot\n"
+	if script != want {
+		t.Fatalf("script:\n%s\nwant:\n%s", script, want)
+	}
+	kernel := strings.Fields(strings.Split(script, "\n")[1])
+	cmdline := strings.Join(kernel[4:], " ")
+	config, gotMAC, err := ParseCmdline("BOOT_IMAGE=vmlinuz " + cmdline)
+	if err != nil || gotMAC != mac || config != "https://192.0.2.152/boot/v1/w/"+contractCap+"/config.json" {
+		t.Fatalf("cmdline parse = %q %q %v", config, gotMAC, err)
+	}
+	for _, bad := range []string{
+		cmdline + " fleet.mac=02:00:00:00:00:0b",
+		strings.Replace(cmdline, "fleet.mac=02:00:00:00:00:0a", "", 1),
+		strings.Replace(cmdline, "config.json", "status", 1),
+		strings.Replace(cmdline, "https://192.0.2.152", "http://192.0.2.152", 1),
+		strings.Replace(cmdline, "https://192.0.2.152", "https://boot.example", 1),
+		strings.Replace(cmdline, "fleet.mac=02:00:00:00:00:0a", "fleet.mac=nonsense", 1),
+	} {
+		if _, _, err := ParseCmdline(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestParseTargetDisk(t *testing.T) {
+	if serial, err := ParseTargetDisk(TargetDisk("S5XXNA0R123456")); err != nil || serial != "S5XXNA0R123456" {
+		t.Fatalf("serial = %q %v", serial, err)
+	}
+	for _, bad := range []string{"S5XXNA0R123456", "serial:", "Serial:ABC", "serial:has space", "serial:a/b", "disk-0", "serial:.", "serial:..", "serial:-", "serial:.hidden", "serial:-rf", "serial:" + strings.Repeat("A", 57)} {
+		if _, err := ParseTargetDisk(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if len("serial:"+strings.Repeat("A", 56)) > 63 {
+		t.Fatal("the longest serial does not fit a targetDisks entry")
+	}
+}
+
+func TestParseOSImage(t *testing.T) {
+	url, digest, err := ParseOSImage("https://cloud.debian.org/images/x.raw@sha256:" + strings.Repeat("e", 64))
+	if err != nil || url != "https://cloud.debian.org/images/x.raw" || digest != "sha256:"+strings.Repeat("e", 64) {
+		t.Fatalf("parse = %q %q %v", url, digest, err)
+	}
+	for _, bad := range []string{
+		"https://cloud.debian.org/images/x.raw",
+		"https://cloud.debian.org/images/x.raw@sha256:" + strings.Repeat("E", 64),
+		"http://cloud.debian.org/images/x.raw@sha256:" + strings.Repeat("e", 64),
+		"https://user@cloud.debian.org/images/x.raw@sha256:" + strings.Repeat("e", 64),
+		"https://cloud.debian.org/images/x.raw?v=1@sha256:" + strings.Repeat("e", 64),
+		"https://cloud.debian.org@sha256:" + strings.Repeat("e", 64),
+		"ghcr.io/example/os@sha256:" + strings.Repeat("e", 64),
+	} {
+		if _, _, err := ParseOSImage(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestInstallConfigRoundTrip(t *testing.T) {
+	rendered := renderedConfig(t)
+	if err := rendered.ValidateRendered(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rendered.Validate(); err == nil {
+		t.Fatal("a config without its status URL validated as served")
+	}
+	served := rendered.WithStatus(contractEndpoint, contractCap)
+	if rendered.Status != nil {
+		t.Fatal("WithStatus changed the worker's config")
+	}
+	if err := served.ValidateRendered(); err == nil {
+		t.Fatal("the worker rendered a status URL")
+	}
+	data, err := json.Marshal(served)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeInstallConfig(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, served) {
+		t.Fatalf("round trip = %+v, want %+v", decoded, served)
+	}
+	if served.Status.URL != "https://192.0.2.152/boot/v1/w/"+contractCap+"/status" {
+		t.Fatalf("status URL = %s", served.Status.URL)
+	}
+}
+
+func TestInstallConfigStrictDecode(t *testing.T) {
+	served := renderedConfig(t).WithStatus(contractEndpoint, contractCap)
+	data, _ := json.Marshal(served)
+	var fields map[string]any
+	_ = json.Unmarshal(data, &fields)
+	mutate := func(change func(map[string]any)) []byte {
+		copied := map[string]any{}
+		raw, _ := json.Marshal(fields)
+		_ = json.Unmarshal(raw, &copied)
+		change(copied)
+		out, _ := json.Marshal(copied)
+		return out
+	}
+	for name, body := range map[string][]byte{
+		"an unknown field":        mutate(func(m map[string]any) { m["extra"] = true }),
+		"an unknown nested field": mutate(func(m map[string]any) { m["report"].(map[string]any)["extra"] = 1 }),
+		"trailing data":           append(append([]byte{}, data...), []byte(` {}`)...),
+		"another version":         mutate(func(m map[string]any) { m["version"] = "v0" }),
+		"an upper-case UUID":      mutate(func(m map[string]any) { m["systemUUID"] = strings.ToUpper(served.SystemUUID) }),
+		"a short token":           mutate(func(m map[string]any) { m["report"].(map[string]any)["token"] = "abc" }),
+		"a report for another key": mutate(func(m map[string]any) {
+			m["report"].(map[string]any)["url"] = ReportURL(contractEndpoint, "0000000000000000")
+		}),
+		"a status on another host": mutate(func(m map[string]any) {
+			m["status"].(map[string]any)["url"] = StatusURL(netip.MustParseAddr("192.0.2.1"), contractCap)
+		}),
+		"an http image":  mutate(func(m map[string]any) { m["image"].(map[string]any)["url"] = "http://cloud.debian.org/x.raw" }),
+		"no target size": mutate(func(m map[string]any) { m["targetDisk"].(map[string]any)["minBytes"] = 0 }),
+		"two roots":      mutate(func(m map[string]any) { m["trustPEM"] = served.TrustPEM + served.TrustPEM }),
+		"over 8 KiB":     mutate(func(m map[string]any) { m["image"].(map[string]any)["url"] = "https://x/" + strings.Repeat("a", 9000) }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := DecodeInstallConfig(bytes.NewReader(body)); err == nil {
+				t.Fatal("decoded")
+			}
+		})
+	}
+}
+
+func TestOpenRequestValidate(t *testing.T) {
+	key := WindowKey(contractOp)
+	request := openRequest(t)
+	data, _ := json.Marshal(request)
+	decoded, err := DecodeOpenRequest(bytes.NewReader(data), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, request) {
+		t.Fatalf("round trip = %+v", decoded)
+	}
+	if _, err := DecodeOpenRequest(bytes.NewReader(data), "0000000000000000"); err == nil {
+		t.Fatal("a request validated under another key")
+	}
+	for name, change := range map[string]func(*OpenRequest){
+		"no MACs":                    func(r *OpenRequest) { r.MACs = nil },
+		"nine MACs":                  func(r *OpenRequest) { r.MACs = strings.Split(strings.Repeat("02:00:00:00:00:01,", 9), ",")[:9] },
+		"a repeated MAC":             func(r *OpenRequest) { r.MACs = []string{"02:00:00:00:00:01", "02:00:00:00:00:01"} },
+		"a hyphen MAC":               func(r *OpenRequest) { r.MACs = []string{"02-00-00-00-00-01"} },
+		"no fence":                   func(r *OpenRequest) { r.Fence = 0 },
+		"a device without namespace": func(r *OpenRequest) { r.Device = "server-example" },
+		"fetch after report":         func(r *OpenRequest) { r.FetchExpires = r.ReportExpires.Add(time.Second) },
+		"an unpinned installer":      func(r *OpenRequest) { r.InstallerDigest = "latest" },
+		"a config for another key": func(r *OpenRequest) {
+			r.Config.Operation = "0000000000000000"
+		},
+		"a status URL from the worker": func(r *OpenRequest) { r.Config = r.Config.WithStatus(contractEndpoint, contractCap) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := openRequest(t)
+			change(&bad)
+			if err := bad.Validate(key); err == nil {
+				t.Fatal("validated")
+			}
+		})
+	}
+	var withExtra map[string]any
+	_ = json.Unmarshal(data, &withExtra)
+	withExtra["tokenSHA256"] = strings.Repeat("0", 64)
+	extra, _ := json.Marshal(withExtra)
+	if _, err := DecodeOpenRequest(bytes.NewReader(extra), key); err == nil {
+		t.Fatal("an unknown field decoded")
+	}
+}
+
+func TestInstallerStatus(t *testing.T) {
+	for body, ok := range map[string]bool{
+		`{"state":"started"}`:                                         true,
+		`{"state":"written","code":"ok"}`:                             true,
+		`{"state":"failed","code":"fs-uuid-collision"}`:               true,
+		`{"state":"failed"}`:                                          false,
+		`{"state":"failed","code":"Bad_Code"}`:                        false,
+		`{"state":"done"}`:                                            false,
+		`{"state":"started","extra":1}`:                               false,
+		`{"state":"failed","code":"` + strings.Repeat("a", 33) + `"}`: false,
+	} {
+		if _, err := DecodeInstallerStatus(strings.NewReader(body)); (err == nil) != ok {
+			t.Errorf("%s: err %v, want ok %v", body, err, ok)
+		}
+	}
+}
+
+func validReport() InstallReport {
+	return InstallReport{Token: contractToken, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest, BootMode: BootModeUEFI,
+		BootID: "0b6f9a8e-3c1d-4f6e-9a7b-2d5c8e1f4a3b"}
+}
+
+func TestInstallReportRoundTrip(t *testing.T) {
+	report := validReport()
+	data, _ := json.Marshal(report)
+	decoded, err := DecodeInstallReport(bytes.NewReader(data))
+	if err != nil || decoded != report {
+		t.Fatalf("round trip = %+v %v", decoded, err)
+	}
+	at := time.Date(2026, 12, 5, 13, 0, 0, 0, time.FixedZone("x", 3600))
+	received := report.Received(netip.MustParseAddr(contractSource), at)
+	if received.From != contractSource || !received.ReceivedAt.Equal(at) || received.ReceivedAt.Location() != time.UTC {
+		t.Fatalf("received = %+v", received)
+	}
+	if encoded, _ := json.Marshal(received); strings.Contains(string(encoded), contractToken) || strings.Contains(string(encoded), "token") {
+		t.Fatal("the received report keeps the token")
+	}
+	if !report.Repeats(received) {
+		t.Fatal("the same report is not a repeat")
+	}
+	other := report
+	other.BootID = "1b6f9a8e-3c1d-4f6e-9a7b-2d5c8e1f4a3b"
+	if !other.Repeats(received) {
+		t.Fatal("a retry after a reboot, with a new boot ID, is not a repeat")
+	}
+	for name, change := range map[string]func(*InstallReport){
+		"another server": func(r *InstallReport) { r.SystemUUID = "00000000-0000-0000-0000-000000000000" },
+		"another disk":   func(r *InstallReport) { r.RootDiskSerial = "DECOY" },
+		"another image":  func(r *InstallReport) { r.ImageDigest = "sha256:" + strings.Repeat("0", 64) },
+		"another mode":   func(r *InstallReport) { r.BootMode = "BIOS" },
+	} {
+		different := report
+		change(&different)
+		if different.Repeats(received) {
+			t.Errorf("%s: counts as a repeat", name)
+		}
+	}
+	for name, change := range map[string]func(*InstallReport){
+		"no token":          func(r *InstallReport) { r.Token = "" },
+		"an upper token":    func(r *InstallReport) { r.Token = strings.ToUpper(contractToken) },
+		"no serial":         func(r *InstallReport) { r.RootDiskSerial = "" },
+		"an unpinned image": func(r *InstallReport) { r.ImageDigest = "debian" },
+		"another mode":      func(r *InstallReport) { r.BootMode = "Legacy" },
+		"no boot ID":        func(r *InstallReport) { r.BootID = "" },
+	} {
+		bad := validReport()
+		change(&bad)
+		data, _ := json.Marshal(bad)
+		if _, err := DecodeInstallReport(bytes.NewReader(data)); err == nil {
+			t.Errorf("%s: decoded", name)
+		}
+	}
+	if _, err := DecodeInstallReport(strings.NewReader(`{"token":"` + contractToken + `","pad":"` + strings.Repeat("x", MaxInstallReportBytes) + `"}`)); err == nil {
+		t.Fatal("an oversized report decoded")
+	}
+}
+
+func TestWindowStatusRoundTripAndVerify(t *testing.T) {
+	report := validReport().Received(netip.MustParseAddr(contractSource), time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC))
+	status := WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, BootSecretSHA256: SecretSHA256(contractCap), Source: contractSource, FetchOpen: false, ReportOpen: true, Served: Served{Script: true, Vmlinuz: true, Initrd: true, Config: true},
+		Installer: InstallerStatus{State: InstallerWritten}, Report: &report}
+	data, _ := json.Marshal(status)
+	decoded, err := DecodeWindowStatus(bytes.NewReader(data))
+	if err != nil || !reflect.DeepEqual(decoded, status) {
+		t.Fatalf("round trip = %+v %v", decoded, err)
+	}
+	for _, field := range []string{`"instance"`, `"bootSecretSHA256"`, `"loader"`, `"source"`, `"fetchOpen"`, `"reportOpen"`, `"closed"`, `"served"`, `"script"`, `"vmlinuz"`, `"initrd"`, `"config"`, `"installer"`, `"report"`, `"duplicates"`, `"rejected"`} {
+		if !strings.Contains(string(data), field) {
+			t.Errorf("the status JSON has no %s", field)
+		}
+	}
+	if _, err := DecodeWindowStatus(strings.NewReader(`{"instance":"a","operation":"b","capability":"x"}`)); err == nil {
+		t.Fatal("a status with an unknown field decoded")
+	}
+	opened, _ := json.Marshal(OpenedWindow{WindowStatus: status, BootSecret: contractCap})
+	if _, err := DecodeWindowStatus(bytes.NewReader(opened)); err == nil {
+		t.Fatal("a status carrying a boot secret decoded: only the open's answer may carry one")
+	}
+	if got, err := DecodeOpenedWindow(bytes.NewReader(opened)); err != nil || got.BootSecret != contractCap || !reflect.DeepEqual(got.WindowStatus, status) {
+		t.Fatalf("the open's answer round trip = %+v %v", got, err)
+	}
+	// A site from before boot secrets decodes the status strictly into a
+	// struct without the digest, so it refuses this endpoint's answers.
+	var legacy struct {
+		Instance   string          `json:"instance"`
+		Operation  string          `json:"operation"`
+		Fence      int64           `json:"fence"`
+		Source     string          `json:"source,omitempty"`
+		FetchOpen  bool            `json:"fetchOpen"`
+		ReportOpen bool            `json:"reportOpen"`
+		Closed     bool            `json:"closed"`
+		Served     json.RawMessage `json:"served"`
+		Installer  InstallerStatus `json:"installer"`
+		Report     *ReceivedReport `json:"report,omitempty"`
+		Duplicates int             `json:"duplicates"`
+		Rejected   int             `json:"rejected"`
+	}
+	for name, body := range map[string][]byte{"status": data, "open": opened} {
+		if err := decodeStrict(bytes.NewReader(body), MaxWindowStatusBytes, &legacy); err == nil {
+			t.Fatalf("a site without boot secrets would accept this endpoint's %s answer", name)
+		}
+	}
+	want := ReportExpectation{SystemUUID: "F4AE43D8-9887-01DF-D311-DEBF4AD6466B", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
+	if err := status.VerifyReport(want); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*WindowStatus, *ReportExpectation){
+		"no report":      func(s *WindowStatus, _ *ReportExpectation) { s.Report = nil },
+		"a duplicate":    func(s *WindowStatus, _ *ReportExpectation) { s.Duplicates = 1 },
+		"another source": func(s *WindowStatus, _ *ReportExpectation) { s.Source = "192.0.2.23" },
+		"no pin":         func(s *WindowStatus, _ *ReportExpectation) { s.Source = "" },
+		"another server": func(_ *WindowStatus, w *ReportExpectation) {
+			w.SystemUUID = "00000000-0000-0000-0000-000000000000"
+		},
+		"another disk": func(_ *WindowStatus, w *ReportExpectation) { w.RootDiskSerial = "DECOY" },
+		"another image": func(_ *WindowStatus, w *ReportExpectation) {
+			w.ImageDigest = "sha256:" + strings.Repeat("0", 64)
+		},
+		"BIOS": func(s *WindowStatus, _ *ReportExpectation) {
+			copied := *s.Report
+			copied.BootMode = "BIOS"
+			s.Report = &copied
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, w := status, want
+			change(&s, &w)
+			if err := s.VerifyReport(w); err == nil {
+				t.Fatal("verified")
+			}
+		})
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	a, err := NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := NewSecret()
+	if !ValidSecret(a) || a == b {
+		t.Fatalf("secrets %q %q", a, b)
+	}
+	if len(SecretSHA256(a)) != 64 || SecretSHA256(a) == a || !ValidSecret(SecretSHA256(a)) {
+		t.Fatal("the digest is not a distinct 64-hex value")
+	}
+}
+
+func TestCanonicalMAC(t *testing.T) {
+	for in, want := range map[string]string{"02:00:00:00:00:0A": "02:00:00:00:00:0a", "02-00-00-00-00-0a": "02:00:00:00:00:0a"} {
+		if got, err := CanonicalMAC(in); err != nil || got != want {
+			t.Errorf("%s = %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", "02:00:00:00:00", "0200.0000.000a", "02:00:00:00:00:0g"} {
+		if _, err := CanonicalMAC(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestTightenedValidators(t *testing.T) {
+	for _, bad := range []string{
+		"HTTPS://cloud.debian.org/x.raw",
+		"https://cloud.debian.org/x.raw#frag",
+		"https://cloud.debian.org/x.raw?",
+		"https://cloud.debian.org/x?y.raw",
+		"https://cloud.debian.org/caf\u00e9.raw",
+		"https://cloud.debian.org/x\x00.raw",
+		"https://cloud.debian.org/x\x7f.raw",
+		"https://cloud.debian.org/x\x0b.raw",
+		"https://cloud.debian.org/x\x85.raw",
+		"https://cloud.debian.org:0/x.raw",
+		"https://cloud.debian.org:65536/x.raw",
+		"https://cloud.debian.org:08443/x.raw",
+		"https://cloud.debian.org:/x.raw",
+	} {
+		if _, _, err := ParseOSImage(bad + "@sha256:" + strings.Repeat("e", 64)); err == nil {
+			t.Errorf("image %q accepted", bad)
+		}
+	}
+	for _, good := range []string{
+		"https://35.236.220.152/images/debian-13-generic-amd64.raw",
+		"https://cloud.debian.org/images/cloud/trixie/20251117-2299/debian-13-generic-amd64-20251117-2299.raw",
+		"https://192.168.77.1:8443/debian-13-generic-amd64.raw",
+		"https://192.168.77.1:65535/debian-13-generic-amd64.raw",
+		"https://192.168.77.1:1/debian-13-generic-amd64.raw",
+	} {
+		if _, _, err := ParseOSImage(good + "@sha256:" + strings.Repeat("e", 64)); err != nil {
+			t.Errorf("image %q refused: %v", good, err)
+		}
+	}
+	cmdline := func(config string) string { return "fleet.config=" + config + " fleet.mac=02:00:00:00:00:0a" }
+	good := "https://192.0.2.152" + WindowPath(contractCap, WindowConfig)
+	if _, _, err := ParseCmdline(cmdline(good)); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		good + "?",
+		good + "#",
+		strings.Replace(good, "config.json", "config%2Ejson", 1),
+		strings.Replace(good, "/boot/", "/%62oot/", 1),
+		strings.Replace(good, "https://", "HTTPS://", 1),
+		strings.Replace(good, "192.0.2.152", "255.255.255.255", 1),
+		strings.Replace(good, "192.0.2.152", "224.0.0.1", 1),
+		strings.Replace(good, "192.0.2.152", "192.0.2.152:443", 1),
+		strings.Replace(good, "192.0.2.152", "192.0.2.152:0", 1),
+		strings.Replace(good, "192.0.2.152", "192.0.2.152:", 1),
+		good + "\u00e9",
+		good + "\x7f",
+	} {
+		if _, _, err := ParseCmdline(cmdline(bad)); err == nil {
+			t.Errorf("cmdline config %q accepted", bad)
+		}
+	}
+	for name, change := range map[string]func(*InstallConfig){
+		"a report with a query":    func(c *InstallConfig) { c.Report.URL += "?" },
+		"a report with a fragment": func(c *InstallConfig) { c.Report.URL += "#x" },
+		"a percent-encoded report": func(c *InstallConfig) { c.Report.URL = strings.Replace(c.Report.URL, "/boot/", "/%62oot/", 1) },
+		"an upper-case scheme":     func(c *InstallConfig) { c.Report.URL = strings.Replace(c.Report.URL, "https://", "HTTPS://", 1) },
+		"a report with a port":     func(c *InstallConfig) { c.Report.URL = strings.Replace(c.Report.URL, "/boot/", ":443/boot/", 1) },
+		"a report with a control":  func(c *InstallConfig) { c.Report.URL += "\x01" },
+		"a non-ASCII report":       func(c *InstallConfig) { c.Report.URL += "\u00e9" },
+		"a status with a port":     func(c *InstallConfig) { c.Status.URL = strings.Replace(c.Status.URL, "/boot/", ":65536/boot/", 1) },
+		"a non-ASCII image":        func(c *InstallConfig) { c.Image.URL += "\u00e9" },
+		"an image on port zero":    func(c *InstallConfig) { c.Image.URL = strings.Replace(c.Image.URL, "/images/", ":0/images/", 1) },
+		"a status with a query":    func(c *InstallConfig) { c.Status.URL += "?" },
+		"a multicast endpoint":     func(c *InstallConfig) { *c = c.WithStatus(netip.MustParseAddr("224.0.0.1"), contractCap) },
+		"a dot serial":             func(c *InstallConfig) { c.TargetDisk.Serial = ".." },
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := renderedConfig(t).WithStatus(contractEndpoint, contractCap)
+			change(&config)
+			if err := config.Validate(); err == nil {
+				t.Fatal("validated")
+			}
+		})
+	}
+}
+
+func TestSecretMatches(t *testing.T) {
+	secret, _ := NewSecret()
+	if !SecretMatches(secret, SecretSHA256(secret)) {
+		t.Fatal("a secret does not match its own digest")
+	}
+	other, _ := NewSecret()
+	for _, want := range []string{SecretSHA256(other), "", strings.ToUpper(SecretSHA256(secret)), secret} {
+		if SecretMatches(secret, want) {
+			t.Errorf("matched %q", want)
+		}
+	}
+}
+
+func TestTokenNeverPrinted(t *testing.T) {
+	config := renderedConfig(t)
+	request := openRequest(t)
+	installReport := validReport()
+	values := map[string]any{"report": config.Report, "config": config, "served": config.WithStatus(contractEndpoint, contractCap), "request": request,
+		"report pointer": &config.Report, "config pointer": &config, "request pointer": &request,
+		"install report": installReport, "install report pointer": &installReport}
+	for name, value := range values {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+			if out := fmt.Sprintf(verb, value); strings.Contains(out, contractToken) {
+				t.Errorf("%s under %s prints the token: %s", name, verb, out)
+			}
+		}
+		var text, structured bytes.Buffer
+		slog.New(slog.NewTextHandler(&text, nil)).Info("window", "value", value)
+		slog.New(slog.NewJSONHandler(&structured, nil)).Info("window", "value", value)
+		if strings.Contains(text.String(), contractToken) || strings.Contains(structured.String(), contractToken) {
+			t.Errorf("%s logs the token: %s %s", name, text.String(), structured.String())
+		}
+	}
+	bootSecret := strings.Repeat("b", 64)
+	opened := OpenedWindow{WindowStatus: WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, BootSecretSHA256: SecretSHA256(bootSecret)}, BootSecret: bootSecret}
+	for name, value := range map[string]any{"opened window": opened, "opened window pointer": &opened} {
+		var text, structured bytes.Buffer
+		slog.New(slog.NewTextHandler(&text, nil)).Info("window", "value", value)
+		slog.New(slog.NewJSONHandler(&structured, nil)).Info("window", "value", value)
+		printed := text.String() + structured.String()
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+			printed += fmt.Sprintf(verb, value)
+		}
+		if strings.Contains(printed, bootSecret) {
+			t.Errorf("%s prints or logs the boot secret: %s", name, printed)
+		}
+	}
+	if out := fmt.Sprintf("%+v", opened); !strings.Contains(out, "instance-a") || !strings.Contains(out, "[redacted]") {
+		t.Errorf("the redacted opened window lost its other fields: %s", out)
+	}
+	if data, _ := json.Marshal(opened); !strings.Contains(string(data), bootSecret) {
+		t.Fatal("JSON marshaling dropped the boot secret from the open's answer")
+	}
+	if out := fmt.Sprintf("%+v", config); !strings.Contains(out, config.Report.URL) || !strings.Contains(out, "[redacted]") {
+		t.Errorf("the redacted config lost its other fields: %s", out)
+	}
+	if out := fmt.Sprintf("%+v", installReport); !strings.Contains(out, installReport.SystemUUID) || !strings.Contains(out, "[redacted]") {
+		t.Errorf("the redacted report lost its other fields: %s", out)
+	}
+	for _, value := range []any{request, installReport} {
+		data, _ := json.Marshal(value)
+		if !strings.Contains(string(data), contractToken) {
+			t.Fatalf("JSON marshaling dropped the token from %T", value)
+		}
+	}
+	var wrapped bytes.Buffer
+	slog.New(slog.NewJSONHandler(&wrapped, nil)).Info("window", "value", []InstallReport{installReport})
+	if !strings.Contains(wrapped.String(), contractToken) {
+		t.Fatal("a slice of reports logged as JSON no longer carries the token; update the redaction doc comment")
+	}
+}

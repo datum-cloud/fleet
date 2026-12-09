@@ -1,0 +1,171 @@
+package collector
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"strings"
+	"time"
+
+	qualification "github.com/mrlhansen/idrac_exporter/internal/hardwarequalification"
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+func (collector *FleetCollector) CollectQualified(ctx context.Context, assignment qualification.Assignment, guard *qualification.Guard, maxAge time.Duration) ([]prometheus.Metric, error) {
+	select {
+	case collector.gate <- struct{}{}:
+		defer func() { <-collector.gate }()
+	default:
+		return nil, errFleetRead
+	}
+	ctx, cancel := context.WithTimeout(ctx, collector.timeout)
+	defer cancel()
+	collector.mu.Lock()
+	blocked := collector.authBlocked
+	collector.mu.Unlock()
+	if blocked || guard.Check() != nil || maxAge <= 0 || maxAge > 10*time.Minute {
+		return nil, errFleetRead
+	}
+	if assignment.Validate() != nil {
+		guard.Invalidate()
+		return nil, errFleetRead
+	}
+	if assignment.Endpoint != collector.target.Endpoint || assignment.SystemPath != collector.target.SystemPath || assignment.ChassisPath != collector.target.ChassisPath {
+		return nil, errFleetRead
+	}
+	batch, err := collector.observe(ctx)
+	if err != nil || batch.systems != 1 || !fleetUUIDMatches(batch.system.UUID, assignment.SystemUUID) {
+		return nil, errFleetRead
+	}
+	if !collector.associationsMatch(assignment, batch) {
+		return nil, errFleetRead
+	}
+	thermalURL, err := collector.resolve(collector.base, assignment.ThermalPath)
+	if err != nil || thermalURL.String() != batch.thermalURL {
+		return nil, errFleetRead
+	}
+	observations, err := collector.qualifiedObservations(assignment, batch)
+	if err != nil {
+		return nil, errFleetRead
+	}
+	var afterSystem fleetSystem
+	read := fleetRead{collector: collector, ctx: ctx, requests: batch.requests}
+	if _, err = read.get(collector.base, collector.target.SystemPath, &afterSystem); err != nil || !fleetUUIDMatches(afterSystem.UUID, assignment.SystemUUID) {
+		return nil, errFleetRead
+	}
+	if guard.Check() != nil || ctx.Err() != nil {
+		return nil, errFleetRead
+	}
+	now := time.Now()
+	metrics := make([]prometheus.Metric, 0, len(observations))
+	for _, observation := range observations {
+		// Validate the serialized source observation time, never a synthesized
+		// ownership timestamp or the final identity-read time.
+		if observation.observedAt.IsZero() || observation.observedAt.After(now) || now.Sub(observation.observedAt) >= maxAge {
+			continue
+		}
+		output := make(chan prometheus.Metric, 1)
+		if observation.sensor.Family == qualification.FanFamily {
+			collector.metrics.NewSensorsFanSpeed(output, *observation.value, observation.sensor.ID, observation.sensor.Name, observation.sensor.Units)
+		} else {
+			collector.metrics.NewSensorsTemperature(output, *observation.value, observation.sensor.ID, observation.sensor.Name, observation.sensor.Context, observation.sensor.Units)
+		}
+		metrics = append(metrics, prometheus.NewMetricWithTimestamp(observation.observedAt, <-output))
+	}
+	if ctx.Err() != nil || guard.Check() != nil {
+		return nil, errFleetRead
+	}
+	return metrics, nil
+}
+
+func (collector *FleetCollector) associationsMatch(assignment qualification.Assignment, batch fleetBatch) bool {
+	type reference struct {
+		OdataID string `json:"@odata.id"`
+	}
+	var systemLinks struct {
+		Chassis []reference `json:"Chassis"`
+	}
+	var chassisLinks struct {
+		ComputerSystems []reference `json:"ComputerSystems"`
+	}
+	if len(batch.system.Links) > 0 && json.Unmarshal(batch.system.Links, &systemLinks) != nil {
+		return false
+	}
+	if len(batch.chassis.Links) > 0 && json.Unmarshal(batch.chassis.Links, &chassisLinks) != nil {
+		return false
+	}
+	systemURL, _ := collector.resolve(collector.base, assignment.SystemPath)
+	chassisURL, _ := collector.resolve(collector.base, assignment.ChassisPath)
+	if len(systemLinks.Chassis) > 1 || len(chassisLinks.ComputerSystems) > 1 {
+		return false
+	}
+	for _, reference := range systemLinks.Chassis {
+		resolved, err := collector.resolve(systemURL, reference.OdataID)
+		if err != nil || resolved.String() != chassisURL.String() {
+			return false
+		}
+	}
+	for _, reference := range chassisLinks.ComputerSystems {
+		resolved, err := collector.resolve(chassisURL, reference.OdataID)
+		if err != nil || resolved.String() != systemURL.String() {
+			return false
+		}
+	}
+	return true
+}
+
+func fleetUUIDMatches(observed json.RawMessage, expected string) bool {
+	var value string
+	if json.Unmarshal(observed, &value) != nil {
+		return false
+	}
+	normalized := strings.ToLower(value)
+	return qualification.ValidUUID(normalized) && normalized == expected
+}
+
+type fleetObservation struct {
+	sensor     qualification.SensorMapping
+	value      *float64
+	observedAt time.Time
+}
+
+func (collector *FleetCollector) qualifiedObservations(assignment qualification.Assignment, batch fleetBatch) ([]fleetObservation, error) {
+	mappings := map[string]qualification.SensorMapping{}
+	for _, sensor := range assignment.Sensors {
+		mappings[sensor.Family+"\x00"+sensor.ID] = sensor
+	}
+	seen := map[string]bool{}
+	var result []fleetObservation
+	appendReading := func(family, id, name, units, context string, value *float64, enabled bool) error {
+		key := family + "\x00" + id
+		mapping, exists := mappings[key]
+		if id == "" || seen[key] || !exists || mapping.Name != name || mapping.Units != units || mapping.Context != context {
+			return errFleetRead
+		}
+		seen[key] = true
+		if !enabled || value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || (family == qualification.FanFamily && *value < 0) {
+			return nil
+		}
+		result = append(result, fleetObservation{sensor: mapping, value: value, observedAt: batch.observedAt.Truncate(time.Millisecond)})
+		return nil
+	}
+	for _, temperature := range batch.thermal.Temperatures {
+		if err := appendReading(qualification.TemperatureFamily, temperature.MemberId, temperature.Name, "celsius", temperature.PhysicalContext, temperature.ReadingCelsius, temperature.Status.State == StateEnabled); err != nil {
+			return nil, err
+		}
+	}
+	for _, fan := range batch.thermal.Fans {
+		value := fan.Reading
+		if value == nil {
+			value = fan.CurrentReading
+		}
+		units := fan.GetUnits()
+		if units == "RPM" {
+			units = "rpm"
+		}
+		if err := appendReading(qualification.FanFamily, fan.MemberId, fan.GetName(), units, "", value, fan.Status.State == StateEnabled); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}

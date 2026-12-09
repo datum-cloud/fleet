@@ -1,0 +1,157 @@
+/* Servers page: the filter row and the state tooltip. */
+.fleet-capacity-toolbar .fleet-capacity-search { flex:1; max-width:none; min-width:200px; }
+.fleet-capacity-toolbar .field-select { width:180px; max-width:100%; }
+.fleet-state-badge { display:inline-flex; }
+.fleet-state-tooltip { display:flex; flex-direction:column; gap:2px; max-width:320px; }
+.fleet-state-raw { font-family:var(--font-mono, ui-monospace, monospace); font-size:11px; opacity:.75; }
+.fleet-device-picker { display:flex; flex-direction:column; gap:8px; }
+.fleet-device-picker-list { max-height:280px; overflow-y:auto; border:1px solid var(--border); border-radius:6px; margin:0; padding:0; list-style:none; }
+.fleet-device-picker-list li + li { border-top:1px solid var(--border); }
+.fleet-device-picker-list label { display:grid; grid-template-columns:auto minmax(0,1fr); gap:0 8px; align-items:start; padding:6px 10px; cursor:pointer; font-size:13px; min-height:44px; }
+.fleet-device-picker-list label[data-disabled] { cursor:default; }
+.fleet-device-picker-list label[data-disabled] .fleet-device-picker-name { color:var(--muted-foreground); }
+.fleet-device-picker-list input { margin-top:3px; }
+.fleet-device-picker-meta { grid-column:2; color:var(--muted-foreground); font-size:12px; }
+.fleet-device-picker-missing { grid-column:2; color:var(--warning, #b45309); font-size:12px; }
+.fleet-device-picker-list label:has([data-state="checked"]) { background:var(--accent); }
+.fleet-register-pool { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.fleet-register-pool .field-select { width:220px; max-width:100%; }
+.fleet-register-effect { font-size:13px; }
+/* Nothing to pick in Register server: one line, with Read again or a link to Inventory. */
+.fleet-register-empty { margin:0; font-size:13px; }
+/* An empty Servers page: one line under the heading, whose Register server is the action. */
+.fleet-empty-line { margin:0; padding:16px; border:1px dashed var(--border); border-radius:8px; font-size:14px; color:var(--muted-foreground); text-align:center; }
+.fleet-release-switch { display:flex; align-items:center; gap:10px; min-height:44px; font-size:13px; cursor:pointer; }
+.fleet-release-switch[data-disabled] { cursor:not-allowed; opacity:.6; }
+/* The design-system Switch styles its states with utilities (data-[state=…]:, group-data-[…]:, dark:)
+   that only the harness's Tailwind build generates; the host ships only the utilities it uses itself.
+   So every state-dependent style it needs is restated here, scoped to .fleet-switch. */
+.fleet-switch { display:inline-flex; flex:none; align-items:center; width:44px; height:24px; padding:0; border:1px solid transparent; border-radius:9999px; background:var(--input); box-shadow:0 1px 2px 0 rgb(0 0 0 / .05); outline:none; cursor:pointer; transition:background-color .15s ease-out, border-color .15s ease-out, box-shadow .15s ease-out; }
+.fleet-switch[data-state="checked"] { background:var(--primary); }
+.dark .fleet-switch[data-state="unchecked"] { background:color-mix(in oklab, var(--input) 80%, transparent); }
+.fleet-switch:focus-visible { border-color:var(--ring); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent); }
+.fleet-switch:disabled { cursor:not-allowed; opacity:.5; }
+.fleet-switch [data-slot="switch-thumb"] { display:flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:9999px; pointer-events:none; background:var(--background); color:var(--muted-foreground); translate:0 0; transition:translate .15s ease-out; }
+.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] { translate:calc(100% + 2px) 0; }
+.dark .fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] { background:var(--foreground); color:var(--background); }
+.dark .fleet-switch[data-state="checked"] [data-slot="switch-thumb"] { background:var(--primary-foreground); color:var(--primary); }
+/* The thumb holds an X (off) then a check (on); show the one for the state. */
+.fleet-switch [data-slot="switch-thumb"] > svg { width:12px; height:12px; }
+.fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] > svg:first-child,.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:last-child { display:block; }
+.fleet-switch[data-state="unchecked"] [data-slot="switch-thumb"] > svg:last-child,.fleet-switch[data-state="checked"] [data-slot="switch-thumb"] > svg:first-child { display:none; }
+@media (prefers-reduced-motion:reduce) { .fleet-switch,.fleet-switch [data-slot="switch-thumb"] { transition:none; } }
+/* Release and a move: keep the Machine running or take the server back, as two cards around the design
+   system's radio group. Its states are utilities the host does not ship, so they are restated here, scoped
+   to .fleet-choice, as for .fleet-switch. */
+.fleet-choices { display:flex; flex-direction:column; gap:8px; }
+.fleet-choice { display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 10px; align-items:start; min-height:44px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; cursor:pointer; }
+.fleet-choice-radio { grid-row:span 2; display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px; margin-top:1px; padding:0; border:1px solid var(--input); border-radius:9999px; background:transparent; color:var(--primary); outline:none; cursor:inherit; }
+.fleet-choice-radio [data-slot="radio-group-indicator"] { display:flex; align-items:center; justify-content:center; }
+.fleet-choice-radio [data-slot="radio-group-indicator"] > svg { position:static; translate:none; transform:none; width:8px; height:8px; fill:currentColor; stroke:currentColor; }
+.fleet-choice-radio[data-state="checked"] { border-color:currentColor; }
+.fleet-choice-title { font-weight:500; }
+.fleet-choice-effect { grid-column:2; color:var(--muted-foreground); }
+.fleet-choice:has([data-state="checked"]) { border-color:var(--primary); background:var(--accent); }
+.fleet-choice:has(.fleet-choice-radio:focus-visible) { outline:2px solid var(--ring); outline-offset:2px; }
+.fleet-choice[data-tone="destructive"] .fleet-choice-title,.fleet-choice[data-tone="destructive"] .fleet-choice-radio { color:var(--destructive); }
+.fleet-choice[data-tone="destructive"]:has([data-state="checked"]) { border-color:var(--destructive); background:color-mix(in oklab, var(--destructive) 8%, transparent); }
+.fleet-choice[data-disabled] { cursor:not-allowed; opacity:.6; }
+@media (pointer:coarse) { .fleet-read-again.fleet-read-again { min-height:44px; } }
+/* Dialog footers keep the design system's order, Cancel then the confirm, side by side at every width: on a
+   phone the stacked footer would put a destructive confirm above Cancel. */
+.fleet-dialog [data-slot="dialog-footer"] { flex-direction:row; justify-content:flex-end; }
+@media (max-width:640px) { .fleet-dialog [data-slot="dialog-footer"] > * { flex:1 1 0; min-height:44px; } }
+.fleet-state-trigger[data-mark] { margin-left:6px; vertical-align:-2px; color:var(--muted-foreground); }
+.fleet-device-picker-empty { padding:6px 10px; color:var(--muted-foreground); font-size:12px; margin:0; }
+.fleet-reserve-warning { margin:0; font-size:13px; color:var(--warning, #b45309); }
+.fleet-reserve-warning svg { display:inline; margin-right:4px; vertical-align:-2px; }
+.fleet-reserve-warning .fleet-link { color:var(--foreground); }
+/* A state that explains itself: a button that opens a popover (state-popover.tsx). */
+.fleet-state-trigger { display:inline-flex; align-items:center; background:none; border:0; padding:0; margin:0; font:inherit; color:inherit; cursor:pointer; border-radius:4px; white-space:nowrap; }
+.fleet-state-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
+.fleet-state-trigger .fleet-state { text-decoration:underline dotted; text-underline-offset:3px; }
+.fleet-state-popover { display:flex; flex-direction:column; gap:6px; max-width:min(340px, calc(100vw - 24px)); font-size:13px; }
+.fleet-state-popover p { margin:0; }
+.fleet-state-popover .fleet-state-next { font-weight:500; }
+.fleet-state-warning { flex:none; margin-left:4px; color:var(--warning, #b45309); }
+.fleet-state-details > summary { cursor:pointer; font-size:12px; color:var(--muted-foreground); width:fit-content; padding:3px 0; }
+.fleet-state-details > summary:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
+@media (pointer:coarse), (max-width:640px) { .fleet-state-details > summary { padding:13px 0; } }
+.fleet-state-popover ul.fleet-state-raw { margin:2px 0 0; padding:0; list-style:none; display:flex; flex-direction:column; gap:1px; overflow-wrap:anywhere; }
+/* Touch: every control that opens something is at least 44 px tall. */
+@media (pointer:coarse), (max-width:640px) {
+  .fleet-state-trigger { min-height:44px; min-width:44px; }
+  button.fleet-row-menu-trigger.fleet-row-menu-trigger { min-height:44px; min-width:44px; height:44px; width:44px; }
+}
+/* Dark theme: the grey badge (In use, Reserved, Disabled, Releasing) uses the host's own muted surface and foreground, for contrast. */
+.dark .fleet-status-badge[data-tone="muted"] { background:var(--muted); color:var(--foreground); border-color:var(--border); }
+/* A row's menu: the trigger sits beside the row's name, so a phone reaches it without scrolling the table. */
+.fleet-row-menu-trigger { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; flex:none; background:none; border:0; border-radius:4px; color:var(--muted-foreground); cursor:pointer; }
+.fleet-row-menu-trigger:hover,.fleet-row-menu-trigger[data-state="open"] { color:var(--foreground); background:var(--accent); }
+.fleet-row-menu-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
+.fleet-row-menu-item { flex-direction:column; align-items:flex-start; gap:0; min-height:36px; }
+.fleet-row-menu-reason { font-size:12px; color:var(--muted-foreground); max-width:260px; white-space:normal; }
+/* A disabled item stays readable: its reason is the point of listing it. */
+.fleet-row-menu-item.fleet-row-menu-item[data-disabled] { opacity:1; color:var(--muted-foreground); }
+/* A destructive item (Take server back, Delete) reads red, also where the host lacks the variant's utilities. */
+.fleet-row-menu-item[data-variant="destructive"] { color:var(--destructive); }
+.fleet-row-menu-item[data-variant="destructive"]:focus,.fleet-row-menu-item[data-variant="destructive"][data-highlighted] { color:var(--destructive); background:color-mix(in oklab, var(--destructive) 10%, transparent); }
+.dark .fleet-row-menu-item[data-variant="destructive"]:focus,.dark .fleet-row-menu-item[data-variant="destructive"][data-highlighted] { background:color-mix(in oklab, var(--destructive) 40%, transparent); }
+@media (pointer:coarse), (max-width:640px) { .fleet-row-menu-item { min-height:44px; justify-content:center; } }
+.fleet-name-cell { display:flex; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
+.fleet-name-cell > :first-child { min-width:0; overflow-wrap:break-word; }
+.fleet-no-link { display:inline-flex; align-items:center; margin-left:4px; color:var(--muted-foreground); vertical-align:middle; }
+.fleet-result { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; border:1px solid var(--border); border-radius:6px; font-size:13px; width:fit-content; max-width:100%; }
+.fleet-result[data-tone="failure"] { border-color:var(--destructive); color:var(--destructive); }
+.fleet-result button { background:none; border:0; padding:0 2px; color:var(--muted-foreground); cursor:pointer; min-width:24px; min-height:24px; }
+.fleet-result > span { min-width:0; overflow-wrap:anywhere; }
+/* The action that finishes a write that succeeded in part (Deliver a machine). */
+.fleet-result .fleet-result-action { color:inherit; text-decoration:underline; white-space:nowrap; }
+@media (pointer:coarse) { .fleet-result .fleet-result-action { min-height:44px; } }
+.fleet-pool-warning { display:inline-flex; vertical-align:middle; margin-left:4px; }
+.fleet-filter-note { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:0.875rem; }
+.fleet-name-cell > span > .fleet-state-trigger { margin-left:4px; }
+/* A reserved server its project cannot use: one action that makes it usable (make-usable.tsx). */
+.fleet-make-usable { display:inline-flex; align-items:center; gap:4px; margin-left:8px; vertical-align:middle; white-space:nowrap; }
+/* A reserved-only offering's name and its marker (offering-table.tsx). */
+.fleet-offering-name { display:inline-flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.fleet-offering-holders { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:2px; }
+/* A row's Assign, Edit and Delete: each target at least 36 px, 44 px on touch. */
+.fleet-offering-actions { display:flex; align-items:center; justify-content:flex-end; gap:4px; }
+.fleet-offering-actions > button { min-height:36px; min-width:36px; padding:0 6px; }
+@media (pointer:coarse), (max-width:640px) { .fleet-offering-actions > button { min-height:44px; min-width:44px; } }
+@media (pointer:coarse) { .fleet-make-usable button { min-height:44px; } }
+.fleet-checkbox-row { display:flex; align-items:center; gap:6px; }
+/* A table frame whose table has columns off screen to the right (data-scroll-more, scroll-fade.ts):
+   that edge fades into the card. Theme tokens only, and nothing is drawn while nothing scrolls. */
+.fleet-table,.fleet-machines-dense,.inventory-list-table { position:relative; }
+.fleet-table[data-scroll-more]::after,.fleet-machines-dense[data-scroll-more]::after,.inventory-list-table[data-scroll-more]::after { content:""; position:absolute; top:0; right:0; bottom:0; z-index:2; width:28px; pointer-events:none; background:linear-gradient(to right, color-mix(in oklab, var(--card) 0%, transparent), var(--card)); }
+/* Phone: the Servers and Machines tables (.fleet-phone-columns) keep every column and scroll sideways inside
+   their frame, never the page. The first three (Server, State, Project; Machine, State, Project or Server)
+   share the frame's width, so they fit at 360-390 px with nothing scrolled, and wrap; the rest stay one line
+   each and are a swipe away, with the edge fade (scroll-fade.tsx) saying more are off screen. The name stays
+   pinned on the left, on the card colour. The frame is the viewport less the page's 16 px padding and its
+   own 1 px borders. The Project column names the reservation's project, or the using Machine's when
+   unreserved, and is headed Project. */
+.fleet-phone-only { display:none; }
+@media (max-width:480px) {
+  .fleet-phone-only { display:inline; }
+  .fleet-wide-only { display:none; }
+  .fleet-table.fleet-phone-columns { --fleet-phone-frame:calc(100vw - 34px); }
+  .fleet-table.fleet-phone-columns [data-slot="table-container"] { overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; }
+  .fleet-table.fleet-phone-columns table { width:max-content; min-width:100%; table-layout:auto; }
+  .fleet-table.fleet-phone-columns th,.fleet-table.fleet-phone-columns td { white-space:nowrap; padding-left:8px; padding-right:8px; vertical-align:middle; }
+  .fleet-table.fleet-phone-columns th:nth-child(-n+3),.fleet-table.fleet-phone-columns td:nth-child(-n+3) { white-space:normal; overflow-wrap:break-word; }
+  .fleet-table.fleet-phone-columns th:first-child,.fleet-table.fleet-phone-columns td:first-child { position:sticky; left:0; z-index:1; background:var(--card); box-shadow:inset -1px 0 var(--border); width:calc(var(--fleet-phone-frame) * .4); min-width:calc(var(--fleet-phone-frame) * .4); max-width:calc(var(--fleet-phone-frame) * .4); }
+  .fleet-table.fleet-phone-columns th:nth-child(2),.fleet-table.fleet-phone-columns td:nth-child(2) { width:calc(var(--fleet-phone-frame) * .26); min-width:calc(var(--fleet-phone-frame) * .26); max-width:calc(var(--fleet-phone-frame) * .26); }
+  .fleet-table.fleet-phone-columns th:nth-child(3),.fleet-table.fleet-phone-columns td:nth-child(3) { width:calc(var(--fleet-phone-frame) * .34); min-width:calc(var(--fleet-phone-frame) * .34); max-width:calc(var(--fleet-phone-frame) * .34); }
+  .fleet-table.fleet-phone-columns .fleet-state-trigger { white-space:normal; text-align:left; }
+  .fleet-table.fleet-phone-columns .fleet-name-cell { gap:2px; }
+}
+/* Touch targets on the Servers and Machines pages: select options and state marks are at least 36 px, 44 px on a coarse pointer. */
+.field-select-content [data-slot="select-item"] { min-height:36px; }
+.fleet-name-cell .fleet-state-trigger { min-width:36px; min-height:36px; justify-content:center; }
+@media (pointer:coarse) {
+  .field-select-content [data-slot="select-item"],.fleet-name-cell .fleet-state-trigger { min-height:44px; }
+  .fleet-name-cell .fleet-state-trigger { min-width:44px; }
+}

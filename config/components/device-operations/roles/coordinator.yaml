@@ -1,0 +1,67 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-coordinator
+  annotations:
+    kubernetes.io/display-name: Fleet Device Coordinator
+    kubernetes.io/description: The only writer of Device custody and of operation status. Reads inventory and allocations to decide admission.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/sites.list
+    - fleet.datumapis.com/deviceclaims.get
+    - fleet.datumapis.com/racks.get
+    - fleet.datumapis.com/facilities.get
+    - fleet.datumapis.com/devicecustodies.get
+    - fleet.datumapis.com/devicecustodies.list
+    - fleet.datumapis.com/devicecustodies.watch
+    - fleet.datumapis.com/devicecustodies.create
+    - fleet.datumapis.com/devicecustodies.update
+    - fleet.datumapis.com/devicecustodies.delete
+    - fleet.datumapis.com/deviceinstallations.get
+    - fleet.datumapis.com/deviceinstallations.list
+    - fleet.datumapis.com/deviceinstallations.watch
+    - fleet.datumapis.com/deviceinstallations.updateStatus
+    - fleet.datumapis.com/deviceinstallations/status.update
+    - fleet.datumapis.com/devicewipes.get
+    - fleet.datumapis.com/devicewipes.list
+    - fleet.datumapis.com/devicewipes.watch
+    - fleet.datumapis.com/devicewipes.updateStatus
+    - fleet.datumapis.com/devicewipes/status.update
+    - fleet.datumapis.com/devicepoweroperations.get
+    - fleet.datumapis.com/devicepoweroperations.list
+    - fleet.datumapis.com/devicepoweroperations.watch
+    - fleet.datumapis.com/devicepoweroperations.updateStatus
+    - fleet.datumapis.com/devicepoweroperations/status.update
+    - fleet.datumapis.com/devicecommissionings.get
+    - fleet.datumapis.com/devicecommissionings.list
+    - fleet.datumapis.com/devicecommissionings.watch
+    - fleet.datumapis.com/devicecommissionings.updateStatus
+    - fleet.datumapis.com/devicecommissionings/status.update
+    - fleet.datumapis.com/devicecommissioningplans.get
+    - fleet.datumapis.com/devicecommissioningplans.list
+    - fleet.datumapis.com/devicecommissioningplans.watch
+    - fleet.datumapis.com/devicecommissioningplanapprovals.get
+    - fleet.datumapis.com/devicecommissioningplanapprovals.list
+    - fleet.datumapis.com/devicecommissioningplanapprovals.watch
+    - fleet.datumapis.com/devices.get
+    - fleet.datumapis.com/devices.list
+    - fleet.datumapis.com/devices.watch
+    - metal.datumapis.com/machineallocations.get
+    - metal.datumapis.com/machineallocations.list
+    - metal.datumapis.com/machineallocations.watch
+    - metal.datumapis.com/machinecapacities.get
+    - metal.datumapis.com/machinecapacities.list
+    - metal.datumapis.com/machinecapacities.watch
+    # The coordinator checks each payload at admission, the federation
+    # courier in it delivers payloads to sites, and it deletes them. No
+    # other role can read the sealed store.
+    - fleet.datumapis.com/sealedpayloads.get
+    - fleet.datumapis.com/sealedpayloads.list
+    - fleet.datumapis.com/sealedpayloads.watch
+    - fleet.datumapis.com/sealedpayloads.delete
+    # For a staff installation that names a bootstrap Secret, the
+    # coordinator reads that one Secret by name at admission and seals its
+    # copy. It gets no list, watch or write on Secrets.
+    - fleet.datumapis.com/sealedpayloads.create
+    - core.miloapis.com/secrets.get

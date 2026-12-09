@@ -5,17 +5,12 @@ import (
 	"time"
 
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	ctrlmanager "sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -23,6 +18,9 @@ import (
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	networkingv1 "go.datum.net/network-services-operator/api/v1alpha"
@@ -40,20 +38,16 @@ type Handlers struct {
 // SetupOptions configures the manager's controllers. Projects are not part of
 // the options: they arrive through discovery, one ProjectRuntime each.
 type SetupOptions struct {
-	PrivateNamespace string
-	PrivateCluster   ctrlcluster.Cluster
 	// HandlersFor builds each engaged project's handlers. Projects with no
 	// production or synthetic integration get blocked lifecycle handlers and
 	// the requested-hardware projector.
 	HandlersFor HandlerFactory
 	// ProviderProject, ProviderCluster, and ProviderVerifier configure the
-	// synthetic cross-project staging provider. ProviderConsumer is the one
-	// engaged consumer project whose Machines provider events wake.
+	// synthetic cross-project staging provider. Provider events wake the
+	// Machines of every engaged consumer project except the provider's own.
 	ProviderProject  controller.ProjectIdentity
 	ProviderCluster  ctrlcluster.Cluster
 	ProviderVerifier ProjectVerifier
-	ProviderConsumer multicluster.ClusterName
-	Clock            clock.WithDelayedExecution
 }
 
 // ProjectCacheOptions returns the mandatory event-only routed-project cache
@@ -62,14 +56,6 @@ type SetupOptions struct {
 func ProjectCacheOptions() cache.Options {
 	zero := time.Duration(0)
 	return cache.Options{SyncPeriod: &zero}
-}
-
-// PrivateCacheOptions confines the host cache to the service-owned namespace.
-// RBAC remains the authorization boundary; this scope prevents accidental host
-// API watches and keeps private records out of the routed project cache.
-func PrivateCacheOptions(privateNamespace string) cache.Options {
-	zero := time.Duration(0)
-	return cache.Options{SyncPeriod: &zero, DefaultNamespaces: map[string]cache.Config{privateNamespace: {}}}
 }
 
 // NewProjects returns the engaged-project registry. resolve turns a cluster
@@ -95,66 +81,34 @@ var providerClustersOnly = []mcbuilder.EngageOptions{mcbuilder.WithEngageWithLoc
 // carries its cluster name and is reconciled only through that project's
 // runtime, with that project's identity, client, and verifier.
 func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, options SetupOptions) error {
-	if mgr == nil || projects == nil || projects.resolve == nil || projects.verifierFor == nil || options.PrivateCluster == nil || options.PrivateNamespace == "" || options.HandlersFor == nil {
+	if mgr == nil || projects == nil || projects.resolve == nil || projects.verifierFor == nil || options.HandlersFor == nil {
 		return ErrEventWiringUnavailable
 	}
 	if err := RegisterProjectIndexes(ctx, mgr.GetFieldIndexer()); err != nil {
 		return err
 	}
-	if err := RegisterPrivateIndexes(ctx, options.PrivateCluster.GetFieldIndexer(), options.PrivateNamespace); err != nil {
-		return err
-	}
 	local := mgr.GetLocalManager()
-	if err := local.Add(options.PrivateCluster); err != nil {
-		return err
-	}
 	if options.ProviderCluster != nil {
-		// The synthetic consumer must never be the provider; the provider may
-		// still be engaged as an ordinary consumer.
-		if !options.ProviderProject.Valid() || options.ProviderVerifier == nil || options.ProviderConsumer == "" || string(options.ProviderConsumer) == options.ProviderProject.RouteName {
+		// The provider may be engaged as an ordinary consumer; it is never
+		// served as one.
+		if !options.ProviderProject.Valid() || options.ProviderVerifier == nil {
 			return ErrEventWiringUnavailable
 		}
 		if err := local.Add(options.ProviderCluster); err != nil {
 			return err
 		}
 	}
-	deadlineClock := options.Clock
-	if deadlineClock == nil {
-		deadlineClock = clock.RealClock{}
-	}
-	claimDeadlineEvents := make(chan event.TypedGenericEvent[ProjectRequest], 1024)
-	installationDeadlineEvents := make(chan event.TypedGenericEvent[ProjectRequest], 1024)
-	managerCtx, stopDeadlineEvents := context.WithCancel(context.Background())
-	if err := local.Add(ctrlmanager.RunnableFunc(func(ctx context.Context) error {
-		defer stopDeadlineEvents()
-		<-ctx.Done()
-		return nil
-	})); err != nil {
-		stopDeadlineEvents()
-		return err
-	}
-	claimDeadlines := NewDeadlineScheduler(deadlineClock, deadlineEmitter(managerCtx, claimDeadlineEvents))
-	installationDeadlines := NewDeadlineScheduler(deadlineClock, deadlineEmitter(managerCtx, installationDeadlineEvents))
-	if err := local.Add(claimDeadlines); err != nil {
-		return err
-	}
-	if err := local.Add(installationDeadlines); err != nil {
-		return err
-	}
-	privateReader := options.PrivateCluster.GetCache()
 	projects.mu.Lock()
 	projects.build = func(binding ProjectBinding, reader client.Reader, verifier ProjectVerifier) (*ProjectRuntime, error) {
 		if reader == nil || verifier == nil || binding.Client == nil {
 			return nil, ErrEventWiringUnavailable
 		}
 		// A project may be both the synthetic provider and a metal consumer.
-		// It engages like any other consumer: HandlersFor gives it blocked
-		// lifecycle handlers and the projector, because only the configured
-		// synthetic consumer (never the provider) gets the staging handler.
-		// Its engaged runtime only maps its own Machines and private records
-		// whose consumer is this project, so provider MachineCapacity events
-		// on its runtime cannot reach the synthetic consumer's claims, and its
-		// blocked handlers never write MachineCapacity status.
+		// It engages like any other consumer, but HandlersFor gives it
+		// blocked lifecycle handlers and the projector: the staging handler
+		// serves every engaged consumer except the provider. Its engaged
+		// runtime only maps its own Machines, and its blocked handlers never
+		// write MachineCapacity status.
 		handlers, err := options.HandlersFor(binding)
 		if err != nil {
 			return nil, err
@@ -166,65 +120,65 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			Binding:      binding,
 			Reader:       reader,
 			Verifier:     verifier,
-			Mappers:      Mappers{Reader: reader, PrivateReader: privateReader, Project: binding.Project, PrivateNamespace: options.PrivateNamespace, ClusterName: binding.ClusterName},
-			Machine:      NewLifecycleOwner(handlers.Machine, handlers.MachineProjector, claimDeadlines),
-			Installation: NewLifecycleOwner(handlers.Installation, handlers.InstallationProjector, installationDeadlines),
+			Mappers:      Mappers{Reader: reader, Project: binding.Project, ClusterName: binding.ClusterName},
+			Machine:      NewLifecycleOwner(handlers.Machine, handlers.MachineProjector),
+			Installation: NewLifecycleOwner(handlers.Installation, handlers.InstallationProjector),
 		}, nil
 	}
 	projects.mu.Unlock()
 
 	machineOwner := func(r *ProjectRuntime) *LifecycleOwner { return r.Machine }
 	installationOwner := func(r *ProjectRuntime) *LifecycleOwner { return r.Installation }
-	entitlement := &unstructured.Unstructured{}
-	entitlement.SetGroupVersionKind(schema.GroupVersionKind{Group: "services.miloapis.com", Version: "v1alpha1", Kind: "ServiceEntitlement"})
-	privateSecrets := options.PrivateCluster.GetCache()
 
 	claim := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
 		Named("fleet-machine-events").
-		Watches(&fleetv1.Machine{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...).
-		WatchesRawSource(source.TypedKind(privateSecrets, client.Object(&corev1.Secret{}), typedMap(privateHandler(projects, options.PrivateNamespace, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestForPrivate })), PrivateRecordPredicate())).
-		WatchesRawSource(deadlineSource(claimDeadlineEvents))
+		Watches(&fleetv1.Machine{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...)
 	if err := claim.Complete(ClusterProjectReconciler{Projects: projects, Owner: machineOwner}); err != nil {
 		return err
 	}
 	claimRoutes := mcbuilder.TypedControllerManagedBy[RouteRequest](mgr).
 		Named("fleet-machine-routes").
-		Watches(&fleetv1.MachineClass{}, routeHandler(projects, RouteClass, ""), watchOptions(DependencyPredicate())...).
-		Watches(&fleetv1.MachineProfile{}, routeHandler(projects, RouteProfile, ""), watchOptions(DependencyPredicate())...).
-		Watches(&fleetv1.Installation{}, routeHandler(projects, RouteInstallation, ""), watchOptions(PrimaryPredicate())...).
-		Watches(&fleetv1.MachineCapacity{}, routeHandler(projects, RouteMachineCapacity, ""), watchOptions(DependencyPredicate())...).
-		Watches(&corev1.Namespace{}, routeHandler(projects, RoutePrivateUID, IndexPrivateNamespaceUID), watchOptions(DependencyPredicate())...).
-		Watches(&networkingv1.Network{}, routeHandler(projects, RouteNetwork, ""), watchOptions(DependencyPredicate())...).
-		Watches(&networkingv1.NetworkInterfaceClaim{}, routeHandler(projects, RoutePrivateUID, IndexPrivateNICClaimUID), watchOptions(DependencyPredicate())...).
-		Watches(&networkingv1.NetworkInterface{}, routeHandler(projects, RoutePrivateUID, IndexPrivateInterfaceUID), watchOptions(DependencyPredicate())...).
-		Watches(&quotav1alpha1.ResourceClaim{}, routeHandler(projects, RouteQuota, ""), watchOptions(DependencyPredicate())...).
-		Watches(entitlement, routeHandler(projects, RouteEntitlement, ""), watchOptions(DependencyPredicate())...).
-		Watches(&locationsv1alpha1.Location{}, routeHandler(projects, RouteLocation, ""), watchOptions(DependencyPredicate())...).
-		Watches(&servicesv1alpha1.ServiceAvailability{}, routeHandler(projects, RouteAvailability, ""), watchOptions(DependencyPredicate())...)
+		Watches(&fleetv1.MachineClass{}, routeHandler(projects, RouteClass), watchOptions(DependencyPredicate())...).
+		Watches(&fleetv1.MachineProfile{}, routeHandler(projects, RouteProfile), watchOptions(DependencyPredicate())...).
+		Watches(&fleetv1.Installation{}, routeHandler(projects, RouteInstallation), watchOptions(PrimaryPredicate())...).
+		Watches(&networkingv1.Network{}, routeHandler(projects, RouteNetwork), watchOptions(DependencyPredicate())...).
+		Watches(&networkingv1.NetworkInterfaceClaim{}, routeHandler(projects, RouteInterfaceClaim), watchOptions(DependencyPredicate())...).
+		Watches(&quotav1alpha1.ResourceClaim{}, routeHandler(projects, RouteQuota), watchOptions(DependencyPredicate())...).
+		Watches(&locationsv1alpha1.Location{}, routeHandler(projects, RouteLocation), watchOptions(DependencyPredicate())...).
+		Watches(&servicesv1alpha1.ServiceAvailability{}, routeHandler(projects, RouteAvailability), watchOptions(DependencyPredicate())...)
 	if err := claimRoutes.Complete(ClusterRouteReconciler{Projects: projects, Owner: machineOwner}); err != nil {
 		return err
 	}
 	if options.ProviderCluster != nil {
 		providerEvents := mcbuilder.TypedControllerManagedBy[ProviderEventRequest](mgr).
 			Named("fleet-provider-machinecapacity-events").
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineCapacity{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate()))
-		if err := providerEvents.Complete(ClusterProviderEventReconciler{Projects: projects, Consumer: options.ProviderConsumer, Provider: options.ProviderProject, ProviderVerifier: options.ProviderVerifier}); err != nil {
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineCapacity{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			// Custody, allocation and Device changes wake the consumer's
+			// Machines, so the power projector reports a finished operation
+			// or a discovered power change without a Machine event.
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceCustody{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineAllocation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&inventory.Device{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			// An installation's phase and result wake the consumer's
+			// Installation that asked for it.
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceInstallation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			// An offering or assignment change can grant or withdraw a
+			// pending Machine's access.
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&providerv1.MachineOffering{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate()))
+		if err := providerEvents.Complete(ClusterProviderEventReconciler{Projects: projects, Provider: options.ProviderProject, ProviderVerifier: options.ProviderVerifier}); err != nil {
 			return err
 		}
 	}
 	installation := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
 		Named("fleet-installation-events").
-		Watches(&fleetv1.Installation{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...).
-		WatchesRawSource(source.TypedKind(privateSecrets, client.Object(&corev1.Secret{}), typedMap(privateHandler(projects, options.PrivateNamespace, func(m Mappers) func(context.Context, client.Object) []ProjectRequest {
-			return m.RequestForPrivateInstallation
-		})), PrivateRecordPredicate())).
-		WatchesRawSource(deadlineSource(installationDeadlineEvents))
+		Watches(&fleetv1.Installation{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...)
 	if err := installation.Complete(ClusterProjectReconciler{Projects: projects, Owner: installationOwner}); err != nil {
 		return err
 	}
 	installationRoutes := mcbuilder.TypedControllerManagedBy[RouteRequest](mgr).
 		Named("fleet-installation-routes").
-		Watches(&fleetv1.Machine{}, routeHandler(projects, RouteMachine, ""), watchOptions(PrimaryPredicate())...)
+		Watches(&fleetv1.Machine{}, routeHandler(projects, RouteMachine), watchOptions(PrimaryPredicate())...)
 	return installationRoutes.Complete(ClusterRouteReconciler{Projects: projects, Owner: installationOwner})
 }
 
@@ -250,59 +204,16 @@ func projectHandler(projects *Projects, mapper func(Mappers) func(context.Contex
 	}
 }
 
-func routeHandler(projects *Projects, kind RouteKind, field string) mchandler.TypedEventHandlerFunc[client.Object, RouteRequest] {
+func routeHandler(projects *Projects, kind RouteKind) mchandler.TypedEventHandlerFunc[client.Object, RouteRequest] {
 	return func(name multicluster.ClusterName, _ ctrlcluster.Cluster) handler.TypedEventHandler[client.Object, RouteRequest] {
 		return typedRouteMap(func(ctx context.Context, object client.Object) []RouteRequest {
 			runtime := projects.Get(name)
 			if runtime == nil {
 				return nil
 			}
-			return runtime.Mappers.Route(kind, field)(ctx, object)
+			return runtime.Mappers.Route(kind)(ctx, object)
 		})
 	}
-}
-
-// privateHandler routes a private record by the exact consumer project
-// lifetime it records. It reaches only the runtime engaged for that lifetime;
-// records of a project that is not engaged map to nothing.
-func privateHandler(projects *Projects, privateNamespace string, mapper func(Mappers) func(context.Context, client.Object) []ProjectRequest) func(context.Context, client.Object) []ProjectRequest {
-	return func(ctx context.Context, object client.Object) []ProjectRequest {
-		secret, ok := object.(*corev1.Secret)
-		if !ok {
-			return nil
-		}
-		route, ok := routePrivate(secret, privateNamespace)
-		if !ok {
-			return nil
-		}
-		runtime := projects.ForProject(route.ConsumerProject.AuthorityID, route.ConsumerProject.UID)
-		if runtime == nil {
-			return nil
-		}
-		return mapper(runtime.Mappers)(ctx, object)
-	}
-}
-
-func deadlineEmitter(ctx context.Context, events chan<- event.TypedGenericEvent[ProjectRequest]) func(ProjectRequest) {
-	return func(request ProjectRequest) {
-		select {
-		case events <- event.TypedGenericEvent[ProjectRequest]{Object: request}:
-		case <-ctx.Done():
-		}
-	}
-}
-
-func deadlineSource(events <-chan event.TypedGenericEvent[ProjectRequest]) source.TypedSource[ProjectRequest] {
-	return source.TypedChannel[ProjectRequest, ProjectRequest](events, handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, request ProjectRequest) []ProjectRequest {
-		if !request.Valid() {
-			return nil
-		}
-		return []ProjectRequest{request}
-	}))
-}
-
-func typedMap(fn func(context.Context, client.Object) []ProjectRequest) handler.TypedEventHandler[client.Object, ProjectRequest] {
-	return handler.TypedEnqueueRequestsFromMapFunc(fn)
 }
 
 func typedRouteMap(fn func(context.Context, client.Object) []RouteRequest) handler.TypedEventHandler[client.Object, RouteRequest] {
