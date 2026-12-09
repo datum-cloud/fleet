@@ -251,9 +251,9 @@ describe('CapacityList', () => {
     // The Device names the row, so it has no column of its own; allocation policy reads in the summary, not a column.
     // Server, Stage and Health lead: on a phone they fill the screen and the rest scroll; the row menu sits in the name cell.
     // The servers are in more than one Location (one in none) and no facility is known, so Location is a column.
-    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Server', 'Stage', 'Health', 'Operation', 'CustomerProject', 'Offering', 'Location', 'Model', 'Next step']);
+    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Server', 'Stage', 'Health', 'Where', 'Operation', 'CustomerProject', 'Offering', 'Location', 'Model', 'Next step']);
     expect(table).toHaveClass('fleet-phone-columns');
-    const project = within(table).getAllByRole('columnheader')[4];
+    const project = within(table).getAllByRole('columnheader')[5];
     expect(project.querySelector('.fleet-wide-only')).toHaveTextContent(/^Customer$/);
     expect(project.querySelector('.fleet-phone-only')).toHaveTextContent(/^Project$/);
     expect(within(table).queryByText('Enabled')).toBeNull();
@@ -2231,7 +2231,7 @@ describe('CapacityList names', () => {
     fireEvent.click(marks[0]);
     expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('When this reservation is released or moved, the server is taken back from the Machine using it.');
     // No column of its own.
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Server', 'Stage', 'Health', 'Operation', 'Customer', 'Offering', 'Model', 'Next step'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Server', 'Stage', 'Health', 'Where', 'Operation', 'Customer', 'Offering', 'Model', 'Next step'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
   });
 
   it('says in the state popover when taking the server back is under way, or was refused, as Fleet\'s summary says it', async () => {

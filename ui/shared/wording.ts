@@ -490,7 +490,11 @@ export const SERVER_VIEW_WORDS: Record<ServerViewKey, string> = {
 /** The Servers table's column headings and the list's own lines. */
 export const SERVER_LIST_WORDS = {
   server: 'Server',
+  where: 'Where',
   stage: 'Stage',
+  /** The mark after a stage the records imply, and its footnote under the table. */
+  fromRecordsMark: '*',
+  fromRecordsNote: '* Stage from records: Fleet has no current summary for these servers, so their health reads Unknown.',
   health: 'Health',
   operation: 'Operation',
   customer: 'Customer',

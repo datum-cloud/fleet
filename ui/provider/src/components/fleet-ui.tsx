@@ -76,12 +76,12 @@ export function CountChipGroup({ items, keepZero = [], nowrap = false }: { items
   return <span className={`inline-flex items-center gap-1 ${nowrap ? '' : 'flex-wrap'}`}>{shown.map((item) => <CountChip key={item.key} item={item} />)}</span>;
 }
 
-/** A panel: a card with a 40 px head strip (title, count, then a hint or actions on the right). */
+/** A panel: a card with a 32 px head strip (title, count, then a hint or actions on the right). */
 export function Panel({ title, count, aside, children, testId, flush = false }: { title: ReactNode; count?: ReactNode; aside?: ReactNode; children: ReactNode; testId?: string; flush?: boolean }) {
   const id = useId();
   return (
     <Card role="region" aria-labelledby={id} className="min-w-0 gap-0 overflow-hidden rounded-md py-0 shadow-none" data-testid={testId}>
-      <div className="flex min-h-10 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-2">
+      <div className="flex min-h-8 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-1">
         <Text as="h2" id={id} size="sm" weight="semibold">{title}</Text>
         {count}
         {aside && <span className="ml-auto flex flex-wrap items-center gap-2">{aside}</span>}
@@ -150,7 +150,7 @@ export function FactRows({ rows, testId }: { rows: FactRow[]; testId?: string })
   return (
     <dl className="divide-y text-sm" data-testid={testId}>
       {rows.map((row) => (
-        <div key={row.label} className="flex gap-3 py-1.5">
+        <div key={row.label} className="flex gap-3 py-1">
           <dt className="w-28 shrink-0 text-xs text-muted-foreground">{row.label}</dt>
           <dd className="min-w-0 flex-1">
             {row.value}

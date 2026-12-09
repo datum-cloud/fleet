@@ -231,20 +231,23 @@ export function spansLocations(rows: Pick<CapacityTableRow, 'location' | 'placem
 
 const LOCATION_COLUMN: CapacityColumn = { id: 'location', header: 'Location', cell: ({ row }) => <Muted>{row.original.location ?? '—'}</Muted> };
 
-/** Where the server is: "YUL3 · A02 · U6". */
+/**
+ * Where the server is: "YUL3 · A02 · U6". A facility recorded with no code
+ * reads by its site's code, as its display name is a sentence; the full
+ * name is the cell's tooltip.
+ */
 export function placementLine(placement?: ServerPlacement): string | undefined {
   if (!placement?.facility && !placement?.rack) return undefined;
-  return [placement.facility?.label, placement.rack?.label, placement.position !== undefined && `U${placement.position}`].filter(Boolean).join(' · ');
+  const facility = placement.facility && placement.facility.label === placement.facility.title && placement.site ? placement.site.label : placement.facility?.label;
+  return [facility, placement.rack?.label, placement.position !== undefined && `U${placement.position}`].filter(Boolean).join(' · ');
 }
 
-function ServerCell({ row, actions }: { row: ShownRow; actions: RowAction[] }) {
+function WhereCell({ row }: { row: ShownRow }) {
   const where = placementLine(row.placement);
-  return (
-    <div>
-      <NameCell capacity={row} actions={actions} />
-      {where && <Text as="div" size="xs" textColor="muted" data-testid="fleet-plugin-server-where">{where}</Text>}
-    </div>
-  );
+  const facility = row.placement?.facility;
+  return where
+    ? <Text size="sm" textColor="muted" className="whitespace-nowrap" title={facility?.title ?? facility?.label} data-testid="fleet-plugin-server-where">{where}</Text>
+    : <Muted>—</Muted>;
 }
 
 // Health is the badge (Fleet's summary, as serverState words it), with its reason, next step and reason codes in
@@ -258,7 +261,7 @@ function HealthCell({ row }: { row: ShownRow }) {
   return (
     <span data-health={row.verdict?.health}>
       <ServerStateBadge show="health" state={row.state} nextTo={to} />
-      {why && <Text as="div" size="xs" textColor="muted" data-testid="fleet-plugin-server-health-why">{why}</Text>}
+      {why && <Text size="xs" textColor="muted" className="fleet-wide-only ml-2" data-testid="fleet-plugin-server-health-why">{why}</Text>}
     </span>
   );
 }
@@ -272,14 +275,16 @@ function NextStepCell({ row, wrap }: { row: ShownRow; wrap?: boolean }) {
   const linked = row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
   if (!linked) return <Muted>{next}</Muted>;
   const to = row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!);
-  return <LinkButton as={Link} href={to} type="secondary" theme="outline" size="small" className={wrap ? 'h-auto whitespace-normal text-left' : undefined} data-testid="fleet-plugin-server-next">{next}</LinkButton>;
+  // A link-styled button, so the step never makes its row taller than one line of text.
+  return <LinkButton as={Link} href={to} type="secondary" theme="link" size="link" className={`fleet-link${wrap ? ' h-auto whitespace-normal text-left' : ''}`} data-testid="fleet-plugin-server-next">{next}</LinkButton>;
 }
 
 // The summary's stage; without a current summary, the stage the records imply, marked as such (as the Server page's ladder).
 function StageCell({ row }: { row: ShownRow }) {
   const { verdict, state } = row;
   if (verdict?.fromRecords && verdict.stage) {
-    return <span className="inline-flex flex-col gap-0.5"><Pill tone={stageKeyTone(verdict.stage)} testId="fleet-plugin-capacity-stage">{STAGE_LABEL[verdict.stage]}</Pill><Text size="xs" textColor="muted">{SERVER_PAGE.records.hint}</Text></span>;
+    // One line: the mark, with the words in the tooltip, the accessible name and the footnote under the table.
+    return <span className="inline-flex items-center gap-0.5 whitespace-nowrap" title={SERVER_PAGE.records.hint}><Pill tone={stageKeyTone(verdict.stage)} testId="fleet-plugin-capacity-stage">{STAGE_LABEL[verdict.stage]}</Pill><span aria-hidden="true" className="text-muted-foreground">{SERVER_LIST_WORDS.fromRecordsMark}</span><span className="sr-only">{SERVER_PAGE.records.hint}</span></span>;
   }
   return state.stage ? <Pill tone={stageTone(state.stage)} testId="fleet-plugin-capacity-stage">{state.stageLabel}</Pill> : <Text data-testid="fleet-plugin-capacity-stage">{state.stageLabel}</Text>;
 }
@@ -290,11 +295,11 @@ function CustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; onRes
   // Unreserved and in use: the customer is the Machine's project.
   const project = !row.reservedFor && !row.reservedForRef && row.machineProject;
   return (
-    <span className="flex flex-col">
+    <span className="inline">
       {project
         ? <Tooltip message={project} hidden={(row.machineProjectLabel ?? project) === project}><Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-capacity-machine-project">{row.machineProjectLabel ?? project}</Link></Tooltip>
         : <ProjectCell row={row} onResult={onResult} onCreateMachine={onCreateMachine} />}
-      {(row.machine || row.bindingUnknown) && <Text as="div" size="xs" textColor="muted"><MachineCell capacity={row} withProject={!project} /></Text>}
+      {(row.machine || row.bindingUnknown) && <Text size="xs" textColor="muted"> · <MachineCell capacity={row} withProject={!project} /></Text>}
     </span>
   );
 }
@@ -305,10 +310,11 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
     id: 'name',
     accessorKey: 'label', size: 180,
     header: SERVER_LIST_WORDS.server,
-    cell: ({ row }) => <ServerCell row={row.original} actions={actionsOf(row.original)} />,
+    cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
   },
   { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <StageCell row={row.original} /> },
   { id: 'state', size: 150, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
+  { id: 'where', size: 130, header: SERVER_LIST_WORDS.where, cell: ({ row }) => <WhereCell row={row.original} /> },
   { id: 'operation', size: 110, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <Muted>{OPERATION_WORDS[row.original.verdict?.operation ?? 'none']}</Muted> },
   { id: 'reservedFor', size: 200, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
   { id: 'offering', size: 170, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <Muted>{row.original.facets?.offering?.label ?? row.original.pool ?? '—'}</Muted> },
@@ -422,7 +428,7 @@ export function CapacityTable({
       // GroupedTable draws its own frame and scrolls sideways below the columns' sized width.
       <div data-testid="fleet-plugin-capacity-table" data-grouped="true">
         <GroupedTable
-          cellClassName="whitespace-normal"
+          cellClassName="whitespace-normal px-2 py-1"
           // Remount when the grouping changes, so its open groups start over.
           key={grouped.map((group) => group.id).join('|')}
           columns={withActions}
@@ -441,11 +447,13 @@ export function CapacityTable({
       getRowId={rowId}
       pageSize={SERVER_PAGE_SIZE}
       defaultSort={[{ id: 'name', desc: false }]}
-      className="space-y-6">
+      className="space-y-2">
       {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
       <ScrollFrame className={`fleet-table fleet-phone-columns overflow-hidden${bare ? '' : ' rounded-lg border'}`} data-testid="fleet-plugin-capacity-table">
-        <DataTable.Content emptyMessage={empty} />
+        {/* datum-ui's compact density, one step tighter: a server per 32 px line, as the reference lists. */}
+        <DataTable.Content emptyMessage={empty} density="compact" headerCellClassName="h-8 px-2" cellClassName="px-2 py-1" />
       </ScrollFrame>
+      {rows.some((row) => row.verdict?.fromRecords) && <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-from-records-note">{SERVER_LIST_WORDS.fromRecordsNote}</Text>}
       {rows.length > SERVER_PAGE_SIZE && <DataTable.Pagination />}
     </DataTable.Client>
   );

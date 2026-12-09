@@ -23,7 +23,7 @@ export function FleetPage({
   children: ReactNode;
 }) {
   return (
-    <div data-testid={testId} className="flex min-w-0 flex-col gap-6 p-4 sm:p-6">
+    <div data-testid={testId} className="flex min-w-0 flex-col gap-3 p-4">
       {(title || actions) && (
         <div className="fleet-page-head">
           {title && <h1>{title}</h1>}

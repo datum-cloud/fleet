@@ -89,6 +89,8 @@
 .fleet-row-menu-trigger { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; flex:none; background:none; border:0; border-radius:4px; color:var(--muted-foreground); cursor:pointer; }
 .fleet-row-menu-trigger:hover,.fleet-row-menu-trigger[data-state="open"] { color:var(--foreground); background:var(--accent); }
 .fleet-row-menu-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
+/* With a mouse, the trigger fits a one-line row (density, as the reference lists): 24 px tall, WCAG 2.5.8's minimum target. datum-ui's icon button has no smaller size. Touch keeps 44 px above. */
+@media (pointer:fine) and (min-width:641px) { button.fleet-row-menu-trigger.fleet-row-menu-trigger { height:24px; min-height:24px; width:28px; min-width:28px; } }
 .fleet-row-menu-item { flex-direction:column; align-items:flex-start; gap:0; min-height:36px; }
 .fleet-row-menu-reason { font-size:12px; color:var(--muted-foreground); max-width:260px; white-space:normal; }
 /* A disabled item stays readable: its reason is the point of listing it. */

@@ -268,6 +268,17 @@ Machine reads **In use**; API phase names stay in popovers.
   and holders come from the same records the Server page falls back to
   (`recordView`), marked "from records"; health stays Unknown, and Needs
   attention leaves those servers out of the queue with one note under it.
+  A server's rack and unit are its reported ones, else its installation
+  plan's, as the rack elevation draws it.
+- **Density** (Kevin's reference pictures, 2026-12-09). All servers is one
+  line per server: datum-ui DataTable's `density="compact"` with cells one
+  step tighter, a **Where** column ("YUL3 · A01 · U1", by site code when
+  the facility has no code), a `*` after a stage that comes from records
+  with one footnote under the table, and the health reason on the badge's
+  line (wide screens only). With a mouse the row menu trigger is 24 px;
+  touch keeps 44 px. Panel heads are 32 px, fact rows tighter, the page
+  frame's gaps 12 px, the Server page's Sale and Records panels side by side,
+  and a facility card's head one line ("YUL3 · Example YUL").
 - **Put up for sale / Take off sale** (slice 7, journey J2) is one dialog,
   from the Server page's action bar and the first entry of each row menu on
   All servers, that sets a server's sale record (MachineCapacity): For sale
