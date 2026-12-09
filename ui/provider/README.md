@@ -44,7 +44,8 @@ Machine reads **In use**; API phase names stay in popovers.
   uses it too. Each server's Stage and health are Fleet's `ServerStatus`. A
   planned slot has no Device and so no summary: its row keeps the slot's own
   Delivered state (Awaiting delivery, Arrived, Mismatch), Attach server and the
-  hardware-model filter, and has its own filter group beside Stage and Health. A server Device with no
+  hardware-model filter, and has its own filter group beside Stage and Health. Inventory › Facilities and Sites show a Servers count beside Devices, by
+  the same test. A server Device with no
   MachineCapacity reads **No sale record**, with its next step (Register
   server, or what blocks registration) on its Device page, and has no row
   menu. A MachineCapacity with no Device carries a **No device record** badge

@@ -78,13 +78,27 @@ describe('directory toolbar', () => {
 });
 
 describe('directory columns', () => {
+  it('counts the servers in each facility apart from its other devices, by the Servers list\'s test', () => {
+    show('?kind=Facility');
+    const rows = within(table('Facilities')).getAllByRole('row').slice(1);
+    const index = (head: string) => heads('Facilities').indexOf(head);
+    for (const row of rows) {
+      const cells = within(row).getAllByRole('cell').map(cell => cell.textContent);
+      const devices = Number(cells[index('Devices')]), servers = Number(cells[index('Servers')]);
+      expect(servers).toBeLessThanOrEqual(devices);
+    }
+    // The fixture facility holds servers and switches, PDUs and panels: both counts are shown.
+    const totals = rows.map(row => within(row).getAllByRole('cell').map(cell => cell.textContent));
+    expect(totals.some(cells => Number(cells[index('Servers')]) > 0 && Number(cells[index('Servers')]) < Number(cells[index('Devices')]))).toBe(true);
+  });
+
   it('shows each kind its own columns instead of Details and Location / reference', () => {
     const expected: Record<string, [string, string[]]> = {
       Device: ['Devices', ['Name', 'Rack', 'U', 'Face', 'Model', 'Serial', 'Asset tag', 'Power feed']],
       Cable: ['Cables', ['Name', 'Medium', 'A end', 'B end', 'Lanes']],
       PowerFeed: ['Power feeds', ['Name', 'Location', 'Type', 'Voltage', 'Breaker', 'Capacity', 'Load']],
-      Site: ['Sites', ['Name', 'Code', 'Facilities', 'Racks', 'Devices']],
-      Facility: ['Facilities', ['Name', 'Code', 'Site', 'Racks', 'Devices']],
+      Site: ['Sites', ['Name', 'Code', 'Facilities', 'Racks', 'Devices', 'Servers']],
+      Facility: ['Facilities', ['Name', 'Code', 'Site', 'Racks', 'Devices', 'Servers']],
       Rack: ['Racks', ['Name', 'Height', 'Devices', 'Used', 'Power', 'Feeds']],
       DeviceClaim: ['Planned slots', ['Name', 'Rack', 'U', 'Face', 'Model', 'Device', 'State']],
       Manufacturer: ['Manufacturers', ['Name', 'Aliases', 'Device types', 'Devices']],

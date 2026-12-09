@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { PhysicalInventory } from './physical-inventory';
-import { fixtureInventory } from '../lib/inventory-fixtures';
+import { FIXTURE_NAMES, fixtureInventory } from '../lib/inventory-fixtures';
 import type { Inventory } from '../inventory';
 
 function Url() {
@@ -225,9 +225,10 @@ describe('issue banners', () => {
 describe('hidden empty fields', () => {
   it('hides empty facts but keeps meaningful absence', () => {
     const inventory = fixtureInventory();
-    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === 'example-sto-a01-03')!;
+    // A switch: a storage server's model has a BMC port, so its page is the Server page.
+    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === FIXTURE_NAMES.leaf)!;
     delete device.spec.assetTag;
-    show(record('Device', 'example-sto-a01-03'), inventory);
+    show(record('Device', FIXTURE_NAMES.leaf), inventory);
     expect(screen.queryByText('Asset tag')).not.toBeInTheDocument();
     expect(screen.queryByText('Management endpoint')).not.toBeInTheDocument();
     expect(screen.queryByText('Recorded nominal dimensions')).not.toBeInTheDocument();

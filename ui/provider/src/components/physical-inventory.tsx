@@ -288,7 +288,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const selectedDevice = selected?.kind === 'Device' && !inventory.issues?.Device ? selected.record as RawDevice : undefined;
   const powerCount = usePowerTabCount(selectedDevice);
   // A Device that is a server gets the Server page (server-page.tsx), by the Servers list's own test.
-  const selectedServer = selectedDevice && isServerDevice(selectedDevice, listedDevices, !!capacity.byDevice?.get(selectedDevice.metadata.name)?.length) ? selectedDevice : undefined;
+  const selectedServer = selectedDevice && isServerDevice(selectedDevice, listedTypes(inventory), !!capacity.byDevice?.get(selectedDevice.metadata.name)?.length) ? selectedDevice : undefined;
   const serverEdit = selectedServer && isValidElement<{ editLabel?: string }>(management) ? cloneElement(management, { editLabel: SERVER_PAGE.actions.edit }) : management;
   const placementEditor = selected?.kind === 'Device' && !inventory.issues?.Device ? <DevicePlacementEdit key={`${selectedNamespace}/${selectedName}`} device={selected.record as RawDevice} locations={inventory.physical} issues={inventory.issues} /> : null;
   const navigate = useNavigate();

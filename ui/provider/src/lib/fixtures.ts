@@ -431,6 +431,7 @@ export const fixtureDevices: RawDevice[] = [
       claimRef: { name: 'rack-01-u12' },
       identity: { manufacturer: 'Example Vendor', model: 'Example 1U', serial: 'SYNTHETIC-0001', systemUUID: '00000000-0000-4000-8000-000000000001' },
       bmc: { endpoint: 'https://192.0.2.100:443' },
+      function: 'server',
       unmappedMACAddresses: ['00:00:5e:00:53:01', '00:00:5e:00:53:02'],
     },
   },

@@ -124,8 +124,8 @@ field or view.
    | Devices | Name, Rack, U, Face, Model, Serial, Asset tag, Power (feeds the PSUs reach) |
    | Cables | Name, Medium, A end, B end, Lanes |
    | Power feeds | Name, Location, Type, Voltage, Breaker, Capacity, Load |
-   | Sites | Name, Code, Facilities, Racks, Devices |
-   | Facilities | Name, Code, Site, Racks, Devices |
+   | Sites | Name, Code, Facilities, Racks, Devices, Servers |
+   | Facilities | Name, Code, Site, Racks, Devices, Servers |
    | Racks | Name, Height, Devices, Used ("12/42U"), Power, Feeds |
    | Planned slots | Name, Rack, U, Face, Model, Device, State |
    | Manufacturers | Name, Aliases, Device types, Devices |

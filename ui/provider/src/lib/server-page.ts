@@ -11,7 +11,7 @@ import { deviceConnections, interfaceAddresses, linkStateWords, peerName, type C
 import { hostNics, linkState, speedWords, staleReason } from './device-discovery';
 import { feedCapacity, ratingWords } from './power-capacity';
 import { psuFeeds } from './power-paths';
-import { isServer, sameModelAsServer } from './device-capacity';
+import { serverDevice } from './device-capacity';
 import type { RawServerStatus, ServerStage, ServerStateView } from './server-status';
 
 const WORDS = SERVER_PAGE.hardware;
@@ -21,8 +21,8 @@ const WORDS = SERVER_PAGE.hardware;
  * (server-list.ts), so a server reads the same on both pages. Once
  * DeviceType.spec.role lands (decision D19, revised), that role replaces it.
  */
-export function isServerDevice(device: Device, devices: Device[], namedByCapacity = false): boolean {
-  return isServer(device, namedByCapacity) || sameModelAsServer(device, devices);
+export function isServerDevice(device: Device, types: PhysicalRecord[] | undefined, namedByCapacity = false): boolean {
+  return !!serverDevice(device, types, namedByCapacity);
 }
 
 const STAGE_KEYS: Record<ServerStage, StageKey> = {

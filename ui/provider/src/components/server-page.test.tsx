@@ -23,7 +23,10 @@ const NEEDS_ACTION = 'example-srv-a01-05';
 const IN_USE = 'example-srv-a01-01';
 const NO_SUMMARY = 'example-srv-a03-01';
 
-function show(name: string, { tab, summaries = fixtureServerStatuses(), salePermission = { allowed: true } }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string } } = {}) {
+// The fixture summaries hold one for every Device; this one has none, as a server Fleet has not written a summary for.
+const withoutSummary = (name: string) => fixtureServerStatuses().filter(status => status.metadata.name !== name);
+
+function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true } }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string } } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
   client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);

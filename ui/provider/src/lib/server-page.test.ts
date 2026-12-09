@@ -36,10 +36,10 @@ describe('whoFacts', () => {
 });
 
 describe('isServerDevice', () => {
-  it('uses the Servers list test: a BMC endpoint or a server model, not a switch', () => {
-    const devices = inventoryFixture.devices;
-    expect(isServerDevice(device('example-srv-a01-01'), devices)).toBe(true);
-    expect(isServerDevice(device('example-leaf-a01'), devices)).toBe(false);
+  it('uses the Servers list test: a server function or model class, not a switch', () => {
+    const types = inventoryFixture.physical;
+    expect(isServerDevice(device('example-srv-a01-01'), types)).toBe(true);
+    expect(isServerDevice(device('example-leaf-a01'), types)).toBe(false);
   });
 });
 
