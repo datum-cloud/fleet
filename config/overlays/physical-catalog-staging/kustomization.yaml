@@ -15,6 +15,7 @@ patches:
                 args:
                   - --config=/etc/fleet/manager/config.yaml
                   - --leader-election-namespace=fleet-system
+                  - --bootstrap-digest-key-file=/var/run/fleet/bootstrap-digest-key/key
                   - --physical-catalog-publication
                 env:
                   - {$patch: delete, name: FLEET_PROVIDER_PROJECT_NAME}
