@@ -4,11 +4,12 @@
 
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
+import { Label } from '@datum-cloud/datum-ui/label';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@datum-cloud/datum-ui/collapsible';
 import { useBreakpoint, useCopyToClipboard } from '@datum-cloud/datum-ui/hooks';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { ChevronDown, Link2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Link2 } from 'lucide-react';
 import { useId, useState } from 'react';
 import { Link } from 'react-router';
 import {
@@ -29,8 +30,9 @@ const count = (value: number) => value.toLocaleString('en-US');
 /** The built-in views as link tabs, each with the servers it shows under the current facets. */
 export function ServerViewTabs({ view, counts, hrefFor }: { view: ServerViewKey; counts: Record<ServerViewKey, number>; hrefFor: (view: ServerViewKey) => string }) {
   return (
-    <Tabs value={view} activationMode="manual" className="fleet-server-views">
-      <TabsList aria-label="Server views" data-testid="fleet-plugin-server-views">
+    // The line variant scrolls sideways on its own when the tabs outgrow a phone.
+    <Tabs value={view} activationMode="manual" className="min-w-0">
+      <TabsList variant="line" aria-label="Server views" data-testid="fleet-plugin-server-views">
         {VIEW_KEYS.map((key) => (
           <TabsLinkTrigger
             key={key}
@@ -42,7 +44,7 @@ export function ServerViewTabs({ view, counts, hrefFor }: { view: ServerViewKey;
             data-view={key}
             onKeyDown={(event) => { if (event.key === ' ') { event.preventDefault(); event.currentTarget.click(); } }}>
             {SERVER_VIEW_WORDS[key]}
-            <span className="fleet-server-count" data-testid="fleet-plugin-server-view-count"> {count(counts[key])}</span>
+            <Text size="xs" textColor="muted" className="tabular-nums" data-testid="fleet-plugin-server-view-count"> {count(counts[key])}</Text>
           </TabsLinkTrigger>
         ))}
       </TabsList>
@@ -69,7 +71,7 @@ export function CopyLinkButton({ onResult }: { onResult: (message: string) => vo
 
 export function GroupBySelect({ value, onChange }: { value: ServerGroupKey; onChange: (group: ServerGroupKey) => void }) {
   return (
-    <label className="fleet-server-group">
+    <label className="inline-flex items-center gap-2">
       <Text size="sm" textColor="muted">{SERVER_LIST_WORDS.groupBy}</Text>
       <FieldSelect
         aria-label={SERVER_LIST_WORDS.groupBy}
@@ -92,16 +94,16 @@ function Facet({ facet, options, onToggle }: { facet: ServerFacetKey; options: F
   const shown = all ? options : options.filter((option, index) => index < FACET_SHOWN || option.selected);
   const hidden = options.length - shown.length;
   return (
-    <section className="fleet-facet" aria-labelledby={`${id}-heading`} data-testid="fleet-plugin-server-facet" data-facet={facet}>
+    <section className="flex flex-col gap-1" aria-labelledby={`${id}-heading`} data-testid="fleet-plugin-server-facet" data-facet={facet}>
       <Text as="h3" id={`${id}-heading`} size="sm" weight="medium">{SERVER_FACET_WORDS[facet]}</Text>
-      <ul>
+      <ul className="flex flex-col">
         {shown.map((option) => {
           const inputId = `${id}-${option.key}`;
           return (
-            <li key={option.key}>
+            <li key={option.key} className="fleet-facet-option flex items-center gap-2 py-1">
               <Checkbox id={inputId} checked={option.selected} onCheckedChange={() => onToggle(facet, option.key)} data-value={option.key} />
-              <label htmlFor={inputId} className="fleet-facet-label">{option.label}</label>
-              <span className="fleet-server-count" data-testid="fleet-plugin-server-facet-count" data-value={option.key}>{count(option.count)}</span>
+              <Label htmlFor={inputId} className="min-w-0 flex-1 cursor-pointer font-normal">{option.label}</Label>
+              <Text size="xs" textColor="muted" className="tabular-nums" data-testid="fleet-plugin-server-facet-count" data-value={option.key}>{count(option.count)}</Text>
             </li>
           );
         })}
@@ -123,17 +125,17 @@ export function FacetSidebar({ facets, active, onToggle }: { facets: { facet: Se
   const phone = useBreakpoint() === 'mobile';
   const [open, setOpen] = useState(false);
   const body = (
-    <div className="fleet-facets" data-testid="fleet-plugin-server-facets">
+    <div className="flex flex-col gap-5" data-testid="fleet-plugin-server-facets">
       {facets.filter(({ options }) => options.length > 0).map(({ facet, options }) => <Facet key={facet} facet={facet} options={options} onToggle={onToggle} />)}
     </div>
   );
-  if (!phone) return <aside className="fleet-facet-sidebar" aria-label={SERVER_LIST_WORDS.filters}>{body}</aside>;
+  if (!phone) return <aside className="w-56 shrink-0" aria-label={SERVER_LIST_WORDS.filters}>{body}</aside>;
+  const Chevron = open ? ChevronUp : ChevronDown;
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="fleet-facet-sidebar">
+    <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-3">
       <CollapsibleTrigger asChild>
-        <Button type="secondary" theme="outline" size="small" htmlType="button" className="fleet-facet-toggle" aria-expanded={open}>
+        <Button type="secondary" theme="outline" size="small" htmlType="button" className="self-start" aria-expanded={open} icon={<Chevron size={14} aria-hidden="true" />} iconPosition="right">
           {SERVER_LIST_WORDS.filters}{active > 0 && ` (${active})`}
-          <ChevronDown size={14} aria-hidden="true" data-open={open || undefined} />
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent>

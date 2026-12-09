@@ -1,41 +1,4 @@
-/* Servers list at fleet scale: the facet sidebar beside the table, the view tabs, counts and group headers.
-   datum-ui has no facet sidebar layout, and the host ships only the Tailwind utilities it uses itself,
-   so the layout is plain CSS on the theme's own variables. */
-.fleet-server-layout { display:grid; grid-template-columns:220px minmax(0,1fr); gap:24px; align-items:start; }
-.fleet-server-main { display:flex; flex-direction:column; gap:12px; min-width:0; }
-.fleet-server-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; }
-.fleet-server-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
-.fleet-server-toolbar .fleet-capacity-search { flex:1; min-width:200px; max-width:none; }
-.fleet-server-group { display:inline-flex; align-items:center; gap:8px; }
-.fleet-server-group .field-select { width:160px; }
-.fleet-server-count { color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
-.fleet-server-views { min-width:0; max-width:100%; }
-/* The view tabs scroll sideways on a narrow screen rather than widening the page. */
-.fleet-server-views [role="tablist"] { max-width:100%; overflow-x:auto; justify-content:flex-start; }
-/* Grouped, the table scrolls sideways inside its frame, as the paged table does. */
-.fleet-table[data-grouped] { overflow-x:auto; overscroll-behavior-x:contain; }
-/* GroupedTable sizes columns from a shared grid; let a long value wrap inside its column rather than run into the next. */
-.fleet-table[data-grouped] td { white-space:normal; overflow-wrap:anywhere; vertical-align:middle; }
-.fleet-table[data-grouped] table { min-width:1180px; }
-.fleet-table[data-grouped] .fleet-next-step { white-space:normal; height:auto; min-height:32px; text-align:left; }
-.fleet-facet-sidebar { position:sticky; top:16px; }
-.fleet-facets { display:flex; flex-direction:column; gap:20px; }
-.fleet-facet { display:flex; flex-direction:column; gap:6px; }
-.fleet-facet ul { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:2px; }
-.fleet-facet li { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:8px; min-height:28px; font-size:13px; }
-.fleet-facet-label { cursor:pointer; overflow-wrap:anywhere; }
-.fleet-facet-toggle svg[data-open] { rotate:180deg; }
-/* The Server cell's second line: Facility · Rack · U. */
-.fleet-server-where { display:block; font-size:12px; color:var(--muted-foreground); }
-.fleet-health-why { display:block; font-size:12px; color:var(--muted-foreground); white-space:normal; }
-.fleet-group-title { display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
-.fleet-group-meta { font-size:12px; color:var(--muted-foreground); font-weight:400; }
-.fleet-server-pager { display:flex; justify-content:flex-end; }
-@media (max-width:767px) {
-  .fleet-server-layout { grid-template-columns:minmax(0,1fr); gap:12px; }
-  .fleet-facet-sidebar { position:static; }
-  .fleet-facet-sidebar aside { padding-top:12px; }
-  .fleet-facets { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:16px; }
-  .fleet-facet li { min-height:44px; }
-}
-@media (pointer:coarse) { .fleet-facet li { min-height:44px; } }
+/* Servers list at fleet scale. Layout and type use datum-ui components and host utilities; what is left
+   has no datum-ui prop and no utility the host ships. */
+/* Facet rows are 44 px touch targets on a coarse pointer, as every Servers control is (capacity.css). */
+@media (pointer:coarse) { .fleet-facet-option { min-height:44px; } }
