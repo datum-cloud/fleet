@@ -37,7 +37,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release-ref:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - run: hack/check-release-ref.sh
+
   publish-container-image:
+    needs: release-ref
     permissions:
       id-token: write
       contents: read
@@ -77,6 +88,7 @@ jobs:
   # behind. The image names that commit, so the whole history is checked
   # out to find it.
   boot-https-root:
+    needs: release-ref
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -213,6 +225,7 @@ jobs:
   # The plugin images are deployed by config/components/{consumer,provider}-ui-plugin
   # in the same kustomize bundle.
   publish-consumer-ui-plugin-image:
+    needs: release-ref
     permissions:
       id-token: write
       contents: read
@@ -226,6 +239,7 @@ jobs:
     secrets: inherit
 
   publish-hardware-telemetry-image:
+    needs: release-ref
     permissions:
       id-token: write
       contents: read
@@ -238,6 +252,7 @@ jobs:
     secrets: inherit
 
   publish-provider-ui-plugin-image:
+    needs: release-ref
     permissions:
       id-token: write
       contents: read
@@ -253,6 +268,7 @@ jobs:
   publish-kustomize-bundle:
     needs:
       [
+        release-ref,
         publish-container-image,
         boot-https-digests,
         attest-boot-https-image,

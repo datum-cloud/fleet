@@ -385,7 +385,7 @@ Devices, namespace and people in the examples below.
 
    ```json
    {"default/server-example-001": {
-     "bmcEndpoint": "https://[2001:db8::31]",
+     "bmcEndpoint": "https://192.0.2.31:443",
      "systemUUID": "00000000-0000-4000-8000-000000000031",
      "bootMACAddress": "02:00:00:00:00:31",
      "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131",

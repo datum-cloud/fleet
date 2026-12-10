@@ -752,8 +752,9 @@ Records carry no attribution fields: resource audit logs record who changed a
 record and `metadata.creationTimestamp` records when it was created. CEL requires
 a Device serial or system UUID, or the explicit `identity.unidentified` marker
 with a reason and neither, and keeps a Device's `claimRef` and identity immutable,
-rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint that is an
-`https` host and optional port, with no credentials, path, query, or fragment. Device status has one writer, read-only
+rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint of the
+form `https://IPv4:port`, the one BMC discovery contacts, with no credentials,
+path, query, or fragment. Device status has one writer, read-only
 [BMC discovery](../operations/bmc-discovery.md); every other kind's status is
 reserved and has no writer.
 No metal role grants inventory access.
@@ -845,7 +846,9 @@ link check needs ripgrep and fails without it.
 A pull request also builds every published image without pushing it. Images
 and the Kustomize bundle are published only from `main` and from release tags;
 the [published artifacts](../../config/README.md#published-artifacts) section
-lists their tags.
+lists their tags. A release tag publishes only when its commit is on `main`:
+the publish workflows check this first and fail without publishing anything
+otherwise.
 
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
@@ -870,7 +873,7 @@ runtime_token_file=$(mktemp)
 chmod 600 "$runtime_token_file"
 openssl rand -hex 32 >"$runtime_token_file"
 cat >"$state_dir/enrollment.json" <<'JSON'
-{"default/server-example-001": {"bmcEndpoint": "https://[2001:db8::31]", "systemUUID": "00000000-0000-4000-8000-000000000031", "bootMACAddress": "02:00:00:00:00:31", "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131", "disks": ["disk-0"]}}
+{"default/server-example-001": {"bmcEndpoint": "https://192.0.2.31:443", "systemUUID": "00000000-0000-4000-8000-000000000031", "bootMACAddress": "02:00:00:00:00:31", "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131", "disks": ["disk-0"]}}
 JSON
 go run ./cmd/fleet-simulator \
   --runtime-token-file="$runtime_token_file" \

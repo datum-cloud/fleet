@@ -48,6 +48,7 @@ assert site["args"] == [
 # 30-minute drain and the 150 seconds the site gives cancelled workers.
 assert deployment["strategy"] == {"type": "Recreate"} and deployment["replicas"] == 1, "one site process per cell"
 assert pod["terminationGracePeriodSeconds"] >= 30 * 60 + 150 + 30, pod["terminationGracePeriodSeconds"]
+assert deployment.get("progressDeadlineSeconds", 600) >= pod["terminationGracePeriodSeconds"] + 300, "a rollout that waits out the drain must not be reported failed: %s" % deployment.get("progressDeadlineSeconds")
 assert site["env"] == [
     {"name": "FLEET_SITE_PROVIDER", "value": "hardware"},
     {"name": "FLEET_BMC_PROXY", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-proxy", "key": "url", "optional": True}}},

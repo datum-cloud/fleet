@@ -35,6 +35,7 @@ metadata:
   namespace: fleet-site
 spec:
   replicas: 1
+  progressDeadlineSeconds: 2400
   # One site process per cell: the old Pod stops before the new one starts.
   # The old Pod drains first, so a rollout waits for running operations.
   strategy: {type: Recreate}

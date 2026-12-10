@@ -332,7 +332,7 @@ func TestPowerOperations(t *testing.T) {
 		n++
 		device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("server-power-%03d", n), Namespace: "default"}, Spec: inventory.DeviceSpec{
 			ClaimRef: inventory.LocalReference{Name: "claim-power"}, Identity: inventory.DeviceIdentity{Model: "example", Serial: "serial-power"},
-			BMC: &inventory.BMC{Endpoint: "https://[2001:db8::10]"},
+			BMC: &inventory.BMC{Endpoint: "https://192.0.2.10:443"},
 		}}
 		e.create(device)
 		e.discover(device, fmt.Sprintf("%064x", n), e.clock.Now())
@@ -682,8 +682,8 @@ func TestPowerChecks(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	uuid := uid(1)
 	device := func() *inventory.Device {
-		return &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uuid}, BMC: &inventory.BMC{Endpoint: "https://[2001:db8::10]"}},
-			Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: metav1.NewTime(now.Add(-time.Hour)), Endpoint: "https://[2001:db8::10]",
+		return &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uuid}, BMC: &inventory.BMC{Endpoint: "https://192.0.2.10:443"}},
+			Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: metav1.NewTime(now.Add(-time.Hour)), Endpoint: "https://192.0.2.10:443",
 				Systems: []inventory.ObservedSystem{{ID: "1", UUID: strings.ToUpper(uuid), PowerState: "On", ResetTypes: []string{"On", "ForceOff"}, ResetTypesObserved: true}}}}}}
 	}
 	staff := func(action ops.PowerAction, expected string) ops.Operation {

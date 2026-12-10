@@ -12,7 +12,7 @@ func TestObservedCompletionUUID(t *testing.T) {
 	now := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	stamp := metav1.NewTime(now)
 	const uuid = "a0000000-0000-4000-8000-000000000001"
-	const endpoint = "https://bmc.example.test"
+	const endpoint = "https://192.0.2.20:443"
 	fixture := func() *inventory.Device {
 		device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{UID: "asset-1", Generation: 2, ResourceVersion: "3"}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "claim-1"}, Identity: inventory.DeviceIdentity{Serial: "example-serial"}, BMC: &inventory.BMC{Endpoint: endpoint}}}
 		device.Status.Discovery = &inventory.DeviceDiscovery{LastAttemptAt: &stamp, LastAttemptEndpoint: endpoint, Inventory: &inventory.ObservedInventory{Endpoint: endpoint, ObservedAt: stamp, Systems: []inventory.ObservedSystem{{UUID: uuid, SerialNumber: "example-serial"}}}}
