@@ -3,7 +3,9 @@ package assetnote
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,14 +35,18 @@ import (
 
 var root = filepath.Join("..", "..")
 
-// start runs an API server with the device-operations CRDs.
-func start(t *testing.T) (*rest.Config, *runtime.Scheme, client.Client) {
+// start runs an API server with the device-operations CRDs and any extra
+// API server flags.
+func start(t *testing.T, flags ...[2]string) (*rest.Config, *runtime.Scheme, client.Client) {
 	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	ctrllog.SetLogger(logr.Discard())
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(root, "config", "components", "device-operations", "crds")}, ErrorIfCRDPathMissing: true}
+	for _, flag := range flags {
+		environment.ControlPlane.GetAPIServer().Configure().Set(flag[0], flag[1])
+	}
 	config, err := environment.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +90,10 @@ func newNote(author ops.Creator, targetName, uid string) *ops.AssetNote {
 // configurations. The API server passes the original caller to the webhooks,
 // as Milo's root API server does, so the stored author is the caller's
 // whatever the client sent.
-func TestAuthorAgainstAPIServer(t *testing.T) {
-	config, scheme, admin := start(t)
+// serveWebhooks serves both handlers behind the packaged webhook
+// configurations and waits until they engage.
+func serveWebhooks(t *testing.T, admin client.Client) {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.Handle(MutatePath, &admission.Webhook{Handler: Mutator{Projects: []string{provider}}})
 	mux.Handle(ValidatePath, &admission.Webhook{Handler: Validator{Projects: []string{provider}}})
@@ -143,21 +151,28 @@ func TestAuthorAgainstAPIServer(t *testing.T) {
 	if !slices.Equal(configured, []string{"MutatingWebhookConfiguration", "ValidatingWebhookConfiguration"}) {
 		t.Fatalf("packaged webhooks = %v", configured)
 	}
-	actor := func(name, project string) client.Client {
-		return impersonate(t, config, scheme, rest.ImpersonationConfig{UserName: name, UID: name + "-uid", Groups: []string{"system:masters"},
-			Extra: map[string][]string{iam.ParentKindExtraKey: {"Project"}, iam.ParentAPIGroupExtraKey: {"resourcemanager.miloapis.com"}, iam.ParentNameExtraKey: {project}}})
-	}
-	staff := actor("staff-example", provider)
-	self := ops.Creator{Username: "staff-example", UID: "staff-example-uid"}
-	ctx := context.Background()
 	// The webhooks may take a moment to engage.
 	deadline := time.Now().Add(15 * time.Second)
-	for !apierrors.IsForbidden(admin.Create(ctx, newNote(self, "server-example-001", "uid-1"), client.DryRunAll)) {
+	for !apierrors.IsForbidden(admin.Create(context.Background(), newNote(ops.Creator{Username: "probe"}, "server-example-001", "uid-1"), client.DryRunAll)) {
 		if time.Now().After(deadline) {
 			t.Fatal("note author webhooks did not engage")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func actorIn(t *testing.T, config *rest.Config, scheme *runtime.Scheme, name, project string) client.Client {
+	return impersonate(t, config, scheme, rest.ImpersonationConfig{UserName: name, UID: name + "-uid", Groups: []string{"system:masters"},
+		Extra: map[string][]string{iam.ParentKindExtraKey: {"Project"}, iam.ParentAPIGroupExtraKey: {"resourcemanager.miloapis.com"}, iam.ParentNameExtraKey: {project}}})
+}
+
+func TestAuthorAgainstAPIServer(t *testing.T) {
+	config, scheme, admin := start(t)
+	serveWebhooks(t, admin)
+	actor := func(name, project string) client.Client { return actorIn(t, config, scheme, name, project) }
+	staff := actor("staff-example", provider)
+	self := ops.Creator{Username: "staff-example", UID: "staff-example-uid"}
+	ctx := context.Background()
 
 	t.Run("the stored author is the original caller", func(t *testing.T) {
 		for name, sent := range map[string]ops.Creator{"none": {}, "someone else": {Username: "other-example", UID: "other-example-uid"}, "the caller": self} {
@@ -283,6 +298,69 @@ func TestSchemaAndListing(t *testing.T) {
 		if err := admin.Create(ctx, object); !apierrors.IsInvalid(err) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestDeleteAuditNamesTheRecord deletes a note behind the packaged webhooks
+// with the API server writing an audit log. The API server answers the
+// delete with a Status that names only the note, so the note ActivityPolicy
+// reads the record from the audit annotations the validating webhook adds.
+// They are recorded at the Metadata level, without bodies.
+func TestDeleteAuditNamesTheRecord(t *testing.T) {
+	directory := t.TempDir()
+	policy, log := filepath.Join(directory, "policy.yaml"), filepath.Join(directory, "audit.log")
+	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nomitStages: [RequestReceived]\nrules:\n- level: Metadata\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, scheme, admin := start(t, [2]string{"audit-policy-file", policy}, [2]string{"audit-log-path", log})
+	serveWebhooks(t, admin)
+	ctx := context.Background()
+	created := newNote(ops.Creator{}, "server-example-001", "uid-1")
+	created.Spec.Type = ops.AssetNoteTypeWipeRecord
+	if err := actorIn(t, config, scheme, "staff-example", provider).Create(ctx, created); err != nil {
+		t.Fatal(err)
+	}
+	if err := actorIn(t, config, scheme, "admin-example", provider).Delete(ctx, created); err != nil {
+		t.Fatal(err)
+	}
+	prefix := "author.assetnotes.fleet.datumapis.com/"
+	want := map[string]string{prefix + "note-type": "WipeRecord", prefix + "target-api-group": "fleet.datumapis.com", prefix + "target-kind": "Device",
+		prefix + "target-name": "server-example-001", prefix + "target-uid": "uid-1"}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		data, err := os.ReadFile(log)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			var event struct {
+				Verb  string `json:"verb"`
+				Stage string `json:"stage"`
+				// envtest's client impersonates the caller, so the caller is
+				// the impersonated user. In Milo the caller is the user.
+				User           struct{ Username string }       `json:"impersonatedUser"`
+				ObjectRef      struct{ Resource, Name string } `json:"objectRef"`
+				ResponseStatus struct{ Code int }              `json:"responseStatus"`
+				Annotations    map[string]string               `json:"annotations"`
+			}
+			if json.Unmarshal(line, &event) != nil || event.Verb != "delete" || event.ObjectRef.Resource != "assetnotes" || event.ObjectRef.Name != created.Name || event.Stage != "ResponseComplete" {
+				continue
+			}
+			got := map[string]string{}
+			for key, value := range event.Annotations {
+				if strings.HasPrefix(key, prefix) {
+					got[key] = value
+				}
+			}
+			if event.ResponseStatus.Code != 200 || event.User.Username != "admin-example" || !maps.Equal(got, want) {
+				t.Fatalf("delete audit event: %d %s %v", event.ResponseStatus.Code, event.User.Username, got)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no audit event for the delete")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

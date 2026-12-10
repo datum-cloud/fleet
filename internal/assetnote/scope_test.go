@@ -12,8 +12,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// TestWebhooksMatchOnlyNotes pins the packaged rules to note creates and
-// updates, so when fleet-registration is down only note writes fail.
+// TestWebhooksMatchOnlyNotes pins the packaged rules to note writes, so when
+// fleet-registration is down only note writes fail.
 func TestWebhooksMatchOnlyNotes(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "config", "components", "device-operations", "asset-note-webhook.yaml"))
 	if err != nil {
@@ -52,7 +52,7 @@ func TestWebhooksMatchOnlyNotes(t *testing.T) {
 			}
 			for _, webhook := range config.Webhooks {
 				validating++
-				if !reflect.DeepEqual(webhook.Rules, rule(admissionregistrationv1.Create, admissionregistrationv1.Update)) || webhook.ObjectSelector != nil || webhook.NamespaceSelector != nil {
+				if !reflect.DeepEqual(webhook.Rules, rule(admissionregistrationv1.Create, admissionregistrationv1.Update, admissionregistrationv1.Delete)) || webhook.ObjectSelector != nil || webhook.NamespaceSelector != nil {
 					t.Fatalf("%s rules = %+v", webhook.Name, webhook.Rules)
 				}
 			}

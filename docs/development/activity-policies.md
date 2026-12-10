@@ -9,7 +9,7 @@ of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 2,182 sentence tests that cover every rule. No Milo
+every policy and runs 2,194 sentence tests that cover every rule. No Milo
 applies the policies yet, and until Milo records request and response bodies
 for Fleet's API groups, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
@@ -32,6 +32,7 @@ for Fleet's API groups, only the shorter sentences below appear. See
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
 | A customer turns a machine off | `carol@example.com turned machine web-1 off` |
 | Staff add a note to a server | `alice@example.com added a note to device srv2-rk01-dfw3` |
+| A note admin deletes it | `admin@example.com deleted note note-x7k2p from device srv2-rk01-dfw3` |
 
 [`test/activity-policies/journeys.test.yaml`](../../test/activity-policies/journeys.test.yaml)
 holds these cases with their full audit events.
@@ -86,8 +87,8 @@ should send it, and P3 should put its request ID in it.
   finalizers, labels, custody rewrites, or a lifecycle or sale change. Only
   people's changes are described; Fleet's creates and deletes are described
   too.
-- A note's text. A note's sentence links the note and its record; the History
-  tab reads the text from the note. Deleting a note, for example one that
+- A note's text. A note's sentences, its deletion's included, link its record;
+  the History tab reads the text from the note. Deleting a note, for example one that
   holds a secret, then removes its text, which activity would keep.
 - A create with `generateName` when Milo records no bodies, because the request
   names nothing.

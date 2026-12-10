@@ -6,7 +6,9 @@
 // extras. The mutating webhook writes that caller into spec.author on create,
 // replacing any author the client sent. The validating webhook, which runs
 // after every mutating webhook, refuses a create whose author is not the
-// caller and any change to a note's spec. A reader can therefore trust
+// caller and any change to a note's spec. It admits every delete, and records
+// the deleted note's record in the delete's audit event so the deletion's
+// activity names it. A reader can therefore trust
 // spec.author: only these webhooks could have set it. Neither webhook reads
 // anything, keeps state or holds credentials.
 //
@@ -166,6 +168,38 @@ func (v Validator) Handle(_ context.Context, request admission.Request) admissio
 			return admission.Denied("a note's spec is immutable after create; write a new note instead")
 		}
 		return admission.Allowed("the spec is unchanged")
+	case admissionv1.Delete:
+		// A delete is never refused here; IAM decides who may delete. The
+		// API server answers a custom resource's delete with a Status that
+		// names only the note, so the webhook records the note's record in
+		// the delete's audit event, where the note ActivityPolicy reads it.
+		response := admission.Allowed("a note admin may delete a note")
+		if spec, err := decode(request.OldObject.Raw); err == nil {
+			response.AuditAnnotations = DeleteAnnotations(spec)
+		}
+		return response
 	}
 	return admission.Denied("unsupported asset note admission request")
+}
+
+// DeleteAnnotations are the audit annotations the validating webhook adds to
+// a note's delete: the note's type and the record it was about. The API
+// server prefixes each key with the webhook's name, as in
+// author.assetnotes.fleet.datumapis.com/target-uid. A value the note lacks is
+// left out.
+func DeleteAnnotations(spec map[string]any) map[string]string {
+	out := map[string]string{}
+	if value, ok := spec["type"].(string); ok && value != "" {
+		out["note-type"] = value
+	}
+	target, _ := spec["targetRef"].(map[string]any)
+	for key, field := range map[string]string{"target-api-group": "apiGroup", "target-kind": "kind", "target-name": "name", "target-uid": "uid"} {
+		if value, ok := target[field].(string); ok && value != "" {
+			out[key] = value
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

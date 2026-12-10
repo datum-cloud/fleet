@@ -61,6 +61,48 @@ spec:
         audit.objectRef.namespace, 'name': audit.responseObject.spec.targetRef.name,
         'uid': audit.responseObject.spec.targetRef.uid}) }}
 
+    # The API server answers a delete with a Status that names only the note. The
+    # note author webhook copies the note's type and record into the delete's audit
+    # annotations, which Milo records at every audit level, so the sentence names
+    # the record and its UID and a deleted note stays on that record's History.
+    - name: delete-from-target
+      match: >-
+        audit.verb == 'delete'
+        && audit.responseStatus.code < 300
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.annotations)
+        && 'author.assetnotes.fleet.datumapis.com/target-api-group' in audit.annotations
+        && 'author.assetnotes.fleet.datumapis.com/target-kind' in audit.annotations
+        && 'author.assetnotes.fleet.datumapis.com/target-name' in audit.annotations
+        && 'author.assetnotes.fleet.datumapis.com/target-uid' in audit.annotations
+      summary: >-
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Fleet' : link(actor, actorRef) }} deleted
+        {{ 'author.assetnotes.fleet.datumapis.com/note-type' in audit.annotations
+        && audit.annotations['author.assetnotes.fleet.datumapis.com/note-type']
+        in {'Note': 'note', 'WipeRecord': 'wipe record', 'Ticket': 'ticket'} ? {'Note':
+        'note', 'WipeRecord': 'wipe record', 'Ticket':
+        'ticket'}[audit.annotations['author.assetnotes.fleet.datumapis.com/note-type']]
+        : 'note' }} {{ audit.objectRef.name }} from
+        {{ audit.annotations['author.assetnotes.fleet.datumapis.com/target-kind'] in
+        {'Device': 'device', 'DeviceClaim': 'planned slot', 'Site': 'site', 'Facility':
+        'facility', 'Rack': 'rack', 'PowerPanel': 'power panel', 'PowerFeed':
+        'power feed', 'Cable': 'cable', 'Manufacturer': 'manufacturer', 'DeviceType':
+        'device type', 'MachineCapacity': 'sale settings'} ? {'Device': 'device',
+        'DeviceClaim': 'planned slot', 'Site': 'site', 'Facility': 'facility', 'Rack':
+        'rack', 'PowerPanel': 'power panel', 'PowerFeed': 'power feed', 'Cable':
+        'cable', 'Manufacturer': 'manufacturer', 'DeviceType': 'device type',
+        'MachineCapacity':
+        'sale settings'}[audit.annotations['author.assetnotes.fleet.datumapis.com/target-kind']]
+        : audit.annotations['author.assetnotes.fleet.datumapis.com/target-kind'] }} {{
+        link(audit.annotations['author.assetnotes.fleet.datumapis.com/target-name'],
+        {'apiGroup':
+        audit.annotations['author.assetnotes.fleet.datumapis.com/target-api-group'],
+        'kind': audit.annotations['author.assetnotes.fleet.datumapis.com/target-kind'],
+        'namespace': audit.objectRef.namespace, 'name':
+        audit.annotations['author.assetnotes.fleet.datumapis.com/target-name'], 'uid':
+        audit.annotations['author.assetnotes.fleet.datumapis.com/target-uid']}) }}
+
     - name: create
       match: >-
         audit.verb == 'create'

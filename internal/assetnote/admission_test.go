@@ -3,6 +3,7 @@ package assetnote
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
@@ -127,12 +128,30 @@ func TestValidatorKeepsTheAuthorAndTheSpec(t *testing.T) {
 		"update of the text":             {request(admissionv1.Update, staff, note(self, "edited"), note(self, "x")), false},
 		"update of the author":           {request(admissionv1.Update, staff, note(&ops.Creator{Username: "other@example.com"}, "x"), note(self, "x")), false},
 		"update removing the author":     {request(admissionv1.Update, staff, note(nil, "x"), note(self, "x")), false},
-		"delete is not routed":           {request(admissionv1.Delete, staff, nil, note(self, "x")), false},
+		"delete":                         {request(admissionv1.Delete, staff, nil, note(self, "x")), true},
+		"delete of an undecodable note":  {request(admissionv1.Delete, staff, nil, []byte(`{}`)), true},
 		"update with an undecodable old": {request(admissionv1.Update, staff, note(self, "x"), []byte(`{}`)), false},
 	}
 	for name, c := range cases {
 		if response := validator.Handle(context.Background(), c.request); response.Allowed != c.allowed {
 			t.Errorf("%s: allowed = %v, want %v (%s)", name, response.Allowed, c.allowed, response.Result.Message)
 		}
+	}
+}
+
+// TestDeleteNamesTheRecord: a delete's answer names only the note, so the
+// validating webhook records the note's record in the delete's audit event.
+func TestDeleteNamesTheRecord(t *testing.T) {
+	validator := Validator{Projects: []string{provider}}
+	admin := caller("admin@example.com", "admin-uid", provider)
+	response := validator.Handle(context.Background(), request(admissionv1.Delete, admin, nil, note(&ops.Creator{Username: "staff@example.com"}, "x")))
+	want := map[string]string{"note-type": "Note", "target-api-group": "fleet.datumapis.com", "target-kind": "Device", "target-name": "server-example-001", "target-uid": "00000000-0000-4000-8000-000000000001"}
+	if !response.Allowed || !reflect.DeepEqual(response.AuditAnnotations, want) {
+		t.Fatalf("response = %+v", response)
+	}
+	// A delete is never refused, even for a note the webhook cannot read.
+	response = validator.Handle(context.Background(), request(admissionv1.Delete, admin, nil, []byte(`not json`)))
+	if !response.Allowed || response.AuditAnnotations != nil {
+		t.Fatalf("undecodable note: %+v", response)
 	}
 }

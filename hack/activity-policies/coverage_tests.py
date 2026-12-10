@@ -468,6 +468,21 @@ t("AssetNote created, metadata level", "AssetNote", audit("AssetNote", "create",
   "alice@example.com added note note-x7k2p")
 t("AssetNote deleted by an admin", "AssetNote", audit("AssetNote", "delete", "note-x7k2p", user="admin@example.com"), "delete",
   "admin@example.com deleted note note-x7k2p")
+NOTE_AUDIT = "author.assetnotes.fleet.datumapis.com/"
+deleted_note = {NOTE_AUDIT + "note-type": "WipeRecord", NOTE_AUDIT + "target-api-group": FLEET, NOTE_AUDIT + "target-kind": "Device",
+                NOTE_AUDIT + "target-name": "srv2-rk01-dfw3", NOTE_AUDIT + "target-uid": "00000000-0000-4000-8000-000000000001"}
+t("AssetNote deleted, naming its record from the webhook's audit annotations", "AssetNote",
+  dict(audit("AssetNote", "delete", "note-w1p3d", user="admin@example.com"), annotations=deleted_note), "delete-from-target",
+  "admin@example.com deleted wipe record note-w1p3d from device srv2-rk01-dfw3")
+t("AssetNote deleted, with a Status response and the annotations", "AssetNote",
+  dict(audit("AssetNote", "delete", "note-x7k2p", user="admin@example.com",
+             resp={"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": "note-x7k2p"}}),
+       annotations={k: v for k, v in deleted_note.items() if not k.endswith("note-type")} | {NOTE_AUDIT + "target-kind": "MachineCapacity",
+                    NOTE_AUDIT + "target-api-group": METAL, NOTE_AUDIT + "target-name": "device-00000000"}),
+  "delete-from-target", "admin@example.com deleted note note-x7k2p from sale settings device-00000000")
+t("AssetNote deleted without the webhook's annotations", "AssetNote",
+  dict(audit("AssetNote", "delete", "note-x7k2p", user="admin@example.com"), annotations={"authorization.k8s.io/decision": "allow"}),
+  "delete", "admin@example.com deleted note note-x7k2p")
 t("AssetNote is immutable, so an update is not described", "AssetNote", audit("AssetNote", "patch", "note-x7k2p"), no_match=True)
 negatives("AssetNote", "note-x7k2p")
 
