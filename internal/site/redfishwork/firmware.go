@@ -707,6 +707,9 @@ func (k HTTPSInstall) holdSetting(ctx context.Context, work *site.Work, firmware
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), site.BMCRequestTimeout)
 	defer cancel()
 	connection := conn(work)
+	if power, err := connection.Observe(read); err != nil || power.State != "Off" {
+		return
+	}
 	if bios, err := connection.BMC.Bios(read, connection.System); err == nil {
 		_ = work.Store().PutRecord(work.Device, work.Fence, firmwareHolds, firmwareHold, heldSetting{Attribute: firmware.Attribute, Bios: biosDigest(bios)})
 	}

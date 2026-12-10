@@ -154,7 +154,10 @@ again:
 
 A preparation that succeeds removes the record. The site keeps it in its
 store, in memory, so a site restart or rollout forgets it and allows one more
-try. When that read fails, nothing is recorded.
+try. When the read after the undo fails, or the server does not read off
+then, the failure is not held: the undo left it on, as for a person's setup override or a power
+off that was not shown, and a read taken while it is on may not match the
+next operation's read with it off.
 A wait for boot certificates alone, with the option listed, is not held.
 
 The worker finds the setting by what the BMC's BIOS attribute registry says

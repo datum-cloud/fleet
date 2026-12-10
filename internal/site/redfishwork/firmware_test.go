@@ -556,10 +556,26 @@ func TestHTTPSInstallFirmwareNotReady(t *testing.T) {
 	}
 }
 
-// A setting the firmware did not apply after one power on is not tried
-// again, by an install or a burn-in, until the server's BIOS settings
-// change, even when the BMC reports an unrelated attribute only while the
-// server is on.
+func TestHTTPSInstallHoldsNothingForAServerLeftOn(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	r.worker.FirmwareApply = 300 * time.Millisecond
+	fw.silent = true
+	var once sync.Once
+	fw.onSystem = func(_, _ map[string]any) {
+		if r.stepState(installFlow.firmware.applyOn) == site.StepDone {
+			once.Do(func() { r.bmc.set("Once", "BiosSetup", nil) })
+		}
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || r.bmc.power() != "On" || !strings.Contains(result.Message, "boot override Fleet did not arm") {
+		t.Fatalf("%+v", result)
+	}
+	var held heldSetting
+	if found, err := r.runner.Store.GetRecord(device, firmwareHolds, firmwareHold, &held); err != nil || found {
+		t.Fatalf("a hold was recorded for a server left on: %+v %v", held, err)
+	}
+}
+
 func TestHTTPSInstallHoldsASettingThatDidNotApply(t *testing.T) {
 	const held = "Fleet powers the server on for it again only once the server's BIOS settings change"
 	for name, change := range map[string]func(*fakeFirmware){
