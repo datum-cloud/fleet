@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,12 +87,15 @@ func stackScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
+// quietLogs sets the global logger once, since parallel tests start stacks.
+var quietLogs = sync.OnceFunc(func() { ctrllog.SetLogger(logr.Discard()) })
+
 func startStack(t *testing.T) *stack {
 	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
-	ctrllog.SetLogger(logr.Discard())
+	quietLogs()
 	root := filepath.Join("..", "..")
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{
 		filepath.Join(root, "config", "base", "crd"),
@@ -339,7 +343,7 @@ func (s *stack) handler() Handler {
 // handlerFor is the staging handler for one consumer project; the provider
 // project's objects live on the stack's API server.
 func (s *stack) handlerFor(public client.Client, project controller.ProjectIdentity) Handler {
-	return Handler{Public: public, Provider: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
+	return Handler{Public: public, Live: public, Provider: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
 }
 
 // claim creates a powered-off Machine in the default consumer's default

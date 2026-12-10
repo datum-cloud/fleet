@@ -398,7 +398,8 @@ rewritten. It blocks only the claim it belongs to (implemented):
 
 Fleet has no automated recovery. An operator disables allocation on the
 affected capacity, deletes the Machine, removes its finalizer by hand, then
-deletes that claim's private record Secrets. The
+deletes that claim's private record Secrets. Where admission guards the
+finalizer, removing it by hand means removing the guard first. The
 [implementation status](../../development/device-custody.md)
 lists the steps.
 

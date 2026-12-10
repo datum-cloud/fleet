@@ -42,7 +42,10 @@ import (
 // an Active MachineOfferingAssignment, or for a reserved-only offering a
 // reservation, that gives the project the Machine's offering and profile.
 type Handler struct {
-	Public   client.Client
+	Public client.Client
+	// Live reads the consumer project past any cache. It confirms that a
+	// Machine is gone before what it held is released.
+	Live     client.Reader
 	Provider client.Client
 	// Allocator allocates and releases in the provider project, on custody.
 	Allocator       *allocation.Allocator
@@ -71,15 +74,15 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	}
 	var claim fleetv1.Machine
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Name}, &claim); apierrors.IsNotFound(err) {
-		return h.release(ctx, request.Namespace, request.UID, nil)
+		return h.releaseGone(ctx, request)
 	} else if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
 	if claim.UID != request.UID {
-		return h.release(ctx, request.Namespace, request.UID, nil)
+		return h.releaseGone(ctx, request)
 	}
 	if claim.DeletionTimestamp != nil {
-		return h.release(ctx, claim.Namespace, claim.UID, &claim)
+		return h.release(ctx, &claim)
 	}
 	// The field is immutable, so this never refuses a Machine already bound.
 	if claim.Spec.InitialInstallationRef != nil {
@@ -484,16 +487,36 @@ func (h Handler) rejected(ctx context.Context, claim *fleetv1.Machine, reason, m
 // errReleasing means the release has not finished; the event is retried.
 var errReleasing = errors.New("synthetic release is in progress")
 
-func (h Handler) release(ctx context.Context, namespace string, uid types.UID, claim *fleetv1.Machine) manager.Outcome {
-	if claim == nil || !contains(claim.Finalizers, allocation.MachineFinalizer) {
-		// A claim that never reached allocation needs no release.
-		return manager.Outcome{}
+// releaseGone releases what a Machine that disappeared still holds: its
+// allocation, and with it the server and the quota claim, or the quota claim
+// alone. A Machine normally disappears only after its release, which leaves
+// nothing to do. One removed without it left everything behind. The release
+// is the one a deleted Machine gets, and it starts only once a live read
+// shows the Machine gone; the cache that reported it missing may lag.
+func (h Handler) releaseGone(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
+	machine := allocation.Machine{Consumer: tenancy.Project(h.Project.RouteName), ConsumerUID: h.Project.UID, Namespace: request.Namespace, Name: request.Name, UID: request.UID}
+	gone, err := machine.Gone(ctx, h.Live)
+	if err != nil || !gone {
+		// A Machine that is still there has events of its own.
+		return manager.Outcome{RetryError: err}
 	}
-	machine := h.machine(claim)
-	current, err := h.Allocator.Get(ctx, machine)
+	released, err := h.Allocator.ReleaseMachine(ctx, machine)
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
+	if !released {
+		return manager.Outcome{RetryError: errReleasing}
+	}
+	return manager.Outcome{}
+}
+
+func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Outcome {
+	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
+		// A claim that never reached allocation needs no release. One that
+		// did and lost its finalizer is released once it is gone.
+		return manager.Outcome{}
+	}
+	machine := h.machine(claim)
 	// Release also covers a Machine deleted before its allocation existed,
 	// which may hold a quota claim.
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
@@ -513,15 +536,9 @@ func (h Handler) release(ctx context.Context, namespace string, uid types.UID, c
 	if !released {
 		return manager.Outcome{RetryError: errReleasing}
 	}
-	if err := h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), uid); err != nil {
-		return manager.Outcome{RetryError: err}
-	}
-	if current == nil {
-		return manager.Outcome{}
-	}
 	// The capacity projector offers the released capacity again from
 	// evidence; custody stays the authority.
-	return manager.Outcome{}
+	return manager.Outcome{RetryError: h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), claim.UID)}
 }
 
 func profilePublished(profile *fleetv1.MachineProfile) bool {
@@ -631,7 +648,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 			return manager.Handlers{}, fmt.Errorf("%w: synthetic staging has no allocator or provider", manager.ErrEventWiringUnavailable)
 		}
 		handler := template
-		handler.Public, handler.Project = binding.Client, binding.Project
+		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}
