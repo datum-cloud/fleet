@@ -941,22 +941,33 @@ request and may be a moment behind another process's write.
   so. It keeps the API server's answer to each of its writes and direct
   reads beside its cache, and answers from that until the cache shows the
   same state or a later one.
-- The cache alone never answers that something is missing. Before a route
-  answers 404 or 410 because the process holds no window for a key, a boot
-  secret, a capability or a MAC, or holds none that is still open, the
-  store reads every window from the API server. Before it answers for a
-  window whose Secret the cache does not show, it reads that Secret. When
-  such a read fails the route answers 503, never 404. So a window that was
-  written can be answered 404 only by a read made before it was written;
-  after that, only an API server that does not answer stands in the way,
-  and the answer is 503.
-- Those reads are shared and reused. Lookups that arrive while one is
-  running wait for it, and its answer serves every lookup of the next
-  second. So a burst of lookups the cache misses is one request, and
-  requests for keys that do not exist cost at most one list a second in
-  total, however many arrive and whatever keys they name. The reuse is also
-  the longest a window another process wrote can be answered as missing: a
-  second, and only when the cache does not show it yet.
+- A process serves a request from what it holds, and never refuses one
+  from it. Before a route answers 404 or 410, or refuses in any way other
+  than 503, it decides again from a read of every window that the process
+  started after the request arrived. That covers a process that holds no
+  window for a key, a boot secret, a capability, a Device or a MAC, and one
+  that holds the window in an older state: not yet pinned, its config not
+  yet taken, its installer's last status or the disk boot not yet recorded.
+  So a booting server is never told 404 or 410 because the process that
+  answered had not yet heard what another process wrote, and a config
+  another process already served is answered 410, not 404.
+- A read made before the request arrived never backs a refusal, however
+  recent it is. Requests that arrive together share a read: one read runs
+  at a time, and a request that arrives while it runs waits for the next
+  one, which every request waiting then shares.
+- A process starts at most 10 such reads a second, and 20 at once after a
+  pause, so requests for keys that do not exist cannot load the API
+  server. A request that would need a read past that bound is answered
+  503, never 404. So is one whose read fails.
+- Only refusals pay for a read. A request the process can serve from what
+  it holds costs none, and what it serves may be a moment old: the status
+  the worker reads, or a file served to the pinned source just after
+  another process closed the window.
+- Before the store answers for a window whose Secret the cache does not
+  show, it reads that Secret, and answers 503 when the read fails. One
+  such read answers for a second. A Secret only ever loses values, and a
+  Secret that is not there is answered 503, so the reuse can hand out a
+  value that was just dropped and never an empty one.
 - What a process learned directly answers for two seconds. If the cache is
   still behind it after that, the process reads the API server again
   rather than trust either.
@@ -982,14 +993,14 @@ request and may be a moment behind another process's write.
   with the status write that sets `secretWritten`. A window that gave way,
   or one a process left behind by stopping in the middle of an open, has
   no `secretWritten` and serves nothing: the repeat of its open, and a
-  close of it, are answered 503. The store removes such a window once it is 30 seconds old,
-  with its Secret if one was written, so it holds its key, its Device and
-  a slot for that long and no longer. Each process does this when its
-  watch shows the window and again when the 30 seconds are over; there is
-  no periodic scan. The removal and the write that ends an open both name
-  the version the window was created at, so exactly one of them lands: an
-  open slower than 30 seconds fails with a 503 rather than answering for a
-  window that is gone.
+  close of it, are answered 503. The store removes such a window once it
+  is 30 seconds old, with its Secret if one was written, so it holds its
+  key, its Device and a slot for that long and no longer. Each process
+  does this when its watch shows the window and again when the 30 seconds
+  are over; there is no periodic scan. The removal and the write that ends
+  an open both name the version the window was created at, so exactly one
+  of them lands: an open slower than 30 seconds fails with a 503 rather
+  than answering for a window that is gone.
 - A window that is being deleted is gone to every reader. An open under
   its key is refused by the API server while the object is still there, and
   is answered 503 after that one write rather than tried again.
@@ -998,15 +1009,8 @@ request and may be a moment behind another process's write.
   once. It is answered 503 when asked for by its key, and it still holds
   its Device, its MACs and a slot. The other windows are not affected.
 - Whether a config is already spent (410) is decided by the write that
-  takes it, never by a read made before that write.
-
-One thing the cache can still get wrong is a window it does show, in an
-older state. A process that has not yet seen another process pin a window
-answers the script, a file or the report as it would for an unpinned
-window, with a 404. The watch closes that gap in well under the time a
-server takes from fetching the loader to asking for the script, but the
-step that puts two processes behind one address must decide whether that
-is enough. It is not decided yet.
+  takes it, or by a read made after the request arrived, never by a read
+  made before either.
 
 A window records the digest of the boot image it was opened for. A process
 configured with another image must not serve it, and the check that

@@ -72,8 +72,9 @@ type learnt[T client.Object] struct {
 }
 
 // follow returns a mirror of the kind of object, fed by informers. changed
-// is called with every object the informer adds or updates.
-func follow[T client.Object](ctx context.Context, informers cache.Cache, object T, trust time.Duration, changed func(T)) (*mirror[T], error) {
+// is called with every object the informer adds or updates, and removed
+// with every one it deletes.
+func follow[T client.Object](ctx context.Context, informers cache.Cache, object T, trust time.Duration, changed, removed func(T)) (*mirror[T], error) {
 	informer, err := informers.GetInformer(ctx, object)
 	if err != nil {
 		return nil, err
@@ -122,12 +123,15 @@ func follow[T client.Object](ctx context.Context, informers cache.Cache, object 
 			}
 			deliver(func() {
 				m.mu.Lock()
-				defer m.mu.Unlock()
 				if kept, ok := m.cached[object.GetName()]; ok && kept.GetUID() == object.GetUID() {
 					delete(m.cached, object.GetName())
 				}
 				if !missed && newer(object.GetResourceVersion(), m.seen) {
 					m.seen = object.GetResourceVersion()
+				}
+				m.mu.Unlock()
+				if removed != nil {
+					removed(object)
 				}
 			})
 		},

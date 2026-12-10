@@ -108,7 +108,7 @@ func behindTests(t *testing.T, c *cluster) {
 		}
 	})
 
-	t.Run("a lookup the cache misses is confirmed with one read, and fails when that read does", func(t *testing.T) {
+	t.Run("a lookup the cache misses is confirmed with a read made after it, and fails when that read does", func(t *testing.T) {
 		namespace := c.namespace(t)
 		first, second := c.process(t, namespace), c.process(t, namespace)
 		api := counted(second)
@@ -123,8 +123,9 @@ func behindTests(t *testing.T, c *cluster) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A burst of lookups for a window the cache does not show is one
-		// request, and so are the lookups of unknown keys that follow it.
+		// A burst of lookups for a window the cache does not show shares its
+		// reads: the lookups that arrive while one is running wait for the
+		// next, and no lookup takes a read that started before it arrived.
 		before := api.lists.Load()
 		var wg sync.WaitGroup
 		errs := make([]error, 24)
@@ -137,7 +138,13 @@ func behindTests(t *testing.T, c *cluster) {
 				t.Fatalf("a lookup the cache missed: %v", err)
 			}
 		}
-		for n := range 40 {
+		if made := api.lists.Load() - before; made < 1 || made > 4 {
+			t.Fatalf("24 lookups at once read every window %d times", made)
+		}
+		// Each lookup of an unknown key that arrives alone is answered from a
+		// read of its own.
+		before = api.lists.Load()
+		for n := range 3 {
 			if _, err := second.Get(ctx, storetest.Key("unknown-"+string(rune('a'+n)))); !errors.Is(err, httpsboot.ErrStoreNotFound) {
 				t.Fatalf("an unknown key: %v", err)
 			}
@@ -145,8 +152,8 @@ func behindTests(t *testing.T, c *cluster) {
 				t.Fatalf("an unknown boot secret: %d %v", len(found), err)
 			}
 		}
-		if made := api.lists.Load() - before; made < 1 || made > 2 {
-			t.Fatalf("24 lookups at once and 80 lookups of unknown keys read every window %d times", made)
+		if made := api.lists.Load() - before; made != 6 {
+			t.Fatalf("6 lookups of unknown keys, one after the other, read every window %d times", made)
 		}
 
 		// While the API server does not answer, nothing the cache misses is
@@ -154,7 +161,6 @@ func behindTests(t *testing.T, c *cluster) {
 		image := newInstaller(t)
 		e := image.endpoint(t, second)
 		unknown := image.request("deviceinstallation.server-example-unknown.1", "default/server-unknown", "02:00:00:00:00:09")
-		second.listed.forget(struct{}{})
 		api.failing.Store(true)
 		if _, err := second.Get(ctx, storetest.Key("unknown")); err == nil || errors.Is(err, httpsboot.ErrStoreNotFound) {
 			t.Fatalf("an unknown key while the API server does not answer: %v", err)

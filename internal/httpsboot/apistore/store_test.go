@@ -163,6 +163,11 @@ func (c *cluster) processAs(t *testing.T, config *rest.Config, namespace string)
 // processWith is process with the access config has and the options given.
 func (c *cluster) processWith(t *testing.T, config *rest.Config, options Options) *Store {
 	t.Helper()
+	if options.FreshBurst == 0 {
+		// A test looks up more windows that are not there than an endpoint
+		// is asked for, so only the tests of the bound keep it.
+		options.FreshPerSecond, options.FreshBurst = 10000, 10000
+	}
 	store, err := New(config, options)
 	if err != nil {
 		t.Fatal(err)
@@ -671,6 +676,8 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 	})
 
 	behindTests(t, c)
+	freshTests(t, c)
+	guardTests(t, c)
 
 	// The stores above run with every permission, so only the writer policy
 	// limits them. These run as the endpoint's ServiceAccount with the

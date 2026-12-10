@@ -254,6 +254,14 @@ func WithInstalls(options InstallOptions) Option {
 // is final, and who may reach it. It keeps no window itself. Every handler
 // reads snapshots from the store, decides from them, and writes a change back
 // with change, so the rules are the same over any store.
+//
+// A snapshot may be behind what another process wrote. A handler serves a
+// request from it, and never refuses one from it: before it answers that no
+// window matches, or that the window's state does not allow the request, it
+// decides again from a read the store made after the request arrived. A
+// booting server is therefore never told 404 or 410 because this process had
+// not yet heard that another one opened or pinned its window. When that read
+// cannot be made the answer is 503.
 type installs struct {
 	options InstallOptions
 	root    string
@@ -312,24 +320,63 @@ const changeAttempts = 8
 // error once ctx ends, and with ErrStoreBusy after changeAttempts lost
 // writes: the caller answers 503 for both, having written nothing.
 func (i *installs) change(ctx context.Context, key string, decide func(*Window) bool) (Window, error) {
+	found, _, err := i.changeFrom(ctx, key, i.store.Get, decide)
+	return found, err
+}
+
+// changeFrom is change with the read it decides from, and reports whether it
+// wrote.
+func (i *installs) changeFrom(ctx context.Context, key string, read func(context.Context, string) (Window, error), decide func(*Window) bool) (Window, bool, error) {
 	for range changeAttempts {
 		if err := ctx.Err(); err != nil {
-			return Window{}, err
+			return Window{}, false, err
 		}
-		found, err := i.store.Get(ctx, key)
+		found, err := read(ctx, key)
 		if err != nil {
-			return Window{}, err
+			return Window{}, false, err
 		}
 		if !decide(&found) {
-			return found, nil
+			return found, false, nil
 		}
 		stored, err := i.store.Update(ctx, found)
 		if errors.Is(err, ErrStoreConflict) {
 			continue
 		}
-		return stored, err
+		return stored, err == nil, err
 	}
-	return Window{}, ErrStoreBusy
+	return Window{}, false, ErrStoreBusy
+}
+
+// settle is change for a decision that may refuse the request. refused
+// reports whether what decide last reached is a refusal. A refusal that was
+// reached without a write, and a window that was not found, may come from a
+// snapshot that is behind another process's write, so settle then decides
+// again from a read the store made after arrived, when the request came in.
+// A decision that was written needs no second look: the store accepted the
+// write, so the snapshot it was made from was the newest.
+func (i *installs) settle(ctx context.Context, arrived time.Time, key string, decide func(*Window) bool, refused func() bool) (Window, error) {
+	found, wrote, err := i.changeFrom(ctx, key, i.store.Get, decide)
+	if wrote || (err != nil && !errors.Is(err, ErrStoreNotFound)) || (err == nil && !refused()) {
+		return found, err
+	}
+	found, _, err = i.changeFrom(ctx, key, func(ctx context.Context, key string) (Window, error) { return i.store.Fresh(ctx, key, arrived) }, decide)
+	return found, err
+}
+
+// windowList is List or FreshList of the store.
+type windowList func(context.Context, WindowSelector) ([]Window, error)
+
+// confirmed runs look against what the store holds and, when it finds no
+// window to answer from, against a read the store made after arrived: the
+// lookup that refuses a request is never the one that may be behind.
+func confirmed[T any](i *installs, arrived time.Time, look func(windowList) (T, bool, error)) (T, bool, error) {
+	found, ok, err := look(i.store.List)
+	if err != nil || ok {
+		return found, ok, err
+	}
+	return look(func(ctx context.Context, selector WindowSelector) ([]Window, error) {
+		return i.store.FreshList(ctx, selector, arrived)
+	})
 }
 
 // servesImage reports whether this process serves the boot image the window
@@ -418,7 +465,7 @@ func reply(w http.ResponseWriter, code int, value any) {
 
 // serveEvidence serves the worker's window routes behind the bearer token.
 func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, arrived := r.Context(), time.Now()
 	if path, closing := strings.CutSuffix(r.URL.Path, closeOwnedSuffix); closing && r.Method == http.MethodPost {
 		if key, nested, ok := ParseEvidenceWindowPath(path); ok && !nested {
 			var owner DiskBootConfirmation
@@ -426,13 +473,13 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "invalid window owner", http.StatusBadRequest)
 				return
 			}
-			i.close(ctx, w, key, &owner)
+			i.close(ctx, arrived, w, key, &owner)
 			return
 		}
 	}
 	if path, confirm := strings.CutSuffix(r.URL.Path, EvidenceDiskBootSuffix); confirm && r.Method == http.MethodPost {
 		if key, closing, ok := ParseEvidenceWindowPath(path); ok && !closing {
-			i.confirmDiskBoot(w, r, key)
+			i.confirmDiskBoot(w, r, arrived, key)
 			return
 		}
 	}
@@ -441,9 +488,9 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		http.NotFound(w, r)
 	case closing && r.Method == http.MethodPost:
-		i.close(ctx, w, key, nil)
+		i.close(ctx, arrived, w, key, nil)
 	case !closing && r.Method == http.MethodPut:
-		i.open(w, r, key)
+		i.open(w, r, arrived, key)
 	case !closing && r.Method == http.MethodGet:
 		now := i.server.now()
 		if err := i.sweep(ctx, now); err != nil {
@@ -451,6 +498,9 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		found, err := i.store.Get(ctx, key)
+		if errors.Is(err, ErrStoreNotFound) {
+			found, err = i.store.Fresh(ctx, key, arrived)
+		}
 		switch {
 		case errors.Is(err, ErrStoreNotFound):
 			http.NotFound(w, r)
@@ -470,7 +520,7 @@ func (i *installs) owns(confirm DiskBootConfirmation, w Window) bool {
 	return confirm.Instance == i.server.instance && confirm.Operation == w.Operation && confirm.Fence == w.Fence && confirm.BootSecretSHA256 == w.BootSHA256
 }
 
-func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, key string) {
+func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, arrived time.Time, key string) {
 	var confirm DiskBootConfirmation
 	if err := decodeStrict(r.Body, 2048, &confirm); err != nil {
 		http.Error(w, "invalid disk boot confirmation", http.StatusBadRequest)
@@ -478,14 +528,14 @@ func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, key s
 	}
 	now := i.server.now()
 	var confirmed bool
-	_, err := i.change(r.Context(), key, func(found *Window) bool {
+	_, err := i.settle(r.Context(), arrived, key, func(found *Window) bool {
 		confirmed = found.ReportOpen(now) && found.ReportPhase != "" && found.Installer.State == InstallerWritten && i.owns(confirm, *found)
 		if !confirmed || found.ReportPhase == ReportPhaseDiskBoot {
 			return false
 		}
 		found.ReportPhase = ReportPhaseDiskBoot
 		return true
-	})
+	}, func() bool { return !confirmed })
 	switch {
 	case err != nil && !errors.Is(err, ErrStoreNotFound):
 		storeFailed(w)
@@ -514,7 +564,7 @@ func lifetime(request OpenRequest, now time.Time) error {
 	return nil
 }
 
-func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
+func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Time, key string) {
 	request, err := DecodeOpenRequest(http.MaxBytesReader(w, r.Body, MaxBootstrapOpenRequestBytes+1), key)
 	if err != nil {
 		http.Error(w, "the window request does not validate", http.StatusBadRequest)
@@ -602,9 +652,17 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 		if ctx.Err() != nil {
 			break
 		}
+		// taken reports whether the window under the key is not this open's.
+		taken := func(existing Window) bool {
+			return !existing.Live(now) || subtle.ConstantTimeCompare(existing.Request[:], digest[:]) != 1
+		}
 		existing, err := i.store.Get(ctx, key)
+		if err == nil && taken(existing) {
+			// Another process may have replaced that window since.
+			existing, err = i.store.Fresh(ctx, key, arrived)
+		}
 		if err == nil {
-			if !existing.Live(now) || subtle.ConstantTimeCompare(existing.Request[:], digest[:]) != 1 {
+			if taken(existing) {
 				http.Error(w, "the window key is taken", http.StatusConflict)
 				return
 			}
@@ -691,16 +749,16 @@ func (i *installs) evict(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (i *installs) close(ctx context.Context, w http.ResponseWriter, key string, owner *DiskBootConfirmation) {
+func (i *installs) close(ctx context.Context, arrived time.Time, w http.ResponseWriter, key string, owner *DiskBootConfirmation) {
 	var mismatch, closed bool
-	found, err := i.change(ctx, key, func(found *Window) bool {
+	found, err := i.settle(ctx, arrived, key, func(found *Window) bool {
 		mismatch = (owner == nil && found.ReportPhase != "") || (owner != nil && !i.owns(*owner, *found))
 		closed = !mismatch && !found.Closed
 		if closed {
 			found.Closed, found.ClosedAt = true, i.server.now()
 		}
 		return closed
-	})
+	}, func() bool { return mismatch })
 	switch {
 	case errors.Is(err, ErrStoreNotFound):
 		// A window that is gone has no owner to match, and nothing to close.
@@ -732,31 +790,32 @@ func (i *installs) close(ctx context.Context, w http.ResponseWriter, key string,
 // serveBoot answers the install routes on the boot port. It writes nothing and returns false when no window
 // answers, so the caller answers 404 exactly as it does for an unknown path.
 func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.Addr) (Delivery, bool) {
-	ctx := r.Context()
+	ctx, arrived := r.Context(), time.Now()
 	if secret, ok := ParseBootSecretPath(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		return i.loader(ctx, w, from, secret, r.Method == http.MethodHead)
+		return i.loader(ctx, arrived, w, from, secret, r.Method == http.MethodHead)
 	}
 	if mac, ok := ParseNextPath(r.URL.Path); ok && r.Method == http.MethodGet {
-		return i.next(ctx, w, from, mac)
+		return i.next(ctx, arrived, w, from, mac)
 	}
 	if capability, file, ok := ParseWindowPath(r.URL.Path); ok {
 		switch {
 		case file == WindowStatusFile && r.Method == http.MethodPost:
-			return i.installerStatus(w, r, from, capability)
+			return i.installerStatus(w, r, arrived, from, capability)
 		case file != WindowStatusFile && r.Method == http.MethodGet:
-			return i.file(ctx, w, from, capability, file)
+			return i.file(ctx, arrived, w, from, capability, file)
 		}
 		return Delivery{}, false
 	}
 	if key, ok := ParseReportPath(r.URL.Path); ok && r.Method == http.MethodPost {
-		return i.report(w, r, from, key)
+		return i.report(w, r, arrived, from, key)
 	}
 	return Delivery{}, false
 }
 
-// one returns the single window a selector matches, and false if none does.
-func (i *installs) one(ctx context.Context, selector WindowSelector) (Window, bool, error) {
-	windows, err := i.store.List(ctx, selector)
+// one returns the single window a selector matches in what list answers,
+// and false if none does.
+func one(ctx context.Context, list windowList, selector WindowSelector) (Window, bool, error) {
+	windows, err := list(ctx, selector)
 	if err != nil || len(windows) != 1 {
 		return Window{}, false, err
 	}
@@ -786,39 +845,46 @@ func (i *installs) delivered(ctx context.Context, found Window, mark func(*Serve
 // same sources and pins nothing. An unknown secret and a window pinned to
 // another source return false with nothing written; so does a window that
 // closed or whose fetch ended, whose secret close and sweep also drop.
-func (i *installs) loader(ctx context.Context, w http.ResponseWriter, from netip.Addr, secret string, head bool) (Delivery, bool) {
+func (i *installs) loader(ctx context.Context, arrived time.Time, w http.ResponseWriter, from netip.Addr, secret string, head bool) (Delivery, bool) {
 	now := i.server.now()
 	if err := i.sweep(ctx, now); err != nil {
 		return bootStoreFailed(w, from)
 	}
 	hash := SecretSHA256(secret)
-	found, ok, err := i.one(ctx, WindowSelector{BootSHA256: hash})
+	// opens reports whether the secret still opens the window for from.
+	opens := func(w *Window) bool {
+		return w.BootSHA256 == hash && w.FetchOpen(now) && (!w.Source.IsValid() || w.Source == from)
+	}
+	found, ok, err := confirmed(i, arrived, func(list windowList) (Window, bool, error) {
+		found, ok, err := one(ctx, list, WindowSelector{BootSHA256: hash})
+		if err != nil || !ok {
+			return Window{}, false, err
+		}
+		kept, err := i.store.Secrets(ctx, found.Key)
+		switch {
+		case errors.Is(err, ErrStoreNotFound):
+			return Window{}, false, nil
+		case err != nil:
+			return Window{}, false, err
+		}
+		return found, subtle.ConstantTimeCompare([]byte(kept.Boot), []byte(secret)) == 1 && opens(&found), nil
+	})
 	if err != nil {
 		return bootStoreFailed(w, from)
 	}
 	if !ok {
 		return Delivery{}, false
 	}
-	kept, err := i.store.Secrets(ctx, found.Key)
-	if err != nil && !errors.Is(err, ErrStoreNotFound) {
-		return bootStoreFailed(w, from)
-	}
-	// opens reports whether the secret still opens the window for from.
-	opens := func(w *Window) bool {
-		return w.BootSHA256 == hash && w.FetchOpen(now) && (!w.Source.IsValid() || w.Source == from)
-	}
-	if err != nil || subtle.ConstantTimeCompare([]byte(kept.Boot), []byte(secret)) != 1 || !opens(&found) {
-		return Delivery{}, false
-	}
 	if !head && !found.Source.IsValid() {
-		var pinned bool
-		found, err = i.change(ctx, found.Key, func(w *Window) bool {
-			pinned = opens(w) && !w.Source.IsValid()
+		var open, pinned bool
+		found, err = i.settle(ctx, arrived, found.Key, func(w *Window) bool {
+			open = opens(w)
+			pinned = open && !w.Source.IsValid()
 			if pinned {
 				w.Source = from
 			}
 			return pinned
-		})
+		}, func() bool { return !open })
 		switch {
 		case errors.Is(err, ErrStoreNotFound):
 			return Delivery{}, false
@@ -850,20 +916,31 @@ func (i *installs) loader(ctx context.Context, w http.ResponseWriter, from netip
 // never pins: it matches only a window already pinned to from whose MACs
 // hold mac, so a caller that only knows or guesses a MAC learns nothing and
 // changes nothing.
-func (i *installs) next(ctx context.Context, w http.ResponseWriter, from netip.Addr, mac string) (Delivery, bool) {
+func (i *installs) next(ctx context.Context, arrived time.Time, w http.ResponseWriter, from netip.Addr, mac string) (Delivery, bool) {
 	now := i.server.now()
 	if err := i.sweep(ctx, now); err != nil {
 		return bootStoreFailed(w, from)
 	}
-	windows, err := i.store.List(ctx, WindowSelector{MAC: mac})
+	// The process that pinned the window may not be this one, and the script
+	// is asked for a moment after the pin, so this is the lookup most likely
+	// to be decided from a window this process still holds unpinned.
+	found, ok, err := confirmed(i, arrived, func(list windowList) (Window, bool, error) {
+		windows, err := list(ctx, WindowSelector{MAC: mac})
+		if err != nil {
+			return Window{}, false, err
+		}
+		at := slices.IndexFunc(windows, func(candidate Window) bool { return candidate.FetchOpen(now) && candidate.PinnedTo(from) })
+		if at < 0 {
+			return Window{}, false, nil
+		}
+		return windows[at], true, nil
+	})
 	if err != nil {
 		return bootStoreFailed(w, from)
 	}
-	at := slices.IndexFunc(windows, func(candidate Window) bool { return candidate.FetchOpen(now) && candidate.PinnedTo(from) })
-	if at < 0 {
+	if !ok {
 		return Delivery{}, false
 	}
-	found := windows[at]
 	kept, err := i.store.Secrets(ctx, found.Key)
 	switch {
 	case err != nil && !errors.Is(err, ErrStoreNotFound):
@@ -887,33 +964,40 @@ func (i *installs) next(ctx context.Context, w http.ResponseWriter, from netip.A
 
 // byCapabilityFrom returns the window a capability opens for the source the
 // window is pinned to, and the plaintext it still keeps. It never pins.
-func (i *installs) byCapabilityFrom(ctx context.Context, capability string, from netip.Addr) (Window, WindowSecrets, bool, error) {
-	found, ok, err := i.one(ctx, WindowSelector{CapabilitySHA256: SecretSHA256(capability)})
-	if err != nil || !ok {
-		return Window{}, WindowSecrets{}, false, err
+func (i *installs) byCapabilityFrom(ctx context.Context, arrived time.Time, capability string, from netip.Addr) (Window, WindowSecrets, bool, error) {
+	type opened struct {
+		window Window
+		kept   WindowSecrets
 	}
-	kept, err := i.store.Secrets(ctx, found.Key)
-	switch {
-	case errors.Is(err, ErrStoreNotFound):
-		return Window{}, WindowSecrets{}, false, nil
-	case err != nil:
-		return Window{}, WindowSecrets{}, false, err
-	case subtle.ConstantTimeCompare([]byte(kept.Capability), []byte(capability)) != 1 || !found.PinnedTo(from):
-		return Window{}, WindowSecrets{}, false, nil
-	}
-	return found, kept, true, nil
+	found, ok, err := confirmed(i, arrived, func(list windowList) (opened, bool, error) {
+		found, ok, err := one(ctx, list, WindowSelector{CapabilitySHA256: SecretSHA256(capability)})
+		if err != nil || !ok {
+			return opened{}, false, err
+		}
+		kept, err := i.store.Secrets(ctx, found.Key)
+		switch {
+		case errors.Is(err, ErrStoreNotFound):
+			return opened{}, false, nil
+		case err != nil:
+			return opened{}, false, err
+		case subtle.ConstantTimeCompare([]byte(kept.Capability), []byte(capability)) != 1 || !found.PinnedTo(from):
+			return opened{}, false, nil
+		}
+		return opened{found, kept}, true, nil
+	})
+	return found.window, found.kept, ok, err
 }
 
 // file serves a window file. served.config means the config was written to
 // the socket, not that the installer received it: a transfer that fails
 // partway still uses the config up, the installer then has no status URL,
 // and the worker fails the install when the fetch window ends.
-func (i *installs) file(ctx context.Context, w http.ResponseWriter, from netip.Addr, capability, file string) (Delivery, bool) {
+func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseWriter, from netip.Addr, capability, file string) (Delivery, bool) {
 	now := i.server.now()
 	if err := i.sweep(ctx, now); err != nil {
 		return bootStoreFailed(w, from)
 	}
-	found, kept, ok, err := i.byCapabilityFrom(ctx, capability, from)
+	found, kept, ok, err := i.byCapabilityFrom(ctx, arrived, capability, from)
 	if err != nil {
 		return bootStoreFailed(w, from)
 	}
@@ -941,10 +1025,12 @@ func (i *installs) file(ctx context.Context, w http.ResponseWriter, from netip.A
 		// The config is single use: the compare-and-swap that marks it taken
 		// has one winner, and only the winner serves it. Whether it is spent
 		// (410) or not there to take (404) is decided from the snapshot that
-		// write was made against, never from the one read before it, which
-		// may be stale.
+		// write was made against, or from a read made after the request
+		// arrived, never from one made before, which may be stale: another
+		// process may have served the config and dropped it, and the answer
+		// is then 410.
 		var open, spent, taken bool
-		_, err := i.change(ctx, found.Key, func(w *Window) bool {
+		_, err := i.settle(ctx, arrived, found.Key, func(w *Window) bool {
 			open = w.BootSHA256 == found.BootSHA256 && w.FetchOpen(now)
 			spent = open && w.ConfigTaken
 			taken = open && !spent && len(kept.Config) != 0
@@ -952,7 +1038,7 @@ func (i *installs) file(ctx context.Context, w http.ResponseWriter, from netip.A
 				w.ConfigTaken = true
 			}
 			return taken
-		})
+		}, func() bool { return !taken })
 		switch {
 		case errors.Is(err, ErrStoreNotFound) || (err == nil && !open):
 			return Delivery{}, false
@@ -1030,14 +1116,14 @@ type statusAnswer struct {
 // and the source still authenticate the post. written and failed are
 // final: an identical repeat is accepted, any other post is 409, and so is
 // every post once the installed OS has reported.
-func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, from netip.Addr, capability string) (Delivery, bool) {
+func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arrived time.Time, from netip.Addr, capability string) (Delivery, bool) {
 	ctx := r.Context()
 	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxInstallerStatusBytes+1))
 	now := i.server.now()
 	if err := i.sweep(ctx, now); err != nil {
 		return bootStoreFailed(w, from)
 	}
-	found, _, ok, err := i.byCapabilityFrom(ctx, capability, from)
+	found, _, ok, err := i.byCapabilityFrom(ctx, arrived, capability, from)
 	if err != nil {
 		return bootStoreFailed(w, from)
 	}
@@ -1050,13 +1136,13 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, from 
 	}
 	var open bool
 	var answer statusAnswer
-	_, err = i.change(ctx, found.Key, func(w *Window) bool {
+	_, err = i.settle(ctx, arrived, found.Key, func(w *Window) bool {
 		var write bool
 		if open = w.BootSHA256 == found.BootSHA256 && w.ReportOpen(now); open {
 			answer, write = decide(w, body, readErr, now)
 		}
 		return write
-	})
+	}, func() bool { return !open || answer.code != http.StatusNoContent })
 	switch {
 	case errors.Is(err, ErrStoreNotFound) || (err == nil && !open):
 		return Delivery{}, false
@@ -1113,9 +1199,14 @@ func sameInstall(report InstallReport, accepted ReceivedReport) bool {
 // constant time and never recorded. Refusals of the pinned source's reports
 // are counted and emitted up to MaxRejectedReports; later ones get the same
 // answer and are not counted.
-func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Addr, key string) (Delivery, bool) {
+func (i *installs) report(w http.ResponseWriter, r *http.Request, arrived time.Time, from netip.Addr, key string) (Delivery, bool) {
 	ctx := r.Context()
 	atStart, err := i.store.Get(ctx, key)
+	if errors.Is(err, ErrStoreNotFound) || (err == nil && atStart.ReportPhase == ReportPhasePending) {
+		// A report is refused as too early from this snapshot, and another
+		// process may have confirmed the disk boot since it was read.
+		atStart, err = i.store.Fresh(ctx, key, arrived)
+	}
 	if err != nil && !errors.Is(err, ErrStoreNotFound) {
 		return bootStoreFailed(w, from)
 	}
@@ -1128,7 +1219,8 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 	var pinned, counted bool
 	var route, name, outcome string
 	var code int
-	_, err = i.change(ctx, key, func(found *Window) bool {
+	_, err = i.settle(ctx, arrived, key, func(found *Window) bool {
+		code = 0
 		if pinned = found.PinnedTo(from); !pinned {
 			return false
 		}
@@ -1186,7 +1278,7 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Add
 			accept()
 		}
 		return write
-	})
+	}, func() bool { return code != http.StatusOK })
 	switch {
 	case errors.Is(err, ErrStoreNotFound) || (err == nil && !pinned):
 		return Delivery{}, false

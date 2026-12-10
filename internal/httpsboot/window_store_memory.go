@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // memoryWindows is the WindowStore of one process: the windows live in its
@@ -54,6 +55,16 @@ func (m *memoryWindows) List(_ context.Context, selector WindowSelector) ([]Wind
 		}
 	}
 	return found, nil
+}
+
+// Fresh is Get: the process's memory is the state the windows are kept in.
+func (m *memoryWindows) Fresh(ctx context.Context, key string, _ time.Time) (Window, error) {
+	return m.Get(ctx, key)
+}
+
+// FreshList is List, as Fresh is Get.
+func (m *memoryWindows) FreshList(ctx context.Context, selector WindowSelector, _ time.Time) ([]Window, error) {
+	return m.List(ctx, selector)
 }
 
 func (m *memoryWindows) Secrets(_ context.Context, key string) (WindowSecrets, error) {

@@ -149,11 +149,28 @@ type Admission struct {
 // A store shared by several processes may hold a window whose open another
 // process has not finished. Get and List return it, so it holds its key, and
 // Secrets and Update answer ErrStoreUnsettled for it.
+//
+// A store shared by several processes may also answer Get and List from a
+// copy of its own, which can be behind what another process wrote. A window
+// it returns may then be in an older state: not yet pinned, its config not
+// yet taken, its report phase not yet moved on. That is enough to serve a
+// request from, because every change is written with Update, which refuses
+// a stale snapshot. It is not enough to refuse one from. Before a caller
+// answers that a window is missing, or that its state does not allow what
+// was asked, it decides again from Fresh or FreshList.
 type WindowStore interface {
 	// Get returns the window kept under key, or ErrStoreNotFound.
 	Get(ctx context.Context, key string) (Window, error)
 	// List returns the windows the selector matches, in no order.
 	List(ctx context.Context, selector WindowSelector) ([]Window, error)
+	// Fresh is Get answered from the state the store is kept in, as read
+	// after since: no earlier write of any process is missing from it. The
+	// caller passes when its request arrived. A store that cannot make such
+	// a read, or has made as many as it may, answers an error that is not
+	// ErrStoreNotFound.
+	Fresh(ctx context.Context, key string, since time.Time) (Window, error)
+	// FreshList is List under Fresh's rules.
+	FreshList(ctx context.Context, selector WindowSelector, since time.Time) ([]Window, error)
 	// Secrets returns the plaintext still kept for a window, or
 	// ErrStoreNotFound. A part that is empty was dropped: a store that
 	// cannot tell a dropped part from one it does not hold yet answers

@@ -12,6 +12,8 @@
 // The cache may be behind the API server, so the store never answers that a
 // window or its plaintext is missing from the cache alone: it reads the API
 // server first, and answers that it could not answer when that read fails.
+// Fresh and FreshList answer from a read that started after a time their
+// caller names, for the endpoint to refuse a request on.
 //
 // The endpoint does not use this store yet.
 package apistore
@@ -32,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/flowcontrol"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,9 +58,12 @@ const (
 	secretCapability = "capability"
 	secretConfig     = "config"
 
-	// defaultReuse is how long one direct read of the API server answers
-	// the lookups the cache cannot.
+	// defaultReuse is how long one direct read of a Secret answers for it.
 	defaultReuse = time.Second
+	// defaultFreshPerSecond and defaultFreshBurst bound the reads of every
+	// window that an answer of "no" rests on.
+	defaultFreshPerSecond = 10
+	defaultFreshBurst     = 20
 	// defaultGrace is how long an open may take from writing its window to
 	// recording that the window's Secret is written.
 	defaultGrace = 30 * time.Second
@@ -78,12 +84,18 @@ type Options struct {
 	// Namespace holds the windows and their Secrets, and nothing else. It is
 	// not the namespace of the endpoint's serving certificate and tokens.
 	Namespace string
-	// Reuse is how long one direct read of the API server answers the
-	// lookups the cache cannot; zero is one second. It bounds the requests
-	// that lookups of unknown keys cost, and it is the longest a window
-	// written by another process can be answered as missing: only when it
-	// was written after the read, and the cache does not show it yet.
+	// Reuse is how long one direct read of a window's Secret answers for
+	// it while the cache does not show the Secret; zero is one second. What
+	// the store learned from its own writes and reads answers for twice as
+	// long while the cache is behind it. Neither is ever how the store comes
+	// to answer that a window is missing.
 	Reuse time.Duration
+	// FreshPerSecond and FreshBurst bound the reads of every window that an
+	// answer of "no" rests on: that many a second, and that many at once
+	// after a pause. Zero is 10 a second and 20 at once. A lookup that would
+	// need a read past the bound fails; it is not answered as missing.
+	FreshPerSecond float32
+	FreshBurst     int
 	// Grace is how long an open may take from writing its window to
 	// recording that the window's Secret is written; zero is 30 seconds. A
 	// window older than that which records no written Secret is removed.
@@ -106,10 +118,18 @@ type Options struct {
 // answers from it until the cache shows that state or a later one.
 //
 // The cache alone never answers that something is missing. Before a lookup
-// answers that there is no such window, and before Secrets answers for a
-// window whose Secret the cache does not hold, the store reads the API
-// server. Those reads are shared and reused for Options.Reuse, and when one
-// fails the call fails: it does not answer that the window is gone.
+// answers that there is no such window, the store reads every window from
+// the API server, with a read that started after the lookup did: an older
+// read may predate another process's open. Callers that arrive together
+// share such a read, and Options.FreshPerSecond bounds how often one starts.
+// Before Secrets answers for a window whose Secret the cache does not hold,
+// the store reads that Secret. When a read fails, or may not start, the call
+// fails: it does not answer that the window is gone.
+//
+// A window the store does hold may still be in an older state than another
+// process wrote. Get and List answer from it. Fresh and FreshList do not:
+// the endpoint calls them before it refuses a request because of a window's
+// state.
 type Store struct {
 	namespace string
 	grace     time.Duration
@@ -120,17 +140,17 @@ type Store struct {
 	windows *mirror[*bootv1.BootWindow]
 	secrets *mirror[*corev1.Secret]
 
-	// listed is the direct read of every window, and windowReads and
-	// secretReads those of one window and one Secret.
-	listed      *reads[struct{}, struct{}]
-	windowReads *reads[string, *bootv1.BootWindow]
+	// current is the direct read of every window, and secretReads that of
+	// one Secret.
+	current     *fresh
 	secretReads *reads[string, *corev1.Secret]
 
 	// leftovers holds the keys of windows whose open has not finished.
 	leftovers workqueue.TypedRateLimitingInterface[string]
 
 	// unreadable holds, by key, the resourceVersion of each window that was
-	// last logged as one the store cannot read.
+	// last logged as one the store cannot read. An entry goes when its window
+	// is deleted or can be read again.
 	unreadable sync.Map
 }
 
@@ -154,6 +174,12 @@ func New(config *rest.Config, options Options) (*Store, error) {
 	if options.Reuse == 0 {
 		options.Reuse = defaultReuse
 	}
+	if options.FreshPerSecond == 0 {
+		options.FreshPerSecond = defaultFreshPerSecond
+	}
+	if options.FreshBurst == 0 {
+		options.FreshBurst = defaultFreshBurst
+	}
 	if options.Grace == 0 {
 		options.Grace = defaultGrace
 	}
@@ -173,16 +199,17 @@ func New(config *rest.Config, options Options) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{namespace: options.Namespace, grace: options.Grace, informers: informers, api: api, log: options.Log,
-		listed: newReads[struct{}, struct{}](options.Reuse), windowReads: newReads[string, *bootv1.BootWindow](options.Reuse), secretReads: newReads[string, *corev1.Secret](options.Reuse),
-		leftovers: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}
+		secretReads: newReads[string, *corev1.Secret](options.Reuse),
+		leftovers:   workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}
+	store.current = &fresh{load: store.relist, limiter: flowcontrol.NewTokenBucketRateLimiter(options.FreshPerSecond, options.FreshBurst)}
 	ctx := context.Background()
 	// What the store learned outlives the read it came from, so a lookup
 	// that follows a reused read is still answered.
 	trust := 2 * options.Reuse
-	if store.windows, err = follow(ctx, informers, &bootv1.BootWindow{}, trust, store.unfinished); err != nil {
+	if store.windows, err = follow(ctx, informers, &bootv1.BootWindow{}, trust, store.unfinished, store.removed); err != nil {
 		return nil, err
 	}
-	if store.secrets, err = follow[*corev1.Secret](ctx, informers, &corev1.Secret{}, trust, nil); err != nil {
+	if store.secrets, err = follow[*corev1.Secret](ctx, informers, &corev1.Secret{}, trust, nil, nil); err != nil {
 		return nil, err
 	}
 	return store, nil
@@ -219,19 +246,14 @@ func (s *Store) key(name string) client.ObjectKey {
 	return client.ObjectKey{Namespace: s.namespace, Name: name}
 }
 
-// confirm reads every window from the API server, or takes a read made
-// within the reuse time, so that what the cache could not answer is
-// answered from it.
-func (s *Store) confirm(ctx context.Context) error {
-	_, err := s.listed.do(ctx, struct{}{}, func(ctx context.Context) (struct{}, error) {
-		var current bootv1.BootWindowList
-		if err := s.api.List(ctx, &current, client.InNamespace(s.namespace)); err != nil {
-			return struct{}{}, err
-		}
-		s.absorb(&current)
-		return struct{}{}, nil
-	})
-	return err
+// relist reads every window from the API server and keeps what it finds.
+func (s *Store) relist(ctx context.Context) error {
+	var current bootv1.BootWindowList
+	if err := s.api.List(ctx, &current, client.InNamespace(s.namespace)); err != nil {
+		return err
+	}
+	s.absorb(&current)
+	return nil
 }
 
 func (s *Store) absorb(current *bootv1.BootWindowList) {
@@ -273,32 +295,45 @@ func (s *Store) refreshSecret(ctx context.Context, key string) (*corev1.Secret, 
 	return &current, nil
 }
 
-// object returns a window's object. A window that is being deleted is gone.
-// Before it answers that there is no window, it has the API server confirm
-// what the cache does not hold.
+// object returns a window's object from what this process holds. A window
+// that is being deleted is gone. Before it answers that there is no window,
+// it has the API server confirm what the cache does not hold, with a read
+// that started after the call.
 func (s *Store) object(ctx context.Context, key string) (*bootv1.BootWindow, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
+	arrived := time.Now()
 	object, state := s.windows.get(key)
-	for attempt := 0; state == behind || (state == miss && attempt == 0); attempt++ {
-		switch attempt {
-		case 1:
-			// The read that was reused is older than what this process
-			// learned since.
-			s.listed.forget(struct{}{})
-		case 2:
-			return nil, errBehind
-		}
-		if err := s.confirm(ctx); err != nil {
-			return nil, err
-		}
-		object, state = s.windows.get(key)
-	}
-	if state != have || object.DeletionTimestamp != nil {
+	switch {
+	case state == miss || state == behind:
+		return s.freshObject(ctx, key, arrived)
+	case state != have || object.DeletionTimestamp != nil:
 		return nil, httpsboot.ErrStoreNotFound
 	}
 	return object, nil
+}
+
+// freshObject returns a window's object as a read of every window that
+// started after since showed it, or as this process wrote it later.
+func (s *Store) freshObject(ctx context.Context, key string, since time.Time) (*bootv1.BootWindow, error) {
+	for range 2 {
+		if err := s.current.since(ctx, since); err != nil {
+			return nil, err
+		}
+		object, state := s.windows.get(key)
+		switch {
+		case state == behind:
+			// A read after since was made, but so long ago that what it
+			// taught this process is no longer trusted: read again.
+			since = time.Now()
+			continue
+		case state != have || object.DeletionTimestamp != nil:
+			return nil, httpsboot.ErrStoreNotFound
+		}
+		return object, nil
+	}
+	return nil, errBehind
 }
 
 // finished reports whether the window's open ran to its end: the window was
@@ -313,6 +348,21 @@ func holds(secret *corev1.Secret, bootSHA256 string) bool {
 
 func (s *Store) Get(ctx context.Context, key string) (httpsboot.Window, error) {
 	object, err := s.object(ctx, key)
+	if err != nil {
+		return httpsboot.Window{}, err
+	}
+	return fromObject(object)
+}
+
+// Fresh reads every window from the API server, or joins a read that
+// started after since, and answers from that. It fails, and does not answer
+// that the window is gone, when the read fails or the store has made as
+// many as Options.FreshPerSecond allows.
+func (s *Store) Fresh(ctx context.Context, key string, since time.Time) (httpsboot.Window, error) {
+	if err := s.ready(); err != nil {
+		return httpsboot.Window{}, err
+	}
+	object, err := s.freshObject(ctx, key, since)
 	if err != nil {
 		return httpsboot.Window{}, err
 	}
@@ -338,6 +388,7 @@ func (s *Store) matching(selector httpsboot.WindowSelector) (found []httpsboot.W
 			}
 			continue
 		}
+		s.unreadable.Delete(object.Name)
 		if selector.Matches(window) {
 			found = append(found, window)
 			open = open || window.ReportOpen(now)
@@ -349,26 +400,41 @@ func (s *Store) matching(selector httpsboot.WindowSelector) (found []httpsboot.W
 // List answers from the cache when it can. A lookup by a hash, a Device or
 // a MAC that finds no window still open is one a booting server may be
 // waiting on, and the cache may simply not show the window yet, so the API
-// server confirms it first.
+// server confirms it first, with a read that started after the call.
 func (s *Store) List(ctx context.Context, selector httpsboot.WindowSelector) ([]httpsboot.Window, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
+	arrived := time.Now()
 	found, open, unanswered := s.matching(selector)
-	confirm := unanswered || (selector != httpsboot.WindowSelector{} && !open)
-	for attempt := 0; confirm; attempt++ {
-		switch attempt {
-		case 1:
-			s.listed.forget(struct{}{})
-		case 2:
-			return nil, errBehind
-		}
-		if err := s.confirm(ctx); err != nil {
-			return nil, err
-		}
-		found, _, confirm = s.matching(selector)
+	if unanswered || (selector != httpsboot.WindowSelector{} && !open) {
+		return s.freshList(ctx, selector, arrived)
 	}
 	return found, nil
+}
+
+// FreshList is List from a read of every window that started after since,
+// under Fresh's rules.
+func (s *Store) FreshList(ctx context.Context, selector httpsboot.WindowSelector, since time.Time) ([]httpsboot.Window, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	return s.freshList(ctx, selector, since)
+}
+
+func (s *Store) freshList(ctx context.Context, selector httpsboot.WindowSelector, since time.Time) ([]httpsboot.Window, error) {
+	for range 2 {
+		if err := s.current.since(ctx, since); err != nil {
+			return nil, err
+		}
+		found, _, unanswered := s.matching(selector)
+		if !unanswered {
+			return found, nil
+		}
+		// As in freshObject: the read is too old to trust, so read again.
+		since = time.Now()
+	}
+	return nil, errBehind
 }
 
 // Secrets answers httpsboot.ErrStoreUnsettled for a window whose open has
@@ -378,17 +444,17 @@ func (s *Store) List(ctx context.Context, selector httpsboot.WindowSelector) ([]
 // so a Secret that is missing was never written or was removed by hand.
 // Both are checked against the API server before the store says so.
 func (s *Store) Secrets(ctx context.Context, key string) (httpsboot.WindowSecrets, error) {
+	arrived := time.Now()
 	object, err := s.object(ctx, key)
 	if err != nil {
 		return httpsboot.WindowSecrets{}, err
 	}
 	if !finished(object) {
-		object, err = s.windowReads.do(ctx, key, func(ctx context.Context) (*bootv1.BootWindow, error) { return s.refresh(ctx, key) })
+		// The open may have finished since the cache last heard of it.
+		object, err = s.freshObject(ctx, key, arrived)
 		switch {
 		case err != nil:
 			return httpsboot.WindowSecrets{}, err
-		case object == nil || object.DeletionTimestamp != nil:
-			return httpsboot.WindowSecrets{}, httpsboot.ErrStoreNotFound
 		case !finished(object):
 			return httpsboot.WindowSecrets{}, httpsboot.ErrStoreUnsettled
 		}
@@ -478,14 +544,26 @@ func (s *Store) Create(ctx context.Context, window httpsboot.Window, secrets htt
 	// What this process already holds is answered without a write. A window
 	// that is being deleted is not in the way: the write below is refused
 	// while its object is still there.
-	held, _ := s.windows.all()
-	for _, other := range held {
-		if other.Name == window.Key && other.DeletionTimestamp == nil {
-			return httpsboot.Window{}, httpsboot.ErrStoreExists
+	arrived := time.Now()
+	inTheWay := func() error {
+		held, _ := s.windows.all()
+		for _, other := range held {
+			if other.Name == window.Key && other.DeletionTimestamp == nil {
+				return httpsboot.ErrStoreExists
+			}
 		}
+		return admit(held, window, admission, func(*bootv1.BootWindow) bool { return true })
 	}
-	if err := admit(held, window, admission, func(*bootv1.BootWindow) bool { return true }); err != nil {
-		return httpsboot.Window{}, err
+	if inTheWay() != nil {
+		// The window in the way may have ended or gone since the cache last
+		// heard of it, so the refusal is made from a read that started after
+		// this call.
+		if err := s.current.since(ctx, arrived); err != nil {
+			return httpsboot.Window{}, err
+		}
+		if err := inTheWay(); err != nil {
+			return httpsboot.Window{}, err
+		}
 	}
 
 	status := object.Status
@@ -616,9 +694,10 @@ func (s *Store) abandon(ctx context.Context, object *bootv1.BootWindow, secret *
 // gone records that this process deleted a window.
 func (s *Store) gone(object *bootv1.BootWindow) {
 	s.windows.deleted(object.Name, object.UID, object.ResourceVersion)
-	s.listed.forget(struct{}{})
-	s.windowReads.forget(object.Name)
 }
+
+// removed is told of every window the cache drops.
+func (s *Store) removed(object *bootv1.BootWindow) { s.unreadable.Delete(object.Name) }
 
 // unfinished is told of every window the cache adds or updates, and queues
 // the ones whose open has not finished.
