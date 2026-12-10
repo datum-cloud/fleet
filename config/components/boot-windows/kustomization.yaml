@@ -1,0 +1,12 @@
+# The boot endpoint's window store (#506): the BootWindow kind, the
+# endpoint's ServiceAccount and namespaced access, and the policy that makes
+# the endpoint the kind's only writer. Opt in: no root includes it, and
+# nothing reads or writes the kind yet. It does not change the endpoint's
+# Deployment, which still mounts no token. See
+# docs/operations/https-install.md#boot-windows-in-the-api.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - crd.yaml
+  - rbac.yaml
+  - policy.yaml

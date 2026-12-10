@@ -1,0 +1,242 @@
+// Package v1alpha1 holds BootWindow in boot.fleet.datumapis.com: one window
+// of the HTTPS boot endpoint, as proposed in datum-cloud/fleet#506.
+//
+// A BootWindow lives in the cluster the boot endpoint runs in, in the
+// endpoint's namespace, and is named by the window key. The endpoint is its
+// only writer. Spec is written once, when the window opens, and is immutable.
+// Status holds everything that changes afterwards.
+//
+// The kind holds no secret. The boot secret, the capability and the rendered
+// config, which carries the report token, are plaintext the endpoint keeps
+// elsewhere; the window holds only their SHA-256.
+//
+// Nothing reads or writes this kind yet.
+package v1alpha1
+
+import (
+	"encoding/json"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+var GroupVersion = schema.GroupVersion{Group: "boot.fleet.datumapis.com", Version: "v1alpha1"}
+
+// BootWindow is one window of the boot endpoint: what one server may fetch
+// and report, and what it has done so far.
+type BootWindow struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              BootWindowSpec   `json:"spec"`
+	Status            BootWindowStatus `json:"status,omitzero"`
+}
+
+type BootWindowList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []BootWindow `json:"items"`
+}
+
+// Purpose is what a window boots.
+type Purpose string
+
+const (
+	PurposeInstall Purpose = "Install"
+	PurposeBurnIn  Purpose = "BurnIn"
+)
+
+// Device reference constants: the only object a window names.
+const (
+	DeviceAPIGroup = "fleet.datumapis.com"
+	DeviceKind     = "Device"
+)
+
+// DeviceReference names the Device the window serves, in the provider
+// project the site worker reads it from. It holds no object UID.
+type DeviceReference struct {
+	APIGroup  string `json:"apiGroup"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+// BootWindowSpec is what the open recorded. It never changes.
+type BootWindowSpec struct {
+	Purpose   Purpose         `json:"purpose"`
+	DeviceRef DeviceReference `json:"deviceRef"`
+	// Operation is the site's key for the admitted operation, and Fence its
+	// fence. The window's name is the window key of Operation.
+	Operation string `json:"operation"`
+	Fence     int64  `json:"fence"`
+	// MACs are the boot NIC MACs in lowercase colon form.
+	MACs []string `json:"macs"`
+	// ImageDigest is sha256:<hex> of the SHA256SUMS of the boot image the
+	// window serves: the installer's for an install window and the burn-in
+	// image's for a burn-in window.
+	ImageDigest string `json:"imageDigest"`
+	// OpenedAt is the endpoint's clock when the window opened. FetchExpires
+	// ends fetches from the window and ReportExpires its report.
+	OpenedAt      metav1.Time `json:"openedAt"`
+	FetchExpires  metav1.Time `json:"fetchExpires"`
+	ReportExpires metav1.Time `json:"reportExpires"`
+	// RequireDiskBoot holds the report back until the worker has confirmed
+	// that the server booted the installed disk.
+	RequireDiskBoot bool `json:"requireDiskBoot,omitempty"`
+	// RequestDigest is sha256:<hex> of the open request. A repeated open is
+	// answered only when it carries the same request.
+	RequestDigest string `json:"requestDigest"`
+	// BootSecretSHA256, CapabilitySHA256 and ReportTokenSHA256 are the
+	// lowercase hex SHA-256 of the window's boot secret, capability and
+	// report token.
+	BootSecretSHA256  string `json:"bootSecretSHA256"`
+	CapabilitySHA256  string `json:"capabilitySHA256"`
+	ReportTokenSHA256 string `json:"reportTokenSHA256"`
+}
+
+// ReportPhase is where a window that requires a disk boot stands.
+type ReportPhase string
+
+const (
+	ReportPhaseAwaitingDiskBoot ReportPhase = "AwaitingDiskBoot"
+	ReportPhaseDiskBootObserved ReportPhase = "DiskBootObserved"
+)
+
+// Limits on the report counters. A counter stops at its limit.
+const (
+	MaxDuplicateReports = 16
+	MaxRejectedReports  = 16
+)
+
+// BootWindowStatus is everything that changes after the open.
+type BootWindowStatus struct {
+	// Source is the one address the window serves and takes reports from.
+	// It is unset until the first fetch of the window's loader pins it.
+	Source string `json:"source,omitempty"`
+	Served Served `json:"served,omitzero"`
+	// ConfigTaken is set when the window's config was handed out. It is
+	// handed out once.
+	ConfigTaken bool             `json:"configTaken,omitempty"`
+	Installer   *InstallerStatus `json:"installer,omitempty"`
+	// BurnIn is set for a burn-in window only.
+	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
+	// ReportPhase is empty for a window that does not require a disk boot.
+	// DiskBootObserved records that the worker confirmed the disk boot.
+	ReportPhase ReportPhase `json:"reportPhase,omitempty"`
+	// Report is the first install report the window accepted.
+	Report *AcceptedReport `json:"report,omitempty"`
+	// Duplicates counts different reports carrying the window's token, and
+	// Rejected the reports from the pinned source that were refused.
+	Duplicates int32 `json:"duplicates,omitempty"`
+	Rejected   int32 `json:"rejected,omitempty"`
+	// Closed is set once and stays set.
+	Closed   bool         `json:"closed,omitempty"`
+	ClosedAt *metav1.Time `json:"closedAt,omitempty"`
+}
+
+// Served records which window files were delivered completely.
+type Served struct {
+	Loader  bool `json:"loader,omitempty"`
+	Script  bool `json:"script,omitempty"`
+	Vmlinuz bool `json:"vmlinuz,omitempty"`
+	Initrd  bool `json:"initrd,omitempty"`
+	Config  bool `json:"config,omitempty"`
+}
+
+// InstallerState is the last state the booted image posted.
+type InstallerState string
+
+const (
+	InstallerStarted InstallerState = "Started"
+	InstallerWritten InstallerState = "Written"
+	InstallerFailed  InstallerState = "Failed"
+)
+
+// InstallerStatus is the last status the installer posted and when the
+// endpoint accepted it.
+type InstallerStatus struct {
+	State InstallerState `json:"state"`
+	Code  string         `json:"code,omitempty"`
+	// Bootstrap is the digest of the bootstrap data a written installer
+	// says it wrote.
+	Bootstrap    string       `json:"bootstrap,omitempty"`
+	LastStatusAt *metav1.Time `json:"lastStatusAt,omitempty"`
+}
+
+// BurnInState is the last state the burn-in image posted.
+type BurnInState string
+
+const (
+	BurnInStarted BurnInState = "Started"
+	BurnInRunning BurnInState = "Running"
+	BurnInFailed  BurnInState = "Failed"
+)
+
+// BurnInResult is a burn-in verdict.
+type BurnInResult string
+
+const (
+	BurnInResultPassed BurnInResult = "Passed"
+	BurnInResultFailed BurnInResult = "Failed"
+)
+
+// BurnInStatus is the burn-in part of a window's status. Every time in it
+// is the endpoint's clock when the request arrived.
+type BurnInStatus struct {
+	State BurnInState `json:"state,omitempty"`
+	Code  string      `json:"code,omitempty"`
+	// RunStartedAt is when the first running status arrived, and
+	// LastStatusAt when the latest accepted status did: the heartbeat.
+	RunStartedAt *metav1.Time `json:"runStartedAt,omitempty"`
+	LastStatusAt *metav1.Time `json:"lastStatusAt,omitempty"`
+	// Report is the accepted verdict, ReportReceivedAt when it arrived and
+	// From the source address the endpoint saw.
+	Report           *BurnInVerdict `json:"report,omitempty"`
+	ReportReceivedAt *metav1.Time   `json:"reportReceivedAt,omitempty"`
+	From             string         `json:"from,omitempty"`
+}
+
+// BurnInVerdict is the burn-in report the endpoint accepted, without its
+// token.
+type BurnInVerdict struct {
+	Result      BurnInResult `json:"result"`
+	Code        string       `json:"code,omitempty"`
+	SystemUUID  string       `json:"systemUUID"`
+	CPUs        int32        `json:"cpus"`
+	TestedBytes int64        `json:"testedBytes"`
+	Passes      int64        `json:"passes"`
+}
+
+// AcceptedReport is the first install report the endpoint accepted, without
+// its token.
+type AcceptedReport struct {
+	SystemUUID     string      `json:"systemUUID"`
+	RootDiskSerial string      `json:"rootDiskSerial"`
+	ImageDigest    string      `json:"imageDigest"`
+	BootMode       string      `json:"bootMode"`
+	BootID         string      `json:"bootID"`
+	ReceivedAt     metav1.Time `json:"receivedAt"`
+	// From is the source address the endpoint saw.
+	From string `json:"from"`
+}
+
+func addKnown(s *runtime.Scheme) error {
+	s.AddKnownTypes(GroupVersion, &BootWindow{}, &BootWindowList{})
+	metav1.AddToGroupVersion(s, GroupVersion)
+	return nil
+}
+
+var AddToScheme = addKnown
+
+func (in *BootWindow) DeepCopyObject() runtime.Object     { return deepCopy(in) }
+func (in *BootWindowList) DeepCopyObject() runtime.Object { return deepCopy(in) }
+
+// DeepCopy returns a copy of the window.
+func (in *BootWindow) DeepCopy() *BootWindow { return deepCopy(in) }
+
+func deepCopy[T any](in *T) *T {
+	out := new(T)
+	b, _ := json.Marshal(in)
+	_ = json.Unmarshal(b, out)
+	return out
+}

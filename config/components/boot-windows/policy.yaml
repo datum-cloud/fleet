@@ -1,0 +1,30 @@
+# The endpoint is the only writer of a window and of its status. The policy
+# matches the caller by username. It does not cover DELETE, which RBAC
+# governs: garbage collection and namespace cleanup delete windows under
+# their own identities.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fleet-boot-window-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: [boot.fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [CREATE, UPDATE]
+        resources: [bootwindows, bootwindows/status]
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:fleet-boot-https:fleet-boot-https'
+      reason: Forbidden
+      message: Only the boot endpoint may write a BootWindow.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fleet-boot-window-writer
+spec:
+  policyName: fleet-boot-window-writer
+  validationActions: [Deny]

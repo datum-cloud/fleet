@@ -767,6 +767,64 @@ endpoint on different sides of this change refuse each other at the window
 step with "the install window was requested and its outcome is unknown",
 before anything is sent to a BMC.
 
+### Boot windows in the API
+
+The endpoint keeps each window in memory, so an install in progress fails
+when the endpoint restarts. The plan in
+[#506](https://github.com/datum-cloud/fleet/issues/506) is to keep each
+window as an object in the API of the cluster the endpoint runs in. This
+section separates what exists from what is planned.
+
+Implemented and tested against an API server, and used by nothing:
+
+- The `BootWindow` kind in `boot.fleet.datumapis.com/v1alpha1`. A window is
+  namespaced, lives in the endpoint's namespace and is named by the window
+  key.
+- The opt-in component `config/components/boot-windows`: the CRD, the
+  `fleet-boot-https` ServiceAccount, a Role and RoleBinding limited to the
+  endpoint's namespace, and an admission policy that refuses a create or an
+  update of a window, or of its status, from any other username. The policy
+  leaves deletion to RBAC, so garbage collection and namespace cleanup are
+  not blocked.
+
+Not implemented: the endpoint does not read or write the kind. It still
+keeps its windows in memory, still mounts no API credential, and
+`config/boot-https` does not include the component. Applying the component
+changes nothing the endpoint does.
+
+`spec` is what the open records. The API server refuses any change to it.
+
+| Field | Content |
+| --- | --- |
+| `purpose` | `Install` or `BurnIn` |
+| `deviceRef` | The Device as `{apiGroup, kind, namespace, name}`. It holds no object UID |
+| `operation`, `fence` | The site's key for the admitted operation, and its fence |
+| `macs` | One to eight boot NIC MACs, lowercase colon form |
+| `imageDigest` | `sha256:<hex>` of the boot image the window serves: the installer for an install window, the burn-in image for a burn-in window |
+| `openedAt`, `fetchExpires`, `reportExpires` | When the window opened, and when its fetches and its report end |
+| `requireDiskBoot` | Whether the report waits for a confirmed disk boot. Never set on a burn-in window |
+| `requestDigest` | `sha256:<hex>` of the open request, so a repeated open is answered only for the same request |
+| `bootSecretSHA256`, `capabilitySHA256`, `reportTokenSHA256` | Lowercase hex SHA-256 of the three values. The values themselves are never in the object |
+
+`status` is a subresource and holds what changes after the open.
+
+| Field | Content |
+| --- | --- |
+| `source` | The address the window is pinned to. Once set it cannot change |
+| `served` | Which of the loader, script, kernel, initrd and config were delivered completely |
+| `configTaken` | The config was handed out, which happens once |
+| `installer` | The last state the installer posted (`Started`, `Written` or `Failed`), its code, the bootstrap digest it wrote, and when the status arrived |
+| `burnIn` | The burn-in state and code, when the run started, the last heartbeat, and the accepted verdict with its arrival time and source |
+| `reportPhase` | Empty, `AwaitingDiskBoot`, or `DiskBootObserved` once the worker confirmed the disk boot |
+| `report` | The first install report accepted, without its token. Once set it cannot change |
+| `duplicates`, `rejected` | Counters that stop at 16 |
+| `closed`, `closedAt` | A closed window stays closed |
+
+The boot secret, the capability and the rendered config, which carries the
+report token, are planned to live in a Secret of the same name that the
+window owns. No code creates that Secret yet. The Role already grants the
+endpoint access to Secrets in its namespace for it.
+
 ### Deploying the endpoint
 
 The bundle path `boot-https` (`config/boot-https`) is the endpoint's

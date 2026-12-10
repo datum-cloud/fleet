@@ -1,0 +1,136 @@
+# One window of the HTTPS boot endpoint (#506). The endpoint is the only
+# writer. Spec is written once, at open, and status holds what changes
+# afterwards. The kind holds no secret: only the SHA-256 of the window's
+# boot secret, capability and report token.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: bootwindows.boot.fleet.datumapis.com
+spec:
+  group: boot.fleet.datumapis.com
+  names:
+    kind: BootWindow
+    listKind: BootWindowList
+    plural: bootwindows
+    singular: bootwindow
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - {name: Purpose, type: string, jsonPath: .spec.purpose}
+    - {name: Device, type: string, jsonPath: .spec.deviceRef.name}
+    - {name: Report-Expires, type: date, jsonPath: .spec.reportExpires}
+    - {name: Closed, type: boolean, jsonPath: .status.closed}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        x-kubernetes-validations:
+        - {rule: "self.metadata.name.matches('^[0-9a-f]{16}$')", message: a window is named by its window key}
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            x-kubernetes-validations:
+            - {rule: 'self == oldSelf', message: a window's spec never changes}
+            - {rule: 'self.openedAt < self.fetchExpires && self.fetchExpires <= self.reportExpires', message: a window's fetch ends after it opens and no later than its report}
+            - {rule: "self.purpose != 'BurnIn' || !has(self.requireDiskBoot) || !self.requireDiskBoot", message: a burn-in window does not boot the installed disk}
+            required: [purpose, deviceRef, operation, fence, macs, imageDigest, openedAt, fetchExpires, reportExpires, requestDigest, bootSecretSHA256, capabilitySHA256, reportTokenSHA256]
+            properties:
+              purpose: {type: string, enum: [Install, BurnIn]}
+              # The Device in the provider project the site worker reads it
+              # from. No object UID.
+              deviceRef:
+                type: object
+                required: [apiGroup, kind, namespace, name]
+                properties:
+                  apiGroup: {type: string, enum: [fleet.datumapis.com]}
+                  kind: {type: string, enum: [Device]}
+                  namespace: {type: string, pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'}
+                  name: {type: string, maxLength: 253, pattern: '^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$'}
+              # The site's key for the admitted operation, and its fence.
+              operation: {type: string, minLength: 1, maxLength: 253}
+              fence: {type: integer, format: int64, minimum: 1}
+              macs:
+                type: array
+                minItems: 1
+                maxItems: 8
+                x-kubernetes-list-type: set
+                items: {type: string, pattern: '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'}
+              imageDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+              openedAt: {type: string, format: date-time}
+              fetchExpires: {type: string, format: date-time}
+              reportExpires: {type: string, format: date-time}
+              requireDiskBoot: {type: boolean}
+              requestDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+              bootSecretSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              capabilitySHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              reportTokenSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+          status:
+            type: object
+            x-kubernetes-validations:
+            - {rule: '!has(oldSelf.source) || (has(self.source) && self.source == oldSelf.source)', message: a window stays pinned to its first source}
+            - {rule: '!has(oldSelf.closed) || !oldSelf.closed || (has(self.closed) && self.closed)', message: a closed window stays closed}
+            - {rule: '!has(oldSelf.report) || (has(self.report) && self.report == oldSelf.report)', message: an accepted report never changes}
+            - {rule: '!has(self.closedAt) || (has(self.closed) && self.closed)', message: only a closed window has a closing time}
+            properties:
+              source: {type: string, minLength: 1, maxLength: 45}
+              served:
+                type: object
+                properties:
+                  loader: {type: boolean}
+                  script: {type: boolean}
+                  vmlinuz: {type: boolean}
+                  initrd: {type: boolean}
+                  config: {type: boolean}
+              configTaken: {type: boolean}
+              installer:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string, enum: [Started, Written, Failed]}
+                  code: {type: string, pattern: '^[a-z-]{1,32}$'}
+                  bootstrap: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                  lastStatusAt: {type: string, format: date-time}
+              burnIn:
+                type: object
+                properties:
+                  state: {type: string, enum: [Started, Running, Failed]}
+                  code: {type: string, pattern: '^[a-z-]{1,32}$'}
+                  runStartedAt: {type: string, format: date-time}
+                  lastStatusAt: {type: string, format: date-time}
+                  report:
+                    type: object
+                    required: [result, systemUUID, cpus, testedBytes, passes]
+                    properties:
+                      result: {type: string, enum: [Passed, Failed]}
+                      code: {type: string, pattern: '^[a-z-]{1,32}$'}
+                      systemUUID: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                      cpus: {type: integer, format: int32, minimum: 1, maximum: 65536}
+                      testedBytes: {type: integer, format: int64, minimum: 0}
+                      passes: {type: integer, format: int64, minimum: 0}
+                  reportReceivedAt: {type: string, format: date-time}
+                  from: {type: string, minLength: 1, maxLength: 45}
+              reportPhase: {type: string, enum: [AwaitingDiskBoot, DiskBootObserved]}
+              report:
+                type: object
+                required: [systemUUID, rootDiskSerial, imageDigest, bootMode, bootID, receivedAt, from]
+                properties:
+                  systemUUID: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                  rootDiskSerial: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$'}
+                  imageDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                  bootMode: {type: string, enum: [UEFI, BIOS]}
+                  bootID: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                  receivedAt: {type: string, format: date-time}
+                  from: {type: string, minLength: 1, maxLength: 45}
+              # Each counter stops at its limit.
+              duplicates: {type: integer, format: int32, minimum: 0, maximum: 16}
+              rejected: {type: integer, format: int32, minimum: 0, maximum: 16}
+              closed: {type: boolean}
+              closedAt: {type: string, format: date-time}
