@@ -18,17 +18,17 @@ for Fleet's API groups, only the shorter sentences below appear. See
 
 | Change | Sentence |
 | --- | --- |
-| Staff power-cycle a server | `alice@example.com asked to power-cycle server srv2-rk01-dfw3: Clear a stuck PCIe device` |
-| The power cycle finishes | `Power cycle of server srv2-rk01-dfw3 succeeded` |
-| The BMC refuses it | `Power cycle of server srv2-rk01-dfw3 failed: the BMC presented a key that is not approved` |
-| Staff reconnect a cable | `alice@example.com reconnected cable srv2 eth0 between srv2-rk01-dfw3 eth0 and sw1-rk01-dfw3 Ethernet12: Moved to a spare switch port after port 11 failed` |
-| Staff put a server up for sale | `alice@example.com put server srv2-rk01-dfw3 up for sale in pool dfw3-general: Qualified after the PSU swap` |
-| Staff take it off sale | `alice@example.com took server srv2-rk01-dfw3 off sale` |
-| netbox-provider imports a record | `netbox-provider imported cable srv2 eth0 from NetBox (dcim.cables #380, mapping staging-full-10)` |
-| netbox-provider changes a record | `netbox-provider updated cable nb-cable-380 from NetBox (dcim.cables #380, mapping staging-full-10)` |
-| netbox-provider gives up a record another writer created | `netbox-provider released its fields on device srv2.rk01.dfw3` |
-| Fleet allocates a server | `Fleet allocated server srv2-rk01-dfw3 to machine web-1 in project acme-prod` |
-| Staff retire a Device | `alice@example.com retired device srv2.rk01.dfw3: <reason>` |
+| Staff power-cycle a server | `alice@example.com asked to power-cycle server node7-rack9-exa1: Clear a stuck PCIe device` |
+| The power cycle finishes | `Power cycle of server node7-rack9-exa1 succeeded` |
+| The BMC refuses it | `Power cycle of server node7-rack9-exa1 failed: the BMC presented a key that is not approved` |
+| Staff reconnect a cable | `alice@example.com reconnected cable node7 eth0 between node7-rack9-exa1 eth0 and sw9-rack9-exa1 Ethernet12: Moved to a spare switch port after port 11 failed` |
+| Staff put a server up for sale | `alice@example.com put server node7-rack9-exa1 up for sale in pool exa1-general: Qualified after the PSU swap` |
+| Staff take it off sale | `alice@example.com took server node7-rack9-exa1 off sale` |
+| netbox-provider imports a record | `netbox-provider imported cable node7 eth0 from NetBox (dcim.cables #380, mapping full-10)` |
+| netbox-provider changes a record | `netbox-provider updated cable nb-cable-380 from NetBox (dcim.cables #380, mapping full-10)` |
+| netbox-provider gives up a record another writer created | `netbox-provider released its fields on device node7.rack9.exa1` |
+| Fleet allocates a server | `Fleet allocated server node7-rack9-exa1 to machine web-1 in project acme-prod` |
+| Staff retire a Device | `alice@example.com retired device node7.rack9.exa1: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
 | A customer turns a machine off | `carol@example.com turned machine web-1 off` |
 
@@ -50,8 +50,7 @@ Every sentence names the authenticated actor of the audit event, never text a
 caller put in the request. People appear by their username, linked. Fleet's
 controllers authenticate as `system:<name>@fleet.datumapis.com` and read as
 **Fleet**. netbox-provider authenticates with a client certificate whose CN is
-`system:netbox-provider@netbox.miloapis.com`, which Milo takes as the username
-(infra `apps/netbox-provider-system/staging/fleet-certificate.yaml`); only that
+`system:netbox-provider@netbox.miloapis.com`, which Milo takes as the username; only that
 username reads as **netbox-provider**. A person who sends
 `fieldManager=netbox-provider` is still named as themselves. Any other identity
 appears by its username. The Activity record keeps the full identity in
@@ -115,17 +114,17 @@ Device and filtering on their names.
 
 ## What has to happen before they run
 
-1. **Milo must record Fleet's request and response bodies.** Production Milo's
-   audit policy logs `fleet.datumapis.com`, `metal.datumapis.com` and
+1. **Milo must record Fleet's request and response bodies.** A Milo audit
+   policy may log `fleet.datumapis.com`, `metal.datumapis.com` and
    `provider.metal.datumapis.com` at the `Metadata` level. Without bodies the
    policies still name the actor and the record, but not the action, the
    server, the reason or the NetBox source: a power cycle reads `alice@example.com
    requested a power operation`, a cable change `alice@example.com changed
-   cable c-srv2-eth0`. The tests cover both levels. infra must add these
+   cable c-node7-eth0`. The tests cover both levels. The deployment must add these
    groups to the `RequestResponse` rule for `create`, `update`, `patch` and
    `delete`, leaving `sealedpayloads` at `Metadata` because it holds sealed
    bootstrap data.
-2. **infra must apply the policies.** `config/milo/activity/policies` is
+2. **The deployment must apply the policies.** `config/milo/activity/policies` is
    published in the Fleet bundle as `milo/activity/policies`. Apply it to Milo
    with its own Flux Kustomization that depends on the activity API
    (`milo-api-registration` and `activity-apiserver` in `activity-system`), the

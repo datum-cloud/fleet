@@ -22,8 +22,7 @@ one ext4 root, it seeds cloud-init and a systemd report unit on that root,
 and only the Debian unit can send the first-boot report that makes an
 install `Succeeded`.
 
-Datum needs this to join its own servers to its Talos edge clusters: three
-servers in DFW first, then the four YUL3 servers that join ca-east-1.
+Operators need this to join their own servers to Talos clusters.
 
 ## What changes
 
@@ -128,11 +127,11 @@ that sends `Content-Length`, and name it with its digest in the
 
 1. Publish the extension image and build a v1.14.6 imager image with it
    and Omni's kernel arguments.
-2. Install it on one DFW server through a staff `DeviceInstallation`.
+2. Install it on one server through a staff `DeviceInstallation`.
    Expect `Succeeded`, the report in the evidence, and the machine waiting
    in Omni in maintenance mode.
-3. Install the other two DFW servers, then join all three to a cluster
-   through Omni and confirm they reach Ready.
+3. Install two more servers, then join all three to a cluster through
+   Omni and confirm they reach Ready.
 4. Reinstall one to prove a second install replaces the first.
 
 ## Open questions

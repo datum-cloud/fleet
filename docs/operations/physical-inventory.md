@@ -474,6 +474,17 @@ applied them to the management cluster before Milo became their home. Once that
 environment has moved its records into Milo and stopped reconciling the root, it
 will be removed. New environments must not use it.
 
+### Rolling back without losing inventory
+
+Record the last known-good manager and UI artifacts and Git revisions before a
+rollout, and revert through the same GitOps source rather than patching a live
+writer. Do not downgrade to an older schema once new records exist: retain the
+additive CRDs, typed fields and records. Older software may not display them,
+and missing UI visibility is not permission to delete. Keep `prune: false` and
+`deletionPolicy: Orphan` on inventory sources. Never delete and recreate an
+occupied Device, rewrite its identity or `claimRef`, or release capacity to make
+a rollback appear clean.
+
 ## Compatibility
 
 Earlier `v1alpha1` schemas required `spec.provenance` (method, recorder,

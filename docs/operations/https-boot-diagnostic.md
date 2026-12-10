@@ -1,6 +1,6 @@
 # HTTPS boot diagnostic
 
-`HTTPSBootDiagnostic` proves that one running staging Device can UEFI HTTP boot
+`HTTPSBootDiagnostic` proves that one running test Device can UEFI HTTP boot
 a Fleet loader over verified HTTPS. It installs nothing, touches no disk and
 never records a successful commissioning. It does not prove that the host's
 operating system came back; a person checks that.
@@ -214,7 +214,7 @@ certificate. Anyone holding the CA key, or the key of any leaf it ever
 issued, expired or not, can serve a loader that firmware accepts, if they
 can reach the Device's network path. Secure Boot is off, so that loader runs
 any pre-OS code. The CA key lives in a cluster Secret. That is acceptable for
-staging only; production needs name constraints, an offline or KMS-held
+testing only; production needs name constraints, an offline or KMS-held
 root and a shorter trust window.
 
 ## Worker configuration
@@ -352,7 +352,6 @@ exported without its key:
 
 | Field | Value |
 |---|---|
-| Subject | `O=Datum Fleet staging boot, CN=fleet-boot-https-staging-ca` |
 | Valid | 2026-12-03 22:30:28 UTC to 2036-11-30 22:30:28 UTC |
 | SHA-256 of DER | `ec5ca52f056ae090c822b0ba245c28a80c400d9ea9fe7c2a1265b8ea04f06117` |
 

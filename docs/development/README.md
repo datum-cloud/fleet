@@ -775,7 +775,8 @@ reservation, deletion safety, adoption or new hardware-effect path is establishe
 [Activity policies](activity-policies.md) are **implemented and tested
 offline**: one ActivityPolicy per Fleet kind in `config/milo/activity/policies`,
 so each change reads as a sentence with actor and reason. No Milo applies them
-yet, and Milo records Fleet's API groups without request bodies, so until infra
+yet, and Milo records Fleet's API groups without request bodies, so until the
+deployment
 changes both only the shorter sentences appear.
 
 ## Boot endpoint windows

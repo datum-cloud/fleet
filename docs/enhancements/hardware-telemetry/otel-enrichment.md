@@ -63,7 +63,7 @@ exports `Compile(now, policy, snapshot, target)`. Inputs are immutable:
   exporter service origin. Every mapped family/component must match the snapshot
   exactly. The evidence reference is an audit reference, not a signature.
 - The current prototype accepts exactly one binding/target. This fits the initial
-  srv3-only rollout scope, without contacting or qualifying that Device. The
+  single-Device rollout scope, without contacting or qualifying that Device. The
   caller must explicitly restrict actual input to the approved Device; the
   compiler is not a rollout authorization mechanism.
 

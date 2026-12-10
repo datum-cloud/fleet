@@ -224,8 +224,7 @@ the exemptions below.
 
 ## Default-only directory and stable controls
 
-Implemented on top of `baa210318fe17927f447a8e9e9e8053a23f6b173` on
-`feat/manual-inventory-records`. This update supersedes the namespace-choice and
+This update supersedes the namespace-choice and
 access-dependent navigation descriptions in the historical phase notes below.
 
 - All nine inventory collections, including Sites, Manufacturers, and DeviceTypes,
@@ -276,9 +275,6 @@ or authenticated visual acceptance was performed for this update.
 
 ### Platform composition follow-up (implemented)
 
-Implemented from PR129's exact head
-`0644a207f1f7200c6df90e54ad00c92b2455a15c`; PR129 subsequently merged into
-`feat/manual-inventory-records` as `387397be709be2518bb74e264d575c6b8475f82a`.
 This follow-up changes presentation and navigation, not domain APIs or authority.
 
 The platform audit confirms that the mismatch is page/form composition, not a
@@ -289,7 +285,6 @@ archives (these are source observations, not authenticated visual acceptance):
 | --- | --- | --- |
 | [Compute page chrome](https://github.com/datum-cloud/compute/blob/9521a49e10c55e13b42d652533caaa5c7fe09494/ui/consumer/src/components/workload-page-chrome.tsx) and [plugin tabs](https://github.com/datum-cloud/compute/blob/9521a49e10c55e13b42d652533caaa5c7fe09494/ui/consumer/src/components/plugin-tabs.tsx) | Breadcrumb, PageTitle actions, and line-style route tabs; disabled action while authority is pending | Standardize directory/detail breadcrumb and title/action/table chrome without copying provisioning behavior or introducing a global sidebar |
 | [Cloud portal domain form](https://github.com/datum-cloud/cloud-portal/blob/7456e469a8589d03afe13623b15992e712563d0f/app/features/edge/domain/domain-form-dialog.tsx) | Focused controlled `Form.Dialog`, closing after an acknowledged successful mutation | Separate focused display-name and reported-location dialogs; compact Facility/Rack create dialogs |
-| [Infra configurator part form](https://github.com/datum-cloud/infra-configurator/blob/25e5dc7d26ba892643f7dd7dadbc8711e4b1abe8/src/components/catalog/part-form-dialog.tsx) | Controlled Datum Dialog with an explicit viewport height cap and overflow scrolling | Bound dialog scrolling and keep explicit Cancel / Create record / Save changes actions accessible |
 
 - Details and task pages use a local composition of Datum Breadcrumb and
   PageTitle, with explicit accessible headings and stable action/status slots.
@@ -381,8 +376,7 @@ The additive [Site–Facility directory](site-facility-relationship.md) extends 
 baseline with operational Site reads and provider-qualified premises identifiers.
 Its identity/membership fields are managed by direct API, not new UI forms.
 
-Local, uncommitted implementation on `0b6c8977227157575d388a42aac127769258f998`
-(PR95 merged into `feat/manual-inventory-records`). This phase does not publish,
+This phase does not publish,
 deploy, change IAM membership, or change inventory ownership.
 The [provider plugin](../../ui/provider/README.md) remains the existing staff-portal
 Module Federation remote. The implemented inventory API, not the broader
@@ -629,10 +623,9 @@ check was restored on 2026-11-25 without masking (see
 and its generation, after-pagehide, failed-check and logout/failure tests were
 restored in that form.
 
-PR104's integration with feature-target revision
-`5b60656759033b61674ee202a9ad94f4d49f4a64` retains PR106's removal of provenance,
+The inventory contract has no provenance,
 Device source identity, component source references, reported-placement method
-and snapshot digest, and the built-in NetBox importer/planner. The portal does not
+or snapshot digest, and no built-in NetBox importer/planner. The portal does not
 restore those fields as compatibility inputs or infer writer ownership from them.
 Display-name edits retain managed-field ownership checks; both label and location
 patches retain exact UID/resourceVersion guards. Creation metadata is display
@@ -652,12 +645,12 @@ requests. Previous blur-revocation cases now use real hidden/pagehide or explici
 host boundaries, retaining delayed-operation, A→B→A, denied-read and unknown-write
 coverage. These tests are local regression evidence, not independent signoff.
 
-Earlier synthetic browser geometry/keyboard checks at PR104 head `4a30bb7`
+Earlier synthetic browser geometry/keyboard checks
 exercised the now-superseded disabled-view behavior; they are not acceptance
 evidence for this revision. Authenticated Safari URL-bar acceptance remains
 unverified.
 Independent review, CI and authenticated staging/Safari acceptance remain release
-gates; this work does not merge, deploy or change live inventory/IAM/NetBox data.
+gates; this work does not change inventory, IAM or imported data.
 
 Temporarily restoring the management form's blur invalidation fails 29 of 56
 focused stable-controls/pending-save tests; the mutation was removed before the
@@ -2071,7 +2064,7 @@ transitive undici share and Zod annotation handling; they do not fail the build.
 Documentation relative links and whitespace were checked. At that phase, the 68
 independent tests remained byte-for-byte identical to the supplied review suite.
 
-The independent suite from the previously reviewed `239dd312` head was
+The independent suite from an earlier review was
 originally copied unchanged into `exact-head-independent.test.tsx` (68 cases), alongside
 the original adversarial regressions. New tests cover geometry, unknown height,
 non-unit mounts, real filters, hardware payloads, typed references, permission
@@ -2108,11 +2101,8 @@ synthetic 403 removed the restricted device name while retaining other categorie
 Mobile lists, forms and rack views had no page-wide horizontal overflow. These
 checks do not replace screen-reader testing or authenticated host acceptance.
 
-The stable-controls follow-up requires a **new independent adversarial review**
-before staging merge or deployment. Its implementation authorization includes a
-signed commit and a PR against `feat/manual-inventory-records`, not a merge,
-deployment or live mutation. Authenticated staging integration, including host
-principal changes and proxy enforcement, remains a release acceptance check.
+Authenticated host integration, including principal changes and proxy
+enforcement, remains a release acceptance check.
 
 ## Locations and hardware model pages (implemented)
 
