@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // contendedStore makes the first updates lose, as they would to another
@@ -68,11 +69,12 @@ func TestHandlersDecideAgainAfterALostWrite(t *testing.T) {
 	}
 	cap := f.capability(otherSource, installMACs[0])
 
-	// The config's take loses to another take: this one finds it gone.
+	// The config's take loses to another take, which the installer then
+	// began with: this one finds it gone.
 	store.losses.Store(1)
 	store.between = func() {
 		taken, _ := store.Get(t.Context(), key)
-		taken.ConfigTaken = true
+		taken.ConfigTaken, taken.Installer.State = true, InstallerStarted
 		if _, err := store.WindowStore.Update(t.Context(), taken); err != nil {
 			t.Fatal(err)
 		}
@@ -137,6 +139,13 @@ func (c *createRace) Get(ctx context.Context, key string) (Window, error) {
 		return Window{}, ErrStoreNotFound
 	}
 	return c.WindowStore.Get(ctx, key)
+}
+
+func (c *createRace) Fresh(ctx context.Context, key string, since time.Time) (Window, error) {
+	if c.miss.Add(-1) >= 0 {
+		return Window{}, ErrStoreNotFound
+	}
+	return c.WindowStore.Fresh(ctx, key, since)
 }
 
 // A store that cannot answer is not a missing window: every window route
@@ -214,8 +223,9 @@ func TestAChangeThatKeepsLosingIsGivenUp(t *testing.T) {
 	if got := f.fetchLoader(request, installSource); got.code != http.StatusServiceUnavailable {
 		t.Fatalf("a pin that always loses was answered %d", got.code)
 	}
-	if got := updates.Load(); got != changeAttempts {
-		t.Fatalf("a change that always loses wrote %d times, want %d", got, changeAttempts)
+	// It is decided from the store's cache and then from a fresh read.
+	if got := updates.Load(); got != 2*changeAttempts {
+		t.Fatalf("a change that always loses wrote %d times, want %d", got, 2*changeAttempts)
 	}
 	if code := f.close(key); code != http.StatusServiceUnavailable {
 		t.Fatalf("a close that always loses was answered %d", code)
@@ -342,10 +352,13 @@ func TestConfigGoneIsDecidedByTheTake(t *testing.T) {
 	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); got.code != http.StatusOK {
 		t.Fatalf("the first take: %d", got.code)
 	}
-	// The plaintext is gone and the read before the take is stale: it shows
-	// a config nobody took.
+	// The installer's first status drops the plaintext, and the read before
+	// the take is stale: it shows a config nobody took.
+	if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(`{"state":"started"}`), false); got.code != http.StatusNoContent {
+		t.Fatalf("the installer's first status: %d", got.code)
+	}
 	if kept := f.kept(key); kept.Config != nil {
-		t.Fatal("a served config is still kept")
+		t.Fatal("a config the installer began with is still kept")
 	}
 	store.stale.Store(&[]Window{before})
 	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); got.code != http.StatusGone || got.body != "" {

@@ -26,6 +26,7 @@ import (
 // answers whatever a test does not say otherwise, and the second is the one
 // whose cache the test keeps behind.
 type pair struct {
+	image     *installer
 	t         *testing.T
 	c         *cluster
 	namespace string
@@ -49,6 +50,7 @@ func newPair(t *testing.T, c *cluster, options Options) *pair {
 	p.stores = [2]*Store{c.process(t, p.namespace), c.processWith(t, c.endpoint, options)}
 	p.api = counted(p.stores[1])
 	image := newInstaller(t)
+	p.image = image
 	p.e = [2]endpoint{image.endpoint(t, p.stores[0]), image.endpoint(t, p.stores[1])}
 	p.request = image.request("deviceinstallation.server-example-install-abcde.7", "default/server-example", pairMAC)
 	p.key = httpsboot.WindowKey(p.request.Operation)
@@ -199,7 +201,7 @@ func freshTests(t *testing.T, c *cluster) {
 		p.want("the installer's status", p.installerStatus(1, capability, "started"), http.StatusNoContent)
 	})
 
-	t.Run("a config another process served is answered 410", func(t *testing.T) {
+	t.Run("a config the installer began with at another process is answered 410", func(t *testing.T) {
 		// The second process has not heard of the pin either.
 		p := newPair(t, c, Options{})
 		p.open()
@@ -207,6 +209,7 @@ func freshTests(t *testing.T, c *cluster) {
 		p.freeze(true)
 		capability := p.capability()
 		p.want("the config", p.file(0, capability, httpsboot.WindowConfig), http.StatusOK)
+		p.want("the installer's first status", p.installerStatus(0, capability, "started"), http.StatusNoContent)
 		p.want("the config asked of the other process", p.file(1, capability, httpsboot.WindowConfig), http.StatusGone)
 
 		// The second process holds the pinned window and the Secret without
@@ -217,6 +220,7 @@ func freshTests(t *testing.T, c *cluster) {
 		p.caughtUp()
 		p.freeze(false)
 		p.want("the config", p.file(0, capability, httpsboot.WindowConfig), http.StatusOK)
+		p.want("the installer's first status", p.installerStatus(0, capability, "started"), http.StatusNoContent)
 		eventually(t, "the second process to see the config dropped", func() bool {
 			kept, held := p.stores[1].secrets.inCache(SecretNamePrefix + p.key)
 			return held && kept.Data[secretConfig] == nil
@@ -322,17 +326,22 @@ func freshTests(t *testing.T, c *cluster) {
 		p.want("the script once the API server answers", p.script(1), http.StatusOK)
 	})
 
+	// own is a boot-port request that presented its window's capability.
+	own := httpsboot.WithReadCaller(ctx, httpsboot.ReadCaller{Verified: true, Source: serverSource})
+
 	t.Run("a refusal past the bound on reads is answered 503", func(t *testing.T) {
-		p := newPair(t, c, Options{FreshPerSecond: 0.001, FreshBurst: 1, ProbePerSecond: 0.001, ProbeBurst: 1})
+		p := newPair(t, c, Options{FreshPerSecond: 0.001, FreshBurst: 1, ProbePerSecond: 0.001, ProbeBurst: 1, WorkerPerSecond: 0.001, WorkerBurst: 1})
 		p.open()
 		p.caughtUp()
 		p.freeze(true)
 		// The one read each bound allows, made before the pin so that it
 		// teaches the process nothing about it: one for a secret that matches
-		// no window the process holds, and one about the window it holds.
+		// no window the process holds, one for the worker, and one about the
+		// window, asked by its own server.
 		before := p.api.lists.Load()
 		p.want("an unknown boot secret", p.e[1].ask(false, http.MethodGet, httpsboot.BootSecretPath(httpsboot.SecretSHA256("guess")), serverSource, nil), http.StatusNotFound)
-		if _, err := p.stores[1].Fresh(ctx, p.key, time.Now()); err != nil {
+		p.want("the worker's read of an unknown window", p.e[1].ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(storetest.Key("unknown")), workerSource, nil), http.StatusNotFound)
+		if _, err := p.stores[1].Fresh(own, p.key, time.Now()); err != nil {
 			t.Fatalf("the one read about a held window the bound allows: %v", err)
 		}
 		capability := p.capability()
@@ -344,37 +353,85 @@ func freshTests(t *testing.T, c *cluster) {
 		} {
 			p.want(what+" past the bound", got, http.StatusServiceUnavailable)
 		}
-		if _, err := p.stores[1].Fresh(ctx, p.key, time.Now()); !errors.Is(err, errLimited) {
+		if _, err := p.stores[1].Fresh(own, p.key, time.Now()); !errors.Is(err, errLimited) {
 			t.Fatalf("a fresh read past the bound: %v", err)
 		}
-		if made := p.api.lists.Load() - before; made < 1 || made > 2 {
-			t.Fatalf("the process read every window %d times past two bounds of one", made)
+		if made := p.api.lists.Load() - before; made < 1 || made > 3 {
+			t.Fatalf("the process read every window %d times past three bounds of one", made)
 		}
 	})
 
 	// Guesses draw on their own, smaller budget. Spent, it leaves the reads
-	// about a window the process holds untouched.
-	t.Run("guesses past their bound do not starve a held window", func(t *testing.T) {
-		p := newPair(t, c, Options{FreshPerSecond: 10000, FreshBurst: 10000, ProbePerSecond: 0.001, ProbeBurst: 1})
+	// of a window's own server, and the worker's, untouched.
+	t.Run("guesses past their bound starve neither a window's server nor the worker", func(t *testing.T) {
+		p := newPair(t, c, Options{FreshPerSecond: 10000, FreshBurst: 10000, WorkerPerSecond: 10000, WorkerBurst: 10000, ProbePerSecond: 0.001, ProbeBurst: 1})
 		p.open()
 		p.caughtUp()
 		p.freeze(true)
 		p.want("the first guess", p.e[1].ask(false, http.MethodGet, httpsboot.BootSecretPath(httpsboot.SecretSHA256("guess")), serverSource, nil), http.StatusNotFound)
 		for what, got := range map[string]*httptest.ResponseRecorder{
-			"an unknown boot secret": p.e[1].ask(false, http.MethodGet, httpsboot.BootSecretPath(httpsboot.SecretSHA256("another guess")), serverSource, nil),
-			"an unknown capability":  p.file(1, sum([]byte("guess")), httpsboot.WindowKernel),
-			"an unknown MAC":         p.e[1].ask(false, http.MethodGet, httpsboot.NextPath("aa:aa:aa:aa:aa:99"), serverSource, nil),
-			"an unknown window":      p.e[1].ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(storetest.Key("unknown")), workerSource, nil),
+			"an unknown boot secret":     p.e[1].ask(false, http.MethodGet, httpsboot.BootSecretPath(httpsboot.SecretSHA256("another guess")), serverSource, nil),
+			"an unknown capability":      p.file(1, sum([]byte("guess")), httpsboot.WindowKernel),
+			"an unknown MAC":             p.e[1].ask(false, http.MethodGet, httpsboot.NextPath("aa:aa:aa:aa:aa:99"), serverSource, nil),
+			"an unknown window's report": p.e[1].ask(false, http.MethodPost, httpsboot.ReportPath(storetest.Key("unknown")), serverSource, []byte("{}")),
 		} {
 			p.want(what+" past the bound on guesses", got, http.StatusServiceUnavailable)
 		}
+		// The worker presented the bearer token: its reads of a key this
+		// process does not hold draw on its own budget, so the open and the
+		// reads of an install are not turned into 503s by guessing.
+		for range 5 {
+			p.want("the worker's read of an unknown window, with the guesses spent",
+				p.e[1].ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(storetest.Key("unknown")), workerSource, nil), http.StatusNotFound)
+		}
+		other := p.image.request("deviceinstallation.other.1", "default/server-other", "aa:aa:aa:aa:aa:42")
+		p.want("the worker's open, with the guesses spent", p.e[1].open(other), http.StatusOK)
+
 		capability := p.capability()
-		p.want("the script of the held window", p.script(1), http.StatusOK)
+		// The capability names the window as only its server can, so the read
+		// that shows this process the pin draws on the window's budget.
 		p.want("the kernel of the held window", p.file(1, capability, httpsboot.WindowKernel), http.StatusOK)
 		for range 5 {
-			if _, err := p.stores[1].Fresh(ctx, p.key, time.Now()); err != nil {
+			if _, err := p.stores[1].Fresh(own, p.key, time.Now()); err != nil {
 				t.Fatalf("a read about a held window, with the guesses spent: %v", err)
 			}
+		}
+	})
+
+	// A MAC is no secret. A caller that knows a booting server's MAC, and is
+	// not the address its window is pinned to, is a guess like any other: it
+	// draws on the guesses' budget, never on the one the window's own server
+	// needs.
+	t.Run("a caller that knows a held window's MAC is a guess", func(t *testing.T) {
+		p := newPair(t, c, Options{FreshPerSecond: 0.001, FreshBurst: 1, ProbePerSecond: 10000, ProbeBurst: 10000})
+		p.open()
+		p.capability()
+		p.caughtUp()
+		for range 5 {
+			p.want("the script asked for by another address", p.e[1].ask(false, http.MethodGet, httpsboot.NextPath(pairMAC), otherSource, nil), http.StatusNotFound)
+			p.want("the report posted by another address", p.e[1].ask(false, http.MethodPost, httpsboot.ReportPath(p.key), otherSource, []byte("{}")), http.StatusNotFound)
+		}
+		if _, err := p.stores[1].Fresh(own, p.key, time.Now()); err != nil {
+			t.Fatalf("the one read the window's own server may rest a refusal on was spent by a caller that knew its MAC: %v", err)
+		}
+		// From the pinned address the same lookups are the window's own: with
+		// the guesses spent they are still read.
+		q := newPair(t, c, Options{FreshPerSecond: 10000, FreshBurst: 10000, ProbePerSecond: 0.001, ProbeBurst: 1})
+		q.open()
+		q.capability()
+		q.caughtUp()
+		q.want("the first guess", q.e[1].ask(false, http.MethodGet, httpsboot.BootSecretPath(httpsboot.SecretSHA256("guess")), serverSource, nil), http.StatusNotFound)
+		pinned := httpsboot.WithReadCaller(ctx, httpsboot.ReadCaller{Source: serverSource})
+		for range 3 {
+			if found, err := q.stores[1].FreshList(pinned, httpsboot.WindowSelector{MAC: pairMAC}, time.Now()); err != nil || len(found) != 1 {
+				t.Fatalf("a lookup by MAC from the pinned address, with the guesses spent: %d windows, %v", len(found), err)
+			}
+			if _, err := q.stores[1].Fresh(pinned, q.key, time.Now()); err != nil {
+				t.Fatalf("a lookup by key from the pinned address, with the guesses spent: %v", err)
+			}
+		}
+		if _, err := q.stores[1].FreshList(httpsboot.WithReadCaller(ctx, httpsboot.ReadCaller{Source: otherSource}), httpsboot.WindowSelector{MAC: pairMAC}, time.Now()); !errors.Is(err, errLimited) {
+			t.Fatalf("a lookup by MAC from another address, with the guesses spent: %v", err)
 		}
 	})
 

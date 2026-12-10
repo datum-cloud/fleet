@@ -87,9 +87,11 @@ const (
 	RefusalOtherInstaller   = "other-installer"
 )
 
-// ErrInstallerImage is HTTP 409 with RefusalOtherInstaller: the endpoint
-// serves another installer than the one the request names. An endpoint from
-// before the header answers a plain 409, which is ErrWindowConflict.
+// ErrInstallerImage is HTTP 503 with RefusalOtherInstaller: the endpoint
+// process that answered serves another installer than the one the request
+// names. Another process may serve it, so the error is also
+// ErrEndpointUnavailable and the open is sent again; when every answer for
+// as long as the worker asks is this one, no process serves the installer.
 var ErrInstallerImage = errors.New("httpsboot: the endpoint serves another installer")
 
 // Errors a WindowAPI returns for a burn-in open the endpoint refused before
@@ -98,8 +100,10 @@ var (
 	// ErrBurnInOff is HTTP 501 with RefusalNoBurnInImage: the endpoint
 	// serves no burn-in image.
 	ErrBurnInOff = errors.New("httpsboot: the endpoint serves no burn-in image")
-	// ErrBurnInImage is HTTP 409 with RefusalOtherBurnInImage: the endpoint
-	// serves another burn-in image than the one the request names.
+	// ErrBurnInImage is HTTP 503 with RefusalOtherBurnInImage: the endpoint
+	// process that answered serves another burn-in image than the one the
+	// request names. It is also ErrEndpointUnavailable, as ErrInstallerImage
+	// is.
 	ErrBurnInImage = errors.New("httpsboot: the endpoint serves another burn-in image")
 )
 

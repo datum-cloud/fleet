@@ -53,7 +53,9 @@ const (
 const (
 	WindowKernel = "vmlinuz"
 	WindowInitrd = "installer.cpio.gz"
-	// WindowConfig is served once; afterwards it answers 410 Gone.
+	// WindowConfig is served to the capability's holder at the pinned
+	// source until the installer's first status; afterwards it answers 410
+	// Gone.
 	WindowConfig = "config.json"
 	// WindowStatusFile takes the installer's POSTed InstallerStatus.
 	WindowStatusFile = "status"

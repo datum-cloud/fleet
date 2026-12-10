@@ -383,13 +383,24 @@ func TestInstallWindowLifecycle(t *testing.T) {
 	if served.Status == nil || served.Status.URL != StatusURL(installBoot, cap) || served.Report != request.Config.Report || served.TrustPEM != f.root {
 		t.Fatalf("served config %+v", served)
 	}
-	if again := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); again.code != http.StatusGone || again.body != "" {
-		t.Fatalf("config served twice: %d", again.code)
+	// An installer that lost the answer asks again and gets its config, and
+	// the plaintext stays until its first status shows it has it.
+	if again := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); again.code != http.StatusOK || again.body != config.body {
+		t.Fatalf("config asked for again before any status: %d", again.code)
+	}
+	if kept := f.kept(key); len(kept.Config) == 0 {
+		t.Fatal("the config was dropped before the installer's first status")
 	}
 
 	for _, state := range []string{`{"state":"started"}`, `{"state":"written"}`} {
 		if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(state), false); got.code != http.StatusNoContent {
 			t.Fatalf("status %s: %d", state, got.code)
+		}
+		if again := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); again.code != http.StatusGone || again.body != "" {
+			t.Fatalf("config served after the status %s: %d", state, again.code)
+		}
+		if kept := f.kept(key); len(kept.Config) != 0 {
+			t.Fatalf("the config is still kept after the status %s", state)
 		}
 	}
 	if got := call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(`{"state":"failed"}`), false); got.code != http.StatusBadRequest {
@@ -434,7 +445,7 @@ func TestInstallWindowLifecycle(t *testing.T) {
 	if got := f.report(key, installSource, installReport(request.Operation)); got.code != http.StatusForbidden || got.body != `{"report":"rejected-window"}` {
 		t.Fatalf("report after close: %d %s", got.code, got.body)
 	}
-	if routes := f.routes(); routes[RouteWindowLoaderHead] != 1 || routes[RouteWindowLoader] != 2 || routes[RouteNext] != 1 || routes[RouteInstallKernel] != 1 || routes[RouteInstallInitrd] != 1 || routes[RouteInstallConfig] != 2 || routes[RouteInstallStatus] != 3 || routes[RouteReport] != 2 {
+	if routes := f.routes(); routes[RouteWindowLoaderHead] != 1 || routes[RouteWindowLoader] != 2 || routes[RouteNext] != 1 || routes[RouteInstallKernel] != 1 || routes[RouteInstallInitrd] != 1 || routes[RouteInstallConfig] != 4 || routes[RouteInstallStatus] != 3 || routes[RouteReport] != 2 {
 		t.Fatalf("routes %v", routes)
 	}
 	if reopened := f.open(request); reopened.code != http.StatusConflict {
@@ -712,7 +723,7 @@ func TestOpenWindowRefusals(t *testing.T) {
 		mutate func(*OpenRequest)
 		code   int
 	}{
-		"installer digest": {func(r *OpenRequest) { r.InstallerDigest = "sha256:" + strings.Repeat("9", 64) }, http.StatusConflict},
+		"installer digest": {func(r *OpenRequest) { r.InstallerDigest = "sha256:" + strings.Repeat("9", 64) }, http.StatusServiceUnavailable},
 		"other root":       {func(r *OpenRequest) { r.Config.TrustPEM = contractRoot(t) }, http.StatusBadRequest},
 		"other endpoint": {func(r *OpenRequest) {
 			r.Config.Report.URL = ReportURL(netip.MustParseAddr("192.0.2.153"), r.Config.Operation)
@@ -829,11 +840,11 @@ func TestAWindowOutlivesTheProcessThatOpenedIt(t *testing.T) {
 	if err != nil || served.Report.Token != request.Config.Report.Token {
 		t.Fatalf("the next process did not serve the config: %d %v", config.code, err)
 	}
-	if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusGone {
-		t.Fatalf("the first process served the config a second time: %d", again.code)
-	}
 	if got := call(next.boot, http.MethodPost, WindowPath(capability, WindowStatusFile), installSource, []byte(`{"state":"written"}`), false); got.code != http.StatusNoContent {
 		t.Fatalf("the installer's status on the next process: %v", got)
+	}
+	if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusGone {
+		t.Fatalf("the first process served the config after the installer's status: %d", again.code)
 	}
 	if got := next.report(key, installSource, installReport(request.Operation)); got.code != http.StatusOK {
 		t.Fatalf("the report on the next process: %v", got)
@@ -990,7 +1001,7 @@ func TestConcurrentWindowUse(t *testing.T) {
 		}
 	}
 	status, _ := f.status(key)
-	if served != 1 || status.Duplicates != 0 || status.Report == nil {
+	if served == 0 || status.Duplicates != 0 || status.Report == nil {
 		t.Fatalf("served the config %d times; status %+v", served, status)
 	}
 }

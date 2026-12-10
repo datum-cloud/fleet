@@ -2,10 +2,10 @@
 // records what it delivered, and lets the site worker read those records
 // over an authenticated listener. With installs turned on it also serves the
 // install windows the worker opens: a per-window iPXE script, the installer
-// kernel and initrd, a single-use config, and the installer's and the
-// installed OS's reports. With a burn-in image it serves burn-in windows the
-// same way: that image, its config, its statuses and its one verdict. It
-// has no HTTP listener.
+// kernel and initrd, a config for the window's one server, and the
+// installer's and the installed OS's reports. With a burn-in image it serves
+// burn-in windows the same way: that image, its config, its statuses and its
+// one verdict. It has no HTTP listener.
 package httpsboot
 
 import (

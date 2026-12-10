@@ -152,10 +152,13 @@ func (c *EvidenceClient) get(ctx context.Context, path string, limit int64) ([]b
 	if err != nil {
 		return nil, err
 	}
-	if code != http.StatusOK {
-		return nil, errors.New("httpsboot: the evidence listener answered HTTP " + strconv.Itoa(code))
+	switch code {
+	case http.StatusOK:
+		return data, nil
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return nil, fmt.Errorf("%w: the evidence listener answered HTTP %d", ErrEndpointUnavailable, code)
 	}
-	return data, nil
+	return nil, errors.New("httpsboot: the evidence listener answered HTTP " + strconv.Itoa(code))
 }
 
 var _ WindowAPI = (*EvidenceClient)(nil)
@@ -163,20 +166,22 @@ var _ WindowAPI = (*EvidenceClient)(nil)
 // windowError maps a refused window request to the contract's errors, and
 // 501 to ErrInstallsOff. refusal is the answer's RefusalHeader, which tells
 // a missing or different burn-in image, and a different installer, from the
-// other 501 and 409 answers. body tells a bootstrap digest mismatch from the
+// other 501 and 503 answers. body tells a bootstrap digest mismatch from the
 // other 400 answers. 502, 503 and 504 are ErrEndpointUnavailable: the
 // endpoint, or something in front of it, could not answer, which says
-// nothing about the window.
+// nothing about the window. An open for another image than the process
+// serves is 503 too, because another process may serve it: its error is
+// both ErrEndpointUnavailable and ErrInstallerImage or ErrBurnInImage.
 func windowError(code int, refusal string, body []byte) error {
 	switch {
 	case code == http.StatusBadRequest && refusal == "" && strings.TrimSpace(string(body)) == BootstrapMismatchMessage:
 		return ErrBootstrapMismatch
 	case code == http.StatusNotImplemented && refusal == RefusalNoBurnInImage:
 		return ErrBurnInOff
-	case code == http.StatusConflict && refusal == RefusalOtherBurnInImage:
-		return ErrBurnInImage
-	case code == http.StatusConflict && refusal == RefusalOtherInstaller:
-		return ErrInstallerImage
+	case code == http.StatusServiceUnavailable && refusal == RefusalOtherBurnInImage:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrBurnInImage)
+	case code == http.StatusServiceUnavailable && refusal == RefusalOtherInstaller:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrInstallerImage)
 	case code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout:
 		return fmt.Errorf("%w: the evidence listener answered HTTP %d", ErrEndpointUnavailable, code)
 	}

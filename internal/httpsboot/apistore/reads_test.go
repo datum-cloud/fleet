@@ -26,7 +26,7 @@ func TestAFreshReadNeverAnswersACallerThatArrivedAfterItStarted(t *testing.T) {
 	ask := func() chan error {
 		done := make(chan error, 1)
 		arrived := time.Now()
-		go func() { done <- f.since(ctx, arrived, true) }()
+		go func() { done <- f.since(ctx, arrived, forWindow) }()
 		return done
 	}
 	first := ask()
@@ -71,7 +71,7 @@ func TestAFreshReadNeverAnswersACallerThatArrivedAfterItStarted(t *testing.T) {
 	}
 	// A caller that arrived before the last read started takes its answer.
 	before := time.Now().Add(-time.Hour)
-	if err := f.since(ctx, before, true); err != nil || loads.Load() != 2 {
+	if err := f.since(ctx, before, forWindow); err != nil || loads.Load() != 2 {
 		t.Fatalf("a caller the last read already answers made another: %d reads, %v", loads.Load(), err)
 	}
 }
@@ -89,14 +89,14 @@ func TestAFreshReadPastTheBoundFails(t *testing.T) {
 		return nil
 	}}
 	arrived := time.Now()
-	if err := f.since(ctx, arrived, true); !errors.Is(err, failure) {
+	if err := f.since(ctx, arrived, forWindow); !errors.Is(err, failure) {
 		t.Fatalf("a read that failed: %v", err)
 	}
-	if err := f.since(ctx, arrived, true); err != nil || loads.Load() != 2 {
+	if err := f.since(ctx, arrived, forWindow); err != nil || loads.Load() != 2 {
 		t.Fatalf("the read after one that failed: %d reads, %v", loads.Load(), err)
 	}
 	for range 3 {
-		if err := f.since(ctx, time.Now(), true); !errors.Is(err, errLimited) {
+		if err := f.since(ctx, time.Now(), forWindow); !errors.Is(err, errLimited) {
 			t.Fatalf("a read past the bound: %v", err)
 		}
 	}

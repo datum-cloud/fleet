@@ -142,8 +142,8 @@ func TestBurnInOpenRefusals(t *testing.T) {
 		}
 	}
 	install := f.defaultRequest()
-	refused("another image digest", http.StatusConflict, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = contractDigest })
-	refused("the installer's digest", http.StatusConflict, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = f.digest })
+	refused("another image digest", http.StatusServiceUnavailable, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = contractDigest })
+	refused("the installer's digest", http.StatusServiceUnavailable, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = f.digest })
 	refused("no image digest", http.StatusBadRequest, "", func(r *OpenRequest) { r.ImageDigest = "" })
 	refused("a duration under a minute", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.DurationSeconds = MinBurnInSeconds - 1 })
 	refused("a duration over thirty minutes", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.DurationSeconds = MaxBurnInSeconds + 1 })
@@ -266,13 +266,18 @@ func TestBurnInWindowLifecycle(t *testing.T) {
 	if !reflect.DeepEqual(config, want) {
 		t.Fatalf("the served config is %+v, want %+v", config, want)
 	}
-	if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusGone || again.body != "" {
-		t.Fatalf("the config was served twice: %d %s", again.code, again.body)
+	// The image that lost the answer asks again and gets its config, until
+	// its first status shows it has it.
+	if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusOK || again.body != served.body {
+		t.Fatalf("the config asked for again before any status: %d %s", again.code, again.body)
 	}
 
 	for _, body := range []string{`{"state":"started"}`, `{"state":"running"}`, `{"state":"running"}`} {
 		if got := f.post(capability, installSource, body); got.code != http.StatusNoContent {
 			t.Fatalf("%s: %d %s", body, got.code, got.body)
+		}
+		if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusGone || again.body != "" {
+			t.Fatalf("the config was served after the status %s: %d %s", body, again.code, again.body)
 		}
 	}
 	if got := f.verdict(key, installSource, passed(request.Operation)); got.code != http.StatusOK || got.body != `{"report":"accepted"}` {
@@ -284,7 +289,7 @@ func TestBurnInWindowLifecycle(t *testing.T) {
 		status.BurnIn.State != BurnInRunning || status.BurnIn.Report == nil || *status.BurnIn.Report != wantVerdict || status.BurnIn.From != installSource.String() || status.Report != nil {
 		t.Fatalf("the finished window: %+v %+v", status, status.BurnIn)
 	}
-	for route, count := range map[string]int{RouteBurnInKernel: 1, RouteBurnInInitrd: 1, RouteBurnInConfig: 2, RouteBurnInStatus: 3, RouteBurnInReport: 1, RouteInstallKernel: 0, RouteInstallInitrd: 0, RouteInstallConfig: 0, RouteInstallStatus: 0, RouteReport: 0} {
+	for route, count := range map[string]int{RouteBurnInKernel: 1, RouteBurnInInitrd: 1, RouteBurnInConfig: 5, RouteBurnInStatus: 3, RouteBurnInReport: 1, RouteInstallKernel: 0, RouteInstallInitrd: 0, RouteInstallConfig: 0, RouteInstallStatus: 0, RouteReport: 0} {
 		if got := f.routes()[route]; got != count {
 			t.Errorf("route %s was recorded %d times, want %d", route, got, count)
 		}
@@ -425,7 +430,10 @@ func TestBurnInRoutesAnswerOnlyThePinnedSource(t *testing.T) {
 	if strings.Contains(f.events.String(), "burnin-status") || strings.Contains(f.events.String(), "burnin-report") {
 		t.Fatalf("a refused request left an event: %s", f.events.String())
 	}
-	for path, method := range routes {
+	// The config is asked for before the first status, as the image does:
+	// a status ends the config.
+	for _, path := range []string{WindowPath(capability, WindowKernel), WindowPath(capability, WindowBurnInInitrd), WindowPath(capability, WindowConfig), WindowPath(capability, WindowStatusFile), ReportPath(key)} {
+		method := routes[path]
 		if got := observe(f.boot, method, path, installSource, bodies[path]); got.code == http.StatusNotFound {
 			t.Errorf("%s %s from the pinned source: %d", method, path, got.code)
 		}
