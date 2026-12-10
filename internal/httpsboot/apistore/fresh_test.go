@@ -229,6 +229,24 @@ func freshTests(t *testing.T, c *cluster) {
 		if window, _ := p.stores[1].windows.inCache(p.key); window.Status.ConfigTaken {
 			t.Fatal("the cache that was held back shows the config taken")
 		}
+
+		// The second process holds the window with its config taken and the
+		// Secret with its config, and has not heard of the first status. Its
+		// cache says the config may be served again, and it is not served
+		// on the cache's word.
+		p = newPair(t, c, Options{})
+		p.open()
+		capability = p.capability()
+		p.want("the config", p.file(0, capability, httpsboot.WindowConfig), http.StatusOK)
+		p.caughtUp()
+		p.freeze(true)
+		p.want("the installer's first status", p.installerStatus(0, capability, "started"), http.StatusNoContent)
+		p.want("the config asked of the other process", p.file(1, capability, httpsboot.WindowConfig), http.StatusGone)
+		window, _ := p.stores[1].windows.inCache(p.key)
+		kept, _ := p.stores[1].secrets.inCache(SecretNamePrefix + p.key)
+		if !window.Status.ConfigTaken || window.Status.Installer != nil || kept.Data[secretConfig] == nil {
+			t.Fatal("the cache that was held back does not show a config that may be served again")
+		}
 	})
 
 	t.Run("the disk boot is confirmed after another process took the installer's last status", func(t *testing.T) {
@@ -630,7 +648,7 @@ func guardTests(t *testing.T, c *cluster) {
 		window := storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01")
 		name := client.ObjectKey{Namespace: namespace, Name: SecretNamePrefix + window.Key}
 		secret := func(boot string) *corev1.Secret {
-			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name.Name, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256(boot)}},
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name.Name, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256(boot)}, OwnerReferences: earlierWindow(window.Key)},
 				Data: map[string][]byte{secretBoot: []byte(boot)}}
 		}
 		old := secret("an earlier window's boot secret")
@@ -673,7 +691,8 @@ func guardTests(t *testing.T, c *cluster) {
 		store := c.process(t, namespace)
 		// An open that stopped between writing the Secret and ending.
 		left := c.leftover(t, namespace, storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"))
-		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + left.Name, Annotations: map[string]string{BootSecretAnnotation: left.Spec.BootSecretSHA256}},
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + left.Name, Annotations: map[string]string{BootSecretAnnotation: left.Spec.BootSecretSHA256},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: bootv1.GroupVersion.String(), Kind: "BootWindow", Name: left.Name, UID: left.UID}}},
 			Data: map[string][]byte{secretBoot: []byte("boot-a"), secretCapability: []byte("capability-a")}}
 		if err := c.direct.Create(ctx, secret); err != nil {
 			t.Fatal(err)

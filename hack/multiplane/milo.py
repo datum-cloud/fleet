@@ -206,7 +206,7 @@ for role in roles:
                   {'apiGroups':['metal.datumapis.com'],'resources':['machineallocations'],'verbs':['get','list','watch']}]+([{'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get']}] if with_ipam else []),
    'release':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicewipes'],'verbs':['get','create']}]+([claims,allocations,{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies'],'verbs':['get']}] if with_ipam else []),
    # The capacity projector is the only writer of capacity status.
-   'projector':[{'apiGroups':['fleet.datumapis.com'],'resources':['cleaningpolicies'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities'],'verbs':['get','list','watch']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities/status'],'verbs':['get','update']},
+   'projector':[{'apiGroups':['fleet.datumapis.com'],'resources':['cleaningpolicies','deviceclaims'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities'],'verbs':['get','list','watch']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities/status'],'verbs':['get','update']},
                 {'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies','devicecommissionings','devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']}],
    # Three people commission a server: one writes the plan, another approves
    # it, and an operator commissions the Device.

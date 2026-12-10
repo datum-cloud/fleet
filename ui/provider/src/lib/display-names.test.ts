@@ -28,7 +28,7 @@ describe('recorded names', () => {
 
 describe('capacityLabel', () => {
   const uid = '0a1b2c3d-0000-4000-8000-000000000001';
-  const capacity = { name: `device-${uid}`, device: 'importer-0123456789abcdef0123', deviceUID: uid };
+  const capacity = { name: 'importer-slot-0123456789abcdef', device: 'importer-0123456789abcdef0123', deviceUID: uid };
   const device = (displayName?: string, deviceUID = uid, name = capacity.device) => ({ metadata: { name, uid: deviceUID }, spec: { displayName } });
 
   it('names capacity by the display name of the Device it was registered for', () => {

@@ -756,7 +756,7 @@ The smallest safe option was taken each time.
     so the OS on the disk may begin to boot before the power off. It needs
     no API change: the `Succeeded` or `Failed` message names the setting and
     its old and new value, and the evidence's step list is unchanged. That
-    takes up to 25 minutes 30 seconds at its bound, and the worker refuses
+    takes up to 26 minutes at its bound, and the worker refuses
     an install whose deadline does not leave it plus the 10-minute fetch
     minimum, so the 60-minute deadline stays.
 21. **Each image download failure has its own code.** The installer posts
@@ -781,6 +781,10 @@ installer, the first-boot report an installer leaves on the disk and a
 burn-in image all talk to endpoints built after them. What they send and
 what they are answered is a contract between published generations, for as
 many generations as an image carries: three with the packaged setting.
+A build carries a generation only from an image whose build record it
+verified, so the carried set can be shorter than that after a new
+generation history starts; see
+[the build record of a previous image](../operations/https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 
 The rule, for every route under `/boot/v1`:
 

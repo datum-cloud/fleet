@@ -52,7 +52,7 @@ func TestCapacityUnconfiguredCleaningIsDisabledOnly(t *testing.T) {
 		{"unconfigured enabled", "Enabled", "", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			object := map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": test.policy, "cleaningPolicyRef": map[string]any{"name": test.cleaning}, "reclaimPolicy": "Retain"}}
+			object := map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": test.policy, "cleaningPolicyRef": map[string]any{"name": test.cleaning}, "reclaimPolicy": "Retain"}}
 			if errs := validateObject(t, crd, object, nil); (len(errs) == 0) != test.allowed {
 				t.Fatalf("unexpected cleaning contract result: %v", errs)
 			}
@@ -334,12 +334,75 @@ func TestPublicationRecordsReferenceASupportedTenant(t *testing.T) {
 	}
 }
 
+// TestPlannedCapacity: a capacity belongs to one slot for life. Its Device
+// is optional and set once; while it has none it must stay Disabled and name
+// the MachineProfile it is expected to satisfy.
+func TestPlannedCapacity(t *testing.T) {
+	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
+	capacity := func(mutate func(spec map[string]any)) map[string]any {
+		spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "expectedMachineProfileRef": map[string]any{"name": "gpu"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+		if mutate != nil {
+			mutate(spec)
+		}
+		return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "slot", "namespace": "default"}, "spec": spec}
+	}
+	withDevice := func(name string) func(map[string]any) {
+		return func(spec map[string]any) { spec["deviceRef"] = map[string]any{"name": name} }
+	}
+	for _, test := range []struct {
+		name    string
+		mutate  func(map[string]any)
+		allowed bool
+	}{
+		{"planned", nil, true},
+		{"planned with a delivery date", func(spec map[string]any) { spec["expectedDelivery"] = "2027-03-01" }, true},
+		{"a delivery date that is not a date", func(spec map[string]any) { spec["expectedDelivery"] = "next spring" }, false},
+		{"planned with no expected profile", func(spec map[string]any) { delete(spec, "expectedMachineProfileRef") }, false},
+		{"planned and enabled", func(spec map[string]any) {
+			spec["allocationPolicy"], spec["cleaningPolicyRef"] = "Enabled", map[string]any{"name": "reuse"}
+		}, false},
+		{"no slot", func(spec map[string]any) { delete(spec, "deviceClaimRef") }, false},
+		{"an empty slot", func(spec map[string]any) { spec["deviceClaimRef"] = map[string]any{"name": ""} }, false},
+		{"attached with no expected profile", func(spec map[string]any) {
+			withDevice("device")(spec)
+			delete(spec, "expectedMachineProfileRef")
+		}, true},
+		{"attached and enabled", func(spec map[string]any) {
+			withDevice("device")(spec)
+			spec["allocationPolicy"], spec["cleaningPolicyRef"] = "Enabled", map[string]any{"name": "reuse"}
+		}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, capacity(test.mutate), nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name     string
+		from, to func(map[string]any)
+		allowed  bool
+	}{
+		{"a Device is attached", nil, withDevice("device"), true},
+		{"the Device is unchanged", withDevice("device"), withDevice("device"), true},
+		{"the Device is changed", withDevice("device"), withDevice("other"), false},
+		{"the Device is cleared", withDevice("device"), nil, false},
+		{"the slot is changed", nil, func(spec map[string]any) { spec["deviceClaimRef"] = map[string]any{"name": "other"} }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, capacity(test.to), capacity(test.from)); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+}
+
 // TestCapacityIsReservedForASupportedTenant: a capacity's reservation is a
 // typed reference to a Milo Project or a Namespace, and it is optional.
 func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
 	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
 	capacity := func(reserved map[string]any) map[string]any {
-		spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+		spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
 		if reserved != nil {
 			spec["reservedFor"] = reserved
 		}
@@ -370,7 +433,7 @@ func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
 func TestCapacityNamesItsLocation(t *testing.T) {
 	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
 	capacity := func(location any) map[string]any {
-		spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+		spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
 		if location != nil {
 			spec["locationRef"] = location
 		}
@@ -434,7 +497,7 @@ func TestCapacityReservationReleasePolicyIsRetainOrReclaim(t *testing.T) {
 		{"empty", "", reserved, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+			spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
 			if test.reserved != nil {
 				spec["reservedFor"] = test.reserved
 			}

@@ -40,7 +40,7 @@ metadata:
 spec:
   claimRef: {name: synthetic-claim-central-01}
   identity: {model: synthetic, serial: synthetic-serial-central-01, systemUUID: 00000000-0000-4000-8000-000000000021}
-  bmc: {endpoint: "https://[2001:db8::21]"}
+  bmc: {endpoint: "https://192.0.2.21:443"}
   interfaces: [{name: primary, macAddress: "02:00:00:00:00:21"}]
 ---
 # The provider's one image release. The allocate phase publishes it into the
@@ -81,6 +81,7 @@ metadata:
   namespace: fleet-provider
   labels: {fleet.datumapis.com/capacity-pool: central-metal}
 spec:
+  deviceClaimRef: {name: synthetic-claim-central-01}
   deviceRef: {name: synthetic-device-central-01}
   locationRef: {name: us-central-1}
   allocationPolicy: Enabled

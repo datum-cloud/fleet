@@ -183,3 +183,25 @@ describe('capacityRefusal', () => {
     expect(capacityRefusal({ ...READY, available: F('NotHealthy'), bindingUnknown: true })).toBe('not-available');
   });
 });
+
+describe('a planned capacity', () => {
+  const PLANNED: CapacityStateInput = { planned: true, allocationPolicy: 'Disabled', location: 'example-location' };
+
+  it('reads its Delivered condition, never its other conditions, and is never for sale', () => {
+    expect(state({ ...PLANNED, delivered: F('AwaitingDelivery') })).toMatchObject({ key: 'awaiting-delivery', label: 'Awaiting delivery', tone: 'neutral', raw: 'Delivered False (AwaitingDelivery)' });
+    expect(state({ ...PLANNED, delivered: F('Arrived') })).toMatchObject({ key: 'arrived', label: 'Arrived', tone: 'attention', next: 'Attach server' });
+    expect(state({ ...PLANNED, delivered: F('Mismatch', 'two candidate Devices are recorded at the slot') })).toMatchObject({ key: 'mismatch', label: 'Mismatch', tone: 'fault', reason: 'two candidate Devices are recorded at the slot' });
+    // Unknown, or a Delivered True that has not caught up with the spec, never reads as arrived.
+    expect(state(PLANNED)).toMatchObject({ key: 'unknown', reason: 'Fleet has not reported whether its server arrived.' });
+    expect(state({ ...PLANNED, delivered: T('Attached') }).key).toBe('unknown');
+    // A missing slot is its own unknown, with the condition's message.
+    const missing = state({ ...PLANNED, delivered: { state: 'Unknown', reason: 'DeviceClaimMissing', message: 'DeviceClaim slot-example does not exist.' } });
+    expect(missing).toMatchObject({ key: 'unknown', label: 'Slot missing', tone: 'fault', reason: 'DeviceClaim slot-example does not exist.' });
+    expect(state({ ...PLANNED, delivered: { state: 'Unknown', reason: 'InventoryUnreadable', message: 'The Devices recorded at the slot could not be read.' } })).toMatchObject({ key: 'unknown', label: 'Unknown' });
+    // Even with every other condition claiming it is ready, it is not supply.
+    const claimed = { ...PLANNED, ...READY, allocationPolicy: 'Enabled', available: T('Available'), delivered: F('AwaitingDelivery') };
+    expect(state(claimed).key).toBe('awaiting-delivery');
+    expect(capacityRefusal(claimed)).toBe('disabled');
+    for (const reason of ['AwaitingDelivery', 'Arrived', 'Mismatch']) expect(state({ ...PLANNED, delivered: F(reason) }).next).not.toBe('Put up for sale');
+  });
+});

@@ -513,8 +513,9 @@ describe('Project view', () => {
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual([
       expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/), expect.stringMatching(/^Age/),
     ]);
-    // Machines and the server reserved for the project with none, ordered by Machine or server name.
-    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(7));
+    // Machines and the servers reserved for the project with none (one of them planned), ordered by Machine or server name.
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(8));
+    expect(within(table).getByText('example-plan-a02-u35').closest('tr')).toHaveTextContent('Awaiting delivery');
     expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'reserved-02', 'reserved-05', 'web-01']);
     // A Machine and its server (here on a shared offering) are one row, with the Machine's state alone.
     const web = machineRow(table, 'web-01');

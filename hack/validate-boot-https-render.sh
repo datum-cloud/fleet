@@ -21,7 +21,9 @@ assert sorted(by) == sorted([
     ("Role", windows, "fleet-boot-https-windows"),
     ("RoleBinding", windows, "fleet-boot-https-windows"),
     ("ServiceAccount", namespace, name),
+    ("ValidatingAdmissionPolicy", "", "fleet-boot-window-secrets"),
     ("ValidatingAdmissionPolicy", "", "fleet-boot-window-writer"),
+    ("ValidatingAdmissionPolicyBinding", "", "fleet-boot-window-secrets"),
     ("ValidatingAdmissionPolicyBinding", "", "fleet-boot-window-writer"),
 ]), "the render is the endpoint, its disruption budget and its window store, with no Service, NetworkPolicy, Secret or ConfigMap and no namespace but the window store\x27s: %s" % sorted(by)
 deployment = by[("Deployment", namespace, name)]["spec"]
@@ -95,12 +97,20 @@ assert [(d["kind"], d["metadata"].get("namespace", "")) for d in docs if d["kind
 binding = by[("RoleBinding", windows, "fleet-boot-https-windows")]
 assert binding["roleRef"] == {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "fleet-boot-https-windows"}, binding["roleRef"]
 assert binding["subjects"] == [{"kind": "ServiceAccount", "name": name, "namespace": namespace}], binding["subjects"]
-assert [d["metadata"]["name"] for d in docs if d["kind"] == "Namespace"] == [windows], "the bundle creates the window namespace, which holds nothing else, and the environment creates the endpoint\x27s"
+assert [d["metadata"]["name"] for d in docs if d["kind"] == "Namespace"] == [windows], "the bundle creates the window namespace and the environment creates the endpoint\x27s"
 assert not [d for d in docs if d["kind"] in ("ClusterRole", "ClusterRoleBinding")], "the endpoint holds no cluster-wide access"
 policy = by[("ValidatingAdmissionPolicy", "", "fleet-boot-window-writer")]["spec"]
 assert policy["failurePolicy"] == "Fail" and policy["matchConstraints"]["resourceRules"] == [{"apiGroups": ["boot.fleet.datumapis.com"], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE"], "resources": ["bootwindows", "bootwindows/status"]}], policy["matchConstraints"]
 assert [v["expression"] for v in policy["validations"]] == ["request.userInfo.username == \x27%s\x27" % username, "request.operation != \x27UPDATE\x27 || (has(request.subResource) && request.subResource == \x27status\x27)"], "the policy names the endpoint by username and lets a window change only through its status"
 assert username == "system:serviceaccount:%s:%s" % (namespace, pod["serviceAccountName"]), "the policy names the ServiceAccount the endpoint runs as"
 assert by[("ValidatingAdmissionPolicyBinding", "", "fleet-boot-window-writer")]["spec"] == {"policyName": "fleet-boot-window-writer", "validationActions": ["Deny"]}
-print("PASS boot window store render: the kind, the window namespace, the endpoint identity, its access to that namespace alone, and the writer policy that names the identity the endpoint runs as")
+guard = by[("ValidatingAdmissionPolicy", "", "fleet-boot-window-secrets")]["spec"]
+store = by[("Namespace", "", windows)]["metadata"].get("labels", {})
+selector = guard["matchConstraints"]["namespaceSelector"]
+assert list(selector) == ["matchLabels"] and selector["matchLabels"] and all(store.get(k) == v for k, v in selector["matchLabels"].items()), "the Secret policy selects the window namespace by a label that namespace carries: %s %s" % (selector, store)
+assert guard["failurePolicy"] == "Fail" and guard["matchConstraints"]["resourceRules"] == [{"apiGroups": [""], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE"], "resources": ["secrets"]}], guard["matchConstraints"]
+assert guard["validations"][0]["expression"] == "request.userInfo.username == \x27%s\x27" % username, "the Secret policy names the identity the endpoint runs as"
+assert len(guard["validations"]) == 2 and "boot-window-" in guard["validations"][1]["expression"] and "BootWindow" in guard["validations"][1]["expression"], "the Secret policy admits only a window\x27s Secret, owned by its window"
+assert by[("ValidatingAdmissionPolicyBinding", "", "fleet-boot-window-secrets")]["spec"] == {"policyName": "fleet-boot-window-secrets", "validationActions": ["Deny"]}
+print("PASS boot window store render: the kind, the window namespace, the endpoint identity, its access to that namespace alone, the writer policy that names the identity the endpoint runs as, and the policy that keeps every other Secret out of the window namespace")
 '

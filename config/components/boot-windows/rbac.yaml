@@ -9,9 +9,10 @@
 # The Role grants every verb the endpoint uses on every Secret in
 # fleet-boot-windows, not on named ones: a window's Secret is named after
 # its key, which is not known until the window opens, and RBAC cannot grant
-# create or list by name. That is accepted because the namespace holds
-# nothing else. Anything else put there would be readable, and deletable,
-# with the endpoint's token.
+# create or list by name. So the component's Secret policy, in policy.yaml,
+# keeps every other Secret out of the namespace: only the endpoint creates
+# or updates a Secret there, and only as a window's. The endpoint's token
+# therefore reaches the Secrets of windows and no other.
 #
 # The endpoint creates and deletes windows and writes their status; it never
 # updates a window, whose spec does not change. It creates a window's Secret,

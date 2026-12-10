@@ -37,7 +37,7 @@ func TestPhysicalBindRequiresSelectedReservation(t *testing.T) {
 	project := tenancy.Project("customer")
 	location := metal.LocalReference{Name: "west"}
 	machine := metal.Machine{Spec: metal.MachineSpec{LocationRef: location}}
-	capacity := metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "inventory", Labels: map[string]string{"pool": "west"}}, Spec: metal.MachineCapacitySpec{AllocationPolicy: "Enabled", DeviceRef: metal.LocalReference{Name: "server"}, ReservedFor: &project, LocationRef: &location}}
+	capacity := metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "inventory", Labels: map[string]string{"pool": "west"}}, Spec: metal.MachineCapacitySpec{AllocationPolicy: "Enabled", DeviceClaimRef: metal.LocalReference{Name: "server"}, DeviceRef: &metal.LocalReference{Name: "server"}, ReservedFor: &project, LocationRef: &location}}
 	offered := providerapi.MachineOffering{Spec: providerapi.MachineOfferingSpec{Capacity: providerapi.CapacityPolicy{ReservedOnly: true, MachineCapacities: providerapi.MachineSelector{Namespace: "inventory", Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "west"}}}}}}
 	check := func() bool { return physicalReservation(&offered, &capacity, &machine, "server", "customer") }
 	if !check() {

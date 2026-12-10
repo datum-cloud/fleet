@@ -222,7 +222,7 @@ func (e *env) device(name, uuid, key string) *inventory.Device {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: inventory.DeviceSpec{
 		ClaimRef:   inventory.LocalReference{Name: "claim-" + name},
 		Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uuid},
-		BMC:        &inventory.BMC{Endpoint: "https://[2001:db8::10]"},
+		BMC:        &inventory.BMC{Endpoint: "https://192.0.2.10:443"},
 		Interfaces: []inventory.Interface{{Name: "primary", MACAddress: macFor(name)}},
 	}}
 	if err := e.admin.Create(e.ctx, device); err != nil {
@@ -460,7 +460,7 @@ func (e *env) result(device string, phase ops.Phase, evidence string) error {
 func (e *env) allocation(device *inventory.Device, name, phase string, configure ...func(*metal.MachineAllocationSpec)) *metal.MachineAllocation {
 	e.t.Helper()
 	capacityName := "capacity-" + name
-	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: capacityName, Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: capacityName, Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	if err := e.admin.Create(e.ctx, capacity); err != nil && !apierrors.IsAlreadyExists(err) {
 		e.t.Fatal(err)
 	}

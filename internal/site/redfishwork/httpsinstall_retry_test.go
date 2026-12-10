@@ -127,9 +127,16 @@ func TestHTTPSInstallACallNeverAnsweredIsNeverDone(t *testing.T) {
 			if tc.call == awayOwnedClose {
 				// An allocation's install is not done until its window is
 				// closed, so the worker keeps asking until the operation
-				// ends. The run is stopped here as its deadline would.
-				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+				// ends. The run is stopped as its deadline would, once the
+				// close was asked for again: a deadline on the clock can
+				// pass before a slow run reaches the close at all.
+				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
+				r.endpoint.onAway = func(call string, asked int) {
+					if call == awayOwnedClose && asked == 3 {
+						cancel()
+					}
+				}
 				result, _ = r.runWith(ctx)
 			} else {
 				result, evidence = r.run(t)

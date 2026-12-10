@@ -141,6 +141,15 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	}
 	record, err := h.Allocator.Allocate(ctx, allocate)
 	if errors.Is(err, allocation.ErrInsufficientCapacity) {
+		// A more specific reason when the project's reservation is on a
+		// server not yet delivered or on sale. It only explains the wait.
+		waiting, waitErr := h.Allocator.AwaitingDelivery(ctx, allocate)
+		if waitErr != nil {
+			return manager.Outcome{RetryError: waitErr}
+		}
+		if waiting {
+			return h.pending(ctx, &claim, fleetv1.ReasonAwaitingDelivery, fmt.Sprintf("A server reserved for this project in Location %q has not been delivered or is not yet available.", claim.Spec.LocationRef.Name), nil)
+		}
 		return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("No matching server is currently available in Location %q.", claim.Spec.LocationRef.Name), nil)
 	}
 	if errors.Is(err, allocation.ErrCustodyLost) {
@@ -229,6 +238,22 @@ type acceptedRequest struct {
 func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*acceptedRequest, manager.Outcome) {
 	class := &fleetv1.MachineClass{}
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineClassRef.Name}, class); err != nil {
+		if apierrors.IsNotFound(err) && acceptedBefore(claim) {
+			// The publisher prunes the class once the project's last grant
+			// is withdrawn, as when its last reservation is cleared. A
+			// Machine already accepted under the class then says access is
+			// not granted, as it does before the prune, rather than that
+			// the class is pending. A Machine never accepted under it keeps
+			// MachineClassPending, so naming a class the project does not
+			// have reveals nothing about the provider's offerings.
+			withdrawn, readErr := h.withdrawn(ctx, claim.Spec.MachineClassRef.Name)
+			if readErr != nil {
+				return nil, manager.Outcome{RetryError: readErr}
+			}
+			if withdrawn {
+				return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment or reservation gives this project MachineClass %q any longer.", claim.Spec.MachineClassRef.Name))
+			}
+		}
 		return nil, h.dependency(ctx, claim, "MachineClassPending", err)
 	}
 	local := &fleetv1.MachineProfile{}
@@ -294,6 +319,47 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 		return nil, h.pending(ctx, claim, "PublicationPending", "The class does not yet list this profile for the current offering.", nil)
 	}
 	return &acceptedRequest{class: class, offering: offered, profile: profile}, manager.Outcome{}
+}
+
+// acceptedBefore reports whether an earlier pass accepted the Machine under
+// its class: the allocation finalizer, which this handler adds only after
+// acquire passes, and a Bound reason written only after that, or the
+// AccessNotGranted this check itself reported. Without both, a missing class
+// is pending.
+func acceptedBefore(claim *fleetv1.Machine) bool {
+	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
+		return false
+	}
+	bound := apiMeta.FindStatusCondition(claim.Status.Conditions, "Bound")
+	if bound == nil || bound.Status != metav1.ConditionFalse {
+		return false
+	}
+	switch bound.Reason {
+	case fleetv1.ReasonAwaitingDelivery, "InsufficientCapacity", "AccessNotGranted":
+		return true
+	}
+	return false
+}
+
+// withdrawn reports whether the provider still offers the offering a
+// published class of this name would come from, and gives this project
+// nothing through it now. The publisher names each class for its offering.
+func (h Handler) withdrawn(ctx context.Context, name string) (bool, error) {
+	offered := &providerv1.MachineOffering{}
+	if err := h.Provider.Get(ctx, client.ObjectKey{Name: name}, offered); apierrors.IsNotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var assignments providerv1.MachineOfferingAssignmentList
+	if err := h.Provider.List(ctx, &assignments); err != nil {
+		return false, err
+	}
+	reserved, err := offering.Reserved(ctx, h.Provider, offered, h.Project.RouteName)
+	if err != nil {
+		return false, err
+	}
+	return offering.For(offered, assignments.Items, h.Project.RouteName, reserved).Empty(), nil
 }
 
 // publishedPair reports whether the class status is the publisher's summary

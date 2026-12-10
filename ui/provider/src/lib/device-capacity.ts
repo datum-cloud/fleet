@@ -117,6 +117,8 @@ export function registrationSteps(device: Device, listed: Device[] = []): Regist
 export interface DeviceCapacityRead {
   /** Capacities in the inventory namespace, by Device name, with their bound Machine. Undefined until read. */
   byDevice?: Map<string, MachineCapacity[]>;
+  /** Planned capacities in the inventory namespace, by their slot (DeviceClaim) name. Undefined until read. */
+  bySlot?: Map<string, MachineCapacity>;
   offerings?: MachineOffering[];
   error?: ApiError | null;
   offeringsError?: ApiError | null;
@@ -130,6 +132,16 @@ export function capacitiesByDevice(capacities: MachineCapacity[], allocations?: 
   for (const capacity of capacities) {
     if (capacity.namespace !== INVENTORY_NAMESPACE || !capacity.device) continue;
     index.set(capacity.device, [...(index.get(capacity.device) ?? []), withBinding(capacity, allocations)]);
+  }
+  return index;
+}
+
+/** Planned capacity in the inventory namespace by its slot: a Device recorded there is its candidate, not unregistered. */
+export function plannedBySlot(capacities: MachineCapacity[]): Map<string, MachineCapacity> {
+  const index = new Map<string, MachineCapacity>();
+  for (const capacity of capacities) {
+    if (capacity.namespace !== INVENTORY_NAMESPACE || !capacity.planned || !capacity.deviceClaim || index.has(capacity.deviceClaim)) continue;
+    index.set(capacity.deviceClaim, capacity);
   }
   return index;
 }
@@ -165,8 +177,10 @@ export function useDeviceCapacity(enabled: boolean): DeviceCapacityRead {
   const data = capacities.data;
   const bindings = allocations.data;
   const byDevice = useMemo(() => data && capacitiesByDevice(data, bindings), [data, bindings]);
+  const bySlot = useMemo(() => data && plannedBySlot(data), [data]);
   return {
     byDevice,
+    bySlot,
     offerings: offerings.data,
     error: capacities.error,
     offeringsError: offerings.error,
@@ -197,8 +211,11 @@ export function sameModelAsServer(device: Device, listed: Device[]): boolean {
 
 const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet qualifies a server and checks its health through its management controller.' };
 
-export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'error' | 'pending'>, listed: Device[] = [], context: CapacityStateContext = {}): DeviceUsage | undefined {
+export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'bySlot' | 'error' | 'pending'>, listed: Device[] = [], context: CapacityStateContext = {}): DeviceUsage | undefined {
   const capacities = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name) ?? [] : [];
+  // A Device at a planned capacity's slot is that capacity's arrival, attached from the Servers page, never registered on its own.
+  const planned = !capacities.length && device.metadata.namespace === INVENTORY_NAMESPACE ? read.bySlot?.get(device.spec.claimRef?.name ?? '') : undefined;
+  if (planned && !read.error) return { kind: 'capacity', capacity: planned, usage: capacityUsage(planned, context) };
   // A Device of a server's model without a management controller recorded is a server that cannot be registered yet.
   const noBmc = !isServer(device, capacities.length > 0) && sameModelAsServer(device, listed);
   if (!isServer(device, capacities.length > 0) && !noBmc) return undefined;

@@ -459,8 +459,33 @@ func (i *installs) refuseOtherImage(w http.ResponseWriter, from netip.Addr, foun
 	}
 	w.Header().Set("Connection", "close")
 	http.Error(w, "this endpoint process does not hold the window's boot image", http.StatusServiceUnavailable)
+	kind := GenerationInstaller
+	if found.Kind == WindowKindBurnIn {
+		kind = GenerationBurnInImage
+	}
+	i.options.Event(map[string]string{"event": EventGenerationNotHeld, "window": found.Key, "device": found.Device, "source": from.String(),
+		"kind": kind, "named": found.ImageDigest, "outcome": GenerationRefused})
 	return Delivery{Route: RouteOther, Source: from.String()}, true
 }
+
+// EventGenerationNotHeld is the event of a request for a window that names
+// a boot file this process does not hold: a loader, an installer or a
+// burn-in image of a generation its image does not carry. The event's kind
+// is which, named is the digest the window names, and outcome is what the
+// process did: it served its own loader in place of the named one, and
+// served says which, or it refused the request with 503. One event is
+// written for each such request, so a loader or a script that asks again
+// writes one for every try.
+const (
+	EventGenerationNotHeld = "generation-not-held"
+
+	GenerationLoader      = "loader"
+	GenerationInstaller   = "installer"
+	GenerationBurnInImage = "burn-in-image"
+
+	GenerationOwnLoaderServed = "own-loader-served"
+	GenerationRefused         = "refused"
+)
 
 // storeFailed answers a request the store could not serve. It says nothing
 // about the window, so the caller must not read it as one that is gone.
@@ -1088,6 +1113,10 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 	if complete {
 		i.delivered(ctx, found, func(served *Served) { served.Loader, served.LoaderDigest = true, digest })
 	}
+	if digest != found.LoaderDigest {
+		i.options.Event(map[string]string{"event": EventGenerationNotHeld, "window": found.Key, "device": found.Device, "source": from.String(),
+			"kind": GenerationLoader, "named": found.LoaderDigest, "outcome": GenerationOwnLoaderServed, "served": digest})
+	}
 	return Delivery{Route: RouteWindowLoader, Source: from.String(), Bytes: int64(n), Complete: complete}, true
 }
 
@@ -1221,6 +1250,11 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 		// the snapshot the write was made against, or from a read made after
 		// the request arrived, never from one made before, which may be
 		// stale: the answer is then 410, not 404.
+		//
+		// Serving it again writes nothing, so no compare-and-swap shows that
+		// the snapshot was the newest: another process may have taken the
+		// installer's first status since. It is served again only on a read
+		// made after the request arrived.
 		var open, spent, taken, again bool
 		decide := func(w *Window) bool {
 			open = w.BootSHA256 == found.BootSHA256 && w.FetchOpen(now)
@@ -1232,7 +1266,7 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 			}
 			return taken
 		}
-		_, err := i.settle(ctx, arrived, found.Key, decide, func() bool { return !taken && !again })
+		_, err := i.settle(ctx, arrived, found.Key, decide, func() bool { return !taken })
 		if err != nil && !errors.Is(err, ErrStoreNotFound) && ctx.Err() == nil {
 			// The write that takes the config may have landed with its answer
 			// lost. A read made now shows whether it did: a config that is

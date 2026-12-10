@@ -55,6 +55,16 @@ export function fittingProfiles(profiles: Pick<MachineProfile, 'name' | 'spec'>[
 }
 
 /**
+ * The profiles a server can be sold as: the ones its observed hardware fits,
+ * or, for a planned server with none observed, the machine type staff expect
+ * it to provide, when that profile exists.
+ */
+export function capacityProfiles(capacity: Pick<MachineCapacity, 'hardware' | 'planned' | 'expectedProfile'>, profiles: Pick<MachineProfile, 'name' | 'spec'>[]): string[] {
+  if (capacity.planned) return capacity.expectedProfile && profiles.some((profile) => profile.name === capacity.expectedProfile) ? [capacity.expectedProfile] : [];
+  return fittingProfiles(profiles, capacity.hardware);
+}
+
+/**
  * A new reserved-only offering for one pool. Everything else is what the
  * Create offering dialog starts with: power control on, no console, no
  * custom profiles, no display name, so staff and customers read the same
@@ -91,17 +101,18 @@ export type ReservedOfferingStep =
  * ready as it is.
  */
 export function reservedOfferingStep(
-  capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels' | 'hardware'>,
+  capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels' | 'hardware' | 'planned' | 'expectedProfile'>,
   offerings: MachineOffering[] | undefined,
   profiles: Pick<MachineProfile, 'name' | 'spec'>[] | undefined
 ): ReservedOfferingStep {
   if (!offerings || !profiles) return { kind: 'unknown' };
   if (!capacity.pool || !capacity.namespace) return { kind: 'blocked', reason: 'The server has no pool, so no offering can sell it.' };
   const covering = offerings.filter((o) => o.reservedOnly && inOfferingPool(capacity, o)).sort((a, b) => a.name.localeCompare(b.name));
-  const fitting = fittingProfiles(profiles, capacity.hardware);
+  const fitting = capacityProfiles(capacity, profiles);
   const ready = covering.find((o) => o.customProfiles || o.allowedProfiles.some((name) => fitting.includes(name)));
   if (ready) return { kind: 'ready', offering: ready };
-  if (!capacity.hardware) return { kind: 'blocked', reason: "Fleet has not read this server's hardware, so no profile can be matched to it." };
+  if (capacity.planned && !fitting.length) return { kind: 'blocked', reason: 'Its expected machine type is not a provider profile.', profiles: true };
+  if (!capacity.planned && !capacity.hardware) return { kind: 'blocked', reason: "Fleet has not read this server's hardware, so no profile can be matched to it." };
   if (!fitting.length) return { kind: 'blocked', reason: 'The server fits no profile, so no Machine could use it.', profiles: true };
   if (covering.length) return { kind: 'add-profiles', offering: covering[0], profiles: fitting };
   const name = reservedOfferingName(capacity.pool, capacity.namespace, (candidate) => offerings.some((o) => o.name === candidate));
@@ -121,7 +132,7 @@ export function stepOffering(step: ReservedOfferingStep): string | undefined {
  * offering with a profile it fits, is enough.
  */
 export function reservationFix(
-  capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels' | 'hardware' | 'reservedFor' | 'reservedForRef'>,
+  capacity: Pick<MachineCapacity, 'namespace' | 'pool' | 'labels' | 'hardware' | 'planned' | 'expectedProfile' | 'reservedFor' | 'reservedForRef'>,
   project: string,
   offerings: MachineOffering[] | undefined,
   assignments: OfferingAssignment[] | undefined,

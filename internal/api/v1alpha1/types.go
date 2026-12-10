@@ -205,10 +205,25 @@ type HardwareInterface struct {
 	Speed string `json:"speed,omitempty"`
 }
 type MachineCapacitySpec struct {
-	HTTPSInstall      *HTTPSInstallTarget `json:"httpsInstall,omitempty"`
-	DeviceRef         LocalReference      `json:"deviceRef"`
-	AllocationPolicy  string              `json:"allocationPolicy"`
-	CleaningPolicyRef LocalReference      `json:"cleaningPolicyRef"`
+	HTTPSInstall *HTTPSInstallTarget `json:"httpsInstall,omitempty"`
+	// DeviceClaimRef names the DeviceClaim, the planned rack slot, the
+	// capacity belongs to. It is required and immutable, and the capacity
+	// name is derived from it, so a slot has at most one capacity.
+	DeviceClaimRef LocalReference `json:"deviceClaimRef"`
+	// DeviceRef names the Device attached to the slot. Unset means the
+	// capacity is planned: it is not a real machine, is never available
+	// supply and can never be Enabled. It is set once and then can be neither
+	// changed nor cleared. Read it through HasDevice and DeviceName.
+	DeviceRef *LocalReference `json:"deviceRef,omitempty"`
+	// ExpectedMachineProfileRef is the MachineProfile staff expect the
+	// slot's machine to satisfy. It is a declaration, not evidence, and is
+	// required while no Device is attached.
+	ExpectedMachineProfileRef *LocalReference `json:"expectedMachineProfileRef,omitempty"`
+	// ExpectedDelivery is the date, YYYY-MM-DD, staff expect the machine to
+	// arrive. It is staff information only and is never shown to a consumer.
+	ExpectedDelivery  string         `json:"expectedDelivery,omitempty"`
+	AllocationPolicy  string         `json:"allocationPolicy"`
+	CleaningPolicyRef LocalReference `json:"cleaningPolicyRef"`
 	// ReclaimPolicy is the asset's disposal policy, separate from consumer
 	// release. Retain is the only value.
 	ReclaimPolicy string `json:"reclaimPolicy"`
@@ -249,6 +264,52 @@ const (
 func (s MachineCapacitySpec) ReclaimsOnReservationRelease() bool {
 	return s.ReservationReleasePolicy == ReservationReleaseReclaim
 }
+
+// HasDevice reports whether a Device is attached. Capacity without one is
+// planned and is never treated as a real machine: it is never a candidate,
+// never supply, never Prepared, Healthy or Available, never bound and never
+// the subject of custody or a hardware operation.
+func (s MachineCapacitySpec) HasDevice() bool {
+	return s.DeviceRef != nil && s.DeviceRef.Name != ""
+}
+
+// DeviceName is the attached Device's name, or empty for planned capacity.
+// Callers check HasDevice first; an empty name is never read.
+func (s MachineCapacitySpec) DeviceName() string {
+	if !s.HasDevice() {
+		return ""
+	}
+	return s.DeviceRef.Name
+}
+
+// ConditionDelivered says whether the slot's machine has arrived and been
+// attached. The capacity projector writes it from the DeviceClaim, the Devices
+// recorded at it and the capacity's spec. It is staff information: nothing
+// reads it to decide allocation, supply or what a consumer is told.
+const ConditionDelivered = "Delivered"
+
+// Delivered reasons. ReasonAwaitingDelivery is also the reason a Machine
+// gives while its project's reservation for the requested machine type and
+// Location is on capacity that is not yet on sale.
+const (
+	// ReasonAwaitingDelivery: no identified, non-Retired Device is recorded
+	// at the slot.
+	ReasonAwaitingDelivery = "AwaitingDelivery"
+	// ReasonArrived: exactly one identified, non-Retired Device is recorded at
+	// the slot and it is the model the slot expects. It is not attached.
+	ReasonArrived = "Arrived"
+	// ReasonMismatch: the Device at the slot is not the expected model, or
+	// more than one candidate Device is recorded there.
+	ReasonMismatch = "Mismatch"
+	// ReasonAttached: a Device is attached to the capacity.
+	ReasonAttached = "Attached"
+	// ReasonDeviceClaimMissing: the slot's DeviceClaim does not exist, so
+	// delivery is Unknown.
+	ReasonDeviceClaimMissing = "DeviceClaimMissing"
+	// ReasonInventoryUnreadable: the DeviceClaim or the Devices could not be
+	// read, so delivery is Unknown.
+	ReasonInventoryUnreadable = "InventoryUnreadable"
+)
 
 type MachineCapacityStatus struct {
 	Hardware   Hardware           `json:"hardware,omitempty"`

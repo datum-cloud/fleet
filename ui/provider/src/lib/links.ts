@@ -22,6 +22,8 @@ export const capacityHref = (base: string, pool?: string) => (pool ? `${base}?po
  */
 export const deviceServerKey = (namespace: string, name: string) => `device:${namespace}/${name}`;
 export const capacityServerKey = (namespace: string, name: string) => `capacity:${namespace}/${name}`;
+/** A planned slot with no capacity, by its DeviceClaim. */
+export const slotServerKey = (namespace: string, name: string) => `slot:${namespace}/${name}`;
 
 /** The Servers page narrowed to one server, by its key (deviceServerKey or capacityServerKey). */
 export const serverHref = (base: string, key: string) => `${base}?server=${encodeURIComponent(key)}`;

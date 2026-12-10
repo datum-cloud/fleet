@@ -23,13 +23,27 @@ caller-preserving allocation admission, replayable Milo event adapters, and
 production provider integration are not implemented.
 Inert [inventory-backed capacity registration](inventory-capacity-registration.md)
 now has a stateless caller-preserving admission service that checks live
-Devices, one capacity per Device through a Device-derived name, a Device
+Devices, one capacity per slot through a DeviceClaim-derived name, a Device
 lifecycle (`Active`, `Decommissioning`, terminal `Retired`), an opt-in Device
 deletion protection component that admits deletes only for Retired Devices or
 a deleting namespace, and a session-fenced default-namespace Device picker. It admits only Disabled/Retain records with cleaning explicitly
-unconfigured, and governs only capacity that carries the registration marker;
-synthetic, hand-made and legacy capacity and all capacity status writes are not
-routed to it. Deployment trust inputs and live Milo acceptance remain required.
+unconfigured, and governs every capacity write, status writes included; roots
+that create capacity without registration do not install it. Deployment trust
+inputs and live Milo acceptance remain required. Capacity named for its Device
+by earlier releases is removed before upgrading and registered again after;
+see [Upgrading from Device-named capacity](inventory-capacity-registration.md#upgrading-from-device-named-capacity).
+
+[Planned capacity](../enhancements/planned-capacity/README.md) is
+**implemented**. Staff register capacity for a rack slot before its server
+arrives, with no Device and an expected machine profile, and reserve it for a
+project. The reserved-only offering is published to that project, whose
+Machines are accepted, claim quota and wait with reason `AwaitingDelivery`,
+unbound. The capacity projector reports the slot's `Delivered` condition from
+the Devices recorded at its DeviceClaim. Staff attach the Device once, through
+the registration webhook, and enable the capacity as before; a waiting Machine
+then binds it. A DeviceClaim that capacity names cannot be deleted. The
+[enhancement](../enhancements/planned-capacity/README.md#implementation-history)
+lists what is not yet done.
 
 [Device custody and operations](device-custody.md) is **implemented** through
 Increment C, the cutover. Every mode allocates, installs and releases on
@@ -138,8 +152,10 @@ The implemented alpha surface follows the current machine-allocation proposal:
 
 - consumer projects create `Machine` objects with required
   `machineClassRef`, `machineProfileRef`, and `locationRef` names;
-- provider projects publish `MachineCapacity` objects whose immutable
-  `deviceRef` names the separately owned physical inventory record;
+- provider projects publish `MachineCapacity` objects named for their
+  DeviceClaim, the rack slot, whose `deviceRef`, set at registration or once
+  by a later attach and then immutable, names the separately owned physical
+  inventory record;
 - Fleet owns `MachineAllocation` records in the provider project. Each is named
   `alloc-` and 16 hex characters of the SHA-256 of the consumer UID and
   the Machine UID, its spec is immutable, and `Released` is terminal; and
@@ -736,8 +752,9 @@ Records carry no attribution fields: resource audit logs record who changed a
 record and `metadata.creationTimestamp` records when it was created. CEL requires
 a Device serial or system UUID, or the explicit `identity.unidentified` marker
 with a reason and neither, and keeps a Device's `claimRef` and identity immutable,
-rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint that is an
-`https` host and optional port, with no credentials, path, query, or fragment. Device status has one writer, read-only
+rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint of the
+form `https://IPv4:port`, the one BMC discovery contacts, with no credentials,
+path, query, or fragment. Device status has one writer, read-only
 [BMC discovery](../operations/bmc-discovery.md); every other kind's status is
 reserved and has no writer.
 No metal role grants inventory access.
@@ -828,7 +845,9 @@ link check needs ripgrep and fails without it.
 A pull request also builds every published image without pushing it. Images
 and the Kustomize bundle are published only from `main` and from release tags;
 the [published artifacts](../../config/README.md#published-artifacts) section
-lists their tags.
+lists their tags. A release tag publishes only when its commit is on `main`:
+the publish workflows check this first and fail without publishing anything
+otherwise.
 
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
@@ -853,7 +872,7 @@ runtime_token_file=$(mktemp)
 chmod 600 "$runtime_token_file"
 openssl rand -hex 32 >"$runtime_token_file"
 cat >"$state_dir/enrollment.json" <<'JSON'
-{"default/server-example-001": {"bmcEndpoint": "https://[2001:db8::31]", "systemUUID": "00000000-0000-4000-8000-000000000031", "bootMACAddress": "02:00:00:00:00:31", "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131", "disks": ["disk-0"]}}
+{"default/server-example-001": {"bmcEndpoint": "https://192.0.2.31:443", "systemUUID": "00000000-0000-4000-8000-000000000031", "bootMACAddress": "02:00:00:00:00:31", "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131", "disks": ["disk-0"]}}
 JSON
 go run ./cmd/fleet-simulator \
   --runtime-token-file="$runtime_token_file" \

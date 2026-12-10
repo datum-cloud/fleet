@@ -81,7 +81,7 @@ boot over IPv4 on the boot NIC's MAC, the worker prepares the firmware:
 | `install-http-boot-enable` | Only when the setting is off and not already pending. One PATCH of that one attribute to the `@Redfish.Settings` object, with `If-Match` from the read and `@Redfish.SettingsApplyTime` `OnReset` when the BMC offers it. The answer is read back as pending or current |
 | `install-power-off` | Only when the server is on, as in [Preparing the server](#preparing-the-server): `GracefulShutdown` with its 2-minute wait, then `ForceOff` |
 | `install-firmware-power-on` | Reads the boot settings, and only while the server is off with no boot override and the settings the plan read, sends `Reset On`. No override is armed, so firmware runs a normal power-on self test |
-| `install-firmware-power-off` | At the first poll, every 5 seconds for up to 10 minutes, where nothing is pending for the setting and it reads enabled, the HTTP boot option is listed and the BMC no longer reports its boot certificates out of sync (`CertificateDataIncomplete`): `ForceOff`, read back for up to 30 seconds |
+| `install-firmware-power-off` | At the first poll, every 5 seconds for up to 10 minutes, where nothing is pending for the setting and it reads enabled, the HTTP boot option is listed and the BMC no longer reports its boot certificates out of sync (`CertificateDataIncomplete`): reads the boot override, and only while its enabled state and target are the plan's sends `ForceOff`, read back for up to 30 seconds |
 
 **Why a normal power on.** On one CX171-S4056, a boot into firmware setup
 consumed the one-time override and applied nothing: for 10 minutes the
@@ -158,8 +158,8 @@ apply the setting, and off again, before the install`. A failure message
 names the same changes. The step names stay in the journal; the evidence
 lists only the install's steps.
 
-The firmware steps take up to 17 minutes 35 seconds at their bound for a
-server that is off with the root enrolled, and 25 minutes 30 seconds for one
+The firmware steps take up to 18 minutes 5 seconds at their bound for a
+server that is off with the root enrolled, and 26 minutes for one
 that is on with no root, counting preparing the server. The worker refuses,
 before it sends anything, an operation whose deadline does not leave that
 and the 10 minutes of fetch window when it starts: at most about 36 of the
@@ -179,6 +179,28 @@ powers it on again only if the boot options and the BIOS still show it
 needs to. A resumed worker reads the boot settings again before its first
 power change, and stops, sending nothing, if they are not the ones the plan
 read, as when a person has booted the server into firmware setup.
+
+**A server with a person's setup override is left on.** The plan journals
+the boot override's enabled state and target, and Fleet arms none during the
+preparation. Before every forced power off, the one after the setting
+applies and the failure's undo, the worker reads them again and sends
+nothing if either differs from the plan's, as a one-time `BiosSetup` boot a
+person armed and the BMC still reports makes them. That holds for a resumed
+worker that finds the power on already journaled, and for one that never
+stopped. The failure says the server reads on with a boot override Fleet did
+not arm and was left on. A change to the override mode or the HTTP boot URI
+state alone is not counted as a person's.
+
+Only an override that still reads as set is detected. A BMC that resets a
+one-time override to `Disabled` and `None` once the boot used it, and a
+person who enters setup with a key press, leave nothing to read, so the
+worker forces that server off as before. The read narrows the window before
+`ForceOff` to one BMC request, and does not close it: a person who arms
+setup after the read is still forced off.
+
+A plan journaled by an earlier build records no override. A worker resuming
+it counts the override as its own only while it reads `Disabled` with target
+`None` or none, the cleared override its power on required.
 
 ### Preparing the server
 
@@ -387,8 +409,10 @@ it off. Only a passed deadline runs it.
 **The undo cannot tell who powered the server on.** Once the worker has
 powered the server off after the setting applied, a person may power it on
 again. If a later read or step then fails, the undo reads the server on and
-forces it off. The message says the server read on after the worker had
-powered it off and may have been powered on by a person.
+forces it off, unless the boot override reads set where the plan journaled
+none, as a person's unused setup boot leaves it. The message says the
+server read on after the worker had powered it off and may have been powered
+on by a person.
 
 A resumed worker that finds the power on journaled but not shown sent counts
 it sent only while the server reads on with the boot settings the plan read.
@@ -805,10 +829,12 @@ open window.
   first report.
 - The component `config/components/boot-windows`, which `config/boot-https`
   includes: the CRD, the window namespace, the `fleet-boot-https`
-  ServiceAccount, a Role and RoleBinding in the window namespace, and an
+  ServiceAccount, a Role and RoleBinding in the window namespace, an
   admission policy that refuses a create or an update of a window, or of
   its status, from any other username, and refuses every update of a window
-  that is not an update of its status.
+  that is not an update of its status, and an admission policy that refuses
+  every Secret in the window namespace that is not a window's, written by
+  the endpoint.
 
 The endpoint has no other store. Its unit tests and the worker's use a store
 in memory with the same rules; the binary does not.
@@ -830,12 +856,14 @@ second delay is a default and not a measurement.
 
 Windows and their Secrets live in one namespace kept for them,
 `fleet-boot-windows` in the component, which also creates it. It is not the
-namespace that holds the endpoint's serving certificate and tokens, and it
-must hold nothing else: the endpoint's Role grants every verb it lists on
-every Secret in that namespace, because RBAC cannot limit a create or a list
-by name. The endpoint is told the namespace by `-windows-namespace`. An
-environment that moves it patches the variable, the Namespace, the Role and
-the RoleBinding together.
+namespace that holds the endpoint's serving certificate and tokens. The
+endpoint's Role grants every verb it lists on every Secret in that
+namespace, because RBAC cannot limit a create or a list by name, so an
+admission policy keeps every other Secret out of it; see
+[Secrets in the window namespace](#secrets-in-the-window-namespace). The
+endpoint is told the namespace by `-windows-namespace`. An environment that
+moves it patches the variable, the Namespace, the Role and the RoleBinding
+together, and keeps the Namespace's label.
 
 The ServiceAccount stays in the endpoint's namespace. Its Role and
 RoleBinding are in the window namespace and nowhere else, so the endpoint's
@@ -852,14 +880,14 @@ The environment creates both namespaces. An overlay must not set one
 namespace for the whole component, which would put the windows' Secrets
 beside the endpoint's own.
 
-The admission policy leaves deletion to RBAC, so garbage collection and
+The window policy leaves deletion to RBAC, so garbage collection and
 namespace cleanup are not blocked. For the same reason it lets through an
 update of a window that is already being deleted when the update changes
 none of its spec, status, labels or annotations: that is how the garbage
-collector removes the finalizer of a foreground or orphan delete. The
-policy names the ServiceAccount's namespace literally, so an overlay that
-moves the ServiceAccount must change the policy too. It does not name the
-window namespace.
+collector removes the finalizer of a foreground or orphan delete. Both
+policies name the ServiceAccount's namespace literally, so an overlay that
+moves the ServiceAccount must change both. Neither names the window
+namespace.
 
 The policy also refuses every update of a window that is not an update of
 its status, from every caller, the endpoint included. So a label, an
@@ -868,6 +896,36 @@ The store depends on this: it reads the order two windows were created in
 from their resourceVersions, and a window that has no status must still
 have the resourceVersion its create returned. To hold a window's delete
 open with a finalizer, set it in the create.
+
+#### Secrets in the window namespace
+
+The endpoint's API credential can read, change and delete every Secret in
+the window namespace, so a second admission policy admits no Secret there
+but a window's. It applies to every namespace that carries the label
+`boot.fleet.datumapis.com/window-store: "true"`, which the component's
+Namespace does. In such a namespace a Secret is created or updated only:
+
+- by the endpoint's username: every other caller is refused, a cluster
+  administrator included; and
+- as the Secret the store writes for a window: of type `Opaque`, named
+  `boot-window-` and a window key, annotated with the SHA-256 of the
+  window's boot secret, and owned by the `BootWindow` of that key and by
+  nothing else.
+
+So the credential reaches the plaintext of windows and no other Secret. A
+Secret put in the namespace before the policy was applied stays readable
+with the credential until it is removed; the policy refuses its next
+update. An environment that removes the label from the Namespace removes
+the guard.
+
+The policy leaves deletion to RBAC: the endpoint deletes a Secret with its
+window, and garbage collection and namespace cleanup delete under their own
+identities. It lets through an update of a Secret that is already being
+deleted when the update changes none of its type, data, labels,
+annotations or owner, which is how the garbage collector ends a foreground
+delete. It does not let the garbage collector take a Secret from its
+window, so a window deleted with the orphan propagation policy stays in
+deletion until its Secret is deleted.
 
 #### The window object
 
@@ -997,15 +1055,18 @@ request and may be a moment behind another process's write.
   that adds the window after the delete does not bring it back, so a
   window that gave way at its open never holds a Device or a slot again.
 - A process serves a request from what it holds, and never refuses one
-  from it. Before a route answers 404 or 410, or refuses in any way other
-  than 503, it decides again from a read of every window that the process
-  started after the request arrived. That covers a process that holds no
+  from it. The one answer it does not give from what it holds is a config
+  served a second time, which waits for the same read. Before a route
+  answers 404 or 410, or refuses in any way other than 503, it decides
+  again from a read of every window that the process started after the
+  request arrived. That covers a process that holds no
   window for a key, a boot secret, a capability, a Device or a MAC, and one
   that holds the window in an older state: not yet pinned, its config not
   yet taken, its installer's last status or the disk boot not yet recorded.
   So a booting server is never told 404 or 410 because the process that
   answered had not yet heard what another process wrote, and a config
-  another process already served is answered 410, not 404.
+  whose installer already posted a status to another process is answered
+  410, not 404.
 - A read made before the request arrived never backs a refusal, however
   recent it is. Requests that arrive together share a read: one read runs
   at a time, and a request that arrives while it runs waits for the next
@@ -1088,7 +1149,9 @@ request and may be a moment behind another process's write.
   or by a read made after the request arrived, never by a read made before
   either. It is spent once the installer or the burn-in image has posted a
   status. Until then the holder of the capability at the pinned address is
-  served it again.
+  served it again, and only on a read made after the request arrived: a
+  process that has not yet seen the first status must not hand the config
+  out again from what it holds.
 
 A window records the digests of the loader and of the boot image it was
 opened for. A process serves the window those files and no others: its
@@ -1446,6 +1509,12 @@ flight only when one of these happens:
   changed. Such a build carries nothing, and its loader is not served to
   a window of the earlier scope; see
   [the boot files of earlier builds](#the-boot-files-of-earlier-builds).
+- **A new generation history.** The publish started a new history, which
+  the first publish with build records did. Such a build carries nothing.
+  Its endpoint still answers a window's loader fetch, and fails only a
+  window whose installer or burn-in image is not the new build's own,
+  once the earlier replicas are gone; see
+  [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 - **A rollback past the window's build.** An older image does not hold a
   newer build's files.
 - **A replica that is lost, not stopped.** A node that dies, or a replica
@@ -1471,6 +1540,40 @@ operation fails when the 20 minute fetch window ends, with `the fetch
 window ended with no installer running`. Nothing was written to the disk.
 Create the installation or commission again.
 
+#### A replica without a window's boot files
+
+A replica writes one `generation-not-held` event to its log each time it
+answers a `GET` for a window's loader with its own loader in place of the
+one the window names, and each time it refuses the script, the kernel, the
+initrd or the config of a window whose installer or burn-in image it does
+not hold. A `HEAD` for the loader writes none, and neither does a loader
+request for another boot root or address:
+
+```json
+{"event":"generation-not-held","window":"<key>","device":"<namespace>/<name>","source":"203.0.113.20","kind":"loader","named":"sha256:<hex>","outcome":"own-loader-served","served":"sha256:<hex>"}
+{"event":"generation-not-held","window":"<key>","device":"<namespace>/<name>","source":"203.0.113.20","kind":"installer","named":"sha256:<hex>","outcome":"refused"}
+```
+
+- `kind` is `loader`, `installer` or `burn-in-image`, and `named` is the
+  digest the window names.
+- `outcome` is `own-loader-served` when the replica answered the window's
+  loader address with its own loader, and `served` is then that loader's
+  digest. It is `refused` when the replica answered 503 for the script,
+  the kernel, the initrd or the config.
+
+`own-loader-served` reports no failure. Every loader of one boot root and
+address can run any window, so the server boots from the loader it was
+given.
+
+A few `refused` events during a rollout are expected: the server asks
+again and reaches a replica that holds the files. Compare `named` with the
+`installersHeld` and `burnInsHeld` of each replica's `serving` event. When
+no replica lists the digest, the window's server cannot boot, and the
+operation ends as the first three cases of
+[what can still fail an install](#what-can-still-fail-an-install)
+describe. The event is only in the log. The endpoint exposes no metrics
+and writes no Kubernetes Events.
+
 #### The boot files of earlier builds
 
 The image keeps its own build's files where they always were: `ipxe.efi`,
@@ -1494,6 +1597,10 @@ scope <sha256 of root.pem> <boot address>
 sha256:<loader> sha256:<installer> sha256:<burn-in image>
 sha256:<loader> sha256:<installer> sha256:<burn-in image>
 ```
+
+A build carries earlier generations only from an image whose build record
+it verified; see
+[the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 
 A file that did not change between two builds is in the image once. Most
 builds change no boot file and add no generation: only a build whose
@@ -1630,6 +1737,7 @@ site image with them, and publishes one bundle that names both images:
 | `hack/boot-https/publish-inputs` | Picks the boot root and boot address of the publish line, `main` or release tags, and fails the run when either is missing |
 | Build and push the boot image | The loader, the installer and the burn-in image, each with its `SHA256SUMS` |
 | `hack/boot-https/published-digests` | Resolves the pushed tag to the image's digest once, reads every platform by that digest, checks each file against its `SHA256SUMS`, and prints the three digests. Platforms that differ fail the run |
+| Record the boot image | A build provenance attestation for that digest, signed for the publish workflow. The next publish of the line carries earlier boot files from this image only after verifying it; see [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image) |
 | Build and push the site image | The three digests are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
 | Publish the bundle | `boot-https` names the boot image by tag and the digest the three were read from; `site/hardware` names the site image by its tag |
 
