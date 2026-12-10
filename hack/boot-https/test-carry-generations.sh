@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Self-tests for carry-generations and previous-image, and for how the image
 # build and the publish workflow use them. They build nothing and reach no
-# registry: the boot trees are synthetic and a stand-in docker answers.
+# registry: the boot trees are synthetic, and a stand-in docker and a
+# stand-in gh answer.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -147,7 +148,8 @@ refuses "no address" "ADDRESS must be" "$carry" "$work/tampered" "$work/next" bo
 printf x >> "$work/next/burnin/vmlinuz"
 refuses "a new image whose own files do not match" "does not match its SHA256SUMS" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
 
-# previous-image: which image a publish line carries from.
+# previous-image: which image a publish line carries from, and that it names
+# one only after its build record is verified.
 mkdir -p "$work/bin" "$work/git"
 index="sha256:$(printf '%064d' 5)"
 cat > "$work/bin/docker" <<STUB
@@ -161,38 +163,80 @@ case "\${FAKE_REGISTRY-ok}" in
   odd) echo latest ;;
 esac
 STUB
-chmod +x "$work/bin/docker"
+# The stand-in gh holds a build record for $index unless told otherwise.
+cat > "$work/bin/gh" <<STUB
+#!/usr/bin/env bash
+[ "\$1 \$2" = "attestation verify" ] || { echo "unexpected gh \$*" >&2; exit 1; }
+shift 2
+echo "\$*" >> "$work/verified"
+case "\${FAKE_RECORD-ok}" in
+  ok) echo "Verification succeeded" ;;
+  none) echo "no attestations found for \$1" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$work/bin/docker" "$work/bin/gh"
 git -C "$work/git" init -q
 commit() { git -C "$work/git" -c user.name=t -c user.email=t@example.test -c commit.gpgsign=false commit -q --allow-empty -m "$1"; }
-# v1.0.0 and v1.1.0 are from before boot images carried generations; v1.2.0
-# and later carry them.
+history() { mkdir -p "$work/git/build/boot-https"; echo "$1" > "$work/git/build/boot-https/generation-history"; git -C "$work/git" add build; }
+# v1.0.0 and v1.1.0 are from before boot images had build records. v1.2.0
+# starts the history, v1.3.0 shares it and v1.4.0 starts another.
 commit one; git -C "$work/git" tag v1.0.0
 commit two; git -C "$work/git" tag v1.1.0
-mkdir -p "$work/git/hack/boot-https"; : > "$work/git/hack/boot-https/carry-generations"; git -C "$work/git" add hack
-commit three; git -C "$work/git" tag v1.2.0
+history 1; commit three; git -C "$work/git" tag v1.2.0
 commit four; git -C "$work/git" tag v1.3.0
-previous() { (cd "$work/git" && PATH="$work/bin:$PATH" "$here/previous-image" example.test/boot "$@"); }
-: > "$work/asked"
-[ "$(previous refs/heads/main)" = "previous=example.test/boot@$index" ] || fail "main carries from: $(previous refs/heads/main)"
+history 2; commit five; git -C "$work/git" tag v1.4.0
+commit six
+at() { git -C "$work/git" rev-parse "$1"; }
+previous() { (cd "$work/git" && PATH="$work/bin:$PATH" "$here/previous-image" example.test/boot "$1" example/fleet "${2-}"); }
+record="--repo example/fleet --signer-workflow example/fleet/.github/workflows/publish.yml"
+: > "$work/asked"; : > "$work/verified"
+
+# A previous image with a build record is carried, by its digest. The record
+# must be for that digest, from the publish workflow, on the same line.
+[ "$(previous refs/heads/main "$(at HEAD^)" 2>/dev/null)" = "previous=example.test/boot@$index" ] || fail "main carries from: $(previous refs/heads/main "$(at HEAD^)" 2>&1)"
 [ "$(tail -n 1 "$work/asked")" = example.test/boot:v0.0.0-main ] || fail "main asked for $(tail -n 1 "$work/asked")"
-[ "$(previous refs/tags/v1.2.0)" = "previous=example.test/boot@$index" ] || fail "a release carries from: $(previous refs/tags/v1.2.0)"
-[ "$(tail -n 1 "$work/asked")" = example.test/boot:v1.1.0 ] || fail "v1.2.0 asked for $(tail -n 1 "$work/asked"), want the release before it"
-: > "$work/asked"
-[ "$(previous refs/tags/v1.0.0 2>/dev/null)" = previous=scratch ] && [ ! -s "$work/asked" ] || fail "the first release did not start from nothing"
-# A release after one from before generations starts from nothing, with or
-# without an image of that release. So does the first publish from main.
-[ "$(FAKE_REGISTRY=missing previous refs/tags/v1.2.0 2>/dev/null)" = previous=scratch ] || fail "the first release that carries generations did not start from nothing"
-[ "$(FAKE_REGISTRY=missing previous refs/heads/main 2>/dev/null)" = previous=scratch ] || fail "the first publish from main did not start from nothing"
-case_n=$((case_n + 5))
-# A release whose earlier release carried generations and has no image is
+[ "$(tail -n 1 "$work/verified")" = "oci://example.test/boot@$index $record --source-ref refs/heads/main --deny-self-hosted-runners" ] || fail "main verified: $(tail -n 1 "$work/verified")"
+[ "$(previous refs/tags/v1.3.0 2>/dev/null)" = "previous=example.test/boot@$index" ] || fail "a release carries from: $(previous refs/tags/v1.3.0 2>&1)"
+[ "$(tail -n 1 "$work/asked")" = example.test/boot:v1.2.0 ] || fail "v1.3.0 asked for $(tail -n 1 "$work/asked"), want the release before it"
+[ "$(tail -n 1 "$work/verified")" = "oci://example.test/boot@$index $record --source-ref refs/tags/v1.2.0 --deny-self-hosted-runners" ] || fail "v1.3.0 verified: $(tail -n 1 "$work/verified")"
+case_n=$((case_n + 2))
+
+# A previous image without one is refused, on either line, and the run
+# prints no output a build could use.
+refuses "an image from main without a build record" "no build record" env FAKE_RECORD=none PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main example/fleet $(at HEAD^)"
+if out=$(FAKE_RECORD=none previous refs/heads/main "$(at HEAD^)" 2>/dev/null) || [ -n "$out" ]; then fail "an image from main without a build record printed outputs: $out"; fi
+refuses "a release image without a build record" "no build record" env FAKE_RECORD=none PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/tags/v1.3.0 example/fleet"
+if out=$(FAKE_RECORD=none previous refs/tags/v1.3.0 2>/dev/null) || [ -n "$out" ]; then fail "a release image without a build record printed outputs: $out"; fi
+
+# No previous image is a first build. It is known from Git, without asking
+# the registry or for a record: the first release, and a history that
+# starts at this push or this release. The images published before the
+# history file existed are left behind this way and are never read.
+: > "$work/asked"; : > "$work/verified"
+[ "$(previous refs/tags/v1.0.0 2>/dev/null)" = previous=scratch ] || fail "the first release did not start from nothing"
+[ "$(previous refs/tags/v1.2.0 2>/dev/null)" = previous=scratch ] || fail "the first release with a history did not start from nothing"
+[ "$(previous refs/tags/v1.4.0 2>/dev/null)" = previous=scratch ] || fail "a release that starts a new history did not start from nothing"
+[ "$(previous refs/heads/main "$(at v1.3.0)" 2>/dev/null)" = previous=scratch ] || fail "a push to main that starts a new history did not start from nothing"
+[ "$(previous refs/heads/main "$(at v1.1.0)" 2>/dev/null)" = previous=scratch ] || fail "the push to main that adds the history did not start from nothing"
+[ "$(previous refs/heads/main "$(printf '%040d' 0)" 2>/dev/null)" = previous=scratch ] || fail "the push that created main did not start from nothing"
+[ ! -s "$work/asked" ] && [ ! -s "$work/verified" ] || fail "a first build asked the registry or for a record: $(cat "$work/asked" "$work/verified")"
+# The first publish from main is known from the registry, which has no
+# image, so there is no record to ask for either.
+[ "$(FAKE_REGISTRY=missing previous refs/heads/main "$(at HEAD^)" 2>/dev/null)" = previous=scratch ] && [ ! -s "$work/verified" ] || fail "the first publish from main did not start from nothing"
+case_n=$((case_n + 7))
+# A start is one push: the push after it shares the history, so its
+# previous image needs its record again.
+refuses "the push after a new history" "no build record" env FAKE_RECORD=none PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main example/fleet $(at v1.4.0)"
+# A release whose earlier release shares its history and has no image is
 # not a first build: it fails, and prints no output a build could use.
-refuses "a release whose earlier release has no image" "Publish v1.2.0 first" env FAKE_REGISTRY=missing PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/tags/v1.3.0"
+refuses "a release whose earlier release has no image" "Publish v1.2.0 first" env FAKE_REGISTRY=missing PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/tags/v1.3.0 example/fleet"
 if out=$(FAKE_REGISTRY=missing previous refs/tags/v1.3.0 2>/dev/null) || [ -n "$out" ]; then fail "a release whose earlier release has no image printed outputs: $out"; fi
-[ "$(previous refs/tags/v1.3.0)" = "previous=example.test/boot@$index" ] && [ "$(tail -n 1 "$work/asked")" = example.test/boot:v1.2.0 ] || fail "v1.3.0 does not carry from v1.2.0"
-refuses "a registry that cannot be reached" "could not be resolved" env FAKE_REGISTRY=down PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main"
-if out=$(FAKE_REGISTRY=down previous refs/heads/main 2>/dev/null) || [ -n "$out" ]; then fail "an unreachable registry printed outputs: $out"; fi
-refuses "a tag that resolves to no digest" "did not resolve to a digest" env FAKE_REGISTRY=odd PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main"
-refuses "a working branch" "publishes nothing" env PATH="$work/bin:$PATH" "$here/previous-image" example.test/boot refs/heads/feature
+refuses "a registry that cannot be reached" "could not be resolved" env FAKE_REGISTRY=down PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main example/fleet $(at HEAD^)"
+if out=$(FAKE_REGISTRY=down previous refs/heads/main "$(at HEAD^)" 2>/dev/null) || [ -n "$out" ]; then fail "an unreachable registry printed outputs: $out"; fi
+refuses "a tag that resolves to no digest" "did not resolve to a digest" env FAKE_REGISTRY=odd PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main example/fleet $(at HEAD^)"
+refuses "a working branch" "publishes nothing" env PATH="$work/bin:$PATH" "$here/previous-image" example.test/boot refs/heads/feature example/fleet
+refuses "a push to main without the commit before it" "needs the commit main was at" env PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main example/fleet"
+refuses "a push to main over a commit this checkout lacks" "is not in this checkout" env PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main example/fleet $(printf '%040d' 1)"
 
 # The image build runs the carry over what the previous image holds, and
 # only the publish workflow names a previous image.
@@ -211,7 +255,20 @@ for stage in loader-build installer-go installer-root installer-build burnin-go 
   if grep -qE 'previous|PREVIOUS_IMAGE|BOOT_GENERATIONS' <<< "$body"; then fail "the $stage stage reads what is carried, so this build's own digests could depend on it"; fi
 done
 grep -q '!hack/boot-https/carry-generations' "$repo/build/boot-https.Dockerfile.dockerignore" || fail "the build context leaves carry-generations out"
-grep -q './hack/boot-https/previous-image ghcr.io/datum-cloud/fleet-boot-https "\$GITHUB_REF" >> "\$GITHUB_OUTPUT"$' "$workflow" || fail "the publish workflow does not take the previous image from previous-image"
+grep -q './hack/boot-https/previous-image ghcr.io/datum-cloud/fleet-boot-https "\$GITHUB_REF" "\$GITHUB_REPOSITORY" "\$BEFORE" >> "\$GITHUB_OUTPUT"$' "$workflow" || fail "the publish workflow does not take the previous image from previous-image"
+grep -q '^          BEFORE: \${{ github.event.before }}$' "$workflow" || fail "the publish workflow does not say where main was before the push"
+# The record previous-image asks for is made by the publish run, for the
+# digest its own image was read and checked by, in a job that can write
+# nothing else. The bundle waits for it.
+attest=$(awk '/^  [a-z-]+:$/{ on = ($1 == "attest-boot-https-image:") } on' "$workflow")
+[ -n "$attest" ] || fail "the publish workflow has no job that records the boot image"
+grep -qE '^      - uses: actions/attest-build-provenance@[0-9a-f]{40}' <<< "$attest" || fail "the boot image gets no build provenance attestation"
+grep -q '^          subject-name: ghcr.io/datum-cloud/fleet-boot-https$' <<< "$attest" && grep -q '^          subject-digest: \${{ needs.boot-https-digests.outputs.image_digest }}$' <<< "$attest" || fail "the record is not for the digest the boot image was checked by"
+[ "$(grep -A3 '^    permissions:$' <<< "$attest" | grep -E '^      [a-z-]+:' | sort | tr -s ' \n' ' ')" = " attestations: write id-token: write " ] || fail "the job that records the boot image may write more than its record"
+[ "$(grep -c 'attestations: write' "$workflow")" = 1 ] || fail "another publish job can write build records"
+awk '/^  publish-kustomize-bundle:$/{ on = 1 } on' "$workflow" | grep -q '^        attest-boot-https-image,$' || fail "a bundle could be published before its boot image has a build record"
+grep -q -- '--signer-workflow "\$source/.github/workflows/publish.yml" --source-ref "\$line"' "$here/previous-image" || fail "previous-image does not ask for a record from the publish workflow on its own line"
+[ -s "$repo/build/boot-https/generation-history" ] || fail "the generation history file is missing"
 grep -q '^        PREVIOUS_IMAGE=\${{ needs.boot-https-root.outputs.previous }}$' "$workflow" || fail "the boot image is not built on the previous image"
 [ "$(grep -c 'PREVIOUS_IMAGE=' "$workflow")" = 1 ] || fail "the publish workflow names a previous image of its own"
 # Two publish runs of one line never overlap: the second must read what the
@@ -223,4 +280,4 @@ grep -A3 '^concurrency:$' "$workflow" | grep -q '^  cancel-in-progress: false$' 
 for other in "$repo/.github/workflows/ci.yml" "$repo/.github/workflows/image-build.yml" "$here/check-image-build" "$here/build-loader"; do
   if grep -q 'PREVIOUS_IMAGE' "$other"; then fail "$other names a previous image: only a publish carries generations forward"; fi
 done
-echo "PASS carry-generations: $case_n cases; the image build carries earlier generations checked against their digests, and only a publish names a previous image"
+echo "PASS carry-generations: $case_n cases; the image build carries earlier generations checked against their digests, and only a publish names a previous image, after its build record is verified"

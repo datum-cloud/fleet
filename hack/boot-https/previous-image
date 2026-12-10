@@ -2,54 +2,84 @@
 # Print, for the publish workflow, the boot image whose generations the
 # image of this run carries forward: the one published before it on the same
 # publish line.
+#   previous-image REPOSITORY GIT_REF SOURCE [BEFORE]
 #   previous=REPOSITORY@sha256:<digest>   or   previous=scratch
 #   refs/heads/main   the image tagged v0.0.0-main, which the last publish
-#                     from main moved
+#                     from main moved. BEFORE is the commit main was at
+#                     before this push
 #   refs/tags/v*      the image of the nearest release tag the tagged commit
 #                     descends from
 # Any other ref fails: nothing else publishes. The tag is resolved to a
 # digest here, once, so every platform of the new image carries the same
-# files. "scratch" means there is nothing to carry, and is printed only
-# when that is known:
+# files.
+#
+# A digest is printed only after its build record is verified: a build
+# provenance attestation for that digest, signed for the publish workflow of
+# SOURCE, the GitHub repository, running on the same line: on main, or on
+# the earlier release's tag. The record is made by the run that published
+# the image and is kept by GitHub, not in the image or the registry, so
+# whoever can write to the registry cannot make one. An image without it
+# fails the run. Nothing here carries from an image that was not verified.
+#
+# "scratch" means there is nothing to carry, and is printed only when that
+# is known, from Git or from the registry saying it has no such image:
 #   - a release that descends from no release;
-#   - a release whose nearest earlier release was tagged before boot images
-#     carried generations, read from that release's own tree;
+#   - a history that starts here: build/boot-https/generation-history reads
+#     differently, or is absent, at the commit before this push to main or
+#     at the nearest earlier release. Every image published before that
+#     file existed has no build record, and this is how a line leaves them
+#     behind: it is read from Git, and the registry is not asked;
 #   - the first publish from main, when the registry has no v0.0.0-main.
-# A release whose nearest earlier release did carry generations, and has no
+# A release whose nearest earlier release shares its history, and has no
 # image in the registry, fails the run: that release's publish did not
 # finish, and an image built now would silently drop every generation
 # before it. Publish the earlier release first, then run this one again.
 # Every other failure to resolve the tag fails the run too, so a registry
 # that cannot be reached never publishes such an image either.
 set -euo pipefail
-repository=${1:?usage: previous-image REPOSITORY GIT_REF}
-ref=${2:?usage: previous-image REPOSITORY GIT_REF}
+usage="usage: previous-image REPOSITORY GIT_REF SOURCE [BEFORE]"
+repository=${1:?$usage}
+ref=${2:?$usage}
+source=${3:?$usage}
+before=${4-}
+history=build/boot-https/generation-history
 fail() { echo "::error::$*" >&2; exit 1; }
+nothing() { echo "::notice::$*" >&2; echo "previous=scratch"; exit 0; }
 case $ref in
-  refs/heads/main) tag=v0.0.0-main ;;
+  refs/heads/main)
+    tag=v0.0.0-main
+    line=$ref
+    now=HEAD
+    earlier=$before
+    [[ $earlier =~ ^[0-9a-f]{40}$ ]] || fail "a publish from main needs the commit main was at before the push, not: ${earlier:-nothing}"
+    [[ $earlier =~ ^0+$ ]] && nothing "main was created by this push, so its boot image carries no earlier generation"
+    git cat-file -e "$earlier^{commit}" 2>/dev/null || fail "the commit main was at before this push, $earlier, is not in this checkout, so it cannot be told whether the image published from it shares this history" ;;
   refs/tags/v*)
-    tag=$(git describe --tags --abbrev=0 --match 'v*' "${ref#refs/tags/}^" 2>/dev/null || true)
-    if [ -z "$tag" ]; then
-      echo "::notice::${ref#refs/tags/} descends from no release, so its boot image carries no earlier generation" >&2
-      echo "previous=scratch"
-      exit 0
-    fi ;;
+    now=${ref#refs/tags/}
+    tag=$(git describe --tags --abbrev=0 --match 'v*' "$now^" 2>/dev/null || true)
+    [ -n "$tag" ] || nothing "$now descends from no release, so its boot image carries no earlier generation"
+    line=refs/tags/$tag
+    earlier=$tag ;;
   *) fail "$ref publishes nothing: images are published from main and from v* tags only" ;;
 esac
-carries=true
-if [ "$tag" != v0.0.0-main ] && ! git cat-file -e "$tag:hack/boot-https/carry-generations" 2>/dev/null; then carries=false; fi
+started=$(git rev-parse --verify --quiet "$now:$history") || fail "$history is missing from $now"
+if [ "$(git rev-parse --verify --quiet "$earlier:$history" || true)" != "$started" ]; then
+  nothing "$history starts a new generation history after $earlier, so the boot image of this run carries no earlier generation"
+fi
 if ! image=$(docker buildx imagetools inspect "$repository:$tag" --format '{{.Manifest.Digest}}' 2>&1); then
   shopt -s nocasematch
   if [[ $image =~ not\ found|manifest\ unknown|manifest_unknown ]]; then
-    case $tag,$carries in
-      v0.0.0-main,*) echo "::warning::the registry has no $repository:$tag, so this is the first boot image published from main and it carries no earlier generation" >&2 ;;
-      *,false) echo "::notice::$tag was released before boot images carried generations and has no boot image, so the boot image of this run carries no earlier generation" >&2 ;;
-      *) fail "the registry has no $repository:$tag, the release before ${ref#refs/tags/}: its publish did not finish, and a boot image built now would drop every earlier generation. Publish $tag first, then run this again" ;;
-    esac
+    [ "$tag" = v0.0.0-main ] || fail "the registry has no $repository:$tag, the release before $now: its publish did not finish, and a boot image built now would drop every earlier generation. Publish $tag first, then run this again"
+    echo "::warning::the registry has no $repository:$tag, so this is the first boot image published from main and it carries no earlier generation" >&2
     echo "previous=scratch"
     exit 0
   fi
   fail "$repository:$tag could not be resolved, so the earlier generations cannot be carried: $image"
 fi
 [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || fail "$repository:$tag did not resolve to a digest: $image"
+if ! record=$(gh attestation verify "oci://$repository@$image" --repo "$source" \
+  --signer-workflow "$source/.github/workflows/publish.yml" --source-ref "$line" --deny-self-hosted-runners 2>&1); then
+  fail "$repository:$tag is $image, and no build record shows the publish workflow of $source built that image on $line, so nothing is carried from it and no boot image is published. If the run that published it did not finish, run it again and then this one. Otherwise change $history to start a new history. The check said: $record"
+fi
+echo "::notice::$repository@$image has a build record from the publish workflow of $source on $line" >&2
 echo "previous=$repository@$image"

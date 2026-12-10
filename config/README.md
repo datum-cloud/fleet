@@ -188,7 +188,11 @@ the RoleBinding with it. See
 [boot windows in the API](../docs/operations/https-install.md#boot-windows-in-the-api).
 
 Every published bundle names a boot image its own publish run built, and
-its site image carries that image's digests. The boot image trusts one boot
+its site image carries that image's digests. That image also holds the boot
+files of earlier builds, taken from the image published before it only
+after the publish run verified that image's build record; see
+[the build record of a previous image](../docs/operations/https-boot-diagnostic.md#the-build-record-of-a-previous-image).
+The boot image trusts one boot
 CA and calls one boot address, chosen by what published the bundle: a push
 to `main` or a release tag. Apply `config/boot-https` only in the
 environment that publish line was built for; see

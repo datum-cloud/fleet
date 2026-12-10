@@ -43,6 +43,7 @@ chmod +x "$work/bin/docker"
 run() { PATH="$work/bin:$PATH" "$here/published-digests" "$@"; }
 
 want="image_tag=v1@$index
+image_digest=$index
 loader_digest=sha256:$(sha "$work/images/amd64/boot/ipxe.efi")
 installer_digest=sha256:$(sha "$work/images/amd64/boot/installer/SHA256SUMS")
 burnin_digest=sha256:$(sha "$work/images/amd64/boot/burnin/SHA256SUMS")"

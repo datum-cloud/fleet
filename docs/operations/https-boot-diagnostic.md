@@ -379,11 +379,13 @@ and the layout is in
 | `PREVIOUS_IMAGE` | `scratch` | The image to carry earlier generations from, by digest. `scratch` carries nothing |
 
 A publish run sets `PREVIOUS_IMAGE` itself.
-`hack/boot-https/previous-image <repository> <git ref>` resolves the image
-published before on the same line to a digest: the image tagged for `main`
-on a push to `main`, and the image of the nearest earlier release tag on a
-release tag. It prints `scratch` for the first build of a line, when the
-registry has no such image. Any other registry failure fails the run rather
+`hack/boot-https/previous-image` resolves the image published before on the
+same line to a digest: the image tagged for `main` on a push to `main`, and
+the image of the nearest earlier release tag on a release tag. It names
+that image only after verifying its build record, described under
+[the build record of a previous image](#the-build-record-of-a-previous-image),
+and fails the run when the image has none. It prints `scratch` for the
+first build of a line. Any other registry failure fails the run rather
 than publish an image that carries nothing. A pull request and a local
 build name no previous image and carry nothing.
 
@@ -422,8 +424,81 @@ the nearest earlier release, so a release whose earlier release has no
 image fails its run instead of publishing an image with no earlier
 generation: run the earlier release's publish again, then the later one.
 Only a first build carries nothing: a release with no release before it,
-a release whose earlier release is from before boot images carried
-generations, and the first publish from main.
+the first publish of a new
+[generation history](#the-build-record-of-a-previous-image) on a line, and
+a publish from main when the registry has no image tagged for `main`.
+
+#### The build record of a previous image
+
+A publish run records the boot image it published. After
+`published-digests` has read and checked the image by its digest, the
+`attest-boot-https-image` job makes a GitHub build provenance attestation
+for that digest. The record is signed for the identity of the run: this
+repository, the publish workflow and the ref it ran on. GitHub keeps it,
+apart from the image and the registry. The job has permission to write
+that record and nothing else, and no bundle is published without it.
+
+The next run of the line asks for the record before it carries anything.
+`previous-image` runs `gh attestation verify` on the digest it resolved,
+and requires a record signed for the publish workflow of this repository,
+on a GitHub-hosted runner, on the same line: `refs/heads/main` for main,
+and the earlier release's own tag for a release. With no such record the
+run fails, names the image, and publishes no boot image, no site image and
+no bundle. Nothing is carried from an image that was not verified, and no
+setting skips the check.
+
+What the check proves: a run of this repository's publish workflow, on
+that line, published an image, read it back by this exact digest, checked
+its files, and recorded the digest. Whoever can write to the registry
+cannot make that record, so an image put under a line's tag by any other
+means is refused.
+
+What it does not prove:
+
+- that the source the run built was good. A commit merged to `main`, or a
+  release tag, is trusted as before;
+- that the image is the one the run's build step pushed. The digest is
+  read from the registry a few jobs after the push, by the run's own tag.
+  An image put under that tag in between would be recorded, if it also
+  passed `published-digests`;
+- anything about each carried file on its own. The record covers the image
+  as a whole. `carry-generations` still checks every file against the
+  digests the image lists, which catches damage but, alone, not an image
+  replaced with a consistent one;
+- anything to a site or an endpoint. Only the publish run reads the
+  record. A deployment still pins the boot image by the digest in its
+  bundle.
+
+A line recovers from a missing record in one of two ways. When the run
+that published the image failed after the push, run its failed jobs again:
+the record is made for the same digest, and the later run then passes.
+Otherwise start a new history, below.
+
+`build/boot-https/generation-history` holds the generation history's
+number. `previous-image` compares the file at the commit being published
+with the file at the commit before it on the line: the commit `main` was
+at before the push, or the nearest earlier release tag. Where they differ,
+or the earlier commit has no such file, the run carries nothing and does
+not read the earlier image at all. This is read from Git, so a reviewer
+sees a new history as a change to that file in a pull request, and the
+run says so in a notice.
+
+The images published before build records existed have none, so the
+change that added the file starts the first history: the first publish
+from `main` with it, and the first release with it, each carry nothing and
+publish an image that lists its own generation only. An endpoint that
+rolls to that image answers 503 to a window opened under an earlier
+build's boot files until the window is opened again; see
+[what can still fail an install](https-install.md#what-can-still-fail-an-install).
+A start is one push. If that run publishes nothing, because it failed or a
+later run superseded it while it waited, the next run finds the old image
+under the tag, without a record, and fails: run the first run again, or
+change the number again in the next push.
+
+`hack/boot-https/test-carry-generations.sh` covers `previous-image` with a
+stand-in registry and a stand-in `gh`: an image with a record is named, an
+image without one is refused on both lines, and each kind of first build
+carries nothing.
 
 The image grows with each generation it holds: about 205 MB with one, and
 about 195 MB more for each earlier generation whose installer and burn-in
