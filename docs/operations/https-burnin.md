@@ -193,10 +193,12 @@ disk may begin to boot for a few seconds before the worker forces it off,
 and for up to the full 10-minute wait when the setting never applies; a
 burn-in does not overwrite that disk. The power on follows the server's own
 boot order, so one that puts a network entry first may boot whatever the
-site's network serves it. A setting that never applies is tried again, with
-another power on and 10-minute wait, by every later operation; nothing caps
-the retries. A worker stopped from outside, by a site shutdown or a newer
-operation, skips the undo, so a server it powered on may stay on until the
+site's network serves it. A setting that did not apply is held as an
+install holds it: no later install or burn-in powers the server on for it
+again until its BIOS settings change, as
+[Preparing the firmware](https-install.md#preparing-the-firmware) says. A
+worker stopped from outside, by a site shutdown or a newer operation, skips
+the undo, so a server it powered on may stay on until the
 next operation for the Device powers it off. Those steps take from 18
 minutes 5 seconds to 26 minutes at their bound, counting
 preparing the server, and the deadline does not grow for them, so the worker
