@@ -532,9 +532,11 @@ func TestRollout(t *testing.T) {
 
 		away.shut.Store(false)
 		wait(t, "the late replica to be ready", late.ready)
-		if !strings.Contains(late.out.String(), `"event":"windows-loaded"`) {
-			t.Fatalf("no event for the loaded windows:\n%s", late.out.String())
-		}
+		// The replica turns ready and then writes the event, so the event
+		// is waited for, not read the moment the probe passes.
+		wait(t, "the event for the loaded windows", func() bool {
+			return strings.Contains(late.out.String(), `"event":"windows-loaded"`)
+		})
 		if got := late.settled("the loader", http.MethodGet, httpsboot.BootSecretPath(opened.BootSecret), nil, http.StatusOK); string(got) != "synthetic loader" {
 			t.Fatalf("the loader's bytes: %q", got)
 		}
