@@ -45,27 +45,39 @@ type endpoint struct {
 	config httpsboot.BurnInConfig
 }
 
-// fetchConfig reads the window's single-use config.json. It retries when
-// no response arrived, and when the endpoint answered 408, 425, 429 or 5xx:
-// an endpoint process that cannot answer for the window now answers 503
-// without serving the config. Any other answer is final, since a served
-// config answers 410 afterwards. The config's status URL must be on the
-// same endpoint and capability as the config URL.
+// fetchConfig reads the window's config.json. It retries when no response
+// arrived, when the response was cut before its body ended, and when the
+// endpoint answered 408, 425, 429 or 5xx: an endpoint process that cannot
+// answer for the window now answers 503 without serving the config. The
+// endpoint serves the config again to this capability from this address
+// until the image's first status, so an answer that was lost on the way
+// costs one more fetch. Any other answer is final: once a status was posted
+// the config answers 410. The config's status URL must be on the same
+// endpoint and capability as the config URL.
 func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot.BurnInConfig, error) {
-	var response *http.Response
+	var body []byte
 	for attempt := 1; ; attempt++ {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
 		if err != nil {
 			return httpsboot.BurnInConfig{}, fmt.Errorf("fetch config: %w", withoutURL(err))
 		}
-		response, err = e.client.Do(request)
+		response, err := e.client.Do(request)
 		if err == nil {
-			if !retryable(response.StatusCode) {
+			// One byte over the limit is read so the decoder refuses a body
+			// that is too long instead of reading a shortened one.
+			body, err = io.ReadAll(io.LimitReader(response.Body, httpsboot.MaxBurnInConfigBytes+1))
+			response.Body.Close()
+			switch {
+			case retryable(response.StatusCode):
+				err = fmt.Errorf("the endpoint answered %s", response.Status)
+			case response.StatusCode != http.StatusOK:
+				return httpsboot.BurnInConfig{}, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
+			case err != nil:
+				err = errors.New("the endpoint's answer was cut")
+			}
+			if err == nil {
 				break
 			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-			response.Body.Close()
-			err = fmt.Errorf("the endpoint answered %s", response.Status)
 		}
 		err = withoutURL(err)
 		if attempt == configAttempts {
@@ -76,11 +88,7 @@ func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot
 			return httpsboot.BurnInConfig{}, err
 		}
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return httpsboot.BurnInConfig{}, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
-	}
-	config, err := httpsboot.DecodeBurnInConfig(response.Body)
+	config, err := httpsboot.DecodeBurnInConfig(bytes.NewReader(body))
 	if err != nil {
 		return httpsboot.BurnInConfig{}, err
 	}

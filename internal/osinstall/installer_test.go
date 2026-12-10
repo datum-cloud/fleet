@@ -398,6 +398,19 @@ func TestCommandLineRefusal(t *testing.T) {
 	}
 }
 
+// A config whose answer is cut on the way is fetched again, and the install
+// goes on with the config the second answer carried.
+func TestAConfigWhoseAnswerWasCutIsFetchedAgain(t *testing.T) {
+	f := newFixture(t)
+	f.cutConfigs = 2
+	if err := f.run(); err != nil {
+		t.Fatal(err)
+	}
+	if f.configGets != 3 || len(f.statuses) == 0 || f.statuses[len(f.statuses)-1].State != httpsboot.InstallerWritten {
+		t.Fatalf("the config was fetched %d times and the statuses are %+v", f.configGets, f.statuses)
+	}
+}
+
 func TestStartedStatusUnreachableWritesNothing(t *testing.T) {
 	f := newFixture(t)
 	f.statusAnswers = []int{503, 503, 503, 503, 503}

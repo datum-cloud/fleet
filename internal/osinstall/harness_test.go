@@ -412,6 +412,8 @@ type fixture struct {
 	stage         string
 	statuses      []httpsboot.InstallerStatus
 	configGets    int
+	// cutConfigs is how many more config answers are cut part way.
+	cutConfigs    int
 	imageGets     int
 	imageLength   string
 	mirrorHandler http.Handler
@@ -518,14 +520,23 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowConfig):
+		// As the endpoint does, the config is served again until the
+		// installer's first status and is gone after it.
 		f.configGets++
-		if f.configGets > 1 {
+		if f.configGets > 1 && len(f.statuses) > 0 {
 			http.Error(w, "gone", http.StatusGone)
 			return
 		}
 		body := f.rawConfig
 		if body == nil {
 			body, _ = json.Marshal(f.config)
+		}
+		if f.cutConfigs > 0 {
+			f.cutConfigs--
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = w.Write(body[:len(body)/2])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
 		}
 		_, _ = w.Write(body)
 	case r.Method == http.MethodPost && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowStatusFile):
