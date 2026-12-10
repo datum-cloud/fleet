@@ -1389,6 +1389,32 @@ operation fails when the 20 minute fetch window ends, with `the fetch
 window ended with no installer running`. Nothing was written to the disk.
 Create the installation or commission again.
 
+#### A replica without a window's boot files
+
+A replica writes one `generation-not-held` event to its log for every
+request for a window that names a boot file the replica does not hold:
+
+```json
+{"event":"generation-not-held","window":"<key>","device":"<namespace>/<name>","source":"203.0.113.20","kind":"loader","named":"sha256:<hex>","outcome":"own-loader-served","served":"sha256:<hex>"}
+{"event":"generation-not-held","window":"<key>","device":"<namespace>/<name>","source":"203.0.113.20","kind":"installer","named":"sha256:<hex>","outcome":"refused"}
+```
+
+- `kind` is `loader`, `installer` or `burn-in-image`, and `named` is the
+  digest the window names.
+- `outcome` is `own-loader-served` when the replica answered the window's
+  loader address with its own loader, and `served` is then that loader's
+  digest. It is `refused` when the replica answered 503 for the script,
+  the kernel, the initrd or the config.
+
+A few of these during a rollout are expected: the server asks again and
+reaches a replica that holds the files. Compare `named` with the
+`installersHeld`, `burnInsHeld` and `loadersHeld` of each replica's
+`serving` event. When no replica lists the digest, the window's server
+cannot boot, and the operation ends as the first three cases of
+[what can still fail an install](#what-can-still-fail-an-install)
+describe. The event is only in the log. The endpoint exposes no metrics
+and writes no Kubernetes Events.
+
 #### The boot files of earlier builds
 
 The image keeps its own build's files where they always were: `ipxe.efi`,
