@@ -18,17 +18,17 @@ for Fleet's API groups, only the shorter sentences below appear. See
 
 | Change | Sentence |
 | --- | --- |
-| Staff power-cycle a server | `alice@example.com asked to power-cycle server node7-rack9-exa1: Clear a stuck PCIe device` |
-| The power cycle finishes | `Power cycle of server node7-rack9-exa1 succeeded` |
-| The BMC refuses it | `Power cycle of server node7-rack9-exa1 failed: the BMC presented a key that is not approved` |
-| Staff reconnect a cable | `alice@example.com reconnected cable node7 eth0 between node7-rack9-exa1 eth0 and sw9-rack9-exa1 Ethernet12: Moved to a spare switch port after port 11 failed` |
-| Staff put a server up for sale | `alice@example.com put server node7-rack9-exa1 up for sale in pool exa1-general: Qualified after the PSU swap` |
-| Staff take it off sale | `alice@example.com took server node7-rack9-exa1 off sale` |
+| Staff power-cycle a server | `alice@example.com asked to power-cycle server node7-rack9-ex1: Clear a stuck PCIe device` |
+| The power cycle finishes | `Power cycle of server node7-rack9-ex1 succeeded` |
+| The BMC refuses it | `Power cycle of server node7-rack9-ex1 failed: the BMC presented a key that is not approved` |
+| Staff reconnect a cable | `alice@example.com reconnected cable node7 eth0 between node7-rack9-ex1 eth0 and sw9-rack9-ex1 Ethernet12: Moved to a spare switch port after port 11 failed` |
+| Staff put a server up for sale | `alice@example.com put server node7-rack9-ex1 up for sale in pool ex1-general: Qualified after the PSU swap` |
+| Staff take it off sale | `alice@example.com took server node7-rack9-ex1 off sale` |
 | netbox-provider imports a record | `netbox-provider imported cable node7 eth0 from NetBox (dcim.cables #380, mapping full-10)` |
 | netbox-provider changes a record | `netbox-provider updated cable nb-cable-380 from NetBox (dcim.cables #380, mapping full-10)` |
-| netbox-provider gives up a record another writer created | `netbox-provider released its fields on device node7.rack9.exa1` |
-| Fleet allocates a server | `Fleet allocated server node7-rack9-exa1 to machine web-1 in project acme-prod` |
-| Staff retire a Device | `alice@example.com retired device node7.rack9.exa1: <reason>` |
+| netbox-provider gives up a record another writer created | `netbox-provider released its fields on device node7.rack9.ex1` |
+| Fleet allocates a server | `Fleet allocated server node7-rack9-ex1 to machine web-1 in project acme-prod` |
+| Staff retire a Device | `alice@example.com retired device node7.rack9.ex1: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
 | A customer turns a machine off | `carol@example.com turned machine web-1 off` |
 

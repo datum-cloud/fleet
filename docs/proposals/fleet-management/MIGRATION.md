@@ -17,10 +17,10 @@ deploying repository, not here.
   remember where facts came from keep that on their own labels and annotations.
   See [physical inventory](../../operations/physical-inventory.md#compatibility).
 
-- 2026-11-20: Added the limited [observational physical inventory implementation](../../operations/physical-inventory.md)
-. Six record kinds, typed
-  components, partial placement and read-only staff relationships are implemented separately from this proposal's acceptance, reservations,
-  verification and lifecycle controllers. Legacy identities/bindings remain intact;
+- 2026-11-20: Added the limited [observational physical inventory implementation](../../operations/physical-inventory.md).
+  Six record kinds, typed components, partial placement and read-only staff
+  relationships are implemented separately from this proposal's acceptance,
+  reservations, verification and lifecycle controllers. Legacy identities/bindings remain intact;
   no live source parity, deployed readiness or hardware qualification is asserted.
 
 - 2026-11-20: Expanded the existing [inventory proposal](inventory.md) with the

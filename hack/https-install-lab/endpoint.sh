@@ -108,12 +108,12 @@ start() {
       echo "endpoint: derived the lab's digests from the files it serves, with no digest flag"
       echo "endpoint: serving https://$bridge/boot/v1/ipxe.efi, evidence on $bridge:9443, windows loaded from the cell's API"
       [[ -z $burnin_digest ]] || echo "endpoint: serving burn-in image $burnin_digest from $burnin"
-      # The served chain, as staging serves it: the leaf alone, never the root.
+      # The served chain, as a deployment serves it: the leaf alone, never the root.
       # The file the listener serves is counted, so the check opens no
       # connection and leaves no record in the endpoint's log.
       served=$(grep -c 'BEGIN CERTIFICATE' "$lab/pki/endpoint.crt")
       echo "endpoint: -tls-cert holds $served certificate(s): the boot listener serves the leaf, without the root"
-      [[ $served == 1 ]] || { echo "endpoint: the lab must serve the leaf alone, as staging does" >&2; exit 1; }
+      [[ $served == 1 ]] || { echo "endpoint: the lab must serve the leaf alone, as a deployment does" >&2; exit 1; }
       return 0
     fi
     sleep 1

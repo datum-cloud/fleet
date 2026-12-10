@@ -68,7 +68,7 @@ func readManifest(t *testing.T, path string, destination any) {
 	}
 }
 
-func TestDisabledStagingDeployment(t *testing.T) {
+func TestDisabledDeployment(t *testing.T) {
 	var deployment appsv1.Deployment
 	readManifest(t, "disabled/deployment.yaml", &deployment)
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 || deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
