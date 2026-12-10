@@ -821,7 +821,14 @@ would answer for windows it never opened.
 
 The endpoint keeps its windows in memory, so a new process holds none of
 the old one's. A redeploy therefore waits for the installs and burn-ins in
-flight:
+flight.
+
+The window routes read and write windows through a store, and the memory
+of one process is the only store there is. The routes decide from a
+snapshot of a window and write a change back only if the window has not
+changed since, so the same rules can later run over a store that several
+endpoint processes share. Until such a store exists, everything in this
+section holds as written:
 
 | When the endpoint is told to stop | What it does |
 | --- | --- |

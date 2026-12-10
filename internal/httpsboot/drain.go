@@ -37,15 +37,13 @@ func (s *Server) StartDrain() {
 	s.installs.mu.Unlock()
 }
 
-// LiveWindows is how many windows still hold a slot.
+// LiveWindows is how many windows still hold a slot. It is zero when the
+// store cannot say; Drain does not read that as drained.
 func (s *Server) LiveWindows() int {
 	if s.installs == nil {
 		return 0
 	}
-	now := s.now()
-	s.installs.mu.Lock()
-	defer s.installs.mu.Unlock()
-	live, _ := s.installs.idle(now)
+	live, _, _ := s.installs.idle(context.Background(), s.now())
 	return live
 }
 
@@ -74,32 +72,34 @@ func (s *Server) Drain(ctx context.Context, interval, settle time.Duration) int 
 }
 
 // drained reports the live windows, and whether none is live and the last
-// one ended at least settle ago.
+// one ended at least settle ago. A store that cannot say is not drained.
 func (s *Server) drained(settle time.Duration) (int, bool) {
 	now := s.now()
-	s.installs.mu.Lock()
-	defer s.installs.mu.Unlock()
-	live, ended := s.installs.idle(now)
-	return live, live == 0 && now.Sub(ended) >= settle
+	live, ended, err := s.installs.idle(context.Background(), now)
+	return live, err == nil && live == 0 && now.Sub(ended) >= settle
 }
 
 // idle counts the live windows and returns when the last ended one ended:
-// the zero time when none is kept. The caller holds mu.
-func (i *installs) idle(now time.Time) (int, time.Time) {
+// the zero time when none is kept.
+func (i *installs) idle(ctx context.Context, now time.Time) (int, time.Time, error) {
+	windows, err := i.store.List(ctx, WindowSelector{})
+	if err != nil {
+		return 0, time.Time{}, err
+	}
 	live := 0
 	var ended time.Time
-	for _, w := range i.windows {
-		if w.live(now) {
+	for _, w := range windows {
+		if w.Live(now) {
 			live++
 			continue
 		}
-		at := w.reportExpires
-		if w.closed && w.closedAt.Before(at) {
-			at = w.closedAt
+		at := w.ReportExpires
+		if w.Closed && w.ClosedAt.Before(at) {
+			at = w.ClosedAt
 		}
 		if at.After(ended) {
 			ended = at
 		}
 	}
-	return live, ended
+	return live, ended, nil
 }
