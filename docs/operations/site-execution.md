@@ -506,8 +506,12 @@ The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
 150 seconds the site gives cancelled workers, and a margin. The bundles set
 1980 seconds for the 30-minute limit. Raise both together. A kubelet that
 kills the process first turns the drain into a crash. A rollout can
-therefore stay in progress for up to 33 minutes, and a deploy tool that
-waits less reports a timeout while the site is still draining correctly.
+therefore stay in progress for up to 33 minutes. The bundles set
+`progressDeadlineSeconds` to 2400 so the Deployment does not report such a
+rollout as failed, with 7 minutes left for the new pod to start. A deploy
+tool that waits less, such as a Flux Kustomization with a `timeout` under
+41 minutes, reports a timeout while
+the site is still draining correctly.
 
 A drain covers a rollout, a scale-down and a node drain. It does not cover
 a crash, a kill, or a lost node: those are restarts.
