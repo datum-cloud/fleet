@@ -257,7 +257,7 @@ func (s *stack) server(n int) *inventory.Device {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace, Labels: map[string]string{"fleet.datumapis.com/hardware-model": "example"}}, Spec: inventory.DeviceSpec{
 		ClaimRef:   inventory.LocalReference{Name: "claim-" + name},
 		Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uid(100 + n)},
-		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://[2001:db8::%x]", n)},
+		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://192.0.2.%d:443", n)},
 		Interfaces: []inventory.Interface{{Name: "primary", MACAddress: mac}},
 	}}
 	s.create(device)

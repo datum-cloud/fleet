@@ -736,8 +736,9 @@ Records carry no attribution fields: resource audit logs record who changed a
 record and `metadata.creationTimestamp` records when it was created. CEL requires
 a Device serial or system UUID, or the explicit `identity.unidentified` marker
 with a reason and neither, and keeps a Device's `claimRef` and identity immutable,
-rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint that is an
-`https` host and optional port, with no credentials, path, query, or fragment. Device status has one writer, read-only
+rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint of the
+form `https://IPv4:port`, the one BMC discovery contacts, with no credentials,
+path, query, or fragment. Device status has one writer, read-only
 [BMC discovery](../operations/bmc-discovery.md); every other kind's status is
 reserved and has no writer.
 No metal role grants inventory access.
