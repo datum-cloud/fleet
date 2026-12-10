@@ -112,7 +112,7 @@ hash.
 | --- | --- | --- |
 | Flux | v2.9.6: `install.yaml` SHA-256 `9c1fda7e…4251c`; CLI `flux_2.9.6_darwin_arm64.tar.gz` SHA-256 `7008a758…c126`; controllers by digest in `config/multiplane/flux/components.yaml` (source v1.9.6, kustomize v1.9.6, helm v1.6.5, notification v1.9.4) | v2.10.0 (2026-10-26) requires Kubernetes ≥ 1.35.2, and the exercised kind node is v1.35.0. v2.9.6 (2026-10-01) is the newest patch of the newest compatible minor. Image automation and source-watcher are removed; notification-controller is kept so controller events have a receiver. |
 | Source | OCI artifact `fleet-gitops:local` in the run registry, `registry:3.0.0@sha256:6c5666b8…457e` | The Flux OCI pattern Datum uses for `*-kustomize` bundles, with no external publication of uncommitted changes |
-| Karmada | chart v1.16.0 from `HelmRepository` `raw.githubusercontent.com/karmada-io/karmada/master/charts`; chart archive SHA-256 `773ab194…34fe` verified in Flux's HelmChart artifact | Same chart as the connected test-infra federation. The repository and release shape follow datum-cloud/infra `infrastructure/karmada`. The chart's floating `cfssl` and `kubectl` hook images are now pinned by index digest. |
+| Karmada | chart v1.16.0 from `HelmRepository` `raw.githubusercontent.com/karmada-io/karmada/master/charts`; chart archive SHA-256 `773ab194…34fe` verified in Flux's HelmChart artifact | Same chart as the connected test-infra federation. The chart's floating `cfssl` and `kubectl` hook images are now pinned by index digest. |
 | Milo | `ghcr.io/milo-os/milo@sha256:3b4f2890…` (v0.32.5 multi-arch index: arm64 on Colima, amd64 in CI mode); etcd `registry.k8s.io/etcd:3.5.16-0@sha256:c6a9d11c…` | Same Milo build as before, now as Flux-managed workloads |
 
 ## Dependency, health and upgrade policy
@@ -132,9 +132,9 @@ hash.
   for the Karmada `Cluster`, which kstatus cannot judge. The Milo
   Deployments, etcd StatefulSets and the site Deployment use kstatus.
 - **CRDs.** The handoff CRD Kustomizations use `prune: false` and the CRD is
-  annotated `prune: disabled`, as datum-cloud/infra does for Karmada CRDs.
-- **Helm upgrades.** Karmada: `driftDetection: warn`, as in
-  datum-cloud/infra, because its pre-upgrade hooks regenerate certificates.
+  annotated `prune: disabled`.
+- **Helm upgrades.** Karmada: `driftDetection: warn`, because its pre-upgrade
+  hooks regenerate certificates.
   One upgrade retry, then rollback, with `upgrade.crds: Skip`.
 - **Scoped identity.** The `fleet-site-services` layer impersonates a
   ServiceAccount that can write only Deployments, Services and ConfigMaps in
@@ -200,8 +200,8 @@ others run in both acceptance modes.
   fixture Projects. This is not Milo's project provisioning, IAM or HA
   storage.
 - **Flux lockdown.** The Karmada API is reconciled with the chart's admin
-  kubeconfig. datum-cloud/infra uses a dedicated, secretless Flux identity
-  there. Multi-tenancy lockdown flags, such as `--no-cross-namespace-refs` and a
+  kubeconfig. A production deployment should use a dedicated, secretless Flux
+  identity there. Multi-tenancy lockdown flags, such as `--no-cross-namespace-refs` and a
   default ServiceAccount, are not set; only the site services layer
   impersonates a scoped ServiceAccount.
 - **Upstream sources.** Karmada's HelmRepository comes from upstream over

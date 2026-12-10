@@ -1,7 +1,7 @@
 # Consumer hardware metric projection
 
 Status: implemented pure projection library, **not a deployed consumer path**.
-See the [proposal](README.md) and [hardware validation](validation-2026-11-29.md).
+See the [proposal](README.md) and [known exporter gaps](exporter-gaps.md).
 
 ## Existing infrastructure inspected
 
@@ -126,7 +126,8 @@ eligible. No deployment should fabricate activation to unblock a demo.
   and tenant projected scrape jobs. Keep all raw `idrac_*` and
   `fleet_hardware_*` diagnostics out of tenant federation.
 - Add an explicit exact-family federation allowlist and output label allowlist
-  in infra, using the existing collector selection and resource-metrics store.
+  in the deploying repository, using the existing collector selection and
+  resource-metrics store.
   Do not broaden an existing networking selector or permit arbitrary project
   labels from other raw scrape jobs. Confirm actual samples in both stores.
 - Verify project-scoped query and ExportPolicy export against two projects.

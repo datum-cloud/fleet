@@ -5,16 +5,21 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"go.datum.net/fleet/internal/httpsboot"
 )
@@ -23,6 +28,7 @@ const (
 	ConfigPath  = "fleet/report.json"
 	espLabel    = "EFI"
 	minInterval = time.Second
+	gptSector   = 512
 )
 
 type Config struct {
@@ -82,7 +88,7 @@ func (r *Reporter) Run(ctx context.Context) error {
 }
 
 func (r *Reporter) scan(ctx context.Context) (bool, error) {
-	parts, err := findESPs(r.Sys)
+	parts, err := findESPs(r.Sys, r.logf)
 	if err != nil {
 		return false, err
 	}
@@ -274,30 +280,29 @@ type esp struct {
 	disk string
 }
 
-func findESPs(sys fs.FS) ([]esp, error) {
+func findESPs(sys fs.FS, logf func(string, ...any)) ([]esp, error) {
 	entries, err := fs.ReadDir(sys, "sys/class/block")
 	if err != nil {
 		return nil, err
 	}
 	var found []esp
-	for _, e := range entries {
-		uevent, err := fs.ReadFile(sys, path.Join("sys/class/block", e.Name(), "uevent"))
-		if err != nil {
+	for _, d := range entries {
+		values := uevent(sys, d.Name())
+		if values["DEVTYPE"] != "disk" {
 			continue
 		}
-		values := map[string]string{}
-		for _, line := range strings.Split(string(uevent), "\n") {
-			if k, v, ok := strings.Cut(line, "="); ok {
-				values[k] = v
+		parts := partitions(sys, d.Name())
+		names, err := gptNames(sys, d.Name())
+		if err != nil && len(parts) > 0 {
+			logf("read the GPT of /dev/%s: %v; using sysfs partition names", d.Name(), err)
+		}
+		for _, part := range parts {
+			name := names[part.number]
+			if name == "" {
+				name = uevent(sys, part.name)["PARTNAME"]
 			}
-		}
-		if values["DEVTYPE"] != "partition" || values["PARTNAME"] != espLabel {
-			continue
-		}
-		for _, d := range entries {
-			if _, err := fs.Stat(sys, path.Join("sys/class/block", d.Name(), e.Name())); err == nil {
-				found = append(found, esp{part: e.Name(), disk: d.Name()})
-				break
+			if name == espLabel {
+				found = append(found, esp{part: part.name, disk: d.Name()})
 			}
 		}
 	}
@@ -305,4 +310,106 @@ func findESPs(sys fs.FS) ([]esp, error) {
 		return nil, ErrNoESP
 	}
 	return found, nil
+}
+
+func uevent(sys fs.FS, name string) map[string]string {
+	values := map[string]string{}
+	data, err := fs.ReadFile(sys, path.Join("sys/class/block", name, "uevent"))
+	if err != nil {
+		return values
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			values[k] = v
+		}
+	}
+	return values
+}
+
+type partition struct {
+	name   string
+	number int
+}
+
+func partitions(sys fs.FS, disk string) []partition {
+	children, err := fs.ReadDir(sys, path.Join("sys/class/block", disk))
+	if err != nil {
+		return nil
+	}
+	var found []partition
+	for _, c := range children {
+		data, err := fs.ReadFile(sys, path.Join("sys/class/block", disk, c.Name(), "partition"))
+		if err != nil {
+			continue
+		}
+		number, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil {
+			continue
+		}
+		found = append(found, partition{name: c.Name(), number: number})
+	}
+	return found
+}
+
+func gptNames(sys fs.FS, disk string) (map[int]string, error) {
+	f, err := sys.Open(path.Join("dev", disk))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	r, ok := f.(io.ReaderAt)
+	if !ok {
+		return nil, fmt.Errorf("/dev/%s cannot be read at an offset", disk)
+	}
+	sector := int64(gptSector)
+	if data, err := fs.ReadFile(sys, path.Join("sys/class/block", disk, "queue/logical_block_size")); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && (n == 512 || n == 4096) {
+			sector = int64(n)
+		}
+	}
+	header := make([]byte, sector)
+	if _, err := r.ReadAt(header, sector); err != nil {
+		return nil, err
+	}
+	if string(header[0:8]) != "EFI PART" {
+		return nil, fmt.Errorf("/dev/%s has no GPT", disk)
+	}
+	size := binary.LittleEndian.Uint32(header[12:16])
+	if size < 92 || int64(size) > sector {
+		return nil, fmt.Errorf("/dev/%s has a GPT header of %d bytes", disk, size)
+	}
+	check := slices.Clone(header[:size])
+	clear(check[16:20])
+	if crc32.ChecksumIEEE(check) != binary.LittleEndian.Uint32(header[16:20]) {
+		return nil, fmt.Errorf("/dev/%s has a GPT header that fails its CRC", disk)
+	}
+	lba := binary.LittleEndian.Uint64(header[72:80])
+	count := binary.LittleEndian.Uint32(header[80:84])
+	entrySize := binary.LittleEndian.Uint32(header[84:88])
+	if count == 0 || count > 1024 || entrySize < 128 || entrySize > 1024 || entrySize%8 != 0 {
+		return nil, fmt.Errorf("/dev/%s has a GPT partition array out of range", disk)
+	}
+	array := make([]byte, int(count)*int(entrySize))
+	if _, err := r.ReadAt(array, int64(lba)*sector); err != nil {
+		return nil, err
+	}
+	if crc32.ChecksumIEEE(array) != binary.LittleEndian.Uint32(header[88:92]) {
+		return nil, fmt.Errorf("/dev/%s has a GPT partition array that fails its CRC", disk)
+	}
+	names := map[int]string{}
+	for i := range int(count) {
+		e := array[i*int(entrySize) : (i+1)*int(entrySize)]
+		units := make([]uint16, 0, 36)
+		for j := 56; j+1 < 128; j += 2 {
+			u := binary.LittleEndian.Uint16(e[j : j+2])
+			if u == 0 {
+				break
+			}
+			units = append(units, u)
+		}
+		if len(units) > 0 {
+			names[i+1] = string(utf16.Decode(units))
+		}
+	}
+	return names, nil
 }

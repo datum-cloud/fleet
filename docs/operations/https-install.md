@@ -135,11 +135,30 @@ pending change, with exactly the setting's enabled value. The worker sends
 no second write and goes on to the power on. Any other pending BIOS change
 refuses the preparation.
 
-**A setting that never applies is tried again on every operation.** Each
-failure leaves the write pending, and the next install or burn-in adopts it,
-powers the server on and waits the full 10 minutes again. Nothing caps the
-retries; a person turns the setting on by hand, or stops sending operations
-to the Device.
+**A setting that did not apply is not tried again until the BIOS settings
+change.** When the 10 minutes end without the setting applied, or applied
+with no HTTP boot option listed, the site records a digest of the BIOS
+settings it reads once the failure's undo is done, with the server off as
+the next operation finds it: every current attribute and every pending
+change. A later install or burn-in that finds the same setting still needed
+and the same digest refuses with nothing sent, and its message says Fleet
+powers the server on for the setting again only once the BIOS settings
+change. To clear it, a person does one of these, then creates the install
+again:
+
+- turns the setting on in the BIOS setup by hand, which also lists the HTTP
+  boot option, so no preparation is needed;
+- discards the pending BIOS change on the BMC, or changes another BIOS
+  setting the failure may depend on, such as the network stack, so the
+  next preparation writes and powers on once more.
+
+A preparation that succeeds removes the record. The site keeps it in its
+store, in memory, so a site restart or rollout forgets it and allows one more
+try. When the read after the undo fails, or the server does not read off
+then, the failure is not held: the undo left it on, as for a person's setup override or a power
+off that was not shown, and a read taken while it is on may not match the
+next operation's read with it off.
+A wait for boot certificates alone, with the option listed, is not held.
 
 The worker finds the setting by what the BMC's BIOS attribute registry says
 about it, never by a vendor's attribute name. Exactly one attribute may
@@ -346,6 +365,9 @@ root and the System. It has sent no write:
   through another setting such as the network stack; its values do not
   plainly mean enabled and disabled; another BIOS change is pending; or the
   BMC offers no `ForceOff`;
+- an earlier operation powered the server on for the setting and it did not
+  apply, and the BIOS settings have not changed since, as
+  [Preparing the firmware](#preparing-the-firmware) says;
 - the operation's deadline leaves too little time to prepare the firmware and
   then boot;
 - the boot endpoint is unreachable, fails TLS verification, or serves another
@@ -610,9 +632,9 @@ offers no install. All of them are optional objects in the Deployment.
 
 | Object | Key | Content |
 | --- | --- | --- |
-| ConfigMap `fleet-site-https-boot` (`envFrom`) | `FLEET_HTTPS_BOOT_URL` | The loader URL the BMC is armed with, e.g. `https://35.236.220.152/boot/v1/ipxe.efi` |
+| ConfigMap `fleet-site-https-boot` (`envFrom`) | `FLEET_HTTPS_BOOT_URL` | The loader URL the BMC is armed with, e.g. `https://203.0.113.10/boot/v1/ipxe.efi` |
 | | `FLEET_HTTPS_BOOT_ROOT_FILE` | `/etc/fleet-https-boot/root.pem` |
-| | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://35.236.220.152:443` |
+| | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://203.0.113.10:443` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE` | `/var/run/fleet/https-boot/token` |
 | ConfigMap `fleet-site-https-boot-root` | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
 | Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
@@ -1998,7 +2020,7 @@ The lab pieces:
   - libvirt DHCP with no boot options.
 - **PKI and endpoint.** `hack/https-install-lab/` generates an RSA lab root
   and runs the endpoint on the lab bridge, `192.168.77.1`, inside the site
-  runtime. The endpoint serves the leaf certificate alone, as staging does.
+  runtime. The endpoint serves the leaf certificate alone.
 - **OS image.** The installer trusts only the system CA bundle for the
   image, as on a real server, so it fetches the pinned image from
   `cloud.debian.org` itself. A mirror signed by the lab root is refused,

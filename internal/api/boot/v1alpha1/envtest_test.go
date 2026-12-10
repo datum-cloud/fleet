@@ -53,7 +53,7 @@ func installWindow(name string) *BootWindow {
 		LoaderDigest:      "sha256:" + hex("c", 64),
 		ImageDigest:       "sha256:" + hex("a", 64),
 		BootRootSHA256:    hex("f", 64),
-		BootAddress:       "192.0.2.152",
+		BootAddress:       "192.0.2.200",
 		OpenedAt:          at(0),
 		FetchExpires:      at(10),
 		ReportExpires:     at(40),

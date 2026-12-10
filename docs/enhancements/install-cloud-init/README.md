@@ -117,7 +117,7 @@ Out of scope for the first version, and deferred:
 
 ## What exists today
 
-Each statement was read in the named file at `2fed188e`.
+Each statement was read in the named file.
 
 - **The installer seeds an empty configuration.**
   `internal/osinstall/seed.go` writes a NoCloud seed under
@@ -171,11 +171,9 @@ Each statement was read in the named file at `2fed188e`.
   lists encryption at rest for `SealedPayload` and
   `MachineAllocationPayload`, and an audit policy that omits their bodies,
   under "Not implemented yet".
-- **Hardware.** The product owner reports full installs on two MSI
-  CX171-S4056 servers in the Dallas staging lab on 2026-12-08, with the
-  Debian 12 generic image. This tree does not record them: the status table
-  in `docs/operations/https-install.md` still reads "Real hardware: The
-  install has not run".
+- **Hardware.** This repository records no install on real hardware: the
+  status table in `docs/operations/https-install.md` reads "Real hardware:
+  The install has not run".
 
 Three of these make `SealedPayload` the right carrier between the control
 plane and the site, and the wrong object for a user to write:
@@ -358,7 +356,7 @@ status:
   evidence:
     installerVerifiedBootstrap: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
     firstBoot:
-      systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
+      systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
       rootDiskSerial: S5XXNA0R123456
       imageDigest: sha256:<hex>
       bootMode: UEFI
@@ -656,11 +654,9 @@ How the groups are used:
   an earlier installation of the config recorded, for example the one in
   staging. A pin means "the same content that installation used", so the
   review is of content that has already been installed once.
-- **First members.** Each group starts with one member, Scot Wells, in every
-  environment. With the same single member in both groups, the production
-  separation is not in effect. It takes effect when a second person joins
-  either group and the two groups stop sharing a member. Splitting the
-  groups is a named follow-up, not a blocker.
+- **Shared members.** While the two groups share their only member, the
+  separation is not in effect. It takes effect when the groups stop sharing
+  a member. Splitting them is a named follow-up, not a blocker.
 - **A dedicated install project.** The install project is the provider
   project: a `bootstrapSecretRef` names a Secret beside the installation.
   It holds no Secret other than cloud-init ones, and no workload of another
@@ -671,8 +667,7 @@ How the groups are used:
   to an individual, and the bindings are checked in.
 - **Not in this repository.** Fleet defines the roles. The groups, their
   members and the `PolicyBinding`s are deployment wiring. They belong to
-  the repository of the environment that deploys Fleet; for Datum that is
-  the infra repository.
+  the repository of the environment that deploys Fleet.
 
 An example of the three bindings. Names in angle brackets are placeholders:
 
@@ -1675,7 +1670,7 @@ Rules that hold everywhere:
 ### cloud-init behaviour this design relies on
 
 These are cloud-init's behaviours, not this repository's, and must be
-confirmed on the Debian 12 image in the staging lab before the feature is
+confirmed on the Debian 12 image on test hardware before the feature is
 enabled:
 
 - **First: the cloud-init version on the pinned image,** believed to be
@@ -1810,8 +1805,8 @@ Settled by the product owner. Each is reflected in the sections above.
     sealed copies addresses the exposure on all three.
 11. **Two staff groups hold the roles: install operators and config
     authors.** Separate in production, bound as groups, with bindings kept
-    in the deploying environment's repository. Both start with one member,
-    so the production separation is not yet in effect. See
+    in the deploying environment's repository. The separation takes effect
+    only when the groups share no sole member. See
     [Who holds the roles](#who-holds-the-roles).
 12. **A configuration that reboots before cloud-init ends is reported
     `BootstrapUnconfirmed`.** `package_reboot_if_required` and a `reboot`
@@ -2110,15 +2105,14 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
     changes.
 11. **Rollout, in the deploying environment's repository.** In this order.
     A person reviews the Secrets and the project-wide Secret readers in the
-    staging provider project, and confirms it holds no Secret other than
-    install Secrets. Then step 8's roles are applied there. Then create the
-    two groups, each with its one first member, and check in their
-    bindings. Provision the digest key, and turn the setting on in staging
-    only. Production gets the same steps before its first installation by
+    test environment's provider project, and confirms it holds no Secret
+    other than install Secrets. Then step 8's roles are applied there. Then
+    create the two groups and check in their bindings. Provision the digest
+    key, and turn the setting on in the test environment only. Production gets the same steps before its first installation by
     name. *Staging:* a synthetic Secret's content reaches the site; the
     payload objects are gone once the installation ends.
-12. **Hardware validation in the Dallas staging lab,** on the two MSI
-    CX171-S4056 servers with the Debian 12 generic image:
+12. **Hardware validation on test servers,** with the Debian 12 generic
+    image:
     - First: the cloud-init version on the pinned image, what its
       `status.json` and `result.json` hold, and the files under
       `/etc/cloud/cloud.cfg.d`.
@@ -2171,9 +2165,8 @@ Follow-ups after the first version:
 - Resolving `spec.image.digest` at admission.
 - A resolve-only request, so a digest can be had for a configuration that
   has not been installed.
-- Split the groups: once a second person joins either group in production,
-  remove the shared member from one of them, so the separation between
-  writing a config and installing it takes effect.
+- Split the groups so no member is the only one in both, and the separation
+  between writing a config and installing it takes effect.
 
 ## Infrastructure needed
 
