@@ -297,9 +297,9 @@ export function RackSummary({ rack, inventory }: { rack: PhysicalRecord; invento
   </span>;
 }
 
-/** The Servers list's address for this rack, optionally at one stage. */
-function serversHref(base: string, rack: PhysicalRecord, stage?: StageKey) {
-  const params = writeServerQuery(new URLSearchParams({ tab: 'all' }), { view: 'all', facets: { rack: [rack.metadata.name], ...(stage && { stage: [stage] }) }, group: 'none' });
+/** The Servers list's address for this rack, optionally at one stage; `select` opens it with the rack's servers selected (slice P3). */
+function serversHref(base: string, rack: PhysicalRecord, { stage, select = false }: { stage?: StageKey; select?: boolean } = {}) {
+  const params = writeServerQuery(new URLSearchParams({ tab: 'all', ...(select && { select: 'shown' }) }), { view: 'all', facets: { rack: [rack.metadata.name], ...(stage && { stage: [stage] }) }, group: 'none' });
   return `${base}?${params}`;
 }
 
@@ -309,9 +309,8 @@ const slotDevice = (slot: EquipmentPlacement) => slot.kind === 'Device' ? slot.r
 /**
  * Above the elevation (slice N3): the rack's units by what the records put in
  * them, its servers by stage (each opening All servers at that rack and
- * stage), and Select rack servers. Bulk actions (slice P3) are not built, so
- * Select opens All servers filtered to this rack; when P3 lands this is where
- * the rack's servers become the selection.
+ * stage), and Select rack servers, which opens All servers filtered to this
+ * rack with its servers selected for a bulk action (slice P3).
  */
 function RackServersSummary({ rack, slots, servers, inventory }: { rack: PhysicalRecord; slots: EquipmentPlacement[]; servers: RackServers; inventory: Inventory }) {
   const { pathname } = useLocation();
@@ -324,7 +323,7 @@ function RackServersSummary({ rack, slots, servers, inventory }: { rack: Physica
   const marks = [...devices.values()].map(device => servers.markOf(device));
   const byStage = new Map<StageKey, number>();
   for (const mark of marks) if (mark?.stage) byStage.set(mark.stage, (byStage.get(mark.stage) ?? 0) + 1);
-  const chips: Count[] = STAGES.filter(stage => byStage.has(stage.key)).map(stage => ({ key: stage.key, count: byStage.get(stage.key)!, word: STAGE_LABEL[stage.key], tone: stageKeyTone(stage.key), to: serversHref(base, rack, stage.key) }));
+  const chips: Count[] = STAGES.filter(stage => byStage.has(stage.key)).map(stage => ({ key: stage.key, count: byStage.get(stage.key)!, word: STAGE_LABEL[stage.key], tone: stageKeyTone(stage.key), to: serversHref(base, rack, { stage: stage.key }) }));
   const U = RACK_WORDS.units;
   const S = RACK_WORDS.servers;
   return <div className="flex flex-col gap-2 lg:flex-row lg:items-start" data-testid="rack-servers-summary">
@@ -341,7 +340,7 @@ function RackServersSummary({ rack, slots, servers, inventory }: { rack: Physica
     </div>
     <div className="min-w-0 flex-1">
       <Panel title={S.title} count={<span className="text-xs text-muted-foreground" data-testid="rack-server-count">{inventory.issues?.Device ? RACK_WORDS.unread : devices.size}</span>}
-        aside={devices.size > 0 && <LinkButton as={Link} href={serversHref(base, rack)} type="secondary" theme="outline" size="small" title={S.selectHint} data-testid="rack-select-servers">{S.select}</LinkButton>}
+        aside={devices.size > 0 && <LinkButton as={Link} href={serversHref(base, rack, { select: true })} type="secondary" theme="outline" size="small" title={S.selectHint} data-testid="rack-select-servers">{S.select}</LinkButton>}
         testId="rack-servers">
         {inventory.issues?.Device ? <p className="inventory-muted">{S.unavailable}</p> : devices.size === 0 ? <p className="inventory-muted">{S.none}</p> : <>
           <CountChipGroup items={chips} />

@@ -198,7 +198,7 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
 }
 
 /** The placement records, read once; `failed` says some could not be read. */
-export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; failed: boolean } {
+export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; loaded: boolean; failed: boolean } {
   const read = useQuery({
     queryKey: [PLUGIN_ID, 'server-placement', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
     queryFn: placementRecords,
@@ -209,5 +209,5 @@ export function useServerPlacement(enabled: boolean): { placementOf: (device?: D
   });
   const placementOf = useMemo(() => placementIndex(read.data?.records, read.data?.claims), [read.data]);
   const facilities = useMemo(() => facilitySummaries(read.data?.records), [read.data]);
-  return { placementOf, facilities, failed: read.isError || !!read.data?.failed };
+  return { placementOf, facilities, loaded: !!read.data, failed: read.isError || !!read.data?.failed };
 }

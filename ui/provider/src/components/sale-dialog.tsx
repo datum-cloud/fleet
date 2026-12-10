@@ -28,7 +28,7 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Textarea } from '@datum-cloud/datum-ui/textarea';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useState } from 'react';
 
 /** The server the dialog is for: its sale record as the page read it (with who holds it), and the name the page shows. */
@@ -50,6 +50,21 @@ export function useSalePermission(namespace = 'default', enabled = true): string
   if (query.isPending) return S.permissionChecking;
   if (query.isError) return S.permissionUnknown;
   return query.data.allowed ? undefined : query.data.reason ?? S.denied;
+}
+
+/**
+ * Why this staff user cannot change sale settings in one of these
+ * namespaces, or undefined when they can in all of them: the bulk bar's
+ * check, one SelfSubjectAccessReview per namespace, each read once and kept.
+ */
+export function useSalePermissions(namespaces: string[], enabled = true): string | undefined {
+  const answers = useQueries({ queries: namespaces.map((namespace) => ({ queryKey: [PLUGIN_ID, 'sale-permission', namespace], queryFn: () => salePermission(namespace), staleTime: Infinity, retry: false, enabled })) });
+  for (const [index, query] of answers.entries()) {
+    if (query.isPending) return S.permissionChecking;
+    if (query.isError) return S.permissionUnknown;
+    if (!query.data.allowed) return namespaces.length > 1 ? `${namespaces[index]}: ${query.data.reason ?? S.denied}` : query.data.reason ?? S.denied;
+  }
+  return undefined;
 }
 
 interface Preflight {
@@ -188,7 +203,7 @@ export function SaleDialog({ target, onClose, onDone, projectLabel }: {
           <div className="space-y-4 px-5" data-testid="fleet-plugin-sale-dialog" data-verb={verb}>
             {blocked && <Alert variant="destructive" data-testid="fleet-plugin-sale-blocked"><AlertDescription>{blocked}</AlertDescription></Alert>}
             {!blocked && putUp && (
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 lg:grid-cols-3">
                 <Label className="flex flex-col items-stretch gap-1">
                   {S.pool}
                   <FieldSelect required value={poolChoice} onValueChange={setPool} placeholder={S.choose(S.pool)} options={poolOptions} disabled={reading} />
