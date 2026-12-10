@@ -88,7 +88,7 @@ func (r *Reporter) Run(ctx context.Context) error {
 }
 
 func (r *Reporter) scan(ctx context.Context) (bool, error) {
-	parts, err := findESPs(r.Sys)
+	parts, err := findESPs(r.Sys, r.logf)
 	if err != nil {
 		return false, err
 	}
@@ -280,7 +280,7 @@ type esp struct {
 	disk string
 }
 
-func findESPs(sys fs.FS) ([]esp, error) {
+func findESPs(sys fs.FS, logf func(string, ...any)) ([]esp, error) {
 	entries, err := fs.ReadDir(sys, "sys/class/block")
 	if err != nil {
 		return nil, err
@@ -293,9 +293,12 @@ func findESPs(sys fs.FS) ([]esp, error) {
 		}
 		parts := partitions(sys, d.Name())
 		names, err := gptNames(sys, d.Name())
+		if err != nil && len(parts) > 0 {
+			logf("read the GPT of /dev/%s: %v; using sysfs partition names", d.Name(), err)
+		}
 		for _, part := range parts {
 			name := names[part.number]
-			if err != nil {
+			if name == "" {
 				name = uevent(sys, part.name)["PARTNAME"]
 			}
 			if name == espLabel {
@@ -358,15 +361,21 @@ func gptNames(sys fs.FS, disk string) (map[int]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("/dev/%s cannot be read at an offset", disk)
 	}
-	header := make([]byte, gptSector)
-	if _, err := r.ReadAt(header, gptSector); err != nil {
+	sector := int64(gptSector)
+	if data, err := fs.ReadFile(sys, path.Join("sys/class/block", disk, "queue/logical_block_size")); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && (n == 512 || n == 4096) {
+			sector = int64(n)
+		}
+	}
+	header := make([]byte, sector)
+	if _, err := r.ReadAt(header, sector); err != nil {
 		return nil, err
 	}
 	if string(header[0:8]) != "EFI PART" {
 		return nil, fmt.Errorf("/dev/%s has no GPT", disk)
 	}
 	size := binary.LittleEndian.Uint32(header[12:16])
-	if size < 92 || size > gptSector {
+	if size < 92 || int64(size) > sector {
 		return nil, fmt.Errorf("/dev/%s has a GPT header of %d bytes", disk, size)
 	}
 	check := slices.Clone(header[:size])
@@ -381,7 +390,7 @@ func gptNames(sys fs.FS, disk string) (map[int]string, error) {
 		return nil, fmt.Errorf("/dev/%s has a GPT partition array out of range", disk)
 	}
 	array := make([]byte, int(count)*int(entrySize))
-	if _, err := r.ReadAt(array, int64(lba)*gptSector); err != nil {
+	if _, err := r.ReadAt(array, int64(lba)*sector); err != nil {
 		return nil, err
 	}
 	if crc32.ChecksumIEEE(array) != binary.LittleEndian.Uint32(header[88:92]) {

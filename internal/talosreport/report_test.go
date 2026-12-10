@@ -204,11 +204,11 @@ func TestNoConfigPostsNothing(t *testing.T) {
 	}
 }
 
-func gptImage(t *testing.T, names map[int]string) []byte {
+func gptImage(t *testing.T, sector int, names map[int]string) []byte {
 	t.Helper()
 	const count, entrySize = 128, 128
-	image := make([]byte, 34*gptSector)
-	array := image[2*gptSector : 2*gptSector+count*entrySize]
+	image := make([]byte, 2*sector+count*entrySize)
+	array := image[2*sector : 2*sector+count*entrySize]
 	for number, name := range names {
 		e := array[(number-1)*entrySize : number*entrySize]
 		copy(e[0:16], []byte("partition type!!"))
@@ -216,7 +216,7 @@ func gptImage(t *testing.T, names map[int]string) []byte {
 			binary.LittleEndian.PutUint16(e[56+2*i:], u)
 		}
 	}
-	header := image[gptSector : gptSector+92]
+	header := image[sector : sector+92]
 	copy(header[0:8], "EFI PART")
 	binary.LittleEndian.PutUint32(header[12:16], 92)
 	binary.LittleEndian.PutUint64(header[72:80], 2)
@@ -227,10 +227,44 @@ func gptImage(t *testing.T, names map[int]string) []byte {
 	return image
 }
 
+func noPartname(sys fstest.MapFS) {
+	sys["sys/class/block/nvme0n1p1/uevent"] = &fstest.MapFile{Data: []byte("MAJOR=259\nMINOR=1\nDEVNAME=nvme0n1p1\nDEVTYPE=partition\nPARTN=1\n")}
+}
+
+func TestFindsTheESPByItsGPTNameOnA4KDisk(t *testing.T) {
+	sys := talosSys()
+	noPartname(sys)
+	sys["sys/class/block/nvme0n1/queue/logical_block_size"] = &fstest.MapFile{Data: []byte("4096\n")}
+	sys["dev/nvme0n1"] = &fstest.MapFile{Data: gptImage(t, 4096, map[int]string{1: "EFI", 4: "META"})}
+	e := newEndpoint(t)
+	r, mounter, log := newReporter(t, sys, e)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v\n%s", err, log)
+	}
+	if len(e.reports) != 1 || len(mounter.mounted) != 1 {
+		t.Fatalf("%d reports, mounts %v", len(e.reports), mounter.mounted)
+	}
+}
+
+func TestAGPTThatFailsItsCRCIsLoggedAndSysfsIsUsed(t *testing.T) {
+	sys := talosSys()
+	image := gptImage(t, 512, map[int]string{1: "EFI", 4: "META"})
+	image[512+16] ^= 0xff
+	sys["dev/nvme0n1"] = &fstest.MapFile{Data: image}
+	e := newEndpoint(t)
+	r, _, log := newReporter(t, sys, e)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v\n%s", err, log)
+	}
+	if len(e.reports) != 1 || !strings.Contains(log.String(), "read the GPT of /dev/nvme0n1: /dev/nvme0n1 has a GPT header that fails its CRC") {
+		t.Fatalf("%d reports; log:\n%s", len(e.reports), log)
+	}
+}
+
 func TestFindsTheESPByItsGPTNameWhenSysfsOmitsIt(t *testing.T) {
 	sys := talosSys()
-	sys["sys/class/block/nvme0n1p1/uevent"] = &fstest.MapFile{Data: []byte("MAJOR=259\nMINOR=1\nDEVNAME=nvme0n1p1\nDEVTYPE=partition\nPARTN=1\n")}
-	sys["dev/nvme0n1"] = &fstest.MapFile{Data: gptImage(t, map[int]string{1: "EFI", 4: "META"})}
+	noPartname(sys)
+	sys["dev/nvme0n1"] = &fstest.MapFile{Data: gptImage(t, 512, map[int]string{1: "EFI", 4: "META"})}
 	e := newEndpoint(t)
 	r, mounter, log := newReporter(t, sys, e)
 	if err := r.Run(context.Background()); err != nil {
@@ -241,9 +275,22 @@ func TestFindsTheESPByItsGPTNameWhenSysfsOmitsIt(t *testing.T) {
 	}
 }
 
-func TestTheGPTNameWinsOverTheSysfsName(t *testing.T) {
+func TestSysfsNamesAPartitionTheGPTLeavesUnnamed(t *testing.T) {
 	sys := talosSys()
-	sys["dev/nvme0n1"] = &fstest.MapFile{Data: gptImage(t, map[int]string{1: "BOOT", 4: "META"})}
+	sys["dev/nvme0n1"] = &fstest.MapFile{Data: gptImage(t, 512, map[int]string{4: "META"})}
+	e := newEndpoint(t)
+	r, _, log := newReporter(t, sys, e)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v\n%s", err, log)
+	}
+	if len(e.reports) != 1 {
+		t.Fatalf("%d reports", len(e.reports))
+	}
+}
+
+func TestAPartitionTheGPTNamesOtherwiseIsNotTheESP(t *testing.T) {
+	sys := talosSys()
+	sys["dev/nvme0n1"] = &fstest.MapFile{Data: gptImage(t, 512, map[int]string{1: "BOOT", 4: "META"})}
 	r, mounter, _ := newReporter(t, sys, nil)
 	fakeClock(r)
 	if err := r.Run(context.Background()); !errors.Is(err, ErrNoESP) {
