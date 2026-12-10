@@ -136,6 +136,7 @@ the variable:
 | `FLEET_BOOT_MAX_WINDOWS` | `4` | Installs and burn-ins open at once, 1 to 64 |
 | `FLEET_BOOT_INSTALLER_DIR` | `/boot/installer` | Where the image holds the installer |
 | `FLEET_BOOT_BURNIN_DIR` | `/boot/burnin` | Where the image holds the burn-in image |
+| `FLEET_BOOT_PREVIOUS_DIR` | `/boot/previous` | Where the image holds the boot files of earlier builds, which the endpoint serves to windows opened under them |
 | `FLEET_BOOT_LOADER_DIGEST` | empty | Optional assertion of the loader's digest, `sha256:<hex>` |
 | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion of the installer's digest |
 | `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion of the burn-in image's digest |
@@ -159,9 +160,13 @@ has loaded the windows, and a PodDisruptionBudget keeps one serving through
 a node drain. A stopping replica waits for no window: it turns unready,
 serves for 75 more seconds while the load balancer stops sending to it, and
 gives the requests in flight 2 minutes. A replica that is unsure of an
-answer gives 503, which every caller retries. A rollout that changes the
-installer or the burn-in image fails the operations that have not been
-served their config by its end, and no other rollout fails any. See
+answer gives 503, which every caller retries. Each image carries the boot
+files of the builds before it, so a rollout that changes the loader, the
+installer or the burn-in image serves the windows opened before it; the
+few cases that can still fail an operation are listed under
+[what can still fail an install](../docs/operations/https-install.md#what-can-still-fail-an-install).
+A startup probe gives a replica five minutes to read its boot files from a
+cold disk before the liveness probe counts. See
 [redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint)
 and [what the environment changes with this version](../docs/operations/https-install.md#what-the-environment-changes-with-this-version).
 

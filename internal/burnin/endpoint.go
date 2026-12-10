@@ -52,10 +52,18 @@ type endpoint struct {
 // endpoint serves the config again to this capability from this address
 // until the image's first status, so an answer that was lost on the way
 // costs one more fetch. Any other answer is final: once a status was posted
-// the config answers 410. The config's status URL must be on the same
-// endpoint and capability as the config URL.
+// the config answers 410, and once the window's fetch has ended it answers
+// 404, which bounds the fetches by the fetch window. The config's status
+// URL must be on the same endpoint and capability as the config URL.
+//
+// The pauses between the fetches are the schedule of the script that booted
+// the image, 40 fetches with 185 seconds of pauses: during a rollout an
+// endpoint process that does not hold the window's boot image answers 503
+// for the config for as long as it stays in service, httpsboot.RolloutSkew
+// at most, and the fetches are spread over longer than that.
 func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot.BurnInConfig, error) {
 	var body []byte
+	pauses := httpsboot.ScriptRetryPauses()
 	for attempt := 1; ; attempt++ {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
 		if err != nil {
@@ -80,11 +88,11 @@ func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot
 			}
 		}
 		err = withoutURL(err)
-		if attempt == configAttempts {
+		if attempt > len(pauses) {
 			return httpsboot.BurnInConfig{}, fmt.Errorf("fetch config: %w", err)
 		}
 		e.runner.logf("fetch config: %v; retrying", err)
-		if err := e.runner.sleep(ctx, retryPause); err != nil {
+		if err := e.runner.sleep(ctx, time.Duration(pauses[attempt-1])*time.Second); err != nil {
 			return httpsboot.BurnInConfig{}, err
 		}
 	}

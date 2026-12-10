@@ -41,6 +41,10 @@ const (
 	// listener only.
 	EvidencePath       = "/evidence/v1/deliveries"
 	EvidenceLoaderPath = "/evidence/v1/loader"
+	// EvidenceLoadersPrefix is followed by a loader's "sha256:<hex>" digest.
+	// The answer is that loader when the process holds it, and 503 with
+	// RefusalOtherLoader when it does not.
+	EvidenceLoadersPrefix = "/evidence/v1/loaders/"
 
 	RouteLoaderHead = "loader-head"
 	RouteLoader     = "loader"
@@ -79,8 +83,11 @@ type Snapshot struct {
 
 // Server holds the loader and the delivery records.
 type Server struct {
-	loader   []byte
-	digest   string
+	loader []byte
+	digest string
+	// loaders is every loader the process holds by its digest: the current
+	// one, and those of the earlier generations its image carries.
+	loaders  map[string][]byte
 	instance string
 	now      func() time.Time
 	log      func(Delivery)
@@ -120,13 +127,43 @@ func NewServer(loader []byte, wantDigest string, now func() time.Time, log func(
 	if log == nil {
 		log = func(Delivery) {}
 	}
-	s := &Server{loader: loader, digest: wantDigest, instance: hex.EncodeToString(id[:]), now: now, log: log, next: 1}
+	s := &Server{loader: loader, digest: wantDigest, loaders: map[string][]byte{wantDigest: loader}, instance: hex.EncodeToString(id[:]), now: now, log: log, next: 1}
 	for _, option := range options {
 		if err := option(s); err != nil {
 			return nil, err
 		}
 	}
 	return s, nil
+}
+
+// WithEarlierLoaders makes the server hold the loaders of earlier
+// generations next to its own. Firmware armed with the constant loader URL
+// is always served the current loader; a window is served the loader whose
+// digest its open named when the process holds it, and the evidence listener
+// answers for each loader held.
+func WithEarlierLoaders(loaders ...[]byte) Option {
+	return func(s *Server) error {
+		for _, loader := range loaders {
+			if len(loader) == 0 {
+				return errors.New("httpsboot: an earlier loader is empty")
+			}
+			s.loaders[Digest(loader)] = loader
+		}
+		return nil
+	}
+}
+
+// LoaderDigests are the digests of the loaders the server holds, the
+// current one first and the others in order.
+func (s *Server) LoaderDigests() []string {
+	earlier := make([]string, 0, len(s.loaders))
+	for digest := range s.loaders {
+		if digest != s.digest {
+			earlier = append(earlier, digest)
+		}
+	}
+	slices.Sort(earlier)
+	return append([]string{s.digest}, earlier...)
 }
 
 // Instance changes on every start.
@@ -217,7 +254,7 @@ func (s *Server) PublicHandler(evidence http.Handler) (http.Handler, error) {
 	}
 	boot := s.BootHandler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == EvidencePath || r.URL.Path == EvidenceLoaderPath || strings.HasPrefix(r.URL.Path, EvidenceWindowsPrefix) {
+		if r.URL.Path == EvidencePath || r.URL.Path == EvidenceLoaderPath || strings.HasPrefix(r.URL.Path, EvidenceLoadersPrefix) || strings.HasPrefix(r.URL.Path, EvidenceWindowsPrefix) {
 			evidence.ServeHTTP(w, r)
 			return
 		}
@@ -256,6 +293,20 @@ func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 		}
 		if r.Method != http.MethodGet {
 			http.NotFound(w, r)
+			return
+		}
+		if digest, ok := strings.CutPrefix(r.URL.Path, EvidenceLoadersPrefix); ok {
+			loader, held := s.loaders[digest]
+			switch {
+			case !validDigest(digest):
+				http.NotFound(w, r)
+			case !held:
+				// Another process may hold it, as one does during a rollout.
+				refuseOtherOpen(w, RefusalOtherLoader, "this endpoint process holds no loader with that digest")
+			default:
+				w.Header().Set("Content-Type", "application/efi")
+				w.Write(loader)
+			}
 			return
 		}
 		switch r.URL.Path {

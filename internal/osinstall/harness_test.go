@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/httpsboot/protocoltest"
 )
 
 const (
@@ -413,7 +414,12 @@ type fixture struct {
 	statuses      []httpsboot.InstallerStatus
 	configGets    int
 	// cutConfigs is how many more config answers are cut part way.
-	cutConfigs    int
+	cutConfigs int
+	// refusedConfigs is how many more config fetches are answered 503, as
+	// an endpoint process that does not hold the window's installer does.
+	refusedConfigs int
+	// requests is every request the endpoint was sent, as a protocol line.
+	requests      []string
 	imageGets     int
 	imageLength   string
 	mirrorHandler http.Handler
@@ -518,11 +524,20 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	sent, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(sent))
+	f.requests = append(f.requests, protocoltest.Request(f.t, r.Method, r.URL.Path, r.Header.Get("Content-Type"), sent))
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowConfig):
 		// As the endpoint does, the config is served again until the
 		// installer's first status and is gone after it.
 		f.configGets++
+		if f.refusedConfigs > 0 {
+			f.refusedConfigs--
+			w.Header().Set("Connection", "close")
+			http.Error(w, "this endpoint process does not hold the window's boot image", http.StatusServiceUnavailable)
+			return
+		}
 		if f.configGets > 1 && len(f.statuses) > 0 {
 			http.Error(w, "gone", http.StatusGone)
 			return

@@ -50,7 +50,10 @@ func installWindow(name string) *BootWindow {
 		Operation:         "deviceinstallation.install-example.3",
 		Fence:             3,
 		MACs:              []string{"02:00:00:00:00:01", "02:00:00:00:00:02"},
+		LoaderDigest:      "sha256:" + hex("c", 64),
 		ImageDigest:       "sha256:" + hex("a", 64),
+		BootRootSHA256:    hex("f", 64),
+		BootAddress:       "192.0.2.152",
 		OpenedAt:          at(0),
 		FetchExpires:      at(10),
 		ReportExpires:     at(40),
@@ -68,7 +71,7 @@ func fullStatus() BootWindowStatus {
 	return BootWindowStatus{
 		SecretWritten: true,
 		Source:        "192.0.2.10",
-		Served:        Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true},
+		Served:        Served{Loader: true, LoaderDigest: "sha256:" + hex("c", 64), Script: true, Vmlinuz: true, Initrd: true, Config: true},
 		ConfigTaken:   true,
 		Installer:     &InstallerStatus{State: InstallerWritten, Bootstrap: "sha256:" + hex("f", 64)},
 		ReportPhase:   ReportPhaseDiskBootObserved,
@@ -202,7 +205,10 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			"operation":         func(s *BootWindowSpec) { s.Operation = "deviceinstallation.other-example.3" },
 			"fence":             func(s *BootWindowSpec) { s.Fence++ },
 			"macs":              func(s *BootWindowSpec) { s.MACs = s.MACs[:1] },
+			"loaderDigest":      func(s *BootWindowSpec) { s.LoaderDigest = "sha256:" + hex("9", 64) },
 			"imageDigest":       func(s *BootWindowSpec) { s.ImageDigest = "sha256:" + hex("9", 64) },
+			"bootRootSHA256":    func(s *BootWindowSpec) { s.BootRootSHA256 = hex("9", 64) },
+			"bootAddress":       func(s *BootWindowSpec) { s.BootAddress = "192.0.2.153" },
 			"openedAt":          func(s *BootWindowSpec) { s.OpenedAt = at(1) },
 			"fetchExpires":      func(s *BootWindowSpec) { s.FetchExpires = at(11) },
 			"reportExpires":     func(s *BootWindowSpec) { s.ReportExpires = at(59) },
@@ -287,6 +293,8 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			"an unserved initrd":        {func(s *BootWindowStatus) { s.Served.Initrd = false }, "a served file stays served"},
 			"an unserved config":        {func(s *BootWindowStatus) { s.Served.Config = false }, "a served file stays served"},
 			"nothing served":            {func(s *BootWindowStatus) { s.Served = Served{} }, "a served file stays served"},
+			"a served loader unnamed":   {func(s *BootWindowStatus) { s.Served.LoaderDigest = "" }, "a served loader keeps a digest"},
+			"a bad served loader":       {func(s *BootWindowStatus) { s.Served.LoaderDigest = hex("c", 64) }, "status.served.loaderDigest"},
 			"a config handed back":      {func(s *BootWindowStatus) { s.ConfigTaken = false }, "a config that was taken stays taken"},
 			"no installer":              {func(s *BootWindowStatus) { s.Installer = nil }, "an installer status is never removed"},
 			"a written install started": {func(s *BootWindowStatus) { s.Installer = &InstallerStatus{State: InstallerStarted} }, "a written or failed installer status is final"},
@@ -377,6 +385,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		for name, c := range map[string]refusal{
 			"a closing time on an open window": {func(s *BootWindowStatus) { s.ClosedAt = &closedAt }, "only a closed window has a closing time"},
 			"a close without its time":         {func(s *BootWindowStatus) { s.Closed = true }, "a closed window has a closing time"},
+			"a loader digest with no loader":   {func(s *BootWindowStatus) { s.Served.LoaderDigest = "sha256:" + hex("c", 64) }, "only a served loader has a digest"},
 			"a bad system UUID":                {func(s *BootWindowStatus) { s.Report = fullStatus().Report; s.Report.SystemUUID = "not-a-uuid" }, "status.report.systemUUID"},
 			"a bad boot mode":                  {func(s *BootWindowStatus) { s.Report = fullStatus().Report; s.Report.BootMode = "Legacy" }, "status.report.bootMode"},
 			"a bad disk serial": {func(s *BootWindowStatus) {
@@ -438,7 +447,12 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		report := fullStatus().Report
 		run(installWindow("00000000000000f0"), []step{
 			{"awaiting the disk boot", func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseAwaitingDiskBoot }},
-			{"the pin and the loader", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.10", true }},
+			{"the pin and the loader", func(s *BootWindowStatus) {
+				s.Source, s.Served.Loader, s.Served.LoaderDigest = "192.0.2.10", true, "sha256:"+hex("c", 64)
+			}},
+			// Firmware that fetches again may be served by a process with
+			// another loader of the same root and address.
+			{"another loader served", func(s *BootWindowStatus) { s.Served.LoaderDigest = "sha256:" + hex("8", 64) }},
 			{"the script", func(s *BootWindowStatus) { s.Served.Script = true }},
 			{"the kernel", func(s *BootWindowStatus) { s.Served.Vmlinuz = true }},
 			{"the initrd", func(s *BootWindowStatus) { s.Served.Initrd = true }},
@@ -592,6 +606,12 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			"an image digest without its algorithm":  {func(w *BootWindow) { w.Spec.ImageDigest = hex("a", 64) }, "spec.imageDigest"},
 			"a short image digest":                   {func(w *BootWindow) { w.Spec.ImageDigest = "sha256:" + hex("a", 63) }, "spec.imageDigest"},
 			"an uppercase image digest":              {func(w *BootWindow) { w.Spec.ImageDigest = "sha256:" + hex("A", 64) }, "spec.imageDigest"},
+			"no loader digest":                       {func(w *BootWindow) { w.Spec.LoaderDigest = "" }, "spec.loaderDigest"},
+			"a loader digest without its algorithm":  {func(w *BootWindow) { w.Spec.LoaderDigest = hex("c", 64) }, "spec.loaderDigest"},
+			"no boot root":                           {func(w *BootWindow) { w.Spec.BootRootSHA256 = "" }, "spec.bootRootSHA256"},
+			"a prefixed boot root":                   {func(w *BootWindow) { w.Spec.BootRootSHA256 = "sha256:" + hex("f", 64) }, "spec.bootRootSHA256"},
+			"no boot address":                        {func(w *BootWindow) { w.Spec.BootAddress = "" }, "spec.bootAddress"},
+			"a boot address that is a name":          {func(w *BootWindow) { w.Spec.BootAddress = "boot.example" }, "spec.bootAddress"},
 			"no request digest":                      {func(w *BootWindow) { w.Spec.RequestDigest = "" }, "spec.requestDigest"},
 			"a request digest without its algorithm": {func(w *BootWindow) { w.Spec.RequestDigest = hex("b", 64) }, "spec.requestDigest"},
 			"no boot secret hash":                    {func(w *BootWindow) { w.Spec.BootSecretSHA256 = "" }, "spec.bootSecretSHA256"},

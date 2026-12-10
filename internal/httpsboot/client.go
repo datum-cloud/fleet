@@ -182,6 +182,8 @@ func windowError(code int, refusal string, body []byte) error {
 		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrBurnInImage)
 	case code == http.StatusServiceUnavailable && refusal == RefusalOtherInstaller:
 		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrInstallerImage)
+	case code == http.StatusServiceUnavailable && refusal == RefusalOtherLoader:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrLoaderImage)
 	case code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout:
 		return fmt.Errorf("%w: the evidence listener answered HTTP %d", ErrEndpointUnavailable, code)
 	}
@@ -325,6 +327,31 @@ func (c *EvidenceClient) LoaderDigest(ctx context.Context) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// HoldsLoader fetches the loader with the digest from the process that
+// answers and checks the bytes against it. A process that does not hold the
+// loader answers ErrLoaderImage, and one whose build has no such route
+// answers 404, which is ErrOlderEndpoint. Both are also
+// ErrEndpointUnavailable: during a rollout another process may hold the
+// loader. A current endpoint answers 404 only for a digest that is not
+// sha256:<hex>, which is refused here before it is sent.
+func (c *EvidenceClient) HoldsLoader(ctx context.Context, digest string) error {
+	if !validDigest(digest) {
+		return errors.New("httpsboot: the loader digest is not sha256:<hex>")
+	}
+	code, data, refusal, err := c.sendRefusable(ctx, http.MethodGet, EvidenceLoadersPrefix+digest, nil, 16<<20)
+	switch {
+	case err != nil:
+		return err
+	case code == http.StatusNotFound:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrOlderEndpoint)
+	case code != http.StatusOK:
+		return windowError(code, refusal, nil)
+	case Digest(data) != digest:
+		return errors.New("httpsboot: the endpoint answered with another loader than the digest names")
+	}
+	return nil
 }
 
 // Correlation is what one boot delivered, from records after a baseline.

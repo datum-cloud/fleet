@@ -1,0 +1,415 @@
+# the boot of an install window
+GET /boot/v1/b/{boot secret}/ipxe.efi -> 200 application/efi
+GET /boot/v1/next/{mac} -> 200 text/plain
+GET /boot/v1/w/{capability}/vmlinuz -> 200 application/octet-stream
+GET /boot/v1/w/{capability}/installer.cpio.gz -> 200 application/octet-stream
+
+# the next script of an install window
+#!ipxe
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 1 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 2 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 3 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 4 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+exit 1
+:kernel_loaded
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 1 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 2 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 3 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 4 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/installer.cpio.gz && goto initrd_loaded ||
+exit 1
+:initrd_loaded
+boot
+
+# the boot of a burn-in window
+GET /boot/v1/b/{boot secret}/ipxe.efi -> 200 application/efi
+GET /boot/v1/next/{mac} -> 200 text/plain
+GET /boot/v1/w/{capability}/vmlinuz -> 200 application/octet-stream
+GET /boot/v1/w/{capability}/burnin.cpio.gz -> 200 application/octet-stream
+
+# the next script of a burn-in window
+#!ipxe
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 1 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 2 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 3 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 4 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+sleep 5 ||
+kernel --timeout 120000 https://192.0.2.152/boot/v1/w/{capability}/vmlinuz initrd=burnin.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/{capability}/config.json fleet.mac={mac} console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+exit 1
+:kernel_loaded
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 1 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 2 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 3 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 4 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+sleep 5 ||
+initrd --timeout 900000 https://192.0.2.152/boot/v1/w/{capability}/burnin.cpio.gz && goto initrd_loaded ||
+exit 1
+:initrd_loaded
+boot
+
+# a process that does not hold the window's image
+GET /boot/v1/next/02-00-00-00-00-01 -> 503 and closes the connection
+GET /boot/v1/w/{capability}/vmlinuz -> 503 and closes the connection
+GET /boot/v1/w/{capability}/installer.cpio.gz -> 503 and closes the connection
+GET /boot/v1/w/{capability}/config.json -> 503 and closes the connection
+
+# an install that succeeds
+GET /boot/v1/w/{capability}/config.json
+  -> 200 application/json {"image":{"digest":"string","url":"string"},"operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","targetDisk":{"minBytes":"number","serial":"string"},"trustPEM":"string","version":"string"}
+  sent again -> 200 application/json {"image":{"digest":"string","url":"string"},"operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","targetDisk":{"minBytes":"number","serial":"string"},"trustPEM":"string","version":"string"}
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+  -> 204
+  sent again -> 204
+POST /boot/v1/w/{capability}/status application/json {"state":"written"}
+  -> 204
+  sent again -> 204
+
+# an install that fails before it writes
+GET /boot/v1/w/{capability}/config.json
+  -> 200 application/json {"image":{"digest":"string","url":"string"},"operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","targetDisk":{"minBytes":"number","serial":"string"},"trustPEM":"string","version":"string"}
+  sent again -> 200 application/json {"image":{"digest":"string","url":"string"},"operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","targetDisk":{"minBytes":"number","serial":"string"},"trustPEM":"string","version":"string"}
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+  -> 204
+  sent again -> 204
+POST /boot/v1/w/{capability}/status application/json {"code":"string","state":"failed"}
+  -> 204
+  sent again -> 204
+
+# the installed OS reports its first boot
+POST /boot/v1/report/{key} application/json {"bootID":"string","bootMode":"string","imageDigest":"string","rootDiskSerial":"string","systemUUID":"string","token":"string"}
+  -> 200 application/json {"report":"string"}
+  sent again -> 200 application/json {"report":"string"}
+
+# a burn-in that passes
+GET /boot/v1/w/{capability}/config.json
+  -> 200 application/json {"durationSeconds":"number","operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","trustPEM":"string","version":"string"}
+  sent again -> 200 application/json {"durationSeconds":"number","operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","trustPEM":"string","version":"string"}
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+  -> 204
+  sent again -> 204
+POST /boot/v1/w/{capability}/status application/json {"state":"running"}
+  -> 204
+  sent again -> 204
+POST /boot/v1/report/{key} application/json {"cpus":"number","passes":"number","result":"string","systemUUID":"string","testedBytes":"number","token":"string"}
+  -> 200 application/json {"report":"string"}
+  sent again -> 200 application/json {"report":"string"}
+
+# a burn-in that finds a fault
+GET /boot/v1/w/{capability}/config.json
+  -> 200 application/json {"durationSeconds":"number","operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","trustPEM":"string","version":"string"}
+  sent again -> 200 application/json {"durationSeconds":"number","operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","trustPEM":"string","version":"string"}
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+  -> 204
+  sent again -> 204
+POST /boot/v1/w/{capability}/status application/json {"state":"running"}
+  -> 204
+  sent again -> 204
+POST /boot/v1/report/{key} application/json {"code":"string","cpus":"number","passes":"number","result":"string","systemUUID":"string","testedBytes":"number","token":"string"}
+  -> 200 application/json {"report":"string"}
+  sent again -> 200 application/json {"report":"string"}
+
+# a burn-in that refuses to run
+GET /boot/v1/w/{capability}/config.json
+  -> 200 application/json {"durationSeconds":"number","operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","trustPEM":"string","version":"string"}
+  sent again -> 200 application/json {"durationSeconds":"number","operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","trustPEM":"string","version":"string"}
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+  -> 204
+  sent again -> 204
+POST /boot/v1/w/{capability}/status application/json {"code":"string","state":"failed"}
+  -> 204
+  sent again -> 204

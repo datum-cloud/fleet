@@ -51,7 +51,7 @@ assert "command" not in endpoint, "the image entrypoint is the endpoint binary"
 assert "args" not in endpoint, "every setting is a variable an environment patches by name, so the endpoint takes no argument: %s" % endpoint.get("args")
 assert endpoint["env"][0] == {"name": "FLEET_BOOT_ADDRESS", "valueFrom": {"configMapKeyRef": {"name": "fleet-boot-https", "key": "boot-address"}}}, endpoint["env"][0]
 settings = [(e["name"], e.get("value", "")) for e in endpoint["env"][1:]]
-assert settings == [("FLEET_BOOT_MAX_WINDOWS", "4"), ("FLEET_BOOT_INSTALLER_DIR", "/boot/installer"), ("FLEET_BOOT_BURNIN_DIR", "/boot/burnin"), ("FLEET_BOOT_LOADER_DIGEST", ""), ("FLEET_BOOT_INSTALLER_DIGEST", ""), ("FLEET_BOOT_BURNIN_DIGEST", ""),
+assert settings == [("FLEET_BOOT_MAX_WINDOWS", "4"), ("FLEET_BOOT_INSTALLER_DIR", "/boot/installer"), ("FLEET_BOOT_BURNIN_DIR", "/boot/burnin"), ("FLEET_BOOT_PREVIOUS_DIR", "/boot/previous"), ("FLEET_BOOT_LOADER_DIGEST", ""), ("FLEET_BOOT_INSTALLER_DIGEST", ""), ("FLEET_BOOT_BURNIN_DIGEST", ""),
     ("FLEET_BOOT_WINDOWS_NAMESPACE", windows), ("FLEET_BOOT_FRESH_READS_PER_SECOND", "10"), ("FLEET_BOOT_FRESH_READS_BURST", "20"), ("FLEET_BOOT_PROBE_READS_PER_SECOND", "2"), ("FLEET_BOOT_PROBE_READS_BURST", "4"),
     ("FLEET_BOOT_WORKER_READS_PER_SECOND", "10"), ("FLEET_BOOT_WORKER_READS_BURST", "20"), ("FLEET_BOOT_API_TIMEOUT", "3s"), ("FLEET_BOOT_SHUTDOWN_DELAY", "1m15s"), ("FLEET_BOOT_SHUTDOWN_TIMEOUT", "2m0s")], "the endpoint must find both images, is told no digest, keeps its windows where its Role is, and every setting is stated at its default: %s" % settings
 rendered = yaml.safe_dump(by[("Deployment", namespace, name)])
@@ -62,6 +62,10 @@ assert restricted["allowPrivilegeEscalation"] is False and restricted["readOnlyR
 assert {p["name"]: p["containerPort"] for p in endpoint["ports"]} == {"boot": 8443, "evidence": 9443}, endpoint["ports"]
 assert endpoint["readinessProbe"]["exec"]["command"] == ["/usr/local/bin/fleet-boot-https", "probe", "-health-file=/run/health/state"], "the readiness probe opens no connection, and is true only once the windows are loaded"
 assert endpoint["livenessProbe"]["exec"]["command"] == ["/usr/local/bin/fleet-boot-https", "probe", "-live", "-health-file=/run/health/state"], "the liveness probe reads the same file and does not depend on the API server"
+assert endpoint["livenessProbe"]["periodSeconds"] * endpoint["livenessProbe"]["failureThreshold"] == 30, "the liveness probe gives a running replica 30 seconds: %s" % endpoint["livenessProbe"]
+startup = endpoint.get("startupProbe") or {}
+assert startup.get("exec", {}).get("command") == endpoint["livenessProbe"]["exec"]["command"], "the startup probe waits for the first write of the health file, as the liveness probe checks it, and not for the API server: %s" % startup
+assert startup["periodSeconds"] <= 5 and startup["periodSeconds"] * startup["failureThreshold"] >= 300 and "initialDelaySeconds" not in endpoint["livenessProbe"], "a replica reading about 590 MB of boot files from a cold disk gets five minutes before the liveness probe counts, and a fast start is not held back: %s" % startup
 assert "preStop" not in yaml.safe_dump(endpoint), "the endpoint delays its own shutdown"
 volumes = {v["name"]: {k: w for k, w in v.items() if k != "name"} for v in pod["volumes"]}
 mounts = {m["mountPath"]: m["name"] for m in endpoint["volumeMounts"]}

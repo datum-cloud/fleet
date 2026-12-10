@@ -221,12 +221,15 @@ type OpenRequest struct {
 	// WindowKindBurnIn. An install window carries InstallerDigest and
 	// Config; a burn-in window carries ImageDigest and BurnIn instead.
 	Kind string `json:"kind,omitempty"`
-	// InstallerDigest is sha256:<hex> of the installer's SHA256SUMS. The
-	// endpoint refuses a window whose digest is not the one it serves.
+	// LoaderDigest is sha256:<hex> of the loader the window's boot secret
+	// URL serves. InstallerDigest is sha256:<hex> of the installer's
+	// SHA256SUMS. An endpoint process opens a window only for a loader and
+	// an installer it holds, its own or an earlier generation's, and the
+	// window is served exactly those.
+	LoaderDigest    string `json:"loaderDigest"`
 	InstallerDigest string `json:"installerDigest,omitempty"`
-	// ImageDigest is sha256:<hex> of the burn-in image's SHA256SUMS. The
-	// endpoint refuses a burn-in window whose digest is not the one it
-	// serves.
+	// ImageDigest is sha256:<hex> of the burn-in image's SHA256SUMS, under
+	// the same rule.
 	ImageDigest string `json:"imageDigest,omitempty"`
 	// FetchExpires ends fetches from the window, and ReportExpires the
 	// first-boot report. FetchExpires is not after ReportExpires.
@@ -342,11 +345,16 @@ type ReceivedReport struct {
 // Served records which window files were delivered completely. Loader is
 // the loader fetched from the window's boot secret URL.
 type Served struct {
-	Loader  bool `json:"loader"`
-	Script  bool `json:"script"`
-	Vmlinuz bool `json:"vmlinuz"`
-	Initrd  bool `json:"initrd"`
-	Config  bool `json:"config"`
+	Loader bool `json:"loader"`
+	// LoaderDigest is sha256:<hex> of the loader the window's loader URL
+	// last delivered completely. It is the loader the open named when the
+	// process that answered held it, and that process's own loader of the
+	// same boot root and boot address when it did not.
+	LoaderDigest string `json:"loaderDigest,omitempty"`
+	Script       bool   `json:"script"`
+	Vmlinuz      bool   `json:"vmlinuz"`
+	Initrd       bool   `json:"initrd"`
+	Config       bool   `json:"config"`
 }
 
 // DiskBootConfirmation identifies the window the worker actually armed. The
@@ -369,6 +377,15 @@ type WindowStatus struct {
 	// window it reads is the one it opened, and that the boot URI a BMC
 	// stores is the one this window's install armed.
 	BootSecretSHA256 string `json:"bootSecretSHA256"`
+	// LoaderDigest is the loader the open named. BootRootSHA256 and
+	// BootAddress are the scope the window was opened under: the lowercase
+	// hex fingerprint of the boot root and the boot address. An endpoint
+	// process answers the window's loader URL only when they are its own,
+	// so Served.LoaderDigest always names a loader built for them, whether
+	// or not it is LoaderDigest.
+	LoaderDigest   string `json:"loaderDigest,omitempty"`
+	BootRootSHA256 string `json:"bootRootSHA256,omitempty"`
+	BootAddress    string `json:"bootAddress,omitempty"`
 	// Source is the address the window is pinned to: the source of the first
 	// GET of the window's loader URL. It is empty until then.
 	Source     string          `json:"source,omitempty"`
@@ -626,12 +643,36 @@ func NextScript(addr netip.Addr, capability, mac string) []byte {
 	return nextScript(addr, capability, mac, WindowInitrd)
 }
 
-// scriptRetryPauses are the seconds a window's script waits before each new
-// attempt at a file it could not fetch: six attempts over half a minute. An
-// endpoint process that cannot answer for the window at that moment answers
-// 503, and one that is being replaced refuses the connection; another
-// process, or the same one a moment later, answers.
-var scriptRetryPauses = [...]int{2, 4, 8, 8, 8}
+// RolloutSkew is how long a rollout can keep an endpoint process that does
+// not hold a window's boot files in service beside one that does: a rolling
+// update of two replicas with the packaged 75 second shutdown delay each,
+// rounded up. A boot's fetches reach either process for that long, so every
+// retry budget of a boot covers it.
+const RolloutSkew = 3 * time.Minute
+
+// ScriptRetryPauses are the seconds a window's script waits before each new
+// attempt at a file it could not fetch: 1, 2, 3 and 4 seconds, then 5
+// seconds each, 39 pauses and 185 seconds in all, so 40 attempts spread
+// over more than RolloutSkew. An endpoint process that does not hold the
+// window's boot image, or cannot answer for the window at that moment,
+// answers 503 at once and closes the connection, and one that is being
+// replaced refuses the connection; another process, or the same one a
+// moment later, answers. The loader's own tries at the next script follow
+// the same schedule, in build/boot-https/diag.ipxe.in.
+//
+// The script's wait for one file is bounded: 185 seconds of pauses, plus
+// the time its 40 attempts take, each at most the fetch's own timeout. An
+// attempt that is answered 503, 404 or with a refused connection takes no
+// time to speak of, and once the window's fetch has ended every attempt is
+// answered 404, so a script gives up at most 185 seconds and one fetch
+// timeout after the fetch window ends.
+func ScriptRetryPauses() []int {
+	pauses := []int{1, 2, 3, 4}
+	for len(pauses) < 39 {
+		pauses = append(pauses, 5)
+	}
+	return pauses
+}
 
 // nextScript fetches the kernel and the initrd and boots them. A fetch that
 // fails is tried again after a pause, a bounded number of times, written
@@ -648,7 +689,7 @@ func nextScript(addr netip.Addr, capability, mac, initrd string) []byte {
 	fetch := func(command, label string) {
 		attempt := command + " && goto " + label + " ||\n"
 		script.WriteString(attempt)
-		for _, pause := range scriptRetryPauses {
+		for _, pause := range ScriptRetryPauses() {
 			script.WriteString("sleep " + strconv.Itoa(pause) + " ||\n" + attempt)
 		}
 		script.WriteString("exit 1\n:" + label + "\n")
@@ -795,6 +836,17 @@ func (s WindowStatus) validate() error {
 		return errors.New("httpsboot: the window status names no operation")
 	case !hex64.MatchString(s.BootSecretSHA256):
 		return errors.New("httpsboot: the window status names no boot secret digest; the endpoint does not bind windows to a boot secret")
+	case (s.LoaderDigest != "" && !validDigest(s.LoaderDigest)) || (s.Served.LoaderDigest != "" && !validDigest(s.Served.LoaderDigest)):
+		return errors.New("httpsboot: a loader digest of the window status is not sha256:<hex>")
+	case s.Served.LoaderDigest != "" && !s.Served.Loader:
+		return errors.New("httpsboot: the window status names a served loader and no loader was served")
+	case s.BootRootSHA256 != "" && !hex64.MatchString(s.BootRootSHA256):
+		return errors.New("httpsboot: the window status's boot root is not a SHA-256")
+	}
+	if s.BootAddress != "" {
+		if addr, err := netip.ParseAddr(s.BootAddress); err != nil || !addr.Is4() || addr.String() != s.BootAddress {
+			return errors.New("httpsboot: the window status's boot address is not an IPv4 address")
+		}
 	}
 	return s.validateBurnIn()
 }
@@ -980,6 +1032,8 @@ func (r OpenRequest) Validate(key string) error {
 		return fmt.Errorf("httpsboot: a window serves 1 to %d MACs", MaxWindowMACs)
 	case r.FetchExpires.IsZero() || r.ReportExpires.IsZero() || r.FetchExpires.After(r.ReportExpires):
 		return errors.New("httpsboot: the window's fetch must end no later than its report window")
+	case !validDigest(r.LoaderDigest):
+		return errors.New("httpsboot: the window loader digest is not sha256:<hex>")
 	}
 	seen := map[string]bool{}
 	for _, mac := range r.MACs {

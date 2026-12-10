@@ -209,6 +209,11 @@ type InstallOptions struct {
 	// BurnIn is the burn-in image. Without it the endpoint refuses every
 	// burn-in window.
 	BurnIn *Installer
+	// EarlierInstallers and EarlierBurnIns are the images of the earlier
+	// generations the endpoint's image carries. A window is served the
+	// image whose digest its open named, whichever generation holds it.
+	EarlierInstallers []*Installer
+	EarlierBurnIns    []*Installer
 	// MaxWindows bounds the open windows of both kinds together.
 	MaxWindows int
 	// Store keeps the windows. It is required: the endpoint keeps them in
@@ -230,6 +235,14 @@ func WithInstalls(options InstallOptions) Option {
 		}
 		if burnIn := options.BurnIn; burnIn != nil && (burnIn.Kernel == nil || burnIn.Initrd == nil || !validDigest(burnIn.Digest)) {
 			return errors.New("httpsboot: burn-in needs a loaded burn-in image")
+		}
+		for _, earlier := range slices.Concat(options.EarlierInstallers, options.EarlierBurnIns) {
+			if earlier == nil || earlier.Kernel == nil || earlier.Initrd == nil || !validDigest(earlier.Digest) {
+				return errors.New("httpsboot: an earlier generation's image is not loaded")
+			}
+		}
+		if options.BurnIn == nil && len(options.EarlierBurnIns) != 0 {
+			return errors.New("httpsboot: earlier burn-in images need a current one")
 		}
 		fingerprint, err := RootFingerprint(options.RootPEM)
 		if err != nil {
@@ -275,13 +288,43 @@ func initrdFile(kind string) string {
 	return WindowInitrd
 }
 
-// image is the boot image a window of the kind serves, nil if the endpoint
-// has none.
-func (i *installs) image(kind string) *Installer {
+// image is the boot image of the kind with the digest, from whichever
+// generation holds it, or nil if the endpoint holds none. The kernel and the
+// initrd of one image are listed by the one SHA256SUMS the digest is of, so
+// a window is never served files of two generations.
+func (i *installs) image(kind, digest string) *Installer {
+	current, earlier := i.options.Installer, i.options.EarlierInstallers
 	if kind == WindowKindBurnIn {
-		return i.options.BurnIn
+		current, earlier = i.options.BurnIn, i.options.EarlierBurnIns
 	}
-	return i.options.Installer
+	if current != nil && current.Digest == digest {
+		return current
+	}
+	for _, image := range earlier {
+		if image.Digest == digest {
+			return image
+		}
+	}
+	return nil
+}
+
+// ImageDigests are the digests of the images of the kind the endpoint
+// holds, the current one first.
+func (o InstallOptions) ImageDigests(kind string) []string {
+	current, earlier := o.Installer, o.EarlierInstallers
+	if kind == WindowKindBurnIn {
+		current, earlier = o.BurnIn, o.EarlierBurnIns
+	}
+	var digests []string
+	if current != nil {
+		digests = append(digests, current.Digest)
+	}
+	for _, image := range earlier {
+		if !slices.Contains(digests, image.Digest) {
+			digests = append(digests, image.Digest)
+		}
+	}
+	return digests
 }
 
 func stamp(at time.Time) *time.Time {
@@ -375,34 +418,41 @@ func confirmed[T any](i *installs, arrived time.Time, look func(windowList) (T, 
 	})
 }
 
-// servesImage reports whether this process serves the boot image the window
+// servesImage reports whether this process holds the boot image the window
 // was opened for. A window kept in a shared store outlives the process that
-// opened it, and a process configured with another image must not serve it.
+// opened it, and a process serves it only the image whose digest the open
+// recorded: the current one, or one of an earlier generation its image
+// carries. Nothing is served in place of an image the process does not hold.
 func (i *installs) servesImage(w Window) bool {
-	image := i.image(w.Kind)
-	return image != nil && image.Digest == w.ImageDigest
+	return i.image(w.Kind, w.ImageDigest) != nil
 }
 
 // refuseOtherImage answers 503 and returns true when this process does not
-// serve the window's boot image, so the request is tried again and reaches a
+// hold the window's boot image, so the request is tried again and reaches a
 // process that does. It answers nothing and returns false otherwise.
 //
 // It guards what a window's image is made of: the script, the kernel, the
-// initrd and the config rendered for them. During a rolling update across
-// two images the process with the window's image serves these, and the
-// script and the installer retry until they reach it. Once no process has
-// the image, a server that has not fetched all four cannot boot: its fetches
-// answer 503 until the script gives up, and the worker fails the install
-// when the fetch window ends. The loader, the statuses and the reports are
-// not guarded. Firmware does not retry a refused loader, and an installer
-// that already runs from memory must still be able to report, so an install
-// past its fetch finishes on whatever processes are left.
+// initrd and the config rendered for them. An endpoint image carries the
+// boot files of the generations before its own, so across a rolling update
+// every process holds the image of a window the version before it opened,
+// and this answer is for a process that is older than the window, or for a
+// window more generations old than an image carries. The answer closes the
+// connection, so the next try can reach another process, and the loader,
+// the script and the booted image each try again for longer than a rolling
+// update keeps an older process serving (ScriptRetryPauses). Once no process
+// holds the image, a server that has not fetched all four cannot boot: its
+// fetches answer 503 until the script gives up, and the worker fails the
+// install when the fetch window ends. The loader is not guarded this way,
+// because firmware does not try a refused loader again: windowLoader
+// answers it. The statuses and the reports are not guarded either: an
+// installer that already runs from memory must still be able to report, so
+// an install past its fetch finishes on whatever processes are left.
 func (i *installs) refuseOtherImage(w http.ResponseWriter, from netip.Addr, found Window) (Delivery, bool) {
 	if i.servesImage(found) {
 		return Delivery{}, false
 	}
 	w.Header().Set("Connection", "close")
-	http.Error(w, "this endpoint process serves another boot image than the window's", http.StatusServiceUnavailable)
+	http.Error(w, "this endpoint process does not hold the window's boot image", http.StatusServiceUnavailable)
 	return Delivery{Route: RouteOther, Source: from.String()}, true
 }
 
@@ -424,7 +474,11 @@ func (i *installs) status(w Window, now time.Time) WindowStatus {
 	if w.Source.IsValid() {
 		source = w.Source.String()
 	}
-	status := WindowStatus{Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
+	var address string
+	if w.BootAddress.IsValid() {
+		address = w.BootAddress.String()
+	}
+	status := WindowStatus{Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, LoaderDigest: w.LoaderDigest, BootRootSHA256: w.RootSHA256, BootAddress: address, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
 		Closed: w.Closed, ReportPhase: w.ReportPhase, Served: w.Served, Installer: w.Installer, Report: w.Report, Duplicates: w.Duplicates, Rejected: w.Rejected}
 	if w.BurnIn != nil {
 		status.Kind, status.BurnIn = WindowKindBurnIn, w.BurnIn
@@ -704,13 +758,12 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 	storeFailed(w)
 }
 
-// refuseOtherOpen answers an open for another boot image than this process
-// serves. The answer is 503 and names what differs: another process may
-// serve the image, as one does during a rollout from one image to the next,
-// so the worker sends the open again on a new connection. When every
-// process answers so for as long as the worker asks, no process serves the
-// image, and the worker reads what differs as the refusal it is. Nothing
-// was written for the open.
+// refuseOtherOpen answers an open that names a loader or a boot image this
+// process does not hold. The answer is 503 and names what it lacks: another
+// process may hold it, as a newer one does during a rollout, so the worker
+// sends the open again on a new connection. When every process answers so
+// for as long as the worker asks, no process holds it, and the worker reads
+// the answer as the refusal it is. Nothing was written for the open.
 func refuseOtherOpen(w http.ResponseWriter, refusal, message string) {
 	w.Header().Set(RefusalHeader, refusal)
 	w.Header().Set("Connection", "close")
@@ -720,9 +773,9 @@ func refuseOtherOpen(w http.ResponseWriter, refusal, message string) {
 // prepare makes the window a new open writes, and its plaintext. It refuses
 // what this process cannot open, answers the refusal and returns false.
 func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key string, digest [sha256.Size]byte, now time.Time) (Window, WindowSecrets, bool) {
-	kind, image, trust := request.kind(), i.options.Installer, request.Config.TrustPEM
+	kind, wanted, trust := request.kind(), request.InstallerDigest, request.Config.TrustPEM
 	if kind == WindowKindBurnIn {
-		if image, trust = i.options.BurnIn, request.BurnIn.TrustPEM; image == nil {
+		if wanted, trust = request.ImageDigest, request.BurnIn.TrustPEM; i.options.BurnIn == nil {
 			w.Header().Set(RefusalHeader, RefusalNoBurnInImage)
 			http.Error(w, "the endpoint serves no burn-in image", http.StatusNotImplemented)
 			return Window{}, WindowSecrets{}, false
@@ -732,12 +785,16 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		http.Error(w, "the window config trusts another root", http.StatusBadRequest)
 		return Window{}, WindowSecrets{}, false
 	}
-	switch {
-	case kind == WindowKindBurnIn && request.ImageDigest != image.Digest:
-		refuseOtherOpen(w, RefusalOtherBurnInImage, "this endpoint process serves another burn-in image")
+	image := i.image(kind, wanted)
+	switch _, loader := i.server.loaders[request.LoaderDigest]; {
+	case !loader:
+		refuseOtherOpen(w, RefusalOtherLoader, "this endpoint process holds no loader with the digest the window names")
 		return Window{}, WindowSecrets{}, false
-	case kind == WindowKindInstall && request.InstallerDigest != image.Digest:
-		refuseOtherOpen(w, RefusalOtherInstaller, "this endpoint process serves another installer")
+	case image == nil && kind == WindowKindBurnIn:
+		refuseOtherOpen(w, RefusalOtherBurnInImage, "this endpoint process holds no burn-in image with the digest the window names")
+		return Window{}, WindowSecrets{}, false
+	case image == nil:
+		refuseOtherOpen(w, RefusalOtherInstaller, "this endpoint process holds no installer with the digest the window names")
 		return Window{}, WindowSecrets{}, false
 	}
 	capability, err := NewSecret()
@@ -764,7 +821,7 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		return Window{}, WindowSecrets{}, false
 	}
 	opening := Window{Key: key, Device: request.Device, Operation: request.Operation, Fence: request.Fence, Kind: kind, MACs: slices.Clone(request.MACs),
-		ImageDigest: image.Digest, FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
+		LoaderDigest: request.LoaderDigest, ImageDigest: image.Digest, RootSHA256: i.root, BootAddress: i.options.BootAddress, FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
 		BootSHA256: SecretSHA256(boot), CapabilitySHA256: SecretSHA256(capability), TokenSHA256: SecretSHA256(request.reportToken())}
 	if kind == WindowKindBurnIn {
 		opening.BurnIn = &BurnInStatus{}
@@ -902,12 +959,37 @@ func (i *installs) delivered(ctx context.Context, found Window, mark func(*Serve
 	}
 }
 
+// windowLoader is the loader this process answers a window's loader URL
+// with, and its digest: the loader the open named when the process holds it,
+// and the process's own loader when it does not.
+//
+// Firmware fetches the loader once and does not try again after a refusal,
+// and by then the worker has powered the server off and armed it, so this
+// route answers with a loader whenever one can boot the window. Every loader
+// of one boot root and one boot address verifies the same endpoint and
+// chains to the same next route, and those two are what an image and every
+// generation it carries share. A window opened by a newer process, whose
+// loader this one does not hold, therefore boots from this process's loader,
+// and the window records the digest that was served. Only a window opened
+// under another root or address is refused: this process's loader would
+// trust another certificate or chain to another address.
+func (i *installs) windowLoader(w Window) ([]byte, string, bool) {
+	if w.RootSHA256 != i.root || w.BootAddress != i.options.BootAddress {
+		return nil, "", false
+	}
+	if loader, held := i.server.loaders[w.LoaderDigest]; held {
+		return loader, w.LoaderDigest, true
+	}
+	return i.server.loader, i.server.digest, true
+}
+
 // loader serves the loader from a window's boot secret URL, the URL the
 // worker armed the server's BMC with. A GET is the only request that pins a
 // window: it binds an unpinned window whose fetch is open to from with a
 // compare-and-swap, so of two sources presenting the same secret at once
 // exactly one is pinned and the other is answered as an unknown path. A
 // window already pinned to from is served again, for firmware that retries.
+// The loader is windowLoader's, and a complete delivery records its digest.
 // A HEAD, which firmware may send for the size first, is answered for the
 // same sources and pins nothing. An unknown secret and a window pinned to
 // another source return false with nothing written; so does a window that
@@ -943,6 +1025,12 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 		return Delivery{}, false
 	}
 	ctx = verifiedReads(ctx)
+	loader, digest, ok := i.windowLoader(found)
+	if !ok {
+		w.Header().Set("Connection", "close")
+		http.Error(w, "this endpoint process serves another boot root or boot address than the window's", http.StatusServiceUnavailable)
+		return Delivery{Route: RouteOther, Source: from.String()}, true
+	}
 	if !head && !found.Source.IsValid() {
 		var open, pinned bool
 		found, err = i.settle(ctx, arrived, found.Key, func(w *Window) bool {
@@ -965,7 +1053,6 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 			i.options.Event(map[string]string{"event": "window-pinned", "window": found.Key, "device": found.Device, "source": from.String()})
 		}
 	}
-	loader := i.server.loader
 	w.Header().Set("Content-Type", "application/efi")
 	w.Header().Set("Content-Length", strconv.Itoa(len(loader)))
 	if head {
@@ -975,7 +1062,7 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 	n, err := w.Write(loader)
 	complete := err == nil && n == len(loader)
 	if complete {
-		i.delivered(ctx, found, func(served *Served) { served.Loader = true })
+		i.delivered(ctx, found, func(served *Served) { served.Loader, served.LoaderDigest = true, digest })
 	}
 	return Delivery{Route: RouteWindowLoader, Source: from.String(), Bytes: int64(n), Complete: complete}, true
 }
@@ -1079,7 +1166,7 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 	if refused, other := i.refuseOtherImage(w, from, found); other {
 		return refused, true
 	}
-	image := i.image(found.Kind)
+	image := i.image(found.Kind, found.ImageDigest)
 	var config []byte
 	var installer *InstallerFile
 	var route, contentType string

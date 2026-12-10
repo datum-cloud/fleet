@@ -135,6 +135,10 @@ func toObject(namespace string, window httpsboot.Window) (*bootv1.BootWindow, er
 	if err != nil {
 		return nil, err
 	}
+	if !window.BootAddress.Is4() {
+		return nil, errors.New("apistore: the window's boot address is not an IPv4 address")
+	}
+	address := window.BootAddress.String()
 	return &bootv1.BootWindow{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: window.Key, ResourceVersion: window.Revision},
 		Spec: bootv1.BootWindowSpec{
@@ -143,7 +147,10 @@ func toObject(namespace string, window httpsboot.Window) (*bootv1.BootWindow, er
 			Operation:         window.Operation,
 			Fence:             window.Fence,
 			MACs:              slices.Clone(window.MACs),
+			LoaderDigest:      window.LoaderDigest,
 			ImageDigest:       window.ImageDigest,
+			BootRootSHA256:    window.RootSHA256,
+			BootAddress:       address,
 			OpenedAt:          kindTime(window.Opened),
 			FetchExpires:      kindExpiry(window.FetchExpires),
 			ReportExpires:     kindExpiry(window.ReportExpires),
@@ -241,7 +248,9 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 		Fence:            spec.Fence,
 		Kind:             kind,
 		MACs:             slices.Clone(spec.MACs),
+		LoaderDigest:     spec.LoaderDigest,
 		ImageDigest:      spec.ImageDigest,
+		RootSHA256:       spec.BootRootSHA256,
 		Opened:           spec.OpenedAt.Time.UTC(),
 		FetchExpires:     spec.FetchExpires.Time.UTC(),
 		ReportExpires:    spec.ReportExpires.Time.UTC(),
@@ -257,6 +266,9 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 	digest, ok := strings.CutPrefix(spec.RequestDigest, digestPrefix)
 	if n, err := hex.Decode(window.Request[:], []byte(digest)); !ok || err != nil || n != len(window.Request) {
 		return httpsboot.Window{}, errors.New("apistore: the window's request digest is not sha256:<hex>")
+	}
+	if window.BootAddress, err = netip.ParseAddr(spec.BootAddress); err != nil || !window.BootAddress.Is4() {
+		return httpsboot.Window{}, errors.New("apistore: the window's boot address is not an IPv4 address")
 	}
 	if status.Source != "" {
 		if window.Source, err = netip.ParseAddr(status.Source); err != nil {

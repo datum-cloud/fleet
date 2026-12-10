@@ -777,16 +777,37 @@ started while the API server is away answers 503 and serves once it is back.
 A replica told to stop serves a window while it is unready; a kernel
 download it cuts is fetched again by the rendered script from the other
 replica; an open is repeated and made across two replicas with different
-installers. The site worker sends every call the endpoint could not answer
+installers. Each process also serves the boot files of the builds its
+image carries: a window opened under the build before is served its loader,
+kernel, initrd and config by a process on the next build alone, a window is
+never served the kernel, initrd or config of another build, and an image no
+process holds is answered 503. A window's loader address always answers
+with a loader built for the window's boot root and address, and the window
+records which one it sent. An install whose worker is a build ahead of a
+replica still in service completes, with its requests alternating between
+the two and with every request of a step sent to the older replica for
+three minutes. The requests each image sends and the answers it depends
+on are pinned as files; see
+[compatibility between generations](https-install-contract.md#compatibility-between-generations).
+The image build that carries those files is tested for the first
+build, an image from before the layout, the limit and every mismatch. The
+site worker sends every call the endpoint could not answer
 again, and the handlers are tested with writes whose answers are lost, an
 API server that does not answer and a cache that is behind.
 
 Not established: the lab acceptance suites have not run since the change,
 including their new phase that restarts the endpoint mid-install, and no
-rollout has been observed on hardware or behind a real load balancer. A
-rollout that changes the installer or the burn-in image still fails every
-operation that was not served its config before the last replica with the
-old image stopped; a rollout that changes neither fails none. See
+rollout has been observed on hardware or behind a real load balancer. No
+published image has carried an earlier build's files yet: the carrying
+build was run locally against images built here, with a stand-in loader,
+and the publish run's lookup of the previous image has run only against a
+stubbed registry. The rollout tests stand a connection-level balancer in
+front of real endpoint processes and run the rendered script in an
+interpreter of the commands it uses, with the loader's pauses read from the
+shipped loader script: no firmware and no iPXE ran them. What a rollout can
+still fail is listed under
+[what can still fail an install](../operations/https-install.md#what-can-still-fail-an-install).
+See
 [redeploying the endpoint](../operations/https-install.md#redeploying-the-endpoint).
 
 ## Build, test, and run

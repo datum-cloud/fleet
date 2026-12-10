@@ -22,10 +22,16 @@ import (
 // local server with it.
 type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
-const (
-	configAttempts = 10
-	retryPause     = 3 * time.Second
-)
+// retryPause is the pause between two posts of a started or failed status.
+const retryPause = 3 * time.Second
+
+// configPauses are the pauses between the fetches of the config: the
+// schedule of the script that booted the installer, 40 fetches with 185
+// seconds of pauses. During a rollout an endpoint process that does not
+// hold the window's boot image answers 503 for the config for as long as
+// it stays in service, httpsboot.RolloutSkew at most, and the fetches are
+// spread over longer than that.
+func configPauses() []int { return httpsboot.ScriptRetryPauses() }
 
 // EndpointClient is an HTTPS client that trusts only rootPEM, the boot
 // root, and no system CA.
@@ -104,10 +110,12 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 // the config again to this capability from this address until the
 // installer's first status, so an answer that was lost on the way costs one
 // more fetch. Any other answer is final: once a status was posted the
-// config answers 410. The config's status URL must be on the same endpoint
-// and capability as the config URL.
+// config answers 410, and once the window's fetch has ended it answers 404,
+// which bounds the fetches by the fetch window. The config's status URL
+// must be on the same endpoint and capability as the config URL.
 func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, configURL string) (httpsboot.InstallConfig, error) {
 	var body []byte
+	pauses := configPauses()
 	for attempt := 1; ; attempt++ {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
 		if err != nil {
@@ -133,11 +141,11 @@ func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, confi
 				break
 			}
 		}
-		if attempt == configAttempts {
+		if attempt > len(pauses) {
 			return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: %w", err)
 		}
 		in.logf("fetch config: %v; retrying", err)
-		if err := in.sleep(ctx, retryPause); err != nil {
+		if err := in.sleep(ctx, time.Duration(pauses[attempt-1])*time.Second); err != nil {
 			return httpsboot.InstallConfig{}, err
 		}
 	}

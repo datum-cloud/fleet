@@ -330,6 +330,125 @@ func TestTheEndpointDerivesItsDigestsFromWhatItServes(t *testing.T) {
 	}
 }
 
+// The endpoint holds the boot files of the earlier generations its image
+// carries, each in a directory named by its digest, next to its own. It
+// checks every one against that name when it starts and refuses to start on
+// one that differs: a window is served the bytes its digest names or none.
+func TestTheEndpointHoldsTheEarlierGenerationsItsImageCarries(t *testing.T) {
+	dir := t.TempDir()
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// image writes an image made of name into at, or into the directory its
+	// digest names under root when at is empty. It returns the directory
+	// and the digest.
+	image := func(root, at, name, initrd string) (string, string) {
+		sums := hexSum("initrd "+name) + "  " + initrd + "\n" + hexSum("kernel "+name) + "  vmlinuz\n"
+		if at == "" {
+			at = filepath.Join(root, hexSum(sums))
+		}
+		write(filepath.Join(at, "vmlinuz"), "kernel "+name)
+		write(filepath.Join(at, initrd), "initrd "+name)
+		write(filepath.Join(at, "SHA256SUMS"), sums)
+		return at, "sha256:" + hexSum(sums)
+	}
+	loader := filepath.Join(dir, "ipxe.efi")
+	write(loader, "loader new")
+	installer, installerDigest := image("", filepath.Join(dir, "installer"), "new", "installer.cpio.gz")
+	burnIn, _ := image("", filepath.Join(dir, "burnin"), "new", "burnin.cpio.gz")
+	// carried writes a previous directory that holds the generation "old",
+	// and what the image serves as its own, which adds nothing.
+	carried := func(name string) (string, string, string) {
+		previous := filepath.Join(dir, name)
+		write(filepath.Join(previous, "loader", hexSum("loader old"), "ipxe.efi"), "loader old")
+		write(filepath.Join(previous, "loader", hexSum("loader new"), "ipxe.efi"), "loader new")
+		_, oldInstaller := image(filepath.Join(previous, "installer"), "", "old", "installer.cpio.gz")
+		image(filepath.Join(previous, "installer"), "", "new", "installer.cpio.gz")
+		_, oldBurnIn := image(filepath.Join(previous, "burnin"), "", "old", "burnin.cpio.gz")
+		return previous, oldInstaller, oldBurnIn
+	}
+	parse := func(args ...string) config {
+		t.Helper()
+		c, err := parseFlags(append([]string{"-loader=" + loader, "-installer-dir=" + installer, "-burnin-dir=" + burnIn}, args...), func(string) string { return "" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	previous, oldInstaller, oldBurnIn := carried("previous")
+	served, err := readContent(parse("-previous-dir=" + previous))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(served.earlierLoaders) != 1 || string(served.earlierLoaders[0]) != "loader old" {
+		t.Fatalf("the earlier loaders: %q", served.earlierLoaders)
+	}
+	if len(served.earlierInstallers) != 1 || served.earlierInstallers[0].Digest != oldInstaller || served.installer.Digest != installerDigest {
+		t.Fatalf("the earlier installers: %+v", served.earlierInstallers)
+	}
+	if len(served.earlierBurnIns) != 1 || served.earlierBurnIns[0].Digest != oldBurnIn {
+		t.Fatalf("the earlier burn-in images: %+v", served.earlierBurnIns)
+	}
+	// An endpoint that serves no burn-in image holds no earlier one, and one
+	// that serves no installs holds earlier loaders only.
+	if without, err := readContent(parse("-previous-dir="+previous, "-burnin-dir=")); err != nil || len(without.earlierBurnIns) != 0 || len(without.earlierInstallers) != 1 {
+		t.Fatalf("without a burn-in image: %+v, %v", without, err)
+	}
+	if alone, err := readContent(parse("-previous-dir="+previous, "-installer-dir=", "-burnin-dir=")); err != nil || len(alone.earlierInstallers) != 0 || len(alone.earlierBurnIns) != 0 || len(alone.earlierLoaders) != 1 {
+		t.Fatalf("without installs: %+v, %v", alone, err)
+	}
+	// The image's default directory is absent here, as in an image that
+	// carries nothing; an empty setting holds nothing either.
+	c := parse()
+	c.previousDir = filepath.Join(dir, "absent")
+	if none, err := readContent(c); err != nil || len(none.earlierLoaders)+len(none.earlierInstallers)+len(none.earlierBurnIns) != 0 {
+		t.Fatalf("an absent default directory: %+v, %v", none, err)
+	}
+	if off, err := readContent(parse("-previous-dir=")); err != nil || len(off.earlierLoaders)+len(off.earlierInstallers)+len(off.earlierBurnIns) != 0 {
+		t.Fatalf("an empty directory setting: %+v, %v", off, err)
+	}
+	if empty, err := readContent(parse("-previous-dir=" + t.TempDir())); err != nil || len(empty.earlierLoaders)+len(empty.earlierInstallers) != 0 {
+		t.Fatalf("a directory that holds no generation: %+v, %v", empty, err)
+	}
+
+	oldLoaderHex, oldInstallerHex, oldBurnInHex := hexSum("loader old"), strings.TrimPrefix(oldInstaller, "sha256:"), strings.TrimPrefix(oldBurnIn, "sha256:")
+	for name, scenario := range map[string]struct {
+		change func(previous string)
+		want   string
+	}{
+		"a changed loader":                    {func(p string) { write(filepath.Join(p, "loader", oldLoaderHex, "ipxe.efi"), "loader other") }, "the loader " + oldLoaderHex + " does not have the digest it is named by"},
+		"a loader directory without its file": {func(p string) { os.Remove(filepath.Join(p, "loader", oldLoaderHex, "ipxe.efi")) }, "the loader " + oldLoaderHex + " is not a file"},
+		"a changed kernel":                    {func(p string) { write(filepath.Join(p, "installer", oldInstallerHex, "vmlinuz"), "kernel other") }, "installer/" + oldInstallerHex + ": httpsboot: the installer vmlinuz does not match SHA256SUMS"},
+		"a changed burn-in initrd":            {func(p string) { write(filepath.Join(p, "burnin", oldBurnInHex, "burnin.cpio.gz"), "initrd other") }, "burnin/" + oldBurnInHex + ": httpsboot: the burn-in image burnin.cpio.gz does not match SHA256SUMS"},
+		"an installer under another digest's name": {func(p string) {
+			os.Rename(filepath.Join(p, "installer", oldInstallerHex), filepath.Join(p, "installer", strings.Repeat("0", 64)))
+		}, "the installer SHA256SUMS does not have the pinned digest"},
+		"a burn-in image among the installers": {func(p string) {
+			os.Rename(filepath.Join(p, "burnin", oldBurnInHex), filepath.Join(p, "installer", oldBurnInHex))
+		}, "must list exactly"},
+		"a directory that is no digest": {func(p string) { os.Mkdir(filepath.Join(p, "installer", "latest"), 0o700) }, "installer/latest is not a directory named by a SHA-256"},
+		"a file among the loaders":      {func(p string) { write(filepath.Join(p, "loader", strings.Repeat("a", 64)), "loader") }, "is not a directory named by a SHA-256"},
+	} {
+		previous, _, _ := carried(strings.ReplaceAll(name, " ", "-"))
+		scenario.change(previous)
+		if _, err := readContent(parse("-previous-dir=" + previous)); err == nil || !strings.Contains(err.Error(), scenario.want) || !strings.Contains(err.Error(), "-previous-dir names "+previous) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := readContent(parse("-previous-dir=" + filepath.Join(dir, "absent"))); err == nil || !strings.Contains(err.Error(), "-previous-dir names") {
+		t.Errorf("a named directory that is absent was taken as none: %v", err)
+	}
+	if _, err := readContent(parse("-previous-dir=previous")); err == nil || !strings.Contains(err.Error(), `-previous-dir must be an absolute directory, not "previous"`) {
+		t.Errorf("a relative directory: %v", err)
+	}
+}
+
 // An environment sets the endpoint's settings by variable name. Each
 // variable is its flag's default: unset or empty changes nothing, a flag
 // wins, and a malformed value refuses the start and names the variable.
@@ -338,7 +457,7 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	env := func(values map[string]string) func(string) string {
 		return func(key string) string { return values[key] }
 	}
-	set := map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_MAX_WINDOWS": "1", "FLEET_BOOT_INSTALLER_DIR": "/srv/installer", "FLEET_BOOT_BURNIN_DIR": "/srv/burnin",
+	set := map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_MAX_WINDOWS": "1", "FLEET_BOOT_INSTALLER_DIR": "/srv/installer", "FLEET_BOOT_BURNIN_DIR": "/srv/burnin", "FLEET_BOOT_PREVIOUS_DIR": "/srv/previous",
 		"FLEET_BOOT_LOADER_DIGEST": digest("1"), "FLEET_BOOT_INSTALLER_DIGEST": digest("2"), "FLEET_BOOT_BURNIN_DIGEST": digest("3"),
 		"FLEET_BOOT_WINDOWS_NAMESPACE": "boot-windows", "FLEET_BOOT_FRESH_READS_PER_SECOND": "30", "FLEET_BOOT_FRESH_READS_BURST": "40", "FLEET_BOOT_PROBE_READS_PER_SECOND": "5", "FLEET_BOOT_PROBE_READS_BURST": "6",
 		"FLEET_BOOT_WORKER_READS_PER_SECOND": "50", "FLEET_BOOT_WORKER_READS_BURST": "60", "FLEET_BOOT_API_TIMEOUT": "4s", "FLEET_BOOT_SHUTDOWN_DELAY": "90s", "FLEET_BOOT_SHUTDOWN_TIMEOUT": "3m"}
@@ -349,15 +468,15 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.address != "192.0.2.152" || c.maxWindows != 1 || c.installerDir != "/srv/installer" || c.burnInDir != "/srv/burnin" || c.digest != digest("1") || c.installerDigest != digest("2") || c.burnInDigest != digest("3") ||
+	if c.address != "192.0.2.152" || c.maxWindows != 1 || c.installerDir != "/srv/installer" || c.burnInDir != "/srv/burnin" || c.previousDir != "/srv/previous" || c.digest != digest("1") || c.installerDigest != digest("2") || c.burnInDigest != digest("3") ||
 		c.windowsNamespace != "boot-windows" || c.freshPerSecond != 30 || c.freshBurst != 40 || c.probePerSecond != 5 || c.probeBurst != 6 ||
 		c.workerPerSecond != 50 || c.workerBurst != 60 || c.apiTimeout != 4*time.Second || c.shutdownDelay != 90*time.Second || c.shutdownTimeout != 3*time.Minute {
 		t.Errorf("the environment set %+v", c)
 	}
-	if !c.installerDirSet || !c.burnInDirSet {
+	if !c.installerDirSet || !c.burnInDirSet || !c.previousDirSet {
 		t.Error("a directory named by a variable may be absent")
 	}
-	c, err = parseFlags([]string{"-boot-address=192.0.2.9", "-max-windows=8", "-installer-dir=/flag/installer", "-burnin-dir=", "-loader-digest=" + digest("a"), "-installer-digest=" + digest("b"), "-burnin-digest=",
+	c, err = parseFlags([]string{"-boot-address=192.0.2.9", "-max-windows=8", "-installer-dir=/flag/installer", "-burnin-dir=", "-previous-dir=/flag/previous", "-loader-digest=" + digest("a"), "-installer-digest=" + digest("b"), "-burnin-digest=",
 		"-windows-namespace=flag-windows", "-fresh-reads-per-second=7", "-fresh-reads-burst=8", "-probe-reads-per-second=1", "-probe-reads-burst=2",
 		"-worker-reads-per-second=3", "-worker-reads-burst=4", "-api-timeout=2s", "-shutdown-delay=10s", "-shutdown-timeout=20s"}, env(set))
 	if err != nil {
@@ -367,7 +486,7 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 		c.workerPerSecond != 3 || c.workerBurst != 4 || c.apiTimeout != 2*time.Second || c.shutdownDelay != 10*time.Second || c.shutdownTimeout != 20*time.Second {
 		t.Errorf("a flag did not win over its variable: %+v", c)
 	}
-	if c.address != "192.0.2.9" || c.maxWindows != 8 || c.installerDir != "/flag/installer" || c.burnInDir != "" || c.digest != digest("a") || c.installerDigest != digest("b") || c.burnInDigest != "" || len(c.fromEnv) != 0 {
+	if c.address != "192.0.2.9" || c.maxWindows != 8 || c.installerDir != "/flag/installer" || c.burnInDir != "" || c.previousDir != "/flag/previous" || c.digest != digest("a") || c.installerDigest != digest("b") || c.burnInDigest != "" || len(c.fromEnv) != 0 {
 		t.Errorf("a flag did not win over its variable: %+v", c)
 	}
 	unset, err := parseFlags(nil, env(nil))
@@ -381,7 +500,7 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	if c, err = parseFlags(nil, env(empty)); err != nil || !reflect.DeepEqual(c, unset) {
 		t.Errorf("empty variables differ from unset ones: %+v, %v", c, err)
 	}
-	if unset.maxWindows != httpsboot.DefaultMaxWindows || unset.installerDir != "/boot/installer" || unset.burnInDir != "/boot/burnin" || unset.installerDirSet || unset.burnInDirSet || unset.digest != "" ||
+	if unset.maxWindows != httpsboot.DefaultMaxWindows || unset.installerDir != "/boot/installer" || unset.burnInDir != "/boot/burnin" || unset.previousDir != "/boot/previous" || unset.installerDirSet || unset.burnInDirSet || unset.previousDirSet || unset.digest != "" ||
 		unset.windowsNamespace != "fleet-boot-windows" || unset.freshPerSecond != 10 || unset.freshBurst != 20 || unset.probePerSecond != 2 || unset.probeBurst != 4 ||
 		unset.workerPerSecond != 10 || unset.workerBurst != 20 || unset.apiTimeout != 3*time.Second {
 		t.Errorf("the defaults moved: %+v", unset)
@@ -463,7 +582,7 @@ func TestTheBundleStatesEverySettingAsAVariable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"FLEET_BOOT_MAX_WINDOWS": strconv.Itoa(defaults.maxWindows), "FLEET_BOOT_INSTALLER_DIR": defaults.installerDir, "FLEET_BOOT_BURNIN_DIR": defaults.burnInDir,
+	want := map[string]string{"FLEET_BOOT_MAX_WINDOWS": strconv.Itoa(defaults.maxWindows), "FLEET_BOOT_INSTALLER_DIR": defaults.installerDir, "FLEET_BOOT_BURNIN_DIR": defaults.burnInDir, "FLEET_BOOT_PREVIOUS_DIR": defaults.previousDir,
 		"FLEET_BOOT_LOADER_DIGEST": "", "FLEET_BOOT_INSTALLER_DIGEST": "", "FLEET_BOOT_BURNIN_DIGEST": "",
 		"FLEET_BOOT_WINDOWS_NAMESPACE": defaults.windowsNamespace, "FLEET_BOOT_FRESH_READS_PER_SECOND": strconv.Itoa(defaults.freshPerSecond), "FLEET_BOOT_FRESH_READS_BURST": strconv.Itoa(defaults.freshBurst),
 		"FLEET_BOOT_PROBE_READS_PER_SECOND": strconv.Itoa(defaults.probePerSecond), "FLEET_BOOT_PROBE_READS_BURST": strconv.Itoa(defaults.probeBurst),

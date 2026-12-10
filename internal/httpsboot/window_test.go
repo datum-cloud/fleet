@@ -177,7 +177,7 @@ func (f *installFixture) request(operation, device string, macs ...string) OpenR
 	f.t.Helper()
 	key := WindowKey(operation)
 	now := f.clock.Now()
-	return OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: macs, InstallerDigest: f.digest,
+	return OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: macs, LoaderDigest: loaderDigest, InstallerDigest: f.digest,
 		FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour),
 		Config: InstallConfig{Version: InstallConfigVersion, Operation: key, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
 			TargetDisk: TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: DefaultMinDiskBytes},
@@ -192,8 +192,9 @@ func (f *installFixture) defaultRequest() OpenRequest {
 }
 
 type response struct {
-	code int
-	body string
+	code   int
+	body   string
+	header http.Header
 }
 
 func call(handler http.Handler, method, target string, from netip.Addr, body []byte, bearer bool) response {
@@ -210,7 +211,7 @@ func call(handler http.Handler, method, target string, from netip.Addr, body []b
 	}
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
-	return response{code: recorder.Code, body: recorder.Body.String()}
+	return response{code: recorder.Code, body: recorder.Body.String(), header: recorder.Header()}
 }
 
 // open opens the window as the worker does and keeps the boot secret the
@@ -410,7 +411,7 @@ func TestInstallWindowLifecycle(t *testing.T) {
 		t.Fatalf("report: %d %s", got.code, got.body)
 	}
 	status, _ = f.status(key)
-	if status.Served != (Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Installer != (InstallerStatus{State: InstallerWritten}) {
+	if status.Served != (Served{Loader: true, LoaderDigest: loaderDigest, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Installer != (InstallerStatus{State: InstallerWritten}) {
 		t.Fatalf("status %+v", status)
 	}
 	want := ReportExpectation{SystemUUID: "F4AE43D8-9887-01DF-D311-DEBF4AD6466B", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
@@ -870,7 +871,7 @@ func TestPublicWindowRoutesNeedOnlyTheToken(t *testing.T) {
 		}
 		recorder := httptest.NewRecorder()
 		f.public.ServeHTTP(recorder, r)
-		return response{code: recorder.Code, body: recorder.Body.String()}
+		return response{code: recorder.Code, body: recorder.Body.String(), header: recorder.Header()}
 	}
 	bearers := []string{"", "Bearer " + strings.Repeat("y", len(token)), "Bearer " + token + "x", "Bearer " + token[:len(token)-1], "bearer " + token, token}
 	for _, authorization := range bearers {

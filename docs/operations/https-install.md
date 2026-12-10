@@ -679,6 +679,7 @@ are removed, and it refuses to start with either.
 | `-max-windows` | `FLEET_BOOT_MAX_WINDOWS` | The most windows, install and burn-in together, live at once: 1 to 64, 4 by default |
 | `-installer-dir` | `FLEET_BOOT_INSTALLER_DIR` | The installer files, `/boot/installer` by default. Installs are off when the default directory is absent and was not named, or when the flag is empty |
 | `-burnin-dir` | `FLEET_BOOT_BURNIN_DIR` | The burn-in image, `/boot/burnin` by default. Burn-in windows are refused when the default directory is absent and was not named, or when the flag is empty. See the [burn-in contract](../development/https-burnin-contract.md) |
+| `-previous-dir` | `FLEET_BOOT_PREVIOUS_DIR` | The boot files of earlier builds that the image carries, `/boot/previous` by default. The endpoint checks every file in it against the digest it is filed under and refuses to start on a mismatch. None are held when the default directory is absent and was not named, or when the flag is empty. See [the boot files of earlier builds](#the-boot-files-of-earlier-builds) |
 | `-loader-digest` | `FLEET_BOOT_LOADER_DIGEST` | Optional assertion, `sha256:<hex>`. The endpoint refuses to start when it names another digest than the loader has |
 | `-installer-digest` | `FLEET_BOOT_INSTALLER_DIGEST` | The same for the installer's `SHA256SUMS` |
 | `-burnin-digest` | `FLEET_BOOT_BURNIN_DIGEST` | The same for the burn-in image's `SHA256SUMS` |
@@ -874,6 +875,8 @@ open with a finalizer, set it in the create.
 | `deviceRef` | The Device as `{apiGroup, kind, namespace, name}`. It holds no object UID |
 | `operation`, `fence` | The site's key for the admitted operation, and its fence |
 | `macs` | One to eight boot NIC MACs, lowercase colon form |
+| `loaderDigest` | `sha256:<hex>` of the loader the worker asked for. The window's loader address serves it from a replica that holds it; see [the loader a window is served](#the-loader-a-window-is-served) |
+| `bootRootSHA256`, `bootAddress` | The boot root, as the lowercase hex SHA-256 of its PEM, and the boot address the opening replica was built for. Only a replica built for both answers the window's loader address |
 | `imageDigest` | `sha256:<hex>` of the boot image the window serves: the installer for an install window, the burn-in image for a burn-in window |
 | `openedAt`, `fetchExpires`, `reportExpires` | When the window opened, and when its fetches and its report end |
 | `requireDiskBoot` | Whether the report waits for a confirmed disk boot. Never set on a burn-in window |
@@ -888,7 +891,7 @@ refuses a change that takes back what the table calls settled.
 | --- | --- |
 | `secretWritten` | Set by the write that ends the open, after the window was admitted and its Secret written. Once set it stays set. A window without it serves nothing |
 | `source` | The address the window is pinned to. Once set it cannot change |
-| `served` | Which of the loader, script, kernel, initrd and config were delivered completely. A flag that is set stays set |
+| `served` | Which of the loader, script, kernel, initrd and config were delivered completely. A flag that is set stays set. `served.loaderDigest` is the loader that was last delivered completely, which is not `spec.loaderDigest` when a replica without that loader served its own |
 | `configTaken` | The config was handed out to the window's pinned source. Once set it stays set. The same source is served it again until `installer` or `burnIn` shows a first status |
 | `installer` | The last state the installer posted (`Started`, `Written` or `Failed`), its code and the bootstrap digest it wrote. Absent until the installer posts, and never removed. `Written` and `Failed` are final: a status that holds one cannot change |
 | `burnIn` | The burn-in state and code, when the run started, the last heartbeat, and the accepted verdict with its arrival time and source. The state goes from `Started` to `Running` to `Failed` and never back, `Failed` keeps its code, and the run start, the verdict, its arrival time and its source cannot change once set |
@@ -1083,12 +1086,15 @@ request and may be a moment behind another process's write.
   status. Until then the holder of the capability at the pinned address is
   served it again.
 
-A window records the digest of the boot image it was opened for. A process
-that serves another image answers 503 for that window's next script,
-kernel, initrd and config, so a server never boots an installer its window
-does not name. It still serves the window's loader, answers the repeat of
-its open, and takes its statuses, its confirmation, its report and its
-close, which do not depend on the image. See
+A window records the digests of the loader and of the boot image it was
+opened for. A process serves the window those files and no others: its
+loader, next script, kernel, initrd and config all come from the files with
+the recorded digests, whether they are the process's own or ones its image
+carries from an earlier build. A process that does not hold a recorded
+digest answers 503 for the request that needs it, so a server never boots a
+loader or an installer its window does not name. It still answers the
+repeat of the open, and takes the window's statuses, its confirmation, its
+report and its close, which need no file. See
 [a rollout to another image](#a-rollout-to-another-image).
 
 The kind records no endpoint instance, and the endpoint reports none in a
@@ -1209,7 +1215,16 @@ ready.
 
 The liveness probe checks only that the process still writes its health
 file. It does not depend on the API server: when the API server is away the
-replica answers 503, and a restart would not help.
+replica answers 503, and a restart would not help. It gives a replica 30
+seconds.
+
+A starting replica writes the file only after it read every boot file in
+its image and checked each against its digest, about 590 MB for three
+generations. That took under half a second where it was measured, with
+the image already read once. From a cold disk it is as slow as the disk:
+two minutes at 5 MB a second. So a startup probe holds the liveness probe
+back until the first write, for at most five minutes, and a replica on a
+slow node is not restarted while it is still reading.
 
 #### What a 503 means
 
@@ -1227,72 +1242,204 @@ The cases:
   install or the worker needs;
 - a write's answer was lost and the read that would show whether it landed
   failed too;
-- the window names another boot image than this replica serves, or the
-  worker asks this replica to open a window for another image than it
-  serves. The second carries the header `Fleet-Refusal` and closes the
-  connection, so the worker's next try is balanced again.
+- the window names a loader or a boot image this replica does not hold, or
+  the worker asks this replica to open a window for one it does not hold.
+  The second carries the header `Fleet-Refusal` and closes the connection,
+  so the worker's next try is balanced again.
 
 Everything that talks to the endpoint asks again after a 503 or a
 connection that was refused, reset or timed out:
 
 | Caller | Retries |
 | --- | --- |
-| Firmware's loader, for the next script | Three tries, 10 seconds each at most, with pauses of 3 and 5 seconds |
-| The next script, for the kernel and the initrd | Six tries for each file in one run of the script, with pauses of 2, 4, 8, 8 and 8 seconds: 30 seconds of pauses, plus the time each try takes, at most 2 minutes for the kernel and 15 for the initrd. A script that gives up exits, and the loader fetches and runs the script again, up to its three tries. So a file is tried up to 18 times with up to 98 seconds of pauses, before the loader gives up |
-| The installer and the burn-in image, for their config | Ten tries, 3 seconds apart, also when the answer was cut part way. Then the documented failure code |
-| The installer and the burn-in image, for their statuses | Several tries with a pause, then the documented failure code |
+| Firmware, for the loader | None: firmware asks once. So the loader address of a window always answers with a loader; see [the loader a window is served](#the-loader-a-window-is-served) |
+| Firmware's loader, for the next script | 40 tries, 10 seconds each at most, with pauses of 1, 2, 3 and 4 seconds and then 5 seconds: 3 minutes 5 seconds of pauses, and at most 9 minutes 45 seconds with every try at its limit |
+| The next script, for the kernel and the initrd | 40 tries for each file in one run of the script, with the same pauses: 3 minutes 5 seconds of pauses for a file, plus the time each try takes, at most 2 minutes for the kernel and 15 for the initrd. A script that gives up exits, and the loader fetches and runs the script again, up to its 40 tries. The fetch window bounds all of it: 20 minutes after the open every file is answered 404 |
+| The installer and the burn-in image, for their config | 40 tries with the same pauses, 3 minutes 5 seconds of pauses, also when the answer was cut part way. One try takes at most 2 minutes. Then the documented failure code |
+| The installer and the burn-in image, for their statuses | Several tries with a pause, then the documented failure code. A status needs no boot file, so every replica of any build takes it, and a rollout refuses none |
 | The installed system's first-boot report | Until the report window ends. A report that arrives before the worker confirmed the disk boot is answered 425, or 503 when the replica is unsure, and both are retried |
-| The site worker | Every call it makes of the endpoint: the loader digest, the open, each read, the disk boot confirmation and each close. A call is sent again every 3 seconds for 45 seconds. It never takes a 503 for a missing window, and never for a call that was applied: after the wait the step ends as it does for an endpoint that cannot be reached, failed or unknown and never done. The endpoint answers the repeat of an open with the same window, and the repeat of a confirmation or a close with 204 without applying it again |
+| The site worker | Every call it makes of the endpoint: the check that it holds the site's loader, the open, each read, the disk boot confirmation and each close. A call is sent again every 3 seconds for 45 seconds. It never takes a 503 for a missing window, and never for a call that was applied: after the wait the step ends as it does for an endpoint that cannot be reached, failed or unknown and never done. The endpoint answers the repeat of an open with the same window, and the repeat of a confirmation or a close with 204 without applying it again |
 
-A 503 that lasts means the API server is away, the endpoint's access to the
-window namespace is missing, or no replica serves the window's image.
+The loader, the script and the config share one schedule because they
+wait for the same thing: a rollout that still has a replica in service
+which does not hold a window's files. The bundle replaces one replica at a
+time, so for most of a rollout one replica of each build is in service.
+A 503 closes the connection and the next try is balanced again, so a try
+soon reaches the replica that holds the files. Each of the three keeps
+asking for 3 minutes 5 seconds of pauses alone, in case every try is sent
+to the same replica.
+
+A 503 that lasts longer means the API server is away, the endpoint's
+access to the window namespace is missing, or no replica holds the
+window's image.
 
 #### A rollout to another image
 
-A rollout fails an operation in flight in one case only, and that case
-needs the installer's digest or the burn-in image's digest to change.
+A rollout is built to fail no install and no burn-in in flight. It can
+still fail one in the cases listed under
+[what can still fail an install](#what-can-still-fail-an-install), and in
+no other case this document knows of.
 
-**A rollout that changes neither digest fails no install and no burn-in.**
-The endpoint's binary, its settings and the loader may all change. Every
-replica, old and new, serves every window.
+Each boot image holds the boot files of its own build and of the builds
+published before it on the same line: three generations with the packaged
+build setting, so its own and the two before. A generation is the loader,
+the installer and the burn-in image of one build. The limit counts
+publishes that change a boot file: a publish that changes only the
+endpoint, a site worker or anything else adds no generation, and a
+publish that changes one of the three files adds one. A window names its
+loader and its image by digest, and every replica serves a window the
+files it names:
 
-**A rollout that changes the installer's digest fails every install that
-has not yet been served its config when the last replica with the old
-installer stops.** The same holds for the burn-in image's digest and
-burn-ins. The next script, the kernel, the initrd and the config of a window
-are served only by a replica that has the image the window names, because a
-server must not boot an installer its window does not name. A new replica
-answers 503 for those four, and the old replica serves them while it runs.
-The config is the last of the four, so:
+- a new replica serves a window opened under the build before, with that
+  build's loader, kernel, initrd and installer, byte for byte. The config
+  is rendered by the installer contract, which does not depend on the
+  image;
+- a window is never served the kernel, initrd or config of another
+  generation. Each of those requests is answered from the digest the
+  window records, and a replica that does not hold the image answers 503
+  and closes the connection, rather than send another file. The loader,
+  the script and the installer each ask again for longer than a rollout
+  keeps such a replica in service;
+- the replicas of the old build serve their windows as before while they
+  run.
 
-- an operation whose config was served before the last old replica stopped
-  is not affected. Its statuses, its disk boot confirmation, its report and
-  its close are taken by the new replicas;
-- an operation whose config was not served by then cannot go on. Its server
-  gets 503 until the loader gives up, and the operation fails when the 20
-  minute fetch window ends, with `the fetch window ended with no installer
-  running`. Nothing was written to the disk. Create the installation or
-  commission again; the new window names the new image.
+So the order in which the endpoint and the site workers roll does not
+decide whether an install in flight survives:
 
-With the packaged settings the last old replica stops accepting requests
-about 75 seconds after the last new replica turned ready, and a server
-takes about a minute from power-on to its config. So the installs that fail
-are those admitted from a few minutes before such a rollout until it ends.
-The site worker names the installer it was built with, so an install
-admitted by a worker on the old build during the rollout is one of them.
+| During a rollout | What happens |
+| --- | --- |
+| A window opened before the rollout, its server not yet booted | Any replica serves it, old or new |
+| A worker on the old build opens a window and reaches a new replica | The replica holds the old build's files and opens the window |
+| A worker on the new build opens a window and reaches an old replica | The old replica does not hold the new files and answers 503 with `Fleet-Refusal`. The worker sends the open again until a new replica takes it, for 45 seconds |
+| A worker on the new build opened its window at a new replica, and firmware's fetch of the loader reaches an old replica | The old replica serves its own loader, built for the same boot root and boot address, and the window records its digest. The boot goes on. See [the loader a window is served](#the-loader-a-window-is-served) |
+| The same window, and its loader, script or installer reaches the old replica for the script, the kernel, the initrd or the config | The old replica answers 503 and closes the connection. Each asks again on a new connection for 3 minutes 5 seconds of pauses, which a new replica answers |
+| A worker on the new build while no new replica is ready for 45 seconds | The operation is refused before anything is sent to the server, with `the boot endpoint serves another installer than this site's build expects` or the loader's or burn-in image's form of it. Create it again once the endpoint has rolled |
+| A worker on the new build while every replica runs a build from before boot images carried generations | The endpoint has no route to ask which loaders it holds and answers 404. The worker asks again for 45 seconds and then refuses the operation before anything is sent to the server, with `the boot endpoint runs an older build than this site's and cannot say which loaders it holds`. Create it again once the endpoint has rolled |
 
-An open during the rollout is handled as follows. The repeat of an open is
-answered by any replica with the window the open made. A new open that
-reaches a replica with another image than it names is answered 503, and the
-worker sends it again until a replica with the image takes it. When no
-replica has the image for 45 seconds the install is refused with `the boot
-endpoint serves another installer than this site's build expects`, before
-anything is sent to the server.
+The last two rows are not installs in flight: nothing was sent to the
+server. They are avoided by rolling the endpoint before the sites, which
+the bundle order does not enforce.
 
-Serving a window with the image it was opened for after the rollout would
-need every replica to hold several generations of the boot image. That is
-not built. The failure is visible, writes nothing to a disk and is cleared
-by creating the operation again.
+#### The loader a window is served
+
+Firmware fetches the loader once and does not ask again, so a 503 there
+fails the boot. A window's loader address therefore always answers with a
+loader that can run the window:
+
+- the loader the window names, when the replica holds it;
+- otherwise the replica's own loader, when the replica was built for the
+  boot root and the boot address the window was opened for. Every loader
+  of that root and address calls the same endpoint and trusts the same
+  root, and runs the same script;
+- a refusal, 503, only when the replica was built for another boot root
+  or boot address. Its loader would call or trust another endpoint.
+
+The window keeps both facts. `spec.loaderDigest` is the loader the worker
+asked for, with `spec.bootRootSHA256` and `spec.bootAddress`, the scope
+the opening replica was built for. `status.served.loaderDigest` is the
+loader that was last sent in full. The site worker reads them: a served
+loader that differs from the one it named is accepted only when the
+window's root and address are the worker's own, and is then written into
+the operation's message, as `firmware was served the loader sha256:<hex>
+in place of the sha256:<hex> this site's build named`. A window that
+reports another scope ends the operation as unknown.
+
+Firmware that asks for the loader's size first, and is answered by one
+replica for the size and by another for the bytes, can be handed a loader
+of another length than it was told. Whether it then boots depends on the
+firmware. It needs a worker ahead of a replica, a loader that changed in
+that publish, and the two requests landing on different builds.
+
+#### What can still fail an install
+
+After the above, a rollout or a publish fails an install or a burn-in in
+flight only when one of these happens:
+
+- **More generations than the image carries.** More publishes that change
+  a boot file than the image carries, three with the packaged setting so
+  more than two, landed between the open of a window and the fetch of its
+  config, and each was rolled out. That is at most about 20 minutes, the
+  length of the fetch window. No replica then holds the window's image.
+- **A scope change.** The publish line's boot root or boot address
+  changed. Such a build carries nothing, and its loader is not served to
+  a window of the earlier scope; see
+  [the boot files of earlier builds](#the-boot-files-of-earlier-builds).
+- **A rollback past the window's build.** An older image does not hold a
+  newer build's files.
+- **A replica that is lost, not stopped.** A node that dies, or a replica
+  that is killed without its 75 second delay and its 2 minutes for
+  requests in flight, cuts the transfers it was sending. The script asks
+  for a cut kernel or initrd again. Firmware does not ask for a cut
+  loader again, and an image download from the mirror is the mirror's.
+- **A skew longer than the retries.** All 40 tries of one step, over 3
+  minutes 5 seconds of pauses, reach a replica without the window's image
+  while another replica holds it. Each try is balanced on its own, so
+  this needs a balancer that keeps sending one server to the same
+  replica, and that replica staying in service that long. An old replica
+  stays in service until the replica that replaces the one before it is
+  ready, which is seconds for a normal start and at most the five minutes
+  the startup probe allows. This bound holds for the next script and the
+  config. A kernel or initrd gets longer: the loader runs a script that
+  gave up again.
+- **An endpoint with no replica ready** for longer than the same retries,
+  whatever the cause.
+
+In the first three its server gets 503 until the loader gives up, and the
+operation fails when the 20 minute fetch window ends, with `the fetch
+window ended with no installer running`. Nothing was written to the disk.
+Create the installation or commission again.
+
+#### The boot files of earlier builds
+
+The image keeps its own build's files where they always were: `ipxe.efi`,
+`root.pem`, `installer/` and `burnin/` under `/boot`. The files of earlier
+builds are under `/boot/previous`, each filed under the digest a window
+names it by:
+
+```text
+/boot/GENERATIONS
+/boot/previous/loader/<hex>/ipxe.efi
+/boot/previous/installer/<hex>/{SHA256SUMS,vmlinuz,installer.cpio.gz}
+/boot/previous/burnin/<hex>/{SHA256SUMS,vmlinuz,burnin.cpio.gz}
+```
+
+`GENERATIONS` is the index. Its first line names the boot root and the
+boot address the generations were built for. Each further line is one
+generation, the image's own first and then the earlier ones newest first:
+
+```text
+scope <sha256 of root.pem> <boot address>
+sha256:<loader> sha256:<installer> sha256:<burn-in image>
+sha256:<loader> sha256:<installer> sha256:<burn-in image>
+```
+
+A file that did not change between two builds is in the image once. Most
+builds change no boot file and add no generation: only a build whose
+loader, installer or burn-in image differs from the one before does.
+
+The endpoint reads `/boot/previous` when it starts. It checks every loader
+against the digest it is filed under and every image against its
+`SHA256SUMS` and the digest of that file, and refuses to start when one
+does not match. It then logs what it holds with the `serving` event:
+
+```json
+{"event":"serving","loadersHeld":"sha256:<hex>","installersHeld":"sha256:<hex>,sha256:<hex>","burnInsHeld":"sha256:<hex>,sha256:<hex>"}
+```
+
+Each list starts with the build's own digest. The files are served from
+disk, so earlier generations add to the image and not to the endpoint's
+memory, apart from about a megabyte for each earlier loader. Checking
+three generations at start took under half a second where it was measured.
+
+Each generation that changes both images adds about 195 MB to the image:
+about 109 MB for an installer and 86 MB for a burn-in image. An image with
+three full generations is about 590 MB against about 205 MB for one. The
+number is the build argument `BOOT_GENERATIONS`; see
+[the image](https-boot-diagnostic.md#image).
+
+The constant loader address and the
+[boot diagnostic](https-boot-diagnostic.md) always get the build's own
+loader. Only a window's own loader address serves an earlier one.
 
 #### Windows left behind
 
@@ -1342,8 +1489,11 @@ serves them.
 The first rollout of this version replaces a process that kept its windows
 in memory. Those windows are not in the API, so the new replicas do not
 know them, and an install or a burn-in in flight at that moment fails with
-the endpoint no longer holding its window. **Do that one rollout while no
-install and no burn-in is in flight.** Later rollouts need no such care.
+the endpoint no longer holding its window. The first boot image of this
+version also carries no earlier build's files, because the image before it
+has none filed by digest, and a window from before names no loader. **Do
+that one rollout while no install and no burn-in is in flight.** Later
+rollouts need no such care.
 
 In the same rollout, an environment that already runs the endpoint must:
 
@@ -1372,7 +1522,14 @@ In the same rollout, an environment that already runs the endpoint must:
 7. Have at least two nodes the endpoint can be scheduled on.
 8. Roll the site workers with the endpoint. A worker from before this
    version takes the endpoint's 503 for a failure and does not send a call
-   again.
+   again, and names no loader when it opens a window, which this endpoint
+   refuses. While the two differ every new install and burn-in is refused
+   before anything is sent to a server.
+
+The boot files of earlier builds need no setting. The Deployment sets
+`FLEET_BOOT_PREVIOUS_DIR` to the image's own directory. The image is
+larger, up to about 590 MB with three generations, so a node pulls more
+the first time.
 
 Every published bundle names a boot image its own publish run built. That
 image trusts the boot root and calls the boot address of one publish line,
@@ -1395,10 +1552,11 @@ site image with them, and publishes one bundle that names both images:
 | Publish the bundle | `boot-https` names the boot image by tag and the digest the three were read from; `site/hardware` names the site image by its tag |
 
 The site's digests are fixed when its image is built. A site never asks the
-endpoint what it should expect: it fetches the loader the endpoint serves
-and compares it with its own digest, and it names its own installer digest
-when it opens a window. An endpoint that runs any other image than the one
-the site's build was published with is refused.
+endpoint what it should expect: it asks the endpoint for the loader with
+its own digest and checks the bytes it gets, and it names its own loader
+and installer digests when it opens a window. An endpoint whose image
+holds the site's digests serves it, as its own files or as ones carried
+from an earlier build. One that does not is refused.
 
 The reusable bundle workflow stamps image tags and nothing else, and checks
 the repository out itself, so a value computed by another job cannot reach
@@ -1433,19 +1591,22 @@ digest. The tool prints which image it read on standard error, and
 
 The endpoint and the sites follow the same bundle from different clusters,
 so for a while one side runs the build before. A digest moves only when its
-file does, so most builds change nothing here. When one does, a run during
-the skew is refused before the first write to the BMC, and the next run
-passes once both sides run one build. Nothing is reset in between.
+file does, so most builds change nothing here. When one does:
 
-| What differs | Refused with |
+- **the endpoint is ahead of the site.** Its image carries the files of the
+  site's build, and the site's installs and burn-ins run as before. This
+  holds while the site is at most two boot-file changes behind, with the
+  packaged three generations;
+- **the site is ahead of the endpoint.** The endpoint does not hold the
+  site's files. A run is refused before the first write to the BMC, after
+  the worker asked for 45 seconds, and the next run passes once the
+  endpoint has rolled. Nothing is reset in between.
+
+| What the endpoint does not hold | Refused with |
 | --- | --- |
-| The loader | `TargetUnsupported`: `the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create a staff installation again once both run the same build` |
-| The installer the endpoint serves | `MediaWindowRefused`: `the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create the installation again once both run the same build` |
+| The site's loader | `TargetUnsupported`: `the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create a staff installation again once both run the same build` |
+| The site's installer | `MediaWindowRefused`: `the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create the installation again once both run the same build` |
 | The burn-in image a plan pins | `MediaWindowRefused`: `the site's boot endpoint serves another burn-in image than the plan pins; …` |
-
-An endpoint from before this change answers a plain 409 for an installer it
-does not serve, and the site then gives the older message that lists every
-cause of a 409.
 
 ### Rolling onto the build that removed the installer pin
 

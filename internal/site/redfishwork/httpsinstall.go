@@ -22,12 +22,19 @@ import (
 	"go.datum.net/fleet/internal/site"
 )
 
+// olderEndpoint words the refusal of an endpoint whose build cannot say
+// which loaders it holds. It is made before any effect on the server.
+const olderEndpoint = "the boot endpoint runs an older build than this site: it cannot say whether it holds the loader this site's build expects, " +
+	"so the endpoint and the site run different builds, and nothing was sent to the server."
+
 // InstallEndpoint is the central HTTPS boot endpoint as the install worker
-// uses it: the install windows on its evidence port and the digest of the
-// loader it serves.
+// uses it: the install windows on its evidence port and whether it holds a
+// loader. HoldsLoader answers httpsboot.ErrLoaderImage, which is also
+// httpsboot.ErrEndpointUnavailable, when the process that answered does not
+// hold the loader with the digest.
 type InstallEndpoint interface {
 	httpsboot.WindowAPI
-	LoaderDigest(context.Context) (string, error)
+	HoldsLoader(ctx context.Context, digest string) error
 }
 
 // HTTPSInstall is the physical DeviceInstallation worker of a hardware site. It
@@ -40,8 +47,10 @@ type HTTPSInstall struct {
 	// BootURL.WindowURL of the window's boot secret, never with this URL.
 	BootURL httpsboot.BootURL
 	// LoaderDigest and InstallerDigest are the sha256:<hex> digests of the
-	// loader and of the installer's SHA256SUMS the endpoint must serve. They
-	// are the site build's own: an installation's image names neither.
+	// loader and of the installer's SHA256SUMS a window is opened for. They
+	// are the site build's own: an installation's image names neither. The
+	// endpoint must hold both, as its own or as an earlier generation's, so
+	// a site one version behind or ahead of the endpoint still installs.
 	LoaderDigest    string
 	InstallerDigest string
 	// RootPEM is the boot root. The worker enrolls it in Boot.Certificates
@@ -690,7 +699,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// The enrollment's record has served the evidence. It holds no secret,
 	// so one a failed delete leaves behind is harmless.
 	_ = work.Store().DeleteRecord(work.Device, installEnrollRecord, work.Key())
-	if note := k.firmwareNote(work); note != "" {
+	if note := joinNotes(k.firmwareNote(work), k.loaderNote(ctx, plan.key)); note != "" {
 		return site.Noted{Evidence: evidence, Message: note}, nil
 	}
 	return evidence, nil
@@ -1012,13 +1021,14 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	if err != nil {
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read")
 	}
-	digest, err := k.endpoint().LoaderDigest(ctx)
-	if err != nil {
-		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint is unreachable or failed TLS verification")
-	}
-	if digest != k.LoaderDigest {
+	switch err := k.endpoint().HoldsLoader(ctx, k.LoaderDigest); {
+	case errors.Is(err, httpsboot.ErrOlderEndpoint):
+		return installRecord{}, refuse(ReasonUnsupportedTarget, olderEndpoint+" Create "+k.as().purpose+" again once the endpoint runs this site's build or a newer one")
+	case errors.Is(err, httpsboot.ErrLoaderImage):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, "+
 			"and nothing was sent to the server. Create "+k.as().purpose+" again once both run the same build")
+	case err != nil:
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint is unreachable or failed TLS verification")
 	}
 	var macs []string
 	if plan.bootMAC != "" {
@@ -1255,12 +1265,15 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}
 		return httpsboot.OpenRequest{RequireDiskBoot: plan.pinnedBootMAC, Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs,
-			InstallerDigest: k.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}
+			LoaderDigest: k.LoaderDigest, InstallerDigest: k.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}
 	}
 	refused := func(err error) string {
 		switch {
 		case errors.Is(err, httpsboot.ErrInstallerImage):
 			return "the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, " +
+				"and nothing was sent to the server. Create the installation again once both run the same build"
+		case errors.Is(err, httpsboot.ErrLoaderImage):
+			return "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, " +
 				"and nothing was sent to the server. Create the installation again once both run the same build"
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the install window: another window holds the key, the Device or one of its boot MACs, it serves another installer, or it has no room"
@@ -1399,7 +1412,59 @@ var _ InstallEndpoint = patientEndpoint{}
 func (k HTTPSInstall) endpoint() patientEndpoint { return patientEndpoint{k} }
 
 func otherImage(err error) bool {
-	return errors.Is(err, httpsboot.ErrInstallerImage) || errors.Is(err, httpsboot.ErrBurnInImage)
+	return errors.Is(err, httpsboot.ErrInstallerImage) || errors.Is(err, httpsboot.ErrBurnInImage) || errors.Is(err, httpsboot.ErrLoaderImage)
+}
+
+// servedLoader reads from a window's status which loader its boot was
+// served. It returns the digest when it is another than the one this site's
+// build named, and nothing when it is that one or no loader was served yet.
+//
+// An endpoint process that does not hold the window's loader serves its own,
+// because firmware does not ask again after a refusal. The endpoint attests
+// that loader by the window's scope: a process answers a window's loader URL
+// only when its boot root and boot address are the ones the window was
+// opened under, and the status carries both. The worker accepts another
+// loader exactly when they are its own root and address, which is what the
+// loader has to share with the one it named: it then verifies the same
+// endpoint and chains to the same address. A served loader the status does
+// not place in this site's scope fails the operation.
+func (k HTTPSInstall) servedLoader(status httpsboot.WindowStatus) (string, error) {
+	served := status.Served.LoaderDigest
+	if served == "" || served == k.LoaderDigest {
+		return "", nil
+	}
+	if status.BootRootSHA256 != k.RootSHA256 || status.BootAddress != k.BootURL.Addr.String() {
+		noun := k.as().noun
+		return "", &site.Cause{Message: "the boot endpoint served the loader " + served + ", which this site's build did not name, and does not report it as built for this site's boot root and boot address; the " + noun + "'s outcome is unknown"}
+	}
+	return served, nil
+}
+
+// loaderNote says, beside a success, that the boot was served another
+// loader than the one this site's build named. The window is read once: a
+// closed window still answers, and one that cannot be read adds no note.
+func (k HTTPSInstall) loaderNote(ctx context.Context, key string) string {
+	status, found, err := k.Endpoint.Window(ctx, key)
+	if err != nil || !found {
+		return ""
+	}
+	return k.otherLoader(status)
+}
+
+// otherLoader words a served loader that is not the one this site's build
+// named, and is empty when there is none to word.
+func (k HTTPSInstall) otherLoader(status httpsboot.WindowStatus) string {
+	served, err := k.servedLoader(status)
+	if err != nil || served == "" {
+		return ""
+	}
+	return "firmware was served the loader " + served + " in place of the " + k.LoaderDigest + " this site's build named: the endpoint process that answered " +
+		"runs another build and served its own loader, built for the same boot root and boot address"
+}
+
+// joinNotes joins the notes that are not empty.
+func joinNotes(notes ...string) string {
+	return strings.Join(slices.DeleteFunc(notes, func(note string) bool { return note == "" }), ". ")
 }
 
 // OpenWindow sends the same open until the endpoint answers it. A process
@@ -1445,12 +1510,12 @@ func (p patientEndpoint) CloseOwnedWindow(ctx context.Context, key string, owner
 	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.CloseOwnedWindow(ctx, key, owner) })
 }
 
-func (p patientEndpoint) LoaderDigest(ctx context.Context) (digest string, err error) {
-	err = p.k.whileUnavailable(ctx, func() (err error) {
-		digest, err = p.k.Endpoint.LoaderDigest(ctx)
-		return err
-	})
-	return digest, err
+// HoldsLoader asks until a process answers that it holds the loader. During
+// a rollout the process that answers may be the older one, which does not
+// hold a newer site's loader or, older still, cannot say what it holds; the
+// next try reaches one that does.
+func (p patientEndpoint) HoldsLoader(ctx context.Context, digest string) error {
+	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.HoldsLoader(ctx, digest) })
 }
 
 // whileUnavailable calls the endpoint until it answers something other than
@@ -1809,6 +1874,9 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			return err
 		}
 		if read {
+			if _, err := k.servedLoader(status); err != nil {
+				return err
+			}
 			switch {
 			case status.Closed:
 				return &site.Cause{Message: "the install window closed before the installer finished"}
@@ -1854,7 +1922,7 @@ var errNothingFetched = errors.New("the fetch window ended before the installer 
 // handshake and no connection at all read the same.
 func (k HTTPSInstall) nothingFetched(ctx context.Context, work *site.Work, status httpsboot.WindowStatus) string {
 	if status.Served.Loader {
-		return "firmware fetched the loader over HTTPS, and nothing fetched the installer's config"
+		return joinNotes("firmware fetched the loader over HTTPS, and nothing fetched the installer's config", k.otherLoader(status))
 	}
 	connection := conn(work)
 	settings, err := connection.BMC.BootSettings(ctx, connection.System)

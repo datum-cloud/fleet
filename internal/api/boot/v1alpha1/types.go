@@ -73,6 +73,18 @@ type BootWindowSpec struct {
 	Fence     int64  `json:"fence"`
 	// MACs are the boot NIC MACs in lowercase colon form.
 	MACs []string `json:"macs"`
+	// LoaderDigest is sha256:<hex> of the loader the open named for the
+	// window's boot secret URL. A process that holds it serves it. One that
+	// does not serves its own loader, and status.served.loaderDigest
+	// records which loader a boot was served.
+	LoaderDigest string `json:"loaderDigest"`
+	// BootRootSHA256 and BootAddress are the scope the window was opened
+	// under: the lowercase hex SHA-256 of the boot root certificate and the
+	// IPv4 boot address of the endpoint process that opened it. A process
+	// answers the window's loader URL only when both are its own, so every
+	// loader the window is served was built for them.
+	BootRootSHA256 string `json:"bootRootSHA256"`
+	BootAddress    string `json:"bootAddress"`
 	// ImageDigest is sha256:<hex> of the SHA256SUMS of the boot image the
 	// window serves: the installer's for an install window and the burn-in
 	// image's for a burn-in window.
@@ -153,11 +165,16 @@ type BootWindowStatus struct {
 // Served records which window files were delivered completely. A flag that
 // is set stays set.
 type Served struct {
-	Loader  bool `json:"loader,omitempty"`
-	Script  bool `json:"script,omitempty"`
-	Vmlinuz bool `json:"vmlinuz,omitempty"`
-	Initrd  bool `json:"initrd,omitempty"`
-	Config  bool `json:"config,omitempty"`
+	Loader bool `json:"loader,omitempty"`
+	// LoaderDigest is sha256:<hex> of the loader last delivered completely
+	// from the window's loader URL. It is set with Loader and stays set. It
+	// differs from spec.loaderDigest when the process that answered did not
+	// hold that loader and served its own.
+	LoaderDigest string `json:"loaderDigest,omitempty"`
+	Script       bool   `json:"script,omitempty"`
+	Vmlinuz      bool   `json:"vmlinuz,omitempty"`
+	Initrd       bool   `json:"initrd,omitempty"`
+	Config       bool   `json:"config,omitempty"`
 }
 
 // InstallerState is the last state the booted image posted.

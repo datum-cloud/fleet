@@ -4,7 +4,11 @@
 // also serves the install windows the worker opens, and with a burn-in image
 // its burn-in windows too. It takes the loader's, the installer's and the
 // burn-in image's digests from the files it serves and names them in its
-// serving event. -loader-digest, -installer-digest and -burnin-digest are
+// serving event. Its image also carries the boot files of the generations
+// before its own, under -previous-dir in directories named by their digest.
+// It verifies each against that name at start, serves a window the loader
+// and the image whose digests the window's open named, from whichever
+// generation holds them, and answers 503 for one it does not hold. -loader-digest, -installer-digest and -burnin-digest are
 // optional assertions: it refuses to start when one names another digest.
 // It has no HTTP listener and refuses to start unless the installer and
 // burn-in files match their SHA256SUMS and the serving certificate chains
@@ -76,7 +80,8 @@ type config struct {
 	loader, digest, root, address, cert, key, listen, evidenceListen, tokenFile, healthFile string
 	installerDir, installerDigest                                                           string
 	burnInDir, burnInDigest                                                                 string
-	installerDirSet, burnInDirSet                                                           bool
+	previousDir                                                                             string
+	installerDirSet, burnInDirSet, previousDirSet                                           bool
 	maxWindows                                                                              int
 	windowsNamespace                                                                        string
 	freshPerSecond, freshBurst, probePerSecond, probeBurst                                  int
@@ -94,6 +99,7 @@ var envSettings = []struct{ flag, env string }{
 	{"max-windows", "FLEET_BOOT_MAX_WINDOWS"},
 	{"installer-dir", "FLEET_BOOT_INSTALLER_DIR"},
 	{"burnin-dir", "FLEET_BOOT_BURNIN_DIR"},
+	{"previous-dir", "FLEET_BOOT_PREVIOUS_DIR"},
 	{"loader-digest", "FLEET_BOOT_LOADER_DIGEST"},
 	{"installer-digest", "FLEET_BOOT_INSTALLER_DIGEST"},
 	{"burnin-digest", "FLEET_BOOT_BURNIN_DIGEST"},
@@ -169,6 +175,7 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&c.installerDigest, "installer-digest", "", "asserts the installer SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
 	fs.StringVar(&c.burnInDir, "burnin-dir", "/boot/burnin", "the directory holding the burn-in image's vmlinuz, burnin.cpio.gz and SHA256SUMS; burn-in windows are refused when the default is absent, or when this is empty")
 	fs.StringVar(&c.burnInDigest, "burnin-digest", "", "asserts the burn-in SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
+	fs.StringVar(&c.previousDir, "previous-dir", "/boot/previous", "the directory holding the boot files of earlier generations as loader/<hex>/ipxe.efi, installer/<hex>/ and burnin/<hex>/, each named by the hex of its digest; none are held when the default is absent, or when this is empty")
 	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most windows, install and burn-in together, open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
 	fs.StringVar(&c.windowsNamespace, "windows-namespace", defaultWindowsNamespace, "the namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets and nothing else")
@@ -211,7 +218,8 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	// A directory named by a flag or a variable must hold its image.
 	_, installerFromEnv := c.fromEnv["installer-dir"]
 	_, burnInFromEnv := c.fromEnv["burnin-dir"]
-	c.installerDirSet, c.burnInDirSet = explicit["installer-dir"] || installerFromEnv, explicit["burnin-dir"] || burnInFromEnv
+	_, previousFromEnv := c.fromEnv["previous-dir"]
+	c.installerDirSet, c.burnInDirSet, c.previousDirSet = explicit["installer-dir"] || installerFromEnv, explicit["burnin-dir"] || burnInFromEnv, explicit["previous-dir"] || previousFromEnv
 	if c.maxWindows < 1 || c.maxWindows > httpsboot.MaxWindowsLimit {
 		return c, fmt.Errorf("%s must be 1 to %d", c.setting("max-windows"), httpsboot.MaxWindowsLimit)
 	}
@@ -318,8 +326,10 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 		if err != nil {
 			return err
 		}
-		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, BurnIn: burnIn, MaxWindows: c.maxWindows, Store: store, Event: event}))
+		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, BurnIn: burnIn,
+			EarlierInstallers: content.earlierInstallers, EarlierBurnIns: content.earlierBurnIns, MaxWindows: c.maxWindows, Store: store, Event: event}))
 	}
+	options = append(options, httpsboot.WithEarlierLoaders(content.earlierLoaders...))
 	server, err := httpsboot.NewServer(loader, loaderDigest, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)
 	if err != nil {
 		return err
@@ -349,14 +359,25 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 		bootListener.Close()
 		return err
 	}
-	serving := map[string]string{"event": "serving", "loaderSHA256": loaderDigest, "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Instance(), "notAfter": certificate.NotAfter.UTC().Format(time.RFC3339)}
+	// The serving event names what the endpoint serves as its own, and
+	// every digest it holds, its own first: a window is served any of them.
+	held := func(images []*httpsboot.Installer) string {
+		digests := make([]string, len(images))
+		for i, image := range images {
+			digests[i] = image.Digest
+		}
+		return strings.Join(digests, ",")
+	}
+	serving := map[string]string{"event": "serving", "loaderSHA256": loaderDigest, "loadersHeld": strings.Join(server.LoaderDigests(), ","), "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Instance(), "notAfter": certificate.NotAfter.UTC().Format(time.RFC3339)}
 	if installer != nil {
 		serving["installerSHA256SUMS"] = installer.Digest
+		serving["installersHeld"] = held(append([]*httpsboot.Installer{installer}, content.earlierInstallers...))
 		serving["maxWindows"] = strconv.Itoa(c.maxWindows)
 		serving["windowsNamespace"] = c.windowsNamespace
 	}
 	if burnIn != nil {
 		serving["burnInSHA256SUMS"] = burnIn.Digest
+		serving["burnInsHeld"] = held(append([]*httpsboot.Installer{burnIn}, content.earlierBurnIns...))
 	}
 	encoder.Encode(serving)
 	// The watch and the store outlive the signal: a stopping endpoint still
@@ -434,11 +455,112 @@ func stopping(state *health, delay, timeout time.Duration, errs <-chan error, ev
 	}
 }
 
-// content is what the endpoint serves and the digests it derived from it.
+// content is what the endpoint serves and the digests it derived from it:
+// its own loader and images, and those of the earlier generations its image
+// carries.
 type content struct {
 	loader            []byte
 	loaderDigest      string
 	installer, burnIn *httpsboot.Installer
+
+	earlierLoaders                    [][]byte
+	earlierInstallers, earlierBurnIns []*httpsboot.Installer
+}
+
+// The directories of -previous-dir, one per kind of boot file, and the
+// loader's file name in its directory.
+const (
+	previousLoaders    = "loader"
+	previousInstallers = "installer"
+	previousBurnIns    = "burnin"
+	previousLoaderFile = "ipxe.efi"
+	// maxLoaderBytes bounds a loader read from an earlier generation.
+	maxLoaderBytes = 16 << 20
+)
+
+var hexName = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// readPrevious reads the boot files of the earlier generations into served.
+// Every directory is named by the SHA-256 its files' digest is made of, and
+// one whose files have another digest stops the endpoint: a window is served
+// the bytes its digest names or nothing. A directory with the digest of what
+// the endpoint already serves adds nothing. Earlier installers are read only
+// when the endpoint serves installs, and earlier burn-in images only when it
+// serves a burn-in image.
+func readPrevious(c config, served *content) error {
+	dir, setting := c.previousDir, c.setting("previous-dir")
+	if dir == "" {
+		return nil
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("%s must be an absolute directory, not %q", setting, dir)
+	}
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && !c.previousDirSet {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("%s names %s, which is unreadable", setting, dir)
+	}
+	// names lists the digest-named directories of one kind.
+	names := func(kind string) ([]string, error) {
+		entries, err := os.ReadDir(filepath.Join(dir, kind))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s names %s, whose %s directory is unreadable", setting, dir, kind)
+		}
+		var found []string
+		for _, entry := range entries {
+			if !entry.IsDir() || !hexName.MatchString(entry.Name()) {
+				return nil, fmt.Errorf("%s names %s: %s/%s is not a directory named by a SHA-256", setting, dir, kind, entry.Name())
+			}
+			found = append(found, entry.Name())
+		}
+		return found, nil
+	}
+	loaders, err := names(previousLoaders)
+	if err != nil {
+		return err
+	}
+	for _, name := range loaders {
+		file := filepath.Join(dir, previousLoaders, name, previousLoaderFile)
+		info, err := os.Stat(file)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxLoaderBytes {
+			return fmt.Errorf("%s names %s: the loader %s is not a file of 1 to %d bytes", setting, dir, name, maxLoaderBytes)
+		}
+		loader, err := os.ReadFile(file)
+		if err != nil || httpsboot.Digest(loader) != "sha256:"+name {
+			return fmt.Errorf("%s names %s: the loader %s does not have the digest it is named by", setting, dir, name)
+		}
+		if "sha256:"+name != served.loaderDigest {
+			served.earlierLoaders = append(served.earlierLoaders, loader)
+		}
+	}
+	for _, kind := range []struct {
+		name    string
+		current *httpsboot.Installer
+		load    func(dir, wantDigest string) (*httpsboot.Installer, error)
+		into    *[]*httpsboot.Installer
+	}{{previousInstallers, served.installer, httpsboot.LoadInstaller, &served.earlierInstallers}, {previousBurnIns, served.burnIn, httpsboot.LoadBurnIn, &served.earlierBurnIns}} {
+		if kind.current == nil {
+			continue
+		}
+		found, err := names(kind.name)
+		if err != nil {
+			return err
+		}
+		for _, name := range found {
+			if "sha256:"+name == kind.current.Digest {
+				continue
+			}
+			image, err := kind.load(filepath.Join(dir, kind.name, name), "sha256:"+name)
+			if err != nil {
+				return fmt.Errorf("%s names %s: %s/%s: %w", setting, dir, kind.name, name, err)
+			}
+			*kind.into = append(*kind.into, image)
+		}
+	}
+	return nil
 }
 
 // readContent reads the loader and the images, derives their digests and
@@ -460,6 +582,9 @@ func readContent(c config) (content, error) {
 	}
 	if served.burnIn != nil && served.installer == nil {
 		return content{}, errors.New("a burn-in image needs an installer: the endpoint serves burn-in windows only beside install windows")
+	}
+	if err := readPrevious(c, &served); err != nil {
+		return content{}, err
 	}
 	return served, nil
 }

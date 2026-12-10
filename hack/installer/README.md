@@ -46,7 +46,10 @@ The `fleet-boot-https` image carries the installer under `/boot/installer/`:
 | `SHA256SUMS` | `sha256sum installer.cpio.gz vmlinuz`, two lines in that order |
 
 The installer digest a window and the endpoint name is
-`sha256:<sha256 of SHA256SUMS>`. Every file in the archive carries a fixed
+`sha256:<sha256 of SHA256SUMS>`. A published image also carries the
+installers of the builds before it, each in the same three files under
+`/boot/previous/installer/<hex of that digest>/`; see
+[the boot files of earlier builds](../../docs/operations/https-install.md#the-boot-files-of-earlier-builds). Every file in the archive carries a fixed
 time and the packages come from a fixed Debian snapshot, so a rebuild gives
 the same `SHA256SUMS`.
 

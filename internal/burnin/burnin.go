@@ -48,7 +48,6 @@ const (
 )
 
 const (
-	configAttempts = 10
 	statusAttempts = 5
 	retryPause     = 3 * time.Second
 	requestTimeout = 15 * time.Second
