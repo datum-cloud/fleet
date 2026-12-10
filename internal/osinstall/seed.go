@@ -29,6 +29,7 @@ const (
 	reportUnitPath   = "etc/systemd/system/" + reportUnitName
 	reportUnitLink   = "etc/systemd/system/multi-user.target.wants/" + reportUnitName
 	reportConfigPath = "etc/fleet/report.json"
+	talosReportPath  = "fleet/report.json"
 	seedDir          = "var/lib/cloud/seed/nocloud"
 	// datasourcePath sorts after Debian's 90_dpkg.cfg, which also sets
 	// datasource_list, so this file's list wins.
@@ -65,8 +66,7 @@ func seedFiles(config httpsboot.InstallConfig, bootMAC string, userData []byte) 
 	if !httpsboot.ValidHostname(config.Hostname) {
 		return nil, errors.New("the config's hostname is not a valid hostname")
 	}
-	report, err := json.Marshal(ReportConfig{URL: config.Report.URL, Token: config.Report.Token, CA: config.TrustPEM, ImageDigest: config.Image.Digest,
-		Expires: config.Report.Expires})
+	report, err := reportConfig(config)
 	if err != nil {
 		return nil, err
 	}
@@ -83,10 +83,19 @@ func seedFiles(config httpsboot.InstallConfig, bootMAC string, userData []byte) 
 		{userDataPath, 0o600, userData},
 		{path.Join(seedDir, "network-config"), 0o644, []byte(networkConfig)},
 		{datasourcePath, 0o644, []byte(datasourceConfig)},
-		{reportConfigPath, 0o600, append(report, '\n')},
+		{reportConfigPath, 0o600, report},
 		{reportScriptPath, 0o755, reportScript},
 		{reportUnitPath, 0o644, reportUnit},
 	}, nil
+}
+
+func reportConfig(config httpsboot.InstallConfig) ([]byte, error) {
+	report, err := json.Marshal(ReportConfig{URL: config.Report.URL, Token: config.Report.Token, CA: config.TrustPEM, ImageDigest: config.Image.Digest,
+		Expires: config.Report.Expires})
+	if err != nil {
+		return nil, err
+	}
+	return append(report, '\n'), nil
 }
 
 // mountRoot mounts the installed root partition at TargetDir.
@@ -98,7 +107,13 @@ func (in *Installer) mountRoot(ctx context.Context, target disk, image stagedIma
 		return refuse(CodeSeed, err)
 	}
 	device := "/dev/" + target.PartitionName(image.Layout.Root.Number)
-	args := append(append([]string{"-t", "ext4"}, options...), device, in.TargetDir)
+	fstype := "ext4"
+	if image.Layout.Family == familyTalos {
+		device = "/dev/" + target.PartitionName(image.Layout.ESP.Number)
+		fstype = "vfat"
+		options = append(options, "-o", "umask=0077")
+	}
+	args := append(append([]string{"-t", fstype}, options...), device, in.TargetDir)
 	if _, err := in.Run.Run(ctx, "mount", args...); err != nil {
 		return refuse(CodeSeed, err)
 	}
@@ -117,6 +132,9 @@ func (in *Installer) unmountRoot(ctx context.Context) error {
 // seed mounts the installed root partition and adds the seed files and
 // the enabled report unit.
 func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, bootMAC string, userData []byte, target disk, image stagedImage) (err error) {
+	if image.Layout.Family == familyTalos {
+		return in.seedTalos(ctx, config, userData, target, image)
+	}
 	files, err := seedFiles(config, bootMAC, userData)
 	if err != nil {
 		return refuse(CodeSeed, err)
@@ -171,6 +189,39 @@ func (in *Installer) seed(ctx context.Context, config httpsboot.InstallConfig, b
 	return nil
 }
 
+func (in *Installer) seedTalos(ctx context.Context, config httpsboot.InstallConfig, userData []byte, target disk, image stagedImage) (err error) {
+	if userData != nil {
+		return refuse(CodeBootstrapNoCloudInit, errors.New("a Talos image takes no cloud-init user data"))
+	}
+	report, err := reportConfig(config)
+	if err != nil {
+		return refuse(CodeSeed, err)
+	}
+	if err := in.mountRoot(ctx, target, image); err != nil {
+		return err
+	}
+	defer func() {
+		if unmountErr := in.unmountRoot(ctx); unmountErr != nil && err == nil {
+			err = unmountErr
+		}
+	}()
+	if _, err := findLoader(in.TargetDir); err != nil {
+		return refuse(CodeSeed, fmt.Errorf("the installed ESP is not Talos's: %w", err))
+	}
+	root, err := os.OpenRoot(in.TargetDir)
+	if err != nil {
+		return refuse(CodeSeed, err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll(path.Dir(talosReportPath), 0o700); err != nil {
+		return refuse(CodeSeed, err)
+	}
+	if err := root.WriteFile(talosReportPath, report, 0o600); err != nil {
+		return refuse(CodeSeed, err)
+	}
+	return nil
+}
+
 // removeReport deletes the report config, which holds the token, and the
 // unit's enabling link from the mounted root, confirms both are gone, and
 // replaces user-data with the empty default when it holds bootstrap data.
@@ -180,6 +231,15 @@ func (in *Installer) removeReport() error {
 		return err
 	}
 	defer root.Close()
+	if in.written.image.Layout.Family == familyTalos {
+		if err := root.Remove(talosReportPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if _, err := root.Lstat(talosReportPath); !os.IsNotExist(err) {
+			return fmt.Errorf("%s is still present: %v", talosReportPath, err)
+		}
+		return nil
+	}
 	if _, err := root.Stat("etc/debian_version"); err != nil {
 		return fmt.Errorf("the mounted root is not the installed Debian: %w", err)
 	}
@@ -253,7 +313,7 @@ func (in *Installer) removeBootEntry(ctx context.Context) error {
 func (in *Installer) addedBootEntries(state efiState) []string {
 	var added []string
 	for number, description := range state.Entries {
-		if _, existed := in.efiBefore.Entries[number]; !existed && strings.HasPrefix(strings.ToLower(description), strings.ToLower(BootLabel)) {
+		if _, existed := in.efiBefore.Entries[number]; !existed && strings.HasPrefix(strings.ToLower(description), strings.ToLower(bootLabel(in.written.image.Layout.Family))) {
 			added = append(added, number)
 		}
 	}

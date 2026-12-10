@@ -77,6 +77,7 @@ Each topic folder has a `README.md` entry point:
 | [Boot delivery](enhancements/boot-delivery/README.md) | Proposed network boot and virtual media behind one install contract |
 | [Capacity supply](enhancements/capacity-supply/README.md) | Proposed provider view of available machines, and offer, withdraw and supply hold actions |
 | [BMC hardware telemetry](enhancements/hardware-telemetry/README.md) | Proposed operator and tenant hardware metrics from server BMCs |
+| [Talos installs](enhancements/install-talos/README.md) | How the HTTPS install puts Talos on a server, and what has run |
 | [Proposals](proposals/fleet-management/README.md) | Broader service proposals, examples, diagrams, and provenance |
 
 ## Read implementation and design separately

@@ -433,7 +433,7 @@ func TestBootEntryFallsBackToGRUBThenRemovablePath(t *testing.T) {
 
 func TestBootEntryVerification(t *testing.T) {
 	good := "BootNext: 0004\nBootOrder: 0004,0001\nBoot0001* Other\tHD(1,GPT,x)\nBoot0004* " + BootLabel + "\tHD(15,GPT," + strings.ToUpper(espGUID) + ",0x800,0x800)/File(\\EFI\\debian\\shimx64.efi)\n"
-	if err := verifyBootEntry(parseEFI([]byte(good)), "0004", espGUID, `\EFI\debian\shimx64.efi`); err != nil {
+	if err := verifyBootEntry(parseEFI([]byte(good)), "0004", espGUID, `\EFI\debian\shimx64.efi`, BootLabel); err != nil {
 		t.Fatal(err)
 	}
 	bad := map[string]string{
@@ -445,7 +445,7 @@ func TestBootEntryVerification(t *testing.T) {
 		"other label":  strings.Replace(good, BootLabel, "debian", 1),
 	}
 	for name, out := range bad {
-		if err := verifyBootEntry(parseEFI([]byte(out)), "0004", espGUID, `\EFI\debian\shimx64.efi`); RefusalCode(err) != CodeBootEntry {
+		if err := verifyBootEntry(parseEFI([]byte(out)), "0004", espGUID, `\EFI\debian\shimx64.efi`, BootLabel); RefusalCode(err) != CodeBootEntry {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
