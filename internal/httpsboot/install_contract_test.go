@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	contractEndpoint = netip.MustParseAddr("192.0.2.152")
+	contractEndpoint = netip.MustParseAddr("192.0.2.200")
 	contractSource   = "192.0.2.22"
 	contractOp       = "deviceinstallation.server-example-install-abcde.7"
 	contractCap      = strings.Repeat("c", 64)
@@ -133,8 +133,8 @@ func TestRoutesRoundTrip(t *testing.T) {
 func TestNextScriptAndCmdline(t *testing.T) {
 	mac := "02:00:00:00:00:0a"
 	script := string(NextScript(contractEndpoint, contractCap, mac))
-	kernelLine := "kernel --timeout 120000 https://192.0.2.152/boot/v1/w/" + contractCap + "/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/" + contractCap + "/config.json fleet.mac=02:00:00:00:00:0a console=tty0 quiet loglevel=3 && goto kernel_loaded ||\n"
-	initrdLine := "initrd --timeout 900000 https://192.0.2.152/boot/v1/w/" + contractCap + "/installer.cpio.gz && goto initrd_loaded ||\n"
+	kernelLine := "kernel --timeout 120000 https://192.0.2.200/boot/v1/w/" + contractCap + "/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.200/boot/v1/w/" + contractCap + "/config.json fleet.mac=02:00:00:00:00:0a console=tty0 quiet loglevel=3 && goto kernel_loaded ||\n"
+	initrdLine := "initrd --timeout 900000 https://192.0.2.200/boot/v1/w/" + contractCap + "/installer.cpio.gz && goto initrd_loaded ||\n"
 	// A fetch that fails is tried again after 1, 2, 3 and 4 seconds and
 	// then every 5 seconds, 40 attempts in all, and the script ends with an
 	// error when the last attempt fails too.
@@ -150,15 +150,15 @@ func TestNextScriptAndCmdline(t *testing.T) {
 	kernel := strings.Fields(strings.Split(script, "\n")[1])
 	cmdline := strings.Join(kernel[4:len(kernel)-4], " ")
 	config, gotMAC, err := ParseCmdline("BOOT_IMAGE=vmlinuz " + cmdline)
-	if err != nil || gotMAC != mac || config != "https://192.0.2.152/boot/v1/w/"+contractCap+"/config.json" {
+	if err != nil || gotMAC != mac || config != "https://192.0.2.200/boot/v1/w/"+contractCap+"/config.json" {
 		t.Fatalf("cmdline parse = %q %q %v", config, gotMAC, err)
 	}
 	for _, bad := range []string{
 		cmdline + " fleet.mac=02:00:00:00:00:0b",
 		strings.Replace(cmdline, "fleet.mac=02:00:00:00:00:0a", "", 1),
 		strings.Replace(cmdline, "config.json", "status", 1),
-		strings.Replace(cmdline, "https://192.0.2.152", "http://192.0.2.152", 1),
-		strings.Replace(cmdline, "https://192.0.2.152", "https://boot.example", 1),
+		strings.Replace(cmdline, "https://192.0.2.200", "http://192.0.2.200", 1),
+		strings.Replace(cmdline, "https://192.0.2.200", "https://boot.example", 1),
 		strings.Replace(cmdline, "fleet.mac=02:00:00:00:00:0a", "fleet.mac=nonsense", 1),
 	} {
 		if _, _, err := ParseCmdline(bad); err == nil {
@@ -227,7 +227,7 @@ func TestInstallConfigRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(decoded, served) {
 		t.Fatalf("round trip = %+v, want %+v", decoded, served)
 	}
-	if served.Status.URL != "https://192.0.2.152/boot/v1/w/"+contractCap+"/status" {
+	if served.Status.URL != "https://192.0.2.200/boot/v1/w/"+contractCap+"/status" {
 		t.Fatalf("status URL = %s", served.Status.URL)
 	}
 }
@@ -531,7 +531,7 @@ func TestTightenedValidators(t *testing.T) {
 		}
 	}
 	cmdline := func(config string) string { return "fleet.config=" + config + " fleet.mac=02:00:00:00:00:0a" }
-	good := "https://192.0.2.152" + WindowPath(contractCap, WindowConfig)
+	good := "https://192.0.2.200" + WindowPath(contractCap, WindowConfig)
 	if _, _, err := ParseCmdline(cmdline(good)); err != nil {
 		t.Fatal(err)
 	}
@@ -541,11 +541,11 @@ func TestTightenedValidators(t *testing.T) {
 		strings.Replace(good, "config.json", "config%2Ejson", 1),
 		strings.Replace(good, "/boot/", "/%62oot/", 1),
 		strings.Replace(good, "https://", "HTTPS://", 1),
-		strings.Replace(good, "192.0.2.152", "255.255.255.255", 1),
-		strings.Replace(good, "192.0.2.152", "224.0.0.1", 1),
-		strings.Replace(good, "192.0.2.152", "192.0.2.152:443", 1),
-		strings.Replace(good, "192.0.2.152", "192.0.2.152:0", 1),
-		strings.Replace(good, "192.0.2.152", "192.0.2.152:", 1),
+		strings.Replace(good, "192.0.2.200", "255.255.255.255", 1),
+		strings.Replace(good, "192.0.2.200", "224.0.0.1", 1),
+		strings.Replace(good, "192.0.2.200", "192.0.2.200:443", 1),
+		strings.Replace(good, "192.0.2.200", "192.0.2.200:0", 1),
+		strings.Replace(good, "192.0.2.200", "192.0.2.200:", 1),
 		good + "\u00e9",
 		good + "\x7f",
 	} {

@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	installBoot   = netip.MustParseAddr("192.0.2.152")
+	installBoot   = netip.MustParseAddr("192.0.2.200")
 	installSource = netip.MustParseAddr("192.0.2.22")
 	otherSource   = netip.MustParseAddr("192.0.2.23")
 	workerSource  = netip.MustParseAddr("198.51.100.9")

@@ -822,7 +822,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 }
 
 var (
-	bootAddress   = netip.MustParseAddr("192.0.2.152")
+	bootAddress   = netip.MustParseAddr("192.0.2.200")
 	serverSource  = netip.MustParseAddr("192.0.2.22")
 	otherSource   = netip.MustParseAddr("192.0.2.99")
 	workerSource  = netip.MustParseAddr("198.51.100.9")

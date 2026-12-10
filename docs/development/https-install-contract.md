@@ -450,7 +450,7 @@ Two constraints bind the later steps:
     "digest": "sha256:<hex>"
   },
   "report": {
-    "url": "https://192.0.2.152/boot/v1/report/<window key>",
+    "url": "https://192.0.2.200/boot/v1/report/<window key>",
     "token": "<64 hex>",
     "expires": "2026-12-05T13:00:00Z"
   },

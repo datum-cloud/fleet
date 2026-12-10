@@ -83,7 +83,7 @@ func diagnosticEvidence(plan ops.CommissioningPlanInput) ops.CommissioningEviden
 	return ops.CommissioningEvidence{Plan: plan.ApprovedPlanReference, Result: ops.CommissioningFailed, FailedPhase: ops.PhaseBurnIn, Mismatches: []string{"diagnostic only"},
 		SerialNumber: "serial", SystemUUID: "uuid", BMCPublicKeySHA256: testKeyA, Steps: steps,
 		BurnIn: &ops.BurnInEvidence{Method: ops.HTTPSBootDiagnostic, WorkloadDigest: plan.Content.BurnIn.Image.Digest, Result: ops.BurnInPassed, StartedAt: at, CompletedAt: at,
-			HTTPSBoot: &ops.HTTPSBootEvidence{BootURI: "https://192.0.2.152/boot/v1/ipxe.efi", SourceAddress: "192.0.2.21", LoaderDeliveredAt: &at, LoaderBytes: 1, MarkerAt: &at, MarkerMAC: "02:00:00:00:00:01", OriginalURI: "Null", RestoredURI: "Empty", Restored: true, OverrideConsumed: true}}}
+			HTTPSBoot: &ops.HTTPSBootEvidence{BootURI: "https://192.0.2.200/boot/v1/ipxe.efi", SourceAddress: "192.0.2.21", LoaderDeliveredAt: &at, LoaderBytes: 1, MarkerAt: &at, MarkerMAC: "02:00:00:00:00:01", OriginalURI: "Null", RestoredURI: "Empty", Restored: true, OverrideConsumed: true}}}
 }
 
 func TestHTTPSBootDiagnosticEvidence(t *testing.T) {

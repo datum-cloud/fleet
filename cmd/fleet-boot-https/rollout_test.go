@@ -38,7 +38,7 @@ import (
 const (
 	// The username the packaged policy lets write a window.
 	endpointUsername = "system:serviceaccount:fleet-boot-https:fleet-boot-https"
-	rolloutAddress   = "192.0.2.152"
+	rolloutAddress   = "192.0.2.200"
 	rolloutMAC       = "02:00:00:00:00:01"
 )
 

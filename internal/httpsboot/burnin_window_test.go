@@ -812,12 +812,12 @@ func TestBurnInContractValidators(t *testing.T) {
 		"1801 seconds":       func(c *BurnInConfig) { c.DurationSeconds = 1801 },
 		"negative duration":  func(c *BurnInConfig) { c.DurationSeconds = -60 },
 		"token":              func(c *BurnInConfig) { c.Report.Token = "short" },
-		"http report":        func(c *BurnInConfig) { c.Report.URL = "http://192.0.2.152" + ReportPath(key) },
-		"report with a port": func(c *BurnInConfig) { c.Report.URL = "https://192.0.2.152:8443" + ReportPath(key) },
+		"http report":        func(c *BurnInConfig) { c.Report.URL = "http://192.0.2.200" + ReportPath(key) },
+		"report with a port": func(c *BurnInConfig) { c.Report.URL = "https://192.0.2.200:8443" + ReportPath(key) },
 		"report by name":     func(c *BurnInConfig) { c.Report.URL = "https://boot.example" + ReportPath(key) },
 		"two roots":          func(c *BurnInConfig) { c.TrustPEM = root + root },
 		"status elsewhere":   func(c *BurnInConfig) { c.Status.URL = StatusURL(netip.MustParseAddr("192.0.2.153"), contractCap) },
-		"status as a config": func(c *BurnInConfig) { c.Status.URL = "https://192.0.2.152" + WindowPath(contractCap, WindowConfig) },
+		"status as a config": func(c *BurnInConfig) { c.Status.URL = "https://192.0.2.200" + WindowPath(contractCap, WindowConfig) },
 	} {
 		config := served
 		status := *served.Status
