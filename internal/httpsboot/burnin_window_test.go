@@ -121,7 +121,7 @@ func TestLoadBurnIn(t *testing.T) {
 	if _, err := LoadBurnIn(dir, digest); err == nil || !strings.Contains(err.Error(), "the burn-in image burnin.cpio.gz does not match SHA256SUMS") {
 		t.Fatalf("loaded an initrd that does not match SHA256SUMS: %v", err)
 	}
-	if _, err := NewServer(loader, loaderDigest, nil, nil, WithInstalls(InstallOptions{BootAddress: installBoot, RootPEM: []byte(contractRoot(t)), Installer: image, BurnIn: &Installer{}, MaxWindows: 1})); err == nil {
+	if _, err := NewServer(loader, loaderDigest, nil, nil, WithInstalls(InstallOptions{BootAddress: installBoot, RootPEM: []byte(contractRoot(t)), Installer: image, BurnIn: &Installer{}, MaxWindows: 1, Store: NewMemoryWindowStore()})); err == nil {
 		t.Fatal("served an unloaded burn-in image")
 	}
 }
@@ -239,7 +239,7 @@ func TestBurnInWindowLifecycle(t *testing.T) {
 		t.Fatalf("the next script: %s", script)
 	}
 	for _, want := range []string{"initrd=" + WindowBurnInInitrd, CmdlineMAC + "=" + mac, CmdlineConfig + "=https://" + installBoot.String() + WindowPath(capability, WindowConfig),
-		"\ninitrd --timeout 900000 https://" + installBoot.String() + WindowPath(capability, WindowBurnInInitrd) + "\n"} {
+		"\ninitrd --timeout 900000 https://" + installBoot.String() + WindowPath(capability, WindowBurnInInitrd) + " && goto initrd_loaded ||\n"} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("the next script lacks %q: %s", want, script)
 		}
@@ -858,7 +858,7 @@ func TestVerifyBurnIn(t *testing.T) {
 	verdict := passed(burnInOp).Verdict()
 	good := func() WindowStatus {
 		report, ranAt, receivedAt := verdict, ran, received
-		return WindowStatus{Instance: "a", Operation: burnInOp, Fence: 3, BootSecretSHA256: strings.Repeat("0", 64), Source: contractSource, Kind: WindowKindBurnIn,
+		return WindowStatus{Operation: burnInOp, Fence: 3, BootSecretSHA256: strings.Repeat("0", 64), Source: contractSource, Kind: WindowKindBurnIn,
 			BurnIn: &BurnInStatus{State: BurnInRunning, RunStartedAt: &ranAt, LastStatusAt: &ranAt, Report: &report, ReportReceivedAt: &receivedAt, From: contractSource}}
 	}
 	want := BurnInExpectation{SystemUUID: strings.ToUpper(burnInUUID), Duration: 10 * time.Minute, MinCPUs: 64, MinTestedBytes: 128 << 30}
@@ -1033,7 +1033,7 @@ func TestEvidenceClientOpensAndReadsABurnInWindow(t *testing.T) {
 		t.Fatalf("a 30 second burn-in: %v", err)
 	}
 	opened, err := client.OpenWindow(ctx, key, request)
-	if err != nil || opened.Kind != WindowKindBurnIn || opened.BurnIn == nil || !ValidSecret(opened.BootSecret) || opened.Instance != f.server.Instance() {
+	if err != nil || opened.Kind != WindowKindBurnIn || opened.BurnIn == nil || !ValidSecret(opened.BootSecret) {
 		t.Fatalf("open: %+v %v", opened, err)
 	}
 	if again, err := client.OpenWindow(ctx, key, request); err != nil || !reflect.DeepEqual(again, opened) {
@@ -1053,7 +1053,7 @@ func TestEvidenceClientOpensAndReadsABurnInWindow(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("status: %v %v", found, err)
 	}
-	if verdict, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: request.BurnIn.Duration(), MinCPUs: 64, MinTestedBytes: 128 << 30}); err != nil || verdict.Result != BurnInPassed || status.Instance != opened.Instance {
+	if verdict, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: request.BurnIn.Duration(), MinCPUs: 64, MinTestedBytes: 128 << 30}); err != nil || verdict.Result != BurnInPassed || status.BootSecretSHA256 != opened.BootSecretSHA256 {
 		t.Fatalf("the verdict the worker reads: %+v %v", verdict, err)
 	}
 	if err := client.CloseWindow(ctx, key); err != nil {

@@ -225,7 +225,7 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 	h := &harness{t: t, clock: newClock(), done: make(chan struct{})}
 	loader := []byte("loader")
 	server, err := httpsboot.NewServer(loader, "sha256:"+sum(loader), h.clock.Now, nil, httpsboot.WithInstalls(httpsboot.InstallOptions{
-		BootAddress: netip.MustParseAddr(endpointIP), RootPEM: rootPEM, Installer: installer, BurnIn: image, MaxWindows: httpsboot.DefaultMaxWindows}))
+		BootAddress: netip.MustParseAddr(endpointIP), RootPEM: rootPEM, Installer: installer, BurnIn: image, MaxWindows: httpsboot.DefaultMaxWindows, Store: httpsboot.NewMemoryWindowStore()}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 	}
 	get(httpsboot.BootSecretPath(window.BootSecret))
 	script := get(httpsboot.NextPath(bootMAC))
-	h.cmdline = regexp.MustCompile(`(?m)^kernel --timeout \d+ \S+ (.*)$`).FindStringSubmatch(script)[1]
+	h.cmdline = regexp.MustCompile(`(?m)^kernel --timeout \d+ \S+ (.*) && goto kernel_loaded \|\|$`).FindStringSubmatch(script)[1]
 
 	h.sys = &recordingFS{FS: fstest.MapFS{
 		"sys/class/dmi/id/product_uuid": {Data: []byte(strings.ToUpper(testUUID) + "\n")},

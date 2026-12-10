@@ -1,9 +1,20 @@
-# The HTTPS boot endpoint: the one internet-facing process that serves the
+# The HTTPS boot endpoint: the one internet-facing service that serves the
 # loader, the installer and the burn-in image this build published, and
 # holds the windows site workers open. Applied on the cluster that owns the
 # boot address. See docs/operations/https-install.md#deploying-the-endpoint.
+#
+# The root sets no namespace for everything it renders: the endpoint and its
+# ServiceAccount are in fleet-boot-https, and the window store's Role is in
+# fleet-boot-windows, which must hold nothing but the windows and their
+# Secrets. Each object names its own namespace.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: fleet-boot-https
 resources:
   - deployment.yaml
+  - pdb.yaml
+# The BootWindow kind, the endpoint's ServiceAccount, the window namespace
+# and the endpoint's access to it, and the policy that makes the endpoint
+# the kind's only writer. The endpoint does not start serving windows
+# without them.
+components:
+  - ../components/boot-windows

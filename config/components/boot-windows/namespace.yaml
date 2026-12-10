@@ -1,0 +1,7 @@
+# The namespace of the windows and of the Secret that holds each window's
+# plaintext values. Nothing else may be put here: the endpoint's Role
+# reaches every Secret in it. No Pod runs in it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fleet-boot-windows

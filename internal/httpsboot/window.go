@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -212,8 +211,8 @@ type InstallOptions struct {
 	BurnIn *Installer
 	// MaxWindows bounds the open windows of both kinds together.
 	MaxWindows int
-	// Store keeps the windows. Without one they are kept in the process's
-	// memory.
+	// Store keeps the windows. It is required: the endpoint keeps them in
+	// the API of its cluster, shared by every endpoint process.
 	Store WindowStore
 	// Event receives window lifecycle events, never while a lock is held.
 	// They never carry a capability, a token or a config.
@@ -240,7 +239,7 @@ func WithInstalls(options InstallOptions) Option {
 			return fmt.Errorf("httpsboot: max windows is 1 to %d", MaxWindowsLimit)
 		}
 		if options.Store == nil {
-			options.Store = NewMemoryWindowStore()
+			return errors.New("httpsboot: installs need a window store")
 		}
 		if options.Event == nil {
 			options.Event = func(map[string]string) {}
@@ -267,11 +266,6 @@ type installs struct {
 	root    string
 	server  *Server
 	store   WindowStore
-
-	// mu serialises this process's opens with the start of its drain.
-	mu sync.Mutex
-	// draining is set once the endpoint is stopping: it opens no new window.
-	draining bool
 }
 
 func initrdFile(kind string) string {
@@ -388,15 +382,26 @@ func (i *installs) servesImage(w Window) bool {
 }
 
 // refuseOtherImage answers 503 and returns true when this process does not
-// serve the window's boot image, so the request is tried again on a process
-// that does. It answers nothing and returns false otherwise.
-func (i *installs) refuseOtherImage(w http.ResponseWriter, found Window) bool {
+// serve the window's boot image, so the request is tried again and reaches a
+// process that does. It answers nothing and returns false otherwise.
+//
+// It guards what a window's image is made of: the script, the kernel, the
+// initrd and the config rendered for them. During a rolling update across
+// two images the process with the window's image serves these, and the
+// script and the installer retry until they reach it. Once no process has
+// the image, a server that has not fetched all four cannot boot: its fetches
+// answer 503 until the script gives up, and the worker fails the install
+// when the fetch window ends. The loader, the statuses and the reports are
+// not guarded. Firmware does not retry a refused loader, and an installer
+// that already runs from memory must still be able to report, so an install
+// past its fetch finishes on whatever processes are left.
+func (i *installs) refuseOtherImage(w http.ResponseWriter, from netip.Addr, found Window) (Delivery, bool) {
 	if i.servesImage(found) {
-		return false
+		return Delivery{}, false
 	}
 	w.Header().Set("Connection", "close")
 	http.Error(w, "this endpoint process serves another boot image than the window's", http.StatusServiceUnavailable)
-	return true
+	return Delivery{Route: RouteOther, Source: from.String()}, true
 }
 
 // storeFailed answers a request the store could not serve. It says nothing
@@ -417,7 +422,7 @@ func (i *installs) status(w Window, now time.Time) WindowStatus {
 	if w.Source.IsValid() {
 		source = w.Source.String()
 	}
-	status := WindowStatus{Instance: i.server.instance, Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
+	status := WindowStatus{Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
 		Closed: w.Closed, ReportPhase: w.ReportPhase, Served: w.Served, Installer: w.Installer, Report: w.Report, Duplicates: w.Duplicates, Rejected: w.Rejected}
 	if w.BurnIn != nil {
 		status.Kind, status.BurnIn = WindowKindBurnIn, w.BurnIn
@@ -514,10 +519,11 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// owns reports whether a confirmation names this endpoint instance and the
-// window.
-func (i *installs) owns(confirm DiskBootConfirmation, w Window) bool {
-	return confirm.Instance == i.server.instance && confirm.Operation == w.Operation && confirm.Fence == w.Fence && confirm.BootSecretSHA256 == w.BootSHA256
+// owns reports whether a confirmation names the window: its operation, its
+// fence and the boot secret of this one open. Any endpoint process answers
+// for a window, so the confirmation names no process.
+func owns(confirm DiskBootConfirmation, w Window) bool {
+	return confirm.Operation == w.Operation && confirm.Fence == w.Fence && confirm.BootSecretSHA256 == w.BootSHA256
 }
 
 func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, arrived time.Time, key string) {
@@ -529,7 +535,7 @@ func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, arriv
 	now := i.server.now()
 	var confirmed bool
 	_, err := i.settle(r.Context(), arrived, key, func(found *Window) bool {
-		confirmed = found.ReportOpen(now) && found.ReportPhase != "" && found.Installer.State == InstallerWritten && i.owns(confirm, *found)
+		confirmed = found.ReportOpen(now) && found.ReportPhase != "" && found.Installer.State == InstallerWritten && owns(confirm, *found)
 		if !confirmed || found.ReportPhase == ReportPhaseDiskBoot {
 			return false
 		}
@@ -640,8 +646,6 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 
 	var emitted pendingEvents
 	defer i.emit(&emitted)
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	if err := i.sweep(ctx, now); err != nil {
 		storeFailed(w)
 		return
@@ -686,14 +690,6 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 		}
 		if !errors.Is(err, ErrStoreNotFound) {
 			storeFailed(w)
-			return
-		}
-		// A stopping endpoint opens nothing new: the process that replaces it
-		// would not hold the window. The repeat of a live window's open, above,
-		// is still answered, because that window is served until it ends.
-		if i.draining {
-			w.Header().Set(RefusalHeader, RefusalDraining)
-			http.Error(w, "the endpoint is stopping and opens no new window", http.StatusServiceUnavailable)
 			return
 		}
 		if err := lifetime(request, now); err != nil {
@@ -752,7 +748,7 @@ func (i *installs) evict(ctx context.Context, now time.Time) error {
 func (i *installs) close(ctx context.Context, arrived time.Time, w http.ResponseWriter, key string, owner *DiskBootConfirmation) {
 	var mismatch, closed bool
 	found, err := i.settle(ctx, arrived, key, func(found *Window) bool {
-		mismatch = (owner == nil && found.ReportPhase != "") || (owner != nil && !i.owns(*owner, *found))
+		mismatch = (owner == nil && found.ReportPhase != "") || (owner != nil && !owns(*owner, *found))
 		closed = !mismatch && !found.Closed
 		if closed {
 			found.Closed, found.ClosedAt = true, i.server.now()
@@ -941,6 +937,9 @@ func (i *installs) next(ctx context.Context, arrived time.Time, w http.ResponseW
 	if !ok {
 		return Delivery{}, false
 	}
+	if refused, other := i.refuseOtherImage(w, from, found); other {
+		return refused, true
+	}
 	kept, err := i.store.Secrets(ctx, found.Key)
 	switch {
 	case err != nil && !errors.Is(err, ErrStoreNotFound):
@@ -1001,10 +1000,13 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 	if err != nil {
 		return bootStoreFailed(w, from)
 	}
-	image := i.image(found.Kind)
-	if !ok || !found.FetchOpen(now) || image == nil {
+	if !ok || !found.FetchOpen(now) {
 		return Delivery{}, false
 	}
+	if refused, other := i.refuseOtherImage(w, from, found); other {
+		return refused, true
+	}
+	image := i.image(found.Kind)
 	var config []byte
 	var installer *InstallerFile
 	var route, contentType string

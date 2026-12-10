@@ -58,6 +58,10 @@ type HTTPSInstall struct {
 	// Poll is how often the worker reads the endpoint and the BMC while it
 	// waits. It defaults to httpsboot.WindowPollInterval.
 	Poll time.Duration
+	// EndpointWait is how long a call the endpoint could not answer is
+	// repeated, EndpointRetry apart. They default to 45 and 3 seconds.
+	EndpointWait  time.Duration
+	EndpointRetry time.Duration
 	// Settle is how long the restored boot settings must keep reading back
 	// as restored. It defaults to one minute.
 	Settle time.Duration
@@ -319,6 +323,22 @@ func (k HTTPSInstall) poll() time.Duration {
 	return httpsboot.WindowPollInterval
 }
 
+// endpointWait is how long a call the endpoint could not answer is repeated.
+// It covers one endpoint process being replaced by the next.
+func (k HTTPSInstall) endpointWait() time.Duration {
+	if k.EndpointWait > 0 {
+		return k.EndpointWait
+	}
+	return 45 * time.Second
+}
+
+func (k HTTPSInstall) endpointRetry() time.Duration {
+	if k.EndpointRetry > 0 {
+		return k.EndpointRetry
+	}
+	return 3 * time.Second
+}
+
 func (k HTTPSInstall) settle() time.Duration {
 	if k.Settle > 0 {
 		return k.Settle
@@ -544,13 +564,18 @@ type enrollOutcome struct {
 }
 
 // installWindow is the store record of the operation's window: the open
-// request, with the report token and without bootstrap data, the boot
-// secret the endpoint minted for it, and the endpoint instance that opened
-// it. It is dropped when the window closes.
+// request, with the report token and without bootstrap data, and the boot
+// secret the endpoint minted for it. That secret is unique to one open, so
+// its digest is how every later step tells this window from any other the
+// endpoint holds under the key. It is dropped when the window closes.
 type installWindow struct {
 	Request    httpsboot.OpenRequest `json:"request"`
-	Instance   string                `json:"instance,omitempty"`
 	BootSecret string                `json:"bootSecret,omitempty"`
+}
+
+// holds reports whether status is the window this record was opened as.
+func (w installWindow) holds(status httpsboot.WindowStatus) bool {
+	return httpsboot.ValidSecret(w.BootSecret) && httpsboot.SecretMatches(w.BootSecret, status.BootSecretSHA256)
 }
 
 func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, err error) {
@@ -749,7 +774,7 @@ func (k HTTPSInstall) verifyCustomerReportPhase(ctx context.Context, work *site.
 		return err
 	}
 	status, found, err := k.Endpoint.Window(ctx, plan.key)
-	if err != nil || !armed || !found || !ownWindow(work, status) || status.Instance != arm.Instance || status.BootSecretSHA256 != arm.BootSecretSHA256 || status.ReportPhase != httpsboot.ReportPhaseDiskBoot {
+	if err != nil || !armed || !found || !ownWindow(work, status) || status.BootSecretSHA256 != arm.BootSecretSHA256 || status.ReportPhase != httpsboot.ReportPhaseDiskBoot {
 		return &site.Cause{Message: "the first-boot report window's disk boot phase is unconfirmed", Err: err}
 	}
 	if requireClosed && (!status.Closed || status.FetchOpen || status.ReportOpen) {
@@ -866,7 +891,12 @@ func (k HTTPSInstall) record(ctx context.Context, work *site.Work, plan installP
 		}
 		return record, false, nil
 	}
-	if status, found, err := k.Endpoint.Window(ctx, plan.key); err != nil {
+	var status httpsboot.WindowStatus
+	var found bool
+	if err := k.whileUnavailable(ctx, func() (err error) {
+		status, found, err = k.Endpoint.Window(ctx, plan.key)
+		return err
+	}); err != nil {
 		return record, false, unsupported("the boot endpoint is unreachable or failed TLS verification")
 	} else if found {
 		if !ownWindow(work, status) {
@@ -1230,8 +1260,6 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			return "the boot endpoint refused the site's token for the install window"
 		case errors.Is(err, httpsboot.ErrWindowInvalid):
 			return "the boot endpoint found the install window request invalid"
-		case errors.Is(err, httpsboot.ErrDraining):
-			return drainingRefusal
 		case errors.Is(err, httpsboot.ErrInstallsOff):
 			return "the boot endpoint serves no install windows"
 		}
@@ -1290,17 +1318,23 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 		switch {
 		case !ownWindow(work, status):
 			return errors.New("the endpoint answered with another operation's window")
-		case !httpsboot.ValidSecret(window.BootSecret) || !httpsboot.SecretMatches(window.BootSecret, status.BootSecretSHA256):
+		case !window.holds(status):
 			return errors.New("the endpoint's window does not have the boot secret this " + flow.noun + " holds")
 		}
-		window.Instance = status.Instance
 		return store.PutRecord(work.Device, work.Fence, flow.windowRecord, work.Key(), window)
 	}
 	err = work.Step(ctx, site.Step{Name: flow.window,
 		Send: func(ctx context.Context) error {
 			send := window.Request
 			send.Config.Bootstrap = bootstrap
-			opened, err := k.Endpoint.OpenWindow(ctx, key, send)
+			// An endpoint that cannot answer now is asked again: the open is
+			// the same request each time, and one that did land is answered
+			// with its window and boot secret.
+			var opened httpsboot.OpenedWindow
+			err := k.whileUnavailable(ctx, func() (err error) {
+				opened, err = k.Endpoint.OpenWindow(ctx, key, send)
+				return err
+			})
 			if err != nil {
 				return openError{err}
 			}
@@ -1315,10 +1349,7 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 			return true, keep(status)
 		}})
 	if err == nil {
-		switch {
-		case window.Instance == "":
-			return window, false, &site.Cause{Message: "the " + flow.noun + " window's endpoint instance is not recorded"}
-		case !httpsboot.ValidSecret(window.BootSecret):
+		if !httpsboot.ValidSecret(window.BootSecret) {
 			return window, false, &site.Cause{Message: "the " + flow.noun + " window's boot secret is not recorded, so no boot can be armed for it"}
 		}
 		return window, false, nil
@@ -1344,10 +1375,23 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 	return window, false, &custody.Refusal{Reason: reason, Message: message}
 }
 
-// drainingRefusal words the refusal of an endpoint that is stopping. It
-// opened no window, so nothing was sent to the server and the same request
-// succeeds once the endpoint is back.
-const drainingRefusal = "the boot endpoint is restarting and opens no new window until it is back; nothing was sent to the server. Try again in a few minutes"
+// whileUnavailable calls the endpoint until it answers something other than
+// httpsboot.ErrEndpointUnavailable, for at most endpointWait. An endpoint
+// process that has not loaded its windows, cannot reach the API they are
+// kept in, or is being replaced answers so, and says nothing about the
+// window: the answer is never read as a window that is missing.
+func (k HTTPSInstall) whileUnavailable(ctx context.Context, call func() error) error {
+	end := k.now().Add(k.endpointWait())
+	for {
+		err := call()
+		if !errors.Is(err, httpsboot.ErrEndpointUnavailable) || !k.now().Before(end) {
+			return err
+		}
+		if sleepErr := sleep(ctx, k.endpointRetry()); sleepErr != nil {
+			return errors.Join(err, sleepErr)
+		}
+	}
+}
 
 // openError is the boot endpoint's answer to the window open itself.
 type openError struct{ err error }
@@ -1370,7 +1414,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if err := k.arm(ctx, work, plan, record, window); err != nil {
 			return err
 		}
-		if window.Instance, err = k.armedInstance(work, window); err != nil {
+		if err := k.armedWindow(work, window); err != nil {
 			return err
 		}
 		if err := k.powerOn(ctx, work, stepInstallPowerOn, plan, window, redfish.BootSettings{}, ""); err != nil {
@@ -1379,7 +1423,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if err := k.awaitInstaller(ctx, work, plan, window); err != nil {
 			return err
 		}
-	} else if window.Instance, err = k.armedInstance(work, window); err != nil {
+	} else if err := k.armedWindow(work, window); err != nil {
 		return err
 	}
 	restored, err := k.restore(ctx, work, plan, record)
@@ -1394,14 +1438,14 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		return err
 	}
 	if plan.pinnedBootMAC {
-		confirmation := httpsboot.DiskBootConfirmation{Instance: window.Instance, Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)}
+		confirmation := httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)}
 		if err := work.Step(ctx, site.Step{Name: stepConfirmDiskBoot, Payload: confirmation, Idempotent: true, Send: func(ctx context.Context) error {
 			err := k.Endpoint.ConfirmDiskBoot(ctx, plan.key, confirmation)
 			if err == nil {
 				return nil
 			}
 			status, found, readErr := k.Endpoint.Window(ctx, plan.key)
-			if readErr == nil && found && status.ReportOpen && !status.Closed && ownWindow(work, status) && status.Instance == confirmation.Instance && status.BootSecretSHA256 == confirmation.BootSecretSHA256 && status.ReportPhase == httpsboot.ReportPhaseDiskBoot {
+			if readErr == nil && found && status.ReportOpen && !status.Closed && ownWindow(work, status) && status.BootSecretSHA256 == confirmation.BootSecretSHA256 && status.ReportPhase == httpsboot.ReportPhaseDiskBoot {
 				return nil
 			}
 			return err
@@ -1417,15 +1461,13 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 }
 
 // armPayload is journaled before the arm: the loader URL with its boot
-// secret left out, the secret's SHA-256, and the endpoint instance whose
-// window the install uses. The journal never holds the secret; the digest is
-// what later proves that the URI a BMC stores is the one this install armed.
-// A later step that finds another instance knows the endpoint restarted,
-// never that no window was opened.
+// secret left out, and the secret's SHA-256. The journal never holds the
+// secret; the digest is what later proves that the URI a BMC stores is the
+// one this install armed, and that the window the endpoint holds is the one
+// the arm was made for.
 type armPayload struct {
 	URI              string `json:"uri"`
 	BootSecretSHA256 string `json:"bootSecretSHA256"`
-	Instance         string `json:"instance"`
 }
 
 // journaledArm is the arm the install journaled, if it journaled one.
@@ -1436,36 +1478,50 @@ func (k HTTPSInstall) journaledArm(work *site.Work) (armPayload, bool, error) {
 		return armPayload{}, false, err
 	}
 	var payload armPayload
-	if json.Unmarshal(entry.Payload, &payload) != nil || payload.Instance == "" || len(payload.BootSecretSHA256) != 64 {
-		return armPayload{}, true, &site.Cause{Message: "the " + flow.noun + " journal does not record the endpoint instance and boot URL the arm used; the " + flow.noun + "'s outcome is unknown"}
+	if json.Unmarshal(entry.Payload, &payload) != nil || len(payload.BootSecretSHA256) != 64 {
+		return armPayload{}, true, &site.Cause{Message: "the " + flow.noun + " journal does not record the boot URL the arm used; the " + flow.noun + "'s outcome is unknown"}
 	}
 	return payload, true, nil
 }
 
-// armedInstance is the endpoint instance the arm journaled. It fails when
-// the window record holds another boot secret than the one the arm used.
-func (k HTTPSInstall) armedInstance(work *site.Work, window installWindow) (string, error) {
+// armedWindow fails when the window record holds another boot secret than
+// the one the journaled arm used.
+func (k HTTPSInstall) armedWindow(work *site.Work, window installWindow) error {
 	payload, armed, err := k.journaledArm(work)
 	if err != nil || !armed {
-		return window.Instance, err
+		return err
 	}
 	if !httpsboot.SecretMatches(window.BootSecret, payload.BootSecretSHA256) {
-		return "", &site.Cause{Message: "the " + k.as().noun + " window's boot secret is not the one the journaled arm used; the " + k.as().noun + "'s outcome is unknown"}
+		return &site.Cause{Message: "the " + k.as().noun + " window's boot secret is not the one the journaled arm used; the " + k.as().noun + "'s outcome is unknown"}
 	}
-	return payload.Instance, nil
+	return nil
+}
+
+// lostWindow words a window the endpoint no longer holds, or holds as
+// another open than this operation's.
+func (k HTTPSInstall) lostWindow() *site.Cause {
+	noun := k.as().noun
+	return &site.Cause{Message: "the boot endpoint no longer holds the " + noun + " window this operation opened; the " + noun + "'s outcome is unknown"}
 }
 
 // confirmWindow reads the window before an effect on the server and fails
-// unless it is still this operation's, on the instance the install pinned,
-// and open for what the effect starts.
+// unless it is still this operation's, the one it opened, and open for what
+// the effect starts. An endpoint that cannot answer is asked again for a
+// bounded time: that answer says nothing about the window, so the effect is
+// neither sent on it nor refused as if the window were gone.
 func (k HTTPSInstall) confirmWindow(ctx context.Context, work *site.Work, plan installPlan, window installWindow, step string) error {
 	noun := k.as().noun
-	status, found, err := k.Endpoint.Window(ctx, plan.key)
+	var status httpsboot.WindowStatus
+	var found bool
+	err := k.whileUnavailable(ctx, func() (err error) {
+		status, found, err = k.Endpoint.Window(ctx, plan.key)
+		return err
+	})
 	switch {
 	case err != nil:
 		return &site.Cause{Message: "the boot endpoint could not be read before " + step + "; it was not sent", Err: err}
-	case !found || status.Instance != window.Instance:
-		return &site.Cause{Message: "the boot endpoint restarted or lost the " + noun + " window; the " + noun + "'s outcome is unknown"}
+	case !found || !window.holds(status):
+		return k.lostWindow()
 	case !ownWindow(work, status):
 		return &site.Cause{Message: "the boot endpoint's window belongs to another operation"}
 	case status.Closed:
@@ -1499,11 +1555,11 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 		if err := k.confirmWindow(ctx, work, plan, window, flow.arm); err != nil {
 			return err
 		}
-	} else if _, err := k.armedInstance(work, window); err != nil {
+	} else if err := k.armedWindow(work, window); err != nil {
 		return err
 	}
 	guard := func(b redfish.BootSettings) bool { return b.PowerState == "Off" && record.unchanged(b) }
-	err := work.Step(ctx, site.Step{Name: flow.arm, Payload: armPayload{URI: k.BootURL.RedactedWindowURL(), BootSecretSHA256: digest, Instance: window.Instance},
+	err := work.Step(ctx, site.Step{Name: flow.arm, Payload: armPayload{URI: k.BootURL.RedactedWindowURL(), BootSecretSHA256: digest},
 		Send: func(ctx context.Context) error {
 			return connection.BMC.SetHTTPBootOnce(ctx, connection.System, uri, guard)
 		},
@@ -1604,7 +1660,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 				return true, nil
 			}
 			status, found, err := k.Endpoint.Window(ctx, plan.key)
-			if err == nil && found && status.Instance == window.Instance {
+			if err == nil && found && window.holds(status) {
 				if name == k.as().powerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
 					return true, nil
 				}
@@ -1649,8 +1705,8 @@ func (k HTTPSInstall) readWindow(ctx context.Context, work *site.Work, plan inst
 	switch {
 	case err != nil:
 		return status, false, nil
-	case !found || status.Instance != window.Instance:
-		return status, false, &site.Cause{Message: "the boot endpoint restarted or lost the " + k.as().noun + " window; the " + k.as().noun + "'s outcome is unknown"}
+	case !found || !window.holds(status):
+		return status, false, k.lostWindow()
 	case !ownWindow(work, status):
 		return status, false, &site.Cause{Message: "the boot endpoint's window belongs to another operation"}
 	}
@@ -1959,17 +2015,16 @@ func (k HTTPSInstall) ownedCloseStep(work *site.Work, plan installPlan) site.Ste
 		if err != nil {
 			return err
 		}
-		if !found || window.Instance == "" || !httpsboot.ValidSecret(window.BootSecret) || window.Request.Operation != work.Key() || window.Request.Fence != work.Fence {
+		if !found || !httpsboot.ValidSecret(window.BootSecret) || window.Request.Operation != work.Key() || window.Request.Fence != work.Fence {
 			return httpsboot.ErrWindowConflict
 		}
-		return k.Endpoint.CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Instance: window.Instance, Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)})
+		return k.Endpoint.CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)})
 	}}
 }
 
 // adoptedCloseStep closes a window an earlier site process opened. This
 // process holds no record of it, so a window that closes only for its owner
-// is closed with the instance and boot secret digest the endpoint reports
-// for it, once the endpoint shows it is this operation's.
+// is closed with the boot secret digest the endpoint reports for it, once the endpoint shows it is this operation's.
 func (k HTTPSInstall) adoptedCloseStep(work *site.Work, plan installPlan) site.Step {
 	if !plan.pinnedBootMAC {
 		return k.closeStep(plan)
@@ -1984,7 +2039,7 @@ func (k HTTPSInstall) adoptedCloseStep(work *site.Work, plan installPlan) site.S
 		case !ownWindow(work, status):
 			return httpsboot.ErrWindowConflict
 		}
-		return k.Endpoint.CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Instance: status.Instance, Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: status.BootSecretSHA256})
+		return k.Endpoint.CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: status.BootSecretSHA256})
 	}}
 }
 

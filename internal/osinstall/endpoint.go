@@ -96,10 +96,13 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 	}
 }
 
-// fetchConfig reads the window's single-use config.json. It retries only
-// when no response arrived, since a served config answers 410 afterwards.
-// The config's status URL must be on the same endpoint and capability as
-// the config URL.
+// fetchConfig reads the window's single-use config.json. It retries when
+// no response arrived, and when the endpoint answered 408, 429 or 5xx: an
+// endpoint process that cannot answer for the window now answers 503
+// without serving the config, and another process, or the same one a moment
+// later, serves it. Any other answer is final, since a served config
+// answers 410 afterwards. The config's status URL must be on the same
+// endpoint and capability as the config URL.
 func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, configURL string) (httpsboot.InstallConfig, error) {
 	var response *http.Response
 	for attempt := 1; ; attempt++ {
@@ -109,7 +112,13 @@ func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, confi
 		}
 		response, err = client.Do(request)
 		if err == nil {
-			break
+			code := response.StatusCode
+			if code != http.StatusRequestTimeout && code != http.StatusTooManyRequests && code < 500 {
+				break
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+			response.Body.Close()
+			err = fmt.Errorf("the endpoint answered %s", response.Status)
 		}
 		if attempt == configAttempts {
 			return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: %w", err)

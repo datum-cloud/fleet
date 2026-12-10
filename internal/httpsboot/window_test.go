@@ -155,6 +155,9 @@ func newInstallFixture(t *testing.T, options ...func(*InstallOptions)) *installF
 	for _, option := range options {
 		option(&install)
 	}
+	if install.Store == nil {
+		install.Store = NewMemoryWindowStore()
+	}
 	f.server, err = NewServer(loader, loaderDigest, f.clock.Now, func(d Delivery) { f.logs.add(d) }, WithInstalls(install))
 	if err != nil {
 		t.Fatal(err)
@@ -345,7 +348,7 @@ func TestInstallWindowLifecycle(t *testing.T) {
 		t.Fatalf("open: %d %s", opened.code, opened.body)
 	}
 	status, _ := f.status(key)
-	if status.Instance != f.server.Instance() || status.Operation != request.Operation || status.Fence != 7 || !status.FetchOpen || !status.ReportOpen || status.Closed || status.Source != "" {
+	if status.Operation != request.Operation || status.Fence != 7 || !status.FetchOpen || !status.ReportOpen || status.Closed || status.Source != "" {
 		t.Fatalf("status after open %+v", status)
 	}
 	if !SecretMatches(f.secret(request), status.BootSecretSHA256) || strings.Contains(fmt.Sprintf("%+v", status), f.secret(request)) {
@@ -571,7 +574,7 @@ func TestReportRequiresObservedDiskBoot(t *testing.T) {
 	f.open(request)
 	f.pin(request, installSource)
 	status, _ := f.status(key)
-	confirmation := DiskBootConfirmation{Instance: status.Instance, Fence: status.Fence, Operation: status.Operation, BootSecretSHA256: status.BootSecretSHA256}
+	confirmation := DiskBootConfirmation{Fence: status.Fence, Operation: status.Operation, BootSecretSHA256: status.BootSecretSHA256}
 	confirm := func(c DiskBootConfirmation) error { return client.ConfirmDiskBoot(t.Context(), key, c) }
 	pending := func() {
 		t.Helper()
@@ -591,7 +594,7 @@ func TestReportRequiresObservedDiskBoot(t *testing.T) {
 	if got := call(f.boot, http.MethodPost, WindowPath(capability, WindowStatusFile), installSource, []byte(`{"state":"written"}`), false); got.code != http.StatusNoContent {
 		t.Fatal(got)
 	}
-	for _, change := range []func(*DiskBootConfirmation){func(c *DiskBootConfirmation) { c.Instance += "old" }, func(c *DiskBootConfirmation) { c.Fence++ }, func(c *DiskBootConfirmation) { c.BootSecretSHA256 = SecretSHA256("old") }} {
+	for _, change := range []func(*DiskBootConfirmation){func(c *DiskBootConfirmation) { c.Fence++ }, func(c *DiskBootConfirmation) { c.BootSecretSHA256 = SecretSHA256("old") }} {
 		stale := confirmation
 		change(&stale)
 		if err := confirm(stale); !errors.Is(err, ErrWindowConflict) {
@@ -795,47 +798,48 @@ func TestEndedWindowsAreBounded(t *testing.T) {
 	}
 }
 
-// A restart loses every window. An identical open then makes a new window
-// that serves the same config, report token included, again; the only sign
-// is the instance, which the worker must pin from its first open.
-func TestRestartChangesInstanceAndLosesWindows(t *testing.T) {
-	f := newInstallFixture(t)
+// A window outlives the process that opened it. A second endpoint process
+// over the same store answers for the window as the first did: the worker
+// reads the same window, a repeat of the open is answered with the same
+// boot secret, the pin holds, and the config is served once between them.
+func TestAWindowOutlivesTheProcessThatOpenedIt(t *testing.T) {
+	store := NewMemoryWindowStore()
+	f := newInstallFixture(t, func(o *InstallOptions) { o.Store = store })
 	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
 	f.open(request)
-	before, _ := f.status(WindowKey(request.Operation))
-	restarted := newInstallFixture(t, func(o *InstallOptions) { o.RootPEM = []byte(f.root) })
-	restarted.root, restarted.digest = f.root, f.digest
-	if restarted.server.Instance() == f.server.Instance() || before.Instance != f.server.Instance() || len(before.Instance) != 32 {
-		t.Fatal("a restart kept the instance")
+	before, _ := f.status(key)
+	f.pin(request, installSource)
+
+	next := newInstallFixture(t, func(o *InstallOptions) { o.RootPEM, o.Store = []byte(f.root), store })
+	next.root, next.digest = f.root, f.digest
+	after, code := next.status(key)
+	if code != http.StatusOK || after.BootSecretSHA256 != before.BootSecretSHA256 || after.Source != installSource.String() || !after.FetchOpen || !after.Served.Loader {
+		t.Fatalf("the next process does not hold the window as it was left: %d %+v", code, after)
 	}
-	if _, code := restarted.status(WindowKey(request.Operation)); code != http.StatusNotFound {
-		t.Fatalf("a restarted endpoint knew the window: %d", code)
+	if reopened := next.open(request); reopened.code != http.StatusOK || next.secret(request) != f.secret(request) {
+		t.Fatalf("a repeat of the open on the next process: %d", reopened.code)
 	}
-	reopened := restarted.open(request)
-	after, _ := DecodeOpenedWindow(strings.NewReader(reopened.body))
-	if reopened.code != http.StatusOK || after.Instance == before.Instance || after.Instance != restarted.server.Instance() {
-		t.Fatalf("an identical open after a restart: %d %+v", reopened.code, after)
+	if got := next.fetchLoader(request, otherSource); got.code != http.StatusNotFound {
+		t.Fatalf("the next process served the loader to a source the window is not pinned to: %d", got.code)
 	}
-	restarted.pin(request, installSource)
-	if got := f.fetchLoader(request, installSource); got.code != http.StatusOK || restarted.secret(request) == f.secret(request) {
-		t.Fatalf("a restart kept the boot secret, or the first endpoint lost its own: %d", got.code)
-	}
-	if got := call(restarted.boot, http.MethodGet, BootSecretPath(f.secret(request)), otherSource, nil, false); got.code != http.StatusNotFound {
-		t.Fatalf("the restarted endpoint served the lost window's boot secret: %d", got.code)
-	}
-	cap := restarted.capability(installSource, installMACs[0])
-	config := call(restarted.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false)
+	capability := next.capability(installSource, installMACs[0])
+	config := call(next.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false)
 	served, err := DecodeInstallConfig(strings.NewReader(config.body))
 	if err != nil || served.Report.Token != request.Config.Report.Token {
-		t.Fatalf("the restarted endpoint did not serve the config again: %v", err)
+		t.Fatalf("the next process did not serve the config: %d %v", config.code, err)
 	}
-	instances := map[string]bool{}
-	for range 100 {
-		server := newServer(t)
-		if instances[server.Instance()] {
-			t.Fatal("two starts shared an instance")
-		}
-		instances[server.Instance()] = true
+	if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusGone {
+		t.Fatalf("the first process served the config a second time: %d", again.code)
+	}
+	if got := call(next.boot, http.MethodPost, WindowPath(capability, WindowStatusFile), installSource, []byte(`{"state":"written"}`), false); got.code != http.StatusNoContent {
+		t.Fatalf("the installer's status on the next process: %v", got)
+	}
+	if got := next.report(key, installSource, installReport(request.Operation)); got.code != http.StatusOK {
+		t.Fatalf("the report on the next process: %v", got)
+	}
+	if status, _ := f.status(key); status.Report == nil || status.Installer.State != InstallerWritten {
+		t.Fatalf("the first process does not show what the next one took: %+v", status)
 	}
 }
 
@@ -1014,7 +1018,7 @@ func TestEvidenceClientWindowMethods(t *testing.T) {
 		t.Fatalf("an unknown window: %v %v", found, err)
 	}
 	opened, err := client.OpenWindow(ctx, key, request)
-	if err != nil || opened.Operation != request.Operation || opened.Fence != request.Fence || opened.Instance != f.server.Instance() || !opened.FetchOpen {
+	if err != nil || opened.Operation != request.Operation || opened.Fence != request.Fence || !opened.FetchOpen {
 		t.Fatalf("open: %+v %v", opened, err)
 	}
 	if again, err := client.OpenWindow(ctx, key, request); err != nil || again != opened {
@@ -1105,7 +1109,7 @@ func TestEvidenceClientMapsStatusCodes(t *testing.T) {
 	}
 	secret := strings.Repeat("5", 64)
 	answer := func(change func(*OpenedWindow)) string {
-		opened := OpenedWindow{WindowStatus: WindowStatus{Instance: "i", Operation: request.Operation, Fence: request.Fence, BootSecretSHA256: SecretSHA256(secret)}, BootSecret: secret}
+		opened := OpenedWindow{WindowStatus: WindowStatus{Operation: request.Operation, Fence: request.Fence, BootSecretSHA256: SecretSHA256(secret)}, BootSecret: secret}
 		change(&opened)
 		data, _ := json.Marshal(opened)
 		return string(data)
@@ -1130,14 +1134,14 @@ func TestEvidenceClientMapsStatusCodes(t *testing.T) {
 	}
 	// An endpoint from before boot secrets answers an open with the bare
 	// status. The worker must refuse it before it arms anything.
-	set(200, `{"instance":"i","operation":"`+request.Operation+`","fence":7,"fetchOpen":true,"reportOpen":true,"closed":false,"served":{"script":false,"vmlinuz":false,"initrd":false,"config":false},"installer":{"state":""},"duplicates":0,"rejected":0}`)
+	set(200, `{"operation":"`+request.Operation+`","fence":7,"fetchOpen":true,"reportOpen":true,"closed":false,"served":{"script":false,"vmlinuz":false,"initrd":false,"config":false},"installer":{"state":""},"duplicates":0,"rejected":0}`)
 	if _, err := client.OpenWindow(context.Background(), key, request); err == nil || !strings.Contains(err.Error(), "boot secret") {
 		t.Fatalf("accepted an open from an endpoint without boot secrets: %v", err)
 	}
 	if _, _, err := client.Window(context.Background(), key); err == nil || !strings.Contains(err.Error(), "boot secret") {
 		t.Fatalf("read a window from an endpoint without boot secrets: %v", err)
 	}
-	set(200, `{"instance":"i","operation":"x","secret":"y"}`)
+	set(200, `{"operation":"x","secret":"y"}`)
 	if _, _, err := client.Window(context.Background(), key); err == nil {
 		t.Fatal("accepted a status with an unknown field")
 	}
@@ -1286,16 +1290,17 @@ func TestInstallerServedFromTheVerifiedFile(t *testing.T) {
 	}
 }
 
-// Events are emitted after the lock is released: a handler that reads the
-// window from inside the event sink would deadlock otherwise.
+// Events are emitted after the store has answered: a sink that reads the
+// windows from inside an event must not deadlock.
 func TestEventsAreEmittedOutsideTheLock(t *testing.T) {
 	var f *installFixture
 	reentered := 0
 	f = newInstallFixture(t, func(o *InstallOptions) {
 		o.Event = func(map[string]string) {
-			f.server.installs.mu.Lock()
+			if _, err := f.server.installs.store.List(context.Background(), WindowSelector{}); err != nil {
+				t.Error(err)
+			}
 			reentered++
-			f.server.installs.mu.Unlock()
 		}
 	})
 	done := make(chan struct{})

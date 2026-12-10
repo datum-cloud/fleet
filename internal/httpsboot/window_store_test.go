@@ -165,9 +165,6 @@ func TestAStoreThatCannotAnswerIsNotAMissingWindow(t *testing.T) {
 			t.Errorf("%s with a failing store: %d", name, got)
 		}
 	}
-	if live, done := f.server.drained(0); live != 0 || done {
-		t.Fatalf("a failing store read as drained: %d live, done %v", live, done)
-	}
 	store.failing.Store(false)
 	if status, code := f.status(key); code != http.StatusOK || status.Closed || status.Served.Config || status.Report != nil {
 		t.Fatalf("a failing store changed the window: %d %+v", code, status)
@@ -391,7 +388,7 @@ func TestAProcessWithAnotherImageRefusesTheWindow(t *testing.T) {
 	}
 	answer := func(w Window) (int, bool) {
 		recorder := httptest.NewRecorder()
-		refused := f.server.installs.refuseOtherImage(recorder, w)
+		_, refused := f.server.installs.refuseOtherImage(recorder, installSource, w)
 		return recorder.Code, refused
 	}
 	if code, refused := answer(found); refused || code != http.StatusOK {

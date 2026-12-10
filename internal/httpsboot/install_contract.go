@@ -347,9 +347,10 @@ type Served struct {
 	Config  bool `json:"config"`
 }
 
-// DiskBootConfirmation identifies the window the worker actually armed.
+// DiskBootConfirmation identifies the window the worker actually armed. The
+// boot secret's digest is unique to one open, so it tells the window from
+// any other opened under the same key.
 type DiskBootConfirmation struct {
-	Instance         string `json:"instance"`
 	Operation        string `json:"operation"`
 	Fence            int64  `json:"fence"`
 	BootSecretSHA256 string `json:"bootSecretSHA256"`
@@ -359,14 +360,12 @@ type DiskBootConfirmation struct {
 // the capability, the token or the config.
 type WindowStatus struct {
 	ReportPhase string `json:"reportPhase,omitempty"`
-	// Instance changes on every endpoint start. A different instance than
-	// the one the window was opened on means the window's state was lost.
-	Instance  string `json:"instance"`
-	Operation string `json:"operation"`
-	Fence     int64  `json:"fence"`
+	Operation   string `json:"operation"`
+	Fence       int64  `json:"fence"`
 	// BootSecretSHA256 is the lowercase hex SHA-256 of the window's boot
-	// secret. The worker proves with it that the boot URI a BMC stores is
-	// the one this window's install armed.
+	// secret. It is unique to one open: the worker proves with it that the
+	// window it reads is the one it opened, and that the boot URI a BMC
+	// stores is the one this window's install armed.
 	BootSecretSHA256 string `json:"bootSecretSHA256"`
 	// Source is the address the window is pinned to: the source of the first
 	// GET of the window's loader URL. It is empty until then.
@@ -625,12 +624,37 @@ func NextScript(addr netip.Addr, capability, mac string) []byte {
 	return nextScript(addr, capability, mac, WindowInitrd)
 }
 
+// scriptRetryPauses are the seconds a window's script waits before each new
+// attempt at a file it could not fetch: six attempts over half a minute. An
+// endpoint process that cannot answer for the window at that moment answers
+// 503, and one that is being replaced refuses the connection; another
+// process, or the same one a moment later, answers.
+var scriptRetryPauses = [...]int{2, 4, 8, 8, 8}
+
+// nextScript fetches the kernel and the initrd and boots them. A fetch that
+// fails is tried again after a pause, a bounded number of times, written
+// out so the script only ever moves forward. A file that cannot be fetched
+// at all ends the script with an error, and the loader that chained it
+// decides what happens next. A fetch that fails leaves no image behind, so
+// an attempt starts from what the ones before it loaded.
 func nextScript(addr netip.Addr, capability, mac, initrd string) []byte {
 	file := func(name string) string { return endpointURL(addr, WindowPath(capability, name)) }
-	return []byte("#!ipxe\n" +
-		"kernel --timeout 120000 " + file(WindowKernel) + " initrd=" + initrd + " " + CmdlineConfig + "=" + file(WindowConfig) + " " + CmdlineMAC + "=" + mac + " console=tty0 quiet loglevel=3\n" +
-		"initrd --timeout 900000 " + file(initrd) + "\n" +
-		"boot\n")
+	var script strings.Builder
+	script.WriteString("#!ipxe\n")
+	// fetch writes the attempts at one command, each going to label when it
+	// succeeds, and the exit when none did.
+	fetch := func(command, label string) {
+		attempt := command + " && goto " + label + " ||\n"
+		script.WriteString(attempt)
+		for _, pause := range scriptRetryPauses {
+			script.WriteString("sleep " + strconv.Itoa(pause) + " ||\n" + attempt)
+		}
+		script.WriteString("exit 1\n:" + label + "\n")
+	}
+	fetch("kernel --timeout 120000 "+file(WindowKernel)+" initrd="+initrd+" "+CmdlineConfig+"="+file(WindowConfig)+" "+CmdlineMAC+"="+mac+" console=tty0 quiet loglevel=3", "kernel_loaded")
+	fetch("initrd --timeout 900000 "+file(initrd), "initrd_loaded")
+	script.WriteString("boot\n")
+	return []byte(script.String())
 }
 
 // ParseCmdline returns the config URL and the colon-form boot MAC from a
@@ -765,8 +789,8 @@ func (r OpenRequest) maxBytes() int {
 
 func (s WindowStatus) validate() error {
 	switch {
-	case s.Instance == "" || s.Operation == "":
-		return errors.New("httpsboot: the window status names no instance or operation")
+	case s.Operation == "":
+		return errors.New("httpsboot: the window status names no operation")
 	case !hex64.MatchString(s.BootSecretSHA256):
 		return errors.New("httpsboot: the window status names no boot secret digest; the endpoint does not bind windows to a boot secret")
 	}

@@ -472,8 +472,8 @@ func (r BurnInReport) Verdict() BurnInVerdict {
 // never that the burn-in failed, and wraps ErrBurnInPending,
 // ErrBurnInUnverifiable, ErrBurnInExpectation or ErrNotBurnInWindow. A
 // window with no verdict is pending only while it can still take one. The
-// worker still checks that Instance is the one the window was opened on and
-// that LastStatusAt is fresh against its own deadline.
+// worker still checks that the window is the one it opened and that
+// LastStatusAt is fresh against its own deadline.
 func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error) {
 	burnIn := s.BurnIn
 	if err := want.Validate(); err != nil {

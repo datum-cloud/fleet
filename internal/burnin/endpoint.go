@@ -45,10 +45,12 @@ type endpoint struct {
 	config httpsboot.BurnInConfig
 }
 
-// fetchConfig reads the window's single-use config.json. It retries only
-// when no response arrived, since a served config answers 410 afterwards.
-// The config's status URL must be on the same endpoint and capability as
-// the config URL.
+// fetchConfig reads the window's single-use config.json. It retries when
+// no response arrived, and when the endpoint answered 408, 425, 429 or 5xx:
+// an endpoint process that cannot answer for the window now answers 503
+// without serving the config. Any other answer is final, since a served
+// config answers 410 afterwards. The config's status URL must be on the
+// same endpoint and capability as the config URL.
 func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot.BurnInConfig, error) {
 	var response *http.Response
 	for attempt := 1; ; attempt++ {
@@ -58,7 +60,12 @@ func (e *endpoint) fetchConfig(ctx context.Context, configURL string) (httpsboot
 		}
 		response, err = e.client.Do(request)
 		if err == nil {
-			break
+			if !retryable(response.StatusCode) {
+				break
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+			response.Body.Close()
+			err = fmt.Errorf("the endpoint answered %s", response.Status)
 		}
 		err = withoutURL(err)
 		if attempt == configAttempts {
@@ -124,12 +131,15 @@ func (e *endpoint) post(ctx context.Context, target string, body []byte) (int, e
 
 func gone(code int) bool { return code == http.StatusNotFound || code == http.StatusConflict }
 
+// retryable reports whether an answer says nothing final: 425 is the
+// endpoint not taking the verdict yet, and 503 a process that cannot answer
+// for the window now.
 func retryable(code int) bool {
-	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500
+	return code == http.StatusRequestTimeout || code == http.StatusTooEarly || code == http.StatusTooManyRequests || code >= 500
 }
 
 // postStatus posts the run's state up to attempts times. It retries only
-// when no answer arrived or the endpoint answered 408, 429 or 5xx, and
+// when no answer arrived or the endpoint answered 408, 425, 429 or 5xx, and
 // returns ErrWindowGone for 404 or 409.
 func (e *endpoint) postStatus(ctx context.Context, status httpsboot.InstallerStatus, attempts int) error {
 	if err := httpsboot.ValidateBurnInStatus(status); err != nil {
@@ -204,7 +214,7 @@ func (e *endpoint) heartbeat(ctx context.Context, began time.Time) error {
 // postReport posts the verdict every httpsboot.BurnInReportRetryInterval
 // for up to httpsboot.BurnInReportRetryLimit. Accepted and repeated both
 // succeed. It retries only when no answer arrived or the endpoint answered
-// 408, 429 or 5xx; any other answer is final.
+// 408, 425, 429 or 5xx; any other answer is final.
 func (e *endpoint) postReport(ctx context.Context, report httpsboot.BurnInReport) error {
 	if err := report.Validate(); err != nil {
 		return err
