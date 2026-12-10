@@ -99,7 +99,7 @@ export function DeviceUsage({ device, devices }: { device: Device; devices: Devi
   const read = useDeviceCapacity(true);
   const { pathname } = useLocation();
   const base = pluginBase(pathname);
-  const own = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name)?.[0] : undefined;
+  const own = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name)?.[0] ?? read.bySlot?.get(device.spec.claimRef?.name ?? '') : undefined;
   const projectLabel = useProjectLabels([own?.reservedFor, own?.machineProject]);
   const entry = deviceUsage(device, read, devices, { projectLabel });
   if (!entry) return null;

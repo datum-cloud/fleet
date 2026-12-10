@@ -460,7 +460,7 @@ func (e *env) result(device string, phase ops.Phase, evidence string) error {
 func (e *env) allocation(device *inventory.Device, name, phase string, configure ...func(*metal.MachineAllocationSpec)) *metal.MachineAllocation {
 	e.t.Helper()
 	capacityName := "capacity-" + name
-	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: capacityName, Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: capacityName, Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	if err := e.admin.Create(e.ctx, capacity); err != nil && !apierrors.IsAlreadyExists(err) {
 		e.t.Fatal(err)
 	}

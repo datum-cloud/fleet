@@ -430,7 +430,7 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 	} else if err != nil {
 		return false, err
 	}
-	if machine.Spec.AllocationPolicy != "Enabled" || !machine.DeletionTimestamp.IsZero() || !reservedFor(machine, allocation.Spec.ConsumerRef, allocation.Spec.AllocationOnly || allocation.Spec.ReservedOnly) {
+	if !machine.Spec.HasDevice() || machine.Spec.DeviceName() != allocation.Spec.DeviceRef.Name || machine.Spec.AllocationPolicy != "Enabled" || !machine.DeletionTimestamp.IsZero() || !reservedFor(machine, allocation.Spec.ConsumerRef, allocation.Spec.AllocationOnly || allocation.Spec.ReservedOnly) {
 		return false, nil
 	}
 	device := &inventory.Device{}
@@ -441,7 +441,7 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 	}
 	if allocation.Spec.HTTPSInstall != nil {
 		target := machine.Spec.HTTPSInstall
-		if target == nil || target.BootInterface != allocation.Spec.BootInterface || !slices.Equal(allocation.Spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) || machine.Spec.CleaningPolicyRef.Name != allocation.Spec.CleaningPolicy.Name || machine.Spec.DeviceRef.Name != device.Name {
+		if target == nil || target.BootInterface != allocation.Spec.BootInterface || !slices.Equal(allocation.Spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) || machine.Spec.CleaningPolicyRef.Name != allocation.Spec.CleaningPolicy.Name || machine.Spec.DeviceName() != device.Name {
 			return false, nil
 		}
 		drives, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
@@ -477,7 +477,7 @@ func reservedFor(machine *fleetv1.MachineCapacity, consumer fleetv1.TypedReferen
 }
 
 func (a *Allocator) allocationOnly(capacity *fleetv1.MachineCapacity) bool {
-	return (a.PhysicalHTTPS && capacity.Spec.HTTPSInstall == nil) || (a.AllocationOnly != nil && a.AllocationOnly(capacity.Spec.DeviceRef.Name))
+	return (a.PhysicalHTTPS && capacity.Spec.HTTPSInstall == nil) || (a.AllocationOnly != nil && capacity.Spec.HasDevice() && a.AllocationOnly(capacity.Spec.DeviceName()))
 }
 
 // holds reports whether custody already names the allocation, as after a
@@ -534,7 +534,8 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	var uncovered error
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
-		if tried[capacity.Name] || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
+		// Planned capacity, with no Device attached, is never a candidate.
+		if tried[capacity.Name] || !capacity.Spec.HasDevice() || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
 			continue
 		}
 		if !inLocation(capacity, request.Location) {
@@ -544,7 +545,7 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 			continue
 		}
 		device := &inventory.Device{}
-		if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: capacity.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
+		if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: capacity.Spec.DeviceName()}, device); apierrors.IsNotFound(err) {
 			continue
 		} else if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))

@@ -277,7 +277,7 @@ kind: Role
 metadata: {name: fleet-capacity-projector, namespace: fleet-provider}
 rules:
   - apiGroups: [fleet.datumapis.com]
-    resources: [cleaningpolicies]
+    resources: [cleaningpolicies, deviceclaims]
     verbs: [get]
   - apiGroups: [metal.datumapis.com]
     resources: [machinecapacities]

@@ -1,4 +1,4 @@
-import type { Device, ObjectMeta } from '../../../shared/fleet-api';
+import type { Device, DeviceClaim, ObjectMeta, PhysicalRecord } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch } from './api';
 import { displayLabel, type Named } from './display-names';
 import { projectRef, sameConsumer, type BindingPhase, type CapacityStateView, type MachineReclaim } from './capacity-state';
@@ -116,6 +116,46 @@ export function useCapacityDevices(enabled: boolean): { devices: Map<string, Dev
   return { devices: map, loaded: !!data, list: data, failed: devices.isError };
 }
 
+/** The records that place a planned slot: its DeviceClaim, its Rack and the Site of its facility. */
+export interface SlotRecords { claims: DeviceClaim[]; racks: PhysicalRecord[]; sites: PhysicalRecord[] }
+
+export async function capacitySlots(): Promise<SlotRecords> {
+  if (USE_FIXTURES) {
+    const { inventoryFixture } = await import('./inventory-fixtures');
+    return { claims: inventoryFixture.claims, racks: inventoryFixture.physical.filter((record) => record.kind === 'Rack'), sites: inventoryFixture.physical.filter((record) => record.kind === 'Site') };
+  }
+  const [claims, racks, sites] = await Promise.all([
+    fetchInventoryCollection<DeviceClaim>('deviceclaims'),
+    fetchInventoryCollection<PhysicalRecord>('racks').catch(() => []),
+    fetchInventoryCollection<PhysicalRecord>('sites').catch(() => []),
+  ]);
+  return { claims, racks, sites };
+}
+
+/**
+ * Planned slots and where they are, read like the Devices (one cached read,
+ * not polled). Racks and Sites only name a slot's place; without them it is
+ * still listed. Undefined until read, or when the claims cannot be read.
+ */
+export function useCapacitySlots(enabled: boolean): { records?: SlotRecords; failed: boolean } {
+  const slots = useQuery({ queryKey: [PLUGIN_ID, 'capacity-slots', PROVIDER_PROJECT, INVENTORY_NAMESPACE], queryFn: capacitySlots, enabled, staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
+  return { records: slots.data, failed: slots.isError };
+}
+
+/** Where a planned slot is: the code of the Site of its facility, its Rack's name and position, and the model expected in it. */
+export function slotPlace(claim: DeviceClaim, records: Pick<SlotRecords, 'racks' | 'sites'> | undefined): { site?: string; rack?: string; position?: number; model: string } {
+  const placement = claim.spec.placement;
+  const rack = placement.rackRef ? records?.racks.find((record) => record.metadata.name === placement.rackRef!.name) : undefined;
+  const facility = placement.facilityRef?.name ?? rack?.spec.facilityRef?.name;
+  const site = facility ? records?.sites.find((record) => !record.metadata.deletionTimestamp && record.spec.facilityRefs?.some((reference) => reference.name === facility)) : undefined;
+  return {
+    ...(site && { site: site.spec.code || displayLabel(site) }),
+    ...(placement.rackRef && { rack: rack ? displayLabel(rack) : placement.rackRef.name }),
+    ...(placement.position !== undefined && { position: placement.position }),
+    model: [claim.spec.expectedIdentity.manufacturer, claim.spec.expectedIdentity.model].filter(Boolean).join(' '),
+  };
+}
+
 export interface AllocationRecord {
   metadata: ObjectMeta;
   spec: {
@@ -204,13 +244,17 @@ export interface CapacityActions {
   /** A server without a Location, which no new Machine is given. */
   setLocation?: ActionState;
   delete?: ActionState;
+  /** A planned slot with no capacity: mark it as capacity, with its expected machine type. */
+  mark?: ActionState;
+  /** A planned capacity whose slot reports a server arrived: attach it. Listed with the reason when the server does not match. */
+  attach?: ActionState;
 }
 
 // Why a busy server cannot be deleted, in a clause: the menu shows it under the disabled item.
 const BUSY_FOR_DELETE: Partial<Record<CapacityStateView['key'], string>> = { 'in-use': 'A Machine uses it', busy: 'Fleet is working on it', releasing: 'Being wiped' };
 
 export function capacityActions(
-  capacity: Pick<MachineCapacity, 'location' | 'deleting' | 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected' | 'machinePhase' | 'machineReservedOnly' | 'reclaimOnRelease'>,
+  capacity: Pick<MachineCapacity, 'location' | 'deleting' | 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected' | 'machinePhase' | 'machineReservedOnly' | 'reclaimOnRelease' | 'planned'>,
   state: Pick<CapacityStateView, 'key' | 'label' | 'reason'>
 ): CapacityActions {
   // Only the clause that blocks the action: the state's own reason is in its popover.
@@ -218,7 +262,12 @@ export function capacityActions(
   const reserved = !!(capacity.reservedFor || capacity.reservedForRef);
   const actions: CapacityActions = reserved
     ? { change: {}, release: {} }
-    : { reserve: state.key === 'available' ? {} : { reason: why } };
+    // A planned server is reserved before it is delivered, whatever its delivery says.
+    : { reserve: state.key === 'available' || (capacity.planned && !capacity.deleting) ? {} : { reason: why } };
+  if (capacity.planned && !capacity.deleting) {
+    if (state.key === 'arrived') actions.attach = {};
+    else if (state.key === 'mismatch') actions.attach = { reason: state.reason };
+  }
   // Setting take-back on an unreserved server makes Fleet take it back from such a Machine at once.
   if (!reserved && !capacity.bindingUnknown && capacity.machine && capacity.machinePhase === 'Active' && capacity.machineReservedOnly && !capacity.reclaimOnRelease) actions.takeBack = {};
   if (!capacity.location && !capacity.deleting) actions.setLocation = {};

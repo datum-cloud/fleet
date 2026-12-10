@@ -14,10 +14,11 @@ export const CAPACITY_POOL_LABEL = 'fleet.datumapis.com/capacity-pool';
 const devicesPath = '/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devices';
 const capacitiesPath = '/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities';
 
-// capacityNameFor mirrors the admission contract: one capacity per Device,
-// named from the Device UID, so the API server rejects a second one.
-export function capacityNameFor(device: Device): string {
-  return `device-${device.metadata.uid ?? ''}`;
+// A capacity is named after its slot, the DeviceClaim, as admission requires:
+// a slot has at most one capacity, and a Device, which belongs to one claim,
+// backs at most one.
+export function capacityNameFor(device: Pick<Device, 'spec'>): string {
+  return device.spec.claimRef?.name ?? '';
 }
 
 // aliases mirrors the server's normalization of serial, system UUID and
@@ -128,10 +129,10 @@ export function isServer(device: Device, namedByCapacity = false): boolean {
   return namedByCapacity || !!device.spec.bmc?.endpoint?.trim();
 }
 
-/** Whether capacity already exists for the Device, by its record name or by the name derived from its UID. */
+/** Whether capacity already exists for the Device: one names it, or its slot already has one (a planned server is attached, not registered). */
 export function isRegistered(device: Device, capacities: MachineCapacity[]): boolean {
-  const derived = capacityNameFor(device);
-  return capacities.some(capacity => capacity.spec.deviceRef?.name === device.metadata.name || (!!device.metadata.uid && capacity.metadata.name === derived));
+  const slot = capacityNameFor(device);
+  return capacities.some(capacity => capacity.spec.deviceRef?.name === device.metadata.name || (!!slot && (capacity.spec.deviceClaimRef?.name === slot || capacity.metadata.name === slot)));
 }
 
 /** What staff must do before the Device can be registered, or undefined when it can be. */
@@ -193,7 +194,7 @@ export function registrationPools(capacities: MachineCapacity[]): string[] {
 
 export class RegistrationUnknown extends Error {
   constructor(name: string, readonly operationID: string, detail: string) {
-    super(`Registration of ${name} is not confirmed. ${detail} Check whether capacity ${name} exists before registering again; its name is derived from the Device, so a repeat cannot create a second record. Do not delete capacity to roll back. Client operation ${operationID}.`);
+    super(`Registration of ${name} is not confirmed. ${detail} Check whether capacity ${name} exists before registering again; its name is its slot's, so a repeat cannot create a second record. Do not delete capacity to roll back. Client operation ${operationID}.`);
   }
 }
 
@@ -207,6 +208,7 @@ export async function registerCapacity(selected: Device, operationID: string, op
   operation.assertCurrent();
   const name = capacityNameFor(selected);
   if (!selected.metadata.uid || !operationID) throw new Error('The selected Device has no incarnation to register.');
+  if (!name) throw new Error('The selected Device names no planned slot.');
   if (!location) throw new Error('Choose a Location.');
   if (pool !== undefined && !POOL_PATTERN.test(pool)) throw new Error(`Pool name: ${POOL_MESSAGE}`);
   if (ineligibleReason(selected)) throw new Error(ineligibleReason(selected));
@@ -214,20 +216,103 @@ export async function registerCapacity(selected: Device, operationID: string, op
   operation.assertCurrent();
   const current = await proxyFetch<Device>(PROVIDER_PROJECT, `${devicesPath}/${encodeURIComponent(selected.metadata.name)}`);
   operation.assertCurrent();
-  if (ineligibleReason(current) || current.metadata.uid !== selected.metadata.uid || current.metadata.resourceVersion !== selected.metadata.resourceVersion) throw new Error('The selected Device changed. Close the form, inspect inventory, and explicitly select it again. No registration was dispatched.');
+  if (ineligibleReason(current) || current.metadata.uid !== selected.metadata.uid || current.metadata.resourceVersion !== selected.metadata.resourceVersion || current.spec.claimRef?.name !== name) throw new Error('The selected Device changed. Close the form, inspect inventory, and explicitly select it again. No registration was dispatched.');
   const body: MachineCapacity & { apiVersion: string; kind: string } = {
     apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'MachineCapacity',
     metadata: { name, namespace: 'default', ...(pool && { labels: { [CAPACITY_POOL_LABEL]: pool } }), annotations: { [REGISTRATION_DEVICE_UID]: selected.metadata.uid!, [REGISTRATION_DEVICE_VERSION]: selected.metadata.resourceVersion!, [REGISTRATION_OPERATION]: operationID } },
-    spec: { deviceRef: { name: selected.metadata.name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain', locationRef: { name: location } },
+    spec: { deviceClaimRef: { name }, deviceRef: { name: selected.metadata.name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain', locationRef: { name: location } },
   };
   await operation.settle();
   operation.dispatch();
   try {
     const result = await proxyFetch<MachineCapacity>(PROVIDER_PROJECT, `${capacitiesPath}?fieldManager=fleet-capacity-registration&fieldValidation=Strict`, { method: 'POST', body });
     operation.assertCurrent();
-    if (!result.metadata.uid || result.metadata.name !== name || result.metadata.namespace !== 'default' || result.metadata.annotations?.[REGISTRATION_OPERATION] !== operationID || result.metadata.annotations?.[REGISTRATION_DEVICE_UID] !== selected.metadata.uid || result.metadata.annotations?.[REGISTRATION_DEVICE_VERSION] !== selected.metadata.resourceVersion || result.spec.deviceRef.name !== selected.metadata.name || result.spec.allocationPolicy !== 'Disabled' || result.spec.reclaimPolicy !== 'Retain' || result.spec.cleaningPolicyRef.name !== '' || result.spec.locationRef?.name !== location || (pool !== undefined && result.metadata.labels?.[CAPACITY_POOL_LABEL] !== pool)) throw new Error('The returned record does not match the exact requested binding.');
+    if (!result.metadata.uid || result.metadata.name !== name || result.metadata.namespace !== 'default' || result.metadata.annotations?.[REGISTRATION_OPERATION] !== operationID || result.metadata.annotations?.[REGISTRATION_DEVICE_UID] !== selected.metadata.uid || result.metadata.annotations?.[REGISTRATION_DEVICE_VERSION] !== selected.metadata.resourceVersion || result.spec.deviceClaimRef?.name !== name || result.spec.deviceRef?.name !== selected.metadata.name || result.spec.allocationPolicy !== 'Disabled' || result.spec.reclaimPolicy !== 'Retain' || result.spec.cleaningPolicyRef.name !== '' || result.spec.locationRef?.name !== location || (pool !== undefined && result.metadata.labels?.[CAPACITY_POOL_LABEL] !== pool)) throw new Error('The returned record does not match the exact requested binding.');
     return result;
   } catch (error) {
     throw new RegistrationUnknown(name, operationID, error instanceof ApiError ? `The API answered ${writeFailure(error).reason}.` : error instanceof Error ? error.message : 'The API did not return a confirmed result.');
   }
+}
+
+/** What a planned slot is marked as capacity with: the machine type it is expected to provide, its pool and Location, and when it is expected. */
+export interface PlannedPlace extends RegistrationPlace {
+  /** The MachineProfile the slot's machine is expected to satisfy. */
+  profile: string;
+  /** YYYY-MM-DD; staff only. */
+  expectedDelivery?: string;
+}
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The capacity a planned slot is marked as: named after its DeviceClaim, no
+ * Device, Disabled, with the expected machine type. Admission refuses a
+ * planned capacity that is not Disabled, so it is never for sale.
+ */
+export function plannedCapacityBody(claim: Pick<DeviceClaim, 'metadata'>, operationID: string, { pool, location, profile, expectedDelivery }: PlannedPlace): MachineCapacity & { apiVersion: string; kind: string } {
+  const name = claim.metadata.name;
+  return {
+    apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'MachineCapacity',
+    metadata: { name, namespace: 'default', ...(pool && { labels: { [CAPACITY_POOL_LABEL]: pool } }), annotations: { [REGISTRATION_OPERATION]: operationID } },
+    spec: {
+      deviceClaimRef: { name },
+      expectedMachineProfileRef: { name: profile },
+      ...(expectedDelivery && { expectedDelivery }),
+      allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain', locationRef: { name: location },
+    },
+  };
+}
+
+/** Marks a planned slot as capacity. Nothing on any hardware changes. */
+export async function registerPlannedCapacity(claim: DeviceClaim, operationID: string, place: PlannedPlace): Promise<MachineCapacity> {
+  const name = claim.metadata.name;
+  if (!name || claim.metadata.namespace !== 'default' || claim.metadata.deletionTimestamp) throw new Error('The planned slot is unavailable or being deleted.');
+  if (!operationID) throw new Error('No client operation to register under.');
+  if (!place.profile) throw new Error('Choose the expected machine type.');
+  if (!place.location) throw new Error('Choose a Location.');
+  if (place.pool !== undefined && !POOL_PATTERN.test(place.pool)) throw new Error(`Pool name: ${POOL_MESSAGE}`);
+  if (place.expectedDelivery && !DATE_PATTERN.test(place.expectedDelivery)) throw new Error('Expected delivery is a date, YYYY-MM-DD.');
+  const body = plannedCapacityBody(claim, operationID, place);
+  if (FIXTURES) return (await import('./fixtures')).fixtureCapacities.create(body);
+  try {
+    return await proxyFetch<MachineCapacity>(PROVIDER_PROJECT, `${capacitiesPath}?fieldManager=fleet-capacity-registration&fieldValidation=Strict`, { method: 'POST', body });
+  } catch (error) {
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw error;
+    throw new RegistrationUnknown(name, operationID, error instanceof ApiError ? `The API answered ${writeFailure(error).reason}.` : error instanceof Error ? error.message : 'The API did not return a confirmed result.');
+  }
+}
+
+/**
+ * The one write that attaches an arrived server to its slot's planned
+ * capacity: spec.deviceRef, with the Device incarnation and version pinned in
+ * the same annotations registration sends, guarded by the capacity's version.
+ * Nothing else is re-entered: the pool, Location and reservation stay.
+ */
+export function attachPatch(capacity: { resourceVersion?: string }, device: Pick<Device, 'metadata'>) {
+  return {
+    metadata: { resourceVersion: capacity.resourceVersion, annotations: { [REGISTRATION_DEVICE_UID]: device.metadata.uid!, [REGISTRATION_DEVICE_VERSION]: device.metadata.resourceVersion! } },
+    spec: { deviceRef: { name: device.metadata.name } },
+  };
+}
+
+/** Why the Device cannot be attached to the capacity, or undefined when it can. */
+export function attachRefusal(capacity: { deviceClaim?: string; planned?: boolean; resourceVersion?: string }, device: Device): string | undefined {
+  if (!capacity.planned) return 'A server is already attached.';
+  if (!capacity.resourceVersion) return 'The capacity was read without a version, so a write cannot be guarded.';
+  if (device.spec.claimRef?.name !== capacity.deviceClaim) return 'The server is not recorded at this slot.';
+  return ineligibleReason(device);
+}
+
+/** Attaches the arrived Device, read again first so a changed Device is never attached silently. */
+export async function attachDevice(capacity: { name: string; namespace?: string; deviceClaim?: string; planned?: boolean; resourceVersion?: string }, selected: Device): Promise<void> {
+  const refused = attachRefusal(capacity, selected);
+  if (refused) throw new Error(refused);
+  const path = `/apis/metal.datumapis.com/v1alpha1/namespaces/${encodeURIComponent(capacity.namespace ?? '')}/machinecapacities/${encodeURIComponent(capacity.name)}`;
+  if (FIXTURES) {
+    (await import('./fixtures')).fixtureCapacities.patch(capacity.namespace ?? '', capacity.name, attachPatch(capacity, selected));
+    return;
+  }
+  const current = await proxyFetch<Device>(PROVIDER_PROJECT, `${devicesPath}/${encodeURIComponent(selected.metadata.name)}`);
+  if (current.metadata.uid !== selected.metadata.uid || current.metadata.resourceVersion !== selected.metadata.resourceVersion || attachRefusal(capacity, current)) throw new ApiError(409, 'The server changed. Nothing was attached.');
+  await proxyFetch<unknown>(PROVIDER_PROJECT, path, { method: 'PATCH', contentType: 'application/merge-patch+json', body: attachPatch(capacity, current) });
 }

@@ -33,7 +33,7 @@ func TestAPassListsEachKindOnce(t *testing.T) {
 		objects = append(objects, &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name)},
 			Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Model: "example", Serial: "SERIAL-" + name, SystemUUID: fmt.Sprintf("00000000-0000-4000-8000-%012d", index)}}})
 		capacities = append(capacities, &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-			Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: name}, AllocationPolicy: "Enabled"}})
+			Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: name}, DeviceRef: &metal.LocalReference{Name: name}, AllocationPolicy: "Enabled"}})
 	}
 	// Two Devices share a serial; only they are duplicates.
 	objects = append(objects, &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "copy", Namespace: "elsewhere", UID: "copy"},

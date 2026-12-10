@@ -100,7 +100,7 @@ describe('machineTarget and stepProfile', () => {
   });
 
   it('takes the profile from the step that makes the server usable', () => {
-    const hardware = server('s1').hardware;
+    const hardware = server('s1');
     expect(stepProfile({ kind: 'create', name: 'n', profiles: [PROFILES[0].name], raw: {} as never }, PROFILES, hardware)).toBe(PROFILES[0].name);
     expect(stepProfile({ kind: 'add-profiles', offering: { ...offering, allowedProfiles: ['other'] }, profiles: [PROFILES[0].name] }, PROFILES, hardware)).toBe(PROFILES[0].name);
     expect(stepProfile({ kind: 'blocked', reason: 'r' }, PROFILES, hardware)).toBeUndefined();

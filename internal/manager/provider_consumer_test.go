@@ -27,7 +27,7 @@ func providerProject(t *testing.T, capacityStatusWrites *atomic.Int64) *multiclu
 			capacityStatusWrites.Add(1)
 		}
 	}
-	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01", UID: "capacity-uid", Labels: map[string]string{"pool": "central"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: "metal-01"}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "reuse"}, ReclaimPolicy: "Retain"}}
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01", UID: "capacity-uid", Labels: map[string]string{"pool": "central"}}, Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: "metal-01"}, DeviceRef: &fleetv1.LocalReference{Name: "metal-01"}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "reuse"}, ReclaimPolicy: "Retain"}}
 	offering := &providerv1.MachineOffering{ObjectMeta: metav1.ObjectMeta{Name: "standard", UID: "offering-uid"}, Spec: providerv1.MachineOfferingSpec{Capacity: providerv1.CapacityPolicy{MachineCapacities: providerv1.MachineSelector{Namespace: "default"}}}}
 	return multiclustertest.NewProject(t, "provider", multiclustertest.ProjectOptions{
 		Scheme:             fleetScheme(t),

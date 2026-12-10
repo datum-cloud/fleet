@@ -3,8 +3,9 @@
 # Written by hack/activity-policies/policies.py; do not edit by hand.
 #
 # A MachineCapacity is a server's sale settings. Staff say "put up for sale" and
-# "take off sale", never "enable allocation". A registered capacity is named
-# device-<Device UID>, so sentences name the server from spec.deviceRef.
+# "take off sale", never "enable allocation". A capacity is named from its
+# slot, the DeviceClaim, so sentences name the server from spec.deviceRef, or
+# the slot from spec.deviceClaimRef while the capacity is planned.
 #
 # Rules are tried in order and the first match wins. The activity processor
 # sees failed and dry-run requests too, so every rule requires no dryRun, and a
@@ -46,7 +47,10 @@ spec:
         && 'fleet.datumapis.com/capacity-pool' in audit.responseObject.metadata.labels
       summary: >-
         {{ link(actor, actorRef) }} put server
-        {{ audit.responseObject.spec.deviceRef.name }} up for sale in pool {{
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} up for sale in
+        pool {{
         audit.responseObject.metadata.labels['fleet.datumapis.com/capacity-pool'] }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -68,7 +72,9 @@ spec:
         && audit.responseObject.spec.allocationPolicy == 'Enabled'
       summary: >-
         {{ link(actor, actorRef) }} put server
-        {{ audit.responseObject.spec.deviceRef.name }} up for
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} up for
         sale{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
@@ -89,7 +95,9 @@ spec:
         && audit.responseObject.spec.allocationPolicy == 'Disabled'
       summary: >-
         {{ link(actor, actorRef) }} took server
-        {{ audit.responseObject.spec.deviceRef.name }} off
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} off
         sale{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
@@ -109,7 +117,9 @@ spec:
         && has(audit.responseObject.spec)
       summary: >-
         {{ link(actor, actorRef) }} set the location of server
-        {{ audit.responseObject.spec.deviceRef.name }} to
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} to
         {{ has(audit.responseObject.spec.locationRef)
         ? audit.responseObject.spec.locationRef.name
         : 'none' }}{{ type(audit.requestObject) == map
@@ -133,7 +143,9 @@ spec:
         && has(audit.responseObject.spec.reservedFor)
       summary: >-
         {{ link(actor, actorRef) }} reserved server
-        {{ audit.responseObject.spec.deviceRef.name }} for project {{
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} for project {{
         audit.responseObject.spec.reservedFor.name }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -153,9 +165,11 @@ spec:
         : audit.requestObject.exists(op, op.path.startsWith('/spec/reservedFor')))
         && has(audit.responseObject.spec)
       summary: >-
-        {{ link(actor, actorRef) }} ended the reservation of server {{
-        audit.responseObject.spec.deviceRef.name }}{{ type(audit.requestObject) == map
-        && has(audit.requestObject.metadata)
+        {{ link(actor, actorRef) }} ended the reservation of server
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name : 'in slot ' +
+        audit.responseObject.spec.deviceClaimRef.name }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
         in audit.requestObject.metadata.annotations ? ': ' +
@@ -170,9 +184,11 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
       summary: >-
-        {{ link(actor, actorRef) }} changed the sale settings of server {{
-        audit.responseObject.spec.deviceRef.name }}{{ type(audit.requestObject) == map
-        && has(audit.requestObject.metadata)
+        {{ link(actor, actorRef) }} changed the sale settings of server
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name : 'in slot ' +
+        audit.responseObject.spec.deviceClaimRef.name }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
         && 'fleet.datumapis.com/change-reason'
         in audit.requestObject.metadata.annotations ? ': ' +
@@ -188,7 +204,9 @@ spec:
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
         ? 'Fleet' : link(actor, actorRef) }} created the sale settings of server
-        {{ audit.responseObject.spec.deviceRef.name }},
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }},
         {{ audit.responseObject.spec.allocationPolicy == 'Enabled' ? 'for sale'
         : 'off sale' }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)

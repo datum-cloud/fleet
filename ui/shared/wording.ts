@@ -69,6 +69,7 @@ export type AvailabilityWord = (typeof AVAILABILITY_WORDS)[number];
 export type MachineWordKey =
   | 'pending'
   | 'waiting'
+  | 'awaiting-delivery'
   | 'preparing'
   | 'ready'
   | 'allocated'
@@ -87,6 +88,9 @@ export interface MachineWords {
 export const MACHINE_WORDS: Record<MachineWordKey, MachineWords> = {
   pending: { staff: 'Pending', customer: 'Pending' },
   waiting: { staff: 'Waiting for capacity', customer: 'Waiting for capacity' },
+  // A server reserved for the project is planned and not delivered yet. Never
+  // ready, never an error; no delivery date is ever shown to the customer.
+  'awaiting-delivery': { staff: 'Awaiting delivery', customer: 'Awaiting delivery' },
   preparing: { staff: 'Preparing', customer: 'Preparing' },
   ready: { staff: 'Ready', customer: 'Ready' },
   // Fleet bound the server without installing or powering it (Ready reason
@@ -99,6 +103,9 @@ export const MACHINE_WORDS: Record<MachineWordKey, MachineWords> = {
   reclaimed: { staff: 'Taken back', customer: 'Taken back' },
   rejected: { staff: 'Rejected', customer: 'Rejected' },
 };
+
+/** The reason Fleet writes on Bound while the project's reserved server has not been delivered. */
+export const AWAITING_DELIVERY_REASON = 'AwaitingDelivery';
 
 /** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
 export const RECLAIMED_REASON = 'ReclaimedByProvider';
@@ -130,7 +137,8 @@ export function machineWordKey(conditions: Condition[], deleting = false): Machi
   if (accepted?.status === 'False') return 'rejected';
   if (ready?.status === 'True') return 'ready';
   if (findCondition(conditions, 'Bound')?.status === 'True') return ready?.reason === 'AllocationOnly' ? 'allocated' : 'preparing';
-  return accepted?.status === 'True' ? 'waiting' : 'pending';
+  if (accepted?.status !== 'True') return 'pending';
+  return findCondition(conditions, 'Bound')?.reason === AWAITING_DELIVERY_REASON ? 'awaiting-delivery' : 'waiting';
 }
 
 // ---- Power: observed and requested ----
@@ -253,6 +261,10 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   InsufficientCapacity: {
     staff: { label: MACHINE_WORDS.waiting.staff, sentence: 'No free server fits the request.' },
     customer: MACHINE_WORDS.waiting.customer,
+  },
+  [AWAITING_DELIVERY_REASON]: {
+    staff: { label: MACHINE_WORDS['awaiting-delivery'].staff, sentence: 'A server reserved for the project is planned and not delivered yet.' },
+    customer: MACHINE_WORDS['awaiting-delivery'].customer,
   },
   ExclusiveBinding: { customer: 'Dedicated to you' },
   MachineAllocationCommitted: { customer: 'Dedicated to you' },

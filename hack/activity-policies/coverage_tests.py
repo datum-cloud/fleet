@@ -309,8 +309,8 @@ t("Cable trunk reconnected", "Cable", audit("Cable", "patch", "trunk-a01-b01", r
   resp=obj("Cable", "trunk-a01-b01", two_lanes)), "reconnect", "alice@example.com reconnected cable Trunk A01 to B01 with 2 lanes")
 
 # ---- sale settings -------------------------------------------------------
-cap = "device-9a3f7d10-0000-4000-8000-000000000002"
-capspec = {"deviceRef": {"name": dev}, "allocationPolicy": "Disabled", "cleaningPolicyRef": {"name": ""}, "reclaimPolicy": "Retain"}
+cap = "slot-rk01-u02"
+capspec = {"deviceClaimRef": {"name": cap}, "deviceRef": {"name": dev}, "allocationPolicy": "Disabled", "cleaningPolicyRef": {"name": ""}, "reclaimPolicy": "Retain"}
 on_sale = dict(capspec, allocationPolicy="Enabled")
 t("MachineCapacity created off sale", "MachineCapacity", audit("MachineCapacity", "create", cap, resp=obj("MachineCapacity", cap, capspec)),
   "create-with-body", f"alice@example.com created the sale settings of server {dev}, off sale")
@@ -335,6 +335,12 @@ t("MachineCapacity reserved", "MachineCapacity", audit("MachineCapacity", "patch
   req={"spec": {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}},
   resp=obj("MachineCapacity", cap, dict(capspec, reservedFor={"name": "acme-prod"}))),
   "reserve", f"alice@example.com reserved server {dev} for project acme-prod")
+planned = {"deviceClaimRef": {"name": cap}, "expectedMachineProfileRef": {"name": "gpu-large"}, "allocationPolicy": "Disabled",
+           "cleaningPolicyRef": {"name": ""}, "reclaimPolicy": "Retain"}
+t("Planned MachineCapacity reserved", "MachineCapacity", audit("MachineCapacity", "patch", cap,
+  req={"spec": {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}},
+  resp=obj("MachineCapacity", cap, dict(planned, reservedFor={"name": "acme-prod"}))),
+  "reserve", f"alice@example.com reserved server in slot {cap} for project acme-prod")
 t("MachineCapacity reservation ended", "MachineCapacity", audit("MachineCapacity", "patch", cap,
   req={"spec": {"reservedFor": None}}, resp=obj("MachineCapacity", cap, capspec)),
   "end-reservation", f"alice@example.com ended the reservation of server {dev}")
