@@ -40,6 +40,12 @@ const (
 // behind it, the mirror answers behind and the store reads the API server
 // again, so another process's later write is never hidden for longer.
 //
+// That an object is gone is kept until the cache has both added and dropped
+// the object, or shows another under the name. The cache of a process that
+// deletes what it just created may not have added it yet, and the add that
+// follows must not bring the object back. If the watch never delivers the
+// object at all, the next event of the kind that is later than it ends that.
+//
 // An object a mirror returns is shared and must not be changed.
 type mirror[T client.Object] struct {
 	registration toolscache.ResourceEventHandlerRegistration
@@ -163,7 +169,11 @@ func (m *mirror[T]) caughtUp(e *learnt[T], kept T, cached bool) bool {
 		// deleted since.
 		return !newer(e.version, m.seen)
 	case !cached:
-		return true
+		// An object this process knows is gone is not in the cache either
+		// before the cache has heard of it or after the cache has dropped it.
+		// Only the second is caught up: in the first the cache will still
+		// add the object, and must not be believed when it does.
+		return e.uid == "" || !newer(e.version, m.seen)
 	case e.uid != "":
 		return kept.GetUID() != e.uid
 	}
@@ -302,14 +312,25 @@ func (m *mirror[T]) absorb(objects []T, version string) {
 		if listed[name] {
 			continue
 		}
-		if e := m.learned[name]; e != nil && newer(e.version, version) {
+		e := m.learned[name]
+		if e != nil && newer(e.version, version) {
 			continue
 		}
-		if kept, cached := m.cached[name]; !cached || newer(kept.GetResourceVersion(), version) {
+		kept, cached := m.cached[name]
+		switch {
+		case cached && !newer(kept.GetResourceVersion(), version):
+			m.learned[name] = &learnt[T]{version: version, at: time.Now()}
+		case cached || e == nil || (!e.present && e.uid == "") || !newer(e.version, m.seen):
 			// The cache agrees, or holds an object written after the list.
 			delete(m.learned, name)
-			continue
+		case e.present:
+			// The cache has yet to add the object this process learned, and
+			// the list shows it is gone already.
+			m.learned[name] = &learnt[T]{version: e.version, uid: e.object.GetUID(), at: time.Now()}
+		default:
+			// The list confirms what this process learned is gone, and the
+			// cache has yet to add it.
+			e.at = time.Now()
 		}
-		m.learned[name] = &learnt[T]{version: version, at: time.Now()}
 	}
 }

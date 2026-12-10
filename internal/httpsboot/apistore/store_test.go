@@ -227,6 +227,33 @@ func holdBack[T client.Object](m *mirror[T]) (release func()) {
 	}
 }
 
+// holdEach keeps a mirror's cache where it is, as holdBack does, and returns
+// a function that applies the oldest event held, if there is one. It is how
+// a test stops a process's cache between two events.
+func holdEach[T client.Object](m *mirror[T]) (next func() bool) {
+	var mu sync.Mutex
+	var pending []func()
+	m.mu.Lock()
+	m.hold = func(apply func()) {
+		mu.Lock()
+		pending = append(pending, apply)
+		mu.Unlock()
+	}
+	m.mu.Unlock()
+	return func() bool {
+		mu.Lock()
+		if len(pending) == 0 {
+			mu.Unlock()
+			return false
+		}
+		apply := pending[0]
+		pending = pending[1:]
+		mu.Unlock()
+		apply()
+		return true
+	}
+}
+
 // countedAPI counts a store's requests to the API server, and fails its
 // reads while failing is set.
 type countedAPI struct {

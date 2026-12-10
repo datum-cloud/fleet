@@ -940,7 +940,10 @@ request and may be a moment behind another process's write.
 - A process never reads behind its own writes, and waits for nothing to be
   so. It keeps the API server's answer to each of its writes and direct
   reads beside its cache, and answers from that until the cache shows the
-  same state or a later one.
+  same state or a later one. That a window it deleted is gone stays its
+  answer until its cache has both added and dropped that window: a cache
+  that adds the window after the delete does not bring it back, so a
+  window that gave way at its open never holds a Device or a slot again.
 - A process serves a request from what it holds, and never refuses one
   from it. Before a route answers 404 or 410, or refuses in any way other
   than 503, it decides again from a read of every window that the process

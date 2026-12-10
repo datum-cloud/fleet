@@ -108,6 +108,51 @@ func behindTests(t *testing.T, c *cluster) {
 		}
 	})
 
+	t.Run("a window a create gave way with stays gone when the cache adds it late", func(t *testing.T) {
+		namespace := c.namespace(t)
+		first, second := c.process(t, namespace), c.process(t, namespace)
+		next := holdEach(second.windows)
+		if _, err := first.Create(ctx, storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"), storetest.Secrets("a"), admission); err != nil {
+			t.Fatal(err)
+		}
+		// The second process has not heard of the first one's window, so its
+		// create writes an object, finds the window that came first, and
+		// deletes what it wrote.
+		lost := storetest.Window("b", "default/one", "aa:aa:aa:aa:aa:02")
+		if _, err := second.Create(ctx, lost, storetest.Secrets("b"), admission); !errors.Is(err, httpsboot.ErrStoreHeld) {
+			t.Fatalf("a create for a Device another process holds: %v", err)
+		}
+		only := func(when string) {
+			t.Helper()
+			if _, err := second.Get(ctx, lost.Key); !errors.Is(err, httpsboot.ErrStoreNotFound) {
+				t.Fatalf("%s, the window that gave way is read: %v", when, err)
+			}
+			found, err := second.List(ctx, httpsboot.WindowSelector{})
+			if err != nil || len(found) != 1 || found[0].Key != storetest.Key("a") {
+				t.Fatalf("%s, the windows listed are %+v %v", when, found, err)
+			}
+			// A read of every window is where the store used to forget that
+			// it deleted the window.
+			if found, err := second.FreshList(ctx, httpsboot.WindowSelector{}, time.Now()); err != nil || len(found) != 1 {
+				t.Fatalf("%s, a read of every window lists %d: %v", when, len(found), err)
+			}
+		}
+		only("before the cache has heard of it")
+		// The cache now adds the window, and has yet to drop it.
+		eventually(t, "the cache to add the window that gave way", func() bool {
+			if _, cached := second.windows.inCache(lost.Key); cached {
+				return true
+			}
+			next()
+			return false
+		})
+		only("once the cache adds it")
+		// It holds no slot either: a third window has room beside the first.
+		if _, err := second.Create(ctx, storetest.Window("c", "default/three", "aa:aa:aa:aa:aa:03"), storetest.Secrets("c"), httpsboot.Admission{Now: storetest.Now, MaxLive: 2}); err != nil {
+			t.Fatalf("a create beside one live window where two have room: %v", err)
+		}
+	})
+
 	t.Run("a lookup the cache misses is confirmed with a read made after it, and fails when that read does", func(t *testing.T) {
 		namespace := c.namespace(t)
 		first, second := c.process(t, namespace), c.process(t, namespace)
