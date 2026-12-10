@@ -1365,8 +1365,10 @@ flight only when one of these happens:
   a window of the earlier scope; see
   [the boot files of earlier builds](#the-boot-files-of-earlier-builds).
 - **A new generation history.** The publish started a new history, which
-  the first publish with build records did. Such a build carries nothing;
-  see
+  the first publish with build records did. Such a build carries nothing.
+  Its endpoint still answers a window's loader fetch, and fails only a
+  window whose installer or burn-in image is not the new build's own,
+  once the earlier replicas are gone; see
   [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 - **A rollback past the window's build.** An older image does not hold a
   newer build's files.

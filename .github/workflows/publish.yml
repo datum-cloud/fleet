@@ -69,15 +69,19 @@ jobs:
   # It is named only after its build record is verified: the build
   # provenance attestation that attest-boot-https-image, below, made in the
   # run that published it. An image without one fails the run here, and
-  # nothing is carried from it. The record is public, so reading it needs
-  # no permission, only a token. A line starts a new history, and carries
-  # nothing, where build/boot-https/generation-history changes; that is how
-  # the images published before these records existed are left behind.
+  # nothing is carried from it. The job may read build records and can
+  # write nothing. A line starts a new history, and carries nothing, when
+  # the image under its tag was built from a commit where
+  # build/boot-https/generation-history read differently or was absent;
+  # that is how the images published before these records existed are left
+  # behind. The image names that commit, so the whole history is checked
+  # out to find it.
   boot-https-root:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: read
+      attestations: read
     outputs:
       root: ${{ steps.inputs.outputs.root }}
       address: ${{ steps.inputs.outputs.address }}
@@ -99,8 +103,7 @@ jobs:
       - id: previous
         env:
           GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
-        run: ./hack/boot-https/previous-image ghcr.io/datum-cloud/fleet-boot-https "$GITHUB_REF" "$GITHUB_REPOSITORY" "$BEFORE" >> "$GITHUB_OUTPUT"
+        run: ./hack/boot-https/previous-image ghcr.io/datum-cloud/fleet-boot-https "$GITHUB_REF" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
 
   publish-boot-https-image:
     needs: boot-https-root
@@ -157,13 +160,34 @@ jobs:
   # after verifying it. The job can write its record and nothing else. When
   # it fails, no bundle is published; run it again before the next publish
   # of the line, which fails until the record exists.
+  #
+  # That digest was read from the registry by the run's tag, some jobs after
+  # the build pushed it, and the shared publish workflow does not say which
+  # digest it pushed. So the tag is read once more here, as the last thing
+  # before the record, and a tag that has moved since the check records
+  # nothing. This narrows the gap and does not close it: an image put under
+  # the tag between the push and the check above is still recorded if it
+  # passes that check. Closing it needs the shared publish workflow to
+  # output the digest it pushed.
   attest-boot-https-image:
     needs: boot-https-digests
     runs-on: ubuntu-latest
     permissions:
       id-token: write
       attestations: write
+      packages: read
     steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - env:
+          IMAGE_TAG: ${{ needs.boot-https-digests.outputs.image_tag }}
+          IMAGE_DIGEST: ${{ needs.boot-https-digests.outputs.image_digest }}
+        run: |
+          now=$(docker buildx imagetools inspect "ghcr.io/datum-cloud/fleet-boot-https:${IMAGE_TAG%@*}" --format '{{.Manifest.Digest}}')
+          [ "$now" = "$IMAGE_DIGEST" ] || { echo "::error::the boot image tag ${IMAGE_TAG%@*} was checked as $IMAGE_DIGEST and is now $now, so no build record is made for either"; exit 1; }
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/datum-cloud/fleet-boot-https
