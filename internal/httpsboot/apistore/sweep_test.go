@@ -30,6 +30,16 @@ func (a *creatingAPI) Create(ctx context.Context, object client.Object, options 
 	return a.Client.Create(ctx, object, options...)
 }
 
+type deletingAPI struct {
+	client.Client
+	beforeDelete func(client.Object)
+}
+
+func (a *deletingAPI) Delete(ctx context.Context, object client.Object, options ...client.DeleteOption) error {
+	a.beforeDelete(object)
+	return a.Client.Delete(ctx, object, options...)
+}
+
 // refusingAPI fails the store's status writes without sending them, while
 // refuse is positive: the write did not land, and the error does not say so.
 type refusingAPI struct {
@@ -188,6 +198,43 @@ func sweepTests(t *testing.T, c *cluster) {
 		}
 		if kept := c.secretOf(t, namespace, window.Key); kept == nil || kept.UID != old.UID {
 			t.Fatal("the refused open removed or replaced a Secret that was not its window's")
+		}
+	})
+
+	t.Run("removing an open whose OS image was dropped spares the window that replaced it", func(t *testing.T) {
+		namespace := c.namespace(t)
+		store := c.process(t, namespace)
+		private := window
+		private.OSImage = "gs://fleet-images/talos/metal-amd64.raw"
+		opened, err := store.Create(ctx, private, storetest.Secrets("a"), admission)
+		if err != nil || opened.OSImage != private.OSImage {
+			t.Fatalf("open: %+v %v", opened, err)
+		}
+		cached(t, store, window.Key)
+		replacing := window
+		replacing.BootSHA256 = httpsboot.SecretSHA256("the replacement's boot secret")
+		var replacement *bootv1.BootWindow
+		store.api = &deletingAPI{Client: store.api, beforeDelete: func(object client.Object) {
+			if _, ok := object.(*bootv1.BootWindow); !ok || replacement != nil {
+				return
+			}
+			if err := c.direct.Delete(ctx, &bootv1.BootWindow{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: window.Key}}); err != nil {
+				t.Error(err)
+			}
+			eventually(t, "the opened window to be gone", func() bool {
+				var gone bootv1.BootWindow
+				return apierrors.IsNotFound(c.admin.Get(ctx, types.NamespacedName{Namespace: namespace, Name: window.Key}, &gone))
+			})
+			replacement = c.leftover(t, namespace, replacing)
+		}}
+		if err := store.Delete(ctx, window.Key, opened.BootSHA256); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		if replacement == nil {
+			t.Fatal("the store sent no delete for the window it opened")
+		}
+		if object := c.object(t, namespace, window.Key); object.UID != replacement.UID || object.DeletionTimestamp != nil {
+			t.Fatal("removing the opened window removed the window written in its place")
 		}
 	})
 }
