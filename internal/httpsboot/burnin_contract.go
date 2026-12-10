@@ -93,6 +93,12 @@ const (
 // also ErrEndpointUnavailable, as ErrInstallerImage is.
 var ErrLoaderImage = errors.New("httpsboot: the endpoint holds no such loader")
 
+// ErrOlderEndpoint is HTTP 404 for the loaders route: the endpoint process
+// that answered runs a build from before the route existed, so it cannot
+// say which loaders it holds. It is also ErrEndpointUnavailable: during a
+// rollout another process may run the newer build.
+var ErrOlderEndpoint = errors.New("httpsboot: the endpoint runs an older build without the loaders route")
+
 // ErrInstallerImage is HTTP 503 with RefusalOtherInstaller: the endpoint
 // process that answered holds no installer with the digest the request
 // names. Another process may hold it, so the error is also

@@ -287,7 +287,7 @@ func TestBurnInWindowLifecycle(t *testing.T) {
 	}
 	status, _ = f.status(key)
 	wantVerdict := BurnInVerdict{Result: BurnInPassed, SystemUUID: burnInUUID, CPUs: 64, TestedBytes: 128 << 30, Passes: 41}
-	if status.Served != (Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Source != installSource.String() || status.Duplicates != 0 || status.Rejected != 0 ||
+	if status.Served != (Served{Loader: true, LoaderDigest: loaderDigest, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Source != installSource.String() || status.Duplicates != 0 || status.Rejected != 0 ||
 		status.BurnIn.State != BurnInRunning || status.BurnIn.Report == nil || *status.BurnIn.Report != wantVerdict || status.BurnIn.From != installSource.String() || status.Report != nil {
 		t.Fatalf("the finished window: %+v %+v", status, status.BurnIn)
 	}

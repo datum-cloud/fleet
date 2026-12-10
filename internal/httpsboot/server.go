@@ -139,8 +139,8 @@ func NewServer(loader []byte, wantDigest string, now func() time.Time, log func(
 // WithEarlierLoaders makes the server hold the loaders of earlier
 // generations next to its own. Firmware armed with the constant loader URL
 // is always served the current loader; a window is served the loader whose
-// digest its open named, and the evidence listener answers for each loader
-// held.
+// digest its open named when the process holds it, and the evidence listener
+// answers for each loader held.
 func WithEarlierLoaders(loaders ...[]byte) Option {
 	return func(s *Server) error {
 		for _, loader := range loaders {

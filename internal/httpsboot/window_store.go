@@ -66,7 +66,13 @@ type Window struct {
 	// ImageDigest is sha256:<hex> of the boot image the window was opened
 	// for: the installer's for an install window and the burn-in image's for
 	// a burn-in window.
-	ImageDigest   string
+	ImageDigest string
+	// RootSHA256 and BootAddress are the scope the window was opened under:
+	// the fingerprint of the boot root and the boot address of the process
+	// that opened it, which every loader that process holds was built for.
+	// A process serves the window's loader URL only when they are its own.
+	RootSHA256    string
+	BootAddress   netip.Addr
 	FetchExpires  time.Time
 	ReportExpires time.Time
 	// Request is the SHA-256 of the canonical open request, which a repeat

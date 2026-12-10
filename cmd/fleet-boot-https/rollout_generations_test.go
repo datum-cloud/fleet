@@ -117,7 +117,7 @@ func installed(t *testing.T, s *site, r *replica, namespace string, opened https
 		return status, err
 	})
 	if status.BootSecretSHA256 != opened.BootSecretSHA256 || status.Installer.State != httpsboot.InstallerWritten ||
-		status.Served != (httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}) {
+		status.Served != (httpsboot.Served{Loader: true, LoaderDigest: want.loaderDigest, Script: true, Vmlinuz: true, Initrd: true, Config: true}) {
 		t.Fatalf("the window after its fetches: %+v", status)
 	}
 	owner := httpsboot.DiskBootConfirmation{Operation: request.Operation, Fence: request.Fence, BootSecretSHA256: opened.BootSecretSHA256}

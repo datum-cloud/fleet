@@ -362,6 +362,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 			Purpose:   bootv1.PurposeInstall,
 			DeviceRef: bootv1.DeviceReference{APIGroup: "fleet.datumapis.com", Kind: "Device", Namespace: "provider-example", Name: "server-example-001"},
 			Operation: "a", Fence: 1, MACs: []string{"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02"}, LoaderDigest: window.LoaderDigest, ImageDigest: window.ImageDigest,
+			BootRootSHA256: window.RootSHA256, BootAddress: window.BootAddress.String(),
 			OpenedAt: metav1.NewTime(window.Opened), FetchExpires: metav1.NewTime(window.FetchExpires), ReportExpires: metav1.NewTime(window.ReportExpires),
 			RequireDiskBoot: true, RequestDigest: "sha256:" + hex.EncodeToString(window.Request[:]),
 			BootSecretSHA256: window.BootSHA256, CapabilitySHA256: window.CapabilitySHA256, ReportTokenSHA256: window.TokenSHA256,
@@ -1069,7 +1070,7 @@ func runInstall(t *testing.T, c *cluster, namespace string, stores []*Store, ser
 
 	object := c.object(t, namespace, windowKey)
 	status := object.Status
-	if status.Source != serverSource.String() || status.Served != (bootv1.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || !status.ConfigTaken ||
+	if status.Source != serverSource.String() || status.Served != (bootv1.Served{Loader: true, LoaderDigest: "sha256:" + sum(loaderBytes), Script: true, Vmlinuz: true, Initrd: true, Config: true}) || !status.ConfigTaken ||
 		status.Installer == nil || *status.Installer != (bootv1.InstallerStatus{State: bootv1.InstallerWritten}) || status.ReportPhase != bootv1.ReportPhaseDiskBootObserved ||
 		status.Report == nil || status.Report.RootDiskSerial != request.Config.TargetDisk.Serial || status.Report.From != serverSource.String() ||
 		status.Duplicates != 0 || status.Rejected != 0 || !status.Closed || status.ClosedAt == nil || status.BurnIn != nil || !status.SecretWritten {

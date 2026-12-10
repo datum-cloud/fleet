@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -66,12 +67,13 @@ func (g bootFiles) all() held { return held{g.loader, g.installer, g.burnIn} }
 type generationSite struct {
 	store   WindowStore
 	root    string
+	address netip.Addr
 	secrets map[string]string
 	clock   *clock
 }
 
 func newGenerationSite(t *testing.T) *generationSite {
-	return &generationSite{store: NewMemoryWindowStore(), root: contractRoot(t), secrets: map[string]string{}, clock: &clock{now: time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)}}
+	return &generationSite{store: NewMemoryWindowStore(), root: contractRoot(t), address: installBoot, secrets: map[string]string{}, clock: &clock{now: time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)}}
 }
 
 // process is an endpoint process whose own generation is own and whose
@@ -79,7 +81,7 @@ func newGenerationSite(t *testing.T) *generationSite {
 func (s *generationSite) process(t *testing.T, own bootFiles, earlier ...held) *installFixture {
 	t.Helper()
 	f := &installFixture{t: t, clock: s.clock, root: s.root, digest: own.installer.Digest, events: &eventLog{}, logs: &eventLog{}, secrets: s.secrets}
-	options := InstallOptions{BootAddress: installBoot, RootPEM: []byte(s.root), Installer: own.installer, BurnIn: own.burnIn, MaxWindows: DefaultMaxWindows, Store: s.store,
+	options := InstallOptions{BootAddress: s.address, RootPEM: []byte(s.root), Installer: own.installer, BurnIn: own.burnIn, MaxWindows: DefaultMaxWindows, Store: s.store,
 		Event: func(e map[string]string) { f.events.add(e) }}
 	var loaders [][]byte
 	for _, e := range earlier {
@@ -198,7 +200,7 @@ func TestAProcessServesAWindowOfAnEarlierGenerationItsImageCarries(t *testing.T)
 		t.Fatalf("the close: %d", code)
 	}
 	status, _ := next.status(key)
-	if !status.Closed || status.Report == nil || status.Served != (Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}) {
+	if !status.Closed || status.Report == nil || status.Served != (Served{Loader: true, LoaderDigest: older.loaderDigest, Script: true, Vmlinuz: true, Initrd: true, Config: true}) {
 		t.Fatalf("the window after the newer process served it alone: %+v", status)
 	}
 
@@ -255,38 +257,98 @@ func TestAProcessServesABurnInWindowOfAnEarlierGeneration(t *testing.T) {
 	}
 }
 
-// A window is served the files whose digests it recorded or nothing. A
-// process that holds only some of them serves those and answers 503 for the
-// rest: it never serves its own loader, kernel or initrd in their place, so
-// a server never boots a mix of generations.
+// The loader URL of a window always answers with a loader that can boot it.
+// Firmware fetches the loader once and does not try again after a refusal,
+// and the worker has already powered the server off and armed it, so a
+// process that does not hold the loader the window names serves its own:
+// one built for the same boot root and boot address, which is all a loader
+// depends on. The window records the digest of the loader that was served,
+// and keeps the one the worker named. Only a process with another root or
+// another address refuses, and it pins nothing.
+func TestTheLoaderURLAlwaysAnswersWithALoaderOfTheWindowsScope(t *testing.T) {
+	s := newGenerationSite(t)
+	older, newer := generationOf(t, "older"), generationOf(t, "newer")
+	// The window is opened by a process on the newer build, as a site
+	// worker that is ahead of a replica not yet replaced has it opened.
+	opener := s.process(t, newer, older.all())
+	request := newer.install(opener, contractOp, "default/server-example", installMACs[0])
+	key := WindowKey(request.Operation)
+	if got := opener.open(request); got.code != http.StatusOK {
+		t.Fatalf("open: %d %s", got.code, got.body)
+	}
+	stored := func() Window {
+		t.Helper()
+		w, err := s.store.Get(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	if w := stored(); w.LoaderDigest != newer.loaderDigest || w.RootSHA256 != opener.server.installs.root || w.BootAddress != installBoot {
+		t.Fatalf("the open recorded the loader %s under root %s and address %s", w.LoaderDigest, w.RootSHA256, w.BootAddress)
+	}
+
+	// A process of another scope refuses, closes the connection and pins
+	// nothing: its loader would trust another root, or chain elsewhere.
+	elsewhere, otherRoot := *s, *s
+	elsewhere.address, otherRoot.root = mustAddr("192.0.2.153"), contractRoot(t)
+	for name, foreign := range map[string]*installFixture{"another boot address": elsewhere.process(t, newer), "another boot root": otherRoot.process(t, newer)} {
+		for _, method := range []string{http.MethodHead, http.MethodGet} {
+			got := call(foreign.boot, method, BootSecretPath(opener.secret(request)), installSource, nil, false)
+			if got.code != http.StatusServiceUnavailable || got.header.Get("Connection") != "close" || strings.Contains(got.body, "loader ") {
+				t.Fatalf("%s of the loader at a process with %s: %d %q", method, name, got.code, got.body)
+			}
+		}
+		if w := stored(); w.Source.IsValid() || w.Served != (Served{}) {
+			t.Fatalf("a process with %s changed the window: %+v", name, w)
+		}
+	}
+
+	// The replica not yet replaced holds only the older generation. It
+	// answers the size and the loader with its own, pins the window, and
+	// the window records which loader the boot was served.
+	behind := s.process(t, older)
+	secret := BootSecretPath(opener.secret(request))
+	if got := call(behind.boot, http.MethodHead, secret, installSource, nil, false); got.code != http.StatusOK || got.header.Get("Content-Length") != strconv.Itoa(len(older.loader)) {
+		t.Fatalf("HEAD of the loader at a process without the window's loader: %d, length %s", got.code, got.header.Get("Content-Length"))
+	}
+	if w := stored(); w.Source.IsValid() || w.Served != (Served{}) {
+		t.Fatalf("a HEAD changed the window: %+v", w)
+	}
+	if got := call(behind.boot, http.MethodGet, secret, installSource, nil, false); got.code != http.StatusOK || got.body != string(older.loader) {
+		t.Fatalf("the loader at a process without the window's loader: %d %q", got.code, got.body)
+	}
+	if w := stored(); w.Source != installSource || w.Served != (Served{Loader: true, LoaderDigest: older.loaderDigest}) || w.LoaderDigest != newer.loaderDigest {
+		t.Fatalf("the window after a process served its own loader: %+v", w)
+	}
+	// The worker reads both digests and the scope from any process.
+	status, code := opener.status(key)
+	if code != http.StatusOK || status.LoaderDigest != newer.loaderDigest || status.Served.LoaderDigest != older.loaderDigest ||
+		status.BootRootSHA256 != opener.server.installs.root || status.BootAddress != installBoot.String() {
+		t.Fatalf("the status after a process served its own loader: %d %+v", code, status)
+	}
+	// Firmware that fetches again and reaches a process that holds the
+	// window's loader is served that one, and the record follows.
+	if got := opener.fetchLoader(request, installSource); got.code != http.StatusOK || got.body != string(newer.loader) {
+		t.Fatalf("the loader at a process that holds it: %d %q", got.code, got.body)
+	}
+	if w := stored(); w.Served.LoaderDigest != newer.loaderDigest {
+		t.Fatalf("the window after the loader it names was served: %+v", w.Served)
+	}
+}
+
+// A window is served the boot image whose digest it recorded or nothing. A
+// process that does not hold it answers 503 for the script, the kernel, the
+// initrd and the config and closes the connection: it never serves its own
+// kernel or initrd in their place, so a server never boots a mix of
+// installer generations.
 func TestAWindowIsNeverServedAnotherGenerationsFiles(t *testing.T) {
 	s := newGenerationSite(t)
 	older, newer := generationOf(t, "older"), generationOf(t, "newer")
 	old := s.process(t, older)
 	request := older.install(old, contractOp, "default/server-example", installMACs[0])
-	key := WindowKey(request.Operation)
 	old.open(request)
-	unpinned := func() {
-		t.Helper()
-		if w, err := s.store.Get(t.Context(), key); err != nil || w.Source.IsValid() || w.Served != (Served{}) {
-			t.Fatalf("a refused fetch changed the window: %+v %v", w, err)
-		}
-	}
-
-	// A process with neither file answers 503 for the loader and pins
-	// nothing: the window is still whole for a process that holds it.
 	neither := s.process(t, newer)
-	for _, method := range []string{http.MethodHead, http.MethodGet} {
-		if got := call(neither.boot, method, BootSecretPath(old.secret(request)), installSource, nil, false); got.code != http.StatusServiceUnavailable || strings.Contains(got.body, "loader newer") {
-			t.Fatalf("%s of the loader at a process without it: %d %q", method, got.code, got.body)
-		}
-	}
-	unpinned()
-	// So does one that holds the installer and not the loader.
-	if got := s.process(t, newer, held{installer: older.installer}).fetchLoader(request, installSource); got.code != http.StatusServiceUnavailable {
-		t.Fatalf("the loader at a process that holds only the window's installer: %d", got.code)
-	}
-	unpinned()
 
 	// A process that holds the loader and not the installer serves the
 	// loader, and answers 503 for the script, the kernel, the initrd and
@@ -295,13 +357,13 @@ func TestAWindowIsNeverServedAnotherGenerationsFiles(t *testing.T) {
 	if got := loaderOnly.fetchLoader(request, installSource); got.code != http.StatusOK || got.body != string(older.loader) {
 		t.Fatalf("the loader at a process that holds it: %d %q", got.code, got.body)
 	}
-	if got := call(loaderOnly.boot, http.MethodGet, NextPath(installMACs[0]), installSource, nil, false); got.code != http.StatusServiceUnavailable {
+	if got := call(loaderOnly.boot, http.MethodGet, NextPath(installMACs[0]), installSource, nil, false); got.code != http.StatusServiceUnavailable || got.header.Get("Connection") != "close" {
 		t.Fatalf("the script at a process without the window's installer: %d %q", got.code, got.body)
 	}
 	capability := old.capability(installSource, installMACs[0])
 	for _, file := range []string{WindowKernel, WindowInitrd, WindowConfig} {
 		got := call(loaderOnly.boot, http.MethodGet, WindowPath(capability, file), installSource, nil, false)
-		if got.code != http.StatusServiceUnavailable || strings.Contains(got.body, "newer") {
+		if got.code != http.StatusServiceUnavailable || got.header.Get("Connection") != "close" || strings.Contains(got.body, "newer") {
 			t.Fatalf("%s at a process without the window's installer: %d %q", file, got.code, got.body)
 		}
 	}
@@ -393,6 +455,24 @@ func TestTheEndpointAnswersForEveryLoaderItHolds(t *testing.T) {
 		t.Errorf("the client on bytes that do not have the digest: %v", err)
 	}
 	delete(next.server.loaders, unknown)
+	// A process on a build from before the route answers 404, as it does
+	// for any path it does not know. The client reads that as a build skew
+	// another process may not have, never as an endpoint it cannot reach.
+	certFile, keyFile := writePair(t, t.TempDir(), ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
+	reloader, err := NewReloader(certFile, keyFile, nil, func([][]byte, time.Time) error { return nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, EvidenceLoadersPrefix) {
+			http.NotFound(w, r)
+			return
+		}
+		next.evidence.ServeHTTP(w, r)
+	}), EvidenceTLSConfig(reloader))
+	if err := evidenceClient(t, next, before.URL, ca.pem, tokenFile(t)).HoldsLoader(ctx, newer.loaderDigest); !errors.Is(err, ErrOlderEndpoint) || !errors.Is(err, ErrEndpointUnavailable) || errors.Is(err, ErrLoaderImage) {
+		t.Errorf("the client on an endpoint without the loaders route: %v", err)
+	}
 	// An open that names a loader the endpoint does not hold maps the same way.
 	request := newer.install(next, contractOp, "default/server-example", installMACs[0])
 	request.LoaderDigest = unknown

@@ -38,6 +38,7 @@ func Window(name, device string, macs ...string) httpsboot.Window {
 	return httpsboot.Window{Key: Key(name), Device: device, Operation: name, Fence: 1, Kind: httpsboot.WindowKindInstall, MACs: macs, Opened: Now,
 		LoaderDigest: "sha256:" + httpsboot.SecretSHA256("loader"),
 		ImageDigest:  "sha256:" + httpsboot.SecretSHA256("image"),
+		RootSHA256:   httpsboot.SecretSHA256("root"), BootAddress: netip.MustParseAddr("192.0.2.10"),
 		FetchExpires: Now.Add(15 * time.Minute), ReportExpires: Now.Add(time.Hour),
 		BootSHA256: httpsboot.SecretSHA256("boot-" + name), CapabilitySHA256: httpsboot.SecretSHA256("capability-" + name), TokenSHA256: httpsboot.SecretSHA256("token-" + name)}
 }
@@ -389,7 +390,7 @@ func same(t *testing.T, what string, got, want httpsboot.Window) {
 }
 
 func describe(w httpsboot.Window) string {
-	text := strconv.Quote(w.Key) + " " + strconv.Quote(w.Device) + " " + strconv.Quote(w.Operation) + " " + strconv.FormatInt(w.Fence, 10) + " " + w.Kind + " " + strconv.Quote(w.LoaderDigest) + " " + strconv.Quote(w.ImageDigest)
+	text := strconv.Quote(w.Key) + " " + strconv.Quote(w.Device) + " " + strconv.Quote(w.Operation) + " " + strconv.FormatInt(w.Fence, 10) + " " + w.Kind + " " + strconv.Quote(w.LoaderDigest) + " " + strconv.Quote(w.ImageDigest) + " " + w.RootSHA256 + " " + w.BootAddress.String()
 	for _, mac := range w.MACs {
 		text += " " + mac
 	}
@@ -436,9 +437,11 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 	}
 	same(t, "the created window read back", read, install)
 	w := created
-	w.Source, w.Served.Loader = netip.MustParseAddr("192.0.2.10"), true
+	// The loader a boot was served is recorded with its digest, and a later
+	// delivery records another.
+	w.Source, w.Served.Loader, w.Served.LoaderDigest = netip.MustParseAddr("192.0.2.10"), true, w.LoaderDigest
 	w = update(w)
-	w.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true}
+	w.Served = httpsboot.Served{Loader: true, LoaderDigest: "sha256:" + httpsboot.SecretSHA256("another loader"), Script: true, Vmlinuz: true, Initrd: true}
 	w = update(w)
 	w.ConfigTaken = true
 	w = update(w)

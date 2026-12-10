@@ -135,10 +135,12 @@ func TestNextScriptAndCmdline(t *testing.T) {
 	script := string(NextScript(contractEndpoint, contractCap, mac))
 	kernelLine := "kernel --timeout 120000 https://192.0.2.152/boot/v1/w/" + contractCap + "/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/" + contractCap + "/config.json fleet.mac=02:00:00:00:00:0a console=tty0 quiet loglevel=3 && goto kernel_loaded ||\n"
 	initrdLine := "initrd --timeout 900000 https://192.0.2.152/boot/v1/w/" + contractCap + "/installer.cpio.gz && goto initrd_loaded ||\n"
-	// A fetch that fails is tried again after 2, 4, 8, 8 and 8 seconds, and
-	// the script ends with an error when the last attempt fails too.
+	// A fetch that fails is tried again after 1, 2, 3 and 4 seconds and
+	// then every 5 seconds, 40 attempts in all, and the script ends with an
+	// error when the last attempt fails too.
 	attempts := func(line string) string {
-		return line + "sleep 2 ||\n" + line + "sleep 4 ||\n" + line + "sleep 8 ||\n" + line + "sleep 8 ||\n" + line + "sleep 8 ||\n" + line + "exit 1\n"
+		text := line + "sleep 1 ||\n" + line + "sleep 2 ||\n" + line + "sleep 3 ||\n" + line + "sleep 4 ||\n"
+		return text + strings.Repeat(line+"sleep 5 ||\n", 35) + line + "exit 1\n"
 	}
 	want := "#!ipxe\n" + attempts(kernelLine) + ":kernel_loaded\n" + attempts(initrdLine) + ":initrd_loaded\n" + "boot\n"
 	if script != want {
@@ -701,7 +703,10 @@ func checkScriptOnlyMovesForward(t *testing.T, script string) {
 		}
 		return "fell off the end", slept
 	}
-	const attempts = 6
+	// The budget: 40 attempts at each file, with 185 seconds of pauses
+	// between them. That is bounded, and it is longer than a rollout keeps
+	// a process without the window's files in service.
+	const attempts, budget = 40, 185
 	for kernelFailures := 0; kernelFailures <= attempts; kernelFailures++ {
 		for initrdFailures := 0; initrdFailures <= attempts; initrdFailures++ {
 			ended, slept := run(kernelFailures, initrdFailures)
@@ -709,12 +714,25 @@ func checkScriptOnlyMovesForward(t *testing.T, script string) {
 			if kernelFailures == attempts || initrdFailures == attempts {
 				want = "exit"
 			}
-			if ended != want || slept > 60 {
-				t.Fatalf("%d failed kernel and %d failed initrd fetches: the script ended at %s after sleeping %ds, want %s within a minute", kernelFailures, initrdFailures, ended, slept, want)
+			if ended != want || slept > 2*budget {
+				t.Fatalf("%d failed kernel and %d failed initrd fetches: the script ended at %s after sleeping %ds, want %s within %ds", kernelFailures, initrdFailures, ended, slept, want, 2*budget)
 			}
 		}
 	}
-	if _, slept := run(1, 0); slept != 2 {
+	if _, slept := run(1, 0); slept != 1 {
 		t.Fatalf("one failed fetch waited %ds, want a short first pause", slept)
+	}
+	// A file that every process refuses for the whole of a rollout's skew is
+	// still being asked for when the skew ends, and the script then boots.
+	for name, failures := range map[string][2]int{"the kernel": {attempts - 1, 0}, "the initrd": {0, attempts - 1}} {
+		ended, slept := run(failures[0], failures[1])
+		if ended != "boot" || slept != budget || time.Duration(slept)*time.Second <= RolloutSkew {
+			t.Fatalf("%s refused %d times: the script ended at %s after %ds of pauses; it must outlast a rollout's %s and then boot", name, attempts-1, ended, slept, RolloutSkew)
+		}
+	}
+	for at, pause := range ScriptRetryPauses() {
+		if pause < 1 || pause > 5 || (at > 0 && pause < ScriptRetryPauses()[at-1]) {
+			t.Fatalf("pause %d is %ds: the pauses grow from one second to five and no further", at, pause)
+		}
 	}
 }

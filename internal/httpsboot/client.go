@@ -331,8 +331,11 @@ func (c *EvidenceClient) LoaderDigest(ctx context.Context) (string, error) {
 
 // HoldsLoader fetches the loader with the digest from the process that
 // answers and checks the bytes against it. A process that does not hold the
-// loader answers ErrLoaderImage, which is also ErrEndpointUnavailable:
-// during a rollout another process may hold it.
+// loader answers ErrLoaderImage, and one whose build has no such route
+// answers 404, which is ErrOlderEndpoint. Both are also
+// ErrEndpointUnavailable: during a rollout another process may hold the
+// loader. A current endpoint answers 404 only for a digest that is not
+// sha256:<hex>, which is refused here before it is sent.
 func (c *EvidenceClient) HoldsLoader(ctx context.Context, digest string) error {
 	if !validDigest(digest) {
 		return errors.New("httpsboot: the loader digest is not sha256:<hex>")
@@ -341,6 +344,8 @@ func (c *EvidenceClient) HoldsLoader(ctx context.Context, digest string) error {
 	switch {
 	case err != nil:
 		return err
+	case code == http.StatusNotFound:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrOlderEndpoint)
 	case code != http.StatusOK:
 		return windowError(code, refusal, nil)
 	case Digest(data) != digest:

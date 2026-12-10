@@ -436,12 +436,17 @@ func (i *installs) servesImage(w Window) bool {
 // boot files of the generations before its own, so across a rolling update
 // every process holds the image of a window the version before it opened,
 // and this answer is for a process that is older than the window, or for a
-// window more generations old than an image carries. Once no process holds
-// the image, a server that has not fetched all four cannot boot: its fetches
-// answer 503 until the script gives up, and the worker fails the install
-// when the fetch window ends. The statuses and the reports are not guarded:
-// an installer that already runs from memory must still be able to report,
-// so an install past its fetch finishes on whatever processes are left.
+// window more generations old than an image carries. The answer closes the
+// connection, so the next try can reach another process, and the loader,
+// the script and the booted image each try again for longer than a rolling
+// update keeps an older process serving (ScriptRetryPauses). Once no process
+// holds the image, a server that has not fetched all four cannot boot: its
+// fetches answer 503 until the script gives up, and the worker fails the
+// install when the fetch window ends. The loader is not guarded this way,
+// because firmware does not try a refused loader again: windowLoader
+// answers it. The statuses and the reports are not guarded either: an
+// installer that already runs from memory must still be able to report, so
+// an install past its fetch finishes on whatever processes are left.
 func (i *installs) refuseOtherImage(w http.ResponseWriter, from netip.Addr, found Window) (Delivery, bool) {
 	if i.servesImage(found) {
 		return Delivery{}, false
@@ -469,7 +474,11 @@ func (i *installs) status(w Window, now time.Time) WindowStatus {
 	if w.Source.IsValid() {
 		source = w.Source.String()
 	}
-	status := WindowStatus{Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
+	var address string
+	if w.BootAddress.IsValid() {
+		address = w.BootAddress.String()
+	}
+	status := WindowStatus{Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, LoaderDigest: w.LoaderDigest, BootRootSHA256: w.RootSHA256, BootAddress: address, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
 		Closed: w.Closed, ReportPhase: w.ReportPhase, Served: w.Served, Installer: w.Installer, Report: w.Report, Duplicates: w.Duplicates, Rejected: w.Rejected}
 	if w.BurnIn != nil {
 		status.Kind, status.BurnIn = WindowKindBurnIn, w.BurnIn
@@ -812,7 +821,7 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		return Window{}, WindowSecrets{}, false
 	}
 	opening := Window{Key: key, Device: request.Device, Operation: request.Operation, Fence: request.Fence, Kind: kind, MACs: slices.Clone(request.MACs),
-		LoaderDigest: request.LoaderDigest, ImageDigest: image.Digest, FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
+		LoaderDigest: request.LoaderDigest, ImageDigest: image.Digest, RootSHA256: i.root, BootAddress: i.options.BootAddress, FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
 		BootSHA256: SecretSHA256(boot), CapabilitySHA256: SecretSHA256(capability), TokenSHA256: SecretSHA256(request.reportToken())}
 	if kind == WindowKindBurnIn {
 		opening.BurnIn = &BurnInStatus{}
@@ -950,12 +959,37 @@ func (i *installs) delivered(ctx context.Context, found Window, mark func(*Serve
 	}
 }
 
+// windowLoader is the loader this process answers a window's loader URL
+// with, and its digest: the loader the open named when the process holds it,
+// and the process's own loader when it does not.
+//
+// Firmware fetches the loader once and does not try again after a refusal,
+// and by then the worker has powered the server off and armed it, so this
+// route answers with a loader whenever one can boot the window. Every loader
+// of one boot root and one boot address verifies the same endpoint and
+// chains to the same next route, and those two are what an image and every
+// generation it carries share. A window opened by a newer process, whose
+// loader this one does not hold, therefore boots from this process's loader,
+// and the window records the digest that was served. Only a window opened
+// under another root or address is refused: this process's loader would
+// trust another certificate or chain to another address.
+func (i *installs) windowLoader(w Window) ([]byte, string, bool) {
+	if w.RootSHA256 != i.root || w.BootAddress != i.options.BootAddress {
+		return nil, "", false
+	}
+	if loader, held := i.server.loaders[w.LoaderDigest]; held {
+		return loader, w.LoaderDigest, true
+	}
+	return i.server.loader, i.server.digest, true
+}
+
 // loader serves the loader from a window's boot secret URL, the URL the
 // worker armed the server's BMC with. A GET is the only request that pins a
 // window: it binds an unpinned window whose fetch is open to from with a
 // compare-and-swap, so of two sources presenting the same secret at once
 // exactly one is pinned and the other is answered as an unknown path. A
 // window already pinned to from is served again, for firmware that retries.
+// The loader is windowLoader's, and a complete delivery records its digest.
 // A HEAD, which firmware may send for the size first, is answered for the
 // same sources and pins nothing. An unknown secret and a window pinned to
 // another source return false with nothing written; so does a window that
@@ -991,12 +1025,10 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 		return Delivery{}, false
 	}
 	ctx = verifiedReads(ctx)
-	// The window is served the loader its open named and no other. A
-	// process that does not hold it answers before it pins anything.
-	loader, held := i.server.loaders[found.LoaderDigest]
-	if !held {
+	loader, digest, ok := i.windowLoader(found)
+	if !ok {
 		w.Header().Set("Connection", "close")
-		http.Error(w, "this endpoint process does not hold the window's loader", http.StatusServiceUnavailable)
+		http.Error(w, "this endpoint process serves another boot root or boot address than the window's", http.StatusServiceUnavailable)
 		return Delivery{Route: RouteOther, Source: from.String()}, true
 	}
 	if !head && !found.Source.IsValid() {
@@ -1030,7 +1062,7 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 	n, err := w.Write(loader)
 	complete := err == nil && n == len(loader)
 	if complete {
-		i.delivered(ctx, found, func(served *Served) { served.Loader = true })
+		i.delivered(ctx, found, func(served *Served) { served.Loader, served.LoaderDigest = true, digest })
 	}
 	return Delivery{Route: RouteWindowLoader, Source: from.String(), Bytes: int64(n), Complete: complete}, true
 }

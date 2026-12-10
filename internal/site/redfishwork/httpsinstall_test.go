@@ -97,6 +97,14 @@ type fakeEndpoint struct {
 	// dropOpen applies the open and then answers with an error, as a lost
 	// response would.
 	dropOpen bool
+	// servedLoader is the loader a process that does not hold the window's
+	// served in its place, and servedRoot and servedAddress the scope the
+	// window's status reports with it.
+	servedLoader, servedRoot, servedAddress string
+	// olderBuild makes every loader read reach a process whose build has no
+	// loaders route, and olderLoaderReads only that many of the next ones.
+	olderBuild       bool
+	olderLoaderReads int
 	// afterOpen runs after an open the endpoint applied, answered or not.
 	afterOpen func()
 	// windowErr is what a window read answers instead of the window.
@@ -149,6 +157,10 @@ func (e *fakeEndpoint) answered(call string) error {
 // process with another installer answered.
 var fakeOtherImage = fmt.Errorf("%w: %w", httpsboot.ErrEndpointUnavailable, httpsboot.ErrInstallerImage)
 
+// fakeOlderEndpoint is the answer of a process whose build has no loaders
+// route.
+var fakeOlderEndpoint = fmt.Errorf("%w: %w", httpsboot.ErrEndpointUnavailable, httpsboot.ErrOlderEndpoint)
+
 // fakeOtherLoader is the answer of a process that holds no such loader.
 var fakeOtherLoader = fmt.Errorf("%w: %w", httpsboot.ErrEndpointUnavailable, httpsboot.ErrLoaderImage)
 
@@ -191,6 +203,13 @@ func (e *fakeEndpoint) HoldsLoader(_ context.Context, digest string) error {
 	}
 	if e.isAway(awayLoader) {
 		return httpsboot.ErrEndpointUnavailable
+	}
+	if e.olderBuild {
+		return fakeOlderEndpoint
+	}
+	if e.olderLoaderReads > 0 {
+		e.olderLoaderReads--
+		return fakeOlderEndpoint
 	}
 	if e.otherLoaderReads > 0 {
 		e.otherLoaderReads--
@@ -306,6 +325,9 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 		return httpsboot.WindowStatus{}, false, nil
 	}
 	copied := *status
+	if copied.Served.Loader && e.servedLoader != "" {
+		copied.Served.LoaderDigest, copied.BootRootSHA256, copied.BootAddress = e.servedLoader, e.servedRoot, e.servedAddress
+	}
 	if copied.Closed && e.behindCloses > 0 {
 		e.behindCloses--
 		copied.Closed, copied.ReportOpen = false, true
