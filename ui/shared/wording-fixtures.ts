@@ -4,7 +4,7 @@
 
 import type { Condition } from './conditions';
 import type { Machine } from './fleet-api';
-import { RECLAIMED_REASON, type MachineWordKey } from './wording';
+import { AWAITING_DELIVERY_REASON, RECLAIMED_REASON, type MachineWordKey } from './wording';
 
 /**
  * The conditions that put a Machine in each machine word, with the
@@ -17,6 +17,12 @@ export const MACHINE_WORD_FIXTURES: Record<MachineWordKey, { conditions: Conditi
     conditions: [
       { type: 'Accepted', status: 'True', reason: 'SyntheticFixtureAccepted' },
       { type: 'Bound', status: 'False', reason: 'InsufficientCapacity' },
+    ],
+  },
+  'awaiting-delivery': {
+    conditions: [
+      { type: 'Accepted', status: 'True', reason: 'SyntheticFixtureAccepted' },
+      { type: 'Bound', status: 'False', reason: AWAITING_DELIVERY_REASON },
     ],
   },
   preparing: {

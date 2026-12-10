@@ -17,7 +17,8 @@
 # so an endpoint serves a window that an earlier version opened. They come
 # from PREVIOUS_IMAGE, the boot image published before this one on the same
 # publish line, which hack/boot-https/previous-image names by digest for the
-# publish workflow. Every other build leaves it at scratch and carries
+# publish workflow, after verifying the build record of that digest. Every
+# other build leaves it at scratch and carries
 # nothing. BOOT_GENERATIONS is how many generations an image holds, its own
 # included. The stages that build this image's own loader, installer and
 # burn-in image never read PREVIOUS_IMAGE, so their digests do not depend on

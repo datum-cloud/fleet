@@ -143,7 +143,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: windowNamespace}}); err != nil {
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: windowNamespace, Labels: map[string]string{"boot.fleet.datumapis.com/window-store": "true"}}}); err != nil {
 		t.Fatal(err)
 	}
 	key := client.ObjectKey{Namespace: windowNamespace, Name: "0123456789abcdef"}
@@ -634,7 +634,10 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			t.Fatalf("a fetch that ends in the second the window opened was refused: %v", err)
 		}
 		// The times are required too; the typed client cannot leave one out.
-		for _, field := range []string{"openedAt", "fetchExpires", "reportExpires", "macs", "fence", "deviceRef"} {
+		// Nor can it leave out the scope a window was opened under: it sends
+		// an empty boot root or boot address, which the cases above cover,
+		// and a writer that sends neither field is refused as well.
+		for _, field := range []string{"openedAt", "fetchExpires", "reportExpires", "macs", "fence", "deviceRef", "bootRootSHA256", "bootAddress"} {
 			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(installWindow("00000000000000d0"))
 			if err != nil {
 				t.Fatal(err)
@@ -753,6 +756,163 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		}
 		if err := admin.Get(ctx, key, &deleting); !apierrors.IsNotFound(err) {
 			t.Fatalf("the window outlived its delete: %v", err)
+		}
+	})
+
+	// The endpoint's Role reaches every Secret of the window namespace, so
+	// the packaged policy admits none there but a window's, from the endpoint.
+	t.Run("the window namespace holds only window Secrets", func(t *testing.T) {
+		actor := func(username string) client.Client {
+			cfg := rest.CopyConfig(config)
+			cfg.Impersonate = rest.ImpersonationConfig{UserName: username, Groups: []string{"system:masters"}}
+			api, err := client.New(cfg, client.Options{Scheme: scheme})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return api
+		}
+		endpoint := actor(endpointUsername)
+		others := map[string]client.Client{"a staff user": actor("staff-example"), "the cluster admin": admin, "a neighbouring ServiceAccount": actor("system:serviceaccount:other-example:fleet-boot-https")}
+		everyone := map[string]client.Client{"the endpoint": endpoint}
+		for name, other := range others {
+			everyone[name] = other
+		}
+		foreign := func() *corev1.Secret {
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: windowNamespace, Name: "example"}, Data: map[string][]byte{"example": []byte("synthetic")}}
+		}
+		// The policy may take a moment to engage.
+		deadline := time.Now().Add(15 * time.Second)
+		for !apierrors.IsForbidden(admin.Create(ctx, foreign(), client.DryRunAll)) {
+			if time.Now().After(deadline) {
+				t.Fatal("the Secret policy did not engage")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		window := installWindow("00000000000000e2")
+		if err := endpoint.Create(ctx, window); err != nil {
+			t.Fatal(err)
+		}
+		// The Secret the store writes for a window.
+		windowSecret := func() *corev1.Secret {
+			return &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace:       windowNamespace,
+					Name:            "boot-window-" + window.Name,
+					Annotations:     map[string]string{"boot.fleet.datumapis.com/boot-secret-sha256": window.Spec.BootSecretSHA256},
+					OwnerReferences: []metav1.OwnerReference{{APIVersion: GroupVersion.String(), Kind: "BootWindow", Name: window.Name, UID: window.UID}},
+				},
+				Type: corev1.SecretTypeOpaque,
+				Data: map[string][]byte{"boot": []byte("synthetic"), "capability": []byte("synthetic")},
+			}
+		}
+		for name, caller := range everyone {
+			if err := caller.Create(ctx, foreign()); !apierrors.IsForbidden(err) {
+				t.Fatalf("%s created a Secret that is no window's: %v", name, err)
+			}
+		}
+		for name, other := range others {
+			if err := other.Create(ctx, windowSecret()); !apierrors.IsForbidden(err) {
+				t.Fatalf("%s created a window's Secret: %v", name, err)
+			}
+		}
+		shapes := map[string]func(*corev1.Secret){
+			"under a name that holds no window key": func(s *corev1.Secret) { s.Name = "boot-window-example" },
+			"of another type": func(s *corev1.Secret) {
+				s.Type = corev1.SecretTypeBasicAuth
+				s.Data = map[string][]byte{"username": []byte("synthetic")}
+			},
+			"without the boot secret's digest": func(s *corev1.Secret) { s.Annotations = nil },
+			"with a digest that is none":       func(s *corev1.Secret) { s.Annotations["boot.fleet.datumapis.com/boot-secret-sha256"] = "example" },
+			"without an owner":                 func(s *corev1.Secret) { s.OwnerReferences = nil },
+			"owned by another window":          func(s *corev1.Secret) { s.OwnerReferences[0].Name = "00000000000000e3" },
+			"owned by another kind":            func(s *corev1.Secret) { s.OwnerReferences[0].APIVersion, s.OwnerReferences[0].Kind = "v1", "ConfigMap" },
+			"with a second owner": func(s *corev1.Secret) {
+				s.OwnerReferences = append(s.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "example", UID: "00000000-0000-4000-8000-000000000000"})
+			},
+		}
+		for name, change := range shapes {
+			changed := windowSecret()
+			change(changed)
+			if err := endpoint.Create(ctx, changed); !apierrors.IsForbidden(err) {
+				t.Fatalf("the endpoint created a Secret %s: %v", name, err)
+			}
+		}
+		secret := windowSecret()
+		if err := endpoint.Create(ctx, secret); err != nil {
+			t.Fatalf("the endpoint could not create its window's Secret: %v", err)
+		}
+		for name, other := range others {
+			changed := secret.DeepCopy()
+			delete(changed.Data, "boot")
+			if err := other.Update(ctx, changed); !apierrors.IsForbidden(err) {
+				t.Fatalf("%s updated a window's Secret: %v", name, err)
+			}
+		}
+		// An update leaves the Secret a window's too. The name and the type
+		// of a Secret never change.
+		for name, change := range shapes {
+			if name == "under a name that holds no window key" || name == "of another type" {
+				continue
+			}
+			changed := secret.DeepCopy()
+			change(changed)
+			if err := endpoint.Update(ctx, changed); !apierrors.IsForbidden(err) {
+				t.Fatalf("the endpoint left its window's Secret %s: %v", name, err)
+			}
+		}
+		// The endpoint drops a value with an update.
+		delete(secret.Data, "boot")
+		if err := endpoint.Update(ctx, secret); err != nil {
+			t.Fatalf("the endpoint could not drop a value of its window's Secret: %v", err)
+		}
+		// Deletion is left to RBAC. A foreground delete leaves the Secret
+		// with a finalizer that the garbage collector removes with an update.
+		if err := admin.Delete(ctx, secret, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+			t.Fatalf("the policy blocked a delete: %v", err)
+		}
+		key := client.ObjectKeyFromObject(secret)
+		var deleting corev1.Secret
+		if err := admin.Get(ctx, key, &deleting); err != nil {
+			t.Fatal(err)
+		}
+		if deleting.DeletionTimestamp == nil || len(deleting.Finalizers) == 0 {
+			t.Fatalf("a foreground delete left no finalizer to remove: %v %v", deleting.DeletionTimestamp, deleting.Finalizers)
+		}
+		// Being deleted opens no other write to anyone else.
+		for name, other := range others {
+			for what, change := range map[string]func(*corev1.Secret){
+				"the data":  func(s *corev1.Secret) { s.Data["capability"] = []byte("other") },
+				"a label":   func(s *corev1.Secret) { s.Labels = map[string]string{"example": "label"} },
+				"the owner": func(s *corev1.Secret) { s.OwnerReferences = nil },
+			} {
+				changed := deleting.DeepCopy()
+				change(changed)
+				if err := other.Update(ctx, changed); !apierrors.IsForbidden(err) {
+					t.Fatalf("%s changed %s of a Secret being deleted: %v", name, what, err)
+				}
+			}
+		}
+		collector := actor("system:serviceaccount:kube-system:generic-garbage-collector")
+		if err := collector.Patch(ctx, &deleting, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
+			t.Fatalf("the garbage collector could not end a foreground delete: %v", err)
+		}
+		if err := admin.Get(ctx, key, &deleting); !apierrors.IsNotFound(err) {
+			t.Fatalf("the Secret outlived its delete: %v", err)
+		}
+		// The endpoint deletes a Secret with its window.
+		secret = windowSecret()
+		if err := endpoint.Create(ctx, secret); err != nil {
+			t.Fatal(err)
+		}
+		if err := endpoint.Delete(ctx, secret); err != nil {
+			t.Fatalf("the endpoint could not delete its window's Secret: %v", err)
+		}
+		// The policy selects the window namespace by its label and reaches
+		// no other namespace.
+		elsewhere := foreign()
+		elsewhere.Namespace = "default"
+		if err := admin.Create(ctx, elsewhere); err != nil {
+			t.Fatalf("the policy refused a Secret outside the window namespace: %v", err)
 		}
 	})
 }

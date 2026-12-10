@@ -679,6 +679,10 @@ installer, the first-boot report an installer leaves on the disk and a
 burn-in image all talk to endpoints built after them. What they send and
 what they are answered is a contract between published generations, for as
 many generations as an image carries: three with the packaged setting.
+A build carries a generation only from an image whose build record it
+verified, so the carried set can be shorter than that after a new
+generation history starts; see
+[the build record of a previous image](../operations/https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 
 The rule, for every route under `/boot/v1`:
 

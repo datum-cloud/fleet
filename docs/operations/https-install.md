@@ -801,10 +801,12 @@ open window.
   first report.
 - The component `config/components/boot-windows`, which `config/boot-https`
   includes: the CRD, the window namespace, the `fleet-boot-https`
-  ServiceAccount, a Role and RoleBinding in the window namespace, and an
+  ServiceAccount, a Role and RoleBinding in the window namespace, an
   admission policy that refuses a create or an update of a window, or of
   its status, from any other username, and refuses every update of a window
-  that is not an update of its status.
+  that is not an update of its status, and an admission policy that refuses
+  every Secret in the window namespace that is not a window's, written by
+  the endpoint.
 
 The endpoint has no other store. Its unit tests and the worker's use a store
 in memory with the same rules; the binary does not.
@@ -826,12 +828,14 @@ second delay is a default and not a measurement.
 
 Windows and their Secrets live in one namespace kept for them,
 `fleet-boot-windows` in the component, which also creates it. It is not the
-namespace that holds the endpoint's serving certificate and tokens, and it
-must hold nothing else: the endpoint's Role grants every verb it lists on
-every Secret in that namespace, because RBAC cannot limit a create or a list
-by name. The endpoint is told the namespace by `-windows-namespace`. An
-environment that moves it patches the variable, the Namespace, the Role and
-the RoleBinding together.
+namespace that holds the endpoint's serving certificate and tokens. The
+endpoint's Role grants every verb it lists on every Secret in that
+namespace, because RBAC cannot limit a create or a list by name, so an
+admission policy keeps every other Secret out of it; see
+[Secrets in the window namespace](#secrets-in-the-window-namespace). The
+endpoint is told the namespace by `-windows-namespace`. An environment that
+moves it patches the variable, the Namespace, the Role and the RoleBinding
+together, and keeps the Namespace's label.
 
 The ServiceAccount stays in the endpoint's namespace. Its Role and
 RoleBinding are in the window namespace and nowhere else, so the endpoint's
@@ -848,14 +852,14 @@ The environment creates both namespaces. An overlay must not set one
 namespace for the whole component, which would put the windows' Secrets
 beside the endpoint's own.
 
-The admission policy leaves deletion to RBAC, so garbage collection and
+The window policy leaves deletion to RBAC, so garbage collection and
 namespace cleanup are not blocked. For the same reason it lets through an
 update of a window that is already being deleted when the update changes
 none of its spec, status, labels or annotations: that is how the garbage
-collector removes the finalizer of a foreground or orphan delete. The
-policy names the ServiceAccount's namespace literally, so an overlay that
-moves the ServiceAccount must change the policy too. It does not name the
-window namespace.
+collector removes the finalizer of a foreground or orphan delete. Both
+policies name the ServiceAccount's namespace literally, so an overlay that
+moves the ServiceAccount must change both. Neither names the window
+namespace.
 
 The policy also refuses every update of a window that is not an update of
 its status, from every caller, the endpoint included. So a label, an
@@ -864,6 +868,36 @@ The store depends on this: it reads the order two windows were created in
 from their resourceVersions, and a window that has no status must still
 have the resourceVersion its create returned. To hold a window's delete
 open with a finalizer, set it in the create.
+
+#### Secrets in the window namespace
+
+The endpoint's API credential can read, change and delete every Secret in
+the window namespace, so a second admission policy admits no Secret there
+but a window's. It applies to every namespace that carries the label
+`boot.fleet.datumapis.com/window-store: "true"`, which the component's
+Namespace does. In such a namespace a Secret is created or updated only:
+
+- by the endpoint's username: every other caller is refused, a cluster
+  administrator included; and
+- as the Secret the store writes for a window: of type `Opaque`, named
+  `boot-window-` and a window key, annotated with the SHA-256 of the
+  window's boot secret, and owned by the `BootWindow` of that key and by
+  nothing else.
+
+So the credential reaches the plaintext of windows and no other Secret. A
+Secret put in the namespace before the policy was applied stays readable
+with the credential until it is removed; the policy refuses its next
+update. An environment that removes the label from the Namespace removes
+the guard.
+
+The policy leaves deletion to RBAC: the endpoint deletes a Secret with its
+window, and garbage collection and namespace cleanup delete under their own
+identities. It lets through an update of a Secret that is already being
+deleted when the update changes none of its type, data, labels,
+annotations or owner, which is how the garbage collector ends a foreground
+delete. It does not let the garbage collector take a Secret from its
+window, so a window deleted with the orphan propagation policy stays in
+deletion until its Secret is deleted.
 
 #### The window object
 
@@ -1001,7 +1035,8 @@ request and may be a moment behind another process's write.
   yet taken, its installer's last status or the disk boot not yet recorded.
   So a booting server is never told 404 or 410 because the process that
   answered had not yet heard what another process wrote, and a config
-  another process already served is answered 410, not 404.
+  whose installer already posted a status to another process is answered
+  410, not 404.
 - A read made before the request arrived never backs a refusal, however
   recent it is. Requests that arrive together share a read: one read runs
   at a time, and a request that arrives while it runs waits for the next
@@ -1364,6 +1399,12 @@ flight only when one of these happens:
   changed. Such a build carries nothing, and its loader is not served to
   a window of the earlier scope; see
   [the boot files of earlier builds](#the-boot-files-of-earlier-builds).
+- **A new generation history.** The publish started a new history, which
+  the first publish with build records did. Such a build carries nothing.
+  Its endpoint still answers a window's loader fetch, and fails only a
+  window whose installer or burn-in image is not the new build's own,
+  once the earlier replicas are gone; see
+  [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 - **A rollback past the window's build.** An older image does not hold a
   newer build's files.
 - **A replica that is lost, not stopped.** A node that dies, or a replica
@@ -1389,6 +1430,40 @@ operation fails when the 20 minute fetch window ends, with `the fetch
 window ended with no installer running`. Nothing was written to the disk.
 Create the installation or commission again.
 
+#### A replica without a window's boot files
+
+A replica writes one `generation-not-held` event to its log each time it
+answers a `GET` for a window's loader with its own loader in place of the
+one the window names, and each time it refuses the script, the kernel, the
+initrd or the config of a window whose installer or burn-in image it does
+not hold. A `HEAD` for the loader writes none, and neither does a loader
+request for another boot root or address:
+
+```json
+{"event":"generation-not-held","window":"<key>","device":"<namespace>/<name>","source":"203.0.113.20","kind":"loader","named":"sha256:<hex>","outcome":"own-loader-served","served":"sha256:<hex>"}
+{"event":"generation-not-held","window":"<key>","device":"<namespace>/<name>","source":"203.0.113.20","kind":"installer","named":"sha256:<hex>","outcome":"refused"}
+```
+
+- `kind` is `loader`, `installer` or `burn-in-image`, and `named` is the
+  digest the window names.
+- `outcome` is `own-loader-served` when the replica answered the window's
+  loader address with its own loader, and `served` is then that loader's
+  digest. It is `refused` when the replica answered 503 for the script,
+  the kernel, the initrd or the config.
+
+`own-loader-served` reports no failure. Every loader of one boot root and
+address can run any window, so the server boots from the loader it was
+given.
+
+A few `refused` events during a rollout are expected: the server asks
+again and reaches a replica that holds the files. Compare `named` with the
+`installersHeld` and `burnInsHeld` of each replica's `serving` event. When
+no replica lists the digest, the window's server cannot boot, and the
+operation ends as the first three cases of
+[what can still fail an install](#what-can-still-fail-an-install)
+describe. The event is only in the log. The endpoint exposes no metrics
+and writes no Kubernetes Events.
+
 #### The boot files of earlier builds
 
 The image keeps its own build's files where they always were: `ipxe.efi`,
@@ -1412,6 +1487,10 @@ scope <sha256 of root.pem> <boot address>
 sha256:<loader> sha256:<installer> sha256:<burn-in image>
 sha256:<loader> sha256:<installer> sha256:<burn-in image>
 ```
+
+A build carries earlier generations only from an image whose build record
+it verified; see
+[the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 
 A file that did not change between two builds is in the image once. Most
 builds change no boot file and add no generation: only a build whose
@@ -1548,6 +1627,7 @@ site image with them, and publishes one bundle that names both images:
 | `hack/boot-https/publish-inputs` | Picks the boot root and boot address of the publish line, `main` or release tags, and fails the run when either is missing |
 | Build and push the boot image | The loader, the installer and the burn-in image, each with its `SHA256SUMS` |
 | `hack/boot-https/published-digests` | Resolves the pushed tag to the image's digest once, reads every platform by that digest, checks each file against its `SHA256SUMS`, and prints the three digests. Platforms that differ fail the run |
+| Record the boot image | A build provenance attestation for that digest, signed for the publish workflow. The next publish of the line carries earlier boot files from this image only after verifying it; see [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image) |
 | Build and push the site image | The three digests are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
 | Publish the bundle | `boot-https` names the boot image by tag and the digest the three were read from; `site/hardware` names the site image by its tag |
 

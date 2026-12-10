@@ -3,7 +3,7 @@ import type { Device } from '../../../shared/fleet-api';
 import { capacityCell, powerFeedCell } from '../components/inventory-directory-rows';
 import { toMachineCapacity, toMachineOffering, type MachineCapacity } from '../types';
 import { ApiError } from './api';
-import { capacitiesByDevice, capacityUsage, USAGE_FILTERS, deviceUsage, isServer, matchesUsage, NOT_CAPACITY, offeringsFor, readFailure, registrationSteps, usageOf } from './device-capacity';
+import { capacitiesByDevice, capacityUsage, plannedBySlot, USAGE_FILTERS, deviceUsage, isServer, matchesUsage, NOT_CAPACITY, offeringsFor, readFailure, registrationSteps, usageOf } from './device-capacity';
 import { FIXTURE_INVENTORY_CAPACITIES, FIXTURE_INVENTORY_OFFERING, FIXTURE_OFFERINGS } from './fixtures';
 import { FIXTURE_ALLOCATIONS } from './machine-fixtures';
 import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, capacityState } from './capacity-state';
@@ -102,7 +102,7 @@ describe('deviceUsage on the preview fixtures', () => {
 
   it('names fixture capacity only for Devices the preview inventory has', () => {
     const names = new Set(fixtureInventory().slots.flatMap(slot => slot.devices.map(item => item.metadata.name)));
-    for (const raw of FIXTURE_INVENTORY_CAPACITIES) expect(names).toContain(raw.spec.deviceRef.name);
+    for (const raw of FIXTURE_INVENTORY_CAPACITIES) if (raw.spec.deviceRef) expect(names).toContain(raw.spec.deviceRef.name);
     for (const name of Object.values(FIXTURE_NAMES)) expect(devices.map(item => item.metadata.name).concat(fixtureInventory().physical.map(item => item.metadata.name))).toContain(name);
   });
 
@@ -181,5 +181,16 @@ describe('list cells', () => {
     expect(powerFeedCell(named('example-srv-a01-02'), inventory)).toMatchObject({ text: 'Feed A + —', title: expect.stringContaining('PSU 2: No cable recorded') });
     expect(powerFeedCell(named(FIXTURE_NAMES.patchPanel), inventory)).toBeUndefined();
     expect(powerFeedCell(named(FIXTURE_NAMES.server), { ...inventory, issues: { Cable: { status: 403 } } })).toEqual({ text: '—', muted: true, title: 'Feed unknown · Cable records unavailable' });
+  });
+});
+
+describe('a Device at a planned capacity\'s slot', () => {
+  it('reads as that capacity\'s arrival, never as a server to register', () => {
+    const server = named(FIXTURE_NAMES.availableServer);
+    const planned = capacity({ name: server.spec.claimRef.name, device: undefined, deviceClaim: server.spec.claimRef.name, planned: true, allocationPolicy: 'Disabled', delivered: { state: 'False', reason: 'Arrived' } });
+    const entry = deviceUsage(server, { byDevice: new Map(), bySlot: plannedBySlot([planned]), error: null, pending: false }, devices);
+    expect(entry).toMatchObject({ kind: 'capacity', capacity: { name: server.spec.claimRef.name }, usage: { key: 'arrived', label: 'Arrived', next: 'Attach server' } });
+    // Without a planned capacity at its slot it is still registered on its own.
+    expect(deviceUsage(server, { byDevice: new Map(), bySlot: new Map(), error: null, pending: false }, devices)?.kind).toBe('none');
   });
 });

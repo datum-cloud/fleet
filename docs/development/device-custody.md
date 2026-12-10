@@ -340,6 +340,15 @@ update). A retry finds the same allocation by its name.
 - When no server in the Machine's Location can serve it, the Machine stays
   `Pending` with reason `InsufficientCapacity`, and the message names the
   Location.
+- The reason is `AwaitingDelivery` instead when the Machine's consumer holds
+  a reservation, in the offering's pool and the Machine's Location, on
+  capacity that is not yet on sale, no Device attached or not `Enabled`, and
+  that is expected to provide the requested profile: its
+  `expectedMachineProfileRef` names it, or, with none declared on attached
+  capacity, its inspected hardware matches. The allocator answers it from the
+  capacity spec and live evidence after it finds no candidate, never from a
+  condition, and it makes nothing a candidate. Every waiting Machine of the
+  project gets it, however many reservations there are.
 - A bound allocation keeps its server when the capacity's Location changes
   or is cleared. The new Location applies only to later allocations.
 - A capacity change, its Location included, wakes the consumers' Machines,
@@ -369,6 +378,11 @@ simulator site. No run at a site exercises it yet.
   (`Retain`, the default, or `Reclaim`) changes this for an allocation made
   through a reserved-only offering; see
   [Reclaim on reservation removal](#reclaim-on-reservation-removal).
+- **The last reservation cleared.** A Machine that is not yet bound reports
+  `Accepted` false with reason `AccessNotGranted`, before and after the
+  publisher removes the class from its project: a missing class whose
+  offering still exists and gives the project nothing is reported that way,
+  not as `MachineClassPending`. The Machine is not deleted.
 - **Allocation-only binding.** The allocator can be told which Devices have
   no boot or install inputs. It binds such a Device only through a
   reservation, never as shared capacity, and marks the allocation
@@ -1402,6 +1416,18 @@ inputs, and nothing else writes them.
     their site key.
 - **Synthetic staging.** The staging handler no longer writes capacity
   status; the projector does.
+- **Delivered.** The projector also writes `Delivered` on every capacity, from
+  its spec, its DeviceClaim and the Devices recorded at that claim. A
+  candidate Device is identified, not `Retired` and not being deleted. It is
+  `True`, `Attached` when a Device is attached, and reads nothing then.
+  Otherwise it is `False`, `AwaitingDelivery` with no candidate; `Arrived`
+  with exactly one, whose model, and manufacturer when the claim names one,
+  match the claim case-insensitively; and `Mismatch` with another model or
+  more than one candidate, naming them. A claim that does not exist, or a
+  read that fails, gives `Unknown`, never `Arrived`. It is staff information:
+  nothing allocates, counts supply or tells a consumer anything from it. The
+  coordinator loop's pass recomputes it from the records, so a restart
+  reproduces it. The projector reads DeviceClaims for it.
 
 ## Points for a person
 

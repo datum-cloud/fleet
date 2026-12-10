@@ -23,7 +23,7 @@ import { ALLOCATIONS_KEY, CONSUMER_MACHINES_KEY, PROJECT_MACHINES_KEY, RESERVED_
 import { isReclaimed } from './machine-state';
 import { inOfferingPool } from './offerings';
 import { allocationRecords, bindingPhase, capacityDevices, withBinding, type AllocationRecord } from './reservation';
-import { fittingProfiles, nameSafe, reservedOfferingStep, shortHash, type ReservedOfferingStep } from './reserved-offering';
+import { capacityProfiles, nameSafe, reservedOfferingStep, shortHash, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineOffering, type MachineCapacity, type MachineOffering, type MachineProfile } from '../types';
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
@@ -68,13 +68,13 @@ export function suffixedName(base: string, capacity: Pick<MachineCapacity, 'name
 }
 
 /** The profile a Machine on the server names once the offering step is written: the first the offering allows that the server fits. */
-export function stepProfile(step: ReservedOfferingStep, profiles: Pick<MachineProfile, 'name' | 'spec'>[] | undefined, hardware: MachineCapacity['hardware']): string | undefined {
+export function stepProfile(step: ReservedOfferingStep, profiles: Pick<MachineProfile, 'name' | 'spec'>[] | undefined, capacity: Pick<MachineCapacity, 'hardware' | 'planned' | 'expectedProfile'> | undefined): string | undefined {
   const allowed =
     step.kind === 'ready' ? step.offering.allowedProfiles
       : step.kind === 'add-profiles' ? [...step.offering.allowedProfiles, ...step.profiles]
         : step.kind === 'create' ? step.profiles
           : [];
-  return fittingProfiles(profiles ?? [], hardware).find((name) => allowed.includes(name));
+  return capacityProfiles(capacity ?? {}, profiles ?? []).find((name) => allowed.includes(name));
 }
 
 /** A Machine already there for a reservation. */
@@ -143,7 +143,7 @@ export function machineTarget(
   if (!capacity.reservedFor || !capacity.location || capacity.machine || capacity.bindingUnknown || capacity.deleting) return undefined;
   const step = reservedOfferingStep(capacity, offerings, profiles);
   if (step.kind !== 'ready') return undefined;
-  const profile = stepProfile(step, profiles, capacity.hardware);
+  const profile = stepProfile(step, profiles, capacity);
   if (!profile) return undefined;
   return { project: capacity.reservedFor, capacity, label: capacity.label, offering: step.offering.name, profile, location: capacity.location };
 }

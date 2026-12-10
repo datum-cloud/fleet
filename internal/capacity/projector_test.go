@@ -29,7 +29,7 @@ func TestRunningHostEvidencePinsPlanIncarnationWithoutApprovalObject(t *testing.
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-one", Labels: labels}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Model: "example", Serial: "SERIAL-1", SystemUUID: "00000000-0000-4000-8000-000000000001"}}}
 	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "host-test", Namespace: device.Namespace, Generation: 1}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: "operator"}, DeviceSelector: metav1.LabelSelector{MatchLabels: labels}}}
 	plan.Spec.Content.BurnIn.Method = ops.RunningHostSSH
-	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}}}
+	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}}}
 	inputs := func(uid types.UID) custody.CapacityInputs {
 		t.Helper()
 		stored := plan.DeepCopyObject().(*ops.DeviceCommissioningPlan)
@@ -76,7 +76,7 @@ func TestACommissioningNoWorkerRanLeavesAServerPrepared(t *testing.T) {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-one", Labels: labels}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Model: "example", Serial: "SERIAL-1", SystemUUID: "00000000-0000-4000-8000-000000000001"}}}
 	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "network-boot", Namespace: device.Namespace, Generation: 1, UID: "plan-one"}, Spec: ops.DeviceCommissioningPlanSpec{Creator: ops.Creator{Username: "operator"}, DeviceSelector: metav1.LabelSelector{MatchLabels: labels}}}
 	approval := &ops.DeviceCommissioningPlanApproval{ObjectMeta: metav1.ObjectMeta{Name: custody.ApprovalName(plan), Namespace: device.Namespace}, Spec: ops.DeviceCommissioningPlanApprovalSpec{Creator: ops.Creator{Username: "approver"}}}
-	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}}}
+	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}}}
 	current, err := (&Projector{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, plan, approval).Build()}).inputs(context.Background(), capacity)
 	if err != nil || current.CurrentPlan.Plan == nil {
 		t.Fatalf("current plan: %+v, %v", current.CurrentPlan, err)
@@ -149,7 +149,7 @@ func TestARecreatedDeviceInheritsNoRegisteredCapacity(t *testing.T) {
 	}
 	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "device-old", Namespace: "default", Generation: 2,
 		Annotations: map[string]string{RegisteredDeviceUID: "old"}},
-		Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: "server"}, AllocationPolicy: "Enabled", CleaningPolicyRef: metal.LocalReference{Name: "tenant-reuse"}}}
+		Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "server"}, DeviceRef: &metal.LocalReference{Name: "server"}, AllocationPolicy: "Enabled", CleaningPolicyRef: metal.LocalReference{Name: "tenant-reuse"}}}
 	for name, test := range map[string]struct {
 		uid      string
 		replaced bool
@@ -194,7 +194,7 @@ func TestAServerWithoutAHardwareIDIsNeverOffered(t *testing.T) {
 		}
 	}
 	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-panel", Namespace: "default", Generation: 1},
-		Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: "panel"}, AllocationPolicy: "Enabled", CleaningPolicyRef: metal.LocalReference{Name: "tenant-reuse"}}}
+		Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "panel"}, DeviceRef: &metal.LocalReference{Name: "panel"}, AllocationPolicy: "Enabled", CleaningPolicyRef: metal.LocalReference{Name: "tenant-reuse"}}}
 	for name, identity := range map[string]inventory.DeviceIdentity{
 		"recorded without a hardware ID": {Model: "patch-panel", Unidentified: true, UnidentifiedReason: "the equipment has no serial"},
 		"with no serial or system UUID":  {Model: "patch-panel"},

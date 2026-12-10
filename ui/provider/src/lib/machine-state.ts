@@ -9,7 +9,7 @@
 
 import { findCondition, type Condition } from '../../../shared/conditions';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
-import { MACHINE_WORDS, REASON_WORDS, RECLAIMED_REASON, machineWordKey, reclaimedCondition as reclaimedIn, type MachineWordKey } from '../../../shared/wording';
+import { AWAITING_DELIVERY_REASON, MACHINE_WORDS, REASON_WORDS, RECLAIMED_REASON, machineWordKey, reclaimedCondition as reclaimedIn, type MachineWordKey } from '../../../shared/wording';
 import { type MachineCapacity, type MachineOffering, type MachineProfile, type OfferingAssignment } from '../types';
 import { projectRef, sameConsumer } from './capacity-state';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -25,6 +25,7 @@ export type MachineStateKind =
   | 'ReleaseUnproven'
   | 'Reclaimed'
   | 'Waiting'
+  | 'AwaitingDelivery'
   | 'OfferingNotFound'
   | 'NoGrant'
   | 'Suspended'
@@ -48,6 +49,7 @@ export const STATE_KIND_LABEL: Record<MachineStateKind, string> = {
   ReleaseUnproven: MACHINE_WORDS['release-unproven'].staff,
   Reclaimed: MACHINE_WORDS.reclaimed.staff,
   Waiting: MACHINE_WORDS.waiting.staff,
+  AwaitingDelivery: MACHINE_WORDS['awaiting-delivery'].staff,
   OfferingNotFound: 'Offering not found',
   NoGrant: 'No access grant',
   Suspended: 'Offering suspended',
@@ -349,6 +351,11 @@ export function machineState(input: MachineStateInput): MachineState {
   }
 
   const reason = accepted?.status === 'False' ? accepted.reason : bound?.status === 'False' ? bound.reason : undefined;
+  // A planned server reserved for the project is not delivered yet: a wait, never a fault.
+  if (accepted?.status === 'True' && reason === AWAITING_DELIVERY_REASON) {
+    const pool = offering?.capacityPool;
+    return result({ kind: 'AwaitingDelivery', label: MACHINE_WORDS['awaiting-delivery'].staff, attention: undefined, reason: bound?.message || REASON_WORDS[AWAITING_DELIVERY_REASON].staff!.sentence, ...(pool && { next: { text: `See servers in ${pool}`, to: 'capacity' as const, pool } }) });
+  }
   const waiting = (!!reason && WAITING_REASONS.has(reason)) || (accepted?.status === 'True' && !bound?.reason);
   if (waiting) {
     const fits = (c: MachineCapacity) => fitsAny([profile], profiles && new Map(profiles.map((p) => [p.name, p.spec])), c.hardware);

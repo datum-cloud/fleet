@@ -159,7 +159,7 @@ func (s *site) image(t *testing.T, name string) (string, string) {
 func (s *site) namespace(t *testing.T) string {
 	t.Helper()
 	name := fmt.Sprintf("boot-windows-%d", s.next.Add(1))
-	if err := s.admin.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+	if err := s.admin.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"boot.fleet.datumapis.com/window-store": "true"}}}); err != nil {
 		t.Fatal(err)
 	}
 	return name
