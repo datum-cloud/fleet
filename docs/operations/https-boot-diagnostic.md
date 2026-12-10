@@ -33,6 +33,20 @@ recorded baseline and after the power-on. The marker proves the loader ran.
 It is not cryptographically bound to the loader, so anything at the Device's
 address during the window could send it.
 
+After the marker the loader asks the boot service for a next script, as it
+does in an install. A diagnostic opens no window, so every try is answered
+404. The loader tries 40 times with 185 seconds of pauses between the
+tries, waits 10 more seconds and hands back to firmware: about 3 minutes
+15 seconds after the marker. The delivery verdict does not wait for that.
+It needs only the loader and the marker. The server stays in the loader for that
+time, so it boots whatever is next in its boot order about 3 minutes 15
+seconds later than the marker's record shows.
+
+Run a diagnostic with the boot service scaled to one replica. The delivery
+records are kept in each replica's memory, so with two replicas most runs
+end failed or unknown for a reason that says nothing about the server; see
+[the boot service](#boot-service).
+
 ### Other actors' boot settings
 
 The worker writes only boot settings it owns. If anyone changes the override

@@ -634,7 +634,10 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			t.Fatalf("a fetch that ends in the second the window opened was refused: %v", err)
 		}
 		// The times are required too; the typed client cannot leave one out.
-		for _, field := range []string{"openedAt", "fetchExpires", "reportExpires", "macs", "fence", "deviceRef"} {
+		// Nor can it leave out the scope a window was opened under: it sends
+		// an empty boot root or boot address, which the cases above cover,
+		// and a writer that sends neither field is refused as well.
+		for _, field := range []string{"openedAt", "fetchExpires", "reportExpires", "macs", "fence", "deviceRef", "bootRootSHA256", "bootAddress"} {
 			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(installWindow("00000000000000d0"))
 			if err != nil {
 				t.Fatal(err)

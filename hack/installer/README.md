@@ -73,8 +73,11 @@ download, before each resume, and before the write.
 
 In order, and before anything is written:
 
-1. Fetch `config.json` once, trusting only the baked boot root, and decode
-   it strictly. Post `started`. Every status goes out under the baked root.
+1. Fetch `config.json`, trusting only the baked boot root, and decode it
+   strictly. A fetch that got no answer, a cut one or a 503 is sent again:
+   the endpoint serves the config to the same capability from the same
+   address until the first status. Post `started`. Every status goes out
+   under the baked root.
 2. Refuse unless the config's `trustPEM` is the baked root. A config cannot
    widen what the installer or the installed OS trusts.
 3. Refuse unless DMI `product_uuid`, lowercased, equals `systemUUID`.

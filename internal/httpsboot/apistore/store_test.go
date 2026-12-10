@@ -720,6 +720,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 	freshTests(t, c)
 	guardTests(t, c)
 	lostTests(t, c)
+	sweepTests(t, c)
 
 	// The stores above run with every permission, so only the writer policy
 	// limits them. These run as the endpoint's ServiceAccount with the

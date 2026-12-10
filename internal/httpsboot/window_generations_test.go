@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -504,5 +505,79 @@ func TestWithInstallsRefusesEarlierGenerationsItCannotServe(t *testing.T) {
 	}
 	if _, err := NewServer(newer.loader, newer.loaderDigest, nil, nil, WithEarlierLoaders(nil)); err == nil {
 		t.Error("an empty earlier loader: accepted")
+	}
+}
+
+// A process that is asked for a boot file of a generation it does not hold
+// says so in its log: once for a loader it answered with its own, and once
+// for every request it refused for an installer or a burn-in image. A
+// process that holds what the window names logs nothing of the kind.
+func TestAProcessLogsEveryRequestForAGenerationItDoesNotHold(t *testing.T) {
+	s := newGenerationSite(t)
+	older, newer := generationOf(t, "older"), generationOf(t, "newer")
+	opener := s.process(t, newer, older.all())
+	behind := s.process(t, older)
+	notHeld := func(f *installFixture) []map[string]string {
+		t.Helper()
+		var events []map[string]string
+		f.events.mu.Lock()
+		defer f.events.mu.Unlock()
+		for _, line := range f.events.list {
+			var event map[string]string
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event["event"] == EventGenerationNotHeld {
+				events = append(events, event)
+			}
+		}
+		return events
+	}
+	for _, window := range []struct {
+		name    string
+		request OpenRequest
+		kind    string
+		named   string
+		initrd  string
+	}{
+		{"an install window", newer.install(opener, contractOp, "default/server-example", installMACs[0]), GenerationInstaller, newer.installer.Digest, WindowInitrd},
+		{"a burn-in window", newer.burnInWindow(opener, burnInOp, "default/server-burnin", "02:00:00:00:00:0a"), GenerationBurnInImage, newer.burnIn.Digest, WindowBurnInInitrd},
+	} {
+		key, mac := WindowKey(window.request.Operation), window.request.MACs[0]
+		if got := opener.open(window.request); got.code != http.StatusOK {
+			t.Fatalf("%s: open: %d %s", window.name, got.code, got.body)
+		}
+		before := len(notHeld(behind))
+		// A HEAD is answered with the process's own loader's size and logs
+		// nothing: nothing was served yet.
+		secret := BootSecretPath(opener.secret(window.request))
+		if got := call(behind.boot, http.MethodHead, secret, installSource, nil, false); got.code != http.StatusOK || len(notHeld(behind)) != before {
+			t.Fatalf("%s: a HEAD of the loader: %d, %d events", window.name, got.code, len(notHeld(behind))-before)
+		}
+		if got := call(behind.boot, http.MethodGet, secret, installSource, nil, false); got.code != http.StatusOK || got.body != string(older.loader) {
+			t.Fatalf("%s: the loader at a process without the window's loader: %d", window.name, got.code)
+		}
+		want := []map[string]string{{"event": EventGenerationNotHeld, "window": key, "device": window.request.Device, "source": installSource.String(),
+			"kind": GenerationLoader, "named": newer.loaderDigest, "outcome": GenerationOwnLoaderServed, "served": older.loaderDigest}}
+		capability := opener.capability(installSource, mac)
+		for _, path := range []string{NextPath(mac), WindowPath(capability, WindowKernel), WindowPath(capability, window.initrd), WindowPath(capability, WindowConfig)} {
+			if got := call(behind.boot, http.MethodGet, path, installSource, nil, false); got.code != http.StatusServiceUnavailable {
+				t.Fatalf("%s: a process without the window's image answered %d", window.name, got.code)
+			}
+			want = append(want, map[string]string{"event": EventGenerationNotHeld, "window": key, "device": window.request.Device, "source": installSource.String(),
+				"kind": window.kind, "named": window.named, "outcome": GenerationRefused})
+		}
+		if got := notHeld(behind)[before:]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: the process without the window's generation logged\n%v\nand not\n%v", window.name, got, want)
+		}
+		// The process that holds the generation serves all of it.
+		for _, path := range []string{secret, NextPath(mac), WindowPath(capability, WindowKernel), WindowPath(capability, window.initrd), WindowPath(capability, WindowConfig)} {
+			if got := call(opener.boot, http.MethodGet, path, installSource, nil, false); got.code != http.StatusOK {
+				t.Fatalf("%s: the process that holds the window's generation answered %d for a boot file", window.name, got.code)
+			}
+		}
+	}
+	if got := notHeld(opener); len(got) != 0 {
+		t.Fatalf("a process that holds every generation its windows name logged %v", got)
 	}
 }

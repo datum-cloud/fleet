@@ -336,7 +336,8 @@ func (s *staleConfig) List(ctx context.Context, selector WindowSelector) ([]Wind
 
 // Whether a config is spent (410) is read from the snapshot its take was
 // decided against. A stale read made before the take says the config is
-// free; the answer is still 410, and the config is served once.
+// free; the answer is still 410, and a config whose installer has begun is
+// not served again.
 func TestConfigGoneIsDecidedByTheTake(t *testing.T) {
 	store := &staleConfig{WindowStore: NewMemoryWindowStore()}
 	f := newInstallFixture(t, func(o *InstallOptions) { o.Store = store })
