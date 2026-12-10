@@ -187,6 +187,23 @@ spec:
                 - -health-file=/run/health/state
             periodSeconds: 10
             failureThreshold: 2
+          # A starting replica reads every boot file its image holds and
+          # checks each against its digest before it first writes the
+          # file: about 590 MB for an image of three generations. On a
+          # disk that reads 5 MB a second, slower than a cold and
+          # throttled one, that takes two minutes. The startup probe
+          # allows five, so the liveness probe, which gives a replica 30
+          # seconds, does not restart one that is still reading. It
+          # passes at the first write, and the other probes start then.
+          startupProbe:
+            exec:
+              command:
+                - /usr/local/bin/fleet-boot-https
+                - probe
+                - -live
+                - -health-file=/run/health/state
+            periodSeconds: 5
+            failureThreshold: 60
           # It is live while it keeps writing the file, whether or not it
           # can reach the API server: during an API outage it answers 503,
           # and a restart would not help.

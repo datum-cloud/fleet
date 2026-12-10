@@ -62,6 +62,10 @@ assert restricted["allowPrivilegeEscalation"] is False and restricted["readOnlyR
 assert {p["name"]: p["containerPort"] for p in endpoint["ports"]} == {"boot": 8443, "evidence": 9443}, endpoint["ports"]
 assert endpoint["readinessProbe"]["exec"]["command"] == ["/usr/local/bin/fleet-boot-https", "probe", "-health-file=/run/health/state"], "the readiness probe opens no connection, and is true only once the windows are loaded"
 assert endpoint["livenessProbe"]["exec"]["command"] == ["/usr/local/bin/fleet-boot-https", "probe", "-live", "-health-file=/run/health/state"], "the liveness probe reads the same file and does not depend on the API server"
+assert endpoint["livenessProbe"]["periodSeconds"] * endpoint["livenessProbe"]["failureThreshold"] == 30, "the liveness probe gives a running replica 30 seconds: %s" % endpoint["livenessProbe"]
+startup = endpoint.get("startupProbe") or {}
+assert startup.get("exec", {}).get("command") == endpoint["livenessProbe"]["exec"]["command"], "the startup probe waits for the first write of the health file, as the liveness probe checks it, and not for the API server: %s" % startup
+assert startup["periodSeconds"] <= 5 and startup["periodSeconds"] * startup["failureThreshold"] >= 300 and "initialDelaySeconds" not in endpoint["livenessProbe"], "a replica reading about 590 MB of boot files from a cold disk gets five minutes before the liveness probe counts, and a fast start is not held back: %s" % startup
 assert "preStop" not in yaml.safe_dump(endpoint), "the endpoint delays its own shutdown"
 volumes = {v["name"]: {k: w for k, w in v.items() if k != "name"} for v in pod["volumes"]}
 mounts = {m["mountPath"]: m["name"] for m in endpoint["volumeMounts"]}
