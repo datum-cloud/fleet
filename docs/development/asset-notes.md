@@ -70,7 +70,10 @@ write a note in another person's name.
   client sent. The validating webhook, which runs after it, refuses a create
   whose author is not the caller and any update that changes the spec. Both
   refuse a caller outside the configured provider projects, as the operation
-  creator webhook does. Both are fail-closed.
+  creator webhook does. Both are fail-closed, and both match only
+  `assetnotes`: the mutating one on create, the validating one on create and
+  update. If `fleet-registration` is down, only note writes fail.
+  `TestWebhooksMatchOnlyNotes` pins those rules.
 - On a plain cluster, `config/standalone/asset-note-author.yaml` is a
   ValidatingAdmissionPolicy. A plain cluster has no mutating webhook, so it
   refuses a create whose author is not the caller instead of correcting it.
