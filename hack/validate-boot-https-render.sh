@@ -54,7 +54,7 @@ assert "args" not in endpoint, "every setting is a variable an environment patch
 assert endpoint["env"][0] == {"name": "FLEET_BOOT_ADDRESS", "valueFrom": {"configMapKeyRef": {"name": "fleet-boot-https", "key": "boot-address"}}}, endpoint["env"][0]
 settings = [(e["name"], e.get("value", "")) for e in endpoint["env"][1:]]
 assert settings == [("FLEET_BOOT_MAX_WINDOWS", "4"), ("FLEET_BOOT_INSTALLER_DIR", "/boot/installer"), ("FLEET_BOOT_BURNIN_DIR", "/boot/burnin"), ("FLEET_BOOT_PREVIOUS_DIR", "/boot/previous"), ("FLEET_BOOT_LOADER_DIGEST", ""), ("FLEET_BOOT_INSTALLER_DIGEST", ""), ("FLEET_BOOT_BURNIN_DIGEST", ""),
-    ("FLEET_BOOT_WINDOWS_NAMESPACE", windows), ("FLEET_BOOT_FRESH_READS_PER_SECOND", "10"), ("FLEET_BOOT_FRESH_READS_BURST", "20"), ("FLEET_BOOT_PROBE_READS_PER_SECOND", "2"), ("FLEET_BOOT_PROBE_READS_BURST", "4"),
+    ("FLEET_BOOT_WINDOWS_NAMESPACE", windows), ("FLEET_BOOT_IMAGE_BUCKETS", ""), ("FLEET_BOOT_FRESH_READS_PER_SECOND", "10"), ("FLEET_BOOT_FRESH_READS_BURST", "20"), ("FLEET_BOOT_PROBE_READS_PER_SECOND", "2"), ("FLEET_BOOT_PROBE_READS_BURST", "4"),
     ("FLEET_BOOT_WORKER_READS_PER_SECOND", "10"), ("FLEET_BOOT_WORKER_READS_BURST", "20"), ("FLEET_BOOT_API_TIMEOUT", "3s"), ("FLEET_BOOT_SHUTDOWN_DELAY", "1m15s"), ("FLEET_BOOT_SHUTDOWN_TIMEOUT", "2m0s")], "the endpoint must find both images, is told no digest, keeps its windows where its Role is, and every setting is stated at its default: %s" % settings
 rendered = yaml.safe_dump(by[("Deployment", namespace, name)])
 assert not re.search(r"sha256:[0-9a-f]{64}", rendered), "the committed bundle pins no digest: the publish run stamps the image"

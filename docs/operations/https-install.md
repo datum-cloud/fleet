@@ -639,7 +639,7 @@ for the image download:
 | `image-dns-no-resolver` | The image host is a name and the boot DHCP lease carried no DNS servers, so `/etc/resolv.conf` is empty. Refused before any request | The boot network's DHCP options |
 | `image-dns-failed` | A resolver was configured and it said the name does not exist, or the lookup kept failing | Outbound DNS from the boot network |
 | `image-connect-failed` | No TCP connection to the image host or a redirect target, on any attempt | Outbound HTTPS from the boot network |
-| `image-tls-failed` | The TLS handshake failed, including a certificate the system CA bundle does not trust or that is not yet or no longer valid | The server's clock, an intercepting proxy, or the mirror's certificate |
+| `image-tls-failed` | The TLS handshake failed, including a certificate the system CA bundle does not trust or that is not yet or no longer valid. A [private image](#private-os-images) is fetched from the endpoint and trusts the boot root only | The server's clock, an intercepting proxy, or the mirror's certificate |
 | `image-redirect-refused` | A redirect to a non-https URL, or more than 5 | The image URL |
 | `image-request-failed` | The connection was made and dropped, or sent no answer headers for 60 seconds, on the last attempt | The mirror, or a middlebox on the path |
 | `image-http-status` | The mirror answered something other than 200 or 206. A 408, 429 or 5xx was retried first | The image URL |
@@ -771,7 +771,10 @@ renewing the lease for the length of an install; the installer keeps its
 first address and fails with `dhcp-lease-lost` if the lease goes. The site
 must let the boot network send DNS and outbound HTTPS to the image host and
 to every host it redirects to. See
-[installer failure codes](#installer-failure-codes).
+[installer failure codes](#installer-failure-codes). An image kept in a
+private bucket comes from the boot endpoint instead, so it needs only the
+route to the endpoint the install already uses:
+[private OS images](#private-os-images).
 
 ## The boot endpoint
 
@@ -794,6 +797,7 @@ are removed, and it refuses to start with either.
 | `-listen`, `-evidence-listen` | | The public boot listener and the evidence listener |
 | `-evidence-token-file` | | The evidence bearer token |
 | `-windows-namespace` | `FLEET_BOOT_WINDOWS_NAMESPACE` | The namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets: `fleet-boot-windows` by default |
+| `-image-buckets` | `FLEET_BOOT_IMAGE_BUCKETS` | Comma-separated Cloud Storage buckets the endpoint reads private OS images from. Empty by default, which refuses every window whose image is `gs://`. It needs an installer. See [private OS images](#private-os-images) |
 | `-fresh-reads-per-second`, `-fresh-reads-burst` | `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | The budget of API reads for requests on the boot port that prove they belong to a window: 10 a second and 20 at once by default. See [what a 503 means](#what-a-503-means) |
 | `-probe-reads-per-second`, `-probe-reads-burst` | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | The smaller budget of API reads for every other request on the boot port: 2 a second and 4 at once by default |
 | `-worker-reads-per-second`, `-worker-reads-burst` | `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | The budget of API reads for requests that carry the evidence bearer token: 10 a second and 20 at once by default. Nothing on the boot port can spend it |
@@ -1246,6 +1250,81 @@ window's status. The worker tells the window it opened from another by the
 digest of the window's boot secret, which it names when it confirms a disk
 boot or closes the window.
 
+### Private OS images
+
+An installation whose `os` download is `gs://<bucket>/<object>@sha256:<hex>`
+gets its image from the boot endpoint, never from the bucket directly. The
+endpoint reads the object with its own workload identity and streams it to
+the server that holds the window. The
+[contract](../development/https-install-contract.md#private-os-images)
+records the rules and why this design was chosen over signed URLs.
+
+What the endpoint serves, and to whom:
+
+- the window's image URL answers only the source the window is pinned to,
+  with the window's capability, after its config was taken, and until the
+  installer posts `written` or `failed`, the window closes or its report
+  expiry passes;
+- every other request for it answers 404 and reads nothing from the
+  bucket;
+- the installer verifies the image's SHA-256 against the pinned digest
+  before it writes any disk, as it does for a public image.
+
+What an environment must provide before a worker sends a `gs://` image:
+
+| What | Detail |
+| --- | --- |
+| A private bucket | Uniform bucket-level access, public access prevention enforced, no `allUsers` or `allAuthenticatedUsers` binding |
+| A Google service account for the endpoint | `roles/storage.objectViewer` on that bucket only |
+| Workload identity | The endpoint's Kubernetes service account in `fleet-boot-https` bound to that Google service account with `roles/iam.workloadIdentityUser`, and the `iam.gke.io/gcp-service-account` annotation on it. The endpoint asks the GKE metadata server for its token |
+| Egress | The endpoint Pods reach `storage.googleapis.com:443` and the metadata server |
+| `FLEET_BOOT_IMAGE_BUCKETS` | The bucket's name, patched onto the Deployment |
+| The CRDs | The `BootWindow` CRD that carries `spec.osImage` and the Metal CRD that admits a `gs://` `osReference`, applied before the endpoint rolls |
+| The images | Each object uploaded under a name of `[A-Za-z0-9._-]` segments, and the installation's digest taken from the uploaded bytes |
+
+What goes wrong, and where it shows:
+
+| Symptom | Cause |
+| --- | --- |
+| The open is refused with 400 `the endpoint reads no private image store that holds the window's image` | `FLEET_BOOT_IMAGE_BUCKETS` is empty or does not name the bucket |
+| The installer fails `image-http-status` after its retries, and the endpoint logs `image-store-failed` with a `status` | The bucket refused the read: 403 is IAM or workload identity, 404 a missing object |
+| The installer fails `image-http-status` and `image-store-failed` has no `status` | No token from the metadata server, or no route to Cloud Storage |
+| The installer fails `image-digest-mismatch` | The object is not the bytes the digest was taken from |
+| The open is refused with 500 `the window store dropped the window's OS image location` | The `BootWindow` CRD predates `spec.osImage`. The endpoint deleted the window; apply the CRD and the worker's next open succeeds |
+| The endpoint logs `image-stream-busy` | A second request for the window's image reached a replica already streaming it. The installer's resume after a cut can meet the old stream before it ends, and is answered on its next attempt |
+
+The image passes through the endpoint once per install, plus any resumes:
+up to `FLEET_BOOT_MAX_WINDOWS` images at once, one per window on each
+replica.
+
+#### A restart in the middle of an image
+
+The endpoint does not wait for image streams beyond its existing shutdown
+budget. A replica told to stop keeps serving for `FLEET_BOOT_SHUTDOWN_DELAY`
+(75 seconds), then gives requests in flight `FLEET_BOOT_SHUTDOWN_TIMEOUT`
+(2 minutes), and then cuts what is left. A stream in flight when the stop
+arrives has 3 minutes 15 seconds to finish. A whole 4.45 GB image takes
+about 45 seconds at 100 MB/s and about 4 minutes at 20 MB/s.
+
+What a cut costs the installer:
+
+1. It sees the body end early, or nothing for 60 seconds, and waits 2
+   seconds.
+2. It asks again from the byte it reached, with `Range` and `If-Range`.
+   The bundle's rolling update has another replica ready before the old
+   one stops, so the request reaches it and resumes.
+3. The cut uses one of the 8 image requests the download may make, and
+   the time spent counts against the download's 30-minute budget, which
+   does not grow.
+
+If no replica answers, as with an environment that runs one replica or
+replaces replicas all at once, each request fails at once and the pauses
+between the 8 requests are 2, 4, 8, 16, 30, 30 and 30 seconds: 2 minutes
+in all. A replacement that is not ready within about 2 minutes, and a
+replica reading its boot files from a cold disk can take up to 5, fails
+the install with `image-body-cut-*-quarter` or `image-connect-failed`. The
+worker then fails the operation and the install can be run again.
+
 ### Deploying the endpoint
 
 The bundle path `boot-https` (`config/boot-https`) is the endpoint's
@@ -1305,7 +1384,10 @@ needs the right to create a CRD, a Namespace and an admission policy.
 
 ### Redeploying the endpoint
 
-A rollout of the endpoint does not interrupt an install or a burn-in. The
+A rollout of the endpoint does not interrupt an install or a burn-in. An
+install whose [private image](#private-os-images) is being streamed may
+have that stream cut, and resumes it from another replica: see
+[a restart in the middle of an image](#a-restart-in-the-middle-of-an-image). The
 windows are objects in the cluster's API, every replica serves every open
 window, and the Deployment replaces its replicas one at a time:
 

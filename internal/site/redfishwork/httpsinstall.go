@@ -458,7 +458,7 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	}
 	imageURL, imageDigest, err := custody.ServiceInstallImage(spec)
 	if err != nil {
-		return installPlan{}, &custody.Refusal{Reason: ReasonInputs, Message: "the installation does not list one pinned https os image"}
+		return installPlan{}, &custody.Refusal{Reason: ReasonInputs, Message: "the installation does not list one pinned https or gs os image"}
 	}
 	bootMAC, err := httpsboot.CanonicalMAC(work.Snapshot.BootMACAddress)
 	if err != nil {

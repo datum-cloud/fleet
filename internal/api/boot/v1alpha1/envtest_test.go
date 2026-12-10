@@ -176,6 +176,24 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		}
 	})
 
+	t.Run("an OS image is accepted on an install window only", func(t *testing.T) {
+		window := installWindow("0000000000000a10")
+		window.Spec.OSImage = "gs://fleet-images/talos/metal-amd64.raw"
+		if err := admin.Create(ctx, window); err != nil {
+			t.Fatal(err)
+		}
+		burnIn := installWindow("0000000000000a11")
+		burnIn.Spec.Purpose, burnIn.Spec.RequireDiskBoot, burnIn.Spec.OSImage = PurposeBurnIn, false, "gs://fleet-images/os.raw"
+		if err := admin.Create(ctx, burnIn); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "a burn-in window serves no OS image") {
+			t.Fatalf("a burn-in window with an OS image: %v", err)
+		}
+		public := installWindow("0000000000000a12")
+		public.Spec.OSImage = "https://images.example/os.raw"
+		if err := admin.Create(ctx, public); !apierrors.IsInvalid(err) {
+			t.Fatalf("an https OS image: %v", err)
+		}
+	})
+
 	t.Run("a burn-in window is accepted", func(t *testing.T) {
 		window := installWindow("00000000000000b0")
 		window.Spec.Purpose, window.Spec.RequireDiskBoot = PurposeBurnIn, false
@@ -207,6 +225,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			"macs":              func(s *BootWindowSpec) { s.MACs = s.MACs[:1] },
 			"loaderDigest":      func(s *BootWindowSpec) { s.LoaderDigest = "sha256:" + hex("9", 64) },
 			"imageDigest":       func(s *BootWindowSpec) { s.ImageDigest = "sha256:" + hex("9", 64) },
+			"osImage":           func(s *BootWindowSpec) { s.OSImage = "gs://fleet-images/os.raw" },
 			"bootRootSHA256":    func(s *BootWindowSpec) { s.BootRootSHA256 = hex("9", 64) },
 			"bootAddress":       func(s *BootWindowSpec) { s.BootAddress = "192.0.2.153" },
 			"openedAt":          func(s *BootWindowSpec) { s.OpenedAt = at(1) },

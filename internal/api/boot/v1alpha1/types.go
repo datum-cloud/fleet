@@ -89,6 +89,7 @@ type BootWindowSpec struct {
 	// window serves: the installer's for an install window and the burn-in
 	// image's for a burn-in window.
 	ImageDigest string `json:"imageDigest"`
+	OSImage     string `json:"osImage,omitempty"`
 	// OpenedAt is the endpoint's clock when the window opened. FetchExpires
 	// ends fetches from the window and ReportExpires its report.
 	OpenedAt      metav1.Time `json:"openedAt"`

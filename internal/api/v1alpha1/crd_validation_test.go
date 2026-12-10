@@ -270,6 +270,8 @@ func TestMachineImageDefinitionAndSourceNeverChange(t *testing.T) {
 	}{
 		{"a definition", definition("1.2", "Available"), nil, true},
 		{"an HTTPS install definition that names only its OS image", httpsInstall(map[string]any{"osReference": "https://images.example/os.raw@" + digest}), nil, true},
+		{"an HTTPS install definition with a private OS image", httpsInstall(map[string]any{"osReference": "gs://fleet-images/os.raw@" + digest}), nil, true},
+		{"an HTTPS install definition with an OS image of another scheme", httpsInstall(map[string]any{"osReference": "s3://fleet-images/os.raw@" + digest}), nil, false},
 		{"an HTTPS install definition without an OS image", httpsInstall(map[string]any{}), nil, false},
 		{"an HTTPS install definition with an unpinned OS image", httpsInstall(map[string]any{"osReference": "https://images.example/os.raw"}), nil, false},
 		{"a published copy", source("provider-example"), nil, true},

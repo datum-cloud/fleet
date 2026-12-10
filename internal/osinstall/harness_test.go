@@ -393,6 +393,8 @@ func nvme(fsys fstest.MapFS, name, serial string, sectors int64, logical int) {
 // fixture is one install against fakes: an endpoint, an image mirror, a
 // server with two NVMe disks, and the commands the installer runs.
 type fixture struct {
+	windowImage   []byte
+	windowGets    int
 	imageGzip     bool
 	runErr        string
 	statusAnswers []int
@@ -556,6 +558,9 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 		_, _ = w.Write(body)
+	case r.Method == http.MethodGet && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowOSImage) && f.windowImage != nil:
+		f.windowGets++
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.windowImage))
 	case r.Method == http.MethodPost && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowStatusFile):
 		status, err := httpsboot.DecodeInstallerStatus(r.Body)
 		if err != nil {

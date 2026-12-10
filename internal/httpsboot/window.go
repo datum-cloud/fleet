@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -44,6 +45,7 @@ const (
 	RouteInstallKernel    = "install-kernel"
 	RouteInstallInitrd    = "install-initrd"
 	RouteInstallConfig    = "install-config"
+	RouteInstallImage     = "install-image"
 	RouteInstallStatus    = "install-status"
 	RouteReport           = "report"
 	RouteBurnInKernel     = "burnin-kernel"
@@ -218,7 +220,8 @@ type InstallOptions struct {
 	MaxWindows int
 	// Store keeps the windows. It is required: the endpoint keeps them in
 	// the API of its cluster, shared by every endpoint process.
-	Store WindowStore
+	Store  WindowStore
+	Images ImageStore
 	// Event receives window lifecycle events, never while a lock is held.
 	// They never carry a capability, a token or a config.
 	Event func(map[string]string)
@@ -279,6 +282,9 @@ type installs struct {
 	root    string
 	server  *Server
 	store   WindowStore
+
+	streamsMu sync.Mutex
+	streams   map[string]bool
 }
 
 func initrdFile(kind string) string {
@@ -769,6 +775,15 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 			storeFailed(w)
 			return
 		}
+		if opened.OSImage != opening.OSImage {
+			if err := i.store.Delete(ctx, key, opened.BootSHA256); err != nil {
+				storeFailed(w)
+				return
+			}
+			emitted.add(map[string]string{"event": "window-os-image-dropped", "window": key})
+			http.Error(w, OSImageDroppedMessage, http.StatusInternalServerError)
+			return
+		}
 		// The window is open whether or not older ones could be dropped.
 		_ = i.evict(ctx, now)
 		event := map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10),
@@ -810,6 +825,13 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		http.Error(w, "the window config trusts another root", http.StatusBadRequest)
 		return Window{}, WindowSecrets{}, false
 	}
+	var osImage string
+	if kind == WindowKindInstall && strings.HasPrefix(request.Config.Image.URL, ImageStoreScheme) {
+		if osImage = request.Config.Image.URL; i.options.Images == nil || !i.options.Images.Holds(osImage) {
+			http.Error(w, "the endpoint reads no private image store that holds the window's image", http.StatusBadRequest)
+			return Window{}, WindowSecrets{}, false
+		}
+	}
 	image := i.image(kind, wanted)
 	switch _, loader := i.server.loaders[request.LoaderDigest]; {
 	case !loader:
@@ -846,7 +868,7 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		return Window{}, WindowSecrets{}, false
 	}
 	opening := Window{Key: key, Device: request.Device, Operation: request.Operation, Fence: request.Fence, Kind: kind, MACs: slices.Clone(request.MACs),
-		LoaderDigest: request.LoaderDigest, ImageDigest: image.Digest, RootSHA256: i.root, BootAddress: i.options.BootAddress, FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
+		LoaderDigest: request.LoaderDigest, ImageDigest: image.Digest, OSImage: osImage, RootSHA256: i.root, BootAddress: i.options.BootAddress, FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
 		BootSHA256: SecretSHA256(boot), CapabilitySHA256: SecretSHA256(capability), TokenSHA256: SecretSHA256(request.reportToken())}
 	if kind == WindowKindBurnIn {
 		opening.BurnIn = &BurnInStatus{}
@@ -933,6 +955,8 @@ func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.
 		switch {
 		case file == WindowStatusFile && r.Method == http.MethodPost:
 			return i.installerStatus(w, r, arrived, from, capability)
+		case file == WindowOSImage && r.Method == http.MethodGet:
+			return i.osImage(ctx, arrived, w, r, from, capability)
 		case file != WindowStatusFile && r.Method == http.MethodGet:
 			return i.file(ctx, arrived, w, from, capability, file)
 		}
@@ -1314,6 +1338,96 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 }
 
 func terminal(state string) bool { return state == InstallerWritten || state == InstallerFailed }
+
+func (i *installs) startStream(key string) bool {
+	i.streamsMu.Lock()
+	defer i.streamsMu.Unlock()
+	if i.streams[key] {
+		return false
+	}
+	if i.streams == nil {
+		i.streams = map[string]bool{}
+	}
+	i.streams[key] = true
+	return true
+}
+
+func (i *installs) endStream(key string) {
+	i.streamsMu.Lock()
+	defer i.streamsMu.Unlock()
+	delete(i.streams, key)
+}
+
+func imageOpen(w Window, now time.Time) bool {
+	return w.Kind == WindowKindInstall && w.OSImage != "" && w.ReportOpen(now) && w.ConfigTaken && !terminal(w.Installer.State) && !w.Reported()
+}
+
+func (i *installs) osImage(ctx context.Context, arrived time.Time, w http.ResponseWriter, r *http.Request, from netip.Addr, capability string) (Delivery, bool) {
+	now := i.server.now()
+	if err := i.sweep(ctx, now); err != nil {
+		return bootStoreFailed(w, from)
+	}
+	found, _, ok, err := i.byCapabilityFrom(ctx, arrived, capability, from)
+	if err != nil {
+		return bootStoreFailed(w, from)
+	}
+	if ok && !imageOpen(found, now) {
+		fresh, err := i.store.Fresh(ctx, found.Key, arrived)
+		switch {
+		case errors.Is(err, ErrStoreNotFound):
+			return Delivery{}, false
+		case err != nil:
+			return bootStoreFailed(w, from)
+		}
+		ok = fresh.BootSHA256 == found.BootSHA256 && fresh.PinnedTo(from)
+		found = fresh
+	}
+	if !ok || !imageOpen(found, now) {
+		return Delivery{}, false
+	}
+	ctx = verifiedReads(ctx)
+	if !i.startStream(found.Key) {
+		i.options.Event(map[string]string{"event": "image-stream-busy", "window": found.Key})
+		w.Header().Set("Connection", "close")
+		http.Error(w, "this endpoint process already streams the window's image", http.StatusServiceUnavailable)
+		return Delivery{Route: RouteInstallImage, Source: from.String()}, true
+	}
+	defer i.endStream(found.Key)
+	if i.options.Images == nil || !i.options.Images.Holds(found.OSImage) {
+		w.Header().Set("Connection", "close")
+		http.Error(w, "this endpoint process reads no private image store that holds the window's image", http.StatusServiceUnavailable)
+		return Delivery{Route: RouteInstallImage, Source: from.String()}, true
+	}
+	response, err := i.options.Images.Get(ctx, found.OSImage, r.Header)
+	if err != nil {
+		i.options.Event(map[string]string{"event": "image-store-failed", "window": found.Key})
+		w.Header().Set("Connection", "close")
+		http.Error(w, "the private image store did not answer", http.StatusBadGateway)
+		return Delivery{Route: RouteInstallImage, Source: from.String()}, true
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK, http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
+	default:
+		i.options.Event(map[string]string{"event": "image-store-failed", "window": found.Key, "status": strconv.Itoa(response.StatusCode)})
+		w.Header().Set("Connection", "close")
+		http.Error(w, "the private image store refused the image", http.StatusBadGateway)
+		return Delivery{Route: RouteInstallImage, Source: from.String()}, true
+	}
+	for _, name := range []string{"Content-Length", "Content-Range", "ETag", "Last-Modified", "Accept-Ranges"} {
+		if value := response.Header.Get(name); value != "" {
+			w.Header().Set(name, value)
+		}
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	controller := http.NewResponseController(w)
+	controller.SetReadDeadline(time.Now().Add(imageWriteTimeout))
+	controller.SetWriteDeadline(time.Now().Add(imageWriteTimeout))
+	w.WriteHeader(response.StatusCode)
+	n, err := io.Copy(w, response.Body)
+	complete := err == nil && (response.ContentLength < 0 || n == response.ContentLength)
+	return Delivery{Route: RouteInstallImage, Source: from.String(), Bytes: n, Complete: complete}, true
+}
 
 // statusAnswer is the answer to one posted status: 204 when it was taken,
 // or a refusal and its message.

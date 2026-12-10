@@ -67,6 +67,7 @@ type Window struct {
 	// for: the installer's for an install window and the burn-in image's for
 	// a burn-in window.
 	ImageDigest string
+	OSImage     string
 	// RootSHA256 and BootAddress are the scope the window was opened under:
 	// the fingerprint of the boot root and the boot address of the process
 	// that opened it, which every loader that process holds was built for.

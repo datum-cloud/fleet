@@ -59,7 +59,10 @@ const (
 	WindowConfig = "config.json"
 	// WindowStatusFile takes the installer's POSTed InstallerStatus.
 	WindowStatusFile = "status"
+	WindowOSImage    = "os.raw"
 )
+
+const ImageStoreScheme = "gs://"
 
 // Evidence-port routes, behind the evidence bearer token.
 const (
@@ -158,6 +161,8 @@ const TargetDiskPrefix = "serial:"
 
 var (
 	hex64       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	storeBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$`)
+	storeObject = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	hex16       = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	sha256Value = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	diskSerial  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$`)
@@ -467,17 +472,45 @@ func ParseTargetDisk(value string) (string, error) {
 	return serial, nil
 }
 
-// ParseOSImage splits an os download reference, https://<host>/<path>@sha256:<hex>,
+// ParseOSImage splits an os download reference, https://<host>/<path>@sha256:<hex>
+// or gs://<bucket>/<object>@sha256:<hex>,
 // into the image URL and its digest.
 func ParseOSImage(reference string) (imageURL, digest string, err error) {
 	imageURL, hexDigest, ok := strings.Cut(reference, "@sha256:")
 	if !ok || !hex64.MatchString(hexDigest) {
 		return "", "", errors.New("httpsboot: the os image reference does not end in @sha256:<hex>")
 	}
-	if err := validImageURL(imageURL); err != nil {
+	if err := validImageSource(imageURL, false); err != nil {
 		return "", "", err
 	}
 	return imageURL, "sha256:" + hexDigest, nil
+}
+
+func ParseStoreImage(location string) (bucket, object string, ok bool) {
+	rest, found := strings.CutPrefix(location, ImageStoreScheme)
+	if !found {
+		return "", "", false
+	}
+	bucket, object, found = strings.Cut(rest, "/")
+	if !found || !storeBucket.MatchString(bucket) || len(object) > 1024 || !storeObject.MatchString(object) {
+		return "", "", false
+	}
+	for segment := range strings.SplitSeq(object, "/") {
+		if segment == "." || segment == ".." {
+			return "", "", false
+		}
+	}
+	return bucket, object, true
+}
+
+func validImageSource(raw string, served bool) error {
+	if !served && strings.HasPrefix(raw, ImageStoreScheme) {
+		if _, _, ok := ParseStoreImage(raw); !ok {
+			return errors.New("httpsboot: the os image location must be gs://<bucket>/<object> with a bucket of [a-z0-9._-]{3,63} and an object of slash-separated [A-Za-z0-9._-] segments")
+		}
+		return nil
+	}
+	return validImageURL(raw)
 }
 
 // plainHTTPS reports whether raw starts with a lowercase https:// scheme and
@@ -589,7 +622,7 @@ func ParseWindowPath(path string) (capability, file string, ok bool) {
 		return "", "", false
 	}
 	switch file {
-	case WindowKernel, WindowInitrd, WindowBurnInInitrd, WindowConfig, WindowStatusFile:
+	case WindowKernel, WindowInitrd, WindowBurnInInitrd, WindowConfig, WindowStatusFile, WindowOSImage:
 		return capability, file, true
 	}
 	return "", "", false
@@ -630,6 +663,10 @@ func endpointURL(addr netip.Addr, path string) string {
 // StatusURL is the installer's status URL.
 func StatusURL(addr netip.Addr, capability string) string {
 	return endpointURL(addr, WindowPath(capability, WindowStatusFile))
+}
+
+func WindowImageURL(addr netip.Addr, capability string) string {
+	return endpointURL(addr, WindowPath(capability, WindowOSImage))
 }
 
 // ReportURL is the installed OS's report URL.
@@ -907,7 +944,7 @@ func (c InstallConfig) validate(served bool) error {
 			return err
 		}
 	}
-	if err := validImageURL(c.Image.URL); err != nil {
+	if err := validImageSource(c.Image.URL, served); err != nil {
 		return err
 	}
 	report, err := url.Parse(c.Report.URL)
@@ -1013,9 +1050,13 @@ func (c InstallConfig) ValidateRendered() error {
 }
 
 // WithStatus returns the config the endpoint serves: c with the status URL
-// for the window's capability.
+// for the window's capability, and an image kept in a private store
+// replaced by the window's image URL on the endpoint.
 func (c InstallConfig) WithStatus(addr netip.Addr, capability string) InstallConfig {
 	c.Status = &StatusConfig{URL: StatusURL(addr, capability)}
+	if strings.HasPrefix(c.Image.URL, ImageStoreScheme) {
+		c.Image.URL = WindowImageURL(addr, capability)
+	}
 	return c
 }
 
