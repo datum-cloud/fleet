@@ -140,8 +140,12 @@ the variable:
 | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion of the installer's digest |
 | `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion of the burn-in image's digest |
 | `FLEET_BOOT_WINDOWS_NAMESPACE` | `fleet-boot-windows` | The namespace that holds the windows and their Secrets. Change it together with the Namespace, the Role and the RoleBinding |
-| `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | `10`, `20` | The budget of API reads a refusal about a window the replica holds may rest on |
-| `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | `2`, `4` | The smaller budget of API reads made for a key, secret or MAC that matches no window the replica holds |
+| `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | `10`, `20` | The budget of API reads for requests on the boot port that present a window's boot secret or capability, or name a MAC from the address the window is pinned to |
+| `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | `2`, `4` | The smaller budget of API reads for every other request on the boot port |
+| `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | `10`, `20` | The budget of API reads for requests that carry the evidence bearer token |
+| `FLEET_BOOT_API_TIMEOUT` | `3s` | How long one request to the cluster's API may take before the endpoint answers 503 |
+| `FLEET_BOOT_SHUTDOWN_DELAY` | `1m15s` | How long a stopping replica, already unready, keeps accepting and serving. At least the time the load balancer takes to stop sending to it |
+| `FLEET_BOOT_SHUTDOWN_TIMEOUT` | `2m0s` | How long the requests in flight then get. `terminationGracePeriodSeconds`, 210 in the bundle, must be the two together plus at least 15 seconds |
 
 An empty value is the same as an unset variable. A malformed value stops the
 endpoint at start with the variable's name in the error. The endpoint
@@ -152,12 +156,14 @@ The endpoint keeps its windows as objects in the API of the cluster it runs
 in, so a rollout does not interrupt an install or a burn-in. The Deployment
 runs two replicas and replaces them one at a time, each ready only once it
 has loaded the windows, and a PodDisruptionBudget keeps one serving through
-a node drain. A stopping replica waits for no window: the grace period is 60
-seconds. A replica that is unsure of an answer gives 503, which every caller
-retries. See
-[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint),
-which also has the one step to take when moving from an endpoint that kept
-its windows in memory.
+a node drain. A stopping replica waits for no window: it turns unready,
+serves for 75 more seconds while the load balancer stops sending to it, and
+gives the requests in flight 2 minutes. A replica that is unsure of an
+answer gives 503, which every caller retries. A rollout that changes the
+installer or the burn-in image fails the operations that have not been
+served their config by its end, and no other rollout fails any. See
+[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint)
+and [what the environment changes with this version](../docs/operations/https-install.md#what-the-environment-changes-with-this-version).
 
 `config/components/boot-windows` is the Kustomize component the root
 includes. It holds the `BootWindow` CRD, the `fleet-boot-windows` Namespace,

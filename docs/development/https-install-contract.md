@@ -547,13 +547,16 @@ The smallest safe option was taken each time.
 4. **Close is `POST /evidence/v1/windows/<key>/close`**, as the media
    service's is, and succeeds for a closed or unknown window.
 5. **Window refusals map to three errors.** 409 is `ErrWindowConflict`
-   (another window for the key, the Device or one of the MACs; installer
-   digest mismatch; no room), 401 and 403 are `ErrWindowDenied`, and 400 is
-   `ErrWindowInvalid`. Each means no window state changed. A later endpoint
-   marks the installer digest mismatch with the header `Fleet-Refusal:
-   other-installer`, which a later client maps to `ErrInstallerImage`; a
-   client from before the header still reads the 409 as
-   `ErrWindowConflict`.
+   (another window for the key, the Device or one of the MACs; no room),
+   401 and 403 are `ErrWindowDenied`, and 400 is `ErrWindowInvalid`. Each
+   means no window state changed. An open for another installer than the
+   answering process serves is not one of them: it is answered 503 with
+   the header `Fleet-Refusal: other-installer` on a connection the endpoint
+   closes, which the client maps to both `ErrEndpointUnavailable` and
+   `ErrInstallerImage`. Another process may serve that installer, so the
+   worker sends the open again, and reads the refusal as final only when
+   every answer for 45 seconds names it. The repeat of an open is looked up
+   before the image is checked, and any process answers it.
 6. **`WindowStatus` also names its `operation` and `fence`,** so a worker that
    finds a window can tell whether it is its own, the `source` the window
    is pinned to, and `bootSecretSHA256`, the digest of the window's boot

@@ -774,11 +774,19 @@ endpoint. The tests run the endpoint binary's own listeners as two processes
 over one API server: the process that opened a window stops, before or after
 the loader fetch, and the other serves the rest of the install; a process
 started while the API server is away answers 503 and serves once it is back.
+A replica told to stop serves a window while it is unready; a kernel
+download it cuts is fetched again by the rendered script from the other
+replica; an open is repeated and made across two replicas with different
+installers. The site worker sends every call the endpoint could not answer
+again, and the handlers are tested with writes whose answers are lost, an
+API server that does not answer and a cache that is behind.
 
 Not established: the lab acceptance suites have not run since the change,
 including their new phase that restarts the endpoint mid-install, and no
-rollout has been observed on hardware. A rollout that changes the boot image
-still fails an operation whose server has not fetched the old image yet. See
+rollout has been observed on hardware or behind a real load balancer. A
+rollout that changes the installer or the burn-in image still fails every
+operation that was not served its config before the last replica with the
+old image stopped; a rollout that changes neither fails none. See
 [redeploying the endpoint](../operations/https-install.md#redeploying-the-endpoint).
 
 ## Build, test, and run

@@ -334,8 +334,9 @@ root and the System. It has sent no write:
 - the boot endpoint refuses the window (`MediaWindowRefused`). Its 409
   covers a live window that already holds the Device or one of its boot
   MACs and an endpoint with no room, and its 501 an endpoint with installs
-  off. A 409 for an installer it does not serve is named on its own: `the
-  boot endpoint serves another installer than this site's build expects`. A running server with no root
+  off. An installer that no endpoint process served for the 45 seconds the
+  worker asked is named on its own: `the boot endpoint serves another
+  installer than this site's build expects`. A running server with no root
   enrolled has by then been sent no enrollment and no reset;
 - the operation's deadline passed before any site process began it
   (`Stale`). The site records in the cluster that it began an install
@@ -687,16 +688,19 @@ are removed, and it refuses to start with either.
 | `-listen`, `-evidence-listen` | | The public boot listener and the evidence listener |
 | `-evidence-token-file` | | The evidence bearer token |
 | `-windows-namespace` | `FLEET_BOOT_WINDOWS_NAMESPACE` | The namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets: `fleet-boot-windows` by default |
-| `-fresh-reads-per-second`, `-fresh-reads-burst` | `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | The budget of API reads that a refusal about a window this process holds may rest on: 10 a second and 20 at once by default |
-| `-probe-reads-per-second`, `-probe-reads-burst` | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | The smaller budget of API reads made for a key, a secret or a MAC that matches no window this process holds: 2 a second and 4 at once by default. See [what a 503 means](#what-a-503-means) |
+| `-fresh-reads-per-second`, `-fresh-reads-burst` | `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | The budget of API reads for requests on the boot port that prove they belong to a window: 10 a second and 20 at once by default. See [what a 503 means](#what-a-503-means) |
+| `-probe-reads-per-second`, `-probe-reads-burst` | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | The smaller budget of API reads for every other request on the boot port: 2 a second and 4 at once by default |
+| `-worker-reads-per-second`, `-worker-reads-burst` | `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | The budget of API reads for requests that carry the evidence bearer token: 10 a second and 20 at once by default. Nothing on the boot port can spend it |
+| `-api-timeout` | `FLEET_BOOT_API_TIMEOUT` | How long one request to the cluster's API may take before the endpoint gives it up and answers 503: 3 seconds by default, at most 30 |
 | `-health-file`, `-health-interval` | | The endpoint's health, for the readiness and liveness probes |
-| `-shutdown-delay` | | How long a stopping endpoint keeps accepting connections after it turned unready, 5 seconds by default |
-| `-shutdown-timeout` | | How long the requests in flight then get to finish, 30 seconds by default. The Pod's termination grace period must cover both |
+| `-shutdown-delay` | `FLEET_BOOT_SHUTDOWN_DELAY` | How long a stopping endpoint, already unready, keeps accepting and serving requests: 75 seconds by default, at most 10 minutes |
+| `-shutdown-timeout` | `FLEET_BOOT_SHUTDOWN_TIMEOUT` | How long the requests in flight then get to finish: 2 minutes by default, at most 20. The Pod's termination grace period must cover both; see [redeploying the endpoint](#redeploying-the-endpoint) |
 
 Each variable is the default of its flag. An unset or empty variable leaves
 the flag's own default, and a flag on the command line wins over its
 variable. A malformed value refuses the start and names what set it, such as
-`FLEET_BOOT_MAX_WINDOWS must be 1 to 64`. A directory named by a variable
+`FLEET_BOOT_MAX_WINDOWS must be 1 to 64`. A duration is written as Go
+writes one, such as `90s` or `1m15s`. A directory named by a variable
 counts as named: it must be absolute and hold its image, and a start it
 stops says which setting named it, such as `FLEET_BOOT_INSTALLER_DIR names
 /boot/installer: httpsboot: the installer SHA256SUMS is unreadable`.
@@ -741,8 +745,14 @@ What protects an install, now that no address is configured:
   endpoint's `window-pinned` event and the result's `firstBoot.from`.
 - **The MAC list and the capability.** The next script is served only to
   the pinned source, for a MAC the window names. It carries a 256-bit
-  capability, and the kernel, the initrd, the single-use config and the
-  installer status need it.
+  capability, and the kernel, the initrd, the config and the installer
+  status need it.
+- **The config's holder.** The config carries the report token. It is
+  served only to a request that presents the capability from the pinned
+  address. That holder is served it again until the installer posts its
+  first status, so an answer lost on the way costs one more fetch and not
+  the install. From the first status on the config answers 410 and its
+  plaintext is dropped.
 - **The report token.** The first-boot report must carry the token the
   config delivered, compared in constant time.
 - **The installer's system-UUID check.** The installer writes nothing unless
@@ -799,10 +809,17 @@ The endpoint has no other store. Its unit tests and the worker's use a store
 in memory with the same rules; the binary does not.
 
 Tested: the store against an API server, with the suite the in-memory store
-passes, and an install driven through two running endpoint processes with
-their real listeners, where the process that opened the window stops before
-or after the loader fetch and the other serves the rest. Not run: the lab
-acceptance suites since this change, and a rollout on real hardware.
+passes, and installs driven through two running endpoint processes with
+their real listeners. The process that opened the window stops before or
+after the loader fetch and the other serves the rest. A replica that is
+told to stop serves a window while it is unready. A kernel download cut by
+a stopping replica is fetched again by the rendered script from the other
+one. An open is repeated and made across two replicas with different
+installers. Writes whose answers are lost, an API server that does not
+answer, and a process whose cache is behind are each tested against the
+handlers. Not run: the lab acceptance suites since this change, a rollout
+on real hardware, and a rollout behind a real load balancer, so the 75
+second delay is a default and not a measurement.
 
 #### Namespaces and access
 
@@ -872,7 +889,7 @@ refuses a change that takes back what the table calls settled.
 | `secretWritten` | Set by the write that ends the open, after the window was admitted and its Secret written. Once set it stays set. A window without it serves nothing |
 | `source` | The address the window is pinned to. Once set it cannot change |
 | `served` | Which of the loader, script, kernel, initrd and config were delivered completely. A flag that is set stays set |
-| `configTaken` | The config was handed out, which happens once. Once set it stays set |
+| `configTaken` | The config was handed out to the window's pinned source. Once set it stays set. The same source is served it again until `installer` or `burnIn` shows a first status |
 | `installer` | The last state the installer posted (`Started`, `Written` or `Failed`), its code and the bootstrap digest it wrote. Absent until the installer posts, and never removed. `Written` and `Failed` are final: a status that holds one cannot change |
 | `burnIn` | The burn-in state and code, when the run started, the last heartbeat, and the accepted verdict with its arrival time and source. The state goes from `Started` to `Running` to `Failed` and never back, `Failed` keeps its code, and the run start, the verdict, its arrival time and its source cannot change once set |
 | `reportPhase` | Set only on a window that requires a disk boot: `AwaitingDiskBoot`, then `DiskBootObserved` once the worker confirmed the disk boot. It never goes backwards |
@@ -918,8 +935,9 @@ late drop or delete meant for the earlier window does not touch the new
 one.
 
 A value is removed from the Secret when the endpoint drops it: the config
-once it is served, the boot secret and the config when the fetch ends, and
-everything when the window closes or expires. The Secret itself stays,
+once the installer or the burn-in image has posted its first status, the
+boot secret and the config when the fetch ends, and everything when the
+window closes or expires. The Secret itself stays,
 empty after its last value, until its window is deleted. A drop of what is
 already gone makes no request.
 
@@ -946,9 +964,24 @@ request and may be a moment behind another process's write.
 
 - Every change is a write that names the version of the window it was
   decided from. The API server refuses it when the window has changed, and
-  the process then reads the window from the API server and decides again.
-  It gives up after eight lost writes, or when the request ends, and
-  answers 503 having changed nothing.
+  the process then reads the window again and decides again. After eight
+  lost writes it decides from a read of the API server made after the
+  request arrived, and gives up after eight more, or when the request
+  ends. It then answers 503 having changed nothing.
+- Every request the endpoint makes of the API server is given up after
+  `-api-timeout`, 3 seconds by default, and the route then answers 503. The
+  watches are not bounded by it. So an API server that accepts a connection
+  and does not answer costs a request 3 seconds, well inside the 60 second
+  write timeout of the worker's routes and the time the script and the
+  installer allow one try.
+- A write whose answer is lost may have landed. The endpoint does not
+  guess. The config's take is decided again from a read made after the
+  failure, so a take that landed is served to its holder. The write that
+  ends an open is checked the same way: when the read shows this open's
+  window finished and its Secret in place, the open is answered with the
+  window. When the read fails too, the open is answered 503 and nothing is
+  removed: the repeat of the open is answered with the window if it
+  finished, and the 30 second rule below removes it if it did not.
 - A process never reads behind its own writes, and waits for nothing to be
   so. It keeps the API server's answer to each of its writes and direct
   reads beside its cache, and answers from that until the cache shows the
@@ -970,14 +1003,35 @@ request and may be a moment behind another process's write.
   recent it is. Requests that arrive together share a read: one read runs
   at a time, and a request that arrives while it runs waits for the next
   one, which every request waiting then shares.
-- A process starts at most 10 such reads a second, and 20 at once after a
-  pause, so requests for keys that do not exist cannot load the API
-  server. A request that would need a read past that bound is answered
-  503, never 404. So is one whose read fails.
+- The reads are bounded, so requests for keys that do not exist cannot
+  load the API server, and they are bounded apart, so nobody can use up
+  the reads someone else needs. There are three budgets:
+
+  | Budget | Who draws on it | Default |
+  | --- | --- | --- |
+  | Worker | A request that carries the evidence bearer token | 10 a second, 20 at once |
+  | Window | A request on the boot port that presents the boot secret or the capability of a window, or that names a MAC from the address the window is pinned to | 10 a second, 20 at once |
+  | Guess | Every other request on the boot port | 2 a second, 4 at once |
+
+  What puts a request in the window budget is something a stranger cannot
+  produce: a 256-bit secret, or the address a window is already pinned to.
+  A MAC is not such a thing. A request that names a held window's MAC from
+  any other address is a guess, and so is one for a window key. The
+  process decides this from the windows it holds, so a script request from
+  the pinned address that reaches a process which has not yet heard of the
+  pin is a guess too: it is answered 503 when the guesses are spent, and
+  the loader asks again.
+- A request that would need a read past its budget is answered 503, never
+  404. So is one whose read fails or times out.
 - Only refusals pay for a read. A request the process can serve from what
   it holds costs none, and what it serves may be a moment old: the status
   the worker reads, or a file served to the pinned source just after
-  another process closed the window.
+  another process closed the window. The worker allows for this where it
+  matters: the read that checks a close it just made is repeated before
+  the install is failed for a window that still reads as open.
+- The record of a file that was delivered is written after the answer, over
+  the window the request was answered from, and over a fresh read when
+  that write loses.
 - Before the store answers for a window whose Secret the cache does not
   show, it reads that Secret, and answers 503 when the read fails. One
   such read answers for a second. A Secret only ever loses values, and a
@@ -1023,15 +1077,18 @@ request and may be a moment behind another process's write.
   value this version does not know, is left out of every lookup and logged
   once. It is answered 503 when asked for by its key, and it still holds
   its Device, its MACs and a slot. The other windows are not affected.
-- Whether a config is already spent (410) is decided by the write that
-  takes it, or by a read made after the request arrived, never by a read
-  made before either.
+- Whether a config is spent (410) is decided by the write that takes it,
+  or by a read made after the request arrived, never by a read made before
+  either. It is spent once the installer or the burn-in image has posted a
+  status. Until then the holder of the capability at the pinned address is
+  served it again.
 
 A window records the digest of the boot image it was opened for. A process
 that serves another image answers 503 for that window's next script,
 kernel, initrd and config, so a server never boots an installer its window
-does not name. It still serves the window's loader and takes its statuses
-and its report, which do not depend on the image. See
+does not name. It still serves the window's loader, answers the repeat of
+its open, and takes its statuses, its confirmation, its report and its
+close, which do not depend on the image. See
 [a rollout to another image](#a-rollout-to-another-image).
 
 The kind records no endpoint instance, and the endpoint reports none in a
@@ -1078,10 +1135,14 @@ environment supplies the rest:
 | ConfigMap `fleet-boot-https`, key `boot-address` | The IPv4 address firmware is armed with |
 | Secret `fleet-boot-https-serving`, keys `tls.crt` and `tls.key` | A leaf for the boot address that chains to the boot root the image was built with |
 | Secret `fleet-boot-https-evidence-token`, key `token` | The bearer token site workers present |
-| A load balancer in front of port `boot` | It must keep the client address; see above |
+| A load balancer in front of port `boot` | It must keep the client address, see above, and spread new connections over the ready replicas |
 | A Service that sends only to ready Pods | The default. See [redeploying the endpoint](#redeploying-the-endpoint) |
+| At least two nodes the endpoint can be scheduled on | With one, both replicas share it and a node drain or loss stops the endpoint |
 | NetworkPolicy, the certificate's issuer, node placement | The environment's choices. A NetworkPolicy must let the endpoint reach the cluster's API server |
-| Patches to the replica count or to a `FLEET_BOOT_` variable such as `FLEET_BOOT_MAX_WINDOWS` | Only if the environment needs them |
+| Patches to a `FLEET_BOOT_` variable such as `FLEET_BOOT_MAX_WINDOWS` | Only if the environment needs them |
+
+[What the environment changes with this version](#what-the-environment-changes-with-this-version)
+lists what an environment that already runs the endpoint must do.
 
 The Pod does not start until the ConfigMap and both Secrets exist. The
 bundle also carries what the endpoint needs to keep its windows in the
@@ -1105,21 +1166,46 @@ window, and the Deployment replaces its replicas one at a time:
 | A readiness probe that passes only once the replica has loaded every window | A replica takes no traffic before it can answer for the open windows |
 | `minReadySeconds: 10` | The Service has started sending to the new replica before the next old one goes |
 | A PodDisruptionBudget with `minAvailable: 1` | A node drain evicts one replica at a time |
-| `terminationGracePeriodSeconds: 60` | A stopping replica's 5 second delay and 30 seconds for requests in flight, with a margin |
+| `terminationGracePeriodSeconds: 210` | A stopping replica's 75 second delay and 2 minutes for requests in flight, with 15 seconds to spare |
 
-A replica that is told to stop waits for no window. It turns unready, keeps
-accepting connections for 5 seconds so that the Service stops sending to it
-first, lets the requests in flight finish for up to 30 seconds, and exits.
+A replica that is told to stop waits for no window. It does three things in
+order:
+
+1. It turns unready at once, so the Service and the load balancer start
+   taking it out.
+2. It keeps accepting connections and serving every request for
+   `-shutdown-delay`, 75 seconds by default. A load balancer that sends to
+   Pods directly goes on opening connections to a Pod for some time after
+   the Pod turned unready, and a connection refused in that time is a
+   server's request that failed. Serving them is safe, because the windows
+   are in the API and a stopping replica answers for them as any other
+   does. Set the delay to at least the time the load balancer in front of
+   the boot port takes to stop sending to a Pod that turned unready.
+3. It stops accepting, lets the requests in flight finish for up to
+   `-shutdown-timeout`, 2 minutes by default, and exits. Most requests end
+   in well under a second. The time is for a kernel or an initrd that is
+   being downloaded.
+
 It logs:
 
 ```json
-{"event":"stopping","delay":"5s"}
+{"event":"stopping","delay":"1m15s","timeout":"2m0s"}
 ```
 
-and `requests-cut` if a request was still in flight after the 30 seconds. A
-kernel or initrd download that is cut is fetched again by the loader, from
-the other replica. A replica logs `windows-loaded` when it has loaded the
-windows and turns ready.
+and `requests-cut` if a request was still in flight after the timeout. A
+kernel or initrd download that is cut is fetched again by the script, on a
+new connection that reaches the other replica.
+
+`terminationGracePeriodSeconds` must be more than the two together, or the
+kubelet kills the replica in the middle of step 3. The bundle sets 210 for
+75 and 120. An environment that changes either variable patches the grace
+period to their sum plus at least 15 seconds;
+`hack/validate-boot-https-render.sh` refuses a render where it is not. A
+rollout takes at least the delay for each replica, so about three minutes
+for the two.
+
+A replica logs `windows-loaded` when it has loaded the windows and turns
+ready.
 
 The liveness probe checks only that the process still writes its health
 file. It does not depend on the API server: when the API server is away the
@@ -1131,53 +1217,82 @@ A replica answers 503 when it cannot be sure of the answer. It never answers
 404 or 410, and never serves a window, from state it knows may be behind.
 The cases:
 
-- it has not loaded the windows yet, or the API server does not answer;
+- it has not loaded the windows yet, or the API server does not answer
+  within `-api-timeout`;
 - it would refuse the request, and the read of the API that a refusal must
-  rest on failed or was over its budget. A refusal about a window the
-  replica holds draws on one budget, and a request that names a key, a
-  secret or a MAC matching no window the replica holds draws on a smaller
-  one, so a source that guesses cannot use up the reads an install needs;
-- the window names another boot image than this replica serves.
+  rest on failed or was over its budget. The budgets are in
+  [several processes](#several-processes): the worker's requests, the
+  requests that prove they belong to a window, and everything else each
+  have their own, so a source that guesses cannot use up the reads an
+  install or the worker needs;
+- a write's answer was lost and the read that would show whether it landed
+  failed too;
+- the window names another boot image than this replica serves, or the
+  worker asks this replica to open a window for another image than it
+  serves. The second carries the header `Fleet-Refusal` and closes the
+  connection, so the worker's next try is balanced again.
 
-Everything that talks to the endpoint asks again after a 503 or a refused
-connection:
+Everything that talks to the endpoint asks again after a 503 or a
+connection that was refused, reset or timed out:
 
 | Caller | Retries |
 | --- | --- |
-| Firmware's loader, for the next script | Three tries, about 8 seconds |
-| The next script, for the kernel and the initrd | Six tries each, about 30 seconds |
-| The installer and the burn-in image, for their config and their statuses | Several tries with a pause, then the documented failure code |
+| Firmware's loader, for the next script | Three tries, 10 seconds each at most, with pauses of 3 and 5 seconds |
+| The next script, for the kernel and the initrd | Six tries for each file in one run of the script, with pauses of 2, 4, 8, 8 and 8 seconds: 30 seconds of pauses, plus the time each try takes, at most 2 minutes for the kernel and 15 for the initrd. A script that gives up exits, and the loader fetches and runs the script again, up to its three tries. So a file is tried up to 18 times with up to 98 seconds of pauses, before the loader gives up |
+| The installer and the burn-in image, for their config | Ten tries, 3 seconds apart, also when the answer was cut part way. Then the documented failure code |
+| The installer and the burn-in image, for their statuses | Several tries with a pause, then the documented failure code |
 | The installed system's first-boot report | Until the report window ends. A report that arrives before the worker confirmed the disk boot is answered 425, or 503 when the replica is unsure, and both are retried |
-| The site worker | 45 seconds for each read, open and confirmation. It never takes a 503 for a missing window: after the wait the step fails as it does for an endpoint that cannot be reached |
+| The site worker | Every call it makes of the endpoint: the loader digest, the open, each read, the disk boot confirmation and each close. A call is sent again every 3 seconds for 45 seconds. It never takes a 503 for a missing window, and never for a call that was applied: after the wait the step ends as it does for an endpoint that cannot be reached, failed or unknown and never done. The endpoint answers the repeat of an open with the same window, and the repeat of a confirmation or a close with 204 without applying it again |
 
 A 503 that lasts means the API server is away, the endpoint's access to the
 window namespace is missing, or no replica serves the window's image.
 
 #### A rollout to another image
 
-A build that changes the installer or the burn-in image changes its digest.
-During that rollout the new replicas answer 503 for the next script, kernel,
-initrd and config of a window opened for the old image, and the old replica
-serves them while it runs.
+A rollout fails an operation in flight in one case only, and that case
+needs the installer's digest or the burn-in image's digest to change.
 
-Once no replica serves the old image:
+**A rollout that changes neither digest fails no install and no burn-in.**
+The endpoint's binary, its settings and the loader may all change. Every
+replica, old and new, serves every window.
 
-- an install or a burn-in that has already fetched its kernel, initrd and
-  config is not affected. Its statuses, its disk boot confirmation and its
-  report are taken by the new replicas;
-- one that has not fetched them yet cannot. Its server gets 503 until the
-  20 minute fetch window ends, and the operation fails with
-  `the fetch window ended with no installer running`. Nothing was written
-  to the disk. Create the installation or commission again; the new window
-  names the new image.
+**A rollout that changes the installer's digest fails every install that
+has not yet been served its config when the last replica with the old
+installer stops.** The same holds for the burn-in image's digest and
+burn-ins. The next script, the kernel, the initrd and the config of a window
+are served only by a replica that has the image the window names, because a
+server must not boot an installer its window does not name. A new replica
+answers 503 for those four, and the old replica serves them while it runs.
+The config is the last of the four, so:
 
-The fetch takes about a minute after the server powers on, so the exposure
-is an operation admitted in the few minutes before such a rollout. Start one
-when no publish run of the followed branch is in progress, or accept the
-retry. Keeping one replica of the old image until its windows have ended
-would close this, and is not built: it needs a rollout that knows about
-windows, for a failure that is visible, writes nothing and is fixed by
-creating the operation again.
+- an operation whose config was served before the last old replica stopped
+  is not affected. Its statuses, its disk boot confirmation, its report and
+  its close are taken by the new replicas;
+- an operation whose config was not served by then cannot go on. Its server
+  gets 503 until the loader gives up, and the operation fails when the 20
+  minute fetch window ends, with `the fetch window ended with no installer
+  running`. Nothing was written to the disk. Create the installation or
+  commission again; the new window names the new image.
+
+With the packaged settings the last old replica stops accepting requests
+about 75 seconds after the last new replica turned ready, and a server
+takes about a minute from power-on to its config. So the installs that fail
+are those admitted from a few minutes before such a rollout until it ends.
+The site worker names the installer it was built with, so an install
+admitted by a worker on the old build during the rollout is one of them.
+
+An open during the rollout is handled as follows. The repeat of an open is
+answered by any replica with the window the open made. A new open that
+reaches a replica with another image than it names is answered 503, and the
+worker sends it again until a replica with the image takes it. When no
+replica has the image for 45 seconds the install is refused with `the boot
+endpoint serves another installer than this site's build expects`, before
+anything is sent to the server.
+
+Serving a window with the image it was opened for after the rollout would
+need every replica to hold several generations of the boot image. That is
+not built. The failure is visible, writes nothing to a disk and is cleared
+by creating the operation again.
 
 #### Windows left behind
 
@@ -1200,33 +1315,64 @@ operation is in flight.
 
 #### The boot diagnostic needs one replica
 
-The [HTTPS boot diagnostic](https-boot-diagnostic.md#boot-service) reads the
-delivery records one replica holds in memory. With two replicas it ends
-with the delivery unknown, never with a pass it cannot show. Scale the
-Deployment to one replica for the length of a diagnostic. Installs and
-burn-ins in flight are not affected by that.
+The [HTTPS boot diagnostic](https-boot-diagnostic.md#boot-service) reads
+delivery records that each replica keeps in its own memory. They are not in
+the API. A diagnostic passes only when one replica answered the worker's
+first read, served the loader, served the marker and answered the worker's
+later reads. With two replicas:
 
-#### Moving from an endpoint that kept its windows in memory
+- it never passes when it should not. A pass needs the loader and the
+  marker in the records of the replica the worker first read;
+- it passes about one time in four when connections are spread evenly,
+  because the server's two fetches must both reach the replica the worker
+  reads;
+- otherwise it ends with the delivery unknown, when one of the worker's
+  reads reached the other replica, or failed with `no complete loader
+  delivery and marker from the server within the bound` or `the loader was
+  delivered but its marker never arrived within the bound`, when a fetch
+  did. Neither says anything about the server.
 
-One step, once. The first rollout of this version replaces a process that
-kept its windows in memory, and those windows are not in the API: the new
-replicas do not know them, and an install or a burn-in in flight at that
-moment fails with the endpoint no longer holding its window. Do that one
-rollout while no install and no burn-in is in flight. Before it:
+To run a diagnostic that means something, scale the Deployment to one
+replica for its length and back afterwards. Installs and burn-ins in flight
+are not affected: their windows are in the API and the replica that is left
+serves them.
 
-1. Give whoever applies the bundle the right to create the CRD, the window
-   namespace and the admission policy.
-2. If a NetworkPolicy selects the endpoint, allow it to reach the API
-   server.
-3. Remove any patch of the Deployment's strategy, replica count, grace
-   period or `automountServiceAccountToken`, and any use of
-   `-drain-timeout` or `-drain-settle`: the endpoint refuses to start with
-   a flag it does not know.
-4. Remove `publishNotReadyAddresses` from the Service if it was set for the
-   old drain. A stopping replica must now leave the Service.
+#### What the environment changes with this version
 
-Upgrade the site workers with the endpoint, as for any change to the window
-routes.
+The first rollout of this version replaces a process that kept its windows
+in memory. Those windows are not in the API, so the new replicas do not
+know them, and an install or a burn-in in flight at that moment fails with
+the endpoint no longer holding its window. **Do that one rollout while no
+install and no burn-in is in flight.** Later rollouts need no such care.
+
+In the same rollout, an environment that already runs the endpoint must:
+
+1. Apply the `BootWindow` CRD, the window namespace, the ServiceAccount,
+   the Role and RoleBinding and the admission policy with the Deployment or
+   before it. They are in the bundle. Whoever applies it needs the right to
+   create a CRD, a Namespace and an admission policy. A replica that starts
+   without them never turns ready.
+2. Let the endpoint reach the cluster's API server in any NetworkPolicy
+   that selects it.
+3. Remove every flag this version no longer has: `-drain-timeout`,
+   `-drain-settle`, `-allow` and `-evidence-allow`. The endpoint refuses to
+   start with a flag it does not know.
+4. Remove every patch of the Deployment's strategy, replica count,
+   termination grace period and `automountServiceAccountToken`. The bundle
+   sets them, and the endpoint needs its token mounted. An environment that
+   changes `FLEET_BOOT_SHUTDOWN_DELAY` or `FLEET_BOOT_SHUTDOWN_TIMEOUT`
+   sets the grace period to their sum plus at least 15 seconds.
+5. Remove `publishNotReadyAddresses` from the Service if it was set. A
+   stopping replica must leave the Service.
+6. Check the load balancer in front of the boot port. It must keep the
+   client address, send to ready replicas only, and spread new connections
+   over them: the retry of a request has to be able to reach the other
+   replica. If it takes longer than 75 seconds to stop sending to a Pod
+   that turned unready, raise `FLEET_BOOT_SHUTDOWN_DELAY` to cover it.
+7. Have at least two nodes the endpoint can be scheduled on.
+8. Roll the site workers with the endpoint. A worker from before this
+   version takes the endpoint's 503 for a failure and does not send a call
+   again.
 
 Every published bundle names a boot image its own publish run built. That
 image trusts the boot root and calls the boot address of one publish line,
@@ -1336,9 +1482,10 @@ The site's roll waits for the operation. A stopping site waits for a running
 install or burn-in, for up to 30 minutes: see
 [rollouts and restarts](site-execution.md#rollouts-and-restarts). A build
 published during an operation can still end it once that wait runs out, or
-when the build changes the boot image before the server fetched it; see
-[a rollout to another image](#a-rollout-to-another-image). Start one when no
-publish run of the followed branch is in progress.
+when the build changes the installer or the burn-in image before the
+operation was served its config; see
+[a rollout to another image](#a-rollout-to-another-image). A build that
+changes neither image ends no operation through the endpoint.
 
 How it ends depends on what was lost when the site next looks. Each ends
 `Failed`, and never as a pass or a failed burn-in:
