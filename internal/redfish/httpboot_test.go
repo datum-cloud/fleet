@@ -61,10 +61,11 @@ type quirkyBMC struct {
 	pageSize int
 	// ownerStatus and ownerBody, when set, replace the answer to a POST
 	// that carries no owner GUID.
-	ownerStatus  int
-	ownerBody    []byte
-	deletes      []string
-	rejectDelete int
+	ownerStatus      int
+	ownerBody        []byte
+	deletes          []string
+	rejectDelete     int
+	rejectDeleteBody []byte
 	// allowedModes, when set, are the BootSourceOverrideMode values the BMC
 	// advertises. noMode reports a null BootSourceOverrideMode while the
 	// override has that Enabled value.
@@ -174,7 +175,12 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if b.rejectDelete != 0 {
+			if b.rejectDeleteBody != nil {
+				w.Header().Set("Server", "AMI MegaRAC Redfish Service")
+				w.Header().Set("Content-Type", "application/json")
+			}
 			w.WriteHeader(b.rejectDelete)
+			w.Write(b.rejectDeleteBody)
 			return
 		}
 		delete(b.certificates, id)
@@ -596,6 +602,25 @@ func TestRemoveBootCertificateDeletesOnlyTheFingerprint(t *testing.T) {
 	}
 	if removed, err := client.RemoveBootCertificate(context.Background(), system, fingerprint); err != nil || removed != 0 || len(bmc.certificateDeletes()) != 2 {
 		t.Fatalf("a second removal = %d, %v, DELETEs %v", removed, err, bmc.certificateDeletes())
+	}
+}
+
+func TestRemoveBootCertificateRetriesNoAMIRefusal(t *testing.T) {
+	root, fingerprint := testCertificatePEM(t)
+	for _, refusal := range []struct {
+		status    int
+		messageID string
+	}{{http.StatusBadRequest, "Base.1.12.PropertyMissing"}, {http.StatusMethodNotAllowed, "Base.1.12.OperationNotAllowed"}} {
+		body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": refusal.messageID, "message": "The request could not be completed.",
+			"@Message.ExtendedInfo": []any{map[string]any{"MessageId": refusal.messageID, "RelatedProperties": []string{"#/Oem/Ami/OwnerGuid"}, "Severity": "Critical"}}}})
+		bmc := newQuirkyBMC()
+		bmc.certificates["1"], bmc.owners["1"], bmc.rejectDelete, bmc.rejectDeleteBody = root, BootCertificateOwner, refusal.status, body
+		client, system := bootClient(t, bmc)
+		removed, err := client.RemoveBootCertificate(context.Background(), system, fingerprint)
+		var status Status
+		if !errors.As(err, &status) || status.Code != refusal.status || errors.Is(err, ErrNotSent) || removed != 0 || len(bmc.certificateDeletes()) != 1 || bmc.certificates["1"] != root {
+			t.Fatalf("HTTP %d %s: removed %d, %v after DELETEs %v", refusal.status, refusal.messageID, removed, err, bmc.certificateDeletes())
+		}
 	}
 }
 

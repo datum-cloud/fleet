@@ -2333,25 +2333,26 @@ func TestHTTPSInstallPreparesTheServerItself(t *testing.T) {
 // running server with no boot root that fails. A window the endpoint refuses
 // fails it before the first write: the BMC takes no enrollment and no reset,
 // and the server keeps running. A failure after the worker enrolled the root
-// and powered the server off closes the window, removes the root it
-// enrolled and sends no reset: the server stays off, and the message says
-// the worker powered it off.
+// and powered the server off closes the window and sends no reset. It
+// removes the root it enrolled only from a server that reads off, and the
+// message names what it did not undo.
 func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
 	const did = "the worker powered the server off before failing, and that is not undone"
+	const kept = "the worker powered the server off and enrolled the boot root before failing, and that is not undone"
 	for _, scenario := range []string{"window-refused", "arm-rejected", "installer-failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
 			r.worker.ShutdownWait = 50 * time.Millisecond
 			r.bmc.certificate, r.bmc.lab.power = false, "On"
-			want, posts, power := []string{"GracefulShutdown"}, 1, "Off"
+			want, posts, power, removals := []string{"GracefulShutdown"}, 1, "Off", 1
 			switch scenario {
 			case "window-refused":
 				r.endpoint.openErr = httpsboot.ErrWindowConflict
-				want, posts, power = nil, 0, "On"
+				want, posts, power, removals = nil, 0, "On", 0
 			case "arm-rejected":
 				r.bmc.rejectArm = true
 			case "installer-failed":
-				want, power = append(want, "On"), "On"
+				want, power, removals = append(want, "On"), "On", 0
 				r.bmc.installer = func(l *installLab) {
 					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
 						s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "image-fetch"}
@@ -2371,18 +2372,18 @@ func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
 			r.bmc.diagBMC.mu.Lock()
 			enrolled := r.bmc.certificate
 			r.bmc.diagBMC.mu.Unlock()
-			if enrolled || len(r.enrollments()) != posts || r.bmc.removals != posts {
-				t.Fatalf("root enrolled %v after %d POSTs and %d DELETEs, want %d of each", enrolled, len(r.enrollments()), r.bmc.removals, posts)
+			if enrolled != (posts > removals) || len(r.enrollments()) != posts || r.bmc.removals != removals {
+				t.Fatalf("root enrolled %v after %d POSTs and %d DELETEs, want %d and %d", enrolled, len(r.enrollments()), r.bmc.removals, posts, removals)
 			}
-			if strings.Contains(result.Message, "enrolled the boot root") {
-				t.Fatalf("the message names an enrollment that was undone: %q", result.Message)
+			if strings.Contains(result.Message, "enrolled the boot root") != (posts > removals) {
+				t.Fatalf("the message misnames the enrollment: %q", result.Message)
 			}
 			if status, found := r.endpoint.window(r.bmc.key); found && !status.Closed {
 				t.Fatal("the failed install left its window open")
 			}
 			// Only a failure after the writes names them, and never as
 			// nothing sent.
-			if said := strings.Contains(result.Message, did); said != (posts == 1) {
+			if said := strings.Contains(result.Message, did) || strings.Contains(result.Message, kept); said != (posts == 1) {
 				t.Fatalf("message %q", result.Message)
 			}
 			if posts == 1 && (strings.Contains(result.Message, "nothing was sent") || strings.Contains(result.Message, "nothing changed")) {
@@ -2869,15 +2870,38 @@ func TestHTTPSInstallCertificateReadBounds(t *testing.T) {
 	}
 }
 
+func amiRefusal(messageID string) []byte {
+	body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": messageID, "message": "The request could not be completed.",
+		"@Message.ExtendedInfo": []any{map[string]any{"MessageId": messageID, "Severity": "Critical", "Resolution": "None."}}}})
+	return body
+}
+
 func TestHTTPSInstallNotesARootItCouldNotRemove(t *testing.T) {
+	for name, refusal := range map[string]struct {
+		status int
+		body   []byte
+	}{
+		"405":          {http.StatusMethodNotAllowed, nil},
+		"ami-400-body": {http.StatusBadRequest, amiRefusal("Base.1.12.PropertyMissing")},
+		"ami-405-body": {http.StatusMethodNotAllowed, amiRefusal("Base.1.12.OperationNotAllowed")},
+		"ami-500-body": {http.StatusInternalServerError, amiRefusal("Base.1.12.InternalError")},
+	} {
+		t.Run(name, func(t *testing.T) { notesARootItCouldNotRemove(t, refusal.status, refusal.body) })
+	}
+}
+
+func notesARootItCouldNotRemove(t *testing.T, status int, body []byte) {
 	r := newInstallRun(t)
-	r.bmc.rejectRemove = http.StatusMethodNotAllowed
+	r.bmc.rejectRemove, r.bmc.rejectRemoveBody = status, body
 	result, evidence := r.run(t)
 	if result.Phase != ops.PhaseSucceeded || evidence.FirstBoot == nil {
 		t.Fatalf("%+v", result)
 	}
 	if !strings.Contains(result.Message, "boot root could not be shown removed") {
 		t.Fatalf("message %q", result.Message)
+	}
+	if steps := stepNames(evidence); !slices.Contains(steps, rootKeptStep) || slices.Contains(steps, stepInstallRestore) || len(steps) > 10 {
+		t.Fatalf("evidence steps %v", steps)
 	}
 	r.bmc.diagBMC.mu.Lock()
 	enrolled, removals := r.bmc.certificate, r.bmc.removals
@@ -2920,6 +2944,30 @@ func TestHTTPSInstallFailureKeepsARootItCouldNotRemove(t *testing.T) {
 	enrolled, removals := r.bmc.certificate, r.bmc.removals
 	r.bmc.diagBMC.mu.Unlock()
 	if !enrolled || removals != 1 {
+		t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
+	}
+}
+
+func TestHTTPSInstallRemovesNoRootFromAServerThatIsOn(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.afterPatch = func(d *diagBMC, enabled string) {
+		if enabled == "Disabled" {
+			d.lab.mu.Lock()
+			d.lab.power = "On"
+			d.lab.mu.Unlock()
+		}
+	}
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || !strings.Contains(result.Message, "boot root could not be shown removed") {
+		t.Fatalf("%+v", result)
+	}
+	if steps := stepNames(evidence); !slices.Contains(steps, rootKeptStep) {
+		t.Fatalf("evidence steps %v", steps)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	enrolled, removals := r.bmc.certificate, r.bmc.removals
+	r.bmc.diagBMC.mu.Unlock()
+	if !enrolled || removals != 0 {
 		t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
 	}
 }

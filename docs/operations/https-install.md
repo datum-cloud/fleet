@@ -59,7 +59,7 @@ worker enroll the root or power the server off.
 | 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL. Its journal entry pins the endpoint instance |
 | 4 | `install-power-on` | `Reset On`, read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
 | 5 | `install-restore` | One ETag-guarded PATCH clearing the override and the URI, then reads it cleared twice over a minute |
-| 6 | `install-remove-root` | Only when `Boot.Certificates` lists the boot root, or cannot be read. One DELETE for each member with the root's fingerprint, then the collection is read for up to 10 seconds until it no longer lists the root. A failure here does not stop the install |
+| 6 | `install-remove-root` | Only when `Boot.Certificates` lists the boot root, or cannot be read. A read of power must show the server off, or nothing is sent. Then one DELETE for each member with the root's fingerprint, and the collection is read for up to 10 seconds until it no longer lists the root. A failure here does not stop the install |
 | 7 | `disk-power-on` | `Reset On`. The firmware boots the boot entry the installer wrote. A resumed worker counts it sent only if the server is on |
 | 8 | `install-report-verified` | Waits for the first-boot report, received after the disk power on, and verifies it against the admitted inputs |
 | 9 | `install-close` | Closes the window. The site store keeps no token after this |
@@ -244,29 +244,41 @@ Firmware trusts the boot root only to fetch the loader over HTTPS. The
 installer and the installed OS carry their own copy, so once the restore has
 cleared the boot override and the URI, firmware no longer needs it.
 
+- **Who enrolled it.** A successful install removes a root that matches the
+  fingerprint even when a person enrolled it by hand. A failed install
+  spares a root it did not enroll. Burn-in removes nothing and leaves the
+  root for the next install, which removes it.
 - **After a success.** Between `install-restore` and `disk-power-on` the
-  worker deletes every `Boot.Certificates` member whose certificate has the
-  root's fingerprint, and reads the collection until it lists none. Members
-  with other fingerprints, such as the vendor's, are never touched. The root
-  is removed whoever enrolled it, a person or an earlier install or burn-in,
-  so no installed server keeps trusting the boot endpoint. The next install
-  or burn-in enrolls it again; on a BMC that refuses Fleet's enrollment, a
-  person enrolls it again by hand before each one.
+  worker reads power, and sends nothing unless the server reads off. It then
+  deletes every `Boot.Certificates` member whose certificate has the root's
+  fingerprint, and reads the collection until it lists none. Members with
+  other fingerprints, such as the vendor's, are never touched. The next
+  install or burn-in enrolls the root again; on a BMC that refuses Fleet's
+  enrollment, a person enrolls it again by hand before each one.
 - **After a failure.** Once the window is shown closed, the undo removes the
-  root only when this install enrolled it and read it back. A root that was
-  already there stays, and so does one whose enrollment never read back,
-  which the message names as before. When the root is removed, the message
-  no longer names the enrollment.
-- **When removal fails.** A BMC that refuses the DELETE, or that still lists
-  the root after 10 seconds, does not fail an install whose first boot was
-  verified. The `Succeeded` message says that Fleet's boot root could not be
-  shown removed; remove it by hand. After a failure the message keeps saying
-  the worker enrolled the boot root and that it is not undone.
-- **Evidence.** The evidence does not list the removal. Custody takes at
-  most 10 evidence steps, and an install that prepared the server already
-  records 10. The site journal keeps `install-remove-root`, and a success
-  with no message about the root shows it was removed.
-- **Burn-in** does not remove the root; the install that follows does.
+  root only when this install enrolled it and read it back, and only from a
+  server that reads off. A root that was already there stays, and so does
+  one whose enrollment never read back, or one on a server left running the
+  installer; the message names that enrollment as not undone. When the root
+  is removed, the message no longer names the enrollment.
+- **When removal fails.** A server that does not read off, a BMC that
+  refuses the DELETE, or one that still lists the root after 10 seconds,
+  does not fail an install whose first boot was verified. The `Succeeded`
+  message says that Fleet's boot root could not be shown removed; remove it
+  by hand. After a failure the message keeps saying the worker enrolled the
+  boot root and that it is not undone.
+- **A refused DELETE.** Any 4xx or 5xx answer to the DELETE, with or
+  without a Base registry error body such as AMI's, is a refusal. The
+  worker does not retry it and adds nothing to it: a DELETE carries no
+  body, so there is nowhere to put the AMI owner GUID the enrollment needs.
+  Whether an AMI BMC wants anything else to delete an entry it created with
+  an owner GUID is unproven.
+- **Evidence.** A removal adds no evidence step, because custody takes at
+  most 10 and an install that prepared the server already records 10. When
+  the root was not shown removed, the evidence names the restore step
+  `install-restore boot-root-kept` in place of `install-restore`, so the
+  operation's own record shows the server still trusts the boot endpoint.
+  The site journal keeps `install-remove-root`.
 
 **Not observed on real hardware.** No real BMC has been sent the DELETE.
 Whether an AMI BMC accepts a DELETE of a member it created with an owner
@@ -1102,9 +1114,11 @@ cover:
   message;
 - a success that removes the root after the restore and before the disk
   power on, with the override cleared and the server off, whoever enrolled
-  it; a failure that keeps a root it found enrolled; and a BMC that refuses
-  the DELETE, which succeeds with a message and fails with the enrollment
-  named;
+  it; a failure that keeps a root it found enrolled; a server that reads on
+  at the removal, which is sent no DELETE; and a BMC that refuses the
+  DELETE, bare or with an AMI-style Base registry body at 400, 405 or 500,
+  which succeeds with a message and `install-restore boot-root-kept` in the
+  evidence, and fails with the enrollment named;
 - a BMC that refuses the root or offers no way to power off, a power-off
   that never shows, an enrollment the read-back never shows or shows late,
   an enrollment that was not sent, a restart after the enrollment was

@@ -107,13 +107,14 @@ type diagBMC struct {
 	// requireOwner refuses a certificate POST without Oem.Ami.OwnerGuid, as
 	// an AMI MegaRAC BMC does. rejectEnroll answers every POST with it.
 	// onEnroll runs after a POST the BMC applied, before it answers.
-	requireOwner bool
-	rejectEnroll int
-	onEnroll     func()
-	enrollments  []map[string]any
-	removals     int
-	rejectRemove int
-	removedWith  []string
+	requireOwner     bool
+	rejectEnroll     int
+	onEnroll         func()
+	enrollments      []map[string]any
+	removals         int
+	rejectRemove     int
+	rejectRemoveBody []byte
+	removedWith      []string
 	// vendorPEM is the certificate the BMC shipped with, member 1 of
 	// Boot.Certificates. The boot root, once enrolled, is member 2.
 	vendorPEM string
@@ -339,7 +340,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case !d.certificate:
 			w.WriteHeader(http.StatusNotFound)
 		case d.rejectRemove != 0:
+			if d.rejectRemoveBody != nil {
+				w.Header().Set("Server", "AMI MegaRAC Redfish Service")
+				w.Header().Set("Content-Type", "application/json")
+			}
 			w.WriteHeader(d.rejectRemove)
+			w.Write(d.rejectRemoveBody)
 		default:
 			d.certificate, d.rootOwner = false, ""
 			d.removedWith = append(d.removedWith, d.enabled+" "+string(d.uri)+" "+power)

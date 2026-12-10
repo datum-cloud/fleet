@@ -779,6 +779,8 @@ func (k HTTPSInstall) verifyCustomerReportPhase(ctx context.Context, work *site.
 // would not close.
 const closeFailedStep = "install-close failed; the window expires on its own"
 
+const rootKeptStep = stepInstallRestore + " boot-root-kept"
+
 func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, error) {
 	entry, verified, err := journalEntry(work, stepReportVerified)
 	if err != nil {
@@ -820,6 +822,9 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, e
 		}
 		if !ok {
 			return nil, &site.Cause{Message: "the install journal is incomplete"}
+		}
+		if name == stepInstallRestore && k.rootNote(work) != "" {
+			name = rootKeptStep
 		}
 		evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: name, CompletedAt: metaNow(at)})
 	}
@@ -2040,7 +2045,10 @@ func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPla
 	return appendCause(ctx, cause, strings.Join(unproven, ", and "))
 }
 
-var errRootStillListed = errors.New("the boot root is still listed in Boot.Certificates")
+var (
+	errRootStillListed = errors.New("the boot root is still listed in Boot.Certificates")
+	errRemoveWhileOn   = errors.New("the server is not shown powered off, so the boot root was not removed")
+)
 
 func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 	name := k.as().removeRoot
@@ -2057,6 +2065,9 @@ func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 	connection := conn(work)
 	return work.Step(ctx, site.Step{Name: name, Payload: enrollPayload{RootSHA256: k.RootSHA256}, Idempotent: true,
 		Send: func(ctx context.Context) error {
+			if power, err := connection.Observe(ctx); err != nil || power.State != "Off" {
+				return errors.Join(errRemoveWhileOn, err)
+			}
 			if _, err := connection.BMC.RemoveBootCertificate(ctx, connection.System, k.RootSHA256); err != nil {
 				return err
 			}
