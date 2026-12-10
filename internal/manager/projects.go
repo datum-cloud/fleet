@@ -29,6 +29,9 @@ type ProjectBinding struct {
 	ClusterName multicluster.ClusterName
 	Project     controller.ProjectIdentity
 	Client      client.Client
+	// Live reads the project's control plane past the cache, for a decision
+	// a stale cache must not make, such as that a Machine is gone.
+	Live client.Reader
 }
 
 // HandlerFactory builds the lifecycle and projector handlers for one engaged
@@ -214,7 +217,7 @@ func (p *Projects) Engage(ctx context.Context, name multicluster.ClusterName, cl
 	if !identity.Valid() || identity.RouteName != string(name) {
 		return fmt.Errorf("%w: project %q resolved to %q", ErrProjectIdentityUnavailable, name, identity.RouteName)
 	}
-	binding := ProjectBinding{ClusterName: name, Project: identity, Client: cl.GetClient()}
+	binding := ProjectBinding{ClusterName: name, Project: identity, Client: cl.GetClient(), Live: cl.GetAPIReader()}
 	runtime, err := p.build(binding, cl.GetCache(), p.verifierFor(identity))
 	if err != nil {
 		return err

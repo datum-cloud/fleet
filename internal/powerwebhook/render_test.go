@@ -267,6 +267,9 @@ func TestOnlyThePowerWriterCanWriteMachineStatus(t *testing.T) {
 	if !contains("milo", "ValidatingWebhookConfiguration", "fleet-machine-power") {
 		t.Fatal("config/milo must install the Machine power webhook")
 	}
+	if !contains("milo", "ValidatingWebhookConfiguration", "fleet-machine-protection") {
+		t.Fatal("config/milo must install the Machine protection webhook")
+	}
 	if !contains("standalone", "ValidatingAdmissionPolicy", "fleet-machine-power") || !contains("standalone", "ValidatingAdmissionPolicyBinding", "fleet-machine-power") {
 		t.Fatal("config/standalone must install the Machine power policy and its binding")
 	}

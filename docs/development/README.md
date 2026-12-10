@@ -547,7 +547,10 @@ runs the custody coordinator loop and fixture discovery under its leader lease.
 It is event-driven: claim, class, profile, Machine, namespace, and deletion
 events route exact work; it adds no periodic re-sync. One synthetic Machine is
 exclusively bound, competing claims remain pending, release must complete before
-finalizer removal, and release wakes waiting claims for reuse. Public conditions
+finalizer removal, and release wakes waiting claims for reuse. Only the manager
+may remove that finalizer, and a Machine that disappears without a release is
+released anyway; see
+[Machine deletion and protection](device-custody.md#machine-deletion-and-protection). Public conditions
 say `SyntheticStagingAdmission`, so this result cannot be mistaken for Milo
 caller-preserving authorization.
 

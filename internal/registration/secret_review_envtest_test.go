@@ -30,7 +30,7 @@ const cloudInitSecret = "edge-worker-cloud-init"
 // creator webhook configuration.
 func (api *liveAPI) installCreatorWebhook(handler *Handler) {
 	api.t.Helper()
-	server := httptest.NewTLSServer(handler.Transport(&creatorwebhook.Handler{Projects: handler.Projects, Resources: creatorwebhook.Resources, Reviewer: handler}, &powerwebhook.Handler{}))
+	server := httptest.NewTLSServer(handler.Transport(&creatorwebhook.Handler{Projects: handler.Projects, Resources: creatorwebhook.Resources, Reviewer: handler}, &powerwebhook.Handler{}, nil))
 	api.t.Cleanup(server.Close)
 	data, err := os.ReadFile("../../config/components/device-operations/webhook.yaml")
 	if err != nil {
