@@ -29,9 +29,7 @@ metadata:
   name: fleet-asset-note-author
 webhooks:
   # Runs after every mutating webhook. It refuses a create whose author is not
-  # the caller, and any change to a note's spec. It admits every delete and
-  # adds the note's record to the delete's audit event, because the API
-  # server's answer to a delete names only the note. Notes have no status.
+  # the caller, and any change to a note's spec. Notes have no status.
   - name: author.assetnotes.fleet.datumapis.com
     admissionReviewVersions: [v1]
     failurePolicy: Fail
@@ -43,6 +41,24 @@ webhooks:
     rules:
       - apiGroups: [fleet.datumapis.com]
         apiVersions: [v1alpha1]
-        operations: [CREATE, UPDATE, DELETE]
+        operations: [CREATE, UPDATE]
+        resources: [assetnotes]
+        scope: Namespaced
+  # Admits every note delete and adds the note's record to the delete's audit
+  # event, because the API server's answer to a delete names only the note.
+  # It fails open: when fleet-registration is down a delete, a namespace's
+  # cascade included, still goes ahead, and its activity names only the note.
+  - name: deletes.assetnotes.fleet.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Ignore
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 10
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-asset-note-author
+    rules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: [v1alpha1]
+        operations: [DELETE]
         resources: [assetnotes]
         scope: Namespaced
