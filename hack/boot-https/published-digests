@@ -2,6 +2,7 @@
 # Print, for the publish workflow, the digests of what a just-published boot
 # image serves:
 #   image_tag=TAG@sha256:<the image's own digest>
+#   image_digest=sha256:<the same digest, which the run's build record names>
 #   loader_digest=sha256:<ipxe.efi>
 #   installer_digest=sha256:<installer/SHA256SUMS>
 #   burnin_digest=sha256:<burnin/SHA256SUMS>
@@ -59,4 +60,5 @@ for platform in "${platforms[@]}"; do
 done
 [ -n "$first" ] || fail "no platform was read"
 echo "image_tag=$tag@$image"
+echo "image_digest=$image"
 printf '%s\n' $first

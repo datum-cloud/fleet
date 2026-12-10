@@ -1399,6 +1399,12 @@ flight only when one of these happens:
   changed. Such a build carries nothing, and its loader is not served to
   a window of the earlier scope; see
   [the boot files of earlier builds](#the-boot-files-of-earlier-builds).
+- **A new generation history.** The publish started a new history, which
+  the first publish with build records did. Such a build carries nothing.
+  Its endpoint still answers a window's loader fetch, and fails only a
+  window whose installer or burn-in image is not the new build's own,
+  once the earlier replicas are gone; see
+  [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 - **A rollback past the window's build.** An older image does not hold a
   newer build's files.
 - **A replica that is lost, not stopped.** A node that dies, or a replica
@@ -1481,6 +1487,10 @@ scope <sha256 of root.pem> <boot address>
 sha256:<loader> sha256:<installer> sha256:<burn-in image>
 sha256:<loader> sha256:<installer> sha256:<burn-in image>
 ```
+
+A build carries earlier generations only from an image whose build record
+it verified; see
+[the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image).
 
 A file that did not change between two builds is in the image once. Most
 builds change no boot file and add no generation: only a build whose
@@ -1617,6 +1627,7 @@ site image with them, and publishes one bundle that names both images:
 | `hack/boot-https/publish-inputs` | Picks the boot root and boot address of the publish line, `main` or release tags, and fails the run when either is missing |
 | Build and push the boot image | The loader, the installer and the burn-in image, each with its `SHA256SUMS` |
 | `hack/boot-https/published-digests` | Resolves the pushed tag to the image's digest once, reads every platform by that digest, checks each file against its `SHA256SUMS`, and prints the three digests. Platforms that differ fail the run |
+| Record the boot image | A build provenance attestation for that digest, signed for the publish workflow. The next publish of the line carries earlier boot files from this image only after verifying it; see [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image) |
 | Build and push the site image | The three digests are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
 | Publish the bundle | `boot-https` names the boot image by tag and the digest the three were read from; `site/hardware` names the site image by its tag |
 
