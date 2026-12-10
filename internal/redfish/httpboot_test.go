@@ -42,6 +42,8 @@ type quirkyBMC struct {
 	bootOrder             []string
 	etag                  int
 	rejectNull            bool
+	rejectEmpty           bool
+	partialOnReject       bool
 	staleBeforePatch      bool
 	lieAfterPatch         bool
 	patches               []map[string]json.RawMessage
@@ -105,7 +107,11 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, hasEnabled := body.Boot["BootSourceOverrideEnabled"]
 		_, hasMode := body.Boot["BootSourceOverrideMode"]
-		if !hasEnabled || !hasMode || (b.rejectNull && string(body.Boot["HttpBootUri"]) == "null") {
+		if !hasEnabled || !hasMode || (b.rejectNull && string(body.Boot["HttpBootUri"]) == "null") || (b.rejectEmpty && string(body.Boot["HttpBootUri"]) == `""`) {
+			if raw, ok := body.Boot["HttpBootUri"]; ok && b.partialOnReject {
+				b.uri = raw
+				b.etag++
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -299,14 +305,80 @@ func TestClearHTTPBootQuirk(t *testing.T) {
 	if HTTPBootURIClearStyle("Other", "CX171-S4056") != ClearWithNull || HTTPBootURIClearStyle("MSI", "Other") != ClearWithNull || HTTPBootURIClearStyle("Micro-Star International Co., Ltd.", "Other") != ClearWithNull || HTTPBootURIClearStyle("Micro-Star", "CX171-S4056") != ClearWithNull {
 		t.Fatal("quirk selected for the wrong System")
 	}
-	t.Run("null is a definite rejection and is not retried", func(t *testing.T) {
+	t.Run("null refused with 400 is cleared with the empty string", func(t *testing.T) {
 		bmc := newQuirkyBMC()
+		bmc.manufacturer = "Micro-Star International Co., Ltd. (renamed)"
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		settings, err := client.BootSettings(context.Background(), system)
+		if err != nil || HTTPBootURIClearStyle(settings.Manufacturer, settings.Model) != ClearWithNull {
+			t.Fatalf("want null chosen for an unknown manufacturer: %v", err)
+		}
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, anyBoot); err != nil {
+			t.Fatal(err)
+		}
+		if bmc.patchCount() != 2 || string(bmc.patches[0]["HttpBootUri"]) != "null" || string(bmc.patches[1]["HttpBootUri"]) != `""` || bmc.enabled != "Disabled" || string(bmc.uri) != `""` {
+			t.Fatalf("want null then the empty string, cleared: %v, enabled %s, uri %s", bmc.patches, bmc.enabled, bmc.uri)
+		}
+	})
+	t.Run("empty string refused with 400 is cleared with null", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.rejectNull, bmc.rejectEmpty = false, true
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithEmptyString, anyBoot); err != nil {
+			t.Fatal(err)
+		}
+		if bmc.patchCount() != 2 || string(bmc.patches[1]["HttpBootUri"]) != "null" || bmc.enabled != "Disabled" || string(bmc.uri) != "null" {
+			t.Fatalf("want the empty string then null, cleared: %v, enabled %s, uri %s", bmc.patches, bmc.enabled, bmc.uri)
+		}
+	})
+	t.Run("both forms refused leaves the override and reports both", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.rejectEmpty = true
 		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
 		client, system := bootClient(t, bmc)
 		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, anyBoot)
 		var status Status
-		if !errors.As(err, &status) || status.Code != http.StatusBadRequest || bmc.patchCount() != 1 || bmc.enabled != "Once" || string(bmc.uri) != `"`+bootURI+`"` {
-			t.Fatalf("want one rejected PATCH with nothing applied: %v, %d patches", err, bmc.patchCount())
+		if !errors.As(err, &status) || status.Code != http.StatusBadRequest || bmc.patchCount() != 2 || bmc.enabled != "Once" || string(bmc.uri) != `"`+bootURI+`"` {
+			t.Fatalf("want two refused PATCHes with nothing applied: %v, %d patches", err, bmc.patchCount())
+		}
+		if !strings.Contains(err.Error(), "Null") || !strings.Contains(err.Error(), "Empty") {
+			t.Fatalf("error names neither form: %v", err)
+		}
+	})
+	t.Run("a refusal that applied part of the clear is reported as a refusal", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.partialOnReject = true
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, func(b BootSettings) bool { return b.URI == bootURI })
+		var status Status
+		if errors.Is(err, ErrBootChanged) || !errors.As(err, &status) || status.Code != http.StatusBadRequest || bmc.patchCount() != 1 || bmc.enabled != "Once" {
+			t.Fatalf("want the 400 reported and no retry sent: %v after %d patches, enabled %s", err, bmc.patchCount(), bmc.enabled)
+		}
+		if !strings.Contains(err.Error(), "may still be armed") {
+			t.Fatalf("error does not say the override may still be armed: %v", err)
+		}
+	})
+	t.Run("a retry is not sent once the override is no longer owned", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		reads := 0
+		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, func(BootSettings) bool { reads++; return reads == 1 })
+		var status Status
+		if errors.Is(err, ErrBootChanged) || !errors.As(err, &status) || bmc.patchCount() != 1 || bmc.enabled != "Once" {
+			t.Fatalf("want the retry refused before it is sent: %v, %d patches", err, bmc.patchCount())
+		}
+	})
+	t.Run("a refusal other than 400 is not retried", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.staleBeforePatch = true
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithEmptyString, anyBoot); !errors.Is(err, ErrPrecondition) || bmc.patchCount() != 1 {
+			t.Fatalf("want one PATCH refused on its precondition: %v, %d patches", err, bmc.patchCount())
 		}
 	})
 	t.Run("empty string clears", func(t *testing.T) {

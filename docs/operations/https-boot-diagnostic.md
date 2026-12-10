@@ -82,7 +82,14 @@ Secure Boot before and after. A host that was `Off` before the cycle ends
 Some boards refuse `HttpBootUri: null`. Fleet clears with an empty string on
 the MSI `CX171-S4056`, whose BMC names its manufacturer `MSI` or
 `Micro-Star International Co., Ltd.`, and on any board whose original URI
-was already an empty string. The evidence states both forms.
+was already an empty string. When the BMC refuses a clear with HTTP 400,
+Fleet reads the settings again and, if they are still the operation's own,
+sends the clear once more in the other form. A board whose manufacturer name
+changes in a firmware update, and that refuses `null` with 400, is still
+restored. If the second read no longer shows the operation's settings, for
+example because the BMC applied part of the refused clear, Fleet sends
+nothing more and reports the restore as refused, so the override may still
+be armed. The evidence states both forms.
 
 ## Manual preflight and acceptance
 
