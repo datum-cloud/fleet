@@ -39,7 +39,7 @@ func TestUnmarkedCapacityIsNotGoverned(t *testing.T) {
 		t.Error("unmarked capacity was authorized against Devices")
 		return errors.New("unavailable")
 	}}
-	synthetic := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "synthetic-01", Namespace: "fleet-provider", Labels: map[string]string{"fleet.datumapis.com/capacity-pool": "synthetic"}, Annotations: map[string]string{"example.com/note": "synthetic"}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: "synthetic-device"}, AllocationPolicy: "Enabled", ReclaimPolicy: "Retain", CleaningPolicyRef: metal.LocalReference{Name: "synthetic-tenant-reuse-v1"}}}
+	synthetic := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "synthetic-01", Namespace: "fleet-provider", Labels: map[string]string{"fleet.datumapis.com/capacity-pool": "synthetic"}, Annotations: map[string]string{"example.com/note": "synthetic"}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "synthetic-device"}, DeviceRef: &metal.LocalReference{Name: "synthetic-device"}, AllocationPolicy: "Enabled", ReclaimPolicy: "Retain", CleaningPolicyRef: metal.LocalReference{Name: "synthetic-tenant-reuse-v1"}}}
 	changed := clone(synthetic)
 	changed.Spec.AllocationPolicy = "Disabled"
 	resource := metav1.GroupVersionResource{Group: "metal.datumapis.com", Version: "v1alpha1", Resource: "machinecapacities"}
@@ -68,7 +68,7 @@ func TestMarkerTransitionsAreDenied(t *testing.T) {
 	if err := json.Unmarshal(registration.Object.Raw, &registered); err != nil {
 		t.Fatal(err)
 	}
-	unmarked := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "hand-made", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	unmarked := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "hand-made", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	adopted := clone(unmarked)
 	adopted.Annotations = map[string]string{DeviceUIDAnnotation: string(device.UID)}
 	enabledAdoption := clone(adopted)
@@ -82,7 +82,7 @@ func TestMarkerTransitionsAreDenied(t *testing.T) {
 	partial := clone(&registered)
 	delete(partial.Annotations, DeviceUIDAnnotation)
 	squatted := clone(unmarked)
-	squatted.Name = CapacityName("squatted")
+	squatted.Name = CapacityName(squatted.Spec.DeviceClaimRef.Name)
 	cases := map[string]struct {
 		operation   admissionv1.Operation
 		subresource string

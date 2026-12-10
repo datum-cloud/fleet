@@ -24,6 +24,7 @@ func syntheticCapacity(policy, cleaning string) *unstructured.Unstructured {
 			"labels":    map[string]any{"fleet.datumapis.com/capacity-pool": "synthetic"},
 		},
 		"spec": map[string]any{
+			"deviceClaimRef":    map[string]any{"name": "synthetic-slot-01"},
 			"deviceRef":         map[string]any{"name": "synthetic-device-01"},
 			"allocationPolicy":  policy,
 			"cleaningPolicyRef": map[string]any{"name": cleaning},
@@ -62,7 +63,7 @@ func TestWebhookGovernsOnlyInventoryBackedCapacity(t *testing.T) {
 
 	// Hand-made capacity in the inventory namespace, created while the
 	// webhook is serving.
-	handMade := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "hand-made", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	handMade := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "hand-made", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	if err := operator.Create(ctx, handMade); err != nil {
 		t.Fatalf("hand-made capacity denied: %v", err)
 	}
@@ -101,7 +102,7 @@ func TestWebhookGovernsOnlyInventoryBackedCapacity(t *testing.T) {
 		requireDenied(t, operator.Patch(ctx, handMade, patch), "registration annotations cannot be added")
 	})
 	t.Run("an unmarked create under the derived name is gated", func(t *testing.T) {
-		squatter := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("77777777-0000-0000-0000-000000000000"), Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: "squatted"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+		squatter := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("slot-squatted"), Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "slot-squatted"}, DeviceRef: &metal.LocalReference{Name: "squatted"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 		requireDenied(t, operator.Create(ctx, squatter), "exact Device UID/resourceVersion")
 	})
 
@@ -164,7 +165,7 @@ func TestWebhookGovernsOnlyInventoryBackedCapacity(t *testing.T) {
 		if err := api.admin.Delete(ctx, current()); err == nil {
 			t.Fatal("marked capacity deleted without the webhook")
 		}
-		unmarked := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "late-hand-made", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: "late"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+		unmarked := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "late-hand-made", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "late"}, DeviceRef: &metal.LocalReference{Name: "late"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 		if err := api.admin.Create(ctx, unmarked); err != nil {
 			t.Fatalf("unmarked create without the webhook: %v", err)
 		}

@@ -118,8 +118,13 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	} else {
 		in.Cleaning = custody.CleaningUnknown
 	}
+	if !capacity.Spec.HasDevice() {
+		// Planned capacity is not a real machine: no Device is read.
+		in.NoDevice = true
+		return in, nil
+	}
 	device := &inventory.Device{}
-	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: capacity.Namespace, Name: capacity.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
+	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: capacity.Namespace, Name: capacity.Spec.DeviceName()}, device); apierrors.IsNotFound(err) {
 		return in, nil
 	} else if err != nil {
 		return in, err

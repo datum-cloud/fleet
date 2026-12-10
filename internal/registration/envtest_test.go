@@ -98,7 +98,7 @@ func (api *liveAPI) actorWithUID(project, name, uid string, groups ...string) cl
 
 func (api *liveAPI) device(name, namespace, serial, uuid string) *inventory.Device {
 	api.t.Helper()
-	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "installation"}, Identity: inventory.DeviceIdentity{Model: "test", Serial: serial, SystemUUID: uuid}}}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot-" + name}, Identity: inventory.DeviceIdentity{Model: "test", Serial: serial, SystemUUID: uuid}}}
 	if err := api.admin.Create(context.Background(), device); err != nil {
 		api.t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func (api *liveAPI) installHandler(handler *Handler) *httptest.Server {
 	operator := api.actor("operator", "system:masters")
 	api.eventually("registration webhook", func() bool {
 		// Only marked capacity is routed, so the probe carries the marker.
-		probe := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("webhook-probe"), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: "webhook-probe", DeviceVersionAnnotation: "1", OperationAnnotation: "webhook-probe"}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: "absent"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+		probe := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("webhook-probe"), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: "webhook-probe", DeviceVersionAnnotation: "1", OperationAnnotation: "webhook-probe"}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "absent"}, DeviceRef: &metal.LocalReference{Name: "absent"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 		return apierrors.IsForbidden(operator.Create(context.Background(), probe, client.DryRunAll))
 	})
 	return server
@@ -221,7 +221,7 @@ func (api *liveAPI) registration(device *inventory.Device) *metal.MachineCapacit
 	if err := api.admin.Get(context.Background(), client.ObjectKeyFromObject(device), device); err != nil {
 		api.t.Fatal(err)
 	}
-	return &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName(device.UID), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: string(device.UID), DeviceVersionAnnotation: device.ResourceVersion, OperationAnnotation: "operation-" + device.Name}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	return &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName(device.Spec.ClaimRef.Name), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: string(device.UID), DeviceVersionAnnotation: device.ResourceVersion, OperationAnnotation: "operation-" + device.Name}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Spec.ClaimRef.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 }
 
 func requireDenied(t *testing.T, err error, message string) {
@@ -240,7 +240,7 @@ func TestRegistrationAgainstLiveDevices(t *testing.T) {
 	legacyBacked := api.device("legacy-backed", "default", "legacy-serial", "44444444-4444-4444-4444-444444444444")
 	limitedTarget := api.device("limited-target", "default", "limited-serial", "55555555-5555-5555-5555-555555555555")
 	// Capacity that existed before registration admission was installed.
-	legacy := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "legacy-record", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: legacyBacked.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	legacy := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "legacy-record", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: legacyBacked.Name}, DeviceRef: &metal.LocalReference{Name: legacyBacked.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	if err := api.admin.Create(ctx, legacy); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestRegistrationAgainstLiveDevices(t *testing.T) {
 		}
 	})
 	t.Run("missing Device is denied", func(t *testing.T) {
-		missing := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("9d0c3c2e-1f5b-4f37-9e43-2f5c6a1b7d80"), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: "9d0c3c2e-1f5b-4f37-9e43-2f5c6a1b7d80", DeviceVersionAnnotation: "1", OperationAnnotation: "missing"}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: "never-recorded"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+		missing := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("slot-never-recorded"), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: "9d0c3c2e-1f5b-4f37-9e43-2f5c6a1b7d80", DeviceVersionAnnotation: "1", OperationAnnotation: "missing"}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "slot-never-recorded"}, DeviceRef: &metal.LocalReference{Name: "never-recorded"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 		requireDenied(t, operator.Create(ctx, missing), "does not exist")
 	})
 	t.Run("a caller without a UID is authorized by username", func(t *testing.T) {
@@ -293,7 +293,7 @@ func TestRegistrationAgainstLiveDevices(t *testing.T) {
 	t.Run("authored names cannot bypass one capacity per Device", func(t *testing.T) {
 		authored := api.registration(server)
 		authored.Name = "authored-name"
-		requireDenied(t, operator.Create(ctx, authored), "derived from the selected Device UID")
+		requireDenied(t, operator.Create(ctx, authored), "derived from its DeviceClaim")
 	})
 	t.Run("legacy capacity already backing the Device is refused", func(t *testing.T) {
 		requireDenied(t, operator.Create(ctx, api.registration(legacyBacked)), "already backs capacity legacy-record")

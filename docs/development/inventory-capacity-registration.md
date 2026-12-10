@@ -55,22 +55,27 @@ proxy. The admitted create is:
 
 ```yaml
 metadata:
-  name: device-<Device UID>
+  name: <DeviceClaim name>
   namespace: default
   annotations:
     fleet.datumapis.com/registration-device-uid: <Device UID>
     fleet.datumapis.com/registration-device-version: <Device resourceVersion>
     fleet.datumapis.com/registration-operation: <client operation ID>
 spec:
+  deviceClaimRef: {name: <DeviceClaim name>}
   deviceRef: {name: selected-device}
   allocationPolicy: Disabled
   reclaimPolicy: Retain
   cleaningPolicyRef: {name: ""}
 ```
 
-`spec.deviceRef` remains a name-only reference. The capacity name is no longer
-authored: it is `device-` followed by the Device UID (43 characters). This
-changes the earlier contract, where staff typed an independent name. All other
+`spec.deviceClaimRef` names the slot, the selected Device's own
+`spec.claimRef`; it is required and immutable. `spec.deviceRef` is a
+name-only reference, optional and set once: capacity with no Device is
+planned, must stay `Disabled`, and is never a candidate, supply, `Prepared`,
+`Healthy` or `Available`. The capacity name is not authored: it is the
+DeviceClaim's name, so a slot has at most one capacity, and because a Device
+belongs to one claim it backs at most one capacity. All other
 fields and the three annotations are unchanged. The annotations are request
 preconditions and traceability, not authentication or ownership proofs. The
 operation ID is no longer used for deduplication.
@@ -93,8 +98,9 @@ inventory-backed capacity it:
    single Project in the configured provider scope, and an actor username. As
    in Kubernetes RBAC, the username identifies the actor. Its UID is optional,
    because some credentials, such as client certificates, carry none;
-2. requires the `default` namespace, the exact shape above, and a name equal
-   to `device-<annotated Device UID>`;
+2. requires the `default` namespace, the exact shape above, a name equal to
+   `spec.deviceClaimRef.name`, a Device, and that the Device's `claimRef` is
+   that claim;
 3. resolves the current Project lifetime through the root Milo client;
 4. runs SubjectAccessReviews with the caller's username, UID when present,
    groups and extras for `machinecapacities.create` and named `devices.get` in
@@ -155,7 +161,8 @@ The marker is registration's own metadata:
 
 - any annotation whose key starts with `fleet.datumapis.com/registration-`
   (the three annotations above), on the new or the old object; or
-- on create only, a name starting with `device-`, the derived name.
+- on create only, a name equal to `spec.deviceClaimRef.name`, the derived
+  name.
 
 The marker is reliable because the webhook admits no create of
 inventory-backed capacity without all three annotations and the derived
@@ -164,7 +171,7 @@ annotation, so the annotations cannot be removed or changed after creation. A la
 sets none, adding one would change the portal's wire contract, and a match
 condition can read annotations directly. The name is part of the marker only
 on create, so that the derived name space is reserved for registration and
-no unannotated create can occupy a Device's derived name. Capacity is not
+no unannotated create can occupy a slot's derived name. Capacity is not
 renamed, so the annotations alone identify it afterwards.
 
 The packaged webhook routes requests with one rule and one match condition:
@@ -180,7 +187,9 @@ matchConditions:
   - name: inventory-backed-capacity
     expression: >-
       (request.operation == 'CREATE' && object != null
-      && has(object.metadata.name) && object.metadata.name.startsWith('device-'))
+      && has(object.metadata.name) && has(object.spec)
+      && has(object.spec.deviceClaimRef) && has(object.spec.deviceClaimRef.name)
+      && object.metadata.name == object.spec.deviceClaimRef.name)
       || (object != null && has(object.metadata.annotations)
       && object.metadata.annotations.exists(key, key.startsWith('fleet.datumapis.com/registration-')))
       || (oldObject != null && has(oldObject.metadata.annotations)
@@ -249,9 +258,9 @@ ownership.
 
 ### One capacity per Device
 
-Two creates for the same Device carry the same derived name, so the API server
+Two creates for the same slot carry the same derived name, so the API server
 rejects the second with `AlreadyExists` even when both pass admission
-concurrently. The webhook also refuses a Device that a legacy capacity already
+concurrently. A Device is admitted only on the capacity of its own claim. The webhook also refuses a Device that a legacy capacity already
 references under another name. A replacement Device created under a deleted
 Device's name is refused too, because the old capacity still references that
 name.
@@ -763,8 +772,7 @@ capacity was disabled. It is released the normal way, and while it is not
 ### The Device incarnation
 
 Registered capacity records its Device's incarnation in metadata, never in
-its spec: the name is `device-` and the Device UID, and the
-`registration-device-uid` annotation repeats it. Registration keeps both
+its spec: the `registration-device-uid` annotation records the Device UID. Registration keeps it
 unchanged. A Device recreated under the same name inherits nothing: the
 webhook refuses to enable the old capacity for it, and the projector reports
 the capacity not `Prepared` (`DeviceReplaced`), so the allocator never offers
@@ -867,7 +875,7 @@ webhook and checks that:
   admin;
 - removing all or one registration annotation, or changing one, is denied by
   update and by merge patch, and adding one to unmarked capacity is denied;
-- an unannotated create under a `device-` name is denied;
+- an unannotated create under its DeviceClaim's name is denied;
 - with the webhook backend closed, a synthetic capacity's server-side-apply
   create and spec update, its status write, and the update and delete of
   hand-made capacity in `default` all succeed, so they are not routed;

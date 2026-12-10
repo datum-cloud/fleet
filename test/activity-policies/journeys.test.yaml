@@ -485,14 +485,14 @@ tests:
   - name: staff put a server up for sale with a reason
     audit:
       verb: patch
-      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02
       user:
         username: alice@example.com
       objectRef:
         apiGroup: metal.datumapis.com
         resource: machinecapacities
         namespace: default
-        name: device-9a3f7d10-0000-4000-8000-000000000002
+        name: slot-rk01-u02
       responseStatus:
         code: 200
       requestObject:
@@ -506,13 +506,15 @@ tests:
         apiVersion: metal.datumapis.com/v1alpha1
         kind: MachineCapacity
         metadata:
-          name: device-9a3f7d10-0000-4000-8000-000000000002
+          name: slot-rk01-u02
           namespace: default
           labels:
             fleet.datumapis.com/capacity-pool: dfw3-general
           annotations:
             fleet.datumapis.com/registration-device-uid: 9a3f7d10-0000-4000-8000-000000000002
         spec:
+          deviceClaimRef:
+            name: slot-rk01-u02
           deviceRef:
             name: srv2-rk01-dfw3
           allocationPolicy: Enabled
@@ -530,14 +532,14 @@ tests:
   - name: staff take a server off sale
     audit:
       verb: patch
-      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02
       user:
         username: alice@example.com
       objectRef:
         apiGroup: metal.datumapis.com
         resource: machinecapacities
         namespace: default
-        name: device-9a3f7d10-0000-4000-8000-000000000002
+        name: slot-rk01-u02
       responseStatus:
         code: 200
       requestObject:
@@ -545,9 +547,11 @@ tests:
           allocationPolicy: Disabled
       responseObject:
         metadata:
-          name: device-9a3f7d10-0000-4000-8000-000000000002
+          name: slot-rk01-u02
           namespace: default
         spec:
+          deviceClaimRef:
+            name: slot-rk01-u02
           deviceRef:
             name: srv2-rk01-dfw3
           allocationPolicy: Disabled
@@ -557,14 +561,14 @@ tests:
   - name: a later edit of a server on sale does not read as putting it up again
     audit:
       verb: patch
-      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02
       user:
         username: alice@example.com
       objectRef:
         apiGroup: metal.datumapis.com
         resource: machinecapacities
         namespace: default
-        name: device-9a3f7d10-0000-4000-8000-000000000002
+        name: slot-rk01-u02
       responseStatus:
         code: 200
       requestObject:
@@ -573,9 +577,11 @@ tests:
             name: us-central-1
       responseObject:
         metadata:
-          name: device-9a3f7d10-0000-4000-8000-000000000002
+          name: slot-rk01-u02
           namespace: default
         spec:
+          deviceClaimRef:
+            name: slot-rk01-u02
           deviceRef:
             name: srv2-rk01-dfw3
           allocationPolicy: Enabled
@@ -587,23 +593,23 @@ tests:
   - name: metadata-level sale change still names the actor and the server
     audit:
       verb: patch
-      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02
       user:
         username: alice@example.com
       objectRef:
         apiGroup: metal.datumapis.com
         resource: machinecapacities
         namespace: default
-        name: device-9a3f7d10-0000-4000-8000-000000000002
+        name: slot-rk01-u02
       responseStatus:
         code: 200
     exp_rule: update
-    exp_summary: "alice@example.com changed sale settings device-9a3f7d10-0000-4000-8000-000000000002"
+    exp_summary: "alice@example.com changed sale settings slot-rk01-u02"
 
   - name: the capacity projector's status writes are not changes
     audit:
       verb: update
-      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status
+      requestURI: /apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status
       user:
         username: system:fleet-capacity-projector@fleet.datumapis.com
       objectRef:
@@ -611,7 +617,7 @@ tests:
         resource: machinecapacities
         subresource: status
         namespace: default
-        name: device-9a3f7d10-0000-4000-8000-000000000002
+        name: slot-rk01-u02
       responseStatus:
         code: 200
     exp_no_match: true

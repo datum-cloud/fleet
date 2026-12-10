@@ -30379,20 +30379,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -30404,20 +30405,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -30427,14 +30429,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
@@ -30442,20 +30444,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -30467,20 +30470,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "system:control@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30492,20 +30496,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "system:control@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30515,14 +30520,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "system:control@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
@@ -30530,20 +30535,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30555,44 +30561,44 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
     exp_policy: "metal.datumapis.com-machinecapacity"
     exp_rule: "create"
-    exp_summary: "alice@example.com created sale settings device-9a3f7d10-0000-4000-8000-000000000002"
+    exp_summary: "alice@example.com created sale settings slot-rk01-u02"
   - name: "MachineCapacity created, metadata level, as a dry run"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
     exp_no_match: true
   - name: "MachineCapacity created, metadata level, refused"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
@@ -30600,60 +30606,60 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
     exp_policy: "metal.datumapis.com-machinecapacity"
     exp_rule: "create"
-    exp_summary: "eve@fleet.datumapis.com created sale settings device-9a3f7d10-0000-4000-8000-000000000002"
+    exp_summary: "eve@fleet.datumapis.com created sale settings slot-rk01-u02"
   - name: "MachineCapacity deleted"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "delete"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
     exp_policy: "metal.datumapis.com-machinecapacity"
     exp_rule: "delete"
-    exp_summary: "alice@example.com deleted sale settings device-9a3f7d10-0000-4000-8000-000000000002"
+    exp_summary: "alice@example.com deleted sale settings slot-rk01-u02"
   - name: "MachineCapacity deleted, as a dry run"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "delete"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
     exp_no_match: true
   - name: "MachineCapacity deleted, refused"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "delete"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
@@ -30661,37 +30667,38 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "delete"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
     exp_policy: "metal.datumapis.com-machinecapacity"
     exp_rule: "delete"
-    exp_summary: "eve@fleet.datumapis.com deleted sale settings device-9a3f7d10-0000-4000-8000-000000000002"
+    exp_summary: "eve@fleet.datumapis.com deleted sale settings slot-rk01-u02"
   - name: "MachineCapacity put up for sale outside a pool"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"allocationPolicy": "Enabled"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30703,21 +30710,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"allocationPolicy": "Enabled"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30727,14 +30735,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       requestObject: {"spec": {"allocationPolicy": "Enabled"}}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
@@ -30743,21 +30751,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"allocationPolicy": "Enabled"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30769,22 +30778,23 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"allocationPolicy": "Enabled"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30794,24 +30804,25 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: [{"op": "replace", "path": "/spec/allocationPolicy", "value": "Enabled"}]
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
         metadata:
-          name: "device-9a3f7d10-0000-4000-8000-000000000002"
+          name: "slot-rk01-u02"
           namespace: "default"
           labels: {"fleet.datumapis.com/capacity-pool": "dfw3-general"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30823,24 +30834,25 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: [{"op": "replace", "path": "/spec/allocationPolicy", "value": "Enabled"}]
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
         metadata:
-          name: "device-9a3f7d10-0000-4000-8000-000000000002"
+          name: "slot-rk01-u02"
           namespace: "default"
           labels: {"fleet.datumapis.com/capacity-pool": "dfw3-general"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30850,14 +30862,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       requestObject: [{"op": "replace", "path": "/spec/allocationPolicy", "value": "Enabled"}]
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
@@ -30866,24 +30878,25 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: [{"op": "replace", "path": "/spec/allocationPolicy", "value": "Enabled"}]
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
         metadata:
-          name: "device-9a3f7d10-0000-4000-8000-000000000002"
+          name: "slot-rk01-u02"
           namespace: "default"
           labels: {"fleet.datumapis.com/capacity-pool": "dfw3-general"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30895,14 +30908,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
       requestObject: [{"op": "replace", "path": "/spec/allocationPolicy", "value": "Enabled"}]
@@ -30910,10 +30923,11 @@ tests:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
         metadata:
-          name: "device-9a3f7d10-0000-4000-8000-000000000002"
+          name: "slot-rk01-u02"
           namespace: "default"
           labels: {"fleet.datumapis.com/capacity-pool": "dfw3-general"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -30923,14 +30937,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         spec: {"allocationPolicy": "Disabled"}
@@ -30938,8 +30952,9 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -30951,14 +30966,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         spec: {"allocationPolicy": "Disabled"}
@@ -30966,8 +30981,9 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -30977,14 +30993,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       requestObject:
         spec: {"allocationPolicy": "Disabled"}
@@ -30995,14 +31011,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         spec: {"allocationPolicy": "Disabled"}
@@ -31010,8 +31026,9 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31023,14 +31040,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
       requestObject:
@@ -31039,8 +31056,9 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31050,22 +31068,23 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31078,22 +31097,23 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31104,14 +31124,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       requestObject:
         spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
@@ -31121,22 +31141,23 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31149,14 +31170,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
       requestObject:
@@ -31164,9 +31185,140 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
+          allocationPolicy: "Disabled"
+          cleaningPolicyRef: {"name": ""}
+          reclaimPolicy: "Retain"
+          reservedFor: {"name": "acme-prod"}
+    exp_no_match: true
+  - name: "Planned MachineCapacity reserved"
+    policy: "metal.datumapis.com-machinecapacity"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinecapacities"
+        namespace: "default"
+        name: "slot-rk01-u02"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineCapacity"
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
+        spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
+          expectedMachineProfileRef: {"name": "gpu-large"}
+          allocationPolicy: "Disabled"
+          cleaningPolicyRef: {"name": ""}
+          reclaimPolicy: "Retain"
+          reservedFor: {"name": "acme-prod"}
+    exp_policy: "metal.datumapis.com-machinecapacity"
+    exp_rule: "reserve"
+    exp_summary: "alice@example.com reserved server in slot slot-rk01-u02 for project acme-prod"
+  - name: "Planned MachineCapacity reserved, as a dry run"
+    policy: "metal.datumapis.com-machinecapacity"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinecapacities"
+        namespace: "default"
+        name: "slot-rk01-u02"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineCapacity"
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
+        spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
+          expectedMachineProfileRef: {"name": "gpu-large"}
+          allocationPolicy: "Disabled"
+          cleaningPolicyRef: {"name": ""}
+          reclaimPolicy: "Retain"
+          reservedFor: {"name": "acme-prod"}
+    exp_no_match: true
+  - name: "Planned MachineCapacity reserved, refused"
+    policy: "metal.datumapis.com-machinecapacity"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinecapacities"
+        namespace: "default"
+        name: "slot-rk01-u02"
+      responseStatus: {"code": 422}
+      requestObject:
+        spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Planned MachineCapacity reserved, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machinecapacity"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinecapacities"
+        namespace: "default"
+        name: "slot-rk01-u02"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineCapacity"
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
+        spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
+          expectedMachineProfileRef: {"name": "gpu-large"}
+          allocationPolicy: "Disabled"
+          cleaningPolicyRef: {"name": ""}
+          reclaimPolicy: "Retain"
+          reservedFor: {"name": "acme-prod"}
+    exp_policy: "metal.datumapis.com-machinecapacity"
+    exp_rule: "reserve"
+    exp_summary: "eve@fleet.datumapis.com reserved server in slot slot-rk01-u02 for project acme-prod"
+  - name: "Planned MachineCapacity reserved, sent to status"
+    policy: "metal.datumapis.com-machinecapacity"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinecapacities"
+        namespace: "default"
+        name: "slot-rk01-u02"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec: {"reservedFor": {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineCapacity"
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
+        spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
+          expectedMachineProfileRef: {"name": "gpu-large"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
           reclaimPolicy: "Retain"
@@ -31176,21 +31328,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"reservedFor": null}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31202,21 +31355,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"reservedFor": null}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31226,14 +31380,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       requestObject: {"spec": {"reservedFor": null}}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
@@ -31242,21 +31396,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"reservedFor": null}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31268,22 +31423,23 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"reservedFor": null}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31293,21 +31449,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"locationRef": null}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31319,21 +31476,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"locationRef": null}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31343,14 +31501,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       requestObject: {"spec": {"locationRef": null}}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
@@ -31359,21 +31517,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"locationRef": null}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31385,22 +31544,23 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"locationRef": null}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31410,20 +31570,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "update"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31431,8 +31592,9 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31444,20 +31606,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "update"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31465,8 +31628,9 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31476,20 +31640,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "update"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       requestObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31500,20 +31665,21 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "update"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "eve@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31521,8 +31687,9 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31534,21 +31701,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "update"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
       requestObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31556,8 +31724,9 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
           cleaningPolicyRef: {"name": ""}
@@ -31567,21 +31736,22 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "system:control@fleet.datumapis.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
       requestObject: {"spec": {"allocationPolicy": "Disabled"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
+          deviceClaimRef: {"name": "slot-rk01-u02"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Disabled"
           cleaningPolicyRef: {"name": ""}
@@ -31591,14 +31761,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
@@ -31606,28 +31776,28 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 201}
     exp_no_match: true
   - name: "MachineCapacity patch refused with 422 is not a change"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
@@ -31635,28 +31805,28 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
     exp_no_match: true
   - name: "MachineCapacity update refused with 422 is not a change"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "update"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
@@ -31664,28 +31834,28 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "update"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
     exp_no_match: true
   - name: "MachineCapacity delete refused with 422 is not a change"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "delete"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
@@ -31693,28 +31863,28 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "delete"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002?dryRun=All"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02?dryRun=All"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
       responseStatus: {"code": 200}
     exp_no_match: true
   - name: "MachineCapacity status write by a person is not described"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
     exp_no_match: true
@@ -31722,14 +31892,14 @@ tests:
     policy: "metal.datumapis.com-machinecapacity"
     audit:
       verb: "patch"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/device-9a3f7d10-0000-4000-8000-000000000002/status"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinecapacities/slot-rk01-u02/status"
       user: {"username": "alice@example.com"}
       objectRef:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "machinecapacities"
         namespace: "default"
-        name: "device-9a3f7d10-0000-4000-8000-000000000002"
+        name: "slot-rk01-u02"
         subresource: "status"
       responseStatus: {"code": 200}
       requestObject:
@@ -31744,7 +31914,7 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "MachineCapacity"
-        metadata: {"name": "device-9a3f7d10-0000-4000-8000-000000000002", "namespace": "default"}
+        metadata: {"name": "slot-rk01-u02", "namespace": "default"}
         spec:
           deviceRef: {"name": "srv2-rk01-dfw3"}
           allocationPolicy: "Enabled"
@@ -31779,7 +31949,7 @@ tests:
           consumerRef: {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}
           machineRef: {"namespace": "default", "name": "web-1"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
-          machineCapacityRef: {"namespace": "default", "name": "device-9a3f7d10-0000-4000-8000-000000000002"}
+          machineCapacityRef: {"namespace": "default", "name": "slot-rk01-u02"}
     exp_policy: "metal.datumapis.com-machineallocation"
     exp_rule: "allocate"
     exp_summary: "Fleet allocated server srv2-rk01-dfw3 to machine web-1 in project acme-prod"
@@ -31807,7 +31977,7 @@ tests:
           consumerRef: {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}
           machineRef: {"namespace": "default", "name": "web-1"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
-          machineCapacityRef: {"namespace": "default", "name": "device-9a3f7d10-0000-4000-8000-000000000002"}
+          machineCapacityRef: {"namespace": "default", "name": "slot-rk01-u02"}
     exp_no_match: true
   - name: "MachineAllocation created by Fleet, refused"
     policy: "metal.datumapis.com-machineallocation"
@@ -31848,7 +32018,7 @@ tests:
           consumerRef: {"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "acme-prod"}
           machineRef: {"namespace": "default", "name": "web-1"}
           deviceRef: {"name": "srv2-rk01-dfw3"}
-          machineCapacityRef: {"namespace": "default", "name": "device-9a3f7d10-0000-4000-8000-000000000002"}
+          machineCapacityRef: {"namespace": "default", "name": "slot-rk01-u02"}
     exp_policy: "metal.datumapis.com-machineallocation"
     exp_rule: "allocate"
     exp_summary: "eve@fleet.datumapis.com allocated server srv2-rk01-dfw3 to machine web-1 in project acme-prod"

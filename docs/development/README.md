@@ -23,7 +23,7 @@ caller-preserving allocation admission, replayable Milo event adapters, and
 production provider integration are not implemented.
 Inert [inventory-backed capacity registration](inventory-capacity-registration.md)
 now has a stateless caller-preserving admission service that checks live
-Devices, one capacity per Device through a Device-derived name, a Device
+Devices, one capacity per slot through a DeviceClaim-derived name, a Device
 lifecycle (`Active`, `Decommissioning`, terminal `Retired`), an opt-in Device
 deletion protection component that admits deletes only for Retired Devices or
 a deleting namespace, and a session-fenced default-namespace Device picker. It admits only Disabled/Retain records with cleaning explicitly

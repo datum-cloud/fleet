@@ -220,7 +220,8 @@ for kind, word, comment, specific, before_create in inventory:
                                                        create_summary=f"{WHO_ANY} added cable {NAME}{REASON}" if kind == "Cable" else None)))
 
 # ---- sale settings ---------------------------------------------------------
-SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
+# Planned capacity has no Device yet, so it is named by its slot.
+SERVER = f"{{{{ has({R}.spec.deviceRef) ? {R}.spec.deviceRef.name : 'in slot ' + {R}.spec.deviceClaimRef.name }}}}"
 POOL_KEY = "fleet.datumapis.com/capacity-pool"
 IN_POOL = [f"has({L})", f"'{POOL_KEY}' in {L}"]
 ALLOC = f"{R}.spec.allocationPolicy"
@@ -242,8 +243,9 @@ cap_specific = [
 ]
 policies.append(policy(METAL, "MachineCapacity",
     "A MachineCapacity is a server's sale settings. Staff say \"put up for sale\" and\n"
-    "\"take off sale\", never \"enable allocation\". A registered capacity is named\n"
-    "device-<Device UID>, so sentences name the server from spec.deviceRef.",
+    "\"take off sale\", never \"enable allocation\". A capacity is named from its\n"
+    "slot, the DeviceClaim, so sentences name the server from spec.deviceRef, or\n"
+    "the slot from spec.deviceClaimRef while the capacity is planned.",
     crud("sale settings", specific=cap_specific,
          before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
                              f"{WHO_ANY} created the sale settings of server {SERVER},"

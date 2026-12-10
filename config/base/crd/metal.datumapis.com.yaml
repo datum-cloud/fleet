@@ -175,18 +175,39 @@ spec:
           metadata: {type: object}
           spec:
             type: object
-            required: [deviceRef, allocationPolicy, cleaningPolicyRef, reclaimPolicy]
+            required: [deviceClaimRef, allocationPolicy, cleaningPolicyRef, reclaimPolicy]
             x-kubernetes-validations:
-            - rule: >-
-                self.deviceRef == oldSelf.deviceRef
-              message: physical-device identity is immutable
+            - rule: self.deviceClaimRef == oldSelf.deviceClaimRef
+              message: deviceClaimRef is immutable; a capacity belongs to one slot
+            - rule: '!has(oldSelf.deviceRef) || (has(self.deviceRef) && self.deviceRef == oldSelf.deviceRef)'
+              message: deviceRef is set once; an attached Device can be neither changed nor cleared
+            - rule: has(self.deviceRef) || self.allocationPolicy == 'Disabled'
+              message: capacity with no Device is planned and must stay Disabled
+            - rule: has(self.deviceRef) || has(self.expectedMachineProfileRef)
+              message: expectedMachineProfileRef is required while no Device is attached
             - rule: self.cleaningPolicyRef.name != '' || self.allocationPolicy == 'Disabled'
               message: unconfigured cleaning policy is permitted only for Disabled records
             properties:
+              # The DeviceClaim, the planned slot, the capacity belongs to.
+              # The capacity name is derived from it.
+              deviceClaimRef:
+                type: object
+                required: [name]
+                properties: {name: {type: string, minLength: 1, maxLength: 253}}
+              # The Device attached to the slot. Unset means planned: never
+              # available supply and never Enabled. Set once, then immutable.
               deviceRef:
                 type: object
                 required: [name]
                 properties: {name: {type: string, minLength: 1}}
+              # What staff expect the slot's machine to satisfy; a
+              # declaration, not evidence.
+              expectedMachineProfileRef:
+                type: object
+                required: [name]
+                properties: {name: {type: string, minLength: 1, maxLength: 253}}
+              # Staff information only; never shown to a consumer.
+              expectedDelivery: {type: string, format: date}
               allocationPolicy: {type: string, enum: [Enabled, Disabled], default: Disabled}
               httpsInstall:
                 type: object

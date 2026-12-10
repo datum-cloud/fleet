@@ -1,15 +1,18 @@
 // Package registration admits inert, inventory-backed MachineCapacity records.
 //
 // Only inventory-backed capacity is governed: capacity that carries a
-// registration annotation, or a create under the derived device- name.
+// registration annotation, or a create under the name derived from its
+// DeviceClaim.
 // Other capacity, such as synthetic or hand-made capacity, is allowed without
 // reading Devices, and the packaged webhook does not route it at all.
 //
 // The webhook keeps no state of its own. Every decision is made against live
 // Devices and capacities in the configured provider projects, so the API
-// server remains the only store. One capacity per Device is enforced by the
-// API server itself: the capacity name is derived from the Device UID, and two
-// creates for the same Device collide on that name.
+// server remains the only store. One capacity per slot is enforced by the API
+// server itself: the capacity name is derived from its DeviceClaim, and two
+// creates for the same slot collide on that name. A Device belongs to one
+// claim and is attached only to that claim's capacity, so one Device backs at
+// most one capacity by construction.
 package registration
 
 import (
@@ -47,19 +50,16 @@ const (
 	// adding, changing or removing one is always gated.
 	RegistrationAnnotationPrefix = "fleet.datumapis.com/registration-"
 
-	// CapacityNamePrefix starts every registered capacity name. The rest of
-	// the name is the backing Device's UID.
-	CapacityNamePrefix = "device-"
-
 	// InventoryNamespace is the only namespace registration reads and writes.
 	InventoryNamespace = "default"
 )
 
-// CapacityName is the only name a registered capacity for this Device
-// incarnation may have. Because the API server rejects a second object with
-// the same name, concurrent registrations of one Device cannot both persist.
-func CapacityName(deviceUID types.UID) string {
-	return CapacityNamePrefix + string(deviceUID)
+// CapacityName is the only name a registered capacity for the slot the
+// DeviceClaim names may have: the claim's own name. Because the API server
+// rejects a second object with the same name, concurrent registrations of one
+// slot cannot both persist.
+func CapacityName(deviceClaimName string) string {
+	return deviceClaimName
 }
 
 type Project struct {
@@ -162,9 +162,10 @@ func (handler *Handler) Handle(ctx context.Context, request admission.Request) a
 
 // inventoryBacked reports whether a request concerns inventory-backed
 // capacity. It matches the packaged webhook's match condition: a create
-// under the derived name, or a registration annotation on the new or the old
-// object. Checking both objects means an update that adds the marker, and an
-// update or delete that removes or changes it, are both governed.
+// under the name derived from its DeviceClaim, or a registration annotation
+// on the new or the old object. Checking both objects means an update that
+// adds the marker, and an update or delete that removes or changes it, are
+// both governed.
 func inventoryBacked(request admission.Request) (bool, error) {
 	newObject, err := registrationMetadata(request.Object.Raw)
 	if err != nil {
@@ -174,24 +175,32 @@ func inventoryBacked(request admission.Request) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if request.Operation == admissionv1.Create && (strings.HasPrefix(request.Name, CapacityNamePrefix) || (newObject != nil && strings.HasPrefix(newObject.Name, CapacityNamePrefix))) {
+	if request.Operation == admissionv1.Create && newObject != nil && newObject.Spec.DeviceClaimRef.Name != "" && newObject.Name == CapacityName(newObject.Spec.DeviceClaimRef.Name) {
 		return true, nil
 	}
 	return marked(newObject) || marked(oldObject), nil
 }
 
-func registrationMetadata(raw []byte) (*metav1.PartialObjectMetadata, error) {
+// registrationObject is the part of a capacity the routing decision reads.
+type registrationObject struct {
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              struct {
+		DeviceClaimRef metal.LocalReference `json:"deviceClaimRef"`
+	} `json:"spec"`
+}
+
+func registrationMetadata(raw []byte) (*registrationObject, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	object := &metav1.PartialObjectMetadata{}
+	object := &registrationObject{}
 	if err := json.Unmarshal(raw, object); err != nil {
 		return nil, err
 	}
 	return object, nil
 }
 
-func marked(object *metav1.PartialObjectMetadata) bool {
+func marked(object *registrationObject) bool {
 	if object == nil {
 		return false
 	}
@@ -237,6 +246,8 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 		return errors.New("enabled capacity changes only to Disabled; disable it before changing its cleaning policy or pool")
 	case !enabled(next):
 		return nil
+	case !next.Spec.HasDevice():
+		return errors.New("capacity cannot leave Disabled: no Device is attached; planned capacity is never available")
 	}
 	project, err := handler.Resolve(ctx, name)
 	if err != nil || !project.Identity.Valid() || project.Identity.RouteName != name {
@@ -245,11 +256,11 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("update", metal.GroupVersion, "machinecapacities", next.Name)); err != nil {
 		return err
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", next.Spec.DeviceRef.Name)); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", next.Spec.DeviceName())); err != nil {
 		return err
 	}
 	device := &inventory.Device{}
-	if err := project.Client.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: next.Spec.DeviceRef.Name}, device); err != nil {
+	if err := project.Client.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: next.Spec.DeviceName()}, device); err != nil {
 		if apierrors.IsNotFound(err) {
 			return errors.New("capacity cannot leave Disabled: its Device does not exist")
 		}
@@ -257,6 +268,9 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 	}
 	if string(device.UID) != next.Annotations[DeviceUIDAnnotation] || !device.DeletionTimestamp.IsZero() {
 		return errors.New("capacity cannot leave Disabled: its Device is another incarnation than the one registered")
+	}
+	if device.Spec.ClaimRef.Name != next.Spec.DeviceClaimRef.Name {
+		return errors.New("capacity cannot leave Disabled: its Device does not belong to the capacity's DeviceClaim")
 	}
 	if lifecycle := inventory.LifecycleOf(device); lifecycle != inventory.DeviceActive {
 		return fmt.Errorf("capacity cannot leave Disabled: its Device is %s; only an Active Device can back available capacity", lifecycle)
@@ -306,9 +320,9 @@ func onlyStageTwoFields(previous, next metal.MachineCapacity) bool {
 }
 
 // evaluateDelete admits the delete of registered capacity only when it is
-// Disabled, its annotated Device is missing, another incarnation or
-// Retired, no MachineAllocation that is not Released names it, and the
-// caller may delete it. Enabling needs an Active Device of the annotated
+// Disabled, it has no Device attached or its annotated Device is missing,
+// another incarnation or Retired, no MachineAllocation that is not Released
+// names it, and the caller may delete it. Enabling needs an Active Device of the annotated
 // incarnation, so the capacity stays Disabled. An allocator that selected
 // the capacity while it was Enabled re-reads it after creating its
 // allocation and withdraws the allocation if the capacity is gone or
@@ -328,16 +342,19 @@ func (handler *Handler) evaluateDelete(ctx context.Context, name string, request
 	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("delete", metal.GroupVersion, "machinecapacities", registered.Name)); err != nil {
 		return err
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", registered.Spec.DeviceRef.Name)); err != nil {
-		return err
-	}
-	device := &inventory.Device{}
-	switch err := project.Client.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: registered.Spec.DeviceRef.Name}, device); {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return errors.New("the capacity's Device is unavailable")
-	case string(device.UID) == registered.Annotations[DeviceUIDAnnotation] && inventory.LifecycleOf(device) != inventory.DeviceRetired:
-		return errors.New("registered capacity is removed only after its Device is deleted or Retired")
+	// Planned capacity has no Device to read.
+	if registered.Spec.HasDevice() {
+		if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", registered.Spec.DeviceName())); err != nil {
+			return err
+		}
+		device := &inventory.Device{}
+		switch err := project.Client.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: registered.Spec.DeviceName()}, device); {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return errors.New("the capacity's Device is unavailable")
+		case string(device.UID) == registered.Annotations[DeviceUIDAnnotation] && inventory.LifecycleOf(device) != inventory.DeviceRetired:
+			return errors.New("registered capacity is removed only after its Device is deleted or Retired")
+		}
 	}
 	var allocations metal.MachineAllocationList
 	if err := project.Client.List(ctx, &allocations, client.InNamespace(request.Namespace)); err != nil {
@@ -399,8 +416,14 @@ func (handler *Handler) evaluate(ctx context.Context, name string, request admis
 	if len(annotations[OperationAnnotation]) > 128 {
 		return errors.New("registration operation is too long")
 	}
-	if capacity.Name != CapacityName(types.UID(annotations[DeviceUIDAnnotation])) {
-		return fmt.Errorf("capacity name must be %q, derived from the selected Device UID, so one Device can back only one capacity", CapacityName(types.UID(annotations[DeviceUIDAnnotation])))
+	if capacity.Spec.DeviceClaimRef.Name == "" {
+		return errors.New("registration requires the DeviceClaim of the slot")
+	}
+	if capacity.Name != CapacityName(capacity.Spec.DeviceClaimRef.Name) {
+		return fmt.Errorf("capacity name must be %q, derived from its DeviceClaim, so one slot has only one capacity", CapacityName(capacity.Spec.DeviceClaimRef.Name))
+	}
+	if !capacity.Spec.HasDevice() {
+		return errors.New("registration requires a Device")
 	}
 	project, err := handler.Resolve(ctx, name)
 	if err != nil {
@@ -414,11 +437,11 @@ func (handler *Handler) evaluate(ctx context.Context, name string, request admis
 	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("create", metal.GroupVersion, "machinecapacities", "")); err != nil {
 		return err
 	}
-	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", capacity.Spec.DeviceRef.Name)); err != nil {
+	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("get", inventory.GroupVersion, "devices", capacity.Spec.DeviceName())); err != nil {
 		return err
 	}
 	device := &inventory.Device{}
-	if err := project.Client.Get(ctx, client.ObjectKey{Namespace: InventoryNamespace, Name: capacity.Spec.DeviceRef.Name}, device); err != nil {
+	if err := project.Client.Get(ctx, client.ObjectKey{Namespace: InventoryNamespace, Name: capacity.Spec.DeviceName()}, device); err != nil {
 		if apierrors.IsNotFound(err) {
 			return errors.New("selected Device does not exist in the provider project")
 		}
@@ -426,6 +449,9 @@ func (handler *Handler) evaluate(ctx context.Context, name string, request admis
 	}
 	if device.UID != types.UID(annotations[DeviceUIDAnnotation]) || device.ResourceVersion != annotations[DeviceVersionAnnotation] || !device.DeletionTimestamp.IsZero() {
 		return errors.New("selected Device incarnation or version changed; do not silently refresh the selection")
+	}
+	if device.Spec.ClaimRef.Name != capacity.Spec.DeviceClaimRef.Name {
+		return errors.New("selected Device does not belong to the capacity's DeviceClaim; a Device is attached only to the capacity of its own slot")
 	}
 	if lifecycle := inventory.LifecycleOf(device); lifecycle != inventory.DeviceActive {
 		return fmt.Errorf("selected Device is %s; only an Active Device can be registered as capacity", lifecycle)
@@ -464,13 +490,13 @@ func (handler *Handler) scan(ctx context.Context, selectedProject string, select
 			}
 		}
 		for _, capacity := range capacities.Items {
-			if name == selectedProject && capacity.Namespace == selected.Namespace && (capacity.Spec.DeviceRef.Name == selected.Name || capacity.Annotations[DeviceUIDAnnotation] == string(selected.UID)) {
+			if name == selectedProject && capacity.Namespace == selected.Namespace && (capacity.Spec.DeviceName() == selected.Name || capacity.Annotations[DeviceUIDAnnotation] == string(selected.UID)) {
 				return fmt.Errorf("Device already backs capacity %s; one Device can back only one capacity", capacity.Name)
 			}
 			var matched *inventory.Device
 			for index := range devices.Items {
 				device := &devices.Items[index]
-				if device.Name == capacity.Spec.DeviceRef.Name && device.Namespace == capacity.Namespace {
+				if capacity.Spec.HasDevice() && device.Name == capacity.Spec.DeviceName() && device.Namespace == capacity.Namespace {
 					matched = device
 					break
 				}

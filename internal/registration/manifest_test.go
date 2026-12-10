@@ -11,11 +11,14 @@ import (
 )
 
 // inventoryBackedCondition is the packaged webhook's only match condition. It
-// routes a create under the derived name and any request whose new or old
+// routes a create under the name derived from its DeviceClaim, the claim's
+// own name, and any request whose new or old
 // object carries a registration annotation, so adding, changing or removing
 // the marker is always gated.
 const inventoryBackedCondition = "(request.operation == 'CREATE' && object != null" +
-	" && has(object.metadata.name) && object.metadata.name.startsWith('device-'))" +
+	" && has(object.metadata.name) && has(object.spec)" +
+	" && has(object.spec.deviceClaimRef) && has(object.spec.deviceClaimRef.name)" +
+	" && object.metadata.name == object.spec.deviceClaimRef.name)" +
 	" || (object != null && has(object.metadata.annotations)" +
 	" && object.metadata.annotations.exists(key, key.startsWith('fleet.datumapis.com/registration-')))" +
 	" || (oldObject != null && has(oldObject.metadata.annotations)" +
@@ -57,7 +60,10 @@ func TestPackagedWebhookFencesOnlyInventoryBackedCapacity(t *testing.T) {
 		t.Fatalf("capacity webhook rule drifted: %+v", rule)
 	}
 	// The condition's literals must stay in step with the handler's marker.
-	for _, literal := range []string{"'" + CapacityNamePrefix + "'", "'" + RegistrationAnnotationPrefix + "'"} {
+	if CapacityName("slot") != "slot" {
+		t.Fatal("the match condition routes creates named exactly as their DeviceClaim")
+	}
+	for _, literal := range []string{"'" + RegistrationAnnotationPrefix + "'"} {
 		if !strings.Contains(inventoryBackedCondition, literal) {
 			t.Fatalf("match condition does not use the handler's marker %s", literal)
 		}
