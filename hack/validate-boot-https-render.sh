@@ -97,7 +97,7 @@ assert not [d for d in docs if d["kind"] == "Namespace"], "the environment creat
 assert not [d for d in docs if d["kind"] in ("ClusterRole", "ClusterRoleBinding")], "the endpoint holds no cluster-wide access"
 policy = by[("ValidatingAdmissionPolicy", "", "fleet-boot-window-writer")]["spec"]
 assert policy["failurePolicy"] == "Fail" and policy["matchConstraints"]["resourceRules"] == [{"apiGroups": ["boot.fleet.datumapis.com"], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE"], "resources": ["bootwindows", "bootwindows/status"]}], policy["matchConstraints"]
-assert [v["expression"] for v in policy["validations"]] == ["request.userInfo.username == \x27%s\x27" % username], "the policy names the endpoint by username"
+assert [v["expression"] for v in policy["validations"]] == ["request.userInfo.username == \x27%s\x27" % username, "request.operation != \x27UPDATE\x27 || (has(request.subResource) && request.subResource == \x27status\x27)"], "the policy names the endpoint by username and lets a window change only through its status"
 assert by[("ValidatingAdmissionPolicyBinding", "", "fleet-boot-window-writer")]["spec"] == {"policyName": "fleet-boot-window-writer", "validationActions": ["Deny"]}
 print("PASS boot window store render: the kind, the endpoint identity, its access to the window namespace alone, and the writer policy; the endpoint Deployment is unchanged")
 ' "$overlay/endpoint.yaml"

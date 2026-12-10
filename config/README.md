@@ -153,8 +153,8 @@ end, for at most 30 minutes. See
 `config/components/boot-windows` is a Kustomize component for the same
 cluster. It holds the `BootWindow` CRD, the `fleet-boot-https` ServiceAccount,
 a Role and RoleBinding in the `fleet-boot-windows` namespace, and an admission
-policy that lets only that ServiceAccount's username create or update a
-window. The Role reaches the windows and the Secrets of that namespace, which
+policy that lets only that ServiceAccount's username create a window or
+update its status, and lets nobody update a window in any other way. The Role reaches the windows and the Secrets of that namespace, which
 holds nothing else, and no Secret in the endpoint's own namespace. The
 environment creates both namespaces. No root includes the component and the
 endpoint does not use it yet: the Deployment is unchanged and still mounts no

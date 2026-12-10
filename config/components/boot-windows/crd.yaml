@@ -85,6 +85,7 @@ spec:
             x-kubernetes-validations:
             # What is settled stays settled. A flag or counter that is absent
             # reads as false or zero.
+            - {rule: '!has(oldSelf.secretWritten) || !oldSelf.secretWritten || (has(self.secretWritten) && self.secretWritten)', message: a finished open stays finished}
             - {rule: '!has(oldSelf.source) || (has(self.source) && self.source == oldSelf.source)', message: a window stays pinned to its first source}
             - rule: >-
                 !has(oldSelf.served) || (has(self.served) && (!has(oldSelf.served.loader) || !oldSelf.served.loader || (has(self.served.loader) && self.served.loader)) && (!has(oldSelf.served.script) || !oldSelf.served.script || (has(self.served.script) && self.served.script)) && (!has(oldSelf.served.vmlinuz) || !oldSelf.served.vmlinuz || (has(self.served.vmlinuz) && self.served.vmlinuz)) && (!has(oldSelf.served.initrd) || !oldSelf.served.initrd || (has(self.served.initrd) && self.served.initrd)) && (!has(oldSelf.served.config) || !oldSelf.served.config || (has(self.served.config) && self.served.config)))
@@ -110,6 +111,9 @@ spec:
             - {rule: '!has(self.closedAt) || (has(self.closed) && self.closed)', message: only a closed window has a closing time}
             - {rule: '!has(self.closed) || !self.closed || has(self.closedAt)', message: a closed window has a closing time}
             properties:
+              # Set by the write that ends the open, after the window's
+              # Secret was written.
+              secretWritten: {type: boolean}
               source: {type: string, minLength: 1, maxLength: 45}
               served:
                 type: object

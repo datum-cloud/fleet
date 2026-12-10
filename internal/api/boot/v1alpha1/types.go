@@ -117,6 +117,10 @@ const MaxRejectedReports = 16
 // what is settled: the source, a served file, a taken config, a report phase,
 // an accepted report or verdict, a counter, or the close.
 type BootWindowStatus struct {
+	// SecretWritten is set by the write that ends the open, once the window
+	// was admitted and its Secret written, and stays set. A window without
+	// it serves nothing: its open is still running, or stopped partway.
+	SecretWritten bool `json:"secretWritten,omitempty"`
 	// Source is the one address the window serves and takes reports from.
 	// It is unset until the first fetch of the window's loader pins it.
 	Source string `json:"source,omitempty"`

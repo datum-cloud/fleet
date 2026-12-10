@@ -157,7 +157,13 @@ func (c *cluster) process(t *testing.T, namespace string) *Store {
 // processAs is process with the access config has.
 func (c *cluster) processAs(t *testing.T, config *rest.Config, namespace string) *Store {
 	t.Helper()
-	store, err := New(config, Options{Namespace: namespace})
+	return c.processWith(t, config, Options{Namespace: namespace})
+}
+
+// processWith is process with the access config has and the options given.
+func (c *cluster) processWith(t *testing.T, config *rest.Config, options Options) *Store {
+	t.Helper()
+	store, err := New(config, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +189,91 @@ func (c *cluster) object(t *testing.T, namespace, key string) *bootv1.BootWindow
 		t.Fatal(err)
 	}
 	return &object
+}
+
+// holdBack keeps a mirror's cache where it is: what the informer delivers
+// from now on waits until release is called. It is how a test makes one
+// process's cache lag.
+func holdBack[T client.Object](m *mirror[T]) (release func()) {
+	var mu sync.Mutex
+	var pending []func()
+	released := false
+	m.mu.Lock()
+	m.hold = func(apply func()) {
+		mu.Lock()
+		if !released {
+			pending = append(pending, apply)
+			mu.Unlock()
+			return
+		}
+		mu.Unlock()
+		apply()
+	}
+	m.mu.Unlock()
+	return func() {
+		mu.Lock()
+		released = true
+		waiting := pending
+		pending = nil
+		mu.Unlock()
+		for _, apply := range waiting {
+			apply()
+		}
+	}
+}
+
+// countedAPI counts a store's requests to the API server, and fails its
+// reads while failing is set.
+type countedAPI struct {
+	client.Client
+	gets, lists, creates atomic.Int64
+	failing              atomic.Bool
+}
+
+var errNoAnswer = errors.New("synthetic: the API server did not answer")
+
+func (c *countedAPI) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	c.gets.Add(1)
+	if c.failing.Load() {
+		return errNoAnswer
+	}
+	return c.Client.Get(ctx, key, object, options...)
+}
+
+func (c *countedAPI) List(ctx context.Context, list client.ObjectList, options ...client.ListOption) error {
+	c.lists.Add(1)
+	if c.failing.Load() {
+		return errNoAnswer
+	}
+	return c.Client.List(ctx, list, options...)
+}
+
+func (c *countedAPI) Create(ctx context.Context, object client.Object, options ...client.CreateOption) error {
+	c.creates.Add(1)
+	return c.Client.Create(ctx, object, options...)
+}
+
+// counted makes a store's requests countable. It is called before the
+// store's first request.
+func counted(store *Store) *countedAPI {
+	api := &countedAPI{Client: store.api}
+	store.api = api
+	return api
+}
+
+// leftover writes a window as an open that stopped partway leaves it: the
+// object, with no status and no Secret.
+func (c *cluster) leftover(t *testing.T, namespace string, window httpsboot.Window) *bootv1.BootWindow {
+	t.Helper()
+	object, err := toObject(namespace, window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	object.Status = bootv1.BootWindowStatus{}
+	if err := c.direct.Create(context.Background(), object); err != nil {
+		t.Fatal(err)
+	}
+	return object
 }
 
 func (c *cluster) secretOf(t *testing.T, namespace, key string) *corev1.Secret {
@@ -243,10 +334,10 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		if !reflect.DeepEqual(object.Spec, want) {
 			t.Fatalf("the stored spec:\n got %+v\nwant %+v", object.Spec, want)
 		}
-		// The open is one write: nothing a reader cannot tell from the spec
-		// is written as status, and awaiting the disk boot is read from it.
-		if !reflect.DeepEqual(object.Status, bootv1.BootWindowStatus{}) || object.ResourceVersion != created.Revision {
-			t.Fatalf("an open wrote a status: %+v", object.Status)
+		// The open ends with one status write, which records that the Secret
+		// is written and nothing a reader could not tell from the spec.
+		if !reflect.DeepEqual(object.Status, bootv1.BootWindowStatus{SecretWritten: true, ReportPhase: bootv1.ReportPhaseAwaitingDiskBoot}) || object.ResourceVersion != created.Revision {
+			t.Fatalf("an open wrote the status %+v", object.Status)
 		}
 		if created.ReportPhase != httpsboot.ReportPhasePending {
 			t.Fatalf("a window that requires a disk boot and has no phase reads as %q", created.ReportPhase)
@@ -326,18 +417,29 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		if again := c.secretOf(t, namespace, window.Key); again.ResourceVersion != dropped.ResourceVersion {
 			t.Fatal("a repeated drop wrote the Secret again")
 		}
-		// The last part takes the Secret with it.
+		// The Secret outlives its last value, empty: that is how a dropped
+		// value is told from a Secret that was never written.
 		if err := store.DropSecrets(ctx, window.Key, window.BootSHA256, httpsboot.SecretAll); err != nil {
 			t.Fatal(err)
 		}
-		if left := c.secretOf(t, namespace, window.Key); left != nil {
-			t.Fatalf("a window with no plaintext left keeps a Secret: %v", reflect.ValueOf(left.Data).MapKeys())
+		left := c.secretOf(t, namespace, window.Key)
+		if left == nil || len(left.Data) != 0 {
+			t.Fatalf("a window with no plaintext left keeps the Secret %+v", left)
 		}
 		if err := store.DropSecrets(ctx, window.Key, window.BootSHA256, httpsboot.SecretAll); err != nil {
 			t.Fatal(err)
+		}
+		if again := c.secretOf(t, namespace, window.Key); again == nil || again.ResourceVersion != left.ResourceVersion {
+			t.Fatal("a repeated drop of everything wrote the Secret again")
+		}
+		if kept, err := store.Secrets(ctx, window.Key); err != nil || kept.Boot != "" || kept.Capability != "" || kept.Config != nil {
+			t.Fatalf("a window whose plaintext was dropped: %+v %v", kept, err)
 		}
 		if err := store.Delete(ctx, window.Key, window.BootSHA256); err != nil {
 			t.Fatal(err)
+		}
+		if left := c.secretOf(t, namespace, window.Key); left != nil {
+			t.Fatal("a deleted window keeps its Secret")
 		}
 		var gone bootv1.BootWindow
 		if err := c.admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: window.Key}, &gone); !apierrors.IsNotFound(err) {
@@ -361,17 +463,15 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 			t.Fatalf("a new window reads the plaintext an older open left: %+v %v", kept, err)
 		}
 
-		// A window whose Secret is another open's, or is missing, keeps no
-		// plaintext. It is not a window that is gone.
-		orphan, err := toObject(namespace, storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02"))
-		if err != nil {
+		// A window whose open finished and whose Secret is missing, or is
+		// another open's, is not a window whose plaintext was dropped: the
+		// store says it cannot answer, and never hands out empty values.
+		orphan := c.leftover(t, namespace, storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02"))
+		orphan.Status.SecretWritten = true
+		if err := c.direct.Status().Update(ctx, orphan); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.direct.Create(ctx, orphan); err != nil {
-			t.Fatal(err)
-		}
-		eventually(t, "the store to see the window", func() bool { _, err := store.Get(ctx, orphan.Name); return err == nil })
-		if kept, err := store.Secrets(ctx, orphan.Name); err != nil || kept.Boot != "" || kept.Capability != "" || kept.Config != nil {
+		if kept, err := store.Secrets(ctx, orphan.Name); !errors.Is(err, httpsboot.ErrStoreUnsettled) {
 			t.Fatalf("a window without a Secret: %+v %v", kept, err)
 		}
 		foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + orphan.Name, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("another open")}},
@@ -380,10 +480,10 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 			t.Fatal(err)
 		}
 		eventually(t, "the store to see the Secret", func() bool {
-			var seen corev1.Secret
-			return store.cache.Get(ctx, client.ObjectKeyFromObject(foreign), &seen) == nil
+			_, seen := store.secrets.inCache(foreign.Name)
+			return seen
 		})
-		if kept, err := store.Secrets(ctx, orphan.Name); err != nil || kept.Boot != "" {
+		if kept, err := store.Secrets(ctx, orphan.Name); !errors.Is(err, httpsboot.ErrStoreUnsettled) {
 			t.Fatalf("a window read another open's Secret: %+v %v", kept, err)
 		}
 		// A drop and a delete for the window leave that Secret alone.
@@ -406,10 +506,11 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, "the other process to see the window and its Secret", func() bool {
-			kept, err := second.Secrets(ctx, opened.Key)
-			return err == nil && kept.Boot == "boot-a"
-		})
+		// The other process answers at once, whether or not its cache shows
+		// the window yet.
+		if kept, err := second.Secrets(ctx, opened.Key); err != nil || kept.Boot != "boot-a" {
+			t.Fatalf("the other process reads the secrets %+v %v", kept, err)
+		}
 		seen, err := second.Get(ctx, opened.Key)
 		if err != nil || seen.Revision != opened.Revision {
 			t.Fatalf("the other process reads %+v %v", seen, err)
@@ -528,17 +629,12 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 	})
 
 	// A window left by a process that stopped inside its create has an empty
-	// status and no Secret. It came first, so it still holds its Device.
+	// status and no Secret. It came first, so until it is removed it still
+	// holds its Device.
 	t.Run("a window left without a Secret holds its Device and serves nothing", func(t *testing.T) {
 		namespace := c.namespace(t)
 		store := c.process(t, namespace)
-		left, err := toObject(namespace, storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := c.direct.Create(ctx, left); err != nil {
-			t.Fatal(err)
-		}
+		left := c.leftover(t, namespace, storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"))
 		// The store's cache may not show it yet: the create must still lose
 		// to it, from what the API server holds.
 		if _, err := store.Create(ctx, storetest.Window("b", "default/one", "aa:aa:aa:aa:aa:09"), storetest.Secrets("b"), admission); !errors.Is(err, httpsboot.ErrStoreHeld) {
@@ -551,12 +647,30 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		if secret := c.secretOf(t, namespace, storetest.Key("b")); secret != nil {
 			t.Fatal("the create that gave way wrote a Secret")
 		}
+		// It is kept, so it is read; its plaintext is not there to hand out,
+		// which is not the same as dropped; and nothing is written to it.
+		seen, err := store.Get(ctx, left.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kept, err := store.Secrets(ctx, left.Name); !errors.Is(err, httpsboot.ErrStoreUnsettled) {
+			t.Fatalf("the secrets of a window whose open never finished: %+v %v", kept, err)
+		}
+		seen.Closed, seen.ClosedAt = true, storetest.Now
+		if _, err := store.Update(ctx, seen); !errors.Is(err, httpsboot.ErrStoreUnsettled) {
+			t.Fatalf("an update of a window whose open never finished: %v", err)
+		}
+		if object := c.object(t, namespace, left.Name); !reflect.DeepEqual(object.Status, bootv1.BootWindowStatus{}) {
+			t.Fatalf("a window whose open never finished was written: %+v", object.Status)
+		}
 	})
 
 	t.Run("an install runs through the endpoint over two processes", func(t *testing.T) {
 		namespace := c.namespace(t)
 		installOverTwoProcesses(t, c, namespace, []*Store{c.process(t, namespace), c.process(t, namespace)})
 	})
+
+	behindTests(t, c)
 
 	// The stores above run with every permission, so only the writer policy
 	// limits them. These run as the endpoint's ServiceAccount with the
@@ -632,13 +746,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		held, err := toObject(windowNamespace, storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := c.direct.Create(ctx, held); err != nil {
-			t.Fatal(err)
-		}
+		c.leftover(t, windowNamespace, storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02"))
 		if _, err := store.Create(ctx, storetest.Window("c", "default/two", "aa:aa:aa:aa:aa:03"), storetest.Secrets("c"), admission); !errors.Is(err, httpsboot.ErrStoreHeld) {
 			t.Fatalf("a create that gives way: %v", err)
 		}
@@ -694,31 +802,25 @@ func (e endpoint) ask(evidence bool, method, target string, from netip.Addr, bod
 	return recorder
 }
 
-func newEndpoint(t *testing.T, store httpsboot.WindowStore, root []byte, installerDir, installerDigest string) endpoint {
-	t.Helper()
-	installer, err := httpsboot.LoadInstaller(installerDir, installerDigest)
+// open asks the process to open the window of request.
+func (e endpoint) open(request httpsboot.OpenRequest) *httptest.ResponseRecorder {
+	body, err := json.Marshal(request)
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
-	t.Cleanup(installer.Close)
-	server, err := httpsboot.NewServer(loaderBytes, "sha256:"+sum(loaderBytes), time.Now, nil, httpsboot.WithInstalls(httpsboot.InstallOptions{
-		BootAddress: bootAddress, RootPEM: root, Installer: installer, MaxWindows: httpsboot.DefaultMaxWindows, Store: store}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence, err := server.EvidenceHandler([]byte(evidenceToken))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return endpoint{boot: server.BootHandler(), evidence: evidence}
+	return e.ask(true, http.MethodPut, httpsboot.EvidenceWindowPath(httpsboot.WindowKey(request.Operation)), workerSource, body)
 }
 
-// installOverTwoProcesses runs one install through the endpoint's handlers,
-// alternating between two processes that share the windows: every request is
-// answered by the process that did not answer the one before it.
-func installOverTwoProcesses(t *testing.T, c *cluster, namespace string, stores []*Store) {
-	ctx := context.Background()
+// installer is what every endpoint process of one test serves: a synthetic
+// trust root and a synthetic installer image.
+type installer struct {
+	root           []byte
+	dir, digest    string
+	kernel, initrd []byte
+}
 
+func newInstaller(t *testing.T) *installer {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -729,60 +831,104 @@ func installOverTwoProcesses(t *testing.T, c *cluster, namespace string, stores 
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-
-	kernel, initrd := []byte("synthetic installer kernel"), []byte("synthetic installer initrd")
-	dir := t.TempDir()
-	sums := sum(kernel) + "  " + httpsboot.InstallerKernelFile + "\n" + sum(initrd) + "  " + httpsboot.InstallerInitrdFile + "\n"
-	for name, data := range map[string][]byte{httpsboot.InstallerKernelFile: kernel, httpsboot.InstallerInitrdFile: initrd, httpsboot.InstallerSumsFile: []byte(sums)} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+	i := &installer{root: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), dir: t.TempDir(),
+		kernel: []byte("synthetic installer kernel"), initrd: []byte("synthetic installer initrd")}
+	sums := sum(i.kernel) + "  " + httpsboot.InstallerKernelFile + "\n" + sum(i.initrd) + "  " + httpsboot.InstallerInitrdFile + "\n"
+	for name, data := range map[string][]byte{httpsboot.InstallerKernelFile: i.kernel, httpsboot.InstallerInitrdFile: i.initrd, httpsboot.InstallerSumsFile: []byte(sums)} {
+		if err := os.WriteFile(filepath.Join(i.dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	installerDigest := "sha256:" + sum([]byte(sums))
-	endpoints := []endpoint{newEndpoint(t, stores[0], root, dir, installerDigest), newEndpoint(t, stores[1], root, dir, installerDigest)}
+	i.digest = "sha256:" + sum([]byte(sums))
+	return i
+}
 
-	const operation = "deviceinstallation.server-example-install-abcde.7"
-	const mac = "02:00:00:00:00:01"
-	windowKey := httpsboot.WindowKey(operation)
-	token := sum([]byte("token"))
-	osDigest := "sha256:" + strings.Repeat("d", 64)
+// endpoint is one endpoint process over store.
+func (i *installer) endpoint(t *testing.T, store httpsboot.WindowStore) endpoint {
+	t.Helper()
+	image, err := httpsboot.LoadInstaller(i.dir, i.digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(image.Close)
+	server, err := httpsboot.NewServer(loaderBytes, "sha256:"+sum(loaderBytes), time.Now, nil, httpsboot.WithInstalls(httpsboot.InstallOptions{
+		BootAddress: bootAddress, RootPEM: i.root, Installer: image, MaxWindows: httpsboot.DefaultMaxWindows, Store: store}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := server.EvidenceHandler([]byte(evidenceToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return endpoint{boot: server.BootHandler(), evidence: evidence}
+}
+
+var (
+	installToken = sum([]byte("token"))
+	osDigest     = "sha256:" + strings.Repeat("d", 64)
+)
+
+// request is the open request of an install of operation on the server
+// whose boot NIC has mac.
+func (i *installer) request(operation, device, mac string) httpsboot.OpenRequest {
 	now := time.Now()
-	request := httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{mac}, InstallerDigest: installerDigest, RequireDiskBoot: true,
+	windowKey := httpsboot.WindowKey(operation)
+	return httpsboot.OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: []string{mac}, InstallerDigest: i.digest, RequireDiskBoot: true,
 		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(time.Hour),
 		Config: httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: windowKey, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
 			TargetDisk: httpsboot.TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: httpsboot.DefaultMinDiskBytes},
 			Image:      httpsboot.ImageConfig{URL: "https://images.example.com/os/example.raw", Digest: osDigest},
-			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(bootAddress, windowKey), Token: token}, TrustPEM: string(root)}}
-	body, err := json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
+			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(bootAddress, windowKey), Token: installToken}, TrustPEM: string(i.root)}}
+}
+
+// installOverTwoProcesses runs one install through the endpoint's handlers,
+// alternating between two processes that share the windows: every request is
+// answered by the process that did not answer the one before it. Before a
+// process answers, the test waits for its cache to show what the other one
+// last wrote: a process decides from the window its cache holds, and a
+// request that arrives ahead of the watch is decided from the older state.
+func installOverTwoProcesses(t *testing.T, c *cluster, namespace string, stores []*Store) {
+	runInstall(t, c, namespace, stores, func(n int) int { return n % 2 }, true)
+}
+
+// runInstall runs one install through the endpoint's handlers. Request n,
+// counted from the open, is answered by the process serve picks. With wait
+// set, that process's cache first shows every write made so far.
+func runInstall(t *testing.T, c *cluster, namespace string, stores []*Store, serve func(n int) int, wait bool) {
+	ctx := context.Background()
+	image := newInstaller(t)
+	endpoints := make([]endpoint, len(stores))
+	for n, store := range stores {
+		endpoints[n] = image.endpoint(t, store)
 	}
 
-	// turn is the process that answers the next request. Before it does, it
-	// must have seen what the other one last wrote: a process answers from
-	// its cache, and a request that arrives ahead of the watch is answered
-	// from the older state. The endpoint's callers retry; the test waits.
+	const operation = "deviceinstallation.server-example-install-abcde.7"
+	const mac = "02:00:00:00:00:01"
+	windowKey := httpsboot.WindowKey(operation)
+	request := image.request(operation, "default/server-example", mac)
+	kernel, initrd, token := image.kernel, image.initrd, installToken
+
 	turn := 0
 	next := func() endpoint {
 		t.Helper()
 		turn++
-		at := stores[turn%2]
-		current := c.object(t, namespace, windowKey)
-		eventually(t, "the next process to see the window's last write", func() bool {
-			seen, err := at.Get(ctx, windowKey)
-			return err == nil && seen.Revision == current.ResourceVersion
-		})
-		secret := c.secretOf(t, namespace, windowKey)
-		eventually(t, "the next process to see the Secret's last write", func() bool {
-			var seen corev1.Secret
-			err := at.cache.Get(ctx, client.ObjectKey{Namespace: namespace, Name: SecretNamePrefix + windowKey}, &seen)
-			if secret == nil {
-				return apierrors.IsNotFound(err)
-			}
-			return err == nil && seen.ResourceVersion == secret.ResourceVersion
-		})
-		return endpoints[turn%2]
+		at := stores[serve(turn)]
+		if wait {
+			current := c.object(t, namespace, windowKey)
+			eventually(t, "the next process to see the window's last write", func() bool {
+				seen, err := at.Get(ctx, windowKey)
+				return err == nil && seen.Revision == current.ResourceVersion
+			})
+			secret := c.secretOf(t, namespace, windowKey)
+			eventually(t, "the next process to see the Secret's last write", func() bool {
+				seen, cached := at.secrets.inCache(SecretNamePrefix + windowKey)
+				if secret == nil {
+					return !cached
+				}
+				return cached && seen.ResourceVersion == secret.ResourceVersion
+			})
+		}
+		return endpoints[serve(turn)]
 	}
 	expect := func(what string, got *httptest.ResponseRecorder, code int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -792,19 +938,18 @@ func installOverTwoProcesses(t *testing.T, c *cluster, namespace string, stores 
 		return got
 	}
 
-	first := endpoints[0]
-	opened, err := httpsboot.DecodeOpenedWindow(expect("the open", first.ask(true, http.MethodPut, httpsboot.EvidenceWindowPath(windowKey), workerSource, body), http.StatusOK).Body)
+	opened, err := httpsboot.DecodeOpenedWindow(expect("the open", endpoints[serve(0)].open(request), http.StatusOK).Body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if opened.ReportPhase != httpsboot.ReportPhasePending {
 		t.Fatalf("the opened window's report phase is %q", opened.ReportPhase)
 	}
-	// The other process answers the repeat of the open with the same window.
+	// The repeat of the open is answered with the same window.
 	e := next()
-	again, err := httpsboot.DecodeOpenedWindow(expect("the repeat of the open", e.ask(true, http.MethodPut, httpsboot.EvidenceWindowPath(windowKey), workerSource, body), http.StatusOK).Body)
+	again, err := httpsboot.DecodeOpenedWindow(expect("the repeat of the open", e.open(request), http.StatusOK).Body)
 	if err != nil || again.BootSecret != opened.BootSecret || again.BootSecretSHA256 != opened.BootSecretSHA256 {
-		t.Fatalf("the other process answered the repeat with another window: %v", err)
+		t.Fatalf("the repeat was answered with another window: %v", err)
 	}
 
 	e = next()
@@ -876,16 +1021,16 @@ func installOverTwoProcesses(t *testing.T, c *cluster, namespace string, stores 
 	if status.Source != serverSource.String() || status.Served != (bootv1.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || !status.ConfigTaken ||
 		status.Installer == nil || *status.Installer != (bootv1.InstallerStatus{State: bootv1.InstallerWritten}) || status.ReportPhase != bootv1.ReportPhaseDiskBootObserved ||
 		status.Report == nil || status.Report.RootDiskSerial != request.Config.TargetDisk.Serial || status.Report.From != serverSource.String() ||
-		status.Duplicates != 0 || status.Rejected != 0 || !status.Closed || status.ClosedAt == nil || status.BurnIn != nil {
+		status.Duplicates != 0 || status.Rejected != 0 || !status.Closed || status.ClosedAt == nil || status.BurnIn != nil || !status.SecretWritten {
 		t.Fatalf("the window after the install: %+v", status)
 	}
-	if object.Spec.ImageDigest != installerDigest || object.Spec.Purpose != bootv1.PurposeInstall || !object.Spec.RequireDiskBoot {
+	if object.Spec.ImageDigest != image.digest || object.Spec.Purpose != bootv1.PurposeInstall || !object.Spec.RequireDiskBoot {
 		t.Fatalf("the window's spec: %+v", object.Spec)
 	}
-	if secret := c.secretOf(t, namespace, windowKey); secret != nil {
-		t.Fatal("a closed window keeps a Secret")
+	if secret := c.secretOf(t, namespace, windowKey); secret == nil || len(secret.Data) != 0 {
+		t.Fatalf("a closed window keeps plaintext, or lost the Secret that says it was dropped: %+v", secret)
 	}
-	// Both processes read the closed window, and neither serves it.
+	// The closed window is read, and not served.
 	for range 2 {
 		e = next()
 		closed, err := httpsboot.DecodeWindowStatus(expect("the status of the closed window", e.ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(windowKey), workerSource, nil), http.StatusOK).Body)

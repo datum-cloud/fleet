@@ -82,6 +82,44 @@ func Run(t *testing.T, newStore func(t *testing.T) httpsboot.WindowStore, option
 	t.Run("a window keeps every field", func(t *testing.T) { windowsKeepEveryField(t, newStore(t)) })
 	t.Run("windows are found and their secrets dropped", func(t *testing.T) { findsWindowsAndDropsSecrets(t, newStore(t)) })
 	t.Run("a late drop or delete leaves the next window alone", func(t *testing.T) { lateCallsLeaveTheNextWindowAlone(t, newStore(t)) })
+	t.Run("a window never ends before it was asked to", func(t *testing.T) { windowsNeverEndEarly(t, newStore(t)) })
+}
+
+// A store may keep whole seconds. A window whose times fall inside a second
+// still never ends before the time it was given, never at or before its
+// open, and is at most a second off.
+func windowsNeverEndEarly(t *testing.T, store httpsboot.WindowStore) {
+	ctx := t.Context()
+	for n, times := range [][3]time.Duration{
+		{200 * time.Millisecond, 700 * time.Millisecond, 900 * time.Millisecond},
+		{999 * time.Millisecond, time.Second + 1, time.Hour + 1},
+		{1, time.Second - 1, time.Hour - 1},
+	} {
+		name := strconv.Itoa(n)
+		window := Window(name, "default/"+name, macOf(n))
+		window.Opened, window.FetchExpires, window.ReportExpires = Now.Add(times[0]), Now.Add(times[1]), Now.Add(times[2])
+		created, err := store.Create(ctx, window, Secrets(name), httpsboot.Admission{Now: window.Opened})
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := store.Get(ctx, window.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, got := range map[string]httpsboot.Window{"created": created, "read back": read} {
+			late := func(stored, given time.Time) bool { return stored.Before(given) || stored.Sub(given) >= time.Second }
+			switch {
+			case late(got.FetchExpires, window.FetchExpires) || late(got.ReportExpires, window.ReportExpires):
+				t.Errorf("window %d %s ends its fetch at %s and its report at %s, asked for %s and %s", n, what, got.FetchExpires.Sub(Now), got.ReportExpires.Sub(Now), times[1], times[2])
+			case got.Opened.After(window.Opened) || window.Opened.Sub(got.Opened) >= time.Second:
+				t.Errorf("window %d %s opened at %s, asked for %s", n, what, got.Opened.Sub(Now), times[0])
+			case !got.FetchExpires.After(got.Opened) || got.ReportExpires.Before(got.FetchExpires):
+				t.Errorf("window %d %s ends its fetch at or before its open, or its report before its fetch", n, what)
+			case !got.FetchOpen(window.FetchExpires.Add(-1)) || !got.ReportOpen(window.ReportExpires.Add(-1)):
+				t.Errorf("window %d %s is over while the one asked for is open", n, what)
+			}
+		}
+	}
 }
 
 // A create that loses says what it lost to, in the order the endpoint

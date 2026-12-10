@@ -9,6 +9,10 @@
 // a window is a compare-and-swap on the object's resourceVersion, so a
 // process that read a stale window loses its write and decides again.
 //
+// The cache may be behind the API server, so the store never answers that a
+// window or its plaintext is missing from the cache alone: it reads the API
+// server first, and answers that it could not answer when that read fails.
+//
 // The endpoint does not use this store yet.
 package apistore
 
@@ -17,18 +21,21 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/client-go/rest"
-	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	bootv1 "go.datum.net/fleet/internal/api/boot/v1alpha1"
 	"go.datum.net/fleet/internal/httpsboot"
@@ -48,9 +55,12 @@ const (
 	secretCapability = "capability"
 	secretConfig     = "config"
 
-	// defaultSettle bounds how long a write waits for this process's cache to
-	// show it.
-	defaultSettle = 2 * time.Second
+	// defaultReuse is how long one direct read of the API server answers
+	// the lookups the cache cannot.
+	defaultReuse = time.Second
+	// defaultGrace is how long an open may take from writing its window to
+	// recording that the window's Secret is written.
+	defaultGrace = 30 * time.Second
 	// abandonTimeout bounds the removal of a window whose create was refused
 	// after the object was written.
 	abandonTimeout = 10 * time.Second
@@ -59,34 +69,69 @@ const (
 	secretAttempts = 4
 )
 
+// errBehind means the cache is behind what this process knows and the API
+// server did not settle it. It says nothing about the window.
+var errBehind = errors.New("apistore: the window could not be read from the API server")
+
 // Options configure a Store.
 type Options struct {
 	// Namespace holds the windows and their Secrets, and nothing else. It is
 	// not the namespace of the endpoint's serving certificate and tokens.
 	Namespace string
-	// Settle bounds how long a write waits for this process's cache to show
-	// it; zero is two seconds. A write that is not shown in time has still
-	// been made.
-	Settle time.Duration
+	// Reuse is how long one direct read of the API server answers the
+	// lookups the cache cannot; zero is one second. It bounds the requests
+	// that lookups of unknown keys cost, and it is the longest a window
+	// written by another process can be answered as missing: only when it
+	// was written after the read, and the cache does not show it yet.
+	Reuse time.Duration
+	// Grace is how long an open may take from writing its window to
+	// recording that the window's Secret is written; zero is 30 seconds. A
+	// window older than that which records no written Secret is removed.
+	Grace time.Duration
+	// Log receives what the store cannot answer a caller with; unset is the
+	// process's controller-runtime logger.
+	Log logr.Logger
 }
 
 // Store is an httpsboot.WindowStore backed by the Kubernetes API.
 //
-// Reads are served from a cache that informers keep current, so a read costs
-// no request. Until Start has loaded that cache every call answers
-// httpsboot.ErrStoreNotSynced: a store that knows nothing must not answer
-// that a window is gone.
+// Reads are served from a cache that informers keep current, so a read the
+// cache answers costs no request. Until Start has loaded that cache every
+// call answers httpsboot.ErrStoreNotSynced: a store that knows nothing must
+// not answer that a window is gone.
 //
-// A read may lag another process's write. It never lags this process's own:
-// a write returns once the cache shows it.
+// A read may be behind another process's write. It is never behind this
+// process's own, and waits for nothing to be so: the store keeps the API
+// server's answer to each of its writes and reads beside the cache, and
+// answers from it until the cache shows that state or a later one.
+//
+// The cache alone never answers that something is missing. Before a lookup
+// answers that there is no such window, and before Secrets answers for a
+// window whose Secret the cache does not hold, the store reads the API
+// server. Those reads are shared and reused for Options.Reuse, and when one
+// fails the call fails: it does not answer that the window is gone.
 type Store struct {
 	namespace string
-	settle    time.Duration
-	cache     cache.Cache
+	grace     time.Duration
+	informers cache.Cache
 	api       client.Client
+	log       logr.Logger
 
-	windows *watched
-	secrets *watched
+	windows *mirror[*bootv1.BootWindow]
+	secrets *mirror[*corev1.Secret]
+
+	// listed is the direct read of every window, and windowReads and
+	// secretReads those of one window and one Secret.
+	listed      *reads[struct{}, struct{}]
+	windowReads *reads[string, *bootv1.BootWindow]
+	secretReads *reads[string, *corev1.Secret]
+
+	// leftovers holds the keys of windows whose open has not finished.
+	leftovers workqueue.TypedRateLimitingInterface[string]
+
+	// unreadable holds, by key, the resourceVersion of each window that was
+	// last logged as one the store cannot read.
+	unreadable sync.Map
 }
 
 var _ httpsboot.WindowStore = (*Store)(nil)
@@ -106,8 +151,14 @@ func New(config *rest.Config, options Options) (*Store, error) {
 	if options.Namespace == "" {
 		return nil, errors.New("apistore: the window namespace is required")
 	}
-	if options.Settle == 0 {
-		options.Settle = defaultSettle
+	if options.Reuse == 0 {
+		options.Reuse = defaultReuse
+	}
+	if options.Grace == 0 {
+		options.Grace = defaultGrace
+	}
+	if options.Log.GetSink() == nil {
+		options.Log = ctrllog.Log.WithName("boot-window-store")
 	}
 	scheme, err := Scheme()
 	if err != nil {
@@ -121,121 +172,39 @@ func New(config *rest.Config, options Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{namespace: options.Namespace, settle: options.Settle, cache: informers, api: api}
+	store := &Store{namespace: options.Namespace, grace: options.Grace, informers: informers, api: api, log: options.Log,
+		listed: newReads[struct{}, struct{}](options.Reuse), windowReads: newReads[string, *bootv1.BootWindow](options.Reuse), secretReads: newReads[string, *corev1.Secret](options.Reuse),
+		leftovers: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}
 	ctx := context.Background()
-	if store.windows, err = watch(ctx, informers, &bootv1.BootWindow{}); err != nil {
+	// What the store learned outlives the read it came from, so a lookup
+	// that follows a reused read is still answered.
+	trust := 2 * options.Reuse
+	if store.windows, err = follow(ctx, informers, &bootv1.BootWindow{}, trust, store.unfinished); err != nil {
 		return nil, err
 	}
-	if store.secrets, err = watch(ctx, informers, &corev1.Secret{}); err != nil {
+	if store.secrets, err = follow[*corev1.Secret](ctx, informers, &corev1.Secret{}, trust, nil); err != nil {
 		return nil, err
 	}
 	return store, nil
 }
 
-// Start runs the store's informers until ctx ends.
-func (s *Store) Start(ctx context.Context) error { return s.cache.Start(ctx) }
+// Start runs the store's informers, and the removal of windows whose open
+// never finished, until ctx ends.
+func (s *Store) Start(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.reap(ctx)
+	}()
+	err := s.informers.Start(ctx)
+	s.leftovers.ShutDown()
+	<-done
+	return err
+}
 
 // Synced reports whether the store has loaded every window and Secret. Until
 // it has, every call answers httpsboot.ErrStoreNotSynced.
 func (s *Store) Synced() bool { return s.windows.synced() && s.secrets.synced() }
-
-// watched follows one kind's informer: whether it has delivered its first
-// list, and the newest resourceVersion it has delivered.
-type watched struct {
-	registration toolscache.ResourceEventHandlerRegistration
-
-	mu      sync.Mutex
-	seen    string
-	changed chan struct{}
-}
-
-func watch(ctx context.Context, informers cache.Cache, object client.Object) (*watched, error) {
-	informer, err := informers.GetInformer(ctx, object)
-	if err != nil {
-		return nil, err
-	}
-	w := &watched{changed: make(chan struct{})}
-	note := func(object any) {
-		if unknown, ok := object.(toolscache.DeletedFinalStateUnknown); ok {
-			object = unknown.Obj
-		}
-		version := ""
-		if meta, ok := object.(metav1.Object); ok {
-			version = meta.GetResourceVersion()
-		}
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if newer(version, w.seen) {
-			w.seen = version
-		}
-		close(w.changed)
-		w.changed = make(chan struct{})
-	}
-	w.registration, err = informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
-		AddFunc:    note,
-		UpdateFunc: func(_, object any) { note(object) },
-		DeleteFunc: note,
-	})
-	return w, err
-}
-
-func (w *watched) synced() bool { return w.registration.HasSynced() }
-
-// await returns once shown answers true, which it is asked again after
-// every event the informer delivers, or when ctx or the wait ends. shown is
-// called with nothing locked.
-func (w *watched) await(ctx context.Context, wait time.Duration, shown func(seen string) bool) {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	for {
-		w.mu.Lock()
-		seen, changed := w.seen, w.changed
-		w.mu.Unlock()
-		if shown(seen) {
-			return
-		}
-		select {
-		case <-changed:
-		case <-timer.C:
-			return
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-// newer reports whether resourceVersion a is later than b. The API server
-// hands out resourceVersions of one resource in increasing order. A version
-// that cannot be compared is not newer.
-func newer(a, b string) bool {
-	if b == "" {
-		return a != ""
-	}
-	order, err := resourceversion.CompareResourceVersion(a, b)
-	return err == nil && order > 0
-}
-
-// shows waits until the cache has delivered version, or everything up to it.
-// The informer delivers a resource's events in resourceVersion order, so an
-// event at or past version means the write that returned version is in the
-// cache.
-func (s *Store) shows(ctx context.Context, w *watched, version string) {
-	w.await(ctx, s.settle, func(seen string) bool { return !newer(version, seen) })
-}
-
-// gone waits until the cache no longer holds the object with this UID. The
-// cache may not have shown the object at all yet, so it first waits for the
-// version the caller holds: an object that is not there before that has yet
-// to arrive, and one that is not there after it has left.
-func (s *Store) gone(ctx context.Context, w *watched, object client.Object) {
-	s.shows(ctx, w, object.GetResourceVersion())
-	uid := object.GetUID()
-	current := object.DeepCopyObject().(client.Object)
-	w.await(ctx, s.settle, func(string) bool {
-		err := s.cache.Get(ctx, client.ObjectKeyFromObject(object), current)
-		return err != nil || current.GetUID() != uid
-	})
-}
 
 func (s *Store) secretName(key string) string { return SecretNamePrefix + key }
 
@@ -246,38 +215,100 @@ func (s *Store) ready() error {
 	return nil
 }
 
-// object reads a window's object from the cache. A window that is being
-// deleted is gone.
+func (s *Store) key(name string) client.ObjectKey {
+	return client.ObjectKey{Namespace: s.namespace, Name: name}
+}
+
+// confirm reads every window from the API server, or takes a read made
+// within the reuse time, so that what the cache could not answer is
+// answered from it.
+func (s *Store) confirm(ctx context.Context) error {
+	_, err := s.listed.do(ctx, struct{}{}, func(ctx context.Context) (struct{}, error) {
+		var current bootv1.BootWindowList
+		if err := s.api.List(ctx, &current, client.InNamespace(s.namespace)); err != nil {
+			return struct{}{}, err
+		}
+		s.absorb(&current)
+		return struct{}{}, nil
+	})
+	return err
+}
+
+func (s *Store) absorb(current *bootv1.BootWindowList) {
+	objects := make([]*bootv1.BootWindow, len(current.Items))
+	for i := range current.Items {
+		objects[i] = &current.Items[i]
+	}
+	s.windows.absorb(objects, current.ResourceVersion)
+}
+
+// refresh reads one window from the API server and keeps what it finds. It
+// returns nil when there is none.
+func (s *Store) refresh(ctx context.Context, key string) (*bootv1.BootWindow, error) {
+	var current bootv1.BootWindow
+	err := s.api.Get(ctx, s.key(key), &current)
+	switch {
+	case apierrors.IsNotFound(err):
+		s.windows.lost(key)
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	s.windows.learn(&current)
+	return &current, nil
+}
+
+// refreshSecret is refresh for a window's Secret.
+func (s *Store) refreshSecret(ctx context.Context, key string) (*corev1.Secret, error) {
+	var current corev1.Secret
+	err := s.api.Get(ctx, s.key(s.secretName(key)), &current)
+	switch {
+	case apierrors.IsNotFound(err):
+		s.secrets.lost(s.secretName(key))
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	s.secrets.learn(&current)
+	return &current, nil
+}
+
+// object returns a window's object. A window that is being deleted is gone.
+// Before it answers that there is no window, it has the API server confirm
+// what the cache does not hold.
 func (s *Store) object(ctx context.Context, key string) (*bootv1.BootWindow, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
-	var object bootv1.BootWindow
-	err := s.cache.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: key}, &object)
-	switch {
-	case apierrors.IsNotFound(err) || (err == nil && object.DeletionTimestamp != nil):
-		return nil, httpsboot.ErrStoreNotFound
-	case err != nil:
-		return nil, err
+	object, state := s.windows.get(key)
+	for attempt := 0; state == behind || (state == miss && attempt == 0); attempt++ {
+		switch attempt {
+		case 1:
+			// The read that was reused is older than what this process
+			// learned since.
+			s.listed.forget(struct{}{})
+		case 2:
+			return nil, errBehind
+		}
+		if err := s.confirm(ctx); err != nil {
+			return nil, err
+		}
+		object, state = s.windows.get(key)
 	}
-	return &object, nil
+	if state != have || object.DeletionTimestamp != nil {
+		return nil, httpsboot.ErrStoreNotFound
+	}
+	return object, nil
 }
 
-// secret reads the Secret of the window whose boot secret has the hash
-// bootSHA256 from the cache, or nil when the window keeps none: every part
-// was dropped, or the Secret under the name belongs to another open.
-func (s *Store) secret(ctx context.Context, key, bootSHA256 string) (*corev1.Secret, error) {
-	var secret corev1.Secret
-	err := s.cache.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: s.secretName(key)}, &secret)
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil, nil
-	case err != nil:
-		return nil, err
-	case secret.DeletionTimestamp != nil || secret.Annotations[BootSecretAnnotation] != bootSHA256:
-		return nil, nil
-	}
-	return &secret, nil
+// finished reports whether the window's open ran to its end: the window was
+// admitted and its Secret written.
+func finished(object *bootv1.BootWindow) bool { return object.Status.SecretWritten }
+
+// holds reports whether secret is the Secret of the window whose boot secret
+// has the hash bootSHA256, and not what another open left under the name.
+func holds(secret *corev1.Secret, bootSHA256 string) bool {
+	return secret != nil && secret.DeletionTimestamp == nil && secret.Annotations[BootSecretAnnotation] == bootSHA256
 }
 
 func (s *Store) Get(ctx context.Context, key string) (httpsboot.Window, error) {
@@ -288,66 +319,115 @@ func (s *Store) Get(ctx context.Context, key string) (httpsboot.Window, error) {
 	return fromObject(object)
 }
 
+// matching returns the windows the selector picks from what this process
+// holds, whether one of them is still open by this process's clock, and
+// whether some window could not be answered because the cache is behind.
+// A window the store cannot read is left out and logged once: one object
+// that does not convert must not fail every lookup.
+func (s *Store) matching(selector httpsboot.WindowSelector) (found []httpsboot.Window, open, unanswered bool) {
+	objects, unanswered := s.windows.all()
+	now := time.Now()
+	for _, object := range objects {
+		if object.DeletionTimestamp != nil {
+			continue
+		}
+		window, err := fromObject(object)
+		if err != nil {
+			if logged, _ := s.unreadable.Swap(object.Name, object.ResourceVersion); logged != object.ResourceVersion {
+				s.log.Error(err, "a window cannot be read and is left out of every lookup", "window", object.Name, "resourceVersion", object.ResourceVersion)
+			}
+			continue
+		}
+		if selector.Matches(window) {
+			found = append(found, window)
+			open = open || window.ReportOpen(now)
+		}
+	}
+	return found, open, unanswered
+}
+
+// List answers from the cache when it can. A lookup by a hash, a Device or
+// a MAC that finds no window still open is one a booting server may be
+// waiting on, and the cache may simply not show the window yet, so the API
+// server confirms it first.
 func (s *Store) List(ctx context.Context, selector httpsboot.WindowSelector) ([]httpsboot.Window, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
-	var objects bootv1.BootWindowList
-	if err := s.cache.List(ctx, &objects, client.InNamespace(s.namespace)); err != nil {
-		return nil, err
-	}
-	var found []httpsboot.Window
-	for i := range objects.Items {
-		if objects.Items[i].DeletionTimestamp != nil {
-			continue
+	found, open, unanswered := s.matching(selector)
+	confirm := unanswered || (selector != httpsboot.WindowSelector{} && !open)
+	for attempt := 0; confirm; attempt++ {
+		switch attempt {
+		case 1:
+			s.listed.forget(struct{}{})
+		case 2:
+			return nil, errBehind
 		}
-		window, err := fromObject(&objects.Items[i])
-		if err != nil {
-			return nil, fmt.Errorf("window %s: %w", objects.Items[i].Name, err)
+		if err := s.confirm(ctx); err != nil {
+			return nil, err
 		}
-		if selector.Matches(window) {
-			found = append(found, window)
-		}
+		found, _, confirm = s.matching(selector)
 	}
 	return found, nil
 }
 
+// Secrets answers httpsboot.ErrStoreUnsettled for a window whose open has
+// not finished and for one whose Secret is not there: neither is a window
+// whose plaintext was dropped. A value that was dropped is a key the Secret
+// no longer has, and the Secret itself stays until its window is deleted,
+// so a Secret that is missing was never written or was removed by hand.
+// Both are checked against the API server before the store says so.
 func (s *Store) Secrets(ctx context.Context, key string) (httpsboot.WindowSecrets, error) {
 	object, err := s.object(ctx, key)
 	if err != nil {
 		return httpsboot.WindowSecrets{}, err
 	}
-	secret, err := s.secret(ctx, key, object.Spec.BootSecretSHA256)
-	if err != nil || secret == nil {
-		return httpsboot.WindowSecrets{}, err
+	if !finished(object) {
+		object, err = s.windowReads.do(ctx, key, func(ctx context.Context) (*bootv1.BootWindow, error) { return s.refresh(ctx, key) })
+		switch {
+		case err != nil:
+			return httpsboot.WindowSecrets{}, err
+		case object == nil || object.DeletionTimestamp != nil:
+			return httpsboot.WindowSecrets{}, httpsboot.ErrStoreNotFound
+		case !finished(object):
+			return httpsboot.WindowSecrets{}, httpsboot.ErrStoreUnsettled
+		}
+	}
+	secret, state := s.secrets.get(s.secretName(key))
+	if state != have || !holds(secret, object.Spec.BootSecretSHA256) {
+		secret, err = s.secretReads.do(ctx, key, func(ctx context.Context) (*corev1.Secret, error) { return s.refreshSecret(ctx, key) })
+		switch {
+		case err != nil:
+			return httpsboot.WindowSecrets{}, err
+		case !holds(secret, object.Spec.BootSecretSHA256):
+			return httpsboot.WindowSecrets{}, httpsboot.ErrStoreUnsettled
+		}
 	}
 	kept := httpsboot.WindowSecrets{Boot: string(secret.Data[secretBoot]), Capability: string(secret.Data[secretCapability])}
 	if config := secret.Data[secretConfig]; len(config) != 0 {
-		kept.Config = config
+		kept.Config = slices.Clone(config)
 	}
 	return kept, nil
 }
 
 // admit refuses a new window that a kept one stands in the way of. counts
 // says which of the windows that are live at admission.Now came first: those
-// hold their Device, their MACs and a slot against the new one.
-func admit(objects []bootv1.BootWindow, opening httpsboot.Window, admission httpsboot.Admission, counts func(*bootv1.BootWindow) bool) error {
+// hold their Device, their MACs and a slot against the new one. It reads
+// only what every window's spec and close hold, so a window the store cannot
+// otherwise read still holds what it holds.
+func admit(objects []*bootv1.BootWindow, opening httpsboot.Window, admission httpsboot.Admission, counts func(*bootv1.BootWindow) bool) error {
 	live := 0
 	held := false
-	for i := range objects {
-		object := &objects[i]
+	for _, object := range objects {
 		if object.DeletionTimestamp != nil || object.Name == opening.Key || !counts(object) {
 			continue
 		}
-		window, err := fromObject(object)
-		if err != nil {
-			return fmt.Errorf("window %s: %w", object.Name, err)
-		}
-		if !window.Live(admission.Now) {
+		if object.Status.Closed || !admission.Now.Before(object.Spec.ReportExpires.Time) {
 			continue
 		}
 		live++
-		held = held || window.Holds(opening.Device, opening.MACs)
+		device := object.Spec.DeviceRef.Namespace + "/" + object.Spec.DeviceRef.Name
+		held = held || device == opening.Device || slices.ContainsFunc(opening.MACs, func(mac string) bool { return slices.Contains(object.Spec.MACs, mac) })
 	}
 	switch {
 	case held:
@@ -366,17 +446,27 @@ func admit(objects []bootv1.BootWindow, opening httpsboot.Window, admission http
 // The window that gives way deletes its object and answers as if it had
 // never been written.
 //
-// Which came first is read from the objects alone. A window whose status
-// records something was admitted earlier. A window with an empty status has
-// never been written since its create, so its resourceVersion is the one its
-// create returned, and the lower one came first. Of two creates racing for a
-// Device, the later one always finds the earlier one's object in its read, so
-// exactly one is admitted.
+// Which came first is read from the objects alone, and is the order the API
+// server committed the creates in. A window with a status was admitted
+// earlier: the store writes a status only to end an admitted open and after
+// it. A window without a status has the resourceVersion its create returned,
+// because nothing else can have written it: the admission policy refuses
+// every update of a window that is not its status, from anyone, and the
+// status subresource changes nothing else. So of two windows without a
+// status the one with the lower resourceVersion was created first. A create
+// reads the windows after its own write, so the later of two creates always
+// finds the earlier one and gives way, and the earlier one never gives way
+// to the later: two creates racing for a Device are never both admitted, and
+// never both refused because of each other.
 //
-// The Secret is written only for an admitted window, so a window that gave
-// way, or one left behind by a process that stopped inside Create, has no
-// plaintext and serves nothing. Such a leftover holds its key, its Device and
-// a slot until its report expiry or until it is closed.
+// The open ends with one status write that records that the window's Secret
+// is written. That write names the resourceVersion the create returned, so
+// it fails if anything touched the window in between. Until it lands the
+// window serves nothing, and a window that is still without it after the
+// grace time was left by an open that never finished: the store removes it,
+// naming that same resourceVersion. Exactly one of the two writes lands, so
+// an open that was slower than the grace time fails rather than answering
+// for a window that is gone.
 func (s *Store) Create(ctx context.Context, window httpsboot.Window, secrets httpsboot.WindowSecrets, admission httpsboot.Admission) (httpsboot.Window, error) {
 	if err := s.ready(); err != nil {
 		return httpsboot.Window{}, err
@@ -385,61 +475,78 @@ func (s *Store) Create(ctx context.Context, window httpsboot.Window, secrets htt
 	if err != nil {
 		return httpsboot.Window{}, err
 	}
-	// What the cache already shows is answered without a write.
-	var cached bootv1.BootWindowList
-	if err := s.cache.List(ctx, &cached, client.InNamespace(s.namespace)); err != nil {
-		return httpsboot.Window{}, err
-	}
-	for i := range cached.Items {
-		if cached.Items[i].Name == window.Key {
+	// What this process already holds is answered without a write. A window
+	// that is being deleted is not in the way: the write below is refused
+	// while its object is still there.
+	held, _ := s.windows.all()
+	for _, other := range held {
+		if other.Name == window.Key && other.DeletionTimestamp == nil {
 			return httpsboot.Window{}, httpsboot.ErrStoreExists
 		}
 	}
-	if err := admit(cached.Items, window, admission, func(*bootv1.BootWindow) bool { return true }); err != nil {
+	if err := admit(held, window, admission, func(*bootv1.BootWindow) bool { return true }); err != nil {
 		return httpsboot.Window{}, err
 	}
 
 	status := object.Status
 	object.Status, object.ResourceVersion = bootv1.BootWindowStatus{}, ""
 	if err := s.api.Create(ctx, object); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			// Another create took the key. The caller reads that window next,
-			// so wait until the cache shows it.
-			_, _ = s.catchUp(ctx, window.Key)
-			return httpsboot.Window{}, httpsboot.ErrStoreExists
+		if !apierrors.IsAlreadyExists(err) {
+			return httpsboot.Window{}, err
 		}
-		return httpsboot.Window{}, err
+		// Another create took the key, and the caller reads that window
+		// next. If what holds the key is a window on its way out, the caller
+		// would find no window, come back here and be refused again, so it
+		// is told the store cannot answer yet instead.
+		current, err := s.refresh(ctx, window.Key)
+		switch {
+		case err != nil:
+			return httpsboot.Window{}, err
+		case current == nil || current.DeletionTimestamp != nil:
+			return httpsboot.Window{}, fmt.Errorf("apistore: the window last kept under %s is still being removed", window.Key)
+		}
+		return httpsboot.Window{}, httpsboot.ErrStoreExists
 	}
+	s.windows.learn(object.DeepCopy())
 	created := object.ResourceVersion
 	var current bootv1.BootWindowList
 	if err := s.api.List(ctx, &current, client.InNamespace(s.namespace)); err != nil {
-		return httpsboot.Window{}, s.abandon(ctx, object, err)
+		return httpsboot.Window{}, s.abandon(ctx, object, nil, err)
+	}
+	s.absorb(&current)
+	others := make([]*bootv1.BootWindow, len(current.Items))
+	for i := range current.Items {
+		others[i] = &current.Items[i]
 	}
 	first := func(other *bootv1.BootWindow) bool {
 		return !reflect.DeepEqual(other.Status, bootv1.BootWindowStatus{}) || !newer(other.ResourceVersion, created)
 	}
-	if err := admit(current.Items, window, admission, first); err != nil {
-		return httpsboot.Window{}, s.abandon(ctx, object, err)
+	if err := admit(others, window, admission, first); err != nil {
+		return httpsboot.Window{}, s.abandon(ctx, object, nil, err)
 	}
-	kept, err := s.keep(ctx, object, secrets)
+	secret, err := s.keep(ctx, object, secrets)
 	if err != nil {
-		return httpsboot.Window{}, s.abandon(ctx, object, err)
+		return httpsboot.Window{}, s.abandon(ctx, object, secret, err)
 	}
-	if settled(status) {
-		object.Status = status
-		if err := s.api.Status().Update(ctx, object); err != nil {
-			return httpsboot.Window{}, s.abandon(ctx, object, err)
+	object.Status = status
+	object.Status.SecretWritten = true
+	if err := s.api.Status().Update(ctx, object); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			err = fmt.Errorf("apistore: the open took longer than it may and its window was removed: %w", err)
 		}
+		return httpsboot.Window{}, s.abandon(ctx, object, secret, err)
 	}
-	s.shows(ctx, s.windows, object.ResourceVersion)
-	s.shows(ctx, s.secrets, kept.ResourceVersion)
+	s.windows.learn(object.DeepCopy())
+	s.secrets.learn(secret)
 	return fromObject(object)
 }
 
 // keep writes the Secret of a window that was just admitted. The window
 // owns it, so the garbage collector removes a Secret whose window is gone.
 // A Secret already under the name is what an earlier window under the key
-// left behind, and is replaced.
+// left behind, and is replaced, but only while this create's window is
+// still the one under the key: otherwise the Secret is a later window's.
+// keep returns the Secret only when it wrote it.
 func (s *Store) keep(ctx context.Context, object *bootv1.BootWindow, secrets httpsboot.WindowSecrets) (*corev1.Secret, error) {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -457,52 +564,144 @@ func (s *Store) keep(ctx context.Context, object *bootv1.BootWindow, secrets htt
 		}
 	}
 	err := s.api.Create(ctx, secret)
-	if apierrors.IsAlreadyExists(err) {
-		if err := s.api.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+	if !apierrors.IsAlreadyExists(err) {
+		if err != nil {
 			return nil, err
 		}
-		err = s.api.Create(ctx, secret)
+		return secret, nil
 	}
-	return secret, err
+	var left corev1.Secret
+	if err := s.api.Get(ctx, client.ObjectKeyFromObject(secret), &left); err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
+	} else if err == nil {
+		var current bootv1.BootWindow
+		if err := s.api.Get(ctx, s.key(object.Name), &current); err != nil {
+			return nil, err
+		}
+		if current.UID != object.UID {
+			return nil, errors.New("apistore: the window was replaced while it was being opened")
+		}
+		if err := s.api.Delete(ctx, &left, client.Preconditions{UID: &left.UID}); err != nil && !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		s.secrets.deleted(left.Name, left.UID, left.ResourceVersion)
+	}
+	if err := s.api.Create(ctx, secret); err != nil {
+		return nil, err
+	}
+	return secret, nil
 }
 
 // abandon removes the object of a create that is refused after the object
-// was written, and returns cause. The request may be over by now, so the
-// removal does not end with it. When the removal fails the object is left as
-// the leftover Create describes, and the error says so.
-func (s *Store) abandon(ctx context.Context, object *bootv1.BootWindow, cause error) error {
+// was written, and the Secret if the create wrote one, and returns cause.
+// The request may be over by now, so the removal does not end with it. When
+// the removal fails the object is left without a finished open, serves
+// nothing, and is removed after the grace time.
+func (s *Store) abandon(ctx context.Context, object *bootv1.BootWindow, secret *corev1.Secret, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTimeout)
 	defer cancel()
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: s.secretName(object.Name)}}
-	if err := s.api.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("%w; its Secret could not be removed: %v", cause, err)
+	if secret != nil {
+		if err := s.api.Delete(ctx, secret, client.Preconditions{UID: &secret.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("%w; its Secret could not be removed: %v", cause, err)
+		}
+		s.secrets.deleted(secret.Name, secret.UID, secret.ResourceVersion)
 	}
-	if err := s.api.Delete(ctx, object, client.Preconditions{UID: &object.UID}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("%w; the window written for it could not be removed and holds its key until it ends: %v", cause, err)
+	if err := s.api.Delete(ctx, object, client.Preconditions{UID: &object.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("%w; the window written for it could not be removed and holds its key until it is: %v", cause, err)
 	}
-	s.gone(ctx, s.windows, object)
+	s.gone(object)
 	return cause
 }
 
-// catchUp reads a window from the API server and waits until the cache shows
-// that state. It reports whether the window exists.
-func (s *Store) catchUp(ctx context.Context, key string) (bool, error) {
-	var current bootv1.BootWindow
-	err := s.api.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: key}, &current)
-	switch {
-	case apierrors.IsNotFound(err):
-		return false, nil
-	case err != nil:
-		return false, err
+// gone records that this process deleted a window.
+func (s *Store) gone(object *bootv1.BootWindow) {
+	s.windows.deleted(object.Name, object.UID, object.ResourceVersion)
+	s.listed.forget(struct{}{})
+	s.windowReads.forget(object.Name)
+}
+
+// unfinished is told of every window the cache adds or updates, and queues
+// the ones whose open has not finished.
+func (s *Store) unfinished(object *bootv1.BootWindow) {
+	if !finished(object) && object.DeletionTimestamp == nil {
+		s.leftovers.Add(object.Name)
 	}
-	s.shows(ctx, s.windows, current.ResourceVersion)
-	return true, nil
+}
+
+// reap removes the windows whose open never finished, until the queue shuts
+// down. A window is looked at when the cache shows it and again when its
+// grace time is over, never on a timer of its own.
+func (s *Store) reap(ctx context.Context) {
+	for {
+		key, quit := s.leftovers.Get()
+		if quit {
+			return
+		}
+		again, err := s.reapOne(ctx, key)
+		switch {
+		case err != nil:
+			s.log.Error(err, "a window whose open never finished could not be removed", "window", key)
+			s.leftovers.AddRateLimited(key)
+		case again > 0:
+			s.leftovers.Forget(key)
+			s.leftovers.AddAfter(key, again)
+		default:
+			s.leftovers.Forget(key)
+		}
+		s.leftovers.Done(key)
+	}
+}
+
+// reapOne removes the window under key if its open never finished, and
+// otherwise returns how long until that can be known. The delete names the
+// resourceVersion the cache holds, which is the one the window's create
+// returned: an open that finishes first changes it and the delete is
+// refused, and a delete that lands first fails that open's last write.
+func (s *Store) reapOne(ctx context.Context, key string) (time.Duration, error) {
+	object, cached := s.windows.inCache(key)
+	if !cached || finished(object) || object.DeletionTimestamp != nil {
+		return 0, nil
+	}
+	if left := s.grace - time.Since(object.CreationTimestamp.Time); left > 0 {
+		return left, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, abandonTimeout)
+	defer cancel()
+	stub := &bootv1.BootWindow{ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: key}}
+	err := s.api.Delete(ctx, stub, client.Preconditions{UID: &object.UID, ResourceVersion: &object.ResourceVersion})
+	switch {
+	case apierrors.IsConflict(err):
+		// The window was written since: its open finished, or the cache is
+		// about to show what did.
+		return 0, nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return 0, err
+	}
+	s.gone(object)
+	s.log.Info("removed a window whose open never finished", "window", key)
+	secret, err := s.refreshSecret(ctx, key)
+	if err != nil || !holds(secret, object.Spec.BootSecretSHA256) {
+		return 0, err
+	}
+	return 0, s.discard(ctx, secret)
+}
+
+// discard deletes a Secret, named by its UID.
+func (s *Store) discard(ctx context.Context, secret *corev1.Secret) error {
+	stub := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: secret.Name}}
+	if err := s.api.Delete(ctx, stub, client.Preconditions{UID: &secret.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return err
+	}
+	s.secrets.deleted(secret.Name, secret.UID, secret.ResourceVersion)
+	s.secretReads.forget(secret.Name[len(SecretNamePrefix):])
+	return nil
 }
 
 // Update writes the window's status through the status subresource, with the
 // snapshot's revision as the object's resourceVersion: the API server refuses
 // the write unless the object is still the one the snapshot was read from.
-// The spec is never written again.
+// The spec is never written again. A window whose open has not finished is
+// not written: its first status is the one that ends the open.
 func (s *Store) Update(ctx context.Context, window httpsboot.Window) (httpsboot.Window, error) {
 	if err := s.ready(); err != nil {
 		return httpsboot.Window{}, err
@@ -512,90 +711,95 @@ func (s *Store) Update(ctx context.Context, window httpsboot.Window) (httpsboot.
 		// it holds.
 		return httpsboot.Window{}, httpsboot.ErrStoreConflict
 	}
+	if strings.HasPrefix(window.Revision, unfinishedRevision) {
+		return httpsboot.Window{}, httpsboot.ErrStoreUnsettled
+	}
 	object, err := toObject(s.namespace, window)
 	if err != nil {
 		return httpsboot.Window{}, err
 	}
+	object.Status.SecretWritten = true
 	err = s.api.Status().Update(ctx, object)
 	switch {
 	case apierrors.IsNotFound(err):
+		s.windows.lost(window.Key)
 		return httpsboot.Window{}, httpsboot.ErrStoreNotFound
 	case apierrors.IsConflict(err):
-		// The caller reads the window again and decides again. Its read comes
-		// from the cache, so wait until the cache shows what the write lost
-		// to; otherwise the caller would lose to the same state again.
-		exists, err := s.catchUp(ctx, window.Key)
+		// The caller reads the window again and decides again, so it must
+		// read what this write lost to: otherwise it would lose to the same
+		// state again.
+		current, err := s.refresh(ctx, window.Key)
 		switch {
 		case err != nil:
 			return httpsboot.Window{}, err
-		case !exists:
+		case current == nil:
 			return httpsboot.Window{}, httpsboot.ErrStoreNotFound
 		}
 		return httpsboot.Window{}, httpsboot.ErrStoreConflict
 	case err != nil:
 		return httpsboot.Window{}, err
 	}
-	s.shows(ctx, s.windows, object.ResourceVersion)
+	s.windows.learn(object)
 	return fromObject(object)
 }
 
-// DropSecrets removes the named parts from the window's Secret, and the
-// Secret itself with its last part. It reads the cache first and writes only
-// when the cache shows a part to drop, so repeating a drop costs no request.
+// DropSecrets removes the named values from the window's Secret. The Secret
+// itself stays, empty once its last value is dropped, until its window is
+// deleted: that is how a dropped value is told from a Secret that was never
+// written. It writes only when what this process holds shows a value to
+// drop, so repeating a drop costs no request.
 func (s *Store) DropSecrets(ctx context.Context, key, bootSHA256 string, parts httpsboot.SecretParts) error {
 	if err := s.ready(); err != nil {
 		return err
 	}
-	secret, err := s.secret(ctx, key, bootSHA256)
-	for attempt := 0; ; attempt++ {
-		if err != nil || secret == nil {
-			return err
-		}
-		dropped := false
-		for part, name := range map[httpsboot.SecretParts]string{httpsboot.SecretBoot: secretBoot, httpsboot.SecretCapability: secretCapability, httpsboot.SecretConfig: secretConfig} {
-			if _, kept := secret.Data[name]; kept && parts&part != 0 {
-				delete(secret.Data, name)
-				dropped = true
-			}
-		}
-		if !dropped {
+	object, state := s.windows.get(key)
+	if state != have || object.DeletionTimestamp != nil || object.Spec.BootSecretSHA256 != bootSHA256 {
+		return nil
+	}
+	secret, state := s.secrets.get(s.secretName(key))
+	if state != have || !holds(secret, bootSHA256) {
+		// A window whose open has not finished serves nothing, and what this
+		// process just learned is gone needs no second look. Otherwise the
+		// cache may not show the Secret yet.
+		if !finished(object) || state == gone {
 			return nil
 		}
-		// Both writes name the Secret that was read: a Secret written since
-		// for another window under the key is not touched.
-		if len(secret.Data) == 0 {
-			err = s.api.Delete(ctx, secret, client.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion})
-			if err == nil {
-				s.gone(ctx, s.secrets, secret)
-			}
-		} else if err = s.api.Update(ctx, secret); err == nil {
-			s.shows(ctx, s.secrets, secret.ResourceVersion)
+		var err error
+		if secret, err = s.secretReads.do(ctx, key, func(ctx context.Context) (*corev1.Secret, error) { return s.refreshSecret(ctx, key) }); err != nil {
+			return err
 		}
+	}
+	for attempt := 0; holds(secret, bootSHA256); attempt++ {
+		left := secret.DeepCopy()
+		for part, name := range map[httpsboot.SecretParts]string{httpsboot.SecretBoot: secretBoot, httpsboot.SecretCapability: secretCapability, httpsboot.SecretConfig: secretConfig} {
+			if parts&part != 0 {
+				delete(left.Data, name)
+			}
+		}
+		if len(left.Data) == len(secret.Data) {
+			return nil
+		}
+		// The write names the Secret that was read: a Secret written since
+		// for another window under the key is not touched.
+		err := s.api.Update(ctx, left)
 		switch {
-		case err == nil || apierrors.IsNotFound(err):
+		case err == nil:
+			s.secrets.learn(left)
+			s.secretReads.forget(key)
+			return nil
+		case apierrors.IsNotFound(err):
+			s.secrets.lost(left.Name)
 			return nil
 		case !apierrors.IsConflict(err) || attempt+1 == secretAttempts:
 			return err
 		}
 		// Another process changed the Secret first: decide again from what
 		// the API server holds now.
-		secret, err = s.currentSecret(ctx, key, bootSHA256)
+		if secret, err = s.refreshSecret(ctx, key); err != nil {
+			return err
+		}
 	}
-}
-
-// currentSecret is secret, read from the API server.
-func (s *Store) currentSecret(ctx context.Context, key, bootSHA256 string) (*corev1.Secret, error) {
-	var secret corev1.Secret
-	err := s.api.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: s.secretName(key)}, &secret)
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil, nil
-	case err != nil:
-		return nil, err
-	case secret.DeletionTimestamp != nil || secret.Annotations[BootSecretAnnotation] != bootSHA256:
-		return nil, nil
-	}
-	return &secret, nil
+	return nil
 }
 
 // Delete removes the window's Secret and then its object, each named by its
@@ -603,30 +807,29 @@ func (s *Store) currentSecret(ctx context.Context, key, bootSHA256 string) (*cor
 // The Secret goes first: a delete that stops halfway leaves a window without
 // plaintext, which the next delete finishes.
 func (s *Store) Delete(ctx context.Context, key, bootSHA256 string) error {
-	object, err := s.object(ctx, key)
-	switch {
-	case errors.Is(err, httpsboot.ErrStoreNotFound):
-		return nil
-	case err != nil:
-		return err
-	case object.Spec.BootSecretSHA256 != bootSHA256:
-		return nil
-	}
-	secret, err := s.secret(ctx, key, bootSHA256)
-	if err != nil {
+	if err := s.ready(); err != nil {
 		return err
 	}
-	if secret != nil {
-		if err := s.api.Delete(ctx, secret, client.Preconditions{UID: &secret.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+	object, state := s.windows.get(key)
+	if state != have || object.DeletionTimestamp != nil || object.Spec.BootSecretSHA256 != bootSHA256 {
+		return nil
+	}
+	secret, state := s.secrets.get(s.secretName(key))
+	if state != have && state != gone {
+		var err error
+		if secret, err = s.refreshSecret(ctx, key); err != nil {
 			return err
 		}
 	}
-	if err := s.api.Delete(ctx, object, client.Preconditions{UID: &object.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+	if holds(secret, bootSHA256) {
+		if err := s.discard(ctx, secret); err != nil {
+			return err
+		}
+	}
+	stub := &bootv1.BootWindow{ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: key}}
+	if err := s.api.Delete(ctx, stub, client.Preconditions{UID: &object.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 		return err
 	}
-	s.gone(ctx, s.windows, object)
-	if secret != nil {
-		s.gone(ctx, s.secrets, secret)
-	}
+	s.gone(object)
 	return nil
 }

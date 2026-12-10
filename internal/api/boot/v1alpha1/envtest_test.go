@@ -66,11 +66,12 @@ func installWindow(name string) *BootWindow {
 func fullStatus() BootWindowStatus {
 	stamp := func(minutes int) *metav1.Time { t := at(minutes); return &t }
 	return BootWindowStatus{
-		Source:      "192.0.2.10",
-		Served:      Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true},
-		ConfigTaken: true,
-		Installer:   &InstallerStatus{State: InstallerWritten, Bootstrap: "sha256:" + hex("f", 64)},
-		ReportPhase: ReportPhaseDiskBootObserved,
+		SecretWritten: true,
+		Source:        "192.0.2.10",
+		Served:        Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true},
+		ConfigTaken:   true,
+		Installer:     &InstallerStatus{State: InstallerWritten, Bootstrap: "sha256:" + hex("f", 64)},
+		ReportPhase:   ReportPhaseDiskBootObserved,
 		Report: &AcceptedReport{SystemUUID: "00000000-0000-4000-8000-000000000001", RootDiskSerial: "SERIAL-EXAMPLE-1", ImageDigest: "sha256:" + hex("1", 64),
 			BootMode: "UEFI", BootID: "00000000-0000-4000-8000-000000000002", ReceivedAt: at(20), From: "192.0.2.10"},
 		Duplicates: 1,
@@ -277,6 +278,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		}
 		// The stored status is fullStatus: pinned, served, reported and closed.
 		for name, c := range map[string]refusal{
+			"an open taken back":        {func(s *BootWindowStatus) { s.SecretWritten = false }, "a finished open stays finished"},
 			"another source":            {func(s *BootWindowStatus) { s.Source = "192.0.2.99" }, "a window stays pinned to its first source"},
 			"no source":                 {func(s *BootWindowStatus) { s.Source = "" }, "a window stays pinned to its first source"},
 			"an unserved loader":        {func(s *BootWindowStatus) { s.Served.Loader = false }, "a served file stays served"},
@@ -669,6 +671,28 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			if err := other.Update(ctx, changed); !apierrors.IsForbidden(err) {
 				t.Fatalf("%s updated a window: %v", name, err)
 			}
+		}
+		// After its create a window changes only through its status, for the
+		// endpoint too: the store reads the order two windows were created in
+		// from their resourceVersions, so a window without a status must
+		// still have the one its create returned.
+		for name, change := range map[string]func(*BootWindow){
+			"a label":       func(w *BootWindow) { w.Labels = map[string]string{"example": "label"} },
+			"an annotation": func(w *BootWindow) { w.Annotations = map[string]string{"example": "annotation"} },
+			"a finalizer":   func(w *BootWindow) { w.Finalizers = []string{"example.com/hold"} },
+		} {
+			changed := window.DeepCopy()
+			change(changed)
+			if err := endpoint.Update(ctx, changed); !apierrors.IsForbidden(err) {
+				t.Fatalf("the endpoint updated a window with %s: %v", name, err)
+			}
+		}
+		if err := endpoint.Patch(ctx, window.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"example":"label"}}}`))); !apierrors.IsForbidden(err) {
+			t.Fatalf("the endpoint patched a window's labels: %v", err)
+		}
+		var unchanged BootWindow
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(window), &unchanged); err != nil || unchanged.ResourceVersion != window.ResourceVersion {
+			t.Fatalf("a refused update moved the window from resourceVersion %s to %s: %v", window.ResourceVersion, unchanged.ResourceVersion, err)
 		}
 		window.Status.Source = "192.0.2.10"
 		if err := endpoint.Status().Update(ctx, window); err != nil {

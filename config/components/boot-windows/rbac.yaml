@@ -7,7 +7,8 @@
 #
 # The endpoint creates and deletes windows and writes their status; it never
 # updates a window, whose spec does not change. It creates a window's Secret,
-# updates it to drop a value, and deletes it.
+# updates it to drop a value, and deletes it with its window. It reads both
+# kinds from the API server to confirm what its cache does not show.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

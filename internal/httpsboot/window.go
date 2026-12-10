@@ -616,6 +616,13 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 				storeFailed(w)
 				return
 			}
+			// The repeat is answered with the window's boot secret or not at
+			// all: a window whose fetch ended keeps none, and no boot can be
+			// armed for it.
+			if kept.Boot == "" {
+				http.Error(w, "the window no longer keeps its boot secret", http.StatusConflict)
+				return
+			}
 			reply(w, http.StatusOK, OpenedWindow{WindowStatus: i.status(existing, now), BootSecret: kept.Boot})
 			return
 		}

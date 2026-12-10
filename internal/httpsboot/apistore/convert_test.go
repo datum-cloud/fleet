@@ -3,8 +3,10 @@ package apistore
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 
@@ -103,7 +105,7 @@ func TestStatusLeavesOutWhatNothingRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if object.Status.Installer != nil || object.Status.BurnIn != nil || object.Status.ClosedAt != nil || object.Status.Report != nil || settled(object.Status) {
+	if object.Status.Installer != nil || object.Status.BurnIn != nil || object.Status.ClosedAt != nil || object.Status.Report != nil || !reflect.DeepEqual(object.Status, bootv1.BootWindowStatus{}) {
 		t.Fatalf("a window nothing reached has status %+v", object.Status)
 	}
 	// Read back, the burn-in window still has its burn-in status.
@@ -116,7 +118,7 @@ func TestStatusLeavesOutWhatNothingRecorded(t *testing.T) {
 	// says, until the status says the boot was observed.
 	window = storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02")
 	window.ReportPhase = httpsboot.ReportPhasePending
-	if object, err = toObject("windows", window); err != nil || !object.Spec.RequireDiskBoot || settled(object.Status) {
+	if object, err = toObject("windows", window); err != nil || !object.Spec.RequireDiskBoot || !reflect.DeepEqual(object.Status, bootv1.BootWindowStatus{ReportPhase: bootv1.ReportPhaseAwaitingDiskBoot}) {
 		t.Fatalf("a window awaiting its disk boot: %+v %v", object, err)
 	}
 	for _, phase := range []bootv1.ReportPhase{"", bootv1.ReportPhaseAwaitingDiskBoot} {
@@ -145,5 +147,60 @@ func TestStatusLeavesOutWhatNothingRecorded(t *testing.T) {
 		if _, err := toObject("windows", bad); err == nil {
 			t.Errorf("%s was written", name)
 		}
+	}
+}
+
+// The kind holds whole seconds. An expiry is rounded up, so a stored window
+// never ends before the one that was asked for and never at or before the
+// second it opened in; every other time is cut down.
+func TestTimesKeepTheirBounds(t *testing.T) {
+	second := storetest.Now
+	for name, test := range map[string]struct {
+		opened, fetch, report             time.Duration
+		wantOpened, wantFetch, wantReport time.Duration
+	}{
+		"whole seconds":                        {0, time.Minute, time.Hour, 0, time.Minute, time.Hour},
+		"a fetch ending in the opening second": {200 * time.Millisecond, 700 * time.Millisecond, 900 * time.Millisecond, 0, time.Second, time.Second},
+		"a nanosecond past the second":         {999 * time.Millisecond, time.Second + 1, time.Minute + 1, 0, 2 * time.Second, time.Minute + time.Second},
+		"a nanosecond before the second":       {1, time.Second - 1, time.Minute - 1, 0, time.Second, time.Minute},
+	} {
+		window := storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01")
+		window.Opened, window.FetchExpires, window.ReportExpires = second.Add(test.opened), second.Add(test.fetch), second.Add(test.report)
+		object, err := toObject("windows", window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		object.Status.SecretWritten = true
+		back, err := fromObject(object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !back.Opened.Equal(second.Add(test.wantOpened)) || !back.FetchExpires.Equal(second.Add(test.wantFetch)) || !back.ReportExpires.Equal(second.Add(test.wantReport)) {
+			t.Errorf("%s: stored as opened %s, fetch to %s, report to %s", name, back.Opened.Sub(second), back.FetchExpires.Sub(second), back.ReportExpires.Sub(second))
+		}
+		if back.FetchExpires.Before(window.FetchExpires) || back.ReportExpires.Before(window.ReportExpires) || !back.FetchExpires.After(back.Opened) || back.Opened.After(window.Opened) {
+			t.Errorf("%s: the stored window ends before the one asked for, or at its open", name)
+		}
+		// The window is live at every instant the one asked for is.
+		if at := window.FetchExpires.Add(-1); !back.FetchOpen(at) || !back.ReportOpen(window.ReportExpires.Add(-1)) {
+			t.Errorf("%s: the stored window is over while the one asked for is open", name)
+		}
+	}
+}
+
+// The revision of a window whose open has not finished says so, so that a
+// snapshot of it is never written back.
+func TestRevisionTellsAnUnfinishedOpen(t *testing.T) {
+	object, err := toObject("windows", storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	object.ResourceVersion = "7"
+	if back, err := fromObject(object); err != nil || back.Revision != unfinishedRevision+"7" {
+		t.Fatalf("an unfinished open has revision %q: %v", back.Revision, err)
+	}
+	object.Status.SecretWritten = true
+	if back, err := fromObject(object); err != nil || back.Revision != "7" {
+		t.Fatalf("a finished open has revision %q: %v", back.Revision, err)
 	}
 }

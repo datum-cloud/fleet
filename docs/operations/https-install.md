@@ -787,7 +787,8 @@ Implemented and tested against an API server, and not used by the endpoint:
 - The opt-in component `config/components/boot-windows`: the CRD, the
   `fleet-boot-https` ServiceAccount, a Role and RoleBinding in the window
   namespace, and an admission policy that refuses a create or an update of
-  a window, or of its status, from any other username.
+  a window, or of its status, from any other username, and refuses every
+  update of a window that is not an update of its status.
 
 Not implemented: the endpoint does not use the store. It still keeps its
 windows in memory, still mounts no API credential, still runs as one
@@ -809,9 +810,9 @@ endpoint. The Role allows:
 
 | Resource | Verbs | Why |
 | --- | --- | --- |
-| `bootwindows` | get, list, watch, create, delete | The spec never changes, so there is no update |
+| `bootwindows` | get, list, watch, create, delete | The spec never changes, so there is no update. Get and list are also the direct reads that confirm what the cache does not show |
 | `bootwindows/status` | update | Every change after the open |
-| `secrets` | get, list, watch, create, update, delete | One Secret per window: written at the open, updated to drop a value, deleted with its last value |
+| `secrets` | get, list, watch, create, update, delete | One Secret per window: written at the open, updated to drop a value, deleted with its window |
 
 The environment creates both namespaces. An overlay must not set one
 namespace for the whole component, which would put the windows' Secrets
@@ -825,6 +826,14 @@ collector removes the finalizer of a foreground or orphan delete. The
 policy names the ServiceAccount's namespace literally, so an overlay that
 moves the ServiceAccount must change the policy too. It does not name the
 window namespace.
+
+The policy also refuses every update of a window that is not an update of
+its status, from every caller, the endpoint included. So a label, an
+annotation or a finalizer cannot be added to a window after its create.
+The store depends on this: it reads the order two windows were created in
+from their resourceVersions, and a window that has no status must still
+have the resourceVersion its create returned. To hold a window's delete
+open with a finalizer, set it in the create.
 
 #### The window object
 
@@ -848,6 +857,7 @@ refuses a change that takes back what the table calls settled.
 
 | Field | Content |
 | --- | --- |
+| `secretWritten` | Set by the write that ends the open, after the window was admitted and its Secret written. Once set it stays set. A window without it serves nothing |
 | `source` | The address the window is pinned to. Once set it cannot change |
 | `served` | Which of the loader, script, kernel, initrd and config were delivered completely. A flag that is set stays set |
 | `configTaken` | The config was handed out, which happens once. Once set it stays set |
@@ -863,22 +873,22 @@ today, so the field the kind first proposed was removed rather than left
 without a writer. A burn-in's times are kept, because the worker reads its
 heartbeat.
 
-An open is one write. A create stores no status, and the store writes none
-after it: everything a new window needs is in its spec. So a window that
-requires a disk boot has an empty `reportPhase` until its first change, and
-a reader must treat a window whose `spec.requireDiskBoot` is set and whose
-`reportPhase` is empty as `AwaitingDiskBoot`, never as free to report. The
-store does. In the same way an installer that has posted nothing and a
-burn-in nothing has reached are left out of the status, never written as
-empty values.
+A create stores no status. The open ends with one status write that sets
+`secretWritten`, and until then the window has none. A reader must treat a
+window whose `spec.requireDiskBoot` is set and whose `reportPhase` is empty
+as `AwaitingDiskBoot`, never as free to report. The store does. In the same
+way an installer that has posted nothing and a burn-in nothing has reached
+are left out of the status, never written as empty values.
 
 The store maps the lowercase values the endpoint's window API uses, such as
 `written` and `awaiting-disk-boot`, to the kind's names and back. The
 window API is unchanged. A counter past what its field holds is stored at
 the limit, so it never fails the write that carries it.
 
-The object's times hold whole seconds. A window read back from the API can
-end up to a second earlier than the worker asked for.
+The object's times hold whole seconds. The two expiries are rounded up and
+every other time is cut down, so a window read back from the API ends up to
+a second later than the worker asked for and never earlier, and never ends
+in the second it opened in.
 
 These rules guard against a bug in the endpoint, not against the endpoint.
 The endpoint may delete a window and create it again under the same name,
@@ -897,8 +907,19 @@ one.
 
 A value is removed from the Secret when the endpoint drops it: the config
 once it is served, the boot secret and the config when the fetch ends, and
-everything when the window closes or expires. The Secret is deleted with
-its last value. A drop of what is already gone makes no request.
+everything when the window closes or expires. The Secret itself stays,
+empty after its last value, until its window is deleted. A drop of what is
+already gone makes no request.
+
+That is how a dropped value is told from one that is not there yet. A key
+the Secret no longer has was dropped. A window that has no `secretWritten`,
+or whose Secret is missing, is not a window whose values were dropped: the
+store answers that it cannot answer, and the routes answer 503. The repeat
+of an open is never answered 200 without the boot secret: it is answered
+503 while the first open has not finished, and 409 once the fetch has ended
+and the boot secret is dropped. Do not delete a window's Secret by hand:
+its window then answers 503 on every route that needs a value, until the
+window is closed or deleted.
 
 A close is recorded on the window before its values are dropped. If the
 drop fails, the close is answered 503 and the window stays closed; the
@@ -908,16 +929,37 @@ drop.
 #### Several processes
 
 Each process reads from its own cache, which a watch keeps current, and
-writes straight to the API server. A read costs no request and may be a
-moment behind another process's write.
+writes straight to the API server. A read the cache answers costs no
+request and may be a moment behind another process's write.
 
 - Every change is a write that names the version of the window it was
   decided from. The API server refuses it when the window has changed, and
-  the process then reads the window again and decides again. It gives up
-  after eight lost writes, or when the request ends, and answers 503
-  having changed nothing.
-- A process never reads behind its own writes: a write returns once the
-  process's cache shows it.
+  the process then reads the window from the API server and decides again.
+  It gives up after eight lost writes, or when the request ends, and
+  answers 503 having changed nothing.
+- A process never reads behind its own writes, and waits for nothing to be
+  so. It keeps the API server's answer to each of its writes and direct
+  reads beside its cache, and answers from that until the cache shows the
+  same state or a later one.
+- The cache alone never answers that something is missing. Before a route
+  answers 404 or 410 because the process holds no window for a key, a boot
+  secret, a capability or a MAC, or holds none that is still open, the
+  store reads every window from the API server. Before it answers for a
+  window whose Secret the cache does not show, it reads that Secret. When
+  such a read fails the route answers 503, never 404. So a window that was
+  written can be answered 404 only by a read made before it was written;
+  after that, only an API server that does not answer stands in the way,
+  and the answer is 503.
+- Those reads are shared and reused. Lookups that arrive while one is
+  running wait for it, and its answer serves every lookup of the next
+  second. So a burst of lookups the cache misses is one request, and
+  requests for keys that do not exist cost at most one list a second in
+  total, however many arrive and whatever keys they name. The reuse is also
+  the longest a window another process wrote can be answered as missing: a
+  second, and only when the cache does not show it yet.
+- What a process learned directly answers for two seconds. If the cache is
+  still behind it after that, the process reads the API server again
+  rather than trust either.
 - Until a process has loaded its cache it knows nothing, so the store
   answers that it has not loaded and the routes answer 503. A window is
   never answered as missing because the process has not looked yet. The
@@ -927,15 +969,44 @@ moment behind another process's write.
   those rules span objects. So an open writes its window, reads every
   window from the API server, and gives way to each live one that came
   first: it deletes its own window and answers that the Device or a MAC is
-  held, or that there is no room. Of two opens racing for one Device,
-  exactly one is admitted.
-- The Secret is written only for an admitted window. A window that gave
-  way, or one a process left behind by stopping in the middle of an open,
-  has no Secret and serves nothing. Such a leftover still holds its key,
-  its Device and a slot until its report expiry, or until the worker
-  closes it.
+  held, or that there is no room.
+- Which window came first is the order the API server committed the
+  creates in. A window with a status was admitted earlier. A window
+  without one has the resourceVersion its create returned, because the
+  admission policy lets nothing but a status write change a window, so the
+  lower resourceVersion was created first. An open reads the windows after
+  its own write, so the later of two opens always finds the earlier one
+  and gives way, and the earlier never gives way to the later. Of two
+  opens racing for one Device, exactly one is admitted.
+- The Secret is written only for an admitted window, and the open ends
+  with the status write that sets `secretWritten`. A window that gave way,
+  or one a process left behind by stopping in the middle of an open, has
+  no `secretWritten` and serves nothing: the repeat of its open, and a
+  close of it, are answered 503. The store removes such a window once it is 30 seconds old,
+  with its Secret if one was written, so it holds its key, its Device and
+  a slot for that long and no longer. Each process does this when its
+  watch shows the window and again when the 30 seconds are over; there is
+  no periodic scan. The removal and the write that ends an open both name
+  the version the window was created at, so exactly one of them lands: an
+  open slower than 30 seconds fails with a 503 rather than answering for a
+  window that is gone.
+- A window that is being deleted is gone to every reader. An open under
+  its key is refused by the API server while the object is still there, and
+  is answered 503 after that one write rather than tried again.
+- A window the store cannot read, for example one whose status holds a
+  value this version does not know, is left out of every lookup and logged
+  once. It is answered 503 when asked for by its key, and it still holds
+  its Device, its MACs and a slot. The other windows are not affected.
 - Whether a config is already spent (410) is decided by the write that
   takes it, never by a read made before that write.
+
+One thing the cache can still get wrong is a window it does show, in an
+older state. A process that has not yet seen another process pin a window
+answers the script, a file or the report as it would for an unpinned
+window, with a 404. The watch closes that gap in well under the time a
+server takes from fetching the loader to asking for the script, but the
+step that puts two processes behind one address must decide whether that
+is enough. It is not decided yet.
 
 A window records the digest of the boot image it was opened for. A process
 configured with another image must not serve it, and the check that

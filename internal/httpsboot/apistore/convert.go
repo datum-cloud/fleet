@@ -84,7 +84,24 @@ var (
 
 const digestPrefix = "sha256:"
 
-func kindTime(at time.Time) metav1.Time { return metav1.NewTime(at.UTC()) }
+// unfinishedRevision starts the revision of a window whose open has not
+// finished. Such a snapshot is never written back: the first status of a
+// window is the one that ends its open.
+const unfinishedRevision = "unfinished:"
+
+// kindTime is at as the kind holds it: to the whole second, cut down.
+func kindTime(at time.Time) metav1.Time { return metav1.NewTime(at.UTC().Truncate(time.Second)) }
+
+// kindExpiry is an expiry as the kind holds it: to the whole second, rounded
+// up, so a stored window never ends before the one that was asked for, and
+// never at or before the second it opened in.
+func kindExpiry(at time.Time) metav1.Time {
+	whole := at.UTC().Truncate(time.Second)
+	if whole.Before(at) {
+		whole = whole.Add(time.Second)
+	}
+	return metav1.NewTime(whole)
+}
 
 func kindTimePointer(at *time.Time) *metav1.Time {
 	if at == nil {
@@ -103,7 +120,8 @@ func wireTimePointer(at *metav1.Time) *time.Time {
 }
 
 // toObject is the BootWindow that holds window, in namespace. The object's
-// resourceVersion is the window's revision. Its times hold whole seconds.
+// resourceVersion is the window's revision. Its times hold whole seconds: the
+// expiries rounded up and every other time cut down.
 func toObject(namespace string, window httpsboot.Window) (*bootv1.BootWindow, error) {
 	deviceNamespace, deviceName, ok := strings.Cut(window.Device, "/")
 	if !ok || deviceNamespace == "" || deviceName == "" {
@@ -127,8 +145,8 @@ func toObject(namespace string, window httpsboot.Window) (*bootv1.BootWindow, er
 			MACs:              slices.Clone(window.MACs),
 			ImageDigest:       window.ImageDigest,
 			OpenedAt:          kindTime(window.Opened),
-			FetchExpires:      kindTime(window.FetchExpires),
-			ReportExpires:     kindTime(window.ReportExpires),
+			FetchExpires:      kindExpiry(window.FetchExpires),
+			ReportExpires:     kindExpiry(window.ReportExpires),
 			RequireDiskBoot:   window.ReportPhase != "",
 			RequestDigest:     digestPrefix + hex.EncodeToString(window.Request[:]),
 			BootSecretSHA256:  window.BootSHA256,
@@ -200,17 +218,8 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 	return status, nil
 }
 
-// settled reports whether a status records anything a reader could not tell
-// from the spec alone. Awaiting the disk boot is what a window that requires
-// one reads as without a status, so it alone settles nothing.
-func settled(status bootv1.BootWindowStatus) bool {
-	if status.ReportPhase == bootv1.ReportPhaseAwaitingDiskBoot {
-		status.ReportPhase = ""
-	}
-	return !reflect.DeepEqual(status, bootv1.BootWindowStatus{})
-}
-
-// fromObject is the window a BootWindow holds. A window that requires a disk
+// fromObject is the window a BootWindow holds. The revision of a window
+// whose open has not finished says so. A window that requires a disk
 // boot and records no phase is awaiting it, never free to report, and a
 // burn-in window always has a burn-in status, empty until something reached
 // it.
@@ -220,8 +229,12 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 	if err != nil {
 		return httpsboot.Window{}, err
 	}
+	revision := object.ResourceVersion
+	if !object.Status.SecretWritten {
+		revision = unfinishedRevision + revision
+	}
 	window := httpsboot.Window{
-		Revision:         object.ResourceVersion,
+		Revision:         revision,
 		Key:              object.Name,
 		Device:           spec.DeviceRef.Namespace + "/" + spec.DeviceRef.Name,
 		Operation:        spec.Operation,

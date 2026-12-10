@@ -31,6 +31,12 @@ var (
 	// can say nothing about any window. A caller must not read it as a
 	// window that is gone.
 	ErrStoreNotSynced = errors.New("httpsboot: the window store has not loaded its state")
+	// ErrStoreUnsettled means the window is kept but the store cannot hand
+	// out or change what it asked for yet: its open has not finished, or its
+	// plaintext is not where a finished open leaves it. It is not a window
+	// that is gone, and not one whose plaintext was dropped. The caller
+	// answers that it cannot answer, and the request is tried again.
+	ErrStoreUnsettled = errors.New("httpsboot: the window's open has not finished")
 	// ErrStoreBusy means a change kept losing to other writers and was given
 	// up. Nothing was written.
 	ErrStoreBusy = errors.New("httpsboot: the window kept changing")
@@ -134,16 +140,24 @@ type Admission struct {
 // snapshot and written back with Update, which refuses a stale snapshot. A
 // store is safe for concurrent use, by several processes if it is shared.
 //
-// A store may keep times to the whole second, so a snapshot's times can be
-// up to a second earlier than the ones it was given. A store that has not
-// loaded its state answers every call with ErrStoreNotSynced.
+// A store may keep times to the whole second. A snapshot's expiries are then
+// rounded up, so they can be up to a second later than the ones the store
+// was given and are never earlier, and its other times can be up to a second
+// earlier. A store that has not loaded its state answers every call with
+// ErrStoreNotSynced.
+//
+// A store shared by several processes may hold a window whose open another
+// process has not finished. Get and List return it, so it holds its key, and
+// Secrets and Update answer ErrStoreUnsettled for it.
 type WindowStore interface {
 	// Get returns the window kept under key, or ErrStoreNotFound.
 	Get(ctx context.Context, key string) (Window, error)
 	// List returns the windows the selector matches, in no order.
 	List(ctx context.Context, selector WindowSelector) ([]Window, error)
 	// Secrets returns the plaintext still kept for a window, or
-	// ErrStoreNotFound.
+	// ErrStoreNotFound. A part that is empty was dropped: a store that
+	// cannot tell a dropped part from one it does not hold yet answers
+	// ErrStoreUnsettled instead.
 	Secrets(ctx context.Context, key string) (WindowSecrets, error)
 
 	// Create keeps a new window and its secrets and returns the stored
