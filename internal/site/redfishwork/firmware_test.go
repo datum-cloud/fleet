@@ -737,9 +737,6 @@ func TestHTTPSInstallFirmwareUndoObservesThePower(t *testing.T) {
 	}
 }
 
-// A worker resumed after the power on that applies the setting, whose
-// server a person then booted into firmware setup, forces nothing off:
-// neither the power off once the setting applies nor the failure's undo.
 func TestHTTPSInstallResumedFirmwareLeavesAPersonsSetupBootOn(t *testing.T) {
 	for name, test := range map[string]struct {
 		stop    func(r *installRun, fw *fakeFirmware, stop func())
@@ -835,10 +832,6 @@ func TestHTTPSInstallStopBetweenJournalAndPowerOn(t *testing.T) {
 	}
 }
 
-// Only the override's enabled state and target, the fields a person sets to
-// boot into setup, tell a person's override from the plan's; a plan
-// journaled before the plan recorded the override falls back to the
-// cleared override its power on required.
 func TestFirmwarePlanOwnOverride(t *testing.T) {
 	settings := func(enabled, target, mode string, uri redfish.URIState) redfish.BootSettings {
 		return redfish.BootSettings{OverrideEnabled: enabled, OverrideTarget: target, OverrideMode: mode, URIState: uri}
