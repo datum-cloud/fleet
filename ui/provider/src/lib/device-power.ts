@@ -308,7 +308,10 @@ export function usePowerPermission(enabled: boolean) {
   return useQuery({ queryKey: [...PERMISSION_QUERY_KEY, 'DevicePowerOperation', INVENTORY_NAMESPACE, 'create'], queryFn: read, enabled, retry: false, gcTime: 600_000, staleTime: 600_000 });
 }
 
+/** The caller's query key, shared with the note composer so one SelfSubjectReview serves both. */
+export const CALLER_KEY = [...POWER_QUERY_KEY, 'caller'] as const;
+
 export function useCaller(enabled: boolean) {
   const read = useInventoryRead(fetchCaller);
-  return useQuery({ queryKey: [...POWER_QUERY_KEY, 'caller'], queryFn: read, enabled, retry: false, gcTime: 600_000, staleTime: 600_000 });
+  return useQuery({ queryKey: CALLER_KEY, queryFn: read, enabled, retry: false, gcTime: 600_000, staleTime: 600_000 });
 }

@@ -19,6 +19,7 @@ export interface RawActivity {
   spec: {
     summary: string;
     changeSource?: string;
+    relatedUIDs?: string[];
     actor?: { type?: string; name?: string };
     resource?: { apiGroup?: string; kind?: string; name?: string; uid?: string };
     links?: { marker?: string; resource?: { kind?: string; name?: string } }[];
@@ -40,6 +41,8 @@ export interface HistoryEntry {
   /** The bulk request this write belongs to (P3), from its reason. */
   requestId?: string;
   kind?: string;
+  /** For a note's activity ("added a note to device …"), the AssetNotes it names: the tab shows a listed note once, as itself. */
+  notes?: string[];
 }
 
 const OPERATION_KINDS = new Set(['DevicePowerOperation', 'DeviceCommissioning', 'DeviceWipe', 'DeviceInstallation']);
@@ -81,10 +84,14 @@ export function historyEntry(raw: RawActivity, label?: { from: string; to: strin
   const reason = reasonAt > 0 ? withoutRequest.slice(reasonAt + 2).trim() : undefined;
   let sentence = reasonAt > 0 ? withoutRequest.slice(0, reasonAt) : withoutRequest;
   if (label && label.from !== label.to) sentence = sentence.split(label.from).join(label.to);
+  const notes = kind === 'AssetNote'
+    ? [...new Set([raw.spec.resource?.name, ...(raw.spec.links ?? []).filter((link) => link.resource?.kind === 'AssetNote').map((link) => link.resource?.name)].filter((name): name is string => !!name))]
+    : [];
   return {
     id: raw.metadata.name,
     ...(raw.metadata.creationTimestamp && { time: raw.metadata.creationTimestamp }),
-    category: kind && OPERATION_KINDS.has(kind) ? 'operation' : 'change',
+    category: kind === 'AssetNote' ? 'note' : kind && OPERATION_KINDS.has(kind) ? 'operation' : 'change',
+    ...(notes.length && { notes }),
     sentence,
     actor,
     ...(reason && { reason }),

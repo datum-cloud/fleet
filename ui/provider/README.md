@@ -287,15 +287,25 @@ Machine reads **In use**; API phase names stay in popovers.
   holds the entry and the one before it, up to 2,000 entries, and says so when
   it stops at that cap (Fleet's outcomes stay on each server's History). Chips
   filter by Changes, Operations and Notes, and by People or Fleet. Notes (D18,
-  D10 A) are AssetNotes with a kind, text and an optional https link; the API
-  sets the author. The note path is proposed: it is written against the shape
-  D10 A describes and is not yet checked against the AssetNote kind, which is
-  in its own draft PR; only the fixtures exercise it. The tab asks the API's
-  discovery whether it serves `assetnotes` with list and create, and shows
-  only notes on this Device's group, name and UID; until discovery lists it
-  (and on a 404), the composer is hidden and the tab says notes are coming.
-  `ServerHistory` in `components/server-history.tsx` is where the host's
-  `<ActivityTimeline>` goes when slice 22 lands.
+  D10 A) are AssetNotes, matched to the kind in fleet#534 and its
+  `docs/development/asset-notes.md`: a type (Note, Wipe record or Ticket),
+  text of up to 8,192 characters and an optional HTTPS link, about this Device
+  by group, kind, name and UID. The composer sends the caller from a
+  SelfSubjectReview (the same read the power actions use) as `spec.author`;
+  Milo's webhook replaces it with the authenticated caller either way, and if
+  the caller cannot be read nothing is sent. The tab lists notes with a field
+  selector on `spec.targetRef.uid`, falls back to the namespace's list when
+  the API refuses the selector, and shows a link's title when it has one. A
+  listed note appears once, as itself: the activity sentence for adding it is
+  hidden, and a note's activity waits until the note list is read. The link
+  shape that names the note in that activity is taken from the kind's policy
+  and is not yet checked against an Activity Milo recorded. The kind's delete
+  activity does not name the Device, so a deleted note leaves no entry here.
+  Notes are exercised only by fixtures and tests until fleet#534 is deployed.
+  The tab asks the API's discovery whether it serves `assetnotes` with list
+  and create; until it does (and on a 404), the composer is hidden and the tab
+  says notes are coming. `ServerHistory` in `components/server-history.tsx` is
+  where the host's `<ActivityTimeline>` goes when slice 22 lands.
 - **Long-running operations** (slice P4). Servers has an **Operations** tab
   (third, after Overview and All servers, its tab counting those running):
   every power operation, qualification (`DeviceCommissioning`), wipe
