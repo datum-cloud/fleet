@@ -135,11 +135,26 @@ pending change, with exactly the setting's enabled value. The worker sends
 no second write and goes on to the power on. Any other pending BIOS change
 refuses the preparation.
 
-**A setting that never applies is tried again on every operation.** Each
-failure leaves the write pending, and the next install or burn-in adopts it,
-powers the server on and waits the full 10 minutes again. Nothing caps the
-retries; a person turns the setting on by hand, or stops sending operations
-to the Device.
+**A setting that did not apply is not tried again until the BIOS settings
+change.** When the 10 minutes end without the setting applied, or applied
+with no HTTP boot option listed, the site records a digest of the BIOS
+settings the last read showed: every current attribute and every pending
+change. A later install or burn-in that finds the same setting still needed
+and the same digest refuses with nothing sent, and its message says Fleet
+powers the server on for the setting again only once the BIOS settings
+change. To clear it, a person does one of these, then creates the install
+again:
+
+- turns the setting on in the BIOS setup by hand, which also lists the HTTP
+  boot option, so no preparation is needed;
+- discards the pending BIOS change on the BMC, or changes another BIOS
+  setting the failure may depend on, such as the network stack, so the
+  next preparation writes and powers on once more.
+
+A preparation that succeeds removes the record. The site keeps it in its
+store, in memory, so a site restart or rollout forgets it and allows one more
+try. A wait that could not read the BIOS settings at all records nothing.
+A wait for boot certificates alone, with the option listed, is not held.
 
 The worker finds the setting by what the BMC's BIOS attribute registry says
 about it, never by a vendor's attribute name. Exactly one attribute may
@@ -343,6 +358,9 @@ root and the System. It has sent no write:
   through another setting such as the network stack; its values do not
   plainly mean enabled and disabled; another BIOS change is pending; or the
   BMC offers no `ForceOff`;
+- an earlier operation powered the server on for the setting and it did not
+  apply, and the BIOS settings have not changed since, as
+  [Preparing the firmware](#preparing-the-firmware) says;
 - the operation's deadline leaves too little time to prepare the firmware and
   then boot;
 - the boot endpoint is unreachable, fails TLS verification, or serves another

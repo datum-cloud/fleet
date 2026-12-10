@@ -143,6 +143,32 @@ func (r installRecord) digest() string {
 	return bootDigest(r.Enabled, r.Target, r.Mode, r.URIState, r.BootNext, r.BootOrder)
 }
 
+const firmwareHolds, firmwareHold = "httpboot-firmware", "held"
+
+type heldSetting struct {
+	Attribute string `json:"attribute"`
+	Bios      string `json:"bios"`
+}
+
+func biosDigest(b redfish.Bios) string {
+	canonical := func(names []string, values map[string]json.RawMessage) map[string]any {
+		out := map[string]any{}
+		for _, name := range names {
+			var value any
+			_ = json.Unmarshal(values[name], &value)
+			out[name] = value
+		}
+		return out
+	}
+	var current []string
+	for name := range b.Attributes {
+		current = append(current, name)
+	}
+	data, _ := json.Marshal([]any{canonical(current, b.Attributes), canonical(b.PendingChanges(), b.Pending)})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func settingsDigest(b redfish.BootSettings) string {
 	return bootDigest(b.OverrideEnabled, b.OverrideTarget, b.OverrideMode, b.URIState, b.BootNext, b.BootOrder)
 }
@@ -245,6 +271,13 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 			return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; "+settingRefusal(firmware, err)+". Nothing was sent")
 		}
 		firmware.To = setting.Enabled
+		var held heldSetting
+		if found, err := work.Store().GetRecord(work.Device, firmwareHolds, firmwareHold, &held); err != nil {
+			return firmwarePlan{}, false, &site.Cause{Message: "the site's record of an earlier firmware preparation could not be read; nothing was sent", Err: err}
+		} else if found && held.Attribute == setting.Attribute && held.Bios == biosDigest(bios) {
+			return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; an earlier operation powered the server on for its firmware to apply "+firmware.setting()+
+				", and it did not apply. Fleet powers the server on for it again only once the server's BIOS settings change: turn the setting on in the BIOS setup by hand, or discard or change the pending BIOS settings on the BMC, before "+k.as().purpose+". Nothing was sent")
+		}
 		pending := bios.PendingChanges()
 		own := len(pending) == 1 && pending[0] == setting.Attribute && redfish.SameValue(bios.Pending[setting.Attribute], setting.Enabled)
 		switch {
@@ -386,6 +419,7 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 	if err := k.awaitFirmware(ctx, work, firmware, poweredOn); err != nil {
 		return err
 	}
+	_ = work.Store().DeleteRecord(work.Device, firmwareHolds, firmwareHold)
 	if err := work.Step(ctx, k.forceOffStep(work, steps.applyOff, firmware)); err != nil {
 		if errors.Is(err, errForeignOverride) {
 			return refuse(ReasonUnsupportedTarget, "the firmware applied the setting, and the server was not forced off after it")
@@ -491,6 +525,7 @@ type applyWatch struct {
 	pending            bool
 	applied, option    bool
 	taken, certsUnread bool
+	settings           string
 }
 
 func (w *applyWatch) bios(firmware firmwarePlan, bios redfish.Bios) {
@@ -500,7 +535,7 @@ func (w *applyWatch) bios(firmware firmwarePlan, bios redfish.Bios) {
 	} else if bios.CurrentETag != w.etag || !redfish.SameValue(value, w.value) {
 		w.reported = true
 	}
-	w.value = value
+	w.value, w.settings = value, biosDigest(bios)
 	staged, ok := bios.Pending[firmware.Attribute]
 	w.pending = ok && !redfish.SameValue(staged, value)
 	w.applied = redfish.SameValue(value, firmware.To) && !w.pending
@@ -554,6 +589,9 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 			return nil
 		}
 		if !k.now().Before(end) {
+			if firmware.Attribute != "" && watch.settings != "" {
+				_ = work.Store().PutRecord(work.Device, work.Fence, firmwareHolds, firmwareHold, heldSetting{Attribute: firmware.Attribute, Bios: watch.settings})
+			}
 			return refuse(ReasonUnsupportedTarget, k.applyObserved(firmware, watch)+watch.unreachable())
 		}
 		if err := sleep(ctx, k.poll()); err != nil {

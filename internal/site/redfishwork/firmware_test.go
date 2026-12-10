@@ -549,6 +549,57 @@ func TestHTTPSInstallFirmwareNotReady(t *testing.T) {
 	}
 }
 
+// A setting the firmware did not apply after one power on is not tried
+// again, by an install or a burn-in, until the server's BIOS settings
+// change.
+func TestHTTPSInstallHoldsASettingThatDidNotApply(t *testing.T) {
+	const held = "Fleet powers the server on for it again only once the server's BIOS settings change"
+	for name, change := range map[string]func(*fakeFirmware){
+		"still pending": func(fw *fakeFirmware) { fw.silent = true },
+		"dropped":       func(fw *fakeFirmware) { fw.discard = true },
+		"no option":     func(fw *fakeFirmware) { fw.noOption = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, fw := newFirmwareRun(t)
+			r.worker.FirmwareApply = 300 * time.Millisecond
+			change(fw)
+			if result, _ := r.run(t); result.Phase != ops.PhaseFailed {
+				t.Fatalf("%+v", result)
+			}
+			next := func(fence int64) custody.SiteResult {
+				t.Helper()
+				newer := assignment(r.bmc.lab, "DeviceInstallation", "staff", fence, r.spec)
+				newer.Snapshot, newer.Deadline = r.work.Snapshot, r.work.Deadline
+				r.bmc.mu.Lock()
+				r.bmc.key = httpsboot.WindowKey(newer.Key())
+				r.bmc.mu.Unlock()
+				if err := r.runner.Store.Raise(device, fence); err != nil {
+					t.Fatal(err)
+				}
+				r.work = newer
+				result, _ := r.run(t)
+				return result
+			}
+			_, before := r.bootRequests()
+			_, _, posts, writes := fw.state(r.bmc.diagBMC)
+			result := next(2)
+			_, resets := r.bootRequests()
+			_, _, postsAfter, writesAfter := fw.state(r.bmc.diagBMC)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, held) || !slices.Equal(resets, before) || postsAfter != posts || writesAfter != writes {
+				t.Fatalf("%+v after resets %v, %d power ons, %d BIOS writes", result, resets, postsAfter, writesAfter)
+			}
+			r.bmc.mu.Lock()
+			fw.silent, fw.discard, fw.noOption = false, false, false
+			fw.current["NWSK001"] = json.RawMessage(`"NWSK001Disabled"`)
+			fw.pending = clone(fw.current)
+			r.bmc.mu.Unlock()
+			if result := next(3); result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("after the BIOS settings changed: %+v", result)
+			}
+		})
+	}
+}
+
 // stepState is the last journaled state of the run's step, or "" when it
 // is not journaled.
 func (r *installRun) stepState(name string) site.StepState {
