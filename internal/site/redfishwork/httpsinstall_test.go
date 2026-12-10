@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,6 +73,21 @@ type fakeEndpoint struct {
 	// endpoint process that is being replaced does, before the endpoint
 	// answers again.
 	unavailable, unavailableOpens int
+	// otherImageOpens is how many more opens, after those, are answered by a
+	// process that serves another installer than the request names.
+	otherImageOpens int
+	// away is how many more calls of each kind answer
+	// httpsboot.ErrEndpointUnavailable before the endpoint looks at them:
+	// awayLoader, awayConfirm, awayClose and awayOwnedClose. lostAnswers is
+	// how many more of each the endpoint applies and then answers so, as a
+	// connection reset after the request arrived does. applied counts the
+	// calls of each kind the endpoint applied.
+	away, lostAnswers, applied map[string]int
+	// behindCloses is how many more reads of a closed window answer as a
+	// process that has not seen the close yet does.
+	behindCloses int
+	// onConfirm runs once a disk boot confirmation was applied.
+	onConfirm func()
 	// dropOpen applies the open and then answers with an error, as a lost
 	// response would.
 	dropOpen bool
@@ -93,8 +109,42 @@ type fakeEndpoint struct {
 	onClose func()
 }
 
+// The calls a fakeEndpoint can be away for.
+const (
+	awayLoader     = "loader"
+	awayConfirm    = "confirm"
+	awayClose      = "close"
+	awayOwnedClose = "close-owned"
+)
+
+// isAway reports whether the endpoint is away for this call. The caller
+// holds mu.
+func (e *fakeEndpoint) isAway(call string) bool {
+	if e.away[call] > 0 {
+		e.away[call]--
+		return true
+	}
+	return false
+}
+
+// answered counts a call the endpoint applied and returns the error it is
+// answered with: none, or unavailable when its answer is lost. The caller
+// holds mu.
+func (e *fakeEndpoint) answered(call string) error {
+	e.applied[call]++
+	if e.lostAnswers[call] > 0 {
+		e.lostAnswers[call]--
+		return httpsboot.ErrEndpointUnavailable
+	}
+	return nil
+}
+
+// fakeOtherImage is what the evidence client returns for an open that a
+// process with another installer answered.
+var fakeOtherImage = fmt.Errorf("%w: %w", httpsboot.ErrEndpointUnavailable, httpsboot.ErrInstallerImage)
+
 func newFakeEndpoint() *fakeEndpoint {
-	return &fakeEndpoint{loader: diagLoader, installer: installInstaller, windows: map[string]*httpsboot.WindowStatus{}, requests: map[string]httpsboot.OpenRequest{}, secrets: map[string]string{}}
+	return &fakeEndpoint{away: map[string]int{}, lostAnswers: map[string]int{}, applied: map[string]int{}, loader: diagLoader, installer: installInstaller, windows: map[string]*httpsboot.WindowStatus{}, requests: map[string]httpsboot.OpenRequest{}, secrets: map[string]string{}}
 }
 
 // bootSecret is the boot secret the endpoint minted for a window.
@@ -127,7 +177,10 @@ func (e *fakeEndpoint) LoaderDigest(context.Context) (string, error) {
 	if e.unreachable {
 		return "", errors.New("unreachable")
 	}
-	return e.loader, nil
+	if e.isAway(awayLoader) {
+		return "", httpsboot.ErrEndpointUnavailable
+	}
+	return e.loader, e.answered(awayLoader)
 }
 
 func (e *fakeEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.OpenedWindow, error) {
@@ -145,6 +198,10 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	if e.unavailableOpens > 0 {
 		e.unavailableOpens--
 		return httpsboot.OpenedWindow{}, false, httpsboot.ErrEndpointUnavailable
+	}
+	if e.otherImageOpens > 0 {
+		e.otherImageOpens--
+		return httpsboot.OpenedWindow{}, false, fakeOtherImage
 	}
 	if e.openErr != nil {
 		return httpsboot.OpenedWindow{}, false, e.openErr
@@ -226,6 +283,10 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 		return httpsboot.WindowStatus{}, false, nil
 	}
 	copied := *status
+	if copied.Closed && e.behindCloses > 0 {
+		e.behindCloses--
+		copied.Closed, copied.ReportOpen = false, true
+	}
 	if status.Report != nil {
 		report := *status.Report
 		copied.Report = &report
@@ -240,15 +301,21 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 func (e *fakeEndpoint) ConfirmDiskBoot(_ context.Context, key string, c httpsboot.DiskBootConfirmation) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.isAway(awayConfirm) {
+		return httpsboot.ErrEndpointUnavailable
+	}
 	s := e.windows[key]
 	if s == nil || s.Closed || s.Installer.State != httpsboot.InstallerWritten || s.ReportPhase == "" || s.Operation != c.Operation || s.Fence != c.Fence || s.BootSecretSHA256 != c.BootSecretSHA256 {
 		return httpsboot.ErrWindowConflict
 	}
 	s.ReportPhase = httpsboot.ReportPhaseDiskBoot
+	if e.onConfirm != nil {
+		e.onConfirm()
+	}
 	if e.lostDiskBootReply {
 		return errors.New("confirmation response lost")
 	}
-	return nil
+	return e.answered(awayConfirm)
 }
 
 func (e *fakeEndpoint) CloseWindow(_ context.Context, key string) error {
@@ -262,6 +329,13 @@ func (e *fakeEndpoint) CloseOwnedWindow(_ context.Context, key string, owner htt
 func (e *fakeEndpoint) closeWindow(key string, owner *httpsboot.DiskBootConfirmation) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	call := awayClose
+	if owner != nil {
+		call = awayOwnedClose
+	}
+	if e.isAway(call) {
+		return httpsboot.ErrEndpointUnavailable
+	}
 	e.closes++
 	if owner != nil {
 		e.ownedCloses++
@@ -279,7 +353,7 @@ func (e *fakeEndpoint) closeWindow(key string, owner *httpsboot.DiskBootConfirma
 	if status, ok := e.windows[key]; ok {
 		status.Closed, status.FetchOpen, status.ReportOpen = true, false, false
 	}
-	return nil
+	return e.answered(call)
 }
 
 func (e *fakeEndpoint) change(key string, change func(*httpsboot.WindowStatus)) {

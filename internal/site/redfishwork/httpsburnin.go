@@ -432,7 +432,7 @@ func (k HTTPSBurnIn) windowLookup() time.Duration {
 func (k HTTPSBurnIn) lookup(ctx context.Context, core HTTPSInstall, plan burnInPlan, recovering bool) (httpsboot.WindowStatus, bool, error) {
 	until := time.Now().Add(k.windowLookup())
 	for {
-		status, found, err := core.Endpoint.Window(ctx, plan.boot.key)
+		status, found, err := core.endpoint().Window(ctx, plan.boot.key)
 		if err == nil || !recovering || !time.Now().Before(until) {
 			return status, found, err
 		}

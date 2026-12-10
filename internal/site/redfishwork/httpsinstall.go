@@ -773,14 +773,25 @@ func (k HTTPSInstall) verifyCustomerReportPhase(ctx context.Context, work *site.
 	if err != nil {
 		return err
 	}
-	status, found, err := k.Endpoint.Window(ctx, plan.key)
-	if err != nil || !armed || !found || !ownWindow(work, status) || status.BootSecretSHA256 != arm.BootSecretSHA256 || status.ReportPhase != httpsboot.ReportPhaseDiskBoot {
-		return &site.Cause{Message: "the first-boot report window's disk boot phase is unconfirmed", Err: err}
+	// The close was answered by one endpoint process and this read may be
+	// answered by another, whose copy of the window is a moment behind. A
+	// window that reads as open is read again before the install is failed
+	// for it.
+	for attempt := 1; ; attempt++ {
+		status, found, err := k.endpoint().Window(ctx, plan.key)
+		if err != nil || !armed || !found || !ownWindow(work, status) || status.BootSecretSHA256 != arm.BootSecretSHA256 || status.ReportPhase != httpsboot.ReportPhaseDiskBoot {
+			return &site.Cause{Message: "the first-boot report window's disk boot phase is unconfirmed", Err: err}
+		}
+		if !requireClosed || (status.Closed && !status.FetchOpen && !status.ReportOpen) {
+			return status.VerifyReport(plan.expectation())
+		}
+		if attempt == closeAttempts {
+			return &site.Cause{Message: "the customer install window is not confirmed closed"}
+		}
+		if err := sleep(ctx, k.poll()); err != nil {
+			return err
+		}
 	}
-	if requireClosed && (!status.Closed || status.FetchOpen || status.ReportOpen) {
-		return &site.Cause{Message: "the customer install window is not confirmed closed"}
-	}
-	return status.VerifyReport(plan.expectation())
 }
 
 // closeFailedStep is the evidence step of a verified install whose window
@@ -893,10 +904,7 @@ func (k HTTPSInstall) record(ctx context.Context, work *site.Work, plan installP
 	}
 	var status httpsboot.WindowStatus
 	var found bool
-	if err := k.whileUnavailable(ctx, func() (err error) {
-		status, found, err = k.Endpoint.Window(ctx, plan.key)
-		return err
-	}); err != nil {
+	if status, found, err = k.endpoint().Window(ctx, plan.key); err != nil {
 		return record, false, unsupported("the boot endpoint is unreachable or failed TLS verification")
 	} else if found {
 		if !ownWindow(work, status) {
@@ -1004,7 +1012,7 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	if err != nil {
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read")
 	}
-	digest, err := k.Endpoint.LoaderDigest(ctx)
+	digest, err := k.endpoint().LoaderDigest(ctx)
 	if err != nil {
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint is unreachable or failed TLS verification")
 	}
@@ -1330,11 +1338,7 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 			// An endpoint that cannot answer now is asked again: the open is
 			// the same request each time, and one that did land is answered
 			// with its window and boot secret.
-			var opened httpsboot.OpenedWindow
-			err := k.whileUnavailable(ctx, func() (err error) {
-				opened, err = k.Endpoint.OpenWindow(ctx, key, send)
-				return err
-			})
+			opened, err := k.endpoint().OpenWindow(ctx, key, send)
 			if err != nil {
 				return openError{err}
 			}
@@ -1342,7 +1346,7 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 			return keep(opened.WindowStatus)
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
-			status, found, err := k.Endpoint.Window(ctx, key)
+			status, found, err := k.endpoint().Window(ctx, key)
 			if err != nil || !found || !ownWindow(work, status) {
 				return false, err
 			}
@@ -1375,11 +1379,86 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 	return window, false, &custody.Refusal{Reason: reason, Message: message}
 }
 
+// patientEndpoint is the boot endpoint with every call repeated while the
+// endpoint cannot answer, under whileUnavailable. Every call the worker
+// makes once goes through it: the open, the reads before an effect, the
+// disk boot confirmation and the closes. A read that a loop makes again
+// until a deadline of its own uses the endpoint itself, and is repeated by
+// its loop.
+//
+// Repeating is safe because the endpoint answers each call the same way
+// however often it arrives. The open of the same request is answered with
+// the window it opened. A confirmation of a disk boot that is already
+// confirmed, and a close of a window that is already closed, are answered
+// as the first was and change nothing.
+type patientEndpoint struct{ k HTTPSInstall }
+
+var _ InstallEndpoint = patientEndpoint{}
+
+// endpoint is the boot endpoint for a call the worker makes once.
+func (k HTTPSInstall) endpoint() patientEndpoint { return patientEndpoint{k} }
+
+func otherImage(err error) bool {
+	return errors.Is(err, httpsboot.ErrInstallerImage) || errors.Is(err, httpsboot.ErrBurnInImage)
+}
+
+// OpenWindow sends the same open until the endpoint answers it. A process
+// that serves another image than the request names answers that it cannot
+// open the window and that another process may: during a rollout from one
+// image to the next, the next try reaches a process with the image. When
+// every try was answered so, no process serves the image and the error says
+// which image differs, as a refusal that changed nothing. When some try got
+// no answer at all, that try may still open the window on a process with
+// the image, so the outcome is unknown and the error says only that the
+// endpoint was unavailable.
+func (p patientEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.OpenedWindow, error) {
+	var opened httpsboot.OpenedWindow
+	unanswered := false
+	err := p.k.whileUnavailable(ctx, func() (err error) {
+		opened, err = p.k.Endpoint.OpenWindow(ctx, key, request)
+		unanswered = unanswered || (errors.Is(err, httpsboot.ErrEndpointUnavailable) && !otherImage(err))
+		return err
+	})
+	if err != nil && otherImage(err) && unanswered {
+		err = fmt.Errorf("%w: a process answered that it serves another image, after a try that got no answer and may have opened the window", httpsboot.ErrEndpointUnavailable)
+	}
+	return opened, err
+}
+
+func (p patientEndpoint) Window(ctx context.Context, key string) (status httpsboot.WindowStatus, found bool, err error) {
+	err = p.k.whileUnavailable(ctx, func() (err error) {
+		status, found, err = p.k.Endpoint.Window(ctx, key)
+		return err
+	})
+	return status, found, err
+}
+
+func (p patientEndpoint) ConfirmDiskBoot(ctx context.Context, key string, confirmation httpsboot.DiskBootConfirmation) error {
+	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.ConfirmDiskBoot(ctx, key, confirmation) })
+}
+
+func (p patientEndpoint) CloseWindow(ctx context.Context, key string) error {
+	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.CloseWindow(ctx, key) })
+}
+
+func (p patientEndpoint) CloseOwnedWindow(ctx context.Context, key string, owner httpsboot.DiskBootConfirmation) error {
+	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.CloseOwnedWindow(ctx, key, owner) })
+}
+
+func (p patientEndpoint) LoaderDigest(ctx context.Context) (digest string, err error) {
+	err = p.k.whileUnavailable(ctx, func() (err error) {
+		digest, err = p.k.Endpoint.LoaderDigest(ctx)
+		return err
+	})
+	return digest, err
+}
+
 // whileUnavailable calls the endpoint until it answers something other than
 // httpsboot.ErrEndpointUnavailable, for at most endpointWait. An endpoint
 // process that has not loaded its windows, cannot reach the API they are
-// kept in, or is being replaced answers so, and says nothing about the
-// window: the answer is never read as a window that is missing.
+// kept in, or is being replaced answers so, as does one that cannot be
+// reached or does not answer in time. It says nothing about the window: the
+// answer is never read as a window that is missing.
 func (k HTTPSInstall) whileUnavailable(ctx context.Context, call func() error) error {
 	end := k.now().Add(k.endpointWait())
 	for {
@@ -1440,11 +1519,11 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	if plan.pinnedBootMAC {
 		confirmation := httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)}
 		if err := work.Step(ctx, site.Step{Name: stepConfirmDiskBoot, Payload: confirmation, Idempotent: true, Send: func(ctx context.Context) error {
-			err := k.Endpoint.ConfirmDiskBoot(ctx, plan.key, confirmation)
+			err := k.endpoint().ConfirmDiskBoot(ctx, plan.key, confirmation)
 			if err == nil {
 				return nil
 			}
-			status, found, readErr := k.Endpoint.Window(ctx, plan.key)
+			status, found, readErr := k.endpoint().Window(ctx, plan.key)
 			if readErr == nil && found && status.ReportOpen && !status.Closed && ownWindow(work, status) && status.BootSecretSHA256 == confirmation.BootSecretSHA256 && status.ReportPhase == httpsboot.ReportPhaseDiskBoot {
 				return nil
 			}
@@ -1511,12 +1590,7 @@ func (k HTTPSInstall) lostWindow() *site.Cause {
 // neither sent on it nor refused as if the window were gone.
 func (k HTTPSInstall) confirmWindow(ctx context.Context, work *site.Work, plan installPlan, window installWindow, step string) error {
 	noun := k.as().noun
-	var status httpsboot.WindowStatus
-	var found bool
-	err := k.whileUnavailable(ctx, func() (err error) {
-		status, found, err = k.Endpoint.Window(ctx, plan.key)
-		return err
-	})
+	status, found, err := k.endpoint().Window(ctx, plan.key)
 	switch {
 	case err != nil:
 		return &site.Cause{Message: "the boot endpoint could not be read before " + step + "; it was not sent", Err: err}
@@ -1659,7 +1733,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			if power.State == "On" {
 				return true, nil
 			}
-			status, found, err := k.Endpoint.Window(ctx, plan.key)
+			status, found, err := k.endpoint().Window(ctx, plan.key)
 			if err == nil && found && window.holds(status) {
 				if name == k.as().powerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
 					return true, nil
@@ -1685,7 +1759,7 @@ func (k HTTPSInstall) verifiedBootstrap(ctx context.Context, work *site.Work, pl
 	if _, intended, err := journalEntry(work, stepDiskPowerOn); err != nil || intended {
 		return "", err
 	}
-	status, read, err := k.readWindow(ctx, work, plan, window)
+	status, read, err := k.readWindowFrom(ctx, k.endpoint(), work, plan, window)
 	switch {
 	case err != nil:
 		return "", err
@@ -1701,7 +1775,13 @@ func (k HTTPSInstall) verifiedBootstrap(ctx context.Context, work *site.Work, pl
 // could not be read, and fails on a window the endpoint lost or gave to
 // another operation.
 func (k HTTPSInstall) readWindow(ctx context.Context, work *site.Work, plan installPlan, window installWindow) (httpsboot.WindowStatus, bool, error) {
-	status, found, err := k.Endpoint.Window(ctx, plan.key)
+	return k.readWindowFrom(ctx, k.Endpoint, work, plan, window)
+}
+
+// readWindowFrom is readWindow of endpoint: the endpoint itself for a read
+// that a loop makes again, and k.endpoint() for a read made once.
+func (k HTTPSInstall) readWindowFrom(ctx context.Context, endpoint InstallEndpoint, work *site.Work, plan installPlan, window installWindow) (httpsboot.WindowStatus, bool, error) {
+	status, found, err := endpoint.Window(ctx, plan.key)
 	switch {
 	case err != nil:
 		return status, false, nil
@@ -1808,7 +1888,7 @@ func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, plan ins
 	}
 	off, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.shutdownWait()+powerOffObserve+5*site.BMCRequestTimeout)
 	defer cancel()
-	status, found, err := k.Endpoint.Window(off, plan.key)
+	status, found, err := k.endpoint().Window(off, plan.key)
 	switch {
 	case err != nil || !found:
 		return appendCause(ctx, cause, "the install window could not be read again to show nothing fetched the installer's config, so the server's power was left as it is")
@@ -1884,7 +1964,7 @@ func (k HTTPSInstall) armedSecretSHA256(ctx context.Context, work *site.Work, pl
 	if found, err := work.Store().GetRecord(work.Device, k.as().windowRecord, work.Key(), &window); err == nil && found && httpsboot.ValidSecret(window.BootSecret) {
 		return httpsboot.SecretSHA256(window.BootSecret)
 	}
-	if status, found, err := k.Endpoint.Window(ctx, plan.key); err == nil && found && ownWindow(work, status) {
+	if status, found, err := k.endpoint().Window(ctx, plan.key); err == nil && found && ownWindow(work, status) {
 		return status.BootSecretSHA256
 	}
 	return ""
@@ -2002,7 +2082,7 @@ func (k HTTPSInstall) awaitReport(ctx context.Context, work *site.Work, plan ins
 }
 
 func (k HTTPSInstall) closeStep(plan installPlan) site.Step {
-	return site.Step{Name: k.as().close, Idempotent: true, Send: func(ctx context.Context) error { return k.Endpoint.CloseWindow(ctx, plan.key) }}
+	return site.Step{Name: k.as().close, Idempotent: true, Send: func(ctx context.Context) error { return k.endpoint().CloseWindow(ctx, plan.key) }}
 }
 
 func (k HTTPSInstall) ownedCloseStep(work *site.Work, plan installPlan) site.Step {
@@ -2018,7 +2098,7 @@ func (k HTTPSInstall) ownedCloseStep(work *site.Work, plan installPlan) site.Ste
 		if !found || !httpsboot.ValidSecret(window.BootSecret) || window.Request.Operation != work.Key() || window.Request.Fence != work.Fence {
 			return httpsboot.ErrWindowConflict
 		}
-		return k.Endpoint.CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)})
+		return k.endpoint().CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)})
 	}}
 }
 
@@ -2030,7 +2110,7 @@ func (k HTTPSInstall) adoptedCloseStep(work *site.Work, plan installPlan) site.S
 		return k.closeStep(plan)
 	}
 	return site.Step{Name: k.as().close, Idempotent: true, Send: func(ctx context.Context) error {
-		status, found, err := k.Endpoint.Window(ctx, plan.key)
+		status, found, err := k.endpoint().Window(ctx, plan.key)
 		switch {
 		case err != nil:
 			return err
@@ -2039,7 +2119,7 @@ func (k HTTPSInstall) adoptedCloseStep(work *site.Work, plan installPlan) site.S
 		case !ownWindow(work, status):
 			return httpsboot.ErrWindowConflict
 		}
-		return k.Endpoint.CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: status.BootSecretSHA256})
+		return k.endpoint().CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: status.BootSecretSHA256})
 	}}
 }
 
