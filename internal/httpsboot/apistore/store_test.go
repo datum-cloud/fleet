@@ -168,6 +168,12 @@ func (c *cluster) processWith(t *testing.T, config *rest.Config, options Options
 		// is asked for, so only the tests of the bound keep it.
 		options.FreshPerSecond, options.FreshBurst = 10000, 10000
 	}
+	if options.ProbeBurst == 0 {
+		options.ProbePerSecond, options.ProbeBurst = 10000, 10000
+	}
+	if options.WorkerBurst == 0 {
+		options.WorkerPerSecond, options.WorkerBurst = 10000, 10000
+	}
 	store, err := New(config, options)
 	if err != nil {
 		t.Fatal(err)
@@ -705,6 +711,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 	behindTests(t, c)
 	freshTests(t, c)
 	guardTests(t, c)
+	lostTests(t, c)
 
 	// The stores above run with every permission, so only the writer policy
 	// limits them. These run as the endpoint's ServiceAccount with the
@@ -808,6 +815,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 var (
 	bootAddress   = netip.MustParseAddr("192.0.2.152")
 	serverSource  = netip.MustParseAddr("192.0.2.22")
+	otherSource   = netip.MustParseAddr("192.0.2.99")
 	workerSource  = netip.MustParseAddr("198.51.100.9")
 	evidenceToken = strings.Repeat("t", 40)
 	loaderBytes   = []byte("synthetic loader bytes")
@@ -1010,16 +1018,25 @@ func runInstall(t *testing.T, c *cluster, namespace string, stores []*Store, ser
 	if !bytes.Contains(config.Body.Bytes(), []byte(token)) {
 		t.Fatal("the served config does not carry the report token")
 	}
-	// The config is single use across processes.
+	// An installer that lost the answer is served again, by any process,
+	// until its first status. From then on the config is spent across
+	// processes and its plaintext is gone.
 	e = next()
-	expect("the config asked for again", e.ask(false, http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), serverSource, nil), http.StatusGone)
-	if secret := c.secretOf(t, namespace, windowKey); secret == nil || secret.Data["config"] != nil || secret.Data["capability"] == nil {
-		t.Fatal("a served config is still kept, or the capability is not")
+	if again := expect("the config asked for again before any status", e.ask(false, http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), serverSource, nil), http.StatusOK); !bytes.Equal(again.Body.Bytes(), config.Body.Bytes()) {
+		t.Fatal("the config served again is another config")
+	}
+	if secret := c.secretOf(t, namespace, windowKey); secret == nil || secret.Data["config"] == nil {
+		t.Fatal("the config was dropped before the installer's first status")
 	}
 
 	for _, state := range []string{`{"state":"started"}`, `{"state":"written"}`} {
 		e = next()
 		expect("the installer status "+state, e.ask(false, http.MethodPost, httpsboot.WindowPath(capability, httpsboot.WindowStatusFile), serverSource, []byte(state)), http.StatusNoContent)
+		e = next()
+		expect("the config asked for after the status "+state, e.ask(false, http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), serverSource, nil), http.StatusGone)
+		if secret := c.secretOf(t, namespace, windowKey); secret == nil || secret.Data["config"] != nil || secret.Data["capability"] == nil {
+			t.Fatal("a config the installer began with is still kept, or the capability is not")
+		}
 	}
 	report, err := json.Marshal(httpsboot.InstallReport{Token: token, SystemUUID: request.Config.SystemUUID, RootDiskSerial: request.Config.TargetDisk.Serial, ImageDigest: osDigest,
 		BootMode: httpsboot.BootModeUEFI, BootID: "0b5a6c1e-2f3d-4e5f-8a9b-0c1d2e3f4a5b"})
@@ -1029,15 +1046,15 @@ func runInstall(t *testing.T, c *cluster, namespace string, stores []*Store, ser
 	e = next()
 	expect("a report before the disk boot", e.ask(false, http.MethodPost, httpsboot.ReportPath(windowKey), serverSource, report), http.StatusTooEarly)
 
-	// The disk boot is confirmed and the window closed with the instance of
-	// the process that answers: the endpoint still compares it.
+	// The disk boot is confirmed and the window closed by naming the window's
+	// boot secret, whichever process answers.
 	owner := func(e endpoint) []byte {
 		t.Helper()
 		status, err := httpsboot.DecodeWindowStatus(expect("the status", e.ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(windowKey), workerSource, nil), http.StatusOK).Body)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := json.Marshal(httpsboot.DiskBootConfirmation{Instance: status.Instance, Operation: status.Operation, Fence: status.Fence, BootSecretSHA256: status.BootSecretSHA256})
+		data, err := json.Marshal(httpsboot.DiskBootConfirmation{Operation: status.Operation, Fence: status.Fence, BootSecretSHA256: status.BootSecretSHA256})
 		if err != nil {
 			t.Fatal(err)
 		}

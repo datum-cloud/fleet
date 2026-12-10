@@ -68,7 +68,7 @@ bi unprepared 600
 bi burnin 4200
 bi verify 900
 bash hack/https-install-lab/diagnose.sh "$state" https-burnin-positive >/dev/null
-negatives=${FLEET_HTTPS_BURNIN_NEGATIVES:-neg-secure-boot neg-wrong-uuid neg-other-image neg-endpoint-restart neg-site-restart neg-suspended neg-forged-report}
+negatives=${FLEET_HTTPS_BURNIN_NEGATIVES:-neg-secure-boot neg-wrong-uuid neg-other-image endpoint-restart neg-site-restart neg-suspended neg-forged-report}
 for negative in $negatives; do
   ph "https-burnin-baseline-$negative" 600 python3 hack/multiplane/https_burnin_steps.py baseline "$state"
   bi "$negative" 4200

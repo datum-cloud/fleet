@@ -8,7 +8,8 @@
 # built image and each run's logs; the root's key stays in OUT_DIR/pki and
 # signs nothing but this run's endpoint certificate. A built image in
 # OUT_DIR/image is reused. Extra arguments go to the driver, such as
-# -accel kvm or -duration 120.
+# -accel kvm or -duration 120. The endpoint keeps its windows in a Kubernetes
+# API, which the driver starts from the envtest binaries.
 set -euo pipefail
 out=${1:?usage: e2e-qemu OUT_DIR [driver flags]}
 shift
@@ -38,4 +39,8 @@ fi
 work="$out/run-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$work"
 (cd "$repo" && go build -o "$work/fleet-boot-https" ./cmd/fleet-boot-https && go build -o "$work/e2e" ./hack/burnin/e2e)
-"$work/e2e" -burnin-dir "$out/image" -root "$out/pki/root.pem" -root-key "$out/pki/root.key" -endpoint "$work/fleet-boot-https" -work "$work" "$@"
+# The endpoint keeps its windows in a Kubernetes API. The driver starts one
+# from these binaries: an API server and etcd, with no nodes.
+KUBEBUILDER_ASSETS=${KUBEBUILDER_ASSETS:-$(cd "$repo" && go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.2 use 1.37.0 -p path)}
+export KUBEBUILDER_ASSETS
+"$work/e2e" -window-crd "$repo/config/components/boot-windows/crd.yaml" -burnin-dir "$out/image" -root "$out/pki/root.pem" -root-key "$out/pki/root.key" -endpoint "$work/fleet-boot-https" -work "$work" "$@"

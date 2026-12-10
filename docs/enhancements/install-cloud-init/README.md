@@ -161,10 +161,12 @@ Each statement was read in the named file at `2fed188e`.
   code marks "Enabled only by in-package tests; never configurable by a
   deployment". The hardware site already sets `Runner.Payloads`
   (`cmd/fleet-multiplane/site.go`).
-- **The installer's config is small and served once.**
+- **The installer's config is small and served to one holder.**
   `internal/httpsboot/install_contract.go` bounds `config.json` at 8 KiB and
   the window open request at 16 KiB. `internal/httpsboot/window.go` serves
-  the config once and drops it; the endpoint holds windows in memory.
+  the config to the capability's holder at the pinned address until the
+  installer's first status and then drops it; the endpoint keeps a window's
+  plaintext in a Secret in its cluster until then.
 - **Nothing is encrypted at rest yet.** `docs/development/machine-images.md`
   lists encryption at rest for `SealedPayload` and
   `MachineAllocationPayload`, and an audit policy that omits their bodies,
@@ -1134,9 +1136,11 @@ Retry:
   the old copy and writes a new one in the same pass.
 - **Delivery repeats safely.** The courier sends the same payload under the
   same derived name on every pass.
-- **The config is single use.** The installer retries the fetch only when no
-  response arrived, as today. A window the endpoint lost fails the install
-  with its outcome unknown, as today.
+- **The config has one holder.** It is served to the capability's holder at
+  the pinned address and to nobody else, again until the installer posts
+  its first status and never after. The installer retries the fetch when no
+  response arrived or the response was cut. A window the endpoint lost
+  fails the install with its outcome unknown, as today.
 - **A worker that resumes** reads the payload again from the site, and never
   from the site store.
 
@@ -1629,8 +1633,8 @@ Events:
 | `MachineAllocationPayload` on the cell | Plain | The site, by name only | The hub's copy is deleted |
 | Site process memory | Plain | The site process | The result is stored |
 | Worker to endpoint | HTTPS, behind the evidence bearer token | | In transit |
-| Boot endpoint memory | Plain, inside the window's config | The endpoint process | Served once, or the window closes |
-| Endpoint to installer | HTTPS, pinned boot root, capability URL, pinned source, single use | | In transit |
+| Boot endpoint memory | Plain, inside the window's config | The endpoint process | The installer's first status, or the window closes |
+| Endpoint to installer | HTTPS, pinned boot root, capability URL, pinned source, until the installer's first status | | In transit |
 | Installer RAM | Plain; salt and raw payload stay in RAM | Root in the installer | Power off |
 | Installed disk | `user-data` `0600`, plus cloud-init's own copies under `/var/lib/cloud/instance` | Root on the server | Fleet scrubs it when cloud-init finishes |
 

@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -212,8 +211,8 @@ type InstallOptions struct {
 	BurnIn *Installer
 	// MaxWindows bounds the open windows of both kinds together.
 	MaxWindows int
-	// Store keeps the windows. Without one they are kept in the process's
-	// memory.
+	// Store keeps the windows. It is required: the endpoint keeps them in
+	// the API of its cluster, shared by every endpoint process.
 	Store WindowStore
 	// Event receives window lifecycle events, never while a lock is held.
 	// They never carry a capability, a token or a config.
@@ -240,7 +239,7 @@ func WithInstalls(options InstallOptions) Option {
 			return fmt.Errorf("httpsboot: max windows is 1 to %d", MaxWindowsLimit)
 		}
 		if options.Store == nil {
-			options.Store = NewMemoryWindowStore()
+			return errors.New("httpsboot: installs need a window store")
 		}
 		if options.Event == nil {
 			options.Event = func(map[string]string) {}
@@ -267,11 +266,6 @@ type installs struct {
 	root    string
 	server  *Server
 	store   WindowStore
-
-	// mu serialises this process's opens with the start of its drain.
-	mu sync.Mutex
-	// draining is set once the endpoint is stopping: it opens no new window.
-	draining bool
 }
 
 func initrdFile(kind string) string {
@@ -353,10 +347,12 @@ func (i *installs) changeFrom(ctx context.Context, key string, read func(context
 // snapshot that is behind another process's write, so settle then decides
 // again from a read the store made after arrived, when the request came in.
 // A decision that was written needs no second look: the store accepted the
-// write, so the snapshot it was made from was the newest.
+// write, so the snapshot it was made from was the newest. A write that kept
+// losing was decided from snapshots that stayed behind, so it is decided
+// from such a read too, before it is given up.
 func (i *installs) settle(ctx context.Context, arrived time.Time, key string, decide func(*Window) bool, refused func() bool) (Window, error) {
 	found, wrote, err := i.changeFrom(ctx, key, i.store.Get, decide)
-	if wrote || (err != nil && !errors.Is(err, ErrStoreNotFound)) || (err == nil && !refused()) {
+	if wrote || (err != nil && !errors.Is(err, ErrStoreNotFound) && !errors.Is(err, ErrStoreBusy)) || (err == nil && !refused()) {
 		return found, err
 	}
 	found, _, err = i.changeFrom(ctx, key, func(ctx context.Context, key string) (Window, error) { return i.store.Fresh(ctx, key, arrived) }, decide)
@@ -388,15 +384,26 @@ func (i *installs) servesImage(w Window) bool {
 }
 
 // refuseOtherImage answers 503 and returns true when this process does not
-// serve the window's boot image, so the request is tried again on a process
-// that does. It answers nothing and returns false otherwise.
-func (i *installs) refuseOtherImage(w http.ResponseWriter, found Window) bool {
+// serve the window's boot image, so the request is tried again and reaches a
+// process that does. It answers nothing and returns false otherwise.
+//
+// It guards what a window's image is made of: the script, the kernel, the
+// initrd and the config rendered for them. During a rolling update across
+// two images the process with the window's image serves these, and the
+// script and the installer retry until they reach it. Once no process has
+// the image, a server that has not fetched all four cannot boot: its fetches
+// answer 503 until the script gives up, and the worker fails the install
+// when the fetch window ends. The loader, the statuses and the reports are
+// not guarded. Firmware does not retry a refused loader, and an installer
+// that already runs from memory must still be able to report, so an install
+// past its fetch finishes on whatever processes are left.
+func (i *installs) refuseOtherImage(w http.ResponseWriter, from netip.Addr, found Window) (Delivery, bool) {
 	if i.servesImage(found) {
-		return false
+		return Delivery{}, false
 	}
 	w.Header().Set("Connection", "close")
 	http.Error(w, "this endpoint process serves another boot image than the window's", http.StatusServiceUnavailable)
-	return true
+	return Delivery{Route: RouteOther, Source: from.String()}, true
 }
 
 // storeFailed answers a request the store could not serve. It says nothing
@@ -417,7 +424,7 @@ func (i *installs) status(w Window, now time.Time) WindowStatus {
 	if w.Source.IsValid() {
 		source = w.Source.String()
 	}
-	status := WindowStatus{Instance: i.server.instance, Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
+	status := WindowStatus{Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
 		Closed: w.Closed, ReportPhase: w.ReportPhase, Served: w.Served, Installer: w.Installer, Report: w.Report, Duplicates: w.Duplicates, Rejected: w.Rejected}
 	if w.BurnIn != nil {
 		status.Kind, status.BurnIn = WindowKindBurnIn, w.BurnIn
@@ -425,9 +432,16 @@ func (i *installs) status(w Window, now time.Time) WindowStatus {
 	return status
 }
 
-// sweep drops the config, which carries the report token, and the boot
-// secret once a window's fetch has ended, and the capability once it no
-// longer holds a slot.
+// begun reports whether what the window booted has posted a status: the
+// installer, or the burn-in image. It has its config by then.
+func begun(w Window) bool {
+	return w.Installer.State != "" || (w.BurnIn != nil && w.BurnIn.State != "")
+}
+
+// sweep drops the config, which carries the report token, once the installer
+// has posted its first status, the config and the boot secret once a
+// window's fetch has ended, and the capability once it no longer holds a
+// slot.
 func (i *installs) sweep(ctx context.Context, now time.Time) error {
 	windows, err := i.store.List(ctx, WindowSelector{})
 	if err != nil {
@@ -440,6 +454,10 @@ func (i *installs) sweep(ctx context.Context, now time.Time) error {
 		}
 		if !w.Live(now) {
 			drop |= SecretAll
+		}
+		if w.ConfigTaken && begun(w) {
+			// The drop that follows the first status did not land.
+			drop |= SecretConfig
 		}
 		if drop == 0 {
 			continue
@@ -465,7 +483,11 @@ func reply(w http.ResponseWriter, code int, value any) {
 
 // serveEvidence serves the worker's window routes behind the bearer token.
 func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
-	ctx, arrived := r.Context(), time.Now()
+	// The caller presented the bearer token: the reads of the store its
+	// request needs draw on the worker's budget, which nobody without the
+	// token can spend.
+	ctx, arrived := WithReadCaller(r.Context(), ReadCaller{Worker: true}), time.Now()
+	r = r.WithContext(ctx)
 	if path, closing := strings.CutSuffix(r.URL.Path, closeOwnedSuffix); closing && r.Method == http.MethodPost {
 		if key, nested, ok := ParseEvidenceWindowPath(path); ok && !nested {
 			var owner DiskBootConfirmation
@@ -514,10 +536,11 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// owns reports whether a confirmation names this endpoint instance and the
-// window.
-func (i *installs) owns(confirm DiskBootConfirmation, w Window) bool {
-	return confirm.Instance == i.server.instance && confirm.Operation == w.Operation && confirm.Fence == w.Fence && confirm.BootSecretSHA256 == w.BootSHA256
+// owns reports whether a confirmation names the window: its operation, its
+// fence and the boot secret of this one open. Any endpoint process answers
+// for a window, so the confirmation names no process.
+func owns(confirm DiskBootConfirmation, w Window) bool {
+	return confirm.Operation == w.Operation && confirm.Fence == w.Fence && confirm.BootSecretSHA256 == w.BootSHA256
 }
 
 func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, arrived time.Time, key string) {
@@ -529,7 +552,7 @@ func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, arriv
 	now := i.server.now()
 	var confirmed bool
 	_, err := i.settle(r.Context(), arrived, key, func(found *Window) bool {
-		confirmed = found.ReportOpen(now) && found.ReportPhase != "" && found.Installer.State == InstallerWritten && i.owns(confirm, *found)
+		confirmed = found.ReportOpen(now) && found.ReportPhase != "" && found.Installer.State == InstallerWritten && owns(confirm, *found)
 		if !confirmed || found.ReportPhase == ReportPhaseDiskBoot {
 			return false
 		}
@@ -574,51 +597,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 		http.Error(w, BootstrapMismatchMessage, http.StatusBadRequest)
 		return
 	}
-	kind, image, trust := request.kind(), i.options.Installer, request.Config.TrustPEM
-	if kind == WindowKindBurnIn {
-		if image, trust = i.options.BurnIn, request.BurnIn.TrustPEM; image == nil {
-			w.Header().Set(RefusalHeader, RefusalNoBurnInImage)
-			http.Error(w, "the endpoint serves no burn-in image", http.StatusNotImplemented)
-			return
-		}
-	}
-	if fingerprint, err := RootFingerprint([]byte(trust)); err != nil || fingerprint != i.root {
-		http.Error(w, "the window config trusts another root", http.StatusBadRequest)
-		return
-	}
-	switch {
-	case kind == WindowKindBurnIn && request.ImageDigest != image.Digest:
-		w.Header().Set(RefusalHeader, RefusalOtherBurnInImage)
-		http.Error(w, "the endpoint serves another burn-in image", http.StatusConflict)
-		return
-	case kind == WindowKindInstall && request.InstallerDigest != image.Digest:
-		w.Header().Set(RefusalHeader, RefusalOtherInstaller)
-		http.Error(w, "the endpoint serves another installer", http.StatusConflict)
-		return
-	}
-	capability, err := NewSecret()
-	if err != nil {
-		http.Error(w, "no capability", http.StatusInternalServerError)
-		return
-	}
-	boot, err := NewSecret()
-	if err != nil {
-		http.Error(w, "no boot secret", http.StatusInternalServerError)
-		return
-	}
-	var served interface{ Validate() error } = request.Config.WithStatus(i.options.BootAddress, capability)
-	if kind == WindowKindBurnIn {
-		served = request.BurnIn.WithStatus(i.options.BootAddress, capability)
-	}
-	if err := served.Validate(); err != nil {
-		http.Error(w, "the window config does not name this endpoint", http.StatusBadRequest)
-		return
-	}
-	config, err := json.Marshal(served)
-	if err != nil {
-		http.Error(w, "the window config does not encode", http.StatusBadRequest)
-		return
-	}
+	kind := request.kind()
 	canonical, err := json.Marshal(request)
 	if err != nil {
 		http.Error(w, "the window request does not encode", http.StatusBadRequest)
@@ -628,37 +607,35 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 	now := i.server.now()
 	ctx := r.Context()
 
-	opening := Window{Key: key, Device: request.Device, Operation: request.Operation, Fence: request.Fence, Kind: kind, MACs: slices.Clone(request.MACs),
-		ImageDigest: image.Digest, FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
-		BootSHA256: SecretSHA256(boot), CapabilitySHA256: SecretSHA256(capability), TokenSHA256: SecretSHA256(request.reportToken())}
-	if kind == WindowKindBurnIn {
-		opening.BurnIn = &BurnInStatus{}
-	}
-	if request.RequireDiskBoot {
-		opening.ReportPhase = ReportPhasePending
-	}
-
 	var emitted pendingEvents
 	defer i.emit(&emitted)
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	if err := i.sweep(ctx, now); err != nil {
 		storeFailed(w)
 		return
 	}
+	var opening Window
+	var secrets WindowSecrets
+	var prepared, exists bool
 	// An open that keeps losing the key to a window it then cannot read is
 	// given up, as a change is.
 	for range changeAttempts {
 		if ctx.Err() != nil {
 			break
 		}
+		// The window this request already opened is looked for first, by its
+		// key and the request's digest, and answered whatever image this
+		// process serves: the answer does not depend on the image. During a
+		// rollout to another image the repeat of an open may reach a process
+		// that would refuse the open itself, and must still get its window.
+		//
 		// taken reports whether the window under the key is not this open's.
 		taken := func(existing Window) bool {
 			return !existing.Live(now) || subtle.ConstantTimeCompare(existing.Request[:], digest[:]) != 1
 		}
 		existing, err := i.store.Get(ctx, key)
-		if err == nil && taken(existing) {
-			// Another process may have replaced that window since.
+		if (err == nil && taken(existing)) || (exists && errors.Is(err, ErrStoreNotFound)) {
+			// Another process may have replaced that window since, or have
+			// opened the one the store refused this open for.
 			existing, err = i.store.Fresh(ctx, key, arrived)
 		}
 		if err == nil {
@@ -688,22 +665,20 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 			storeFailed(w)
 			return
 		}
-		// A stopping endpoint opens nothing new: the process that replaces it
-		// would not hold the window. The repeat of a live window's open, above,
-		// is still answered, because that window is served until it ends.
-		if i.draining {
-			w.Header().Set(RefusalHeader, RefusalDraining)
-			http.Error(w, "the endpoint is stopping and opens no new window", http.StatusServiceUnavailable)
-			return
+		if !prepared {
+			if opening, secrets, prepared = i.prepare(w, request, key, digest, now); !prepared {
+				return
+			}
 		}
 		if err := lifetime(request, now); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		opened, err := i.store.Create(ctx, opening, WindowSecrets{Boot: boot, Capability: capability, Config: config}, Admission{Now: now, MaxLive: i.options.MaxWindows})
+		opened, err := i.store.Create(ctx, opening, secrets, Admission{Now: now, MaxLive: i.options.MaxWindows})
 		switch {
 		case errors.Is(err, ErrStoreExists):
 			// Another open took the key first: answer from its window.
+			exists = true
 			continue
 		case errors.Is(err, ErrStoreHeld):
 			http.Error(w, "another window holds the Device or one of the MACs", http.StatusConflict)
@@ -723,10 +698,81 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 			event["kind"] = kind
 		}
 		emitted.add(event)
-		reply(w, http.StatusOK, OpenedWindow{WindowStatus: i.status(opened, now), BootSecret: boot})
+		reply(w, http.StatusOK, OpenedWindow{WindowStatus: i.status(opened, now), BootSecret: secrets.Boot})
 		return
 	}
 	storeFailed(w)
+}
+
+// refuseOtherOpen answers an open for another boot image than this process
+// serves. The answer is 503 and names what differs: another process may
+// serve the image, as one does during a rollout from one image to the next,
+// so the worker sends the open again on a new connection. When every
+// process answers so for as long as the worker asks, no process serves the
+// image, and the worker reads what differs as the refusal it is. Nothing
+// was written for the open.
+func refuseOtherOpen(w http.ResponseWriter, refusal, message string) {
+	w.Header().Set(RefusalHeader, refusal)
+	w.Header().Set("Connection", "close")
+	http.Error(w, message, http.StatusServiceUnavailable)
+}
+
+// prepare makes the window a new open writes, and its plaintext. It refuses
+// what this process cannot open, answers the refusal and returns false.
+func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key string, digest [sha256.Size]byte, now time.Time) (Window, WindowSecrets, bool) {
+	kind, image, trust := request.kind(), i.options.Installer, request.Config.TrustPEM
+	if kind == WindowKindBurnIn {
+		if image, trust = i.options.BurnIn, request.BurnIn.TrustPEM; image == nil {
+			w.Header().Set(RefusalHeader, RefusalNoBurnInImage)
+			http.Error(w, "the endpoint serves no burn-in image", http.StatusNotImplemented)
+			return Window{}, WindowSecrets{}, false
+		}
+	}
+	if fingerprint, err := RootFingerprint([]byte(trust)); err != nil || fingerprint != i.root {
+		http.Error(w, "the window config trusts another root", http.StatusBadRequest)
+		return Window{}, WindowSecrets{}, false
+	}
+	switch {
+	case kind == WindowKindBurnIn && request.ImageDigest != image.Digest:
+		refuseOtherOpen(w, RefusalOtherBurnInImage, "this endpoint process serves another burn-in image")
+		return Window{}, WindowSecrets{}, false
+	case kind == WindowKindInstall && request.InstallerDigest != image.Digest:
+		refuseOtherOpen(w, RefusalOtherInstaller, "this endpoint process serves another installer")
+		return Window{}, WindowSecrets{}, false
+	}
+	capability, err := NewSecret()
+	if err != nil {
+		http.Error(w, "no capability", http.StatusInternalServerError)
+		return Window{}, WindowSecrets{}, false
+	}
+	boot, err := NewSecret()
+	if err != nil {
+		http.Error(w, "no boot secret", http.StatusInternalServerError)
+		return Window{}, WindowSecrets{}, false
+	}
+	var served interface{ Validate() error } = request.Config.WithStatus(i.options.BootAddress, capability)
+	if kind == WindowKindBurnIn {
+		served = request.BurnIn.WithStatus(i.options.BootAddress, capability)
+	}
+	if err := served.Validate(); err != nil {
+		http.Error(w, "the window config does not name this endpoint", http.StatusBadRequest)
+		return Window{}, WindowSecrets{}, false
+	}
+	config, err := json.Marshal(served)
+	if err != nil {
+		http.Error(w, "the window config does not encode", http.StatusBadRequest)
+		return Window{}, WindowSecrets{}, false
+	}
+	opening := Window{Key: key, Device: request.Device, Operation: request.Operation, Fence: request.Fence, Kind: kind, MACs: slices.Clone(request.MACs),
+		ImageDigest: image.Digest, FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
+		BootSHA256: SecretSHA256(boot), CapabilitySHA256: SecretSHA256(capability), TokenSHA256: SecretSHA256(request.reportToken())}
+	if kind == WindowKindBurnIn {
+		opening.BurnIn = &BurnInStatus{}
+	}
+	if request.RequireDiskBoot {
+		opening.ReportPhase = ReportPhasePending
+	}
+	return opening, WindowSecrets{Boot: boot, Capability: capability, Config: config}, true
 }
 
 // evict drops the oldest windows that no longer hold a slot once more than
@@ -752,7 +798,7 @@ func (i *installs) evict(ctx context.Context, now time.Time) error {
 func (i *installs) close(ctx context.Context, arrived time.Time, w http.ResponseWriter, key string, owner *DiskBootConfirmation) {
 	var mismatch, closed bool
 	found, err := i.settle(ctx, arrived, key, func(found *Window) bool {
-		mismatch = (owner == nil && found.ReportPhase != "") || (owner != nil && !i.owns(*owner, *found))
+		mismatch = (owner == nil && found.ReportPhase != "") || (owner != nil && !owns(*owner, *found))
 		closed = !mismatch && !found.Closed
 		if closed {
 			found.Closed, found.ClosedAt = true, i.server.now()
@@ -790,7 +836,11 @@ func (i *installs) close(ctx context.Context, arrived time.Time, w http.Response
 // serveBoot answers the install routes on the boot port. It writes nothing and returns false when no window
 // answers, so the caller answers 404 exactly as it does for an unknown path.
 func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.Addr) (Delivery, bool) {
-	ctx, arrived := r.Context(), time.Now()
+	// The caller has proved nothing yet. The store counts its lookups as a
+	// window's own only when they name the window's boot secret or
+	// capability, or come from the address the window is pinned to.
+	ctx, arrived := WithReadCaller(r.Context(), ReadCaller{Source: from}), time.Now()
+	r = r.WithContext(ctx)
 	if secret, ok := ParseBootSecretPath(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return i.loader(ctx, arrived, w, from, secret, r.Method == http.MethodHead)
 	}
@@ -825,14 +875,31 @@ func one(ctx context.Context, list windowList, selector WindowSelector) (Window,
 // delivered records that a file of the window found was written out
 // completely. The request is already answered, so a record that cannot be
 // written leaves the file unrecorded, which claims nothing.
+//
+// The record is written over found, the snapshot the request was answered
+// from, and then over what the store's cache holds. A cache that is behind
+// another process's write loses each of those writes or holds no window at
+// all, so the record is last written over a fresh read.
 func (i *installs) delivered(ctx context.Context, found Window, mark func(*Served)) {
-	i.change(context.WithoutCancel(ctx), found.Key, func(w *Window) bool {
+	ctx = context.WithoutCancel(ctx)
+	decide := func(w *Window) bool {
 		before := w.Served
 		if w.BootSHA256 == found.BootSHA256 {
 			mark(&w.Served)
 		}
 		return w.Served != before
-	})
+	}
+	first := true
+	_, _, err := i.changeFrom(ctx, found.Key, func(ctx context.Context, key string) (Window, error) {
+		if first {
+			first = false
+			return found.Clone(), nil
+		}
+		return i.store.Get(ctx, key)
+	}, decide)
+	if errors.Is(err, ErrStoreNotFound) || errors.Is(err, ErrStoreBusy) {
+		i.changeFrom(ctx, found.Key, func(ctx context.Context, key string) (Window, error) { return i.store.Fresh(ctx, key, time.Now()) }, decide)
+	}
 }
 
 // loader serves the loader from a window's boot secret URL, the URL the
@@ -875,6 +942,7 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 	if !ok {
 		return Delivery{}, false
 	}
+	ctx = verifiedReads(ctx)
 	if !head && !found.Source.IsValid() {
 		var open, pinned bool
 		found, err = i.settle(ctx, arrived, found.Key, func(w *Window) bool {
@@ -941,6 +1009,9 @@ func (i *installs) next(ctx context.Context, arrived time.Time, w http.ResponseW
 	if !ok {
 		return Delivery{}, false
 	}
+	if refused, other := i.refuseOtherImage(w, from, found); other {
+		return refused, true
+	}
 	kept, err := i.store.Secrets(ctx, found.Key)
 	switch {
 	case err != nil && !errors.Is(err, ErrStoreNotFound):
@@ -989,9 +1060,9 @@ func (i *installs) byCapabilityFrom(ctx context.Context, arrived time.Time, capa
 }
 
 // file serves a window file. served.config means the config was written to
-// the socket, not that the installer received it: a transfer that fails
-// partway still uses the config up, the installer then has no status URL,
-// and the worker fails the install when the fetch window ends.
+// the socket, not that the installer received it. A transfer that fails
+// partway does not use the config up: the installer asks again and is
+// served again, until its first status.
 func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseWriter, from netip.Addr, capability, file string) (Delivery, bool) {
 	now := i.server.now()
 	if err := i.sweep(ctx, now); err != nil {
@@ -1001,10 +1072,14 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 	if err != nil {
 		return bootStoreFailed(w, from)
 	}
-	image := i.image(found.Kind)
-	if !ok || !found.FetchOpen(now) || image == nil {
+	if !ok || !found.FetchOpen(now) {
 		return Delivery{}, false
 	}
+	ctx = verifiedReads(ctx)
+	if refused, other := i.refuseOtherImage(w, from, found); other {
+		return refused, true
+	}
+	image := i.image(found.Kind)
 	var config []byte
 	var installer *InstallerFile
 	var route, contentType string
@@ -1022,23 +1097,38 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 		installer, route, contentType = image.Initrd, routes[1], "application/octet-stream"
 	case WindowConfig:
 		route, contentType = routes[2], "application/json"
-		// The config is single use: the compare-and-swap that marks it taken
-		// has one winner, and only the winner serves it. Whether it is spent
-		// (410) or not there to take (404) is decided from the snapshot that
-		// write was made against, or from a read made after the request
-		// arrived, never from one made before, which may be stale: another
-		// process may have served the config and dropped it, and the answer
-		// is then 410.
-		var open, spent, taken bool
-		_, err := i.settle(ctx, arrived, found.Key, func(w *Window) bool {
+		// The config goes to one holder: the source the window is pinned to,
+		// presenting the capability that only the script served to that source
+		// carries. The compare-and-swap that marks it taken has one winner.
+		// Until the installer posts its first status the config is served to
+		// that holder again, so an answer that was lost on the way, or cut by
+		// a process that stopped, does not end the install: the installer asks
+		// again and gets it. Its first status shows the config arrived, and
+		// from then on the answer is 410 and the plaintext is dropped.
+		//
+		// Whether it is spent (410) or not there to take (404) is decided from
+		// the snapshot the write was made against, or from a read made after
+		// the request arrived, never from one made before, which may be
+		// stale: the answer is then 410, not 404.
+		var open, spent, taken, again bool
+		decide := func(w *Window) bool {
 			open = w.BootSHA256 == found.BootSHA256 && w.FetchOpen(now)
-			spent = open && w.ConfigTaken
-			taken = open && !spent && len(kept.Config) != 0
+			again = open && w.ConfigTaken && !begun(*w) && !w.Reported() && len(kept.Config) != 0
+			spent = open && w.ConfigTaken && !again
+			taken = open && !w.ConfigTaken && len(kept.Config) != 0
 			if taken {
 				w.ConfigTaken = true
 			}
 			return taken
-		}, func() bool { return !taken })
+		}
+		_, err := i.settle(ctx, arrived, found.Key, decide, func() bool { return !taken && !again })
+		if err != nil && !errors.Is(err, ErrStoreNotFound) && ctx.Err() == nil {
+			// The write that takes the config may have landed with its answer
+			// lost. A read made now shows whether it did: a config that is
+			// taken and not yet begun with is served, as it is to the holder
+			// that asks again.
+			_, _, err = i.changeFrom(ctx, found.Key, func(ctx context.Context, key string) (Window, error) { return i.store.Fresh(ctx, key, time.Now()) }, decide)
+		}
 		switch {
 		case errors.Is(err, ErrStoreNotFound) || (err == nil && !open):
 			return Delivery{}, false
@@ -1048,16 +1138,17 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 			w.Header().Set("Connection", "close")
 			w.WriteHeader(http.StatusGone)
 			return Delivery{Route: route, Source: from.String()}, true
-		case !taken:
+		case !taken && !again:
 			// Nobody took the config and none is kept: another request's later
 			// clock ended the fetch and dropped it.
 			return Delivery{}, false
 		}
 		config = kept.Config
-		// The window is marked, so the config is spent even if this fails;
-		// sweep drops it at the latest when the fetch ends.
-		_ = i.store.DropSecrets(ctx, found.Key, found.BootSHA256, SecretConfig)
-		i.options.Event(map[string]string{"event": "config-served", "window": found.Key})
+		event := map[string]string{"event": "config-served", "window": found.Key}
+		if again {
+			event["again"] = "true"
+		}
+		i.options.Event(event)
 	}
 
 	var n int64
@@ -1130,6 +1221,7 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arriv
 	if !ok || !found.ReportOpen(now) {
 		return Delivery{}, false
 	}
+	ctx = verifiedReads(ctx)
 	route, decide := RouteInstallStatus, decideInstallerStatus
 	if found.Kind == WindowKindBurnIn {
 		route, decide = RouteBurnInStatus, decideBurnInStatus
@@ -1156,6 +1248,10 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arriv
 		http.Error(w, answer.message, answer.code)
 		return Delivery{Route: route, Source: from.String()}, true
 	}
+	// A status is posted with what the config delivered, so the config has
+	// arrived: its plaintext, which carries the report token, is dropped now
+	// and never served again. A drop that fails is finished by sweep.
+	_ = i.store.DropSecrets(ctx, found.Key, found.BootSHA256, SecretConfig)
 	w.WriteHeader(http.StatusNoContent)
 	return Delivery{Route: route, Source: from.String(), Complete: true}, true
 }

@@ -579,9 +579,10 @@ recovery looks for them:
 
 Unknown is `StepFailed` before the operation's deadline and
 `DeadlineExceeded` after it. A recovery never reports `Stale`: with a begun
-record, nothing the server shows afterwards proves that nothing ran. The
-boot endpoint forgets its windows when it restarts, so a server that is off
-with clear boot settings and no window may hold a newly written disk.
+record, nothing the server shows afterwards proves that nothing ran. An
+earlier process may have closed its window after the installer wrote, so a
+server that is off with clear boot settings and no open window may hold a
+newly written disk.
 
 The recovery of a power operation sends and reads nothing. The earlier
 process may have sent its one command, so the command is never sent a

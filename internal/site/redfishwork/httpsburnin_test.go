@@ -333,7 +333,7 @@ func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 		"too-long": custody.ReasonBurnInDuration, "too-short": custody.ReasonBurnInDuration, "secure-boot-on": custody.ReasonTargetUnsupported,
 		"pending-override": custody.ReasonTargetUnsupported, "wrong-loader": custody.ReasonTargetUnsupported, "endpoint-unreachable": custody.ReasonTargetUnsupported,
 		"no-force-off": custody.ReasonTargetUnsupported, "another-server": custody.ReasonDeviceIdentityMismatch, "no-burnin-image": custody.ReasonMediaWindowRefused,
-		"other-burnin-image": custody.ReasonMediaWindowRefused, "window-conflict": custody.ReasonMediaWindowRefused, "window-invalid": custody.ReasonMediaWindowRefused, "endpoint-draining": custody.ReasonMediaWindowRefused,
+		"other-burnin-image": custody.ReasonMediaWindowRefused, "window-conflict": custody.ReasonMediaWindowRefused, "window-invalid": custody.ReasonMediaWindowRefused,
 		"no-fetch-window": custody.ReasonDeadlineExceeded, "no-endpoint-client": site.ReasonUnsupportedKind, "not-staff": site.ReasonUnsupportedKind, "bad-boot-root": site.ReasonUnsupportedKind,
 		"too-many-cores": ReasonInputs, "too-little-memory": ReasonInputs,
 	} {
@@ -388,8 +388,6 @@ func TestHTTPSBurnInRefusesBeforeAnyEffect(t *testing.T) {
 				r.endpoint.openErr, opens = httpsboot.ErrWindowConflict, 1
 			case "window-invalid":
 				r.endpoint.openErr, opens = httpsboot.ErrWindowInvalid, 1
-			case "endpoint-draining":
-				r.endpoint.openErr, opens, message = httpsboot.ErrDraining, 1, "restarting and opens no new window until it is back; nothing was sent to the server"
 			case "no-fetch-window":
 				// The deadline leaves less than the fetch margin after the
 				// prepare steps.
@@ -442,7 +440,7 @@ func TestHTTPSBurnInInspectionMismatchSendsNothing(t *testing.T) {
 }
 
 func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
-	for _, scenario := range []string{"endpoint-restart", "instance-changed", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
+	for _, scenario := range []string{"window-lost", "window-replaced", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
 		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "wrong-server", "unknown-code", "finding-not-served", "finding-unpinned", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
@@ -462,10 +460,10 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 				}
 			}
 			switch scenario {
-			case "endpoint-restart":
-				silent(func(l *installLab) { l.endpoint.restart() })
-			case "instance-changed":
-				silent(func(l *installLab) { l.endpoint.reinstance() })
+			case "window-lost":
+				silent(func(l *installLab) { l.endpoint.forget() })
+			case "window-replaced":
+				silent(func(l *installLab) { l.endpoint.replace() })
 			case "heartbeat-lost":
 				// The image runs and then says nothing more.
 				r.worker.StatusStale = 150 * time.Millisecond

@@ -15,7 +15,8 @@
 // Fresh and FreshList answer from a read that started after a time their
 // caller names, for the endpoint to refuse a request on.
 //
-// The endpoint does not use this store yet.
+// The store keeps nothing in the process beyond that cache: a process that
+// stops leaves every window open, and the others serve it.
 package apistore
 
 import (
@@ -31,9 +32,11 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/flowcontrol"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -64,6 +67,16 @@ const (
 	// window that an answer of "no" rests on.
 	defaultFreshPerSecond = 10
 	defaultFreshBurst     = 20
+	// defaultProbePerSecond and defaultProbeBurst bound those of them made
+	// for a lookup that matches no window this process holds.
+	defaultProbePerSecond = 2
+	defaultProbeBurst     = 4
+	// defaultWorkerPerSecond and defaultWorkerBurst bound those made for a
+	// request that presented the evidence bearer token.
+	defaultWorkerPerSecond = 10
+	defaultWorkerBurst     = 20
+	// defaultTimeout bounds one request to the API server.
+	defaultTimeout = 3 * time.Second
 	// defaultGrace is how long an open may take from writing its window to
 	// recording that the window's Secret is written.
 	defaultGrace = 30 * time.Second
@@ -91,11 +104,31 @@ type Options struct {
 	// to answer that a window is missing.
 	Reuse time.Duration
 	// FreshPerSecond and FreshBurst bound the reads of every window that an
-	// answer of "no" rests on: that many a second, and that many at once
-	// after a pause. Zero is 10 a second and 20 at once. A lookup that would
-	// need a read past the bound fails; it is not answered as missing.
+	// answer of "no" to a window's own server rests on: that many a second,
+	// and that many at once after a pause. Zero is 10 a second and 20 at
+	// once. A lookup that would need a read past the bound fails; it is not
+	// answered as missing. A lookup is a window's own when it names the boot
+	// secret or the capability of a window this process holds, which nobody
+	// else can, or comes from the address a window it matches is pinned to.
 	FreshPerSecond float32
 	FreshBurst     int
+	// ProbePerSecond and ProbeBurst bound, apart from those, the reads made
+	// for every other lookup of a caller without the bearer token: an
+	// unknown boot secret or capability, and a key or a MAC, which are no
+	// secret, from any address but the one the window is pinned to. Zero is
+	// 2 a second and 4 at once. Such lookups never draw on FreshPerSecond or
+	// WorkerPerSecond.
+	ProbePerSecond float32
+	ProbeBurst     int
+	// WorkerPerSecond and WorkerBurst bound, apart from both, the reads made
+	// for a caller that presented the evidence bearer token, which
+	// httpsboot.ReadCaller names. Zero is 10 a second and 20 at once.
+	WorkerPerSecond float32
+	WorkerBurst     int
+	// Timeout bounds each request the store makes of the API server, the
+	// watches apart; zero is 3 seconds. A request that takes longer fails,
+	// and the store answers that it could not answer.
+	Timeout time.Duration
 	// Grace is how long an open may take from writing its window to
 	// recording that the window's Secret is written; zero is 30 seconds. A
 	// window older than that which records no written Secret is removed.
@@ -121,7 +154,9 @@ type Options struct {
 // answers that there is no such window, the store reads every window from
 // the API server, with a read that started after the lookup did: an older
 // read may predate another process's open. Callers that arrive together
-// share such a read, and Options.FreshPerSecond bounds how often one starts.
+// share such a read, and Options.FreshPerSecond bounds how often one starts,
+// or Options.ProbePerSecond when the lookup matches nothing this process
+// holds.
 // Before Secrets answers for a window whose Secret the cache does not hold,
 // the store reads that Secret. When a read fails, or may not start, the call
 // fails: it does not answer that the window is gone.
@@ -180,6 +215,21 @@ func New(config *rest.Config, options Options) (*Store, error) {
 	if options.FreshBurst == 0 {
 		options.FreshBurst = defaultFreshBurst
 	}
+	if options.ProbePerSecond == 0 {
+		options.ProbePerSecond = defaultProbePerSecond
+	}
+	if options.ProbeBurst == 0 {
+		options.ProbeBurst = defaultProbeBurst
+	}
+	if options.WorkerPerSecond == 0 {
+		options.WorkerPerSecond = defaultWorkerPerSecond
+	}
+	if options.WorkerBurst == 0 {
+		options.WorkerBurst = defaultWorkerBurst
+	}
+	if options.Timeout == 0 {
+		options.Timeout = defaultTimeout
+	}
 	if options.Grace == 0 {
 		options.Grace = defaultGrace
 	}
@@ -190,18 +240,31 @@ func New(config *rest.Config, options Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	api, err := client.New(config, client.Options{Scheme: scheme})
+	// The store reads two kinds, and names them itself. It asks the API
+	// server for neither, so a process that starts while the API server is
+	// away starts, answers 503 and loads its windows when the server is back.
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(bootv1.GroupVersion.WithKind("BootWindow"), meta.RESTScopeNamespace)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+	// Every request but a watch is bounded, so an API server that does not
+	// answer costs a caller the timeout and not the request it is serving.
+	// The informers keep the unbounded config: a watch is one long request.
+	bounded := rest.CopyConfig(config)
+	bounded.Timeout = options.Timeout
+	api, err := client.New(bounded, client.Options{Scheme: scheme, Mapper: mapper})
 	if err != nil {
 		return nil, err
 	}
-	informers, err := cache.New(config, cache.Options{Scheme: scheme, DefaultNamespaces: map[string]cache.Config{options.Namespace: {}}})
+	informers, err := cache.New(config, cache.Options{Scheme: scheme, Mapper: mapper, DefaultNamespaces: map[string]cache.Config{options.Namespace: {}}})
 	if err != nil {
 		return nil, err
 	}
 	store := &Store{namespace: options.Namespace, grace: options.Grace, informers: informers, api: api, log: options.Log,
 		secretReads: newReads[string, *corev1.Secret](options.Reuse),
 		leftovers:   workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}
-	store.current = &fresh{load: store.relist, limiter: flowcontrol.NewTokenBucketRateLimiter(options.FreshPerSecond, options.FreshBurst)}
+	store.current = &fresh{load: store.relist, limiter: flowcontrol.NewTokenBucketRateLimiter(options.FreshPerSecond, options.FreshBurst),
+		probes: flowcontrol.NewTokenBucketRateLimiter(options.ProbePerSecond, options.ProbeBurst),
+		worker: flowcontrol.NewTokenBucketRateLimiter(options.WorkerPerSecond, options.WorkerBurst)}
 	ctx := context.Background()
 	// What the store learned outlives the read it came from, so a lookup
 	// that follows a reused read is still answered.
@@ -232,6 +295,12 @@ func (s *Store) Start(ctx context.Context) error {
 // Synced reports whether the store has loaded every window and Secret. Until
 // it has, every call answers httpsboot.ErrStoreNotSynced.
 func (s *Store) Synced() bool { return s.windows.synced() && s.secrets.synced() }
+
+// WaitForSync returns true once the store has loaded every window and
+// Secret, and false if ctx ends first.
+func (s *Store) WaitForSync(ctx context.Context) bool {
+	return toolscache.WaitForCacheSync(ctx.Done(), s.windows.synced, s.secrets.synced)
+}
 
 func (s *Store) secretName(key string) string { return SecretNamePrefix + key }
 
@@ -314,11 +383,56 @@ func (s *Store) object(ctx context.Context, key string) (*bootv1.BootWindow, err
 	return object, nil
 }
 
+// budgetOf returns the budget a caller that proved who it is draws on, and
+// false for a boot-port caller that has not.
+func budgetOf(caller httpsboot.ReadCaller) (budget, bool) {
+	switch {
+	case caller.Worker:
+		return forWorker, true
+	case caller.Verified:
+		return forWindow, true
+	}
+	return forGuess, false
+}
+
+// keyBudget is the budget a read for the window under key draws on. A key
+// is no secret, so a boot-port caller that has not presented one draws on
+// the window's budget only from the address the window is pinned to.
+func (s *Store) keyBudget(ctx context.Context, key string) budget {
+	caller := httpsboot.ReadCallerOf(ctx)
+	if on, proved := budgetOf(caller); proved {
+		return on
+	}
+	if object, state := s.windows.get(key); state == have && caller.Source.IsValid() && object.Status.Source == caller.Source.String() {
+		return forWindow
+	}
+	return forGuess
+}
+
+// selectorBudget is keyBudget for a lookup that matched known. A boot
+// secret's or a capability's hash that matches a window names that window as
+// only its server can. A MAC or a Device does not, and counts only from the
+// address a window it matches is pinned to.
+func selectorBudget(ctx context.Context, selector httpsboot.WindowSelector, known []httpsboot.Window) budget {
+	caller := httpsboot.ReadCallerOf(ctx)
+	if on, proved := budgetOf(caller); proved {
+		return on
+	}
+	unforgeable := selector.BootSHA256 != "" || selector.CapabilitySHA256 != ""
+	for _, window := range known {
+		if unforgeable || window.PinnedTo(caller.Source) {
+			return forWindow
+		}
+	}
+	return forGuess
+}
+
 // freshObject returns a window's object as a read of every window that
 // started after since showed it, or as this process wrote it later.
 func (s *Store) freshObject(ctx context.Context, key string, since time.Time) (*bootv1.BootWindow, error) {
+	on := s.keyBudget(ctx, key)
 	for range 2 {
-		if err := s.current.since(ctx, since); err != nil {
+		if err := s.current.since(ctx, since, on); err != nil {
 			return nil, err
 		}
 		object, state := s.windows.get(key)
@@ -423,8 +537,10 @@ func (s *Store) FreshList(ctx context.Context, selector httpsboot.WindowSelector
 }
 
 func (s *Store) freshList(ctx context.Context, selector httpsboot.WindowSelector, since time.Time) ([]httpsboot.Window, error) {
+	known, _, _ := s.matching(selector)
+	on := selectorBudget(ctx, selector, known)
 	for range 2 {
-		if err := s.current.since(ctx, since); err != nil {
+		if err := s.current.since(ctx, since, on); err != nil {
 			return nil, err
 		}
 		found, _, unanswered := s.matching(selector)
@@ -558,7 +674,12 @@ func (s *Store) Create(ctx context.Context, window httpsboot.Window, secrets htt
 		// The window in the way may have ended or gone since the cache last
 		// heard of it, so the refusal is made from a read that started after
 		// this call.
-		if err := s.current.since(ctx, arrived); err != nil {
+		// Only the worker opens a window.
+		on := forWorker
+		if !httpsboot.ReadCallerOf(ctx).Worker {
+			on = forWindow
+		}
+		if err := s.current.since(ctx, arrived, on); err != nil {
 			return httpsboot.Window{}, err
 		}
 		if err := inTheWay(); err != nil {
@@ -610,13 +731,57 @@ func (s *Store) Create(ctx context.Context, window httpsboot.Window, secrets htt
 	object.Status.SecretWritten = true
 	if err := s.api.Status().Update(ctx, object); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-			err = fmt.Errorf("apistore: the open took longer than it may and its window was removed: %w", err)
+			return httpsboot.Window{}, s.abandon(ctx, object, secret, fmt.Errorf("apistore: the open took longer than it may and its window was removed: %w", err))
 		}
-		return httpsboot.Window{}, s.abandon(ctx, object, secret, err)
+		// Any other error may be the lost answer to a write that landed: the
+		// window is then open, and removing it would throw away an open that
+		// succeeded. What the API server holds says which.
+		written, readErr := s.landed(ctx, object, secret)
+		switch {
+		case readErr != nil:
+			// Nothing shows whether the window is open, so it is left as it
+			// is. If the write landed, the repeat of the open is answered with
+			// this window. If it did not, the window serves nothing and is
+			// removed after the grace time.
+			return httpsboot.Window{}, fmt.Errorf("apistore: the write that ends the open was not answered, and the window could not be read to see whether it landed: %w", err)
+		case written == nil:
+			return httpsboot.Window{}, s.abandon(ctx, object, secret, err)
+		}
+		object = written
 	}
 	s.windows.learn(object.DeepCopy())
 	s.secrets.learn(secret)
 	return fromObject(object)
+}
+
+// landed reads back the window of a create whose last write was not
+// answered. It returns the window when that write landed: the object is
+// still this create's, records that its Secret is written, and the Secret is
+// the one this create wrote. It returns nil when the write did not land, and
+// an error when the API server did not say. The request may be over by now,
+// so the read does not end with it.
+func (s *Store) landed(ctx context.Context, object *bootv1.BootWindow, secret *corev1.Secret) (*bootv1.BootWindow, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTimeout)
+	defer cancel()
+	var current bootv1.BootWindow
+	switch err := s.api.Get(ctx, s.key(object.Name), &current); {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case current.UID != object.UID || current.DeletionTimestamp != nil || !finished(&current):
+		return nil, nil
+	}
+	var kept corev1.Secret
+	switch err := s.api.Get(ctx, client.ObjectKeyFromObject(secret), &kept); {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case kept.UID != secret.UID || !holds(&kept, object.Spec.BootSecretSHA256):
+		return nil, nil
+	}
+	return &current, nil
 }
 
 // keep writes the Secret of a window that was just admitted. The window

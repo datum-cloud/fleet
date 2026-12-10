@@ -35,8 +35,10 @@ never a token, capability, credential or request body.
                        verdict, and capacity not Prepared
   neg-other-image      the endpoint serves another burn-in image than the
                        plan pins: refused before anything reaches the server
-  neg-endpoint-restart the endpoint restarted once the image reported
-                       running: Failed with the outcome unknown, no verdict
+  endpoint-restart     the endpoint restarted once the image reported
+                       running: the new process loads the window from the
+                       cell's API, and the run passes on the image's own
+                       report
   neg-site-restart     the site process restarted while the image ran, more
                        than two minutes after admission: the new process finds the window, powers
                        the server off and ends Failed, outcome unknown
@@ -47,7 +49,7 @@ never a token, capability, credential or request body.
                        answers 404, as for any path it does not serve that
                        source, and the run passes on the image's own report
   After a negative with an unknown outcome the capacity is not Prepared, and
-  after neg-forged-report it is Prepared again.
+  after endpoint-restart and neg-forged-report it is Prepared again.
 
 A workload that fails its memory check is not run here: the production image
 has no knob that makes it fail, by design. internal/burnin and the worker's
@@ -363,8 +365,10 @@ CAUSES = {
                        'state': ENDED_OFF, 'prepared': NOT_PREPARED},
     'neg-other-image': {'phase': 'Failed', 'reason': 'MediaWindowRefused', 'message': "the site's boot endpoint serves another burn-in image than the plan pins",
                         'state': SENT_NOTHING + (('windowsOpened', 0), ('powerState', 'Off')), 'prepared': NOT_PREPARED},
-    'neg-endpoint-restart': {'phase': 'Failed', 'reason': 'StepFailed', 'message': "the boot endpoint restarted or lost the burn-in window; the burn-in's outcome is unknown",
-                             'state': tuple(kv for kv in ENDED_OFF if kv[0] != 'windowsLeftOpen'), 'prepared': NOT_PREPARED, 'faulted': True},
+    # Not a negative: a restarted endpoint loads the window it held from the
+    # cell's API, so the run ends as one that was not interrupted.
+    'endpoint-restart': {'phase': 'Succeeded', 'result': 'Passed', 'prepared': {'status': 'True', 'reason': 'Commissioned'}, 'faulted': True,
+                         'state': (('endpointStarts', 1), ('windowsOpened', 1), ('windowsLeftOpen', 0))},
     'neg-site-restart': {'phase': 'Failed', 'reason': 'StepFailed', 'message': "the boot endpoint already holds this operation's burn-in window",
                          'state': ENDED_OFF, 'prepared': NOT_PREPARED, 'faulted': True, 'faultAfterAdmission': START_BY},
     'neg-suspended': {'phase': 'Failed', 'reason': 'StepFailed', 'message': 'the burn-in image stopped reporting and sent no verdict',
@@ -395,6 +399,9 @@ def cause_problem(label, record, c=None):
         problems = pass_problems(record, c or {'burnInDigest': burn.get('workloadDigest')})
         if problems:
             return '%s: %s' % (label, '; '.join(problems))
+        if any(r.get('source') != TARGET['ip'] for r in record.get('reports') or []):
+            return '%s: the window took a report from another source than target A: %s' % (label, record.get('reports'))
+    if label == 'neg-forged-report':
         # The endpoint takes a report only from the window's pinned source.
         # Any other source gets the 404 of an unknown path, and the window
         # records no report for it.
@@ -403,8 +410,6 @@ def cause_problem(label, record, c=None):
             return '%s: the forged report was answered %s, not 404' % (label, forged.get('status'))
         if forged.get('routes') != ['other']:
             return '%s: the endpoint recorded the site runtime\'s request as %s, not as one unknown path' % (label, forged.get('routes'))
-        if any(r.get('source') != TARGET['ip'] for r in record.get('reports') or []):
-            return '%s: the window took a report from another source than target A: %s' % (label, record.get('reports'))
     for key, value in want.get('state', ()):
         if record.get(key) != value:
             return '%s: %s is %r, not %r' % (label, key, record.get(key), value)
@@ -500,8 +505,15 @@ def neg_other_image(s):
     negative(s, 'neg-other-image', prepare=lambda: endpoint(s, 'restart', 'burnin-other'), undo=lambda: endpoint(s, 'restart'))
 
 
-def neg_endpoint_restart(s):
-    negative(s, 'neg-endpoint-restart', fault=lambda *_: endpoint(s, 'restart'))
+def endpoint_restart(s):
+    """The endpoint stops and starts while the image runs. The new process
+    holds nothing of its own: it loads the window from the cell's API, takes
+    the image's heartbeats and its report, and the run passes."""
+    def fault(log_mark, _):
+        endpoint(s, 'restart')
+        return {'endpointStarts': len([e for e in hi.events(hi.endpoint_lines(s)[log_mark:]) if e.get('event') == 'serving'])}
+
+    negative(s, 'endpoint-restart', fault=fault)
 
 
 def neg_site_restart(s):
@@ -565,7 +577,7 @@ def evidence(s):
     if problems:
         rf.die('the positive burn-in is not a pass: ' + '; '.join(problems))
     keep = ('phase', 'reason', 'message', 'result', 'failedPhase', 'mismatches', 'steps', 'burnIn', 'patches', 'arms', 'resets', 'enrollments', 'disksUnchanged',
-            'powerState', 'overrideCleared', 'windowsOpened', 'windowsLeftOpen', 'windowRecords', 'statuses', 'reports', 'statusesAtFault', 'domainAtFault', 'forged', 'prepared')
+            'powerState', 'overrideCleared', 'windowsOpened', 'windowsLeftOpen', 'windowRecords', 'statuses', 'reports', 'statusesAtFault', 'domainAtFault', 'forged', 'endpointStarts', 'prepared')
     negatives = {}
     for label in NEGATIVES:
         path = lab(s) / ('burnin-%s.json' % label)
@@ -596,7 +608,7 @@ def evidence(s):
 
 
 STEP_FUNCS = {'bridge': hi.bridge, 'preflight': preflight, 'plan': plan, 'baseline': hi.baseline, 'unprepared': hi.unprepared, 'burnin': burnin, 'verify': verify,
-              'neg-secure-boot': neg_secure_boot, 'neg-wrong-uuid': neg_wrong_uuid, 'neg-other-image': neg_other_image, 'neg-endpoint-restart': neg_endpoint_restart,
+              'neg-secure-boot': neg_secure_boot, 'neg-wrong-uuid': neg_wrong_uuid, 'neg-other-image': neg_other_image, 'endpoint-restart': endpoint_restart,
               'neg-site-restart': neg_site_restart, 'neg-suspended': neg_suspended, 'neg-forged-report': neg_forged_report, 'evidence': evidence}
 
 

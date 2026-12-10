@@ -277,3 +277,41 @@ func (s WindowSecrets) Without(parts SecretParts) WindowSecrets {
 	}
 	return s
 }
+
+// ReadCaller says whom a store read is made for. A store shared by several
+// processes bounds the reads of the state it is kept in, and keeps a budget
+// for each kind of caller, so that one kind cannot use up another's.
+type ReadCaller struct {
+	// Worker is set for a request that presented the evidence bearer token.
+	Worker bool
+	// Verified is set once a boot-port request presented a window's boot
+	// secret or its capability, which only that window's server holds.
+	Verified bool
+	// Source is the address a boot-port request came from. A lookup by
+	// something that is no secret, a MAC or a window key, counts as the
+	// window's own only from the address the window is pinned to.
+	Source netip.Addr
+}
+
+type readCallerKey struct{}
+
+// WithReadCaller returns ctx naming whom the store reads made with it are
+// for.
+func WithReadCaller(ctx context.Context, caller ReadCaller) context.Context {
+	return context.WithValue(ctx, readCallerKey{}, caller)
+}
+
+// ReadCallerOf returns whom ctx's store reads are made for. The zero value,
+// which a context that names nobody has, is a caller that proved nothing.
+func ReadCallerOf(ctx context.Context) ReadCaller {
+	caller, _ := ctx.Value(readCallerKey{}).(ReadCaller)
+	return caller
+}
+
+// verifiedReads returns ctx for a boot-port request that has presented a
+// window's boot secret or capability.
+func verifiedReads(ctx context.Context) context.Context {
+	caller := ReadCallerOf(ctx)
+	caller.Verified = true
+	return WithReadCaller(ctx, caller)
+}

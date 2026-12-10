@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +52,6 @@ var (
 // the installer and the installed OS against them.
 type fakeEndpoint struct {
 	mu        sync.Mutex
-	instance  string
 	loader    string
 	installer string
 	// burnIn is the digest of the burn-in image the endpoint serves; empty,
@@ -68,6 +68,26 @@ type fakeEndpoint struct {
 	ownedCloses int
 	openErr     error
 	unreachable bool
+	// unavailable is how many more window reads, and unavailableOpens how
+	// many more opens, answer httpsboot.ErrEndpointUnavailable, as an
+	// endpoint process that is being replaced does, before the endpoint
+	// answers again.
+	unavailable, unavailableOpens int
+	// otherImageOpens is how many more opens, after those, are answered by a
+	// process that serves another installer than the request names.
+	otherImageOpens int
+	// away is how many more calls of each kind answer
+	// httpsboot.ErrEndpointUnavailable before the endpoint looks at them:
+	// awayLoader, awayConfirm, awayClose and awayOwnedClose. lostAnswers is
+	// how many more of each the endpoint applies and then answers so, as a
+	// connection reset after the request arrived does. applied counts the
+	// calls of each kind the endpoint applied.
+	away, lostAnswers, applied map[string]int
+	// behindCloses is how many more reads of a closed window answer as a
+	// process that has not seen the close yet does.
+	behindCloses int
+	// onConfirm runs once a disk boot confirmation was applied.
+	onConfirm func()
 	// dropOpen applies the open and then answers with an error, as a lost
 	// response would.
 	dropOpen bool
@@ -89,8 +109,42 @@ type fakeEndpoint struct {
 	onClose func()
 }
 
+// The calls a fakeEndpoint can be away for.
+const (
+	awayLoader     = "loader"
+	awayConfirm    = "confirm"
+	awayClose      = "close"
+	awayOwnedClose = "close-owned"
+)
+
+// isAway reports whether the endpoint is away for this call. The caller
+// holds mu.
+func (e *fakeEndpoint) isAway(call string) bool {
+	if e.away[call] > 0 {
+		e.away[call]--
+		return true
+	}
+	return false
+}
+
+// answered counts a call the endpoint applied and returns the error it is
+// answered with: none, or unavailable when its answer is lost. The caller
+// holds mu.
+func (e *fakeEndpoint) answered(call string) error {
+	e.applied[call]++
+	if e.lostAnswers[call] > 0 {
+		e.lostAnswers[call]--
+		return httpsboot.ErrEndpointUnavailable
+	}
+	return nil
+}
+
+// fakeOtherImage is what the evidence client returns for an open that a
+// process with another installer answered.
+var fakeOtherImage = fmt.Errorf("%w: %w", httpsboot.ErrEndpointUnavailable, httpsboot.ErrInstallerImage)
+
 func newFakeEndpoint() *fakeEndpoint {
-	return &fakeEndpoint{instance: "endpoint-a", loader: diagLoader, installer: installInstaller, windows: map[string]*httpsboot.WindowStatus{}, requests: map[string]httpsboot.OpenRequest{}, secrets: map[string]string{}}
+	return &fakeEndpoint{away: map[string]int{}, lostAnswers: map[string]int{}, applied: map[string]int{}, loader: diagLoader, installer: installInstaller, windows: map[string]*httpsboot.WindowStatus{}, requests: map[string]httpsboot.OpenRequest{}, secrets: map[string]string{}}
 }
 
 // bootSecret is the boot secret the endpoint minted for a window.
@@ -123,7 +177,10 @@ func (e *fakeEndpoint) LoaderDigest(context.Context) (string, error) {
 	if e.unreachable {
 		return "", errors.New("unreachable")
 	}
-	return e.loader, nil
+	if e.isAway(awayLoader) {
+		return "", httpsboot.ErrEndpointUnavailable
+	}
+	return e.loader, e.answered(awayLoader)
 }
 
 func (e *fakeEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.OpenedWindow, error) {
@@ -138,6 +195,14 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.opens++
+	if e.unavailableOpens > 0 {
+		e.unavailableOpens--
+		return httpsboot.OpenedWindow{}, false, httpsboot.ErrEndpointUnavailable
+	}
+	if e.otherImageOpens > 0 {
+		e.otherImageOpens--
+		return httpsboot.OpenedWindow{}, false, fakeOtherImage
+	}
 	if e.openErr != nil {
 		return httpsboot.OpenedWindow{}, false, e.openErr
 	}
@@ -177,7 +242,7 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 		return httpsboot.OpenedWindow{}, false, err
 	}
 	e.requests[key], e.secrets[key] = request, secret
-	e.windows[key] = &httpsboot.WindowStatus{Instance: e.instance, Operation: request.Operation, Fence: request.Fence, BootSecretSHA256: httpsboot.SecretSHA256(secret), FetchOpen: true, ReportOpen: true}
+	e.windows[key] = &httpsboot.WindowStatus{Operation: request.Operation, Fence: request.Fence, BootSecretSHA256: httpsboot.SecretSHA256(secret), FetchOpen: true, ReportOpen: true}
 	if request.RequireDiskBoot {
 		e.windows[key].ReportPhase = httpsboot.ReportPhasePending
 	}
@@ -203,6 +268,10 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 	if e.unreachable {
 		return httpsboot.WindowStatus{}, false, errors.New("unreachable")
 	}
+	if e.unavailable > 0 {
+		e.unavailable--
+		return httpsboot.WindowStatus{}, false, httpsboot.ErrEndpointUnavailable
+	}
 	if e.windowErr != nil {
 		return httpsboot.WindowStatus{}, false, e.windowErr
 	}
@@ -214,6 +283,10 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 		return httpsboot.WindowStatus{}, false, nil
 	}
 	copied := *status
+	if copied.Closed && e.behindCloses > 0 {
+		e.behindCloses--
+		copied.Closed, copied.ReportOpen = false, true
+	}
 	if status.Report != nil {
 		report := *status.Report
 		copied.Report = &report
@@ -228,15 +301,21 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 func (e *fakeEndpoint) ConfirmDiskBoot(_ context.Context, key string, c httpsboot.DiskBootConfirmation) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.isAway(awayConfirm) {
+		return httpsboot.ErrEndpointUnavailable
+	}
 	s := e.windows[key]
-	if s == nil || s.Closed || s.Installer.State != httpsboot.InstallerWritten || s.ReportPhase == "" || s.Instance != c.Instance || s.Operation != c.Operation || s.Fence != c.Fence || s.BootSecretSHA256 != c.BootSecretSHA256 {
+	if s == nil || s.Closed || s.Installer.State != httpsboot.InstallerWritten || s.ReportPhase == "" || s.Operation != c.Operation || s.Fence != c.Fence || s.BootSecretSHA256 != c.BootSecretSHA256 {
 		return httpsboot.ErrWindowConflict
 	}
 	s.ReportPhase = httpsboot.ReportPhaseDiskBoot
+	if e.onConfirm != nil {
+		e.onConfirm()
+	}
 	if e.lostDiskBootReply {
 		return errors.New("confirmation response lost")
 	}
-	return nil
+	return e.answered(awayConfirm)
 }
 
 func (e *fakeEndpoint) CloseWindow(_ context.Context, key string) error {
@@ -250,6 +329,13 @@ func (e *fakeEndpoint) CloseOwnedWindow(_ context.Context, key string, owner htt
 func (e *fakeEndpoint) closeWindow(key string, owner *httpsboot.DiskBootConfirmation) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	call := awayClose
+	if owner != nil {
+		call = awayOwnedClose
+	}
+	if e.isAway(call) {
+		return httpsboot.ErrEndpointUnavailable
+	}
 	e.closes++
 	if owner != nil {
 		e.ownedCloses++
@@ -257,7 +343,7 @@ func (e *fakeEndpoint) closeWindow(key string, owner *httpsboot.DiskBootConfirma
 	if e.onClose != nil {
 		e.onClose()
 	}
-	if status := e.windows[key]; owner != nil && (status == nil || owner.Operation != status.Operation || owner.Instance != status.Instance || owner.Fence != status.Fence || owner.BootSecretSHA256 != status.BootSecretSHA256) {
+	if status := e.windows[key]; owner != nil && (status == nil || owner.Operation != status.Operation || owner.Fence != status.Fence || owner.BootSecretSHA256 != status.BootSecretSHA256) {
 		return httpsboot.ErrWindowConflict
 	}
 	if e.closeFailures > 0 {
@@ -267,7 +353,7 @@ func (e *fakeEndpoint) closeWindow(key string, owner *httpsboot.DiskBootConfirma
 	if status, ok := e.windows[key]; ok {
 		status.Closed, status.FetchOpen, status.ReportOpen = true, false, false
 	}
-	return nil
+	return e.answered(call)
 }
 
 func (e *fakeEndpoint) change(key string, change func(*httpsboot.WindowStatus)) {
@@ -278,21 +364,26 @@ func (e *fakeEndpoint) change(key string, change func(*httpsboot.WindowStatus)) 
 	}
 }
 
-// restart forgets every window, as an endpoint restart does.
-func (e *fakeEndpoint) restart() {
+// forget drops every window, as when the windows are removed from the API
+// the endpoint keeps them in. Replacing an endpoint process does not do
+// this: the next process holds the same windows.
+func (e *fakeEndpoint) forget() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.instance, e.windows, e.requests, e.secrets = e.instance+"-restarted", map[string]*httpsboot.WindowStatus{}, map[string]httpsboot.OpenRequest{}, map[string]string{}
+	e.windows, e.requests, e.secrets = map[string]*httpsboot.WindowStatus{}, map[string]httpsboot.OpenRequest{}, map[string]string{}
 }
 
-// reinstance gives the endpoint a new instance that still answers for its
-// windows, as a tampered or misbehaving endpoint might.
-func (e *fakeEndpoint) reinstance() {
+// replace makes every window another open under the same key, with another
+// boot secret, as a tampered or misbehaving endpoint might.
+func (e *fakeEndpoint) replace() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.instance += "-other"
-	for _, status := range e.windows {
-		status.Instance = e.instance
+	for key, status := range e.windows {
+		secret, err := httpsboot.NewSecret()
+		if err != nil {
+			panic(err)
+		}
+		e.secrets[key], status.BootSecretSHA256 = secret, httpsboot.SecretSHA256(secret)
 	}
 }
 
@@ -686,7 +777,7 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 				run.endpoint.onClose = func() { delete(run.endpoint.windows, run.bmc.key) }
 			}
 			if scenario == "replaced-at-close" {
-				run.endpoint.onClose = func() { run.endpoint.windows[run.bmc.key].Instance = "replacement" }
+				run.endpoint.onClose = func() { run.endpoint.windows[run.bmc.key].BootSecretSHA256 = httpsboot.SecretSHA256("replacement") }
 			}
 			if scenario == "bootstrap-secret" || scenario == "sealed-input" || scenario == "snapshot-seed" {
 				payloads := &countedPayloads{}
@@ -803,7 +894,7 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 			json.Unmarshal(entry.Payload, &arm)
 		}
 	}
-	if arm.URI != "https://192.0.2.152/boot/v1/b/[redacted]/ipxe.efi" || arm.BootSecretSHA256 != httpsboot.SecretSHA256(secret) || arm.Instance != "endpoint-a" {
+	if arm.URI != "https://192.0.2.152/boot/v1/b/[redacted]/ipxe.efi" || arm.BootSecretSHA256 != httpsboot.SecretSHA256(secret) {
 		t.Fatalf("the journaled arm %+v", arm)
 	}
 	if !httpsboot.ValidSecret(secret) || strings.Contains(string(journaled), secret) || strings.Contains(string(result.Evidence), secret) || strings.Contains(result.Message, secret) {
@@ -921,7 +1012,7 @@ func TestHTTPSInstallArmWithoutModeIsCleared(t *testing.T) {
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
 		"provider-installation", "no-uefi", "no-mode-unoffered", "two-disks", "root-not-a-certificate", "no-fetch-window",
-		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-draining", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected", "bootstrap-secret"} {
+		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected", "bootstrap-secret"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
 			windowed, enrollments := false, 0
@@ -989,11 +1080,6 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 			case "installs-off":
 				r.endpoint.openErr, windowed = installsOffError(t), true
 				r.bmc.lab.power, r.bmc.certificate = "On", false
-			case "endpoint-draining":
-				// The endpoint is being redeployed and opened nothing: the
-				// refusal is proven, never an unknown outcome.
-				r.endpoint.openErr, windowed = httpsboot.ErrDraining, true
-				r.bmc.lab.power, r.bmc.certificate = "On", false
 			case "endpoint-installer-digest":
 				r.endpoint.installer, windowed = "sha256:"+strings.Repeat("8", 64), true
 				r.bmc.lab.power, r.bmc.certificate = "On", false
@@ -1015,9 +1101,6 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 			}
 			result, _ := r.run(t)
 			if scenario == "bootstrap-secret" && (result.Reason != custody.ReasonInputMismatch || result.Message != "the bootstrap payload was not delivered") {
-				t.Fatalf("result = %+v", result)
-			}
-			if scenario == "endpoint-draining" && (result.Reason != custody.ReasonMediaWindowRefused || !strings.Contains(result.Message, "restarting") || !strings.Contains(result.Message, "nothing was sent to the server") || strings.Contains(result.Message, "unknown")) {
 				t.Fatalf("result = %+v", result)
 			}
 			patches, resets := r.bootRequests()
@@ -1150,7 +1233,7 @@ func TestHTTPSInstallLostWindowOpenIsObserved(t *testing.T) {
 }
 
 func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
-	for _, scenario := range []string{"installer-failed", "endpoint-restarted", "config-consumed", "off-before-written", "restore-taken-over", "restore-rejected",
+	for _, scenario := range []string{"installer-failed", "window-lost", "config-consumed", "off-before-written", "restore-taken-over", "restore-rejected",
 		"no-report", "wrong-uuid", "wrong-disk", "wrong-image", "bios", "other-source", "duplicate", "deadline"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -1165,9 +1248,9 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 					})
 				}
 				wantResets, wantMessage = []string{"On"}, "the installer failed before writing the disk: uuid-mismatch"
-			case "endpoint-restarted":
-				r.bmc.installer = func(l *installLab) { l.endpoint.restart() }
-				wantResets, wantMessage = []string{"On"}, "the boot endpoint restarted or lost the install window; the install's outcome is unknown"
+			case "window-lost":
+				r.bmc.installer = func(l *installLab) { l.endpoint.forget() }
+				wantResets, wantMessage = []string{"On"}, lostInstallWindow
 			case "config-consumed":
 				r.worker.Now = fastClock()
 				r.bmc.installer = func(l *installLab) {
@@ -1453,7 +1536,7 @@ func TestHTTPSInstallStoppedAfterTheRestoreIsUnknown(t *testing.T) {
 				t.Fatal("the first run did not stop after the restore with the server off")
 			}
 			if tc.endpointRestarts {
-				r.endpoint.restart()
+				r.endpoint.forget()
 			}
 			if tc.poweredOn {
 				r.bmc.lab.mu.Lock()
@@ -1672,7 +1755,7 @@ func TestHTTPSInstallLateRestartThatCannotTellIsUnknown(t *testing.T) {
 		fault   func(*installRun)
 		message string
 	}{
-		{name: "window lost and override armed", fault: func(r *installRun) { r.endpoint.restart() }, message: "has a boot override or HTTP boot URI pending"},
+		{name: "window lost and override armed", fault: func(r *installRun) { r.endpoint.forget() }, message: "has a boot override or HTTP boot URI pending"},
 		{name: "endpoint unreachable", fault: func(r *installRun) {
 			r.endpoint.mu.Lock()
 			r.endpoint.unreachable = true
@@ -1698,11 +1781,12 @@ func TestHTTPSInstallLateRestartThatCannotTellIsUnknown(t *testing.T) {
 	}
 }
 
-// TestHTTPSInstallResumeAfterEndpointRestartIsUnproven is a worker stopped
+// TestHTTPSInstallResumeAfterTheWindowIsLostIsUnproven is a worker stopped
 // after its window opened, then resumed in the same site process after the
-// boot endpoint restarted. The journal pins the endpoint instance, so the
-// resumed worker never re-opens, arms or powers on against the new one.
-func TestHTTPSInstallResumeAfterEndpointRestartIsUnproven(t *testing.T) {
+// boot endpoint lost the window. The journal pins the window's boot secret,
+// so the resumed worker never re-opens, arms or powers on against another
+// window.
+func TestHTTPSInstallResumeAfterTheWindowIsLostIsUnproven(t *testing.T) {
 	for _, stop := range []string{"after-window", "after-arm"} {
 		t.Run(stop, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -1721,9 +1805,9 @@ func TestHTTPSInstallResumeAfterEndpointRestartIsUnproven(t *testing.T) {
 				t.Fatal("a stopped worker stored a result")
 			}
 			r.endpoint.afterOpen, r.bmc.afterPatch = nil, nil
-			r.endpoint.restart()
+			r.endpoint.forget()
 			result, _ := r.run(t)
-			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || result.Message != "the boot endpoint restarted or lost the install window; the install's outcome is unknown" {
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || result.Message != lostInstallWindow {
 				t.Fatalf("%+v", result)
 			}
 			patches, resets := r.bootRequests()
@@ -2189,12 +2273,12 @@ func TestHTTPSInstallResumedWindowReadErrorUndoes(t *testing.T) {
 
 // TestHTTPSInstallChecksTheWindowBeforeTheDiskPowerOn tampers with the
 // window after the installer finished: a closed report window, or an
-// endpoint instance that changed but still answers for the window, stops the
+// endpoint that answers with another open under the window's key, stops the
 // disk power on.
 func TestHTTPSInstallChecksTheWindowBeforeTheDiskPowerOn(t *testing.T) {
 	for scenario, want := range map[string]string{
 		"report-window-ended": "the install window's report window ended before disk-power-on; it was not sent",
-		"instance-changed":    "the boot endpoint restarted or lost the install window; the install's outcome is unknown",
+		"window-replaced":     lostInstallWindow,
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -2203,8 +2287,8 @@ func TestHTTPSInstallChecksTheWindowBeforeTheDiskPowerOn(t *testing.T) {
 				if enabled != "Disabled" {
 					return
 				}
-				if scenario == "instance-changed" {
-					go r.endpoint.reinstance()
+				if scenario == "window-replaced" {
+					go r.endpoint.replace()
 					return
 				}
 				go r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.ReportOpen = false })
@@ -2215,6 +2299,73 @@ func TestHTTPSInstallChecksTheWindowBeforeTheDiskPowerOn(t *testing.T) {
 			}
 			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On"}) {
 				t.Fatalf("resets %v", resets)
+			}
+		})
+	}
+}
+
+// lostInstallWindow is what an install fails with when the endpoint holds no
+// window, or another open, under the install's key.
+const lostInstallWindow = "the boot endpoint no longer holds the install window this operation opened; the install's outcome is unknown"
+
+// An endpoint process that is being replaced answers that it is unavailable
+// for a moment. The worker asks again: the open, and the read before each
+// effect on the server, wait for the endpoint and the install goes on. It
+// is never read as a window that is gone.
+func TestHTTPSInstallOutlivesAnEndpointThatIsBeingReplaced(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.EndpointWait, r.worker.EndpointRetry = 5*time.Second, time.Millisecond
+	r.endpoint.unavailable, r.endpoint.unavailableOpens = 2, 3
+	// Once the window is open, the read before the arm finds the endpoint
+	// unavailable again.
+	var once sync.Once
+	r.endpoint.afterOpen = func() {
+		once.Do(func() {
+			r.endpoint.mu.Lock()
+			r.endpoint.unavailable = 2
+			r.endpoint.mu.Unlock()
+		})
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("an install across an endpoint that was unavailable for a moment: %+v", result)
+	}
+	if opens, _ := r.endpoint.counts(); opens != 4 {
+		t.Fatalf("%d opens, want the three the endpoint could not answer and the one it did", opens)
+	}
+}
+
+// An endpoint that stays unavailable is not a window that is gone. An open
+// it never answered is unproven and sends nothing to the server; a read it
+// never answered stops the effect it guards without calling the window lost.
+func TestHTTPSInstallAnUnavailableEndpointIsNotAMissingWindow(t *testing.T) {
+	for scenario, want := range map[string]string{
+		"before-anything": "the boot endpoint is unreachable or failed TLS verification",
+		"at-the-open":     "the install window was requested and its outcome is unknown",
+		"before-the-arm":  "the boot endpoint could not be read before " + stepInstallArm + "; it was not sent",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.EndpointWait, r.worker.EndpointRetry = 30*time.Millisecond, time.Millisecond
+			unavailable := func() {
+				r.endpoint.mu.Lock()
+				r.endpoint.unavailable = 1 << 30
+				r.endpoint.mu.Unlock()
+			}
+			switch scenario {
+			case "before-anything":
+				unavailable()
+			case "at-the-open":
+				r.endpoint.unavailableOpens = 1 << 30
+			default:
+				r.endpoint.afterOpen = unavailable
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, want) || strings.Contains(result.Message, "no longer holds") {
+				t.Fatalf("%+v", result)
+			}
+			if _, resets := r.bootRequests(); len(resets) != 0 {
+				t.Fatalf("the server was powered against an endpoint that could not answer: %v", resets)
 			}
 		})
 	}

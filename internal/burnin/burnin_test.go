@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -170,6 +171,9 @@ type harness struct {
 	// endpoint's place.
 	answer func(path string, body []byte) int
 	posts  []posted
+	// cutConfigs is how many more answers to a config fetch are cut part
+	// way, after the endpoint served them. configs counts those fetches.
+	cutConfigs, configs int
 }
 
 type statusRecorder struct {
@@ -225,7 +229,7 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 	h := &harness{t: t, clock: newClock(), done: make(chan struct{})}
 	loader := []byte("loader")
 	server, err := httpsboot.NewServer(loader, "sha256:"+sum(loader), h.clock.Now, nil, httpsboot.WithInstalls(httpsboot.InstallOptions{
-		BootAddress: netip.MustParseAddr(endpointIP), RootPEM: rootPEM, Installer: installer, BurnIn: image, MaxWindows: httpsboot.DefaultMaxWindows}))
+		BootAddress: netip.MustParseAddr(endpointIP), RootPEM: rootPEM, Installer: installer, BurnIn: image, MaxWindows: httpsboot.DefaultMaxWindows, Store: httpsboot.NewMemoryWindowStore()}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +238,28 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 	}
 	boot := server.BootHandler()
 	listener := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+httpsboot.WindowConfig) {
+			h.mu.Lock()
+			h.configs++
+			cut := h.cutConfigs > 0
+			if cut {
+				h.cutConfigs--
+			}
+			h.mu.Unlock()
+			if cut {
+				// The endpoint serves the config, and the connection ends
+				// before the whole answer is out.
+				served := httptest.NewRecorder()
+				boot.ServeHTTP(served, r)
+				if served.Code != http.StatusOK {
+					t.Errorf("the config that was to be cut was answered %d", served.Code)
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(served.Body.Len()))
+				w.Write(served.Body.Bytes()[:served.Body.Len()/2])
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}
+		}
 		if r.Method != http.MethodPost {
 			boot.ServeHTTP(w, r)
 			return
@@ -297,7 +323,7 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 	}
 	get(httpsboot.BootSecretPath(window.BootSecret))
 	script := get(httpsboot.NextPath(bootMAC))
-	h.cmdline = regexp.MustCompile(`(?m)^kernel --timeout \d+ \S+ (.*)$`).FindStringSubmatch(script)[1]
+	h.cmdline = regexp.MustCompile(`(?m)^kernel --timeout \d+ \S+ (.*) && goto kernel_loaded \|\|$`).FindStringSubmatch(script)[1]
 
 	h.sys = &recordingFS{FS: fstest.MapFS{
 		"sys/class/dmi/id/product_uuid": {Data: []byte(strings.ToUpper(testUUID) + "\n")},
@@ -468,6 +494,29 @@ func TestRunPassesAndPowersOff(t *testing.T) {
 		if !slices.Contains(allowed, name) {
 			t.Errorf("the workload opened %s", name)
 		}
+	}
+}
+
+// A config whose answer is cut on the way was served: the endpoint marked it
+// taken. The image fetches it again and is served it, as it has posted no
+// status yet, and the run goes on.
+func TestAConfigWhoseAnswerWasCutIsFetchedAgain(t *testing.T) {
+	h := newHarness(t, 60)
+	h.cutConfigs = 1
+	if err := h.run(); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	configs := h.configs
+	h.mu.Unlock()
+	if configs != 2 {
+		t.Fatalf("the config was fetched %d times, want the cut answer and one more", configs)
+	}
+	if reports := h.reports(); len(reports) != 1 || reports[0].code != http.StatusOK {
+		t.Fatalf("reports: %+v", reports)
+	}
+	if _, err := h.status().VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: time.Minute, MinCPUs: 2, MinTestedBytes: 4 << 20}); err != nil {
+		t.Fatal(err)
 	}
 }
 

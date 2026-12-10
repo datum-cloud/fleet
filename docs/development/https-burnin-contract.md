@@ -24,7 +24,9 @@ in [No source address lists](https-install-contract.md#no-source-address-lists):
 - The first `GET` of that loader URL is the only request that pins the window
   to a source. Every other route answers that source alone, and answers
   everyone else exactly as it answers an unknown path.
-- `config.json` is served once and answers `410` afterwards.
+- `config.json` is served to the capability's holder at the pinned source,
+  again until the image posts its first status, and answers `410` from
+  then on.
 - The report is matched by the SHA-256 of its token and accepted once.
 - The fetch may last 20 minutes and the report window 60, from the open.
 - Burn-in and install windows share `-max-windows`, and a Device or a MAC is
@@ -88,11 +90,19 @@ Refusals, each before any window exists:
 | Answer | `Fleet-Refusal` header | Client error | Meaning |
 |---|---|---|---|
 | `501` | `no-burnin-image` | `ErrBurnInOff` | The endpoint serves no burn-in image |
-| `409` | `other-burnin-image` | `ErrBurnInImage` | The endpoint serves another burn-in image than `imageDigest` |
-| `409` | `other-installer` | `ErrInstallerImage` | An install window only: the endpoint serves another installer than `installerDigest` |
+| `503` | `other-burnin-image` | `ErrEndpointUnavailable` and `ErrBurnInImage` | This endpoint process serves another burn-in image than `imageDigest`. Another process may serve it |
+| `503` | `other-installer` | `ErrEndpointUnavailable` and `ErrInstallerImage` | An install window only: this endpoint process serves another installer than `installerDigest`. Another process may serve it |
 | `409` | none | `ErrWindowConflict` | The key, the Device or a MAC is taken, or the endpoint has no room |
 | `400` | none | `ErrWindowInvalid` | The request does not validate, trusts another root, or its report window is too short for its duration |
 | `501` | none | `ErrInstallsOff` | The endpoint serves no windows at all |
+
+The two `503` answers close the connection, so the worker's next try can
+reach another process. During a rollout from one image to the next one
+process has each. The worker sends the open again for its usual 45 seconds,
+and when every answer in that time names the image it reads the refusal as
+final: no process serves the image. A window this request already opened is
+looked up first, by its key and the request's digest, and answered by any
+process whatever image it serves.
 
 An endpoint from before burn-in windows decodes requests strictly, so it
 answers a burn-in request `400`.
@@ -104,10 +114,19 @@ with the same two command line keys the installer reads:
 
 ```
 #!ipxe
-kernel --timeout 120000 https://<boot address>/boot/v1/w/<capability>/vmlinuz initrd=burnin.cpio.gz fleet.config=https://<boot address>/boot/v1/w/<capability>/config.json fleet.mac=<mac> console=tty0 quiet loglevel=3
-initrd --timeout 900000 https://<boot address>/boot/v1/w/<capability>/burnin.cpio.gz
+kernel --timeout 120000 https://<boot address>/boot/v1/w/<capability>/vmlinuz initrd=burnin.cpio.gz fleet.config=https://<boot address>/boot/v1/w/<capability>/config.json fleet.mac=<mac> console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+exit 1
+:kernel_loaded
+initrd --timeout 900000 https://<boot address>/boot/v1/w/<capability>/burnin.cpio.gz && goto initrd_loaded ||
+exit 1
+:initrd_loaded
 boot
 ```
+
+Each fetch line is written out six times with a pause of 2, 4, 8, 8 and 8
+seconds between them, left out above. A fetch that fails is tried again, so
+a boot survives an endpoint process that answers `503` or is being
+replaced, and the script ends with an error after the last attempt.
 
 | Route | Method | Answer |
 |---|---|---|
@@ -115,7 +134,7 @@ boot
 | `/boot/v1/next/<mac>` | `GET` | The script above |
 | `/boot/v1/w/<capability>/vmlinuz` | `GET` | The burn-in kernel |
 | `/boot/v1/w/<capability>/burnin.cpio.gz` | `GET` | The burn-in initrd |
-| `/boot/v1/w/<capability>/config.json` | `GET` | The `BurnInConfig` with `status.url` set, once; then `410` |
+| `/boot/v1/w/<capability>/config.json` | `GET` | The `BurnInConfig` with `status.url` set, until the image's first status; then `410` |
 | `/boot/v1/w/<capability>/status` | `POST` | Takes a status |
 | `/boot/v1/report/<window key>` | `POST` | Takes the verdict |
 
@@ -216,7 +235,6 @@ neither, so it reads as it did before.
 
 ```json
 {
-  "instance": "<changes on every endpoint start>",
   "operation": "<custody operation key>",
   "fence": 3,
   "bootSecretSHA256": "<64 hex characters>",
@@ -296,8 +314,8 @@ did. Otherwise it checks: one report and `duplicates` is 0; `from` equals
 `source`; `report.systemUUID` is the admitted one; `runStartedAt` is set;
 `reportReceivedAt` − `runStartedAt` is at least the duration; and, for a
 pass, `cpus` and `testedBytes` reach the floors. The worker also requires
-`instance` to be the one the window was opened on and `lastStatusAt` to be
-fresh.
+`bootSecretSHA256` to be that of the window it opened and `lastStatusAt` to
+be fresh.
 
 A run that hangs sends no heartbeat and no report. That is an unknown
 outcome, never a failed one and never a pass. So is a worker thread that
@@ -321,7 +339,8 @@ unknown, not failed. The same holds for any fault that kills a thread.
 ## What a pass proves
 
 A pass proves that the source the window is pinned to fetched this window's
-single-use config, held the report token, kept reporting for at least the
+config, which is served to that source alone, held the report token, kept
+reporting for at least the
 duration by the endpoint's clock, and reported the admitted system UUID with
 every block read back as written. The boot path proves the rest: firmware
 verified the endpoint under the enrolled boot root, and the loader and the

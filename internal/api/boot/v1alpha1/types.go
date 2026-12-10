@@ -125,8 +125,9 @@ type BootWindowStatus struct {
 	// It is unset until the first fetch of the window's loader pins it.
 	Source string `json:"source,omitempty"`
 	Served Served `json:"served,omitzero"`
-	// ConfigTaken is set when the window's config was handed out. It is
-	// handed out once.
+	// ConfigTaken is set when the window's config was handed out to the
+	// source the window is pinned to. That source is served it again until
+	// the installer or the burn-in image posts its first status.
 	ConfigTaken bool `json:"configTaken,omitempty"`
 	// Installer is nil until the installer posts its first status.
 	Installer *InstallerStatus `json:"installer,omitempty"`

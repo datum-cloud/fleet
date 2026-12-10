@@ -1,0 +1,420 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+// front stands where a load balancer does: it hands each new connection to
+// one replica and copies bytes both ways. It ends no TLS session.
+type front struct {
+	listener net.Listener
+	// pick orders the replicas for the nth connection, counted from zero;
+	// the connection goes to the first that accepts it.
+	pick        func(n int) []string
+	connections atomic.Int32
+}
+
+func newFront(t *testing.T, pick func(n int) []string) *front {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &front{listener: listener, pick: pick}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go f.carry(client, pick(int(f.connections.Add(1))-1))
+		}
+	}()
+	return f
+}
+
+func (f *front) carry(client net.Conn, replicas []string) {
+	defer client.Close()
+	for _, address := range replicas {
+		replica, err := net.DialTimeout("tcp", address, time.Second)
+		if err != nil {
+			continue
+		}
+		defer replica.Close()
+		done := make(chan struct{}, 2)
+		go func() { io.Copy(replica, client); done <- struct{}{} }()
+		go func() { io.Copy(client, replica); done <- struct{}{} }()
+		<-done
+		return
+	}
+}
+
+func (f *front) address() string { return f.listener.Addr().String() }
+
+// server is a client that asks as a booting server does: through the front,
+// for the endpoint's address, on a new connection each time.
+func (f *front) server(t *testing.T, s *site) *http.Client {
+	t.Helper()
+	root, err := os.ReadFile(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err := httpsboot.RootPool(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, f.address())
+	}
+	return &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: dial, DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: rolloutAddress}}}
+}
+
+// openAcrossImages opens windows while one replica serves the old installer
+// and another the new one, as during a rollout that changes the installer.
+func openAcrossImages(t *testing.T, s *site) {
+	ctx := context.Background()
+	namespace := s.namespace(t)
+	old, replacement := s.start(t, "old", namespace, s.installer, nil), s.start(t, "new", namespace, s.another, nil)
+	wait(t, "both replicas to be ready", func() bool { return old.ready() && replacement.ready() })
+
+	// The repeat of an open reaches the replica with the other image, and is
+	// answered with the window the open made.
+	const operation = "deviceinstallation.server-example-install-fghij.7"
+	key, request := httpsboot.WindowKey(operation), s.request(operation, rolloutMAC)
+	opened, err := old.worker.OpenWindow(ctx, key, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the new replica to see the window", func() bool {
+		_, found, err := replacement.worker.Window(ctx, key)
+		return err == nil && found
+	})
+	again, err := replacement.worker.OpenWindow(ctx, key, request)
+	if err != nil || again.BootSecret != opened.BootSecret || again.BootSecretSHA256 != opened.BootSecretSHA256 {
+		t.Fatalf("the repeat of the open at the replica with another image: %v", err)
+	}
+	// Another request under the same key is still a conflict, wherever it
+	// arrives.
+	other := request
+	other.Fence++
+	for name, r := range map[string]*replica{"old": old, "new": replacement} {
+		if _, err := r.worker.OpenWindow(ctx, key, other); !errors.Is(err, httpsboot.ErrWindowConflict) || errors.Is(err, httpsboot.ErrEndpointUnavailable) {
+			t.Fatalf("another open under a taken key at the %s replica: %v", name, err)
+		}
+	}
+
+	// A new open reaches the replica with the other image first. It answers
+	// that it cannot open the window and that another replica may, and
+	// closes the connection, so the worker's next try is balanced again and
+	// lands on the replica with the image.
+	balancer := newFront(t, func(n int) []string {
+		if n%2 == 0 {
+			return []string{replacement.evidence}
+		}
+		return []string{old.evidence}
+	})
+	root, err := os.ReadFile(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := httpsboot.NewEvidenceClient("https://"+balancer.address(), netip.MustParseAddr(rolloutAddress), root, s.token, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const second = "deviceinstallation.server-example-install-klmno.7"
+	secondKey, secondRequest := httpsboot.WindowKey(second), s.request(second, "02:00:00:00:00:02")
+	secondRequest.Device = "default/server-example-two"
+	if _, err := worker.OpenWindow(ctx, secondKey, secondRequest); !errors.Is(err, httpsboot.ErrEndpointUnavailable) || !errors.Is(err, httpsboot.ErrInstallerImage) {
+		t.Fatalf("a new open at the replica with another image: %v, want one to send again that names the image", err)
+	}
+	if _, found, err := old.worker.Window(ctx, secondKey); err != nil || found {
+		t.Fatalf("the refused open left a window: %v %v", found, err)
+	}
+	landed, err := worker.OpenWindow(ctx, secondKey, secondRequest)
+	if err != nil || !httpsboot.ValidSecret(landed.BootSecret) {
+		t.Fatalf("the open sent again: %v", err)
+	}
+	if object := s.window(t, namespace, secondKey); object.Spec.ImageDigest != s.installerDigest {
+		t.Fatalf("the window names the image %q", object.Spec.ImageDigest)
+	}
+}
+
+// stoppingServes tells a replica to stop. Until its shutdown delay has
+// passed it reads as unready, still accepts connections and still answers
+// for a window, as whatever routes to it may still send it requests.
+func stoppingServes(t *testing.T, s *site) {
+	ctx := context.Background()
+	namespace := s.namespace(t)
+	const delay = 3 * time.Second
+	r := s.start(t, "stopping", namespace, s.installer, nil, "-shutdown-delay="+delay.String())
+	wait(t, "the replica to be ready", r.ready)
+	const operation = "deviceinstallation.server-example-install-uvwxy.7"
+	key := httpsboot.WindowKey(operation)
+	opened, err := r.worker.OpenWindow(ctx, key, s.request(operation, rolloutMAC))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	told := time.Now()
+	r.stopped = true
+	r.cancel()
+	wait(t, "the stopping replica to read as unready", func() bool { return !r.ready() })
+	if !r.live() {
+		t.Fatal("the stopping replica reads as not live, which would have it killed")
+	}
+	// Each request is on a new connection, so the listeners still accept.
+	if got := r.settled("the loader from a stopping replica", http.MethodGet, httpsboot.BootSecretPath(opened.BootSecret), nil, http.StatusOK); string(got) != "synthetic loader" {
+		t.Fatalf("the loader's bytes: %q", got)
+	}
+	script := r.settled("the next script from a stopping replica", http.MethodGet, httpsboot.NextPath(rolloutMAC), nil, http.StatusOK)
+	if scriptCapability.FindSubmatch(script) == nil {
+		t.Fatalf("the next script names no capability: %q", script)
+	}
+	fresh, err := httpsboot.NewEvidenceClient("https://"+r.evidence, netip.MustParseAddr(rolloutAddress), mustRead(t, s.root), s.token, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := retried(t, "the worker's read at a stopping replica", func() (httpsboot.WindowStatus, error) {
+		status, found, err := fresh.Window(ctx, key)
+		if err == nil && !found {
+			err = errors.New("the stopping replica answered that there is no window")
+		}
+		return status, err
+	})
+	if !status.Served.Loader || !status.Served.Script {
+		t.Fatalf("the window a stopping replica served: %+v", status)
+	}
+	if r.ready() {
+		t.Fatal("the stopping replica turned ready again")
+	}
+	if served := time.Since(told); served >= delay {
+		t.Fatalf("the requests took %s, so they do not show the replica served inside its %s delay", served, delay)
+	}
+	select {
+	case err := <-r.done:
+		if err != nil {
+			t.Fatalf("the replica stopped with %v\n%s", err, r.out.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the replica did not stop\n%s", r.out.String())
+	}
+	if stopped := time.Since(told); stopped < delay {
+		t.Fatalf("the replica stopped %s after it was told to, before its %s delay", stopped, delay)
+	}
+	if connection, err := net.DialTimeout("tcp", r.boot, time.Second); err == nil {
+		connection.Close()
+		t.Fatal("the stopped replica still listens")
+	}
+	if strings.Contains(r.out.String(), `"event":"requests-cut"`) {
+		t.Fatalf("the replica cut a request:\n%s", r.out.String())
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// largeImage writes an installer image whose kernel is too large for the
+// connection's buffers to hold, so a download of it can be cut part way.
+func (s *site) largeImage(t *testing.T, name string) (dir, digest string, kernel []byte) {
+	t.Helper()
+	dir = filepath.Join(s.dir, name)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kernel = bytes.Repeat([]byte("synthetic kernel "), 2<<20)
+	sums := hexSum(string(kernel)) + "  " + httpsboot.InstallerKernelFile + "\n" + hexSum("initrd "+name) + "  " + httpsboot.InstallerInitrdFile + "\n"
+	for file, content := range map[string][]byte{httpsboot.InstallerKernelFile: kernel, httpsboot.InstallerInitrdFile: []byte("initrd " + name), httpsboot.InstallerSumsFile: []byte(sums)} {
+		if err := os.WriteFile(filepath.Join(dir, file), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir, "sha256:" + hexSum(sums), kernel
+}
+
+// runScript runs the script the endpoint rendered the way the loader does,
+// as far as the script uses it: a fetch that succeeds goes to its label,
+// one that fails falls through to the next line, a sleep waits and an exit
+// ends the script with an error. A second of the script's is ten
+// milliseconds here. fetch downloads one URL; the nth call for a file is
+// numbered from one. It returns the files the script loaded, in order.
+func runScript(t *testing.T, script []byte, fetch func(file, url string, attempt int) ([]byte, error)) (map[string][]byte, error) {
+	t.Helper()
+	var lines []string
+	scanner := bufio.NewScanner(bytes.NewReader(script))
+	for scanner.Scan() {
+		lines = append(lines, strings.TrimSpace(scanner.Text()))
+	}
+	if len(lines) == 0 || lines[0] != "#!ipxe" {
+		t.Fatalf("not a script: %q", script)
+	}
+	loaded, attempts := map[string][]byte{}, map[string]int{}
+	for at := 1; at < len(lines); at++ {
+		line := lines[at]
+		fields := strings.Fields(line)
+		switch {
+		case line == "boot":
+			return loaded, nil
+		case line == "exit 1":
+			return loaded, errors.New("the script gave up")
+		case strings.HasPrefix(line, ":"):
+		case len(fields) == 3 && fields[0] == "sleep" && fields[2] == "||":
+			seconds, err := strconv.Atoi(fields[1])
+			if err != nil {
+				t.Fatalf("line %d: %q", at+1, line)
+			}
+			time.Sleep(time.Duration(seconds) * 10 * time.Millisecond)
+		case len(fields) > 5 && (fields[0] == "kernel" || fields[0] == "initrd") && fields[1] == "--timeout" && fields[len(fields)-1] == "||" && fields[len(fields)-3] == "goto" && fields[len(fields)-4] == "&&":
+			url, label := fields[3], ":"+fields[len(fields)-2]
+			attempts[fields[0]]++
+			data, err := fetch(fields[0], url, attempts[fields[0]])
+			if err != nil {
+				t.Logf("%s attempt %d: %v", fields[0], attempts[fields[0]], err)
+				continue
+			}
+			loaded[fields[0]] = data
+			for at < len(lines) && lines[at] != label {
+				at++
+			}
+			if at == len(lines) {
+				t.Fatalf("the script has no label %s", label)
+			}
+		default:
+			t.Fatalf("line %d is not one this test runs: %q", at+1, line)
+		}
+	}
+	return loaded, errors.New("the script ended without booting")
+}
+
+// cutDownload stops the replica that is serving the kernel, with a shutdown
+// timeout the download outlasts, so the replica cuts it. The script the
+// endpoint rendered fetches the kernel again; the load balancer sends that
+// fetch to the other replica, and the install finishes there.
+func cutDownload(t *testing.T, s *site) {
+	ctx := context.Background()
+	namespace := s.namespace(t)
+	image, digest, kernel := s.largeImage(t, fmt.Sprintf("large-%d", s.next.Add(1)))
+	first := s.start(t, "first", namespace, image, nil, "-shutdown-delay=100ms", "-shutdown-timeout=500ms")
+	second := s.start(t, "second", namespace, image, nil)
+	wait(t, "both replicas to be ready", func() bool { return first.ready() && second.ready() })
+	// The load balancer prefers the first replica for as long as it accepts.
+	balancer := newFront(t, func(int) []string { return []string{first.boot, second.boot} })
+	server := balancer.server(t, s)
+
+	const operation = "deviceinstallation.server-example-install-zabcd.7"
+	key, request := httpsboot.WindowKey(operation), s.request(operation, rolloutMAC)
+	request.InstallerDigest = digest
+	opened, err := first.worker.OpenWindow(ctx, key, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := first.settled("the loader", http.MethodGet, httpsboot.BootSecretPath(opened.BootSecret), nil, http.StatusOK); string(got) != "synthetic loader" {
+		t.Fatalf("the loader's bytes: %q", got)
+	}
+	script := first.settled("the next script", http.MethodGet, httpsboot.NextPath(rolloutMAC), nil, http.StatusOK)
+	match := scriptCapability.FindSubmatch(script)
+	if match == nil {
+		t.Fatalf("the next script names no capability: %q", script)
+	}
+	capability := string(match[1])
+
+	kernelAttempts := 0
+	loaded, err := runScript(t, script, func(file, url string, attempt int) ([]byte, error) {
+		response, err := server.Get(url)
+		if err != nil {
+			return nil, err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("answered %d", response.StatusCode)
+		}
+		if file != "kernel" {
+			return io.ReadAll(response.Body)
+		}
+		kernelAttempts = attempt
+		if attempt > 1 {
+			return io.ReadAll(response.Body)
+		}
+		// The first megabyte arrives, and the replica is told to stop while
+		// the rest is still being sent. Nothing more is read until it has
+		// stopped, so the download cannot finish inside its timeout.
+		head := make([]byte, 1<<20)
+		if _, err := io.ReadFull(response.Body, head); err != nil {
+			return nil, fmt.Errorf("the first megabyte: %w", err)
+		}
+		first.stopped = true
+		first.cancel()
+		select {
+		case err := <-first.done:
+			if err != nil {
+				t.Errorf("the first replica stopped with %v", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("the first replica did not stop\n%s", first.out.String())
+		}
+		rest, err := io.ReadAll(response.Body)
+		if err == nil && len(head)+len(rest) == len(kernel) {
+			t.Fatal("the download finished although its replica stopped: the test did not cut it")
+		}
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	})
+	if err != nil {
+		t.Fatalf("the script did not boot: %v\n%s", err, script)
+	}
+	if !strings.Contains(first.out.String(), `"event":"requests-cut"`) {
+		t.Fatalf("the first replica cut no request:\n%s", first.out.String())
+	}
+	if kernelAttempts != 2 || !bytes.Equal(loaded["kernel"], kernel) || string(loaded["initrd"]) != "initrd "+filepath.Base(image) {
+		t.Fatalf("the script fetched the kernel %d times and loaded %d kernel bytes and the initrd %q", kernelAttempts, len(loaded["kernel"]), loaded["initrd"])
+	}
+
+	// The install finishes on the replica that is left.
+	config := second.settled("the config", http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), nil, http.StatusOK)
+	if !bytes.Contains(config, []byte(request.Config.Report.Token)) {
+		t.Fatal("the served config does not carry the report token")
+	}
+	for _, state := range []string{`{"state":"started"}`, `{"state":"written"}`} {
+		second.settled("the installer status "+state, http.MethodPost, httpsboot.WindowPath(capability, httpsboot.WindowStatusFile), []byte(state), http.StatusNoContent)
+	}
+	owner := httpsboot.DiskBootConfirmation{Operation: operation, Fence: request.Fence, BootSecretSHA256: opened.BootSecretSHA256}
+	retried(t, "the disk boot confirmation", func() (struct{}, error) { return struct{}{}, second.worker.ConfirmDiskBoot(ctx, key, owner) })
+	report, err := json.Marshal(httpsboot.InstallReport{Token: request.Config.Report.Token, SystemUUID: request.Config.SystemUUID, RootDiskSerial: request.Config.TargetDisk.Serial,
+		ImageDigest: request.Config.Image.Digest, BootMode: httpsboot.BootModeUEFI, BootID: "0b5a6c1e-2f3d-4e5f-8a9b-0c1d2e3f4a5b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.settled("the report", http.MethodPost, httpsboot.ReportPath(key), report, http.StatusOK)
+	retried(t, "the close", func() (struct{}, error) { return struct{}{}, second.worker.CloseOwnedWindow(ctx, key, owner) })
+	object := s.window(t, namespace, key)
+	if status := object.Status; !status.Served.Vmlinuz || !status.Served.Initrd || !status.Served.Config || status.Report == nil || !status.Closed || status.Rejected != 0 {
+		t.Fatalf("the window after the install: %+v", status)
+	}
+}

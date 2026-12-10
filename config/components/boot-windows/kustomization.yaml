@@ -1,21 +1,25 @@
 # The boot endpoint's window store (#506): the BootWindow kind, the
-# endpoint's ServiceAccount, its access to the namespace that holds the
-# windows and their Secrets, and the policy that makes the endpoint the
-# kind's only writer. Opt in: no root includes it, and the endpoint does not
-# use the store yet. It does not change the endpoint's Deployment, which
-# still mounts no token. See
+# endpoint's ServiceAccount, the namespace that holds the windows and their
+# Secrets, the endpoint's access to it, and the policy that makes the
+# endpoint the kind's only writer. The endpoint root, config/boot-https,
+# includes it: the endpoint keeps every window here. See
 # docs/operations/https-install.md#boot-windows-in-the-api.
 #
 # The component names two namespaces: fleet-boot-https, where the
-# ServiceAccount lives, and fleet-boot-windows, where its Role does. An
-# overlay must not set one namespace for the whole component: that would put
-# the windows' Secrets beside the endpoint's own. The admission policy names
-# the ServiceAccount's namespace literally, in the username it compares.
-# Kustomize does not rewrite it, so an overlay that moves the ServiceAccount
-# must patch the policy's expression too, or the endpoint is refused.
+# ServiceAccount lives, and fleet-boot-windows, where its Role does. It
+# ships the second and not the first: the environment already owns the
+# endpoint's namespace, and the window namespace exists only for this
+# store. An overlay must not set one namespace for the whole component:
+# that would put the windows' Secrets beside the endpoint's own. The
+# admission policy names the ServiceAccount's namespace literally, in the
+# username it compares. Kustomize does not rewrite it, so an overlay that
+# moves the ServiceAccount must patch the policy's expression too, or the
+# endpoint is refused. An overlay that renames the window namespace must
+# also set the endpoint's FLEET_BOOT_WINDOWS_NAMESPACE.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
   - crd.yaml
+  - namespace.yaml
   - rbac.yaml
   - policy.yaml

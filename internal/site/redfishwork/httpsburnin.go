@@ -432,7 +432,7 @@ func (k HTTPSBurnIn) windowLookup() time.Duration {
 func (k HTTPSBurnIn) lookup(ctx context.Context, core HTTPSInstall, plan burnInPlan, recovering bool) (httpsboot.WindowStatus, bool, error) {
 	until := time.Now().Add(k.windowLookup())
 	for {
-		status, found, err := core.Endpoint.Window(ctx, plan.boot.key)
+		status, found, err := core.endpoint().Window(ctx, plan.boot.key)
 		if err == nil || !recovering || !time.Now().Before(until) {
 			return status, found, err
 		}
@@ -465,8 +465,6 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 			return "the boot endpoint refused the site's token for the burn-in window"
 		case errors.Is(err, httpsboot.ErrWindowInvalid):
 			return "the boot endpoint found the burn-in window request invalid; an endpoint from before burn-in windows answers so"
-		case errors.Is(err, httpsboot.ErrDraining):
-			return drainingRefusal
 		case errors.Is(err, httpsboot.ErrInstallsOff):
 			return "the boot endpoint serves no windows"
 		}
@@ -596,8 +594,8 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 
 // awaitVerdict waits for the image's one verdict and proves it: one report,
 // from the source the window is pinned to, for the admitted server, no
-// sooner after the workload began than the plan's duration, on the endpoint
-// instance the window was opened on, after that source fetched every file
+// sooner after the workload began than the plan's duration, in the window
+// this operation opened, after that source fetched every file
 // of the boot. Anything else is an unknown outcome, never a failed burn-in:
 // a lost window, a report window that ends, an image whose last status is
 // stale, or a server that powers off without a verdict.

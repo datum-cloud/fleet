@@ -9,7 +9,7 @@ The endpoint serves the HTTPS boot diagnostic, and when it holds an
 installer, install windows. The site worker opens a window for one operation. The
 endpoint then serves one server, at the source address that fetched the
 window's secret-bearing loader URL, its install script,
-the installer and a single-use config. It takes back the installer's status
+the installer and a config. It takes back the installer's status
 and the installed OS's first-boot report, and the worker reads both. The
 frozen types and routes are in `install_contract.go`; this page records how
 the endpoint behaves around them.
@@ -46,8 +46,8 @@ Expect the process to stay well under 64 MiB. Reading the files fills the
 page cache, which the kernel charges to the container but reclaims under
 pressure.
 
-A window holds its config, bootstrap data included, in memory until the
-config is served, the fetch window ends or the window closes. A config with
+A window holds its config, bootstrap data included, until the installer
+posts its first status, the fetch window ends or the window closes. A config with
 bootstrap data is at most 192 KiB, so the configs held at once are at most
 `-max-windows` times 192 KiB: 768 KiB at the default of 4, 12 MiB at the
 limit of 64. Ended windows kept for the worker hold no config. An open
@@ -84,20 +84,30 @@ no window.
 
 ## Restarts
 
-Windows live in memory and a restart loses them. `WindowStatus.Instance` is
-16 random bytes chosen at start. The worker must pin the instance its first
-open returned and treat any other instance as a lost window. An identical
-open sent to a restarted endpoint creates a new window that serves the same
-config, report token included, again.
+The routes read and write windows through a `WindowStore`. The endpoint
+binary uses the store in `apistore`, which keeps each window as an object in
+the cluster's API, so a window outlives the process that opened it and any
+process serves it. The store in memory is for tests. A window status names
+no process. The worker pins the digest of the boot secret its open returned
+and treats a window with another digest, or no window, as a lost window. An
+endpoint that cannot be sure answers 503, which the client returns as
+`ErrEndpointUnavailable`: never as a window that is not there.
 
-## The config is used up on its first transfer
+## The config goes to one holder
 
-`config.json` is consumed when its transfer starts. If that transfer fails
-partway, the installer has no config and no status URL, and a retry answers
-410. The worker then sees no status, fails the install when the fetch
-window ends, and recovery is a new `DeviceInstallation`. `served.config`
-means the config was written to the socket, not that the installer
-received it.
+`config.json` is marked taken when its transfer starts. It is served only
+to a request that presents the capability from the address the window is
+pinned to, and that holder is served it again until the installer posts its
+first status. So a transfer that fails partway, or a take whose write to the
+store lost its answer, costs the installer one more fetch: it retries and
+gets the same config. Once a status is posted the config answers 410 and
+its plaintext is dropped. `served.config` means the config was written to
+the socket, not that the installer received it.
+
+A take whose write fails in a way that does not say whether it landed is
+decided again from a read made after the failure. The config is then
+served if the window shows it taken and the installer has not begun, and
+answered 503 if that read fails too.
 
 ## Installer status
 

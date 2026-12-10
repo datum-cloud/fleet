@@ -96,20 +96,42 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 	}
 }
 
-// fetchConfig reads the window's single-use config.json. It retries only
-// when no response arrived, since a served config answers 410 afterwards.
-// The config's status URL must be on the same endpoint and capability as
-// the config URL.
+// fetchConfig reads the window's config.json. It retries when no response
+// arrived, when the response was cut before its body ended, and when the
+// endpoint answered 408, 429 or 5xx: an endpoint process that cannot answer
+// for the window now answers 503 without serving the config, and another
+// process, or the same one a moment later, serves it. The endpoint serves
+// the config again to this capability from this address until the
+// installer's first status, so an answer that was lost on the way costs one
+// more fetch. Any other answer is final: once a status was posted the
+// config answers 410. The config's status URL must be on the same endpoint
+// and capability as the config URL.
 func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, configURL string) (httpsboot.InstallConfig, error) {
-	var response *http.Response
+	var body []byte
 	for attempt := 1; ; attempt++ {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
 		if err != nil {
 			return httpsboot.InstallConfig{}, err
 		}
-		response, err = client.Do(request)
+		response, err := client.Do(request)
 		if err == nil {
-			break
+			code := response.StatusCode
+			retry := code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500
+			// One byte over the limit is read so the decoder refuses a body
+			// that is too long instead of reading a shortened one.
+			body, err = io.ReadAll(io.LimitReader(response.Body, httpsboot.MaxBootstrapInstallConfigBytes+1))
+			response.Body.Close()
+			switch {
+			case retry:
+				err = fmt.Errorf("the endpoint answered %s", response.Status)
+			case code != http.StatusOK:
+				return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
+			case err != nil:
+				err = fmt.Errorf("the endpoint's answer was cut: %w", err)
+			}
+			if err == nil {
+				break
+			}
 		}
 		if attempt == configAttempts {
 			return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: %w", err)
@@ -119,11 +141,7 @@ func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, confi
 			return httpsboot.InstallConfig{}, err
 		}
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
-	}
-	config, err := httpsboot.DecodeInstallConfig(response.Body)
+	config, err := httpsboot.DecodeInstallConfig(bytes.NewReader(body))
 	if err != nil {
 		return httpsboot.InstallConfig{}, err
 	}

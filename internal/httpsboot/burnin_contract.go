@@ -87,9 +87,11 @@ const (
 	RefusalOtherInstaller   = "other-installer"
 )
 
-// ErrInstallerImage is HTTP 409 with RefusalOtherInstaller: the endpoint
-// serves another installer than the one the request names. An endpoint from
-// before the header answers a plain 409, which is ErrWindowConflict.
+// ErrInstallerImage is HTTP 503 with RefusalOtherInstaller: the endpoint
+// process that answered serves another installer than the one the request
+// names. Another process may serve it, so the error is also
+// ErrEndpointUnavailable and the open is sent again; when every answer for
+// as long as the worker asks is this one, no process serves the installer.
 var ErrInstallerImage = errors.New("httpsboot: the endpoint serves another installer")
 
 // Errors a WindowAPI returns for a burn-in open the endpoint refused before
@@ -98,8 +100,10 @@ var (
 	// ErrBurnInOff is HTTP 501 with RefusalNoBurnInImage: the endpoint
 	// serves no burn-in image.
 	ErrBurnInOff = errors.New("httpsboot: the endpoint serves no burn-in image")
-	// ErrBurnInImage is HTTP 409 with RefusalOtherBurnInImage: the endpoint
-	// serves another burn-in image than the one the request names.
+	// ErrBurnInImage is HTTP 503 with RefusalOtherBurnInImage: the endpoint
+	// process that answered serves another burn-in image than the one the
+	// request names. It is also ErrEndpointUnavailable, as ErrInstallerImage
+	// is.
 	ErrBurnInImage = errors.New("httpsboot: the endpoint serves another burn-in image")
 )
 
@@ -472,8 +476,8 @@ func (r BurnInReport) Verdict() BurnInVerdict {
 // never that the burn-in failed, and wraps ErrBurnInPending,
 // ErrBurnInUnverifiable, ErrBurnInExpectation or ErrNotBurnInWindow. A
 // window with no verdict is pending only while it can still take one. The
-// worker still checks that Instance is the one the window was opened on and
-// that LastStatusAt is fresh against its own deadline.
+// worker still checks that the window is the one it opened and that
+// LastStatusAt is fresh against its own deadline.
 func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error) {
 	burnIn := s.BurnIn
 	if err := want.Validate(); err != nil {

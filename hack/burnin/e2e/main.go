@@ -6,6 +6,10 @@
 // running, then one passed verdict that VerifyBurnIn accepts, the VM powers
 // itself off, and every disk still has its digest.
 //
+// The endpoint keeps its windows in a Kubernetes API, so this command starts
+// one for it: a control plane with no nodes, from the binaries
+// KUBEBUILDER_ASSETS names, holding the window kind and one namespace.
+//
 // It does not run firmware or iPXE: QEMU starts the fetched kernel directly
 // with the command line the next script gives, plus a serial console. The VM
 // reaches the endpoint through QEMU's user network, so the endpoint sees the
@@ -41,6 +45,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"go.datum.net/fleet/internal/httpsboot"
 )
@@ -134,11 +143,50 @@ func freePort() (string, error) {
 	return listener.Addr().String(), nil
 }
 
+const windowsNamespace = "fleet-boot-windows"
+
+// windowStore starts an API server that holds the window kind and the
+// namespace the endpoint keeps its windows in, and returns a kubeconfig file
+// that reaches it and what stops it.
+func windowStore(crd, work string) (kubeconfig string, stop func(), err error) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		return "", nil, errors.New("KUBEBUILDER_ASSETS is required: the endpoint keeps its windows in a Kubernetes API, and this run starts one")
+	}
+	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{crd}, ErrorIfPathMissing: true}}
+	config, err := environment.Start()
+	if err != nil {
+		return "", nil, err
+	}
+	stop = func() { _ = environment.Stop() }
+	clients, err := kubernetes.NewForConfig(config)
+	if err == nil {
+		_, err = clients.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: windowsNamespace}}, metav1.CreateOptions{})
+	}
+	var admin *envtest.AuthenticatedUser
+	if err == nil {
+		admin, err = environment.AddUser(envtest.User{Name: "system:serviceaccount:fleet-boot-https:fleet-boot-https", Groups: []string{"system:masters"}}, nil)
+	}
+	var data []byte
+	if err == nil {
+		data, err = admin.KubeConfig()
+	}
+	kubeconfig = filepath.Join(work, "kubeconfig")
+	if err == nil {
+		err = os.WriteFile(kubeconfig, data, 0o600)
+	}
+	if err != nil {
+		stop()
+		return "", nil, err
+	}
+	return kubeconfig, stop, nil
+}
+
 func run() error {
 	burnInDir := flag.String("burnin-dir", "", "the built burn-in image: vmlinuz, burnin.cpio.gz and SHA256SUMS")
 	rootFile := flag.String("root", "", "the boot root baked into that image")
 	rootKeyFile := flag.String("root-key", "", "the root's key, to sign the endpoint's certificate")
 	endpointBinary := flag.String("endpoint", "", "a fleet-boot-https binary for this host")
+	crd := flag.String("window-crd", "config/components/boot-windows/crd.yaml", "the packaged window kind")
 	work := flag.String("work", "", "an empty directory for this run's files")
 	seconds := flag.Int("duration", httpsboot.MinBurnInSeconds, "the workload's duration in seconds")
 	qemu := flag.String("qemu", "qemu-system-x86_64", "the QEMU binary")
@@ -203,6 +251,11 @@ func run() error {
 		return err
 	}
 
+	kubeconfig, stopStore, err := windowStore(*crd, *work)
+	if err != nil {
+		return fmt.Errorf("start the endpoint's window store: %w", err)
+	}
+	defer stopStore()
 	endpointLog, err := os.Create(filepath.Join(*work, "endpoint.log"))
 	if err != nil {
 		return err
@@ -211,7 +264,8 @@ func run() error {
 	health := filepath.Join(*work, "health")
 	endpoint := exec.Command(*endpointBinary, "-loader", filepath.Join(*work, "ipxe.efi"), "-loader-digest", "sha256:"+sum(loader), "-root", *rootFile, "-boot-address", bootAddress,
 		"-tls-cert", certFile, "-tls-key", keyFile, "-listen", bootListen, "-evidence-listen", evidenceListen, "-evidence-token-file", filepath.Join(*work, "evidence.token"), "-health-file", health,
-		"-installer-dir", filepath.Join(*work, "installer"), "-installer-digest", installerDigest, "-burnin-dir", *burnInDir, "-burnin-digest", burnInDigest)
+		"-installer-dir", filepath.Join(*work, "installer"), "-installer-digest", installerDigest, "-burnin-dir", *burnInDir, "-burnin-digest", burnInDigest, "-windows-namespace", windowsNamespace)
+	endpoint.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
 	endpoint.Stdout, endpoint.Stderr = endpointLog, endpointLog
 	if err := endpoint.Start(); err != nil {
 		return err
@@ -220,12 +274,13 @@ func run() error {
 		endpoint.Process.Kill()
 		endpoint.Wait()
 	}()
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if _, err := os.Stat(health); err == nil {
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		// Ready as the Deployment's probe reads it, so with its windows loaded.
+		if exec.Command(*endpointBinary, "probe", "-health-file", health).Run() == nil {
 			break
 		}
 		if time.Now().After(deadline) {
-			return errors.New("the endpoint did not start; see endpoint.log")
+			return errors.New("the endpoint did not become ready; see endpoint.log")
 		}
 	}
 	fmt.Printf("endpoint: serving burn-in image %s on %s\n", burnInDigest, bootListen)
@@ -255,7 +310,7 @@ func run() error {
 		return fmt.Errorf("open the burn-in window: %w", err)
 	}
 	defer worker.CloseWindow(ctx, key)
-	fmt.Printf("worker: opened burn-in window %s for %d seconds on endpoint instance %s\n", key, *seconds, opened.Instance)
+	fmt.Printf("worker: opened burn-in window %s for %d seconds\n", key, *seconds)
 
 	roots, err := httpsboot.RootPool(rootPEM)
 	if err != nil {
@@ -288,11 +343,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	chained := regexp.MustCompile(`(?m)\A#!ipxe\nkernel --timeout \d+ (\S+) (.+)\ninitrd --timeout \d+ (\S+)\nboot\n\z`).FindSubmatch(script)
-	if chained == nil {
+	// Each fetch is written out several times, for the retries; the first
+	// attempt at each names the file.
+	kernel := regexp.MustCompile(`(?m)\A#!ipxe\nkernel --timeout \d+ (\S+) (.+) && goto kernel_loaded \|\|$`).FindSubmatch(script)
+	initrd := regexp.MustCompile(`(?m)^:kernel_loaded\ninitrd --timeout \d+ (\S+) && goto initrd_loaded \|\|$`).FindSubmatch(script)
+	if kernel == nil || initrd == nil || !bytes.HasSuffix(script, []byte("\n:initrd_loaded\nboot\n")) {
 		return errors.New("the next script does not chain a kernel and an initrd")
 	}
-	kernelURL, cmdline, initrdURL := string(chained[1]), string(chained[2]), string(chained[3])
+	kernelURL, cmdline, initrdURL := string(kernel[1]), string(kernel[2]), string(initrd[1])
 	if !strings.HasSuffix(initrdURL, "/"+httpsboot.WindowBurnInInitrd) || !strings.Contains(cmdline, httpsboot.CmdlineConfig+"=") || !strings.Contains(cmdline, httpsboot.CmdlineMAC+"="+bootMAC) {
 		return errors.New("the next script does not chain the burn-in initrd with fleet.config and fleet.mac")
 	}
@@ -396,7 +454,7 @@ func run() error {
 	switch {
 	case verdict.Result != httpsboot.BurnInPassed || verdict.CPUs != *cpus:
 		return fmt.Errorf("the verdict: %+v", verdict)
-	case status.Instance != opened.Instance || status.Rejected != 0:
+	case status.BootSecretSHA256 != opened.BootSecretSHA256 || status.Rejected != 0:
 		return fmt.Errorf("the window: %+v", status)
 	case burnIn.ReportReceivedAt.Sub(*burnIn.LastStatusAt) > httpsboot.BurnInHeartbeatInterval+30*time.Second:
 		return fmt.Errorf("the last status came %s before the verdict", burnIn.ReportReceivedAt.Sub(*burnIn.LastStatusAt))

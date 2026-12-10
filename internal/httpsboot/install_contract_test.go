@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/netip"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -132,15 +133,20 @@ func TestRoutesRoundTrip(t *testing.T) {
 func TestNextScriptAndCmdline(t *testing.T) {
 	mac := "02:00:00:00:00:0a"
 	script := string(NextScript(contractEndpoint, contractCap, mac))
-	want := "#!ipxe\n" +
-		"kernel --timeout 120000 https://192.0.2.152/boot/v1/w/" + contractCap + "/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/" + contractCap + "/config.json fleet.mac=02:00:00:00:00:0a console=tty0 quiet loglevel=3\n" +
-		"initrd --timeout 900000 https://192.0.2.152/boot/v1/w/" + contractCap + "/installer.cpio.gz\n" +
-		"boot\n"
+	kernelLine := "kernel --timeout 120000 https://192.0.2.152/boot/v1/w/" + contractCap + "/vmlinuz initrd=installer.cpio.gz fleet.config=https://192.0.2.152/boot/v1/w/" + contractCap + "/config.json fleet.mac=02:00:00:00:00:0a console=tty0 quiet loglevel=3 && goto kernel_loaded ||\n"
+	initrdLine := "initrd --timeout 900000 https://192.0.2.152/boot/v1/w/" + contractCap + "/installer.cpio.gz && goto initrd_loaded ||\n"
+	// A fetch that fails is tried again after 2, 4, 8, 8 and 8 seconds, and
+	// the script ends with an error when the last attempt fails too.
+	attempts := func(line string) string {
+		return line + "sleep 2 ||\n" + line + "sleep 4 ||\n" + line + "sleep 8 ||\n" + line + "sleep 8 ||\n" + line + "sleep 8 ||\n" + line + "exit 1\n"
+	}
+	want := "#!ipxe\n" + attempts(kernelLine) + ":kernel_loaded\n" + attempts(initrdLine) + ":initrd_loaded\n" + "boot\n"
 	if script != want {
 		t.Fatalf("script:\n%s\nwant:\n%s", script, want)
 	}
+	checkScriptOnlyMovesForward(t, script)
 	kernel := strings.Fields(strings.Split(script, "\n")[1])
-	cmdline := strings.Join(kernel[4:], " ")
+	cmdline := strings.Join(kernel[4:len(kernel)-4], " ")
 	config, gotMAC, err := ParseCmdline("BOOT_IMAGE=vmlinuz " + cmdline)
 	if err != nil || gotMAC != mac || config != "https://192.0.2.152/boot/v1/w/"+contractCap+"/config.json" {
 		t.Fatalf("cmdline parse = %q %q %v", config, gotMAC, err)
@@ -387,19 +393,19 @@ func TestInstallReportRoundTrip(t *testing.T) {
 
 func TestWindowStatusRoundTripAndVerify(t *testing.T) {
 	report := validReport().Received(netip.MustParseAddr(contractSource), time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC))
-	status := WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, BootSecretSHA256: SecretSHA256(contractCap), Source: contractSource, FetchOpen: false, ReportOpen: true, Served: Served{Script: true, Vmlinuz: true, Initrd: true, Config: true},
+	status := WindowStatus{Operation: contractOp, Fence: 7, BootSecretSHA256: SecretSHA256(contractCap), Source: contractSource, FetchOpen: false, ReportOpen: true, Served: Served{Script: true, Vmlinuz: true, Initrd: true, Config: true},
 		Installer: InstallerStatus{State: InstallerWritten}, Report: &report}
 	data, _ := json.Marshal(status)
 	decoded, err := DecodeWindowStatus(bytes.NewReader(data))
 	if err != nil || !reflect.DeepEqual(decoded, status) {
 		t.Fatalf("round trip = %+v %v", decoded, err)
 	}
-	for _, field := range []string{`"instance"`, `"bootSecretSHA256"`, `"loader"`, `"source"`, `"fetchOpen"`, `"reportOpen"`, `"closed"`, `"served"`, `"script"`, `"vmlinuz"`, `"initrd"`, `"config"`, `"installer"`, `"report"`, `"duplicates"`, `"rejected"`} {
+	for _, field := range []string{`"operation"`, `"bootSecretSHA256"`, `"loader"`, `"source"`, `"fetchOpen"`, `"reportOpen"`, `"closed"`, `"served"`, `"script"`, `"vmlinuz"`, `"initrd"`, `"config"`, `"installer"`, `"report"`, `"duplicates"`, `"rejected"`} {
 		if !strings.Contains(string(data), field) {
 			t.Errorf("the status JSON has no %s", field)
 		}
 	}
-	if _, err := DecodeWindowStatus(strings.NewReader(`{"instance":"a","operation":"b","capability":"x"}`)); err == nil {
+	if _, err := DecodeWindowStatus(strings.NewReader(`{"operation":"b","capability":"x"}`)); err == nil {
 		t.Fatal("a status with an unknown field decoded")
 	}
 	opened, _ := json.Marshal(OpenedWindow{WindowStatus: status, BootSecret: contractCap})
@@ -602,7 +608,7 @@ func TestTokenNeverPrinted(t *testing.T) {
 		}
 	}
 	bootSecret := strings.Repeat("b", 64)
-	opened := OpenedWindow{WindowStatus: WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, BootSecretSHA256: SecretSHA256(bootSecret)}, BootSecret: bootSecret}
+	opened := OpenedWindow{WindowStatus: WindowStatus{Operation: contractOp, Fence: 7, BootSecretSHA256: SecretSHA256(bootSecret)}, BootSecret: bootSecret}
 	for name, value := range map[string]any{"opened window": opened, "opened window pointer": &opened} {
 		var text, structured bytes.Buffer
 		slog.New(slog.NewTextHandler(&text, nil)).Info("window", "value", value)
@@ -615,7 +621,7 @@ func TestTokenNeverPrinted(t *testing.T) {
 			t.Errorf("%s prints or logs the boot secret: %s", name, printed)
 		}
 	}
-	if out := fmt.Sprintf("%+v", opened); !strings.Contains(out, "instance-a") || !strings.Contains(out, "[redacted]") {
+	if out := fmt.Sprintf("%+v", opened); !strings.Contains(out, contractOp) || !strings.Contains(out, "[redacted]") {
 		t.Errorf("the redacted opened window lost its other fields: %s", out)
 	}
 	if data, _ := json.Marshal(opened); !strings.Contains(string(data), bootSecret) {
@@ -637,5 +643,76 @@ func TestTokenNeverPrinted(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&wrapped, nil)).Info("window", "value", []InstallReport{installReport})
 	if !strings.Contains(wrapped.String(), contractToken) {
 		t.Fatal("a slice of reports logged as JSON no longer carries the token; update the redaction doc comment")
+	}
+}
+
+// checkScriptOnlyMovesForward runs the script's control flow for every
+// combination of a fetch that fails some number of times: it must reach boot
+// when a fetch succeeds within its attempts, end with an error otherwise,
+// never jump backwards, and wait a bounded time in all.
+func checkScriptOnlyMovesForward(t *testing.T, script string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(script, "\n"), "\n")
+	labels := map[string]int{}
+	for at, line := range lines {
+		if name, ok := strings.CutPrefix(line, ":"); ok {
+			labels[name] = at
+		}
+	}
+	// run fails the first kernelFailures kernel fetches and the first
+	// initrdFailures initrd fetches, and returns how the script ended and
+	// how long it slept.
+	run := func(kernelFailures, initrdFailures int) (ended string, slept int) {
+		failures := map[string]int{"kernel": kernelFailures, "initrd": initrdFailures}
+		for at := 1; at < len(lines); at++ {
+			line := lines[at]
+			command := strings.Fields(line)[0]
+			switch {
+			case strings.HasPrefix(line, ":"):
+			case line == "boot":
+				return "boot", slept
+			case line == "exit 1":
+				return "exit", slept
+			case command == "sleep":
+				seconds, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(line, "sleep "), " ||"))
+				if err != nil {
+					t.Fatalf("line %d: %q", at, line)
+				}
+				slept += seconds
+			case command == "kernel" || command == "initrd":
+				fetch, jump, found := strings.Cut(strings.TrimSuffix(line, " ||"), " && goto ")
+				if !found || !strings.HasSuffix(line, " ||") || strings.ContainsAny(fetch, "&|;") {
+					t.Fatalf("line %d does not go on after a failed fetch: %q", at, line)
+				}
+				if failures[command] > 0 {
+					failures[command]--
+					continue
+				}
+				to, ok := labels[jump]
+				if !ok || to <= at {
+					t.Fatalf("line %d jumps backwards or nowhere: %q", at, line)
+				}
+				at = to
+			default:
+				t.Fatalf("line %d is not a command the script may use: %q", at, line)
+			}
+		}
+		return "fell off the end", slept
+	}
+	const attempts = 6
+	for kernelFailures := 0; kernelFailures <= attempts; kernelFailures++ {
+		for initrdFailures := 0; initrdFailures <= attempts; initrdFailures++ {
+			ended, slept := run(kernelFailures, initrdFailures)
+			want := "boot"
+			if kernelFailures == attempts || initrdFailures == attempts {
+				want = "exit"
+			}
+			if ended != want || slept > 60 {
+				t.Fatalf("%d failed kernel and %d failed initrd fetches: the script ended at %s after sleeping %ds, want %s within a minute", kernelFailures, initrdFailures, ended, slept, want)
+			}
+		}
+	}
+	if _, slept := run(1, 0); slept != 2 {
+		t.Fatalf("one failed fetch waited %ds, want a short first pause", slept)
 	}
 }

@@ -393,7 +393,7 @@ status:
 | Cause | Message begins |
 | --- | --- |
 | A hang, a machine check or a lost network | `the burn-in image stopped reporting and sent no verdict` |
-| The boot endpoint restarted | `the boot endpoint restarted or lost the burn-in window` |
+| The window was deleted, or another one was opened under its key | `the boot endpoint no longer holds the burn-in window this operation opened` |
 | The site restarted mid-run | `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in` |
 | The same site process ran the operation twice | `an earlier run of this burn-in was interrupted, and a burn-in is never resumed` |
 | The endpoint did not serve the boot behind a failure | `the burn-in window holds a failure the endpoint did not serve the burn-in image for` |
@@ -540,8 +540,9 @@ task multiplane:https-burnin-acceptance
 and also builds the burn-in image for the run's lab root. The endpoint
 serves it beside the installer, and the site is given no burn-in setting. The endpoint is started with no
 digest flag and must name the lab's digests in its `serving` event.
-`FLEET_HTTPS_BURNIN_NEGATIVES` narrows the negatives; it defaults to all
-six. A failed phase writes the lab's logs to `evidence/https-burnin`.
+`FLEET_HTTPS_BURNIN_NEGATIVES` narrows the phases that follow the positive
+run; it defaults to all seven, of which `endpoint-restart` is not a
+negative. A failed phase writes the lab's logs to `evidence/https-burnin`.
 
 | Phase | Proves |
 | --- | --- |
@@ -552,7 +553,7 @@ six. A failed phase writes the lab's logs to `evidence/https-burnin`.
 | `neg-wrong-uuid` | The guest's SMBIOS UUID differs: the image refuses to run with `wrong-server`, so `Failed` with no verdict, the server off, and the capacity not `Prepared` |
 | `neg-other-image` | The endpoint serves the same files under another digest: `MediaWindowRefused`, nothing reaches the server, and the capacity is not `Prepared` |
 | `neg-site-restart` | The site process is stopped while the image runs and starts again with an empty store: it finds the begun record and the window on the endpoint and ends the run `Failed` with no verdict; the server off, the override cleared, the window closed, and the capacity not `Prepared` |
-| `neg-endpoint-restart` | The endpoint restarts once the image reports `running`: `Failed` with the outcome unknown and no verdict; the server off, the override cleared, and the capacity not `Prepared` |
+| `endpoint-restart` | Not a negative. The endpoint is stopped and started once the image reports `running`. The new process loads the window from the cell's API and the run passes on the image's own report, with one window opened and none left open, and the capacity `Prepared`. Written with the stored windows and not run yet |
 | `neg-suspended` | The VM is suspended once the image reports `running`, as a hang: `Failed` when the heartbeat is five minutes old, with no verdict; the worker forces the server off |
 | `neg-forged-report` | A passed report for the open window, by its real key, from the site runtime's address: the endpoint answers `404` and records no report, and the run passes on the image's own report |
 

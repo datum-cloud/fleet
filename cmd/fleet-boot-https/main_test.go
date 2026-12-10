@@ -162,7 +162,8 @@ func TestWatchStopsOnAnExpiredPairAndProbeFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "state")
-	if err := writeHealth(file, reloader.Refresh(), time.Now()); err != nil {
+	state := &health{file: file, synced: true}
+	if _, err := state.certificate(reloader.Refresh()); err != nil {
 		t.Fatal(err)
 	}
 	if err := probe([]string{"-health-file", file}, time.Now()); err != nil {
@@ -175,7 +176,7 @@ func TestWatchStopsOnAnExpiredPairAndProbeFails(t *testing.T) {
 	clock = clock.Add(2 * time.Hour)
 	mu.Unlock()
 	done := make(chan error, 1)
-	go func() { done <- watch(context.Background(), reloader, file, 10*time.Millisecond) }()
+	go func() { done <- watch(context.Background(), reloader, state, 10*time.Millisecond) }()
 	select {
 	case err := <-done:
 		if err == nil || !strings.Contains(err.Error(), "no longer verifies") {
@@ -208,7 +209,7 @@ func TestProbeFailsWhileARotationIsRefused(t *testing.T) {
 	copyFile(p.wrongKey, key)
 	file := filepath.Join(dir, "state")
 	health := reloader.Refresh()
-	if err := writeHealth(file, health, time.Now()); err != nil {
+	if err := writeHealth(file, healthRecord{Health: health, WindowsLoaded: true, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := probe([]string{"-health-file", file}, time.Now()); err == nil || health.Invalid {
@@ -338,7 +339,9 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 		return func(key string) string { return values[key] }
 	}
 	set := map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_MAX_WINDOWS": "1", "FLEET_BOOT_INSTALLER_DIR": "/srv/installer", "FLEET_BOOT_BURNIN_DIR": "/srv/burnin",
-		"FLEET_BOOT_LOADER_DIGEST": digest("1"), "FLEET_BOOT_INSTALLER_DIGEST": digest("2"), "FLEET_BOOT_BURNIN_DIGEST": digest("3")}
+		"FLEET_BOOT_LOADER_DIGEST": digest("1"), "FLEET_BOOT_INSTALLER_DIGEST": digest("2"), "FLEET_BOOT_BURNIN_DIGEST": digest("3"),
+		"FLEET_BOOT_WINDOWS_NAMESPACE": "boot-windows", "FLEET_BOOT_FRESH_READS_PER_SECOND": "30", "FLEET_BOOT_FRESH_READS_BURST": "40", "FLEET_BOOT_PROBE_READS_PER_SECOND": "5", "FLEET_BOOT_PROBE_READS_BURST": "6",
+		"FLEET_BOOT_WORKER_READS_PER_SECOND": "50", "FLEET_BOOT_WORKER_READS_BURST": "60", "FLEET_BOOT_API_TIMEOUT": "4s", "FLEET_BOOT_SHUTDOWN_DELAY": "90s", "FLEET_BOOT_SHUTDOWN_TIMEOUT": "3m"}
 	if len(set) != len(envSettings) {
 		t.Fatalf("this test sets %d variables and the endpoint reads %d", len(set), len(envSettings))
 	}
@@ -346,15 +349,23 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.address != "192.0.2.152" || c.maxWindows != 1 || c.installerDir != "/srv/installer" || c.burnInDir != "/srv/burnin" || c.digest != digest("1") || c.installerDigest != digest("2") || c.burnInDigest != digest("3") {
+	if c.address != "192.0.2.152" || c.maxWindows != 1 || c.installerDir != "/srv/installer" || c.burnInDir != "/srv/burnin" || c.digest != digest("1") || c.installerDigest != digest("2") || c.burnInDigest != digest("3") ||
+		c.windowsNamespace != "boot-windows" || c.freshPerSecond != 30 || c.freshBurst != 40 || c.probePerSecond != 5 || c.probeBurst != 6 ||
+		c.workerPerSecond != 50 || c.workerBurst != 60 || c.apiTimeout != 4*time.Second || c.shutdownDelay != 90*time.Second || c.shutdownTimeout != 3*time.Minute {
 		t.Errorf("the environment set %+v", c)
 	}
 	if !c.installerDirSet || !c.burnInDirSet {
 		t.Error("a directory named by a variable may be absent")
 	}
-	c, err = parseFlags([]string{"-boot-address=192.0.2.9", "-max-windows=8", "-installer-dir=/flag/installer", "-burnin-dir=", "-loader-digest=" + digest("a"), "-installer-digest=" + digest("b"), "-burnin-digest="}, env(set))
+	c, err = parseFlags([]string{"-boot-address=192.0.2.9", "-max-windows=8", "-installer-dir=/flag/installer", "-burnin-dir=", "-loader-digest=" + digest("a"), "-installer-digest=" + digest("b"), "-burnin-digest=",
+		"-windows-namespace=flag-windows", "-fresh-reads-per-second=7", "-fresh-reads-burst=8", "-probe-reads-per-second=1", "-probe-reads-burst=2",
+		"-worker-reads-per-second=3", "-worker-reads-burst=4", "-api-timeout=2s", "-shutdown-delay=10s", "-shutdown-timeout=20s"}, env(set))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if c.windowsNamespace != "flag-windows" || c.freshPerSecond != 7 || c.freshBurst != 8 || c.probePerSecond != 1 || c.probeBurst != 2 ||
+		c.workerPerSecond != 3 || c.workerBurst != 4 || c.apiTimeout != 2*time.Second || c.shutdownDelay != 10*time.Second || c.shutdownTimeout != 20*time.Second {
+		t.Errorf("a flag did not win over its variable: %+v", c)
 	}
 	if c.address != "192.0.2.9" || c.maxWindows != 8 || c.installerDir != "/flag/installer" || c.burnInDir != "" || c.digest != digest("a") || c.installerDigest != digest("b") || c.burnInDigest != "" || len(c.fromEnv) != 0 {
 		t.Errorf("a flag did not win over its variable: %+v", c)
@@ -370,10 +381,14 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	if c, err = parseFlags(nil, env(empty)); err != nil || !reflect.DeepEqual(c, unset) {
 		t.Errorf("empty variables differ from unset ones: %+v, %v", c, err)
 	}
-	if unset.maxWindows != httpsboot.DefaultMaxWindows || unset.installerDir != "/boot/installer" || unset.burnInDir != "/boot/burnin" || unset.installerDirSet || unset.burnInDirSet || unset.digest != "" {
+	if unset.maxWindows != httpsboot.DefaultMaxWindows || unset.installerDir != "/boot/installer" || unset.burnInDir != "/boot/burnin" || unset.installerDirSet || unset.burnInDirSet || unset.digest != "" ||
+		unset.windowsNamespace != "fleet-boot-windows" || unset.freshPerSecond != 10 || unset.freshBurst != 20 || unset.probePerSecond != 2 || unset.probeBurst != 4 ||
+		unset.workerPerSecond != 10 || unset.workerBurst != 20 || unset.apiTimeout != 3*time.Second {
 		t.Errorf("the defaults moved: %+v", unset)
 	}
-	for key, value := range map[string]string{"FLEET_BOOT_MAX_WINDOWS": "many", "FLEET_BOOT_LOADER_DIGEST": "sha256:short", "FLEET_BOOT_INSTALLER_DIGEST": "md5:" + strings.Repeat("0", 64), "FLEET_BOOT_BURNIN_DIGEST": strings.Repeat("0", 64)} {
+	for key, value := range map[string]string{"FLEET_BOOT_MAX_WINDOWS": "many", "FLEET_BOOT_LOADER_DIGEST": "sha256:short", "FLEET_BOOT_INSTALLER_DIGEST": "md5:" + strings.Repeat("0", 64), "FLEET_BOOT_BURNIN_DIGEST": strings.Repeat("0", 64),
+		"FLEET_BOOT_WINDOWS_NAMESPACE": "Boot_Windows", "FLEET_BOOT_FRESH_READS_PER_SECOND": "0", "FLEET_BOOT_FRESH_READS_BURST": "many", "FLEET_BOOT_PROBE_READS_PER_SECOND": "-1", "FLEET_BOOT_PROBE_READS_BURST": "1001",
+		"FLEET_BOOT_WORKER_READS_PER_SECOND": "0", "FLEET_BOOT_WORKER_READS_BURST": "1001", "FLEET_BOOT_API_TIMEOUT": "0", "FLEET_BOOT_SHUTDOWN_DELAY": "soon", "FLEET_BOOT_SHUTDOWN_TIMEOUT": "21m"} {
 		if _, err := parseFlags(nil, env(map[string]string{key: value})); err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("%s=%s: %v", key, value, err)
 		}
@@ -449,7 +464,11 @@ func TestTheBundleStatesEverySettingAsAVariable(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{"FLEET_BOOT_MAX_WINDOWS": strconv.Itoa(defaults.maxWindows), "FLEET_BOOT_INSTALLER_DIR": defaults.installerDir, "FLEET_BOOT_BURNIN_DIR": defaults.burnInDir,
-		"FLEET_BOOT_LOADER_DIGEST": "", "FLEET_BOOT_INSTALLER_DIGEST": "", "FLEET_BOOT_BURNIN_DIGEST": ""}
+		"FLEET_BOOT_LOADER_DIGEST": "", "FLEET_BOOT_INSTALLER_DIGEST": "", "FLEET_BOOT_BURNIN_DIGEST": "",
+		"FLEET_BOOT_WINDOWS_NAMESPACE": defaults.windowsNamespace, "FLEET_BOOT_FRESH_READS_PER_SECOND": strconv.Itoa(defaults.freshPerSecond), "FLEET_BOOT_FRESH_READS_BURST": strconv.Itoa(defaults.freshBurst),
+		"FLEET_BOOT_PROBE_READS_PER_SECOND": strconv.Itoa(defaults.probePerSecond), "FLEET_BOOT_PROBE_READS_BURST": strconv.Itoa(defaults.probeBurst),
+		"FLEET_BOOT_WORKER_READS_PER_SECOND": strconv.Itoa(defaults.workerPerSecond), "FLEET_BOOT_WORKER_READS_BURST": strconv.Itoa(defaults.workerBurst),
+		"FLEET_BOOT_API_TIMEOUT": defaults.apiTimeout.String(), "FLEET_BOOT_SHUTDOWN_DELAY": defaults.shutdownDelay.String(), "FLEET_BOOT_SHUTDOWN_TIMEOUT": defaults.shutdownTimeout.String()}
 	if len(container.Env) != len(envSettings) {
 		t.Fatalf("the bundle sets %d variables and the endpoint reads %d", len(container.Env), len(envSettings))
 	}
@@ -468,83 +487,120 @@ func TestTheBundleStatesEverySettingAsAVariable(t *testing.T) {
 	}
 }
 
-// fakeDrainer is an endpoint with windows that never end.
-type fakeDrainer struct {
-	mu      sync.Mutex
-	started int
-	live    int
+// The readiness probe passes only for an endpoint whose certificate is
+// healthy, whose windows are loaded and which was not told to stop. The
+// liveness probe passes for all of them while the endpoint keeps writing.
+func TestTheProbesTellNotReadyFromNotAlive(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "state")
+	now := time.Now()
+	healthy := httpsboot.Health{Ready: true}
+	for name, scenario := range map[string]struct {
+		record      healthRecord
+		ready, live bool
+	}{
+		"serving":                        {healthRecord{Health: healthy, WindowsLoaded: true, At: now}, true, true},
+		"windows not loaded":             {healthRecord{Health: healthy, At: now}, false, true},
+		"told to stop":                   {healthRecord{Health: healthy, WindowsLoaded: true, Stopping: true, At: now}, false, true},
+		"a refused rotation":             {healthRecord{Health: httpsboot.Health{Reason: "refused"}, WindowsLoaded: true, At: now}, false, true},
+		"an endpoint that stopped":       {healthRecord{Health: healthy, WindowsLoaded: true, At: now.Add(-time.Minute)}, false, false},
+		"a record written in the future": {healthRecord{Health: healthy, WindowsLoaded: true, At: now.Add(2 * time.Minute)}, false, false},
+	} {
+		if err := writeHealth(file, scenario.record); err != nil {
+			t.Fatal(err)
+		}
+		if err := probe([]string{"-health-file", file}, now); (err == nil) != scenario.ready {
+			t.Errorf("%s: the readiness probe answered %v", name, err)
+		}
+		if err := probe([]string{"-live", "-health-file", file}, now); (err == nil) != scenario.live {
+			t.Errorf("%s: the liveness probe answered %v", name, err)
+		}
+	}
+	for _, args := range [][]string{{"-health-file", filepath.Join(t.TempDir(), "absent")}, {"-live", "-health-file", filepath.Join(t.TempDir(), "absent")}} {
+		if err := probe(args, now); err == nil {
+			t.Errorf("%v passed with no health recorded", args)
+		}
+	}
 }
 
-func (f *fakeDrainer) StartDrain() { f.mu.Lock(); f.started++; f.mu.Unlock() }
-
-func (f *fakeDrainer) LiveWindows() int { return f.live }
-
-func (f *fakeDrainer) Drain(ctx context.Context, _, _ time.Duration) int {
-	f.StartDrain()
-	if f.live > 0 {
-		<-ctx.Done()
-	}
-	return f.live
-}
-
-// Told to stop, the endpoint drains before it exits. It exits once nothing
-// is live, at the drain's cap with windows still live, and at once when a
-// listener or the certificate watch fails.
-func TestDrainStopsWhenNothingIsLiveAndAtItsCap(t *testing.T) {
-	events := func() (*[]map[string]string, func(map[string]string)) {
-		var seen []map[string]string
-		var mu sync.Mutex
-		return &seen, func(event map[string]string) { mu.Lock(); seen = append(seen, event); mu.Unlock() }
-	}
-	loader := []byte("loader")
-	server, err := httpsboot.NewServer(loader, httpsboot.Digest(loader), nil, nil)
-	if err != nil {
+// The health file follows the endpoint: not ready until the windows are
+// loaded, and not ready again once it was told to stop.
+func TestTheHealthFileFollowsTheEndpoint(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "state")
+	state := &health{file: file}
+	ready := func() error { return probe([]string{"-health-file", file}, time.Now()) }
+	if _, err := state.certificate(httpsboot.Health{Ready: true}); err != nil {
 		t.Fatal(err)
 	}
-	seen, emit := events()
-	if err := drain(server, time.Hour, 0, time.Millisecond, make(chan error), emit); err != nil {
+	if err := ready(); err == nil || !strings.Contains(err.Error(), "the windows are not loaded") {
+		t.Fatalf("ready before the windows were loaded: %v", err)
+	}
+	if err := state.loaded(); err != nil {
 		t.Fatal(err)
 	}
-	if got := *seen; len(got) != 2 || got[0]["event"] != "draining" || got[0]["liveWindows"] != "0" || got[1]["event"] != "drained" {
-		t.Fatalf("an idle endpoint: %v", got)
+	if err := ready(); err != nil {
+		t.Fatalf("not ready with the windows loaded: %v", err)
 	}
-
-	// The cap is short here so that the test reaches it; nothing else is
-	// timed.
-	held := &fakeDrainer{live: 2}
-	seen, emit = events()
-	if err := drain(held, 20*time.Millisecond, 0, time.Millisecond, make(chan error), emit); !errors.Is(err, errDrainTimeout) {
+	// A later tick of the certificate watch keeps what the store reported.
+	if _, err := state.certificate(httpsboot.Health{Ready: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got := *seen; held.started == 0 || len(got) != 2 || got[0]["liveWindows"] != "2" || got[1]["event"] != "drain-timeout" || got[1]["liveWindows"] != "2" {
-		t.Fatalf("a drain that reached its cap: %v", got)
+	if err := ready(); err != nil {
+		t.Fatalf("a certificate check forgot the windows: %v", err)
 	}
-
+	seen := make(chan map[string]string, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- stopping(state, time.Hour, time.Minute, make(chan error), func(e map[string]string) { seen <- e })
+	}()
+	if e := <-seen; e["event"] != "stopping" {
+		t.Fatalf("the first event of a stop: %v", e)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := ready(); err != nil && strings.Contains(err.Error(), "stopping") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a stopping endpoint stayed ready")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := probe([]string{"-live", "-health-file", file}, time.Now()); err != nil {
+		t.Fatalf("a stopping endpoint is not live: %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the endpoint closed its listeners before its delay: %v", err)
+	default:
+	}
+	// A failure during the delay ends it.
 	failed := errors.New("the served certificate no longer verifies")
 	errs := make(chan error, 1)
 	errs <- failed
-	seen, emit = events()
-	if err := drain(&fakeDrainer{live: 1}, time.Hour, 0, time.Millisecond, errs, emit); !errors.Is(err, failed) {
-		t.Fatalf("a failure while draining: %v", err)
+	if err := stopping(state, time.Hour, time.Minute, errs, func(map[string]string) {}); !errors.Is(err, failed) {
+		t.Fatalf("a failure while stopping: %v", err)
+	}
+	if err := stopping(state, 0, time.Minute, make(chan error), func(map[string]string) {}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestDrainSettings(t *testing.T) {
+func TestShutdownSettings(t *testing.T) {
 	none := func(string) string { return "" }
 	c, err := parseFlags(nil, none)
-	if err != nil || c.drainTimeout != 30*time.Minute || c.drainSettle != 30*time.Second {
-		t.Fatalf("the drain defaults moved: %v and %v, %v", c.drainTimeout, c.drainSettle, err)
+	// A stopping endpoint serves for longer than a load balancer that sends to
+	// Pods directly keeps sending to it, about a minute, and then gives a
+	// kernel or initrd download two minutes to finish.
+	if err != nil || c.shutdownDelay != 75*time.Second || c.shutdownTimeout != 120*time.Second {
+		t.Fatalf("the shutdown defaults moved: %v and %v, %v", c.shutdownDelay, c.shutdownTimeout, err)
 	}
-	if c, err = parseFlags([]string{"-drain-timeout=5m", "-drain-settle=0"}, none); err != nil || c.drainTimeout != 5*time.Minute || c.drainSettle != 0 {
-		t.Fatalf("%+v, %v", c, err)
-	}
-	for _, args := range [][]string{{"-drain-timeout=0"}, {"-drain-timeout=-1m"}, {"-drain-settle=-1s"}, {"-drain-timeout=10s", "-drain-settle=1m"}} {
+	for _, args := range [][]string{{"-shutdown-delay=-1s"}, {"-shutdown-delay=11m"}, {"-shutdown-timeout=0"}, {"-shutdown-timeout=21m"}, {"-api-timeout=0"}, {"-api-timeout=31s"}, {"-drain-timeout=5m"}, {"-drain-settle=0"}} {
 		if _, err := parseFlags(args, none); err == nil {
 			t.Errorf("%v was accepted", args)
 		}
 	}
-	// The bundle gives the endpoint the whole drain before the kubelet kills
-	// it, and still never runs two endpoints at once.
+	// The bundle gives a stopping endpoint its delay and its shutdown before
+	// the kubelet kills it, runs two, and replaces them one at a time.
 	data, err := os.ReadFile(filepath.Join("..", "..", "config", "boot-https", "deployment.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -553,7 +609,11 @@ func TestDrainSettings(t *testing.T) {
 		Spec struct {
 			Replicas int `json:"replicas"`
 			Strategy struct {
-				Type string `json:"type"`
+				Type          string `json:"type"`
+				RollingUpdate struct {
+					MaxUnavailable int `json:"maxUnavailable"`
+					MaxSurge       int `json:"maxSurge"`
+				} `json:"rollingUpdate"`
 			} `json:"strategy"`
 			Template struct {
 				Spec struct {
@@ -566,10 +626,11 @@ func TestDrainSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	grace := time.Duration(deployment.Spec.Template.Spec.TerminationGracePeriodSeconds) * time.Second
-	if grace < httpsboot.DefaultDrainTimeout+shutdownTimeout+time.Minute {
-		t.Errorf("the bundle's grace period %v does not cover the %v drain, the %v shutdown and a minute's margin", grace, httpsboot.DefaultDrainTimeout, shutdownTimeout)
+	if grace < c.shutdownDelay+c.shutdownTimeout+15*time.Second {
+		t.Errorf("the bundle's grace period %v does not cover the %v delay, the %v shutdown and a margin", grace, c.shutdownDelay, c.shutdownTimeout)
 	}
-	if deployment.Spec.Replicas != 1 || deployment.Spec.Strategy.Type != "Recreate" {
-		t.Errorf("the bundle may run two endpoints at once: %+v", deployment.Spec)
+	strategy := deployment.Spec.Strategy
+	if deployment.Spec.Replicas < 2 || strategy.Type != "RollingUpdate" || strategy.RollingUpdate.MaxUnavailable != 0 || strategy.RollingUpdate.MaxSurge < 1 {
+		t.Errorf("a rollout of the bundle may leave no endpoint serving: %+v", deployment.Spec)
 	}
 }
