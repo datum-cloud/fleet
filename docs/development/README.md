@@ -806,7 +806,7 @@ runtime_token_file=$(mktemp)
 chmod 600 "$runtime_token_file"
 openssl rand -hex 32 >"$runtime_token_file"
 cat >"$state_dir/enrollment.json" <<'JSON'
-{"default/server-example-001": {"bmcEndpoint": "https://[2001:db8::31]", "systemUUID": "00000000-0000-4000-8000-000000000031", "bootMACAddress": "02:00:00:00:00:31", "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131", "disks": ["disk-0"]}}
+{"default/server-example-001": {"bmcEndpoint": "https://192.0.2.31:443", "systemUUID": "00000000-0000-4000-8000-000000000031", "bootMACAddress": "02:00:00:00:00:31", "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131", "disks": ["disk-0"]}}
 JSON
 go run ./cmd/fleet-simulator \
   --runtime-token-file="$runtime_token_file" \
