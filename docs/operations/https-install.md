@@ -786,7 +786,10 @@ Implemented and tested against an API server, and used by nothing:
   update of a window, or of its status, from any other username. The Role
   reaches windows and their status, and no Secret. The policy leaves
   deletion to RBAC, so garbage collection and namespace cleanup are not
-  blocked. The policy names the ServiceAccount's namespace literally, so an
+  blocked. For the same reason it lets through an update of a window that
+  is already being deleted when the update changes none of its spec,
+  status, labels or annotations: that is how the garbage collector removes
+  the finalizer of a foreground or orphan delete. The policy names the ServiceAccount's namespace literally, so an
   overlay that sets another namespace must change the policy too.
 
 Not implemented: the endpoint does not read or write the kind. It still

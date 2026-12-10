@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -636,9 +637,41 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		if err := endpoint.Status().Update(ctx, window); err != nil {
 			t.Fatalf("the endpoint could not write its window's status: %v", err)
 		}
-		// Deletion is left to RBAC, so cleanup paths are not blocked.
-		if err := admin.Delete(ctx, window); err != nil {
+		// Deletion is left to RBAC, so cleanup paths are not blocked. A
+		// foreground delete leaves the window with a finalizer that the
+		// garbage collector removes with an update.
+		if err := admin.Delete(ctx, window, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 			t.Fatalf("the policy blocked a delete: %v", err)
+		}
+		key := client.ObjectKeyFromObject(window)
+		var deleting BootWindow
+		if err := admin.Get(ctx, key, &deleting); err != nil {
+			t.Fatal(err)
+		}
+		if deleting.DeletionTimestamp == nil || len(deleting.Finalizers) == 0 {
+			t.Fatalf("a foreground delete left no finalizer to remove: %v %v", deleting.DeletionTimestamp, deleting.Finalizers)
+		}
+		// Being deleted opens no other write to anyone else.
+		for name, other := range map[string]client.Client{"a staff user": staff, "the cluster admin": admin} {
+			changed := deleting.DeepCopy()
+			changed.Labels = map[string]string{"example": "label"}
+			if err := other.Update(ctx, changed); !apierrors.IsForbidden(err) {
+				t.Fatalf("%s updated a window being deleted: %v", name, err)
+			}
+			changed = deleting.DeepCopy()
+			changed.Status.Closed = true
+			closedAt := at(5)
+			changed.Status.ClosedAt = &closedAt
+			if err := other.Status().Update(ctx, changed); !apierrors.IsForbidden(err) {
+				t.Fatalf("%s wrote the status of a window being deleted: %v", name, err)
+			}
+		}
+		collector := actor("system:serviceaccount:kube-system:generic-garbage-collector")
+		if err := collector.Patch(ctx, &deleting, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
+			t.Fatalf("the garbage collector could not end a foreground delete: %v", err)
+		}
+		if err := admin.Get(ctx, key, &deleting); !apierrors.IsNotFound(err) {
+			t.Fatalf("the window outlived its delete: %v", err)
 		}
 	})
 }
