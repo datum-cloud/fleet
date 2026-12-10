@@ -150,12 +150,12 @@ stopping endpoint serves its open install and burn-in windows until they
 end, for at most 30 minutes. See
 [redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint).
 
-`config/boot-https` is supported only from a bundle a push to `main`
-published. The boot image is not published for a release tag, or
-while the boot root is not committed, so a bundle built from one
-names a boot image that does not exist, the Pod stays
-in `ImagePullBackOff`, and that bundle's site image refuses every HTTPS
-install and burn-in because it carries no boot digests.
+Every published bundle names a boot image its own publish run built, and
+its site image carries that image's digests. The boot image trusts one boot
+CA and calls one boot address, chosen by what published the bundle: a push
+to `main` or a release tag. Apply `config/boot-https` only in the
+environment that publish line was built for; see
+[the image](../docs/operations/https-boot-diagnostic.md#image).
 
 The environment supplies the site's delivery declaration and BMC
 credentials, and the cell name. See
@@ -418,6 +418,25 @@ with each publish; the others name one commit. A deployment that follows the
 development line selects bundle tags that start with `v0.0.0-main-` and takes
 the newest. A deployment that followed a working branch's tags must be
 repointed to that prefix, because no working branch publishes any more.
+
+A publish run publishes every image and then the bundle, or it publishes no
+bundle: each job runs only when the jobs it needs succeeded. A release tag
+needs its own boot root and boot address before it publishes anything that
+depends on the boot image; see
+[the image](../docs/operations/https-boot-diagnostic.md#image).
+
+`hack/validate-workflows.sh` fails when a workflow's trigger names a branch
+other than `main` or a tag other than `v*`, when a workflow that publishes
+can run on anything but a push or a manual run, when the shared
+`datum-cloud/actions` workflows are used at more than one version, or when
+any other action is not pinned by a full commit hash. CI runs it, through
+its self-test:
+
+```sh
+./hack/validate-workflows.sh
+./hack/test-validate-workflows.sh
+./hack/boot-https/test-publish-inputs.sh
+```
 
 The same workflow publishes the portal plugins as
 `ghcr.io/datum-cloud/fleet-consumer-ui-plugin` (cloud-portal) and

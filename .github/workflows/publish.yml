@@ -11,6 +11,9 @@ name: Publish Fleet artifacts
 #                v0.0.0-main and v0.0.0-<short commit>
 #   tag v1.2.3:  v1.2.3, v1.2, v1, latest and v0.0.0-<short commit>
 # The first tag in each list is the one stamped into the bundle.
+#
+# Every run publishes every image and the bundle, or publishes no bundle:
+# no job has a condition, so a job runs only when all it needs succeeded.
 on:
   push:
     branches: [main]
@@ -29,35 +32,32 @@ jobs:
       platforms: linux/amd64,linux/arm64
     secrets: inherit
 
-  # The HTTPS boot image bakes in one public root, the staging boot CA's
-  # certificate, so it is published only once that root is committed. It also
-  # bakes in the boot address, read from the repository variable
-  # BOOT_HTTPS_ADDRESS so that no environment's address is committed.
-  # It is published from pushes to main only: a tag push would give this
-  # staging-trusting loader semver tags that read as a production build.
+  # The HTTPS boot image bakes in one public root and one boot address, so
+  # an image serves one environment. Each publish line has its own pair and
+  # names no environment: a push to main builds with the committed root
+  # build/boot-https/roots/main.pem and the repository variable
+  # BOOT_HTTPS_ADDRESS, and a release tag builds with roots/release.pem and
+  # BOOT_HTTPS_RELEASE_ADDRESS. No address is committed. A line whose root
+  # or address is missing or malformed, or whose pair is also the other
+  # line's, fails here, and the run then publishes no boot image, no site
+  # image and no bundle.
   boot-https-root:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      present: ${{ steps.root.outputs.present }}
+      root: ${{ steps.inputs.outputs.root }}
+      address: ${{ steps.inputs.outputs.address }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - id: root
-        run: ./hack/boot-https/root-present build/boot-https/roots/staging.pem >> "$GITHUB_OUTPUT"
-      - name: Require the boot address
-        if: steps.root.outputs.present == 'true'
+      - id: inputs
         env:
           BOOT_HTTPS_ADDRESS: ${{ vars.BOOT_HTTPS_ADDRESS }}
-        run: |
-          if ! [[ $BOOT_HTTPS_ADDRESS =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-            echo "::error::Set the repository variable BOOT_HTTPS_ADDRESS to the boot service's IPv4 address; the HTTPS boot image is not published without it."
-            exit 1
-          fi
+          BOOT_HTTPS_RELEASE_ADDRESS: ${{ vars.BOOT_HTTPS_RELEASE_ADDRESS }}
+        run: ./hack/boot-https/publish-inputs "$GITHUB_REF" >> "$GITHUB_OUTPUT"
 
   publish-boot-https-image:
     needs: boot-https-root
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true'
     permissions:
       id-token: write
       contents: read
@@ -68,24 +68,19 @@ jobs:
       dockerfile-path: build/boot-https.Dockerfile
       platforms: linux/amd64,linux/arm64
       extra-build-args: |
-        BOOT_ROOT=staging
-        BOOT_ADDRESS=${{ vars.BOOT_HTTPS_ADDRESS }}
+        BOOT_ROOT=${{ needs.boot-https-root.outputs.root }}
+        BOOT_ADDRESS=${{ needs.boot-https-root.outputs.address }}
     secrets: inherit
 
   # The digests of what the boot image this run just published serves, read
   # from the image by its digest. They go into the site image below, so a
   # site expects exactly the loader, installer and burn-in image its own
   # publish run built, and into the bundle, which pins the boot image by the
-  # digest they were read from. A push to main with the boot root committed
-  # must publish a boot image, so this job fails when it has no tag to
-  # read, and it does not run when the root or address check failed: in
-  # both cases neither the site image nor the bundle is published. A
-  # tag push publishes no boot image and yields empty values:
-  # its site image carries no digests, and the bundle's boot endpoint path
-  # falls back to the bundle's own tag, which names no published boot image.
+  # digest they were read from. Every run publishes a boot image, so this
+  # job fails when it has no tag to read, and then neither the site image
+  # nor the bundle is published.
   boot-https-digests:
-    needs: [boot-https-root, publish-boot-https-image]
-    if: ${{ !cancelled() && needs.boot-https-root.result == 'success' && needs.publish-boot-https-image.result != 'failure' }}
+    needs: publish-boot-https-image
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -105,16 +100,10 @@ jobs:
       - id: digests
         env:
           BOOT_IMAGE_TAG: ${{ needs.publish-boot-https-image.outputs.tag }}
-          BOOT_IMAGE_REQUIRED: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true' }}
         run: ./hack/boot-https/published-digests ghcr.io/datum-cloud/fleet-boot-https "$BOOT_IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
-  # The condition replaces the default one, which would skip this job when
-  # the boot image job above it was skipped. It still requires the digests
-  # job, so a run that should have had digests and has none publishes no
-  # site image.
   publish-site-runtime-image:
     needs: boot-https-digests
-    if: ${{ !cancelled() && needs.boot-https-digests.result == 'success' }}
     permissions:
       id-token: write
       contents: read
@@ -179,9 +168,7 @@ jobs:
         publish-consumer-ui-plugin-image,
         publish-provider-ui-plugin-image,
       ]
-    # Every job it names must have succeeded. The default condition would
-    # also skip it whenever the boot image job, two steps back, was skipped.
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') }}
+    # Every job it names must have succeeded, which is the default condition.
     permissions:
       id-token: write
       contents: read

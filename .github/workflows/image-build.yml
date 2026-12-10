@@ -6,8 +6,8 @@ name: Image build
 # are published only from main and release tags, by the publish workflows.
 #
 # The build arguments match the publish workflows', except that the site
-# image is built without boot digests, as it is for a release tag: no boot
-# image is published for a pull request to read them from. The boot image is
+# image is built without boot digests: no boot image is published for a
+# pull request to read them from. The boot image is
 # not built here, because the ci workflow's boot-https-image job already
 # builds all of it for both platforms on every pull request.
 on:

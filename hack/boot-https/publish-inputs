@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Print, for the publish workflow, what the boot image of one publish line
+# is built with:
+#   root=<line>        the committed root ROOTS_DIR/<line>.pem
+#   address=<IPv4>     the address the loader's script fetches from
+# The loader embeds both, so an image serves one environment, and each line
+# has its own pair:
+#   refs/heads/main   main.pem     and BOOT_HTTPS_ADDRESS
+#   refs/tags/v*      release.pem  and BOOT_HTTPS_RELEASE_ADDRESS
+# Any other ref fails: nothing else publishes. A missing or malformed root
+# or address fails and names what to set, so a line never publishes a
+# bundle whose boot image does not exist. A line also fails when the other
+# line has the same root or the same address, so a release never trusts or
+# calls the environment that follows main.
+set -euo pipefail
+ref=${1:?usage: publish-inputs GIT_REF [ROOTS_DIR]}
+here=$(cd "$(dirname "$0")" && pwd)
+roots=${2:-$here/../../build/boot-https/roots}
+fail() { echo "::error::$*" >&2; exit 1; }
+case $ref in
+  refs/heads/main) line=main other=release address=${BOOT_HTTPS_ADDRESS-} variable=BOOT_HTTPS_ADDRESS other_address=${BOOT_HTTPS_RELEASE_ADDRESS-} ;;
+  refs/tags/v*) line=release other=main address=${BOOT_HTTPS_RELEASE_ADDRESS-} variable=BOOT_HTTPS_RELEASE_ADDRESS other_address=${BOOT_HTTPS_ADDRESS-} ;;
+  *) fail "$ref publishes nothing: images are published from main and from v* tags only" ;;
+esac
+# fingerprint ROOT prints the SHA-256 of the certificate's DER.
+fingerprint() { openssl x509 -in "$1" -outform DER | shasum -a 256 | cut -d' ' -f1; }
+root=$roots/$line.pem
+[ -e "$root" ] || fail "the $line line has no boot root: commit the public certificate of its boot CA as build/boot-https/roots/$line.pem"
+[ "$("$here/root-present" "$root")" = present=true ] || fail "$root is not a public root"
+ipv4='^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$'
+[[ $address =~ $ipv4 ]] || fail "set the repository variable $variable to the IPv4 address of the $line line's boot service; nothing is published without it"
+if [ -e "$roots/$other.pem" ] && [ "$(fingerprint "$root")" = "$(fingerprint "$roots/$other.pem")" ]; then
+  fail "build/boot-https/roots/main.pem and release.pem are the same certificate: each line needs its own environment's root"
+fi
+[ "$address" != "$other_address" ] || fail "BOOT_HTTPS_ADDRESS and BOOT_HTTPS_RELEASE_ADDRESS are the same address: each line needs its own environment's boot service"
+echo "root=$line"
+echo "address=$address"
