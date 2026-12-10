@@ -89,10 +89,10 @@ type HTTPSInstall struct {
 
 var _ site.Kind = HTTPSInstall{}
 
-// The install's journaled steps, in order. There are never more than eleven:
-// the enrollment and the power off are journaled only when the worker has to
-// do them. The window opens before either, so everything that can refuse the
-// install has refused before the server is changed.
+// The install's journaled steps, in order. The enrollment and the power off
+// are journaled only when the worker has to do them. The window opens before
+// either, so everything that can refuse the install has refused before the
+// server is changed.
 const (
 	stepInstallRecord     = "install-record"
 	stepInstallWindow     = "install-window"
@@ -573,8 +573,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		// Every failure after the window was requested, or after an earlier
 		// process's window was found, undoes: it closes the window and
 		// clears a boot override that is still this install's. It never
-		// changes power. Once the window is shown closed it removes a root
-		// this install enrolled.
+		// changes power.
 		if _, requested, _ := journalEntry(work, stepInstallWindow); !windowRefused && (requested || adopted) {
 			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
@@ -616,8 +615,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		return nil, &site.Cause{Message: "the allocation install window was opened without disk boot confirmation"}
 	}
 	// The server is made ready inside the open window. A failure here
-	// closes the window and removes a root it enrolled; a server powered
-	// off stays off.
+	// closes the window, and a server powered off stays off.
 	if !closed && !armed {
 		if err := k.ready(ctx, work, &unsent.root); err != nil {
 			return nil, err
@@ -1059,8 +1057,7 @@ type enrollPayload struct {
 // not there, with one POST, and requires a read of the collection to show it
 // within the enrollment's bound before the install goes on. It deletes and
 // replaces nothing. A resumed worker observes the collection instead of
-// posting again. The install removes the root again once the server no longer
-// boots from the endpoint.
+// posting again.
 func (k HTTPSInstall) enrollRoot(ctx context.Context, work *site.Work, rootUnsent *bool) error {
 	connection, flow := conn(work), k.as()
 	if _, begun, err := journalEntry(work, flow.enrollRoot); err != nil {
@@ -2019,8 +2016,7 @@ func (k HTTPSInstall) adoptedCloseStep(work *site.Work, plan installPlan) site.S
 // override that is still this install's. adopted says the window is one an
 // earlier site process opened. It never changes power and never writes over
 // settings someone else changed; Run returns the power of a server the
-// install powered on and nothing fetched from, after undo. Once the window is
-// shown closed it removes a boot root this run enrolled. It returns cause,
+// install powered on and nothing fetched from, after undo. It returns cause,
 // saying so when the override or the window could not be shown cleared and
 // closed.
 func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot, adopted bool, cause error) error {

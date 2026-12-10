@@ -64,9 +64,13 @@ worker enroll the root or power the server off.
 | 8 | `install-report-verified` | Waits for the first-boot report, received after the disk power on, and verifies it against the admitted inputs |
 | 9 | `install-close` | Closes the window. The site store keeps no token after this |
 
-The server ends powered on, running the installed OS. The evidence also
-names the `BootNext` and `BootOrder` the restore left, as `Boot####` names or
-a digest.
+The server ends powered on, running the installed OS.
+
+The journal and the evidence count steps differently. The journal holds every
+step above that ran: up to 11 here, plus the firmware steps. The evidence
+lists every step above except `install-record` and `install-remove-root`,
+plus one more naming the `BootNext` and `BootOrder` the restore left, as
+`Boot####` names or a digest. That is at most 10, the most custody takes.
 
 ### Preparing the firmware
 

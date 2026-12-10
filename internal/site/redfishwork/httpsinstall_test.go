@@ -778,7 +778,7 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	if first == nil || first.RootDiskSerial != installSerial || first.SystemUUID != uuid || first.From != installSource.String() || first.BootMode != "UEFI" {
 		t.Fatalf("%+v", evidence)
 	}
-	if len(evidence.Steps) > 8 || strings.Contains(string(result.Evidence), "token") {
+	if len(evidence.Steps) > 8 || strings.Contains(string(result.Evidence), "token") || slices.Contains(stepNames(evidence), stepInstallRemoveRoot) {
 		t.Fatalf("evidence %s", result.Evidence)
 	}
 	if journal := r.journal(t); !slices.Equal(journal, HTTPSInstallSteps) || len(journal) > 9 {
@@ -2333,9 +2333,7 @@ func TestHTTPSInstallPreparesTheServerItself(t *testing.T) {
 // running server with no boot root that fails. A window the endpoint refuses
 // fails it before the first write: the BMC takes no enrollment and no reset,
 // and the server keeps running. A failure after the worker enrolled the root
-// and powered the server off closes the window and sends no reset. It
-// removes the root it enrolled only from a server that reads off, and the
-// message names what it did not undo.
+// and powered the server off closes the window and sends no reset.
 func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
 	const did = "the worker powered the server off before failing, and that is not undone"
 	const kept = "the worker powered the server off and enrolled the boot root before failing, and that is not undone"
