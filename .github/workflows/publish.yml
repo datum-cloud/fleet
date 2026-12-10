@@ -23,11 +23,17 @@ on:
 
 # The boot image of a run carries the boot files of the image published
 # before it on the same line, so two runs of one line must not overlap: the
-# second has to read the tag the first moved. A run waits for the one before
-# it and is never cancelled once it started. When several pushes to main
-# wait, only the newest is kept, and the others publish nothing.
+# second has to read what the first published. There are two lines, main and
+# the releases, and one group for each: every release tag is its own ref, so
+# a group for each ref would let two releases run at once. A run waits for
+# the one before it and is never cancelled once it started. When several
+# runs of a line wait, only the newest is kept, and the others publish
+# nothing. For main that loses nothing. For releases it leaves an earlier
+# release without an image, and the release after it then fails instead of
+# dropping generations: run the earlier release's publish again, then the
+# later one.
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ startsWith(github.ref, 'refs/tags/') && 'releases' || 'main' }}
   cancel-in-progress: false
 
 jobs:

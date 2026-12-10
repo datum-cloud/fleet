@@ -9,11 +9,18 @@
 #                     descends from
 # Any other ref fails: nothing else publishes. The tag is resolved to a
 # digest here, once, so every platform of the new image carries the same
-# files. "scratch" means there is nothing to carry: a release with no
-# release before it, or a tag the registry has no image for. Every other
-# failure to resolve the tag fails the run, so a registry that cannot be
-# reached never publishes an image that silently dropped its earlier
-# generations.
+# files. "scratch" means there is nothing to carry, and is printed only
+# when that is known:
+#   - a release that descends from no release;
+#   - a release whose nearest earlier release was tagged before boot images
+#     carried generations, read from that release's own tree;
+#   - the first publish from main, when the registry has no v0.0.0-main.
+# A release whose nearest earlier release did carry generations, and has no
+# image in the registry, fails the run: that release's publish did not
+# finish, and an image built now would silently drop every generation
+# before it. Publish the earlier release first, then run this one again.
+# Every other failure to resolve the tag fails the run too, so a registry
+# that cannot be reached never publishes such an image either.
 set -euo pipefail
 repository=${1:?usage: previous-image REPOSITORY GIT_REF}
 ref=${2:?usage: previous-image REPOSITORY GIT_REF}
@@ -29,10 +36,16 @@ case $ref in
     fi ;;
   *) fail "$ref publishes nothing: images are published from main and from v* tags only" ;;
 esac
+carries=true
+if [ "$tag" != v0.0.0-main ] && ! git cat-file -e "$tag:hack/boot-https/carry-generations" 2>/dev/null; then carries=false; fi
 if ! image=$(docker buildx imagetools inspect "$repository:$tag" --format '{{.Manifest.Digest}}' 2>&1); then
   shopt -s nocasematch
   if [[ $image =~ not\ found|manifest\ unknown|manifest_unknown ]]; then
-    echo "::warning::the registry has no $repository:$tag, so the boot image of this run carries no earlier generation" >&2
+    case $tag,$carries in
+      v0.0.0-main,*) echo "::warning::the registry has no $repository:$tag, so this is the first boot image published from main and it carries no earlier generation" >&2 ;;
+      *,false) echo "::notice::$tag was released before boot images carried generations and has no boot image, so the boot image of this run carries no earlier generation" >&2 ;;
+      *) fail "the registry has no $repository:$tag, the release before ${ref#refs/tags/}: its publish did not finish, and a boot image built now would drop every earlier generation. Publish $tag first, then run this again" ;;
+    esac
     echo "previous=scratch"
     exit 0
   fi

@@ -164,9 +164,13 @@ STUB
 chmod +x "$work/bin/docker"
 git -C "$work/git" init -q
 commit() { git -C "$work/git" -c user.name=t -c user.email=t@example.test -c commit.gpgsign=false commit -q --allow-empty -m "$1"; }
+# v1.0.0 and v1.1.0 are from before boot images carried generations; v1.2.0
+# and later carry them.
 commit one; git -C "$work/git" tag v1.0.0
 commit two; git -C "$work/git" tag v1.1.0
+mkdir -p "$work/git/hack/boot-https"; : > "$work/git/hack/boot-https/carry-generations"; git -C "$work/git" add hack
 commit three; git -C "$work/git" tag v1.2.0
+commit four; git -C "$work/git" tag v1.3.0
 previous() { (cd "$work/git" && PATH="$work/bin:$PATH" "$here/previous-image" example.test/boot "$@"); }
 : > "$work/asked"
 [ "$(previous refs/heads/main)" = "previous=example.test/boot@$index" ] || fail "main carries from: $(previous refs/heads/main)"
@@ -175,8 +179,16 @@ previous() { (cd "$work/git" && PATH="$work/bin:$PATH" "$here/previous-image" ex
 [ "$(tail -n 1 "$work/asked")" = example.test/boot:v1.1.0 ] || fail "v1.2.0 asked for $(tail -n 1 "$work/asked"), want the release before it"
 : > "$work/asked"
 [ "$(previous refs/tags/v1.0.0 2>/dev/null)" = previous=scratch ] && [ ! -s "$work/asked" ] || fail "the first release did not start from nothing"
-[ "$(FAKE_REGISTRY=missing previous refs/tags/v1.2.0 2>/dev/null)" = previous=scratch ] || fail "a release before boot images did not start from nothing"
-case_n=$((case_n + 4))
+# A release after one from before generations starts from nothing, with or
+# without an image of that release. So does the first publish from main.
+[ "$(FAKE_REGISTRY=missing previous refs/tags/v1.2.0 2>/dev/null)" = previous=scratch ] || fail "the first release that carries generations did not start from nothing"
+[ "$(FAKE_REGISTRY=missing previous refs/heads/main 2>/dev/null)" = previous=scratch ] || fail "the first publish from main did not start from nothing"
+case_n=$((case_n + 5))
+# A release whose earlier release carried generations and has no image is
+# not a first build: it fails, and prints no output a build could use.
+refuses "a release whose earlier release has no image" "Publish v1.2.0 first" env FAKE_REGISTRY=missing PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/tags/v1.3.0"
+if out=$(FAKE_REGISTRY=missing previous refs/tags/v1.3.0 2>/dev/null) || [ -n "$out" ]; then fail "a release whose earlier release has no image printed outputs: $out"; fi
+[ "$(previous refs/tags/v1.3.0)" = "previous=example.test/boot@$index" ] && [ "$(tail -n 1 "$work/asked")" = example.test/boot:v1.2.0 ] || fail "v1.3.0 does not carry from v1.2.0"
 refuses "a registry that cannot be reached" "could not be resolved" env FAKE_REGISTRY=down PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main"
 if out=$(FAKE_REGISTRY=down previous refs/heads/main 2>/dev/null) || [ -n "$out" ]; then fail "an unreachable registry printed outputs: $out"; fi
 refuses "a tag that resolves to no digest" "did not resolve to a digest" env FAKE_REGISTRY=odd PATH="$work/bin:$PATH" bash -c "cd '$work/git' && '$here/previous-image' example.test/boot refs/heads/main"
@@ -202,9 +214,11 @@ grep -q '!hack/boot-https/carry-generations' "$repo/build/boot-https.Dockerfile.
 grep -q './hack/boot-https/previous-image ghcr.io/datum-cloud/fleet-boot-https "\$GITHUB_REF" >> "\$GITHUB_OUTPUT"$' "$workflow" || fail "the publish workflow does not take the previous image from previous-image"
 grep -q '^        PREVIOUS_IMAGE=\${{ needs.boot-https-root.outputs.previous }}$' "$workflow" || fail "the boot image is not built on the previous image"
 [ "$(grep -c 'PREVIOUS_IMAGE=' "$workflow")" = 1 ] || fail "the publish workflow names a previous image of its own"
-# Two publish runs of one line never overlap: the second must read the tag
-# the first moved, or it would carry the generations of an older image.
-grep -A3 '^concurrency:$' "$workflow" | grep -q '^  group: publish-\${{ github.ref }}$' || fail "publish runs of one line are not serialized"
+# Two publish runs of one line never overlap: the second must read what the
+# first published, or it would carry the generations of an older image. The
+# group is the line, not the ref: every release tag is a ref of its own.
+grep -A3 '^concurrency:$' "$workflow" | grep -qF "  group: publish-\${{ startsWith(github.ref, 'refs/tags/') && 'releases' || 'main' }}" || fail "publish runs of one line are not serialized: the group must be one for main and one for every release"
+if grep -A3 '^concurrency:$' "$workflow" | grep -q 'group:.*github\.ref }}'; then fail "the publish group is keyed on the ref, so two releases could publish at once"; fi
 grep -A3 '^concurrency:$' "$workflow" | grep -q '^  cancel-in-progress: false$' || fail "a publish run in progress could be cancelled"
 for other in "$repo/.github/workflows/ci.yml" "$repo/.github/workflows/image-build.yml" "$here/check-image-build" "$here/build-loader"; do
   if grep -q 'PREVIOUS_IMAGE' "$other"; then fail "$other names a previous image: only a publish carries generations forward"; fi
