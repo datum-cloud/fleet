@@ -853,6 +853,13 @@ lists their tags. A release tag publishes only when its commit is on `main`:
 the publish workflows check this first and fail without publishing anything
 otherwise.
 
+`NOTICE` lists the license of every third-party Go module and npm package the
+release ships. A change to `go.mod`, a portal plugin's lockfile or the pinned
+idrac_exporter revision needs `task notice`, which runs `hack/notice.sh` with
+Go, jq and the plugins' pinned pnpm. CI fails a pull request whose `NOTICE`
+differs from a fresh generation, and a release tag with a stale `NOTICE`
+publishes nothing.
+
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
 
