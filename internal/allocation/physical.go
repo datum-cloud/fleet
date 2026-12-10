@@ -2,7 +2,6 @@ package allocation
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,10 +12,8 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -41,29 +38,8 @@ func (a *Allocator) cleanHandoff(ctx context.Context, device *inventory.Device, 
 		}
 		return nil, err
 	}
-	digest, err := custody.SpecDigest(wipe.Spec)
-	if err != nil {
-		return nil, err
-	}
-	if wipe.Labels[ops.LabelDeviceUID] != string(device.UID) || wipe.Spec.DeviceRef.Name != device.Name || wipe.Status.Admission == nil || wipe.Status.Admission.Fence != last.Fence || wipe.Status.Fence != last.Fence || wipe.Status.Phase != ops.PhaseSucceeded || wipe.Status.InputDigest != digest || wipe.Spec.Policy != policy.CleaningPolicyReference || wipe.Spec.Assurance != policy.Spec.Assurance {
-		return nil, fmt.Errorf("%w: wipe does not identify this device, policy, and custody admission", ErrPhysicalInputs)
-	}
-	plan, err := cleaning.Plan(policy.Spec, manifest, cleaning.StorageOf(device), nil)
-	if err != nil || len(plan) == 0 || blockedReason(plan) != nil || !equality.Semantic.DeepEqual(plan, wipe.Spec.Drives) {
-		return nil, fmt.Errorf("%w: wipe does not cover current drives", ErrPhysicalInputs)
-	}
-	var evidence ops.WipeEvidence
-	if err := json.Unmarshal(last.Evidence.Raw, &evidence); err != nil || evidence.PolicyDigest != policy.Digest || len(evidence.Steps) == 0 {
-		return nil, fmt.Errorf("%w: wipe evidence is missing or for another policy", ErrPhysicalInputs)
-	}
-	names := make([]string, 0, len(plan))
-	for _, drive := range plan {
-		names = append(names, drive.Name)
-	}
-	slices.Sort(names)
-	slices.Sort(evidence.WipedDisks)
-	if !slices.Equal(names, evidence.WipedDisks) {
-		return nil, fmt.Errorf("%w: wipe evidence does not account for every drive", ErrPhysicalInputs)
+	if err := custody.WipeProvesHandoff(device, policy, manifest, wipe, last.Fence, last.Evidence); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPhysicalInputs, err)
 	}
 	return &fleetv1.CleanHandoff{Wipe: last.Name, Fence: last.Fence}, nil
 }
