@@ -783,9 +783,11 @@ Implemented and tested against an API server, and used by nothing:
 - The opt-in component `config/components/boot-windows`: the CRD, the
   `fleet-boot-https` ServiceAccount, a Role and RoleBinding limited to the
   endpoint's namespace, and an admission policy that refuses a create or an
-  update of a window, or of its status, from any other username. The policy
-  leaves deletion to RBAC, so garbage collection and namespace cleanup are
-  not blocked.
+  update of a window, or of its status, from any other username. The Role
+  reaches windows and their status, and no Secret. The policy leaves
+  deletion to RBAC, so garbage collection and namespace cleanup are not
+  blocked. The policy names the ServiceAccount's namespace literally, so an
+  overlay that sets another namespace must change the policy too.
 
 Not implemented: the endpoint does not read or write the kind. It still
 keeps its windows in memory, still mounts no API credential, and
@@ -806,24 +808,47 @@ changes nothing the endpoint does.
 | `requestDigest` | `sha256:<hex>` of the open request, so a repeated open is answered only for the same request |
 | `bootSecretSHA256`, `capabilitySHA256`, `reportTokenSHA256` | Lowercase hex SHA-256 of the three values. The values themselves are never in the object |
 
-`status` is a subresource and holds what changes after the open.
+`status` is a subresource and holds what changes after the open. A create
+stores no status, so the first status is a second write. Once a status is
+written, the API server refuses an update that removes it, and refuses a
+change that takes back what the table calls settled.
 
 | Field | Content |
 | --- | --- |
 | `source` | The address the window is pinned to. Once set it cannot change |
-| `served` | Which of the loader, script, kernel, initrd and config were delivered completely |
-| `configTaken` | The config was handed out, which happens once |
-| `installer` | The last state the installer posted (`Started`, `Written` or `Failed`), its code, the bootstrap digest it wrote, and when the status arrived |
-| `burnIn` | The burn-in state and code, when the run started, the last heartbeat, and the accepted verdict with its arrival time and source |
-| `reportPhase` | Empty, `AwaitingDiskBoot`, or `DiskBootObserved` once the worker confirmed the disk boot |
+| `served` | Which of the loader, script, kernel, initrd and config were delivered completely. A flag that is set stays set |
+| `configTaken` | The config was handed out, which happens once. Once set it stays set |
+| `installer` | The last state the installer posted (`Started`, `Written` or `Failed`), its code, the bootstrap digest it wrote, and when the status arrived. Absent until the installer posts, and never removed |
+| `burnIn` | The burn-in state and code, when the run started, the last heartbeat, and the accepted verdict with its arrival time and source. The verdict, its arrival time and its source cannot change once set |
+| `reportPhase` | Set only on a window that requires a disk boot: `AwaitingDiskBoot`, then `DiskBootObserved` once the worker confirmed the disk boot. It never goes backwards |
 | `report` | The first install report accepted, without its token. Once set it cannot change |
-| `duplicates`, `rejected` | Counters that stop at 16 |
-| `closed`, `closedAt` | A closed window stays closed |
+| `duplicates`, `rejected` | Counters that never decrease. `rejected` stops at 16; `duplicates` has no limit, as in the endpoint today |
+| `closed`, `closedAt` | Set together. A closed window stays closed and its closing time cannot change |
+
+Because a create stores no status, a window that requires a disk boot
+exists for a moment with an empty `reportPhase`, and stays that way if the
+endpoint stops between the two writes. A reader must treat a window whose
+`spec.requireDiskBoot` is set and whose `reportPhase` is empty as
+`AwaitingDiskBoot`, never as free to report.
+
+These rules guard against a bug in the endpoint, not against the endpoint.
+The endpoint may delete a window and create it again under the same name,
+which starts from an empty status.
+
+The kind records no endpoint instance. Today each endpoint process reports
+an instance ID in a window's status, and the worker compares it when it
+confirms a disk boot or closes a window. A stored window outlives the
+process that opened it, so that comparison is planned to be removed from
+the worker when the endpoint switches to the stored windows. It is not
+removed yet: the endpoint and the worker still exchange and compare the
+instance ID.
 
 The boot secret, the capability and the rendered config, which carries the
-report token, are planned to live in a Secret of the same name that the
-window owns. No code creates that Secret yet. The Role already grants the
-endpoint access to Secrets in its namespace for it.
+report token, are planned to live in a Secret per window. That Secret and
+the namespace it lives in arrive with the store: the plan is a dedicated
+namespace for windows and their Secrets, apart from the endpoint's serving
+certificate and tokens, with the Role limited to it. No code creates the
+Secret yet, and the Role in this component grants no access to Secrets.
 
 ### Deploying the endpoint
 

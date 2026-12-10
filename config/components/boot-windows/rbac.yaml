@@ -1,6 +1,7 @@
-# The endpoint's identity and its access, limited to its own namespace:
-# its windows, their status, and the Secret that holds one window's
-# plaintext values.
+# The endpoint's identity and its access, limited to its own namespace: its
+# windows and their status. It reaches no Secret. The Secret that will hold
+# one window's plaintext values, and the namespace it lives in, arrive with
+# the store.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -19,9 +20,6 @@ rules:
   - apiGroups: [boot.fleet.datumapis.com]
     resources: [bootwindows/status]
     verbs: [update, patch]
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [get, list, watch, create, update, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

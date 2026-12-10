@@ -77,6 +77,15 @@ func fullStatus() BootWindowStatus {
 	}
 }
 
+// refused fails the test unless err is the API server refusing the request
+// as invalid for the reason named.
+func refused(t *testing.T, what string, err error, reason string) {
+	t.Helper()
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("%s was not refused with %q: %v", what, reason, err)
+	}
+}
+
 func applyPolicy(t *testing.T, admin client.Client) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(componentRoot, "policy.yaml"))
@@ -259,89 +268,310 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 	})
 
 	t.Run("status keeps what is settled", func(t *testing.T) {
-		for name, change := range map[string]func(*BootWindowStatus){
-			"another source":      func(s *BootWindowStatus) { s.Source = "192.0.2.99" },
-			"no source":           func(s *BootWindowStatus) { s.Source = "" },
-			"reopened":            func(s *BootWindowStatus) { s.Closed, s.ClosedAt = false, nil },
-			"another report":      func(s *BootWindowStatus) { s.Report.RootDiskSerial = "SERIAL-EXAMPLE-2" },
-			"no report":           func(s *BootWindowStatus) { s.Report = nil },
-			"too many duplicates": func(s *BootWindowStatus) { s.Duplicates = MaxDuplicateReports + 1 },
-			"too many rejected":   func(s *BootWindowStatus) { s.Rejected = MaxRejectedReports + 1 },
-			"a negative counter":  func(s *BootWindowStatus) { s.Rejected = -1 },
-			"an unknown phase":    func(s *BootWindowStatus) { s.ReportPhase = "disk-boot-observed" },
-			"an unknown state":    func(s *BootWindowStatus) { s.Installer.State = "written" },
-			"a bad status code":   func(s *BootWindowStatus) { s.Installer.Code = "Not A Code" },
-			"a bad bootstrap":     func(s *BootWindowStatus) { s.Installer.Bootstrap = hex("f", 64) },
-			"a bad system UUID":   func(s *BootWindowStatus) { s.Report.SystemUUID = "not-a-uuid" },
-			"a bad boot mode":     func(s *BootWindowStatus) { s.Report.BootMode = "Legacy" },
-			"a bad disk serial":   func(s *BootWindowStatus) { s.Report.RootDiskSerial = "serial with spaces" },
-			"a bad report digest": func(s *BootWindowStatus) { s.Report.ImageDigest = hex("1", 64) },
+		type refusal struct {
+			change func(*BootWindowStatus)
+			reason string
+		}
+		// The stored status is fullStatus: pinned, served, reported and closed.
+		for name, c := range map[string]refusal{
+			"another source":           {func(s *BootWindowStatus) { s.Source = "192.0.2.99" }, "a window stays pinned to its first source"},
+			"no source":                {func(s *BootWindowStatus) { s.Source = "" }, "a window stays pinned to its first source"},
+			"an unserved loader":       {func(s *BootWindowStatus) { s.Served.Loader = false }, "a served file stays served"},
+			"an unserved script":       {func(s *BootWindowStatus) { s.Served.Script = false }, "a served file stays served"},
+			"an unserved kernel":       {func(s *BootWindowStatus) { s.Served.Vmlinuz = false }, "a served file stays served"},
+			"an unserved initrd":       {func(s *BootWindowStatus) { s.Served.Initrd = false }, "a served file stays served"},
+			"an unserved config":       {func(s *BootWindowStatus) { s.Served.Config = false }, "a served file stays served"},
+			"nothing served":           {func(s *BootWindowStatus) { s.Served = Served{} }, "a served file stays served"},
+			"a config handed back":     {func(s *BootWindowStatus) { s.ConfigTaken = false }, "a config that was taken stays taken"},
+			"no installer":             {func(s *BootWindowStatus) { s.Installer = nil }, "an installer status is never removed"},
+			"a phase taken back":       {func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseAwaitingDiskBoot }, "a report phase never goes backwards"},
+			"no phase":                 {func(s *BootWindowStatus) { s.ReportPhase = "" }, "a report phase never goes backwards"},
+			"another report":           {func(s *BootWindowStatus) { s.Report.RootDiskSerial = "SERIAL-EXAMPLE-2" }, "an accepted report never changes"},
+			"another report time":      {func(s *BootWindowStatus) { s.Report.ReceivedAt = at(22) }, "an accepted report never changes"},
+			"another report source":    {func(s *BootWindowStatus) { s.Report.From = "192.0.2.99" }, "an accepted report never changes"},
+			"no report":                {func(s *BootWindowStatus) { s.Report = nil }, "an accepted report never changes"},
+			"fewer duplicates":         {func(s *BootWindowStatus) { s.Duplicates = 0 }, "the duplicate report counter never decreases"},
+			"fewer rejected":           {func(s *BootWindowStatus) { s.Rejected-- }, "the rejected report counter never decreases"},
+			"no rejected":              {func(s *BootWindowStatus) { s.Rejected = 0 }, "the rejected report counter never decreases"},
+			"reopened":                 {func(s *BootWindowStatus) { s.Closed, s.ClosedAt = false, nil }, "a closed window stays closed"},
+			"another closing time":     {func(s *BootWindowStatus) { later := at(22); s.ClosedAt = &later }, "a closing time never changes"},
+			"no closing time":          {func(s *BootWindowStatus) { s.ClosedAt = nil }, "a closing time never changes"},
+			"an empty status":          {func(s *BootWindowStatus) { *s = BootWindowStatus{} }, "a window's status is never removed"},
+			"too many rejected":        {func(s *BootWindowStatus) { s.Rejected = MaxRejectedReports + 1 }, "status.rejected"},
+			"a negative duplicate":     {func(s *BootWindowStatus) { s.Duplicates = -1 }, "status.duplicates"},
+			"an unknown phase":         {func(s *BootWindowStatus) { s.ReportPhase = "disk-boot-observed" }, "status.reportPhase"},
+			"an unknown state":         {func(s *BootWindowStatus) { s.Installer.State = "written" }, "status.installer.state"},
+			"an installer state unset": {func(s *BootWindowStatus) { s.Installer = &InstallerStatus{} }, "status.installer.state"},
+			"a bad status code":        {func(s *BootWindowStatus) { s.Installer.Code = "Not A Code" }, "status.installer.code"},
+			"a bad bootstrap":          {func(s *BootWindowStatus) { s.Installer.Bootstrap = hex("f", 64) }, "status.installer.bootstrap"},
 		} {
 			var window BootWindow
 			if err := admin.Get(ctx, key, &window); err != nil {
 				t.Fatal(err)
 			}
-			change(&window.Status)
-			if err := admin.Status().Update(ctx, &window); !apierrors.IsInvalid(err) {
-				t.Fatalf("%s was not refused: %v", name, err)
-			}
+			c.change(&window.Status)
+			refused(t, name, admin.Status().Update(ctx, &window), c.reason)
 		}
+		// A status sent as null is a removed status too.
+		var stored BootWindow
+		if err := admin.Get(ctx, key, &stored); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw["status"] = nil
+		object := &unstructured.Unstructured{Object: raw}
+		object.SetGroupVersionKind(GroupVersion.WithKind("BootWindow"))
+		refused(t, "a null status", admin.Status().Update(ctx, object), "a window's status is never removed")
+		if err := admin.Get(ctx, key, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if !equality.Semantic.DeepEqual(stored.Status, fullStatus()) {
+			t.Fatalf("a refused update changed status: %+v", stored.Status)
+		}
+		// The burn-in window stored above holds an accepted verdict.
+		burnInKey := client.ObjectKey{Namespace: endpointNamespace, Name: "00000000000000b0"}
+		for name, c := range map[string]refusal{
+			"another verdict":          {func(s *BootWindowStatus) { s.BurnIn.Report.Passes++ }, "an accepted burn-in report never changes"},
+			"no verdict":               {func(s *BootWindowStatus) { s.BurnIn.Report = nil }, "an accepted burn-in report never changes"},
+			"another verdict time":     {func(s *BootWindowStatus) { later := at(7); s.BurnIn.ReportReceivedAt = &later }, "a burn-in report's arrival time never changes"},
+			"no verdict time":          {func(s *BootWindowStatus) { s.BurnIn.ReportReceivedAt = nil }, "a burn-in report's arrival time never changes"},
+			"another verdict source":   {func(s *BootWindowStatus) { s.BurnIn.From = "192.0.2.99" }, "a burn-in report's source never changes"},
+			"no verdict source":        {func(s *BootWindowStatus) { s.BurnIn.From = "" }, "a burn-in report's source never changes"},
+			"no burn-in":               {func(s *BootWindowStatus) { s.BurnIn = nil }, "a burn-in status is never removed"},
+			"a phase without a disk":   {func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseAwaitingDiskBoot }, "only a window that requires a disk boot has a report phase"},
+			"a bad burn-in UUID":       {func(s *BootWindowStatus) { s.BurnIn.Report.SystemUUID = "not-a-uuid" }, "status.burnIn.report.systemUUID"},
+			"an unknown burn-in state": {func(s *BootWindowStatus) { s.BurnIn.State = "running" }, "status.burnIn.state"},
+		} {
+			var window BootWindow
+			if err := admin.Get(ctx, burnInKey, &window); err != nil {
+				t.Fatal(err)
+			}
+			c.change(&window.Status)
+			refused(t, name, admin.Status().Update(ctx, &window), c.reason)
+		}
+		// An open window: no closing time without the close, no close
+		// without its time, and a report in the shape the endpoint accepts.
 		open := installWindow("00000000000000c0")
 		if err := admin.Create(ctx, open); err != nil {
 			t.Fatal(err)
 		}
 		closedAt := at(21)
-		open.Status.ClosedAt = &closedAt
-		if err := admin.Status().Update(ctx, open); !apierrors.IsInvalid(err) {
-			t.Fatalf("a closing time on an open window was not refused: %v", err)
+		for name, c := range map[string]refusal{
+			"a closing time on an open window": {func(s *BootWindowStatus) { s.ClosedAt = &closedAt }, "only a closed window has a closing time"},
+			"a close without its time":         {func(s *BootWindowStatus) { s.Closed = true }, "a closed window has a closing time"},
+			"a bad system UUID":                {func(s *BootWindowStatus) { s.Report = fullStatus().Report; s.Report.SystemUUID = "not-a-uuid" }, "status.report.systemUUID"},
+			"a bad boot mode":                  {func(s *BootWindowStatus) { s.Report = fullStatus().Report; s.Report.BootMode = "Legacy" }, "status.report.bootMode"},
+			"a bad disk serial": {func(s *BootWindowStatus) {
+				s.Report = fullStatus().Report
+				s.Report.RootDiskSerial = "serial with spaces"
+			}, "status.report.rootDiskSerial"},
+			"a bad report digest": {func(s *BootWindowStatus) { s.Report = fullStatus().Report; s.Report.ImageDigest = hex("1", 64) }, "status.report.imageDigest"},
+		} {
+			window := open.DeepCopy()
+			c.change(&window.Status)
+			refused(t, name, admin.Status().Update(ctx, window), c.reason)
 		}
+		// A phase that was written is not taken back to empty either.
+		open.Status.ReportPhase = ReportPhaseAwaitingDiskBoot
+		if err := admin.Status().Update(ctx, open); err != nil {
+			t.Fatal(err)
+		}
+		open.Status.ReportPhase = ""
+		open.Status.Source = "192.0.2.10"
+		refused(t, "an awaited disk boot forgotten", admin.Status().Update(ctx, open), "a report phase never goes backwards")
+	})
+
+	// Every transition the endpoint makes today is accepted, and so is
+	// writing the same status again.
+	t.Run("the endpoint's transitions are accepted", func(t *testing.T) {
+		stamp := func(minutes int) *metav1.Time { t := at(minutes); return &t }
+		type step struct {
+			name   string
+			change func(*BootWindowStatus)
+		}
+		run := func(window *BootWindow, steps []step) {
+			t.Helper()
+			if err := admin.Create(ctx, window); err != nil {
+				t.Fatal(err)
+			}
+			want := BootWindowStatus{}
+			for _, s := range steps {
+				s.change(&want)
+				// Twice: a repeated write of the same status is accepted.
+				for range 2 {
+					var stored BootWindow
+					if err := admin.Get(ctx, client.ObjectKeyFromObject(window), &stored); err != nil {
+						t.Fatal(err)
+					}
+					stored.Status = (&BootWindow{Status: want}).DeepCopy().Status
+					if err := admin.Status().Update(ctx, &stored); err != nil {
+						t.Fatalf("%s: %s was refused: %v", window.Name, s.name, err)
+					}
+				}
+				var stored BootWindow
+				if err := admin.Get(ctx, client.ObjectKeyFromObject(window), &stored); err != nil {
+					t.Fatal(err)
+				}
+				if !equality.Semantic.DeepEqual(stored.Status, want) {
+					t.Fatalf("%s: after %s the status is %+v, want %+v", window.Name, s.name, stored.Status, want)
+				}
+			}
+		}
+		report := fullStatus().Report
+		run(installWindow("00000000000000f0"), []step{
+			{"awaiting the disk boot", func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseAwaitingDiskBoot }},
+			{"the pin and the loader", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.10", true }},
+			{"the script", func(s *BootWindowStatus) { s.Served.Script = true }},
+			{"the kernel", func(s *BootWindowStatus) { s.Served.Vmlinuz = true }},
+			{"the initrd", func(s *BootWindowStatus) { s.Served.Initrd = true }},
+			{"the config taken", func(s *BootWindowStatus) { s.ConfigTaken = true }},
+			{"the config served", func(s *BootWindowStatus) { s.Served.Config = true }},
+			{"started", func(s *BootWindowStatus) {
+				s.Installer = &InstallerStatus{State: InstallerStarted, LastStatusAt: stamp(3)}
+			}},
+			{"written", func(s *BootWindowStatus) {
+				s.Installer = &InstallerStatus{State: InstallerWritten, Bootstrap: "sha256:" + hex("f", 64), LastStatusAt: stamp(5)}
+			}},
+			{"a report refused while awaiting", func(s *BootWindowStatus) { s.Rejected++ }},
+			{"the disk boot observed", func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseDiskBootObserved }},
+			{"the report", func(s *BootWindowStatus) { s.Report = report }},
+			{"a duplicate", func(s *BootWindowStatus) { s.Duplicates++ }},
+			{"more duplicates than rejections are counted", func(s *BootWindowStatus) { s.Duplicates = 4 * MaxRejectedReports }},
+			{"rejections up to the limit", func(s *BootWindowStatus) { s.Rejected = MaxRejectedReports }},
+			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(21) }},
+		})
+		// The endpoint stopped between the create and the first status
+		// write: the phase is empty and the next write is the observed boot.
+		run(installWindow("00000000000000f1"), []step{
+			{"the pin without a phase", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.10", true }},
+			{"written", func(s *BootWindowStatus) {
+				s.Installer = &InstallerStatus{State: InstallerWritten, LastStatusAt: stamp(5)}
+			}},
+			{"the disk boot observed", func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseDiskBootObserved }},
+			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(21) }},
+		})
+		// Closed before any request reached it, with and without a disk boot.
+		run(installWindow("00000000000000f2"), []step{
+			{"awaiting the disk boot", func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseAwaitingDiskBoot }},
+			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(1) }},
+		})
+		direct := installWindow("00000000000000f3")
+		direct.Spec.RequireDiskBoot = false
+		run(direct, []step{
+			{"the close as the first status", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(1) }},
+		})
+		// An install that fails, and one that reports without a disk boot.
+		failed := installWindow("00000000000000f4")
+		failed.Spec.RequireDiskBoot = false
+		run(failed, []step{
+			{"the pin", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.10", true }},
+			{"started", func(s *BootWindowStatus) {
+				s.Installer = &InstallerStatus{State: InstallerStarted, LastStatusAt: stamp(3)}
+			}},
+			{"failed", func(s *BootWindowStatus) {
+				s.Installer = &InstallerStatus{State: InstallerFailed, Code: "write-failed", LastStatusAt: stamp(4)}
+			}},
+			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(5) }},
+		})
+		plain := installWindow("00000000000000f5")
+		plain.Spec.RequireDiskBoot = false
+		run(plain, []step{
+			{"the pin", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.10", true }},
+			{"the report", func(s *BootWindowStatus) { s.Report = report }},
+			{"a duplicate", func(s *BootWindowStatus) { s.Duplicates++ }},
+			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(21) }},
+		})
+		// A burn-in: started, running with heartbeats, the verdict, a
+		// duplicate, the close.
+		burnIn := installWindow("00000000000000f6")
+		burnIn.Spec.Purpose, burnIn.Spec.RequireDiskBoot = PurposeBurnIn, false
+		run(burnIn, []step{
+			{"the open", func(s *BootWindowStatus) { s.BurnIn = &BurnInStatus{} }},
+			{"the pin", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.11", true }},
+			{"started", func(s *BootWindowStatus) { s.BurnIn.State, s.BurnIn.LastStatusAt = BurnInStarted, stamp(2) }},
+			{"running", func(s *BootWindowStatus) {
+				s.BurnIn.State, s.BurnIn.RunStartedAt, s.BurnIn.LastStatusAt = BurnInRunning, stamp(3), stamp(3)
+			}},
+			{"a heartbeat", func(s *BootWindowStatus) { s.BurnIn.LastStatusAt = stamp(4) }},
+			{"another heartbeat", func(s *BootWindowStatus) { s.BurnIn.LastStatusAt = stamp(5) }},
+			{"the verdict", func(s *BootWindowStatus) {
+				s.BurnIn.Report = &BurnInVerdict{Result: BurnInResultPassed, SystemUUID: "00000000-0000-4000-8000-000000000001", CPUs: 8, TestedBytes: 1 << 30, Passes: 2}
+				s.BurnIn.ReportReceivedAt, s.BurnIn.From = stamp(30), "192.0.2.11"
+			}},
+			{"a duplicate", func(s *BootWindowStatus) { s.Duplicates++ }},
+			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(31) }},
+		})
+		// A burn-in that fails: a report after it is counted as a duplicate.
+		failedBurnIn := installWindow("00000000000000f7")
+		failedBurnIn.Spec.Purpose, failedBurnIn.Spec.RequireDiskBoot = PurposeBurnIn, false
+		run(failedBurnIn, []step{
+			{"the open", func(s *BootWindowStatus) { s.BurnIn = &BurnInStatus{} }},
+			{"the pin", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.11", true }},
+			{"failed", func(s *BootWindowStatus) {
+				s.BurnIn.State, s.BurnIn.Code, s.BurnIn.LastStatusAt = BurnInFailed, "memory-failed", stamp(2)
+			}},
+			{"a report after the failure", func(s *BootWindowStatus) { s.Duplicates++ }},
+			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(3) }},
+		})
 	})
 
 	t.Run("required fields and formats are enforced", func(t *testing.T) {
-		cases := map[string]func(*BootWindow){
-			"a name that is not a window key":      func(w *BootWindow) { w.Name = "install-example" },
-			"a name longer than a window key":      func(w *BootWindow) { w.Name = "0123456789abcdef0" },
-			"an uppercase window key":              func(w *BootWindow) { w.GenerateName, w.Name = "", "0123456789ABCDEF" },
-			"no purpose":                           func(w *BootWindow) { w.Spec.Purpose = "" },
-			"a purpose outside the enum":           func(w *BootWindow) { w.Spec.Purpose = "install" },
-			"a burn-in that requires a disk boot":  func(w *BootWindow) { w.Spec.Purpose = PurposeBurnIn },
-			"no device API group":                  func(w *BootWindow) { w.Spec.DeviceRef.APIGroup = "" },
-			"another device API group":             func(w *BootWindow) { w.Spec.DeviceRef.APIGroup = "metal.datumapis.com" },
-			"another device kind":                  func(w *BootWindow) { w.Spec.DeviceRef.Kind = "Machine" },
-			"no device namespace":                  func(w *BootWindow) { w.Spec.DeviceRef.Namespace = "" },
-			"no device name":                       func(w *BootWindow) { w.Spec.DeviceRef.Name = "" },
-			"a device name that is not a DNS name": func(w *BootWindow) { w.Spec.DeviceRef.Name = "Server_Example" },
-			"no operation":                         func(w *BootWindow) { w.Spec.Operation = "" },
-			"a fence of zero":                      func(w *BootWindow) { w.Spec.Fence = 0 },
-			"no MACs":                              func(w *BootWindow) { w.Spec.MACs = nil },
-			"an empty MAC list":                    func(w *BootWindow) { w.Spec.MACs = []string{} },
-			"an uppercase MAC":                     func(w *BootWindow) { w.Spec.MACs = []string{"02:00:00:00:00:AA"} },
-			"a hyphenated MAC":                     func(w *BootWindow) { w.Spec.MACs = []string{"02-00-00-00-00-01"} },
-			"a repeated MAC":                       func(w *BootWindow) { w.Spec.MACs = []string{"02:00:00:00:00:01", "02:00:00:00:00:01"} },
-			"too many MACs": func(w *BootWindow) {
+		type refusal struct {
+			change func(*BootWindow)
+			reason string
+		}
+		cases := map[string]refusal{
+			"a name that is not a window key":      {func(w *BootWindow) { w.Name = "install-example" }, "a window is named by its window key"},
+			"a name longer than a window key":      {func(w *BootWindow) { w.Name = "0123456789abcdef0" }, "a window is named by its window key"},
+			"an uppercase window key":              {func(w *BootWindow) { w.GenerateName, w.Name = "", "0123456789ABCDEF" }, "metadata.name"},
+			"no purpose":                           {func(w *BootWindow) { w.Spec.Purpose = "" }, "spec.purpose"},
+			"a purpose outside the enum":           {func(w *BootWindow) { w.Spec.Purpose = "install" }, "spec.purpose"},
+			"a burn-in that requires a disk boot":  {func(w *BootWindow) { w.Spec.Purpose = PurposeBurnIn }, "a burn-in window does not boot the installed disk"},
+			"no device API group":                  {func(w *BootWindow) { w.Spec.DeviceRef.APIGroup = "" }, "spec.deviceRef.apiGroup"},
+			"another device API group":             {func(w *BootWindow) { w.Spec.DeviceRef.APIGroup = "metal.datumapis.com" }, "spec.deviceRef.apiGroup"},
+			"another device kind":                  {func(w *BootWindow) { w.Spec.DeviceRef.Kind = "Machine" }, "spec.deviceRef.kind"},
+			"no device namespace":                  {func(w *BootWindow) { w.Spec.DeviceRef.Namespace = "" }, "spec.deviceRef.namespace"},
+			"no device name":                       {func(w *BootWindow) { w.Spec.DeviceRef.Name = "" }, "spec.deviceRef.name"},
+			"a device name that is not a DNS name": {func(w *BootWindow) { w.Spec.DeviceRef.Name = "Server_Example" }, "spec.deviceRef.name"},
+			"no operation":                         {func(w *BootWindow) { w.Spec.Operation = "" }, "spec.operation"},
+			"a fence of zero":                      {func(w *BootWindow) { w.Spec.Fence = 0 }, "spec.fence"},
+			"no MACs":                              {func(w *BootWindow) { w.Spec.MACs = nil }, "spec.macs"},
+			"an empty MAC list":                    {func(w *BootWindow) { w.Spec.MACs = []string{} }, "spec.macs"},
+			"an uppercase MAC":                     {func(w *BootWindow) { w.Spec.MACs = []string{"02:00:00:00:00:AA"} }, "spec.macs[0]"},
+			"a hyphenated MAC":                     {func(w *BootWindow) { w.Spec.MACs = []string{"02-00-00-00-00-01"} }, "spec.macs[0]"},
+			"a repeated MAC":                       {func(w *BootWindow) { w.Spec.MACs = []string{"02:00:00:00:00:01", "02:00:00:00:00:01"} }, "spec.macs[1]"},
+			"too many MACs": {func(w *BootWindow) {
 				w.Spec.MACs = nil
 				for i := range 9 {
 					w.Spec.MACs = append(w.Spec.MACs, "02:00:00:00:00:0"+string(rune('0'+i)))
 				}
-			},
-			"an image digest without its algorithm":  func(w *BootWindow) { w.Spec.ImageDigest = hex("a", 64) },
-			"a short image digest":                   func(w *BootWindow) { w.Spec.ImageDigest = "sha256:" + hex("a", 63) },
-			"an uppercase image digest":              func(w *BootWindow) { w.Spec.ImageDigest = "sha256:" + hex("A", 64) },
-			"no request digest":                      func(w *BootWindow) { w.Spec.RequestDigest = "" },
-			"a request digest without its algorithm": func(w *BootWindow) { w.Spec.RequestDigest = hex("b", 64) },
-			"no boot secret hash":                    func(w *BootWindow) { w.Spec.BootSecretSHA256 = "" },
-			"a prefixed boot secret hash":            func(w *BootWindow) { w.Spec.BootSecretSHA256 = "sha256:" + hex("c", 64) },
-			"a short capability hash":                func(w *BootWindow) { w.Spec.CapabilitySHA256 = hex("d", 63) },
-			"an uppercase report token hash":         func(w *BootWindow) { w.Spec.ReportTokenSHA256 = hex("E", 64) },
-			"a fetch that ends before the open":      func(w *BootWindow) { w.Spec.OpenedAt = at(10) },
-			"a report that ends before the fetch":    func(w *BootWindow) { w.Spec.ReportExpires = at(9) },
+			}, "spec.macs"},
+			"an image digest without its algorithm":  {func(w *BootWindow) { w.Spec.ImageDigest = hex("a", 64) }, "spec.imageDigest"},
+			"a short image digest":                   {func(w *BootWindow) { w.Spec.ImageDigest = "sha256:" + hex("a", 63) }, "spec.imageDigest"},
+			"an uppercase image digest":              {func(w *BootWindow) { w.Spec.ImageDigest = "sha256:" + hex("A", 64) }, "spec.imageDigest"},
+			"no request digest":                      {func(w *BootWindow) { w.Spec.RequestDigest = "" }, "spec.requestDigest"},
+			"a request digest without its algorithm": {func(w *BootWindow) { w.Spec.RequestDigest = hex("b", 64) }, "spec.requestDigest"},
+			"no boot secret hash":                    {func(w *BootWindow) { w.Spec.BootSecretSHA256 = "" }, "spec.bootSecretSHA256"},
+			"a prefixed boot secret hash":            {func(w *BootWindow) { w.Spec.BootSecretSHA256 = "sha256:" + hex("c", 64) }, "spec.bootSecretSHA256"},
+			"a short capability hash":                {func(w *BootWindow) { w.Spec.CapabilitySHA256 = hex("d", 63) }, "spec.capabilitySHA256"},
+			"an uppercase report token hash":         {func(w *BootWindow) { w.Spec.ReportTokenSHA256 = hex("E", 64) }, "spec.reportTokenSHA256"},
+			"a fetch that ends before the open":      {func(w *BootWindow) { w.Spec.OpenedAt = at(11) }, "a window's fetch ends no earlier than it opens and no later than its report"},
+			"a report that ends before the fetch":    {func(w *BootWindow) { w.Spec.ReportExpires = at(9) }, "a window's fetch ends no earlier than it opens and no later than its report"},
 		}
-		for name, change := range cases {
+		for name, c := range cases {
 			window := installWindow("00000000000000d0")
-			change(window)
-			if err := admin.Create(ctx, window, client.DryRunAll); !apierrors.IsInvalid(err) {
-				t.Fatalf("%s was not refused: %v", name, err)
-			}
+			c.change(window)
+			refused(t, name, admin.Create(ctx, window, client.DryRunAll), c.reason)
+		}
+		// The times hold whole seconds, and the endpoint accepts a fetch
+		// that ends less than a second after the open.
+		brief := installWindow("00000000000000d0")
+		brief.Spec.FetchExpires = brief.Spec.OpenedAt
+		if err := admin.Create(ctx, brief, client.DryRunAll); err != nil {
+			t.Fatalf("a fetch that ends in the second the window opened was refused: %v", err)
 		}
 		// The times are required too; the typed client cannot leave one out.
 		for _, field := range []string{"openedAt", "fetchExpires", "reportExpires", "macs", "fence", "deviceRef"} {
@@ -352,9 +582,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			delete(raw["spec"].(map[string]any), field)
 			object := &unstructured.Unstructured{Object: raw}
 			object.SetGroupVersionKind(GroupVersion.WithKind("BootWindow"))
-			if err := admin.Create(ctx, object, client.DryRunAll); !apierrors.IsInvalid(err) {
-				t.Fatalf("a window without %s was not refused: %v", field, err)
-			}
+			refused(t, "a window without "+field, admin.Create(ctx, object, client.DryRunAll), "spec."+field)
 		}
 		if err := admin.Create(ctx, installWindow("00000000000000d0"), client.DryRunAll); err != nil {
 			t.Fatalf("the unchanged window is refused, so the cases above prove nothing: %v", err)

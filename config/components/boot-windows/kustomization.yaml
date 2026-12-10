@@ -4,6 +4,11 @@
 # nothing reads or writes the kind yet. It does not change the endpoint's
 # Deployment, which still mounts no token. See
 # docs/operations/https-install.md#boot-windows-in-the-api.
+#
+# The admission policy names the ServiceAccount's namespace literally, in the
+# username it compares. Kustomize does not rewrite it, so an overlay that
+# sets another namespace must patch the policy's expression too, or the
+# endpoint is refused.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:

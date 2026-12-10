@@ -95,6 +95,10 @@ type BootWindowSpec struct {
 }
 
 // ReportPhase is where a window that requires a disk boot stands.
+//
+// A create stores no status, so the phase is written after the window
+// exists. A window whose spec requires a disk boot and whose phase is empty
+// must be read as awaiting the disk boot, never as free to report.
 type ReportPhase string
 
 const (
@@ -102,13 +106,14 @@ const (
 	ReportPhaseDiskBootObserved ReportPhase = "DiskBootObserved"
 )
 
-// Limits on the report counters. A counter stops at its limit.
-const (
-	MaxDuplicateReports = 16
-	MaxRejectedReports  = 16
-)
+// MaxRejectedReports is where the rejected counter stops. The duplicate
+// counter has no limit.
+const MaxRejectedReports = 16
 
-// BootWindowStatus is everything that changes after the open.
+// BootWindowStatus is everything that changes after the open. Once written
+// it is never removed, and the API server refuses a change that takes back
+// what is settled: the source, a served file, a taken config, a report phase,
+// an accepted report or verdict, a counter, or the close.
 type BootWindowStatus struct {
 	// Source is the one address the window serves and takes reports from.
 	// It is unset until the first fetch of the window's loader pins it.
@@ -116,25 +121,30 @@ type BootWindowStatus struct {
 	Served Served `json:"served,omitzero"`
 	// ConfigTaken is set when the window's config was handed out. It is
 	// handed out once.
-	ConfigTaken bool             `json:"configTaken,omitempty"`
-	Installer   *InstallerStatus `json:"installer,omitempty"`
+	ConfigTaken bool `json:"configTaken,omitempty"`
+	// Installer is nil until the installer posts its first status.
+	Installer *InstallerStatus `json:"installer,omitempty"`
 	// BurnIn is set for a burn-in window only.
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
-	// ReportPhase is empty for a window that does not require a disk boot.
-	// DiskBootObserved records that the worker confirmed the disk boot.
+	// ReportPhase is set only on a window that requires a disk boot, and
+	// never goes backwards. Empty on such a window reads as
+	// AwaitingDiskBoot. DiskBootObserved records that the worker confirmed
+	// the disk boot.
 	ReportPhase ReportPhase `json:"reportPhase,omitempty"`
 	// Report is the first install report the window accepted.
 	Report *AcceptedReport `json:"report,omitempty"`
 	// Duplicates counts different reports carrying the window's token, and
-	// Rejected the reports from the pinned source that were refused.
+	// Rejected the reports from the pinned source that were refused, up to
+	// MaxRejectedReports. Neither decreases.
 	Duplicates int32 `json:"duplicates,omitempty"`
 	Rejected   int32 `json:"rejected,omitempty"`
-	// Closed is set once and stays set.
+	// Closed is set once, with ClosedAt, and both stay as set.
 	Closed   bool         `json:"closed,omitempty"`
 	ClosedAt *metav1.Time `json:"closedAt,omitempty"`
 }
 
-// Served records which window files were delivered completely.
+// Served records which window files were delivered completely. A flag that
+// is set stays set.
 type Served struct {
 	Loader  bool `json:"loader,omitempty"`
 	Script  bool `json:"script,omitempty"`
@@ -153,7 +163,9 @@ const (
 )
 
 // InstallerStatus is the last status the installer posted and when the
-// endpoint accepted it.
+// endpoint accepted it. State is required, so an installer that has posted
+// no status is left out of the window's status entirely, never written
+// empty.
 type InstallerStatus struct {
 	State InstallerState `json:"state"`
 	Code  string         `json:"code,omitempty"`
@@ -190,7 +202,7 @@ type BurnInStatus struct {
 	RunStartedAt *metav1.Time `json:"runStartedAt,omitempty"`
 	LastStatusAt *metav1.Time `json:"lastStatusAt,omitempty"`
 	// Report is the accepted verdict, ReportReceivedAt when it arrived and
-	// From the source address the endpoint saw.
+	// From the source address the endpoint saw. None changes once set.
 	Report           *BurnInVerdict `json:"report,omitempty"`
 	ReportReceivedAt *metav1.Time   `json:"reportReceivedAt,omitempty"`
 	From             string         `json:"from,omitempty"`

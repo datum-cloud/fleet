@@ -84,8 +84,7 @@ rules = by[("Role", namespace, "fleet-boot-https-windows")]["rules"]
 assert rules == [
     {"apiGroups": ["boot.fleet.datumapis.com"], "resources": ["bootwindows"], "verbs": ["get", "list", "watch", "create", "update", "patch", "delete"]},
     {"apiGroups": ["boot.fleet.datumapis.com"], "resources": ["bootwindows/status"], "verbs": ["update", "patch"]},
-    {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "list", "watch", "create", "update", "delete"]},
-], "the endpoint reaches its windows, their status and Secrets, in its namespace only: %s" % rules
+], "the endpoint reaches its windows and their status, in its namespace only, and no Secret: %s" % rules
 binding = by[("RoleBinding", namespace, "fleet-boot-https-windows")]
 assert binding["roleRef"] == {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "fleet-boot-https-windows"}, binding["roleRef"]
 assert binding["subjects"] == [{"kind": "ServiceAccount", "name": name, "namespace": namespace}], binding["subjects"]
