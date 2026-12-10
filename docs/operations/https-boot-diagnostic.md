@@ -412,10 +412,18 @@ the image lists exactly its own generation and carries no other.
 build, an image from before this layout, the limit, each kind of mismatch
 and a change of root or address.
 
-Publish runs on one ref run one at a time, so each build carries from the
-image the run before it pushed. When several pushes wait, only the newest
-waiting run is kept; the superseded ones publish nothing, and the next run
-carries from the last image that was published.
+Publish runs on one line run one at a time, so each build carries from
+the image the run before it pushed. There are two lines: main, and the
+releases, which share one queue although every release tag is its own
+ref. When several runs of a line wait, only the newest waiting run is
+kept and the superseded ones publish nothing. On main the next run
+carries from the last image that was published. A release carries from
+the nearest earlier release, so a release whose earlier release has no
+image fails its run instead of publishing an image with no earlier
+generation: run the earlier release's publish again, then the later one.
+Only a first build carries nothing: a release with no release before it,
+a release whose earlier release is from before boot images carried
+generations, and the first publish from main.
 
 The image grows with each generation it holds: about 205 MB with one, and
 about 195 MB more for each earlier generation whose installer and burn-in

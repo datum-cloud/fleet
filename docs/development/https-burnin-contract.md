@@ -130,10 +130,14 @@ exit 1
 boot
 ```
 
-Each fetch line is written out six times with a pause of 2, 4, 8, 8 and 8
-seconds between them, left out above. A fetch that fails is tried again, so
-a boot survives an endpoint process that answers `503` or is being
-replaced, and the script ends with an error after the last attempt.
+Each fetch line is written out 40 times with a pause of 1, 2, 3 and 4
+seconds and then 5 seconds between them, 3 minutes 5 seconds of pauses in
+all, left out above. A fetch that fails is tried again, so a boot survives
+an endpoint process that answers `503` or is being replaced, and the script
+ends with an error after the last attempt. The image fetches its config on
+the same schedule. The loader, the script and the image of one generation
+are served by endpoints of later builds, so this exchange is covered by
+[compatibility between generations](https-install-contract.md#compatibility-between-generations).
 
 | Route | Method | Answer |
 |---|---|---|

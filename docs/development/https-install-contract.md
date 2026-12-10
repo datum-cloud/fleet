@@ -567,7 +567,26 @@ The smallest safe option was taken each time.
    `GET /evidence/v1/loaders/sha256:<hex>` answers the same question
    before an open: 200 with the loader when the process holds it, and the
    `other-loader` 503 when it does not. `HoldsLoader` checks the bytes it
-   gets against the digest.
+   gets against the digest. An endpoint from before this route answers
+   404, which the client maps to `ErrEndpointUnavailable` and
+   `ErrOlderEndpoint`: the worker asks again for its 45 seconds and then
+   refuses the operation before any effect, saying the endpoint runs an
+   older build.
+   **The loader URL of a window always answers with a loader of the
+   window's scope.** Firmware asks once, so a 503 there fails the boot.
+   The open records the boot root, as the SHA-256 of its PEM, and the
+   boot address the opening process was built for. A process built for
+   both serves the loader the window names when it holds it and its own
+   loader when it does not, and records the digest of the loader it sent
+   in full as `served.loaderDigest`. A process built for another root or
+   address answers 503. `WindowStatus` carries `loaderDigest`,
+   `bootRootSHA256` and `bootAddress` beside `served`, and the worker
+   accepts a served loader other than the one it named only when the
+   root and the address are its own. The endpoint's word is the
+   attestation: it is the party that read the loader from its image and
+   checked it against the image's index, and the worker already trusts
+   it for every other fact of the window. The worker puts the served
+   digest in the operation's message.
 6. **`WindowStatus` also names its `operation` and `fence`,** so a worker that
    finds a window can tell whether it is its own, the `source` the window
    is pinned to, and `bootSecretSHA256`, the digest of the window's boot
@@ -652,6 +671,61 @@ The smallest safe option was taken each time.
     the first boot. The table is in
     [installer failure codes](../operations/https-install.md#installer-failure-codes).
 
+## Compatibility between generations
+
+An endpoint image carries the loaders, installers and burn-in images of
+earlier builds, and serves a window the ones it names. So a loader, an
+installer, the first-boot report an installer leaves on the disk and a
+burn-in image all talk to endpoints built after them. What they send and
+what they are answered is a contract between published generations, for as
+many generations as an image carries: three with the packaged setting.
+
+The rule, for every route under `/boot/v1`:
+
+- **A route keeps its path, its method and its meaning.** A new exchange
+  gets a new route.
+- **The endpoint keeps accepting every request body an earlier image
+  sends.** It decodes strictly, so a field an earlier image sends cannot
+  be removed, renamed or retyped, and a value it sends cannot become
+  invalid.
+- **An answer keeps its status code where an image acts on it.** `200`
+  and `204` end a retry. `503`, with the connection closed, is asked
+  again. `404`, `409` and `410` are final. A request sent again gets the
+  answer the first one got.
+- **An answer body gains no field.** The installer and the burn-in image
+  decode their config strictly and refuse a field they do not know. A
+  field can be added only with a new config version, served only to a
+  window whose image knows it.
+- **The next script keeps to what an earlier loader runs.** The commands,
+  the form of each line, the kernel arguments `initrd=`, `fleet.config=`
+  and `fleet.mac=`, and the file names are fixed. The loader has no
+  loops, so the script stays a run of lines it can execute top to bottom.
+- **The loader's own request keeps its route.** A loader asks for
+  `/boot/v1/next/<mac>` and nothing else.
+
+Something that must break the rule waits until no image carries a
+generation that depends on it: publish the change in the images first,
+let the earlier generations age out of the carried set, and only then
+change the endpoint. Raising `BOOT_GENERATIONS` lengthens that wait.
+
+This is not migration code. Nothing translates between versions: the
+endpoint has one behaviour, and the rule limits how it may change.
+
+Three tests pin the contract and fail with a pointer to this section:
+
+- the installer's test records every request an install that succeeds,
+  an install that fails and the first-boot report send;
+- the burn-in image's test records the same for a run that passes, a run
+  that finds a fault and a run that refuses;
+- the endpoint's test sends exactly those requests to a real endpoint,
+  each twice, and records the status code and the shape of each answer,
+  the script for an install and a burn-in window, and the 503 of a
+  process that does not hold a window's image.
+
+Each compares what it recorded with a file in the repository. A change to
+either side changes a file, and the reviewer reads the change against the
+rule.
+
 ## Existing site workers
 
 Until the worker slice lands, no site runs a staff installation. Each
@@ -672,6 +746,7 @@ The staging hardware site registers no installation worker and answers
 
 ```sh
 go test ./internal/httpsboot/
+go test ./internal/httpsboot/ ./internal/osinstall/ ./internal/burnin/ -run 'EarlierGenerations'
 go test ./internal/custody/ -run 'CheckTargetSerial|CheckServiceInstallationShape|APIServerGeneratedName|InstallationRowsAndDeclarations|InstallationEvidenceBounds'
 KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.2 use 1.37.0 -p path)" go test ./internal/custody/ -run TestServiceInstallation
 ```

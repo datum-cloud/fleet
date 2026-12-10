@@ -39,8 +39,13 @@ The same checks run for every image under `-previous-dir`, and each must
 also have the digest it is filed under, as each earlier loader must. The
 endpoint refuses to start on any mismatch. None are held when the default
 directory is absent, or when the flag is empty. A window names its loader
-and its image by digest and is served exactly those, the build's own or an
-earlier build's; a process that does not hold one answers 503.
+and its image by digest. Its kernel, initrd and config are served from
+exactly that image, the build's own or an earlier build's, and a process
+that does not hold it answers 503 and closes the connection. Its loader
+address always answers: with the loader it names when the process holds
+it, and otherwise with the process's own, when the process was built for
+the boot root and boot address the window was opened for. The window's
+status records the digest of the loader that was sent.
 
 The files stay open and are served from the handles that were hashed. A
 file swapped in by name is never served. A file changed in place, detected
