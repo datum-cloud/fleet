@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-spec = importlib.util.spec_from_file_location("proof", Path(__file__).with_name("staging-proof.py"))
+spec = importlib.util.spec_from_file_location("proof", Path(__file__).with_name("isolated-proof.py"))
 proof = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proof)
 

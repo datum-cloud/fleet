@@ -38,7 +38,7 @@ import (
 const (
 	// The username the packaged policy lets write a window.
 	endpointUsername = "system:serviceaccount:fleet-boot-https:fleet-boot-https"
-	rolloutAddress   = "192.0.2.152"
+	rolloutAddress   = "192.0.2.200"
 	rolloutMAC       = "02:00:00:00:00:01"
 )
 
@@ -363,7 +363,7 @@ func (s *site) request(operation, mac string) httpsboot.OpenRequest {
 	root, _ := os.ReadFile(s.root)
 	return httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{mac}, LoaderDigest: s.loaderDigest, InstallerDigest: s.installerDigest, RequireDiskBoot: true,
 		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(time.Hour),
-		Config: httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: key, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
+		Config: httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: key, SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
 			TargetDisk: httpsboot.TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: httpsboot.DefaultMinDiskBytes},
 			Image:      httpsboot.ImageConfig{URL: "https://images.example.com/os/example.raw", Digest: "sha256:" + strings.Repeat("d", 64)},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(netip.MustParseAddr(rolloutAddress), key), Token: hexSum("token")}, TrustPEM: string(root)}}

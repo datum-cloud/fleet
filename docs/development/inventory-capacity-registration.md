@@ -8,7 +8,7 @@ the capacity projector, as the [commissioning
 proposal](https://github.com/datum-cloud/fleet/pull/185) describes. Sections
 below that describe stage 1 say where stage 2 changed them. Registration is
 not hardware enrollment, preparation, allocation or verification. It supersedes the blocker-only UI
-guardrail in PR140 (`12439e1fdf0d229352b4e32c27d9985993ca117d`). The synthetic
+guardrail in PR140. The synthetic
 name-derived Device reference, invented cleaning default, allocation checkbox,
 and unrestricted frontend create helper remain removed. Existing capacity
 listing and legacy values remain visible; no existing object is migrated.

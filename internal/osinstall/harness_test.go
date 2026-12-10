@@ -41,7 +41,7 @@ const (
 	endpointIP   = "192.0.2.10"
 	imageHost    = "images.example"
 	otherMirror  = "mirror-b.example"
-	testUUID     = "f4ae43d8-9887-01df-d311-debf4ad6466b"
+	testUUID     = "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021"
 	targetSerial = "S5XXNA0R123456"
 	otherSerial  = "S5XXNA0R999999"
 	bootMAC      = "aa:bb:cc:dd:ee:01"

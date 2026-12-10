@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	bootUUID = "f4ae43d8-bead-01df-d311-000000000001"
+	bootUUID = "0e1d2c3b-bead-4687-9a8b-000000000001"
 	bootURI  = "https://192.0.2.10/boot/v1/ipxe.efi"
 )
 

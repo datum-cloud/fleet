@@ -632,9 +632,9 @@ offers no install. All of them are optional objects in the Deployment.
 
 | Object | Key | Content |
 | --- | --- | --- |
-| ConfigMap `fleet-site-https-boot` (`envFrom`) | `FLEET_HTTPS_BOOT_URL` | The loader URL the BMC is armed with, e.g. `https://35.236.220.152/boot/v1/ipxe.efi` |
+| ConfigMap `fleet-site-https-boot` (`envFrom`) | `FLEET_HTTPS_BOOT_URL` | The loader URL the BMC is armed with, e.g. `https://203.0.113.10/boot/v1/ipxe.efi` |
 | | `FLEET_HTTPS_BOOT_ROOT_FILE` | `/etc/fleet-https-boot/root.pem` |
-| | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://35.236.220.152:443` |
+| | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://203.0.113.10:443` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE` | `/var/run/fleet/https-boot/token` |
 | ConfigMap `fleet-site-https-boot-root` | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
 | Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
@@ -1938,7 +1938,7 @@ The lab pieces:
   - libvirt DHCP with no boot options.
 - **PKI and endpoint.** `hack/https-install-lab/` generates an RSA lab root
   and runs the endpoint on the lab bridge, `192.168.77.1`, inside the site
-  runtime. The endpoint serves the leaf certificate alone, as staging does.
+  runtime. The endpoint serves the leaf certificate alone.
 - **OS image.** The installer trusts only the system CA bundle for the
   image, as on a real server, so it fetches the pinned image from
   `cloud.debian.org` itself. A mirror signed by the lab root is refused,
