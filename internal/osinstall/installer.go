@@ -1,8 +1,11 @@
 // Package osinstall is fleet-install, the installer the HTTPS OS install
-// boots on a server. It fetches its one-time config, proves it runs on the
-// admitted server and finds exactly the admitted disk, writes a verified OS
-// image to that disk, seeds the installed OS's first-boot report, creates
-// the UEFI boot entry, reports, and powers off.
+// boots on a server. It fetches its config, proves it runs on the admitted
+// server and finds exactly the admitted disk, writes a verified OS image to
+// that disk, seeds the installed OS's first-boot report, creates the UEFI
+// boot entry, reports, and powers off. The config is not single use: the
+// endpoint serves it again to the same capability from the same address
+// until the installer posts its first status, so a fetch whose answer was
+// lost is sent again.
 //
 // Every check that can refuse an install runs before the target disk is
 // opened for writing. All host effects go through Runner, Host, the HTTP

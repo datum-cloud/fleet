@@ -1001,7 +1001,8 @@ request and may be a moment behind another process's write.
   yet taken, its installer's last status or the disk boot not yet recorded.
   So a booting server is never told 404 or 410 because the process that
   answered had not yet heard what another process wrote, and a config
-  another process already served is answered 410, not 404.
+  whose installer already posted a status to another process is answered
+  410, not 404.
 - A read made before the request arrived never backs a refusal, however
   recent it is. Requests that arrive together share a read: one read runs
   at a time, and a request that arrives while it runs waits for the next

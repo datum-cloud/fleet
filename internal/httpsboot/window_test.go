@@ -813,7 +813,8 @@ func TestEndedWindowsAreBounded(t *testing.T) {
 // A window outlives the process that opened it. A second endpoint process
 // over the same store answers for the window as the first did: the worker
 // reads the same window, a repeat of the open is answered with the same
-// boot secret, the pin holds, and the config is served once between them.
+// boot secret, the pin holds, and the config either of them served is gone
+// from both once the installer's status reached one of them.
 func TestAWindowOutlivesTheProcessThatOpenedIt(t *testing.T) {
 	store := NewMemoryWindowStore()
 	f := newInstallFixture(t, func(o *InstallOptions) { o.Store = store })
