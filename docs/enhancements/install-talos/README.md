@@ -119,10 +119,10 @@ that sends `Content-Length`, and name it with its digest in the
 - **A reinstall leaves Omni holding the old machine.** Omni records a
   machine with the unique token Talos keeps on the installed disk. A
   reinstall writes a new token under the same system UUID, and on srv1
-  Omni showed the machine disconnected from then on. Clear the machine's
-  link in Omni before a reinstall, or have Omni accept the new token. The
-  cause is inferred from Omni's link record; Omni's refusal itself was
-  not seen.
+  Omni showed the machine disconnected from then on. Deleting the
+  machine's link in Omni brought srv1 back within three minutes. Until
+  datum-cloud/infra#11537 automates it, delete the link by hand after a
+  reinstall.
 - **The image is 4.15 GiB uncompressed** and is staged in RAM, so a server
   needs about 4.7 GiB free in the installer.
 
@@ -136,7 +136,7 @@ that sends `Content-Length`, and name it with its digest in the
 | Extension image build | Built by hand with Docker; holds `manifest.yaml`, the service spec and the static binary where Talos reads them. No CI job builds it yet |
 | An install on real hardware, srv1.rk01.dfw3, 10 Dec 2026 | The installer wrote the image, and Talos v1.14.6 booted in UEFI mode and joined Omni |
 | The extension on a Talos node, the same install | Talos started it, and it never found the ESP: sysfs listed the ESP with no `PARTNAME`, so no report was sent and the install missed its deadline. Fixed by reading the GPT |
-| A reinstall of srv1 with the GPT fix, 10 Dec 2026 | `Succeeded` in 13 minutes. The report named UEFI, srv1's system UUID, the target disk's serial and the image digest. Omni did not reconnect the machine afterwards; see the hazards |
+| A reinstall of srv1 with the GPT fix, 10 Dec 2026 | `Succeeded` in 13 minutes. The report named UEFI, srv1's system UUID, the target disk's serial and the image digest. Omni did not reconnect the machine until its link was deleted; see the hazards |
 
 ## Test plan
 
@@ -153,7 +153,8 @@ that sends `Content-Length`, and name it with its digest in the
 
 - Where the image is served from, given the join token.
 - Who clears a reinstalled machine's record in Omni, and whether Fleet
-  should refuse to reinstall a server Omni still holds.
+  should refuse to reinstall a server Omni still holds
+  (datum-cloud/infra#11537).
 - Whether the `fleet-first-boot-report` extension image is published from
   this repository's publish workflow or built by hand until Talos installs
   are routine.
