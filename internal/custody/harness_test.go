@@ -222,7 +222,7 @@ func (e *env) device(name, uuid, key string) *inventory.Device {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: inventory.DeviceSpec{
 		ClaimRef:   inventory.LocalReference{Name: "claim-" + name},
 		Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uuid},
-		BMC:        &inventory.BMC{Endpoint: "https://[2001:db8::10]"},
+		BMC:        &inventory.BMC{Endpoint: "https://192.0.2.10:443"},
 		Interfaces: []inventory.Interface{{Name: "primary", MACAddress: macFor(name)}},
 	}}
 	if err := e.admin.Create(e.ctx, device); err != nil {

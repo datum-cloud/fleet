@@ -28,6 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	strictyaml "sigs.k8s.io/yaml"
+
+	"go.datum.net/fleet/internal/redfish"
 )
 
 var (
@@ -264,21 +266,65 @@ func TestInvalidDevicesAreRejected(t *testing.T) {
 	}
 }
 
-func TestBMCEndpointsWithAHostAndPortAreAdmitted(t *testing.T) {
+func TestBMCEndpointsDiscoveryCanContactAreAdmitted(t *testing.T) {
 	for _, endpoint := range []string{
-		"https://192.0.2.100",
-		"https://192.0.2.100/",
+		"https://192.0.2.100:443",
+		"https://192.0.2.100:443/",
 		"https://192.0.2.100:8443",
-		"https://bmc.example.invalid",
-		"https://bmc.example.invalid:443/",
-		"https://[2001:db8::1]",
-		"https://[2001:db8::1]:443",
+		"https://10.0.0.1:1",
+		"https://255.255.255.255:65535",
 	} {
 		device := syntheticDevice()
 		device.Spec.BMC.Endpoint = endpoint
 		if errs := admit(t, "Device", object(t, device), nil); len(errs) > 0 {
 			t.Errorf("%s rejected: %v", endpoint, errs)
 		}
+		if _, err := redfish.ParseEndpoint(endpoint); err != nil {
+			t.Errorf("%s admitted but discovery refuses it: %v", endpoint, err)
+		}
+	}
+}
+
+func TestBMCEndpointsDiscoveryRefusesAreRejected(t *testing.T) {
+	for _, endpoint := range []string{
+		"https://192.0.2.100",
+		"https://192.0.2.100/",
+		"https://bmc.example.invalid",
+		"https://bmc.example.invalid:443/",
+		"https://[2001:db8::1]",
+		"https://[2001:db8::1]:443",
+		"https://[::ffff:192.0.2.1]:443",
+		"https://192.0.2.256:443",
+		"https://192.0.2.01:443",
+		"https://192.0.2.100:0",
+		"https://192.0.2.100:65536",
+		"https://192.0.2:443",
+	} {
+		device := syntheticDevice()
+		device.Spec.BMC.Endpoint = endpoint
+		if errs := admit(t, "Device", object(t, device), nil); len(errs) == 0 {
+			t.Errorf("%s admitted", endpoint)
+		}
+	}
+}
+
+func TestStoredBMCEndpointOutsideTheRuleStillUpdates(t *testing.T) {
+	stored := syntheticDevice()
+	stored.Spec.BMC.Endpoint = "https://bmc.example.invalid"
+	unchanged := stored
+	unchanged.Spec.DisplayName = "Example server"
+	if errs := admit(t, "Device", object(t, unchanged), object(t, stored)); len(errs) > 0 {
+		t.Fatalf("update keeping a stored endpoint rejected: %v", errs)
+	}
+	moved := stored
+	moved.Spec.BMC = &BMC{Endpoint: "https://bmc-2.example.invalid"}
+	if errs := admit(t, "Device", object(t, moved), object(t, stored)); len(errs) == 0 {
+		t.Fatal("update to another endpoint discovery refuses admitted")
+	}
+	fixed := stored
+	fixed.Spec.BMC = &BMC{Endpoint: "https://192.0.2.100:443"}
+	if errs := admit(t, "Device", object(t, fixed), object(t, stored)); len(errs) > 0 {
+		t.Fatalf("update to an IPv4 endpoint rejected: %v", errs)
 	}
 }
 
@@ -309,7 +355,7 @@ func TestEditsDoNotNeedARecordingTimestamp(t *testing.T) {
 		t.Fatalf("claim edit rejected: %v", errs)
 	}
 	device := syntheticDevice()
-	device.Spec.BMC.Endpoint = "https://192.0.2.101"
+	device.Spec.BMC.Endpoint = "https://192.0.2.101:443"
 	if errs := admit(t, "Device", object(t, device), object(t, syntheticDevice())); len(errs) > 0 {
 		t.Fatalf("device edit rejected: %v", errs)
 	}
