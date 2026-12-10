@@ -119,9 +119,8 @@ that sends `Content-Length`, and name it with its digest in the
   machine with the unique token Talos keeps on the installed disk. A
   reinstall writes a new token under the same system UUID, and on the lab
   server Omni showed the machine disconnected from then on. Deleting the
-  machine's link in Omni brought it back within three minutes. Until
-  datum-cloud/infra#11537 automates it, delete the link by hand after a
-  reinstall.
+  machine's link in Omni brought it back within three minutes. Until that
+  is automated, delete the link by hand after a reinstall.
 - **The image is 4.15 GiB uncompressed** and is staged in RAM, so a server
   needs about 4.7 GiB free in the installer.
 
@@ -133,9 +132,9 @@ that sends `Content-Length`, and name it with its digest in the
 | Installer unit tests: layout, seed on the ESP, bootstrap refusal, missing loader, disarm | Pass, with `-race` |
 | Reporter unit tests: one report, retries, the 30-minute limit, no ESP, an ESP that appears late or never mounts, two ESPs, an ESP named only in the GPT on 512 and 4096 byte sectors, a GPT that fails its CRC, no config, a config that does not decode | Pass, with `-race` |
 | Extension image build | Built by hand with Docker; holds `manifest.yaml`, the service spec and the static binary where Talos reads them. No CI job builds it yet |
-| An install on a lab server, 10 Dec 2026 | The installer wrote the image, and Talos v1.14.6 booted in UEFI mode and joined Omni |
+| An install on a lab server | The installer wrote the image, and Talos v1.14.6 booted in UEFI mode and joined Omni |
 | The extension on a Talos node, the same install | Talos started it, and it never found the ESP: sysfs listed the ESP with no `PARTNAME`, so no report was sent and the install missed its deadline. Fixed by reading the GPT |
-| A reinstall of the lab server with the GPT fix, 10 Dec 2026 | `Succeeded` in 13 minutes. The report named UEFI, its system UUID, the target disk's serial and the image digest. Omni did not reconnect the machine until its link was deleted; see the hazards |
+| A reinstall of the lab server with the GPT fix | `Succeeded` in 13 minutes. The report named UEFI, its system UUID, the target disk's serial and the image digest. Omni did not reconnect the machine until its link was deleted; see the hazards |
 
 ## Test plan
 
@@ -152,8 +151,7 @@ that sends `Content-Length`, and name it with its digest in the
 
 - Where the image is served from, given the join token.
 - Who clears a reinstalled machine's record in Omni, and whether Fleet
-  should refuse to reinstall a server Omni still holds
-  (datum-cloud/infra#11537).
+  should refuse to reinstall a server Omni still holds.
 - Whether the `fleet-first-boot-report` extension image is published from
   this repository's publish workflow or built by hand until Talos installs
   are routine.
