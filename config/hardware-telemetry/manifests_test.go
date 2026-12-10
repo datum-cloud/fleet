@@ -14,7 +14,7 @@ import (
 )
 
 func TestNetworkPolicyPreservesOtherConsumers(t *testing.T) {
-	body, err := os.ReadFile("staging/networkpolicy.yaml")
+	body, err := os.ReadFile("disabled/networkpolicy.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func readManifest(t *testing.T, path string, destination any) {
 
 func TestDisabledStagingDeployment(t *testing.T) {
 	var deployment appsv1.Deployment
-	readManifest(t, "staging/deployment.yaml", &deployment)
+	readManifest(t, "disabled/deployment.yaml", &deployment)
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 || deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
 		t.Fatal("template must be disabled and prevent overlapping credential holders")
 	}
@@ -92,7 +92,7 @@ func TestDisabledStagingDeployment(t *testing.T) {
 		t.Fatal("collector must run without writable root filesystem or privilege escalation")
 	}
 	var service corev1.Service
-	readManifest(t, "staging/service.yaml", &service)
+	readManifest(t, "disabled/service.yaml", &service)
 	if !reflect.DeepEqual(service.Spec.Selector, deployment.Spec.Selector.MatchLabels) || service.Spec.Ports[0].Port != 9348 {
 		t.Fatal("service must expose only the dedicated collector")
 	}
@@ -105,7 +105,7 @@ func TestScrapingRequiresSeparateOptIn(t *testing.T) {
 		Namespace  string   `json:"namespace"`
 		Resources  []string `json:"resources"`
 	}
-	readManifest(t, "staging/kustomization.yaml", &kustomization)
+	readManifest(t, "disabled/kustomization.yaml", &kustomization)
 	if kustomization.Namespace != "fleet-bmc-gateway" || !reflect.DeepEqual(kustomization.Resources, []string{"deployment.yaml", "service.yaml", "networkpolicy.yaml"}) {
 		t.Fatal("disabled root must not install credentials, scrapes, or change shared resources")
 	}

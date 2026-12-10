@@ -66,3 +66,23 @@ runs the `hack/validate-*` and `hack/test-*` scripts. The longer runs
 - Validate documentation links and whitespace for documentation changes. Document
   the actual commands for new code, and add tests for relevant concurrency,
   authorization, lifecycle, and recovery behavior.
+
+## What never enters the repository
+
+This repository is public. Check every change, including commit messages, pull
+request text and test fixtures, for details of a real deployment.
+
+| Never commit | Use instead |
+| --- | --- |
+| Real IP addresses, public or private | `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` or `2001:db8::/32` |
+| Real hostnames and domains of an operator | `example.com`, `.example`, `.test` or `.invalid` names |
+| Real site, rack, server, cluster or project names | Invented names such as `ex1`, `rack9`, `node7` or `project-a` |
+| Real serial numbers, system UUIDs, MAC addresses or key pins | Obviously synthetic values |
+| People's names, usernames or email addresses | A role, or `alice@example.com`. `CODEOWNERS` and CI approval policy are the exceptions |
+| Links to private repositories, pull requests or dashboards | State the requirement; leave the wiring to the deploying repository |
+| Dated rollout evidence, branch commit hashes, environment checklists | Keep them with the environment. Document how to do the task anywhere |
+
+Values a build or deployment needs from a real environment come from outside the
+repository, such as a repository variable or a patch in the deploying
+repository. `hack/validate-ip-literals.sh` fails CI on an unlisted IPv4 literal;
+it does not catch names or links.

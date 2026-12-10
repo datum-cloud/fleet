@@ -1,0 +1,24 @@
+# IPv4 literals hack/validate-ip-literals.sh accepts besides documentation,
+# loopback and unspecified addresses. One rule per line: CIDR [path-prefix].
+# Only synthetic values belong here, never an address of a real deployment.
+
+# The isolated network the local VM, multi-plane and Redfish labs create.
+192.168.77.0/24
+# Service addresses inside a local kind cluster.
+10.96.0.0/16
+# The host gateway of the local container VM.
+192.168.5.2/32 hack/multiplane/
+
+# Netmasks, broadcast and multicast values that parsers must handle or refuse.
+255.255.255.0/32
+255.255.255.255/32
+224.0.0.1/32 internal/httpsboot/
+
+# Placeholders in refusal tests.
+10.0.0.1/32 hack/boot-https/
+10.0.0.1/32 hack/multiplane/test-snapshot.py
+1.1.1.1/32 hack/https-install-lab/egress.sh
+
+# Range tables and the tests that classify public and private addresses.
+0.0.0.0/0 hack/local-vm/site-runtime
+0.0.0.0/0 hack/local-vm/test-site-runtime.sh

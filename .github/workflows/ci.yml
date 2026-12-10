@@ -154,9 +154,10 @@ jobs:
       run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep busybox-static
     - run: ./hack/test-run-standalone-smoke.sh
     - run: ./hack/validate-site-dhcp-render.sh
-    - run: python3 hack/dhcp/staging-proof-test.py
+    - run: python3 hack/dhcp/isolated-proof-test.py
     - run: ./hack/validate-network-boot-inactive.sh
     - run: ./hack/validate-doc-links.sh
+    - run: ./hack/validate-ip-literals.sh
     - run: ./hack/validate-activity-policies.sh
     - run: ./hack/multiplane/test-harness.sh
     - run: ./hack/redfish-lab/self-test.sh
