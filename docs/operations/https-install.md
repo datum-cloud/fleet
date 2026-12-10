@@ -1392,8 +1392,12 @@ Create the installation or commission again.
 
 #### A replica without a window's boot files
 
-A replica writes one `generation-not-held` event to its log for every
-request for a window that names a boot file the replica does not hold:
+A replica writes one `generation-not-held` event to its log each time it
+answers a `GET` for a window's loader with its own loader in place of the
+one the window names, and each time it refuses the script, the kernel, the
+initrd or the config of a window whose installer or burn-in image it does
+not hold. A `HEAD` for the loader writes none, and neither does a loader
+request for another boot root or address:
 
 ```json
 {"event":"generation-not-held","window":"<key>","device":"<namespace>/<name>","source":"203.0.113.20","kind":"loader","named":"sha256:<hex>","outcome":"own-loader-served","served":"sha256:<hex>"}
@@ -1407,11 +1411,15 @@ request for a window that names a boot file the replica does not hold:
   digest. It is `refused` when the replica answered 503 for the script,
   the kernel, the initrd or the config.
 
-A few of these during a rollout are expected: the server asks again and
-reaches a replica that holds the files. Compare `named` with the
-`installersHeld`, `burnInsHeld` and `loadersHeld` of each replica's
-`serving` event. When no replica lists the digest, the window's server
-cannot boot, and the operation ends as the first three cases of
+`own-loader-served` reports no failure. Every loader of one boot root and
+address can run any window, so the server boots from the loader it was
+given.
+
+A few `refused` events during a rollout are expected: the server asks
+again and reaches a replica that holds the files. Compare `named` with the
+`installersHeld` and `burnInsHeld` of each replica's `serving` event. When
+no replica lists the digest, the window's server cannot boot, and the
+operation ends as the first three cases of
 [what can still fail an install](#what-can-still-fail-an-install)
 describe. The event is only in the log. The endpoint exposes no metrics
 and writes no Kubernetes Events.

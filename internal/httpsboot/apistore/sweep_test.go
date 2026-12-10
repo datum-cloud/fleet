@@ -106,7 +106,9 @@ func sweepTests(t *testing.T, c *cluster) {
 		left := c.leftover(t, namespace, window)
 		cached(t, store, left.Name)
 		holdBack(store.windows)
-		if err := c.direct.Delete(ctx, left.DeepCopy()); err != nil {
+		// The store's own sweep may have removed the leftover already, on a
+		// runner that stalled for longer than the grace time.
+		if err := c.direct.Delete(ctx, left.DeepCopy()); client.IgnoreNotFound(err) != nil {
 			t.Fatal(err)
 		}
 		again := c.leftover(t, namespace, window)

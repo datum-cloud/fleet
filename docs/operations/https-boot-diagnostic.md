@@ -37,8 +37,8 @@ After the marker the loader asks the boot service for a next script, as it
 does in an install. A diagnostic opens no window, so every try is answered
 404. The loader tries 40 times with 185 seconds of pauses between the
 tries, waits 10 more seconds and hands back to firmware: about 3 minutes
-15 seconds after the marker. The verdict does not wait for that. It needs
-only the loader and the marker. The server stays in the loader for that
+15 seconds after the marker. The delivery verdict does not wait for that.
+It needs only the loader and the marker. The server stays in the loader for that
 time, so it boots whatever is next in its boot order about 3 minutes 15
 seconds later than the marker's record shows.
 

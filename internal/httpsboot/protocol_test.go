@@ -153,6 +153,8 @@ func encoded(t *testing.T, value any) string {
 // build older or newer than itself. This pins the shape of that answer at
 // each step of a burn-in, so a field that is renamed, dropped or changes its
 // type fails here.
+// It pins names and types, and of the values only the state: a
+// verdict that changed its result's wording would not fail here.
 func TestTheEvidencePortServesABurnInWindowAsBefore(t *testing.T) {
 	var sections []protocoltest.Section
 	for _, run := range []struct {
