@@ -39,7 +39,7 @@ import (
 
 const (
 	endpointIP = "192.0.2.10"
-	testUUID   = "f4ae43d8-9887-01df-d311-debf4ad6466b"
+	testUUID   = "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021"
 	bootMAC    = "02:00:00:00:00:01"
 	evidence   = "0123456789abcdef0123456789abcdef"
 	operation  = "default/server-example/burn-in/7"

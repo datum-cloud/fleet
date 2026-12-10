@@ -44,7 +44,7 @@ const (
 
 var (
 	installSource  = netip.MustParseAddr("192.0.2.22")
-	installBootURL = httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}
+	installBootURL = httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.200")}
 )
 
 // fakeEndpoint is the central boot endpoint's evidence port: it keeps
@@ -936,7 +936,7 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 		t.Fatalf("%d patches, resets %v", len(patches), resets)
 	}
 	secret := r.endpoint.bootSecret(r.bmc.key)
-	if arm := patches[0]; string(arm["BootSourceOverrideTarget"]) != `"UefiHttp"` || string(arm["HttpBootUri"]) != `"https://192.0.2.152/boot/v1/b/`+secret+`/ipxe.efi"` || string(arm["BootSourceOverrideEnabled"]) != `"Once"` {
+	if arm := patches[0]; string(arm["BootSourceOverrideTarget"]) != `"UefiHttp"` || string(arm["HttpBootUri"]) != `"https://192.0.2.200/boot/v1/b/`+secret+`/ipxe.efi"` || string(arm["BootSourceOverrideEnabled"]) != `"Once"` {
 		t.Fatalf("the BMC was not armed with the window's loader URL: %v", arm)
 	}
 	if status, _ := r.endpoint.window(r.bmc.key); status.Source != installSource.String() || !status.Served.Loader {
@@ -950,7 +950,7 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 			json.Unmarshal(entry.Payload, &arm)
 		}
 	}
-	if arm.URI != "https://192.0.2.152/boot/v1/b/[redacted]/ipxe.efi" || arm.BootSecretSHA256 != httpsboot.SecretSHA256(secret) {
+	if arm.URI != "https://192.0.2.200/boot/v1/b/[redacted]/ipxe.efi" || arm.BootSecretSHA256 != httpsboot.SecretSHA256(secret) {
 		t.Fatalf("the journaled arm %+v", arm)
 	}
 	if !httpsboot.ValidSecret(secret) || strings.Contains(string(journaled), secret) || strings.Contains(string(result.Evidence), secret) || strings.Contains(result.Message, secret) {
@@ -969,7 +969,7 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	config := request.Config
 	if request.Device != device || request.Operation != r.work.Key() || request.InstallerDigest != installInstaller ||
 		config.Status != nil || config.SystemUUID != uuid || config.TargetDisk.Serial != installSerial || config.Image.URL != installImageURL ||
-		config.Report.URL != "https://192.0.2.152/boot/v1/report/"+r.bmc.key || !slices.Contains(request.MACs, mac) {
+		config.Report.URL != "https://192.0.2.200/boot/v1/report/"+r.bmc.key || !slices.Contains(request.MACs, mac) {
 		t.Fatalf("open request %+v", request)
 	}
 	if records, _ := r.runner.Store.Records(installWindowRecord); len(records) != 0 {
@@ -1988,7 +1988,7 @@ func TestHTTPSInstallClearsANormalisedBootURI(t *testing.T) {
 			r := newInstallRun(t)
 			r.bmc.afterPatch = func(d *diagBMC, enabled string) {
 				if enabled == "Once" {
-					d.uri = json.RawMessage(strings.Replace(string(d.uri), "https://192.0.2.152/", "HTTPS://192.0.2.152:443/", 1))
+					d.uri = json.RawMessage(strings.Replace(string(d.uri), "https://192.0.2.200/", "HTTPS://192.0.2.200:443/", 1))
 				}
 			}
 			r.bmc.rejectRestore = scenario == "clear-rejected"

@@ -1570,8 +1570,8 @@ against a real API server.
 ## Device power operations
 
 This section records how Fleet implements the power kind of the [device power
-operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173,
-pinned at `d6744ab`) on this foundation. Step P1, the control plane, is
+operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173)
+on this foundation. Step P1, the control plane, is
 **implemented**: the coordinator admits power operations in
 every mode the cutover wires. Step P2, the site worker, is **implemented**
 behind the site worker contract. Only the manager's customer power request

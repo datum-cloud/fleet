@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	installBoot   = netip.MustParseAddr("192.0.2.152")
+	installBoot   = netip.MustParseAddr("192.0.2.200")
 	installSource = netip.MustParseAddr("192.0.2.22")
 	otherSource   = netip.MustParseAddr("192.0.2.23")
 	workerSource  = netip.MustParseAddr("198.51.100.9")
@@ -179,7 +179,7 @@ func (f *installFixture) request(operation, device string, macs ...string) OpenR
 	now := f.clock.Now()
 	return OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: macs, LoaderDigest: loaderDigest, InstallerDigest: f.digest,
 		FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour),
-		Config: InstallConfig{Version: InstallConfigVersion, Operation: key, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
+		Config: InstallConfig{Version: InstallConfigVersion, Operation: key, SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
 			TargetDisk: TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: DefaultMinDiskBytes},
 			Image:      ImageConfig{URL: "https://cloud.debian.org/images/cloud/bookworm/20260101-0000/debian-12-generic-amd64-20260101-0000.raw", Digest: contractDigest},
 			Report:     ReportConfig{URL: ReportURL(installBoot, key), Token: reportToken(operation)}, TrustPEM: f.root}}
@@ -336,7 +336,7 @@ func (f *installFixture) routes() map[string]int {
 }
 
 func installReport(operation string) InstallReport {
-	return InstallReport{Token: reportToken(operation), SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b", RootDiskSerial: "S5XXNA0R123456",
+	return InstallReport{Token: reportToken(operation), SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021", RootDiskSerial: "S5XXNA0R123456",
 		ImageDigest: contractDigest, BootMode: BootModeUEFI, BootID: "0b5a6c1e-2f3d-4e5f-8a9b-0c1d2e3f4a5b"}
 }
 
@@ -414,7 +414,7 @@ func TestInstallWindowLifecycle(t *testing.T) {
 	if status.Served != (Served{Loader: true, LoaderDigest: loaderDigest, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Installer != (InstallerStatus{State: InstallerWritten}) {
 		t.Fatalf("status %+v", status)
 	}
-	want := ReportExpectation{SystemUUID: "F4AE43D8-9887-01DF-D311-DEBF4AD6466B", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
+	want := ReportExpectation{SystemUUID: "0E1D2C3B-4A59-4687-9A8B-7C6D5E4F3021", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
 	if err := status.VerifyReport(want); err != nil || status.Source != installSource.String() {
 		t.Fatalf("the worker would refuse the report: %v, pinned to %q", err, status.Source)
 	}
@@ -680,7 +680,7 @@ func TestReportOutcomes(t *testing.T) {
 	if status.Duplicates != 1 || status.Rejected != 2 || status.Report == nil || status.Report.RootDiskSerial != "S5XXNA0R123456" || status.Report.From != installSource.String() {
 		t.Fatalf("status %+v", status)
 	}
-	if err := status.VerifyReport(ReportExpectation{SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}); err == nil {
+	if err := status.VerifyReport(ReportExpectation{SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}); err == nil {
 		t.Fatal("the worker would accept a window that took a duplicate")
 	}
 	oversized := bytes.Repeat([]byte(" "), MaxInstallReportBytes+1)

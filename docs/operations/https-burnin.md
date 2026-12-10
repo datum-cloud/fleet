@@ -287,30 +287,30 @@ status:
   phase: Succeeded
   evidence:
     result: Passed
-    serialNumber: SRV031
-    systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
+    serialNumber: EXAMPLE-SERVER-001
+    systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
     burnIn:
       method: HTTPSBootBurnIn
       workloadDigest: sha256:<burn-in SHA256SUMS>
       result: Passed
       redfishOff: true
-      startedAt: "2026-12-07T10:04:11Z"
-      completedAt: "2026-12-07T10:14:19Z"
+      startedAt: "2030-01-01T10:04:11Z"
+      completedAt: "2030-01-01T10:14:19Z"
       report:
-        systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
-        sourceAddress: 10.20.0.31
+        systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
+        sourceAddress: 198.51.100.31
         cpus: 128
         testedBytes: 270582939648
         passes: 41
       httpsBoot:
         bootURI: https://203.0.113.10/boot/v1/b/<redacted>/ipxe.efi
-        sourceAddress: 10.20.0.31
+        sourceAddress: 198.51.100.31
         restored: true
         overrideConsumed: true
         powerAfter: "Off"
     steps:
       - name: netburnin-window
-        completedAt: "2026-12-07T10:01:02Z"
+        completedAt: "2030-01-01T10:01:02Z"
       # ... one entry per step above
 ```
 
@@ -349,8 +349,8 @@ status:
       result: Failed
       redfishOff: true
       report:
-        systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
-        sourceAddress: 10.20.0.31
+        systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
+        sourceAddress: 198.51.100.31
         cpus: 128
         testedBytes: 270582939648
         passes: 12

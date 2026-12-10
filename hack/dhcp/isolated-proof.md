@@ -1,6 +1,6 @@
-# Isolated staging DHCP proof tools (partial)
+# Isolated DHCP proof tools (partial)
 
-`staging-proof.py` is executable Python 3 with no third-party dependencies. It
+`isolated-proof.py` is executable Python 3 with no third-party dependencies. It
 provides offline input checks, captured IPAM/feed consistency checks and a bounded
 fresh DHCP client capture. **It is not an end-to-end cluster proof runner.** No command
 creates an operation, claims an address, writes a reservation, deploys a runtime,
@@ -8,11 +8,11 @@ or deletes a resource. Exit zero means only the explicitly reported partial chec
 or capture completed. It never reports installation success or lease revocation.
 
 ```sh
-python3 hack/dhcp/staging-proof-test.py
-hack/dhcp/staging-proof.py preflight --manifest /private/path/reviewed.json
-hack/dhcp/staging-proof.py verify --manifest /private/path/reviewed.json --evidence /private/path/export
+python3 hack/dhcp/isolated-proof-test.py
+hack/dhcp/isolated-proof.py preflight --manifest /private/path/reviewed.json
+hack/dhcp/isolated-proof.py verify --manifest /private/path/reviewed.json --evidence /private/path/export
 # Linux only, inside the reviewed isolated client runtime:
-hack/dhcp/staging-proof.py probe --manifest /private/path/reviewed.json --evidence /private/path/new-capture
+hack/dhcp/isolated-proof.py probe --manifest /private/path/reviewed.json --evidence /private/path/new-capture
 ```
 
 ## Reviewed inputs
