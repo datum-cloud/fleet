@@ -61,8 +61,16 @@ export interface MachineCapacity {
   name: string;
   registrationProtected?: boolean;
   namespace?: string;
-  /** The backing Device's record name, in the capacity's namespace. */
+  /** The attached Device's record name, in the capacity's namespace. Absent while the capacity is planned. */
   device?: string;
+  /** `spec.deviceClaimRef.name`: the rack slot the capacity belongs to, whose name it carries. */
+  deviceClaim?: string;
+  /** No Device is attached: the server is planned, never supply, and cannot be put on sale. */
+  planned?: boolean;
+  /** `spec.expectedMachineProfileRef.name`: the MachineProfile a planned server is expected to satisfy. */
+  expectedProfile?: string;
+  /** `spec.expectedDelivery`, YYYY-MM-DD: staff only. */
+  expectedDelivery?: string;
   pool?: string;
   /** The capacity's labels, which an offering's selector is matched against. */
   labels?: Record<string, string>;
@@ -101,6 +109,8 @@ export interface MachineCapacity {
   prepared: ConditionSummary;
   healthy: ConditionSummary;
   available: ConditionSummary;
+  /** Whether a server is recorded and attached at the slot: AwaitingDelivery, Arrived, Mismatch or Attached. */
+  delivered?: ConditionSummary;
 }
 
 /** A capacity as the table shows it. Labels are for reading; every write, link and key uses the resource names. */
@@ -132,6 +142,10 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     ...(raw.metadata.annotations?.['fleet.datumapis.com/registration-operation'] && { registrationProtected: true }),
     namespace: raw.metadata.namespace,
     device: raw.spec.deviceRef?.name || undefined,
+    ...(raw.spec.deviceClaimRef?.name && { deviceClaim: raw.spec.deviceClaimRef.name }),
+    ...(!raw.spec.deviceRef?.name && { planned: true }),
+    ...(raw.spec.expectedMachineProfileRef?.name && { expectedProfile: raw.spec.expectedMachineProfileRef.name }),
+    ...(raw.spec.expectedDelivery && { expectedDelivery: raw.spec.expectedDelivery }),
     pool: raw.metadata.labels?.[CAPACITY_POOL_LABEL],
     labels: raw.metadata.labels ?? {},
     ...(raw.spec.locationRef?.name && { location: raw.spec.locationRef.name }),
@@ -150,6 +164,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     prepared: summarize(conditions, 'Prepared'),
     healthy: summarize(conditions, 'Healthy'),
     available: summarize(conditions, 'Available'),
+    delivered: summarize(conditions, 'Delivered'),
   };
 }
 

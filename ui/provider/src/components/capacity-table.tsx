@@ -5,11 +5,12 @@ import { CapacityStateBadge, StatePopover } from './state-popover';
 import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateKey, type CapacityStateView } from '../lib/capacity-state';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { capacityServerKey, deviceHardwareHref, deviceHref, deviceServerKey, machineHref, projectHref } from '../lib/links';
+import { capacityServerKey, deviceHardwareHref, deviceHref, deviceServerKey, machineHref, projectHref, slotServerKey } from '../lib/links';
 import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import { useSearchDraft } from '../lib/use-search-draft';
 import type { CapacityRow } from '../types';
+import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Input } from '@datum-cloud/datum-ui/input';
@@ -23,11 +24,23 @@ import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
 import './capacity.css';
 
-/** A row's state: a sale record's, or 'not-capacity' for a server with none. */
-export type ServerStateView = Omit<CapacityStateView, 'key'> & { key: CapacityStateKey | 'not-capacity' };
+/** A row's state: a sale record's, 'not-capacity' for a server with none, or 'planned' for a planned slot not marked as capacity. */
+export type ServerStateView = Omit<CapacityStateView, 'key'> & { key: CapacityStateKey | 'not-capacity' | 'planned' };
 
 /** The state of a server no sale record names; its label is the Devices list's own. */
 export const NOT_CAPACITY_LABEL = 'No sale record';
+
+/** The state of a planned slot with no Device and no capacity. */
+export const PLANNED_LABEL = 'Planned';
+
+/** Where a planned slot is and what is expected in it: the row shows it beside its name. */
+export interface SlotPlace {
+  claim: DeviceClaim;
+  site?: string;
+  rack?: string;
+  position?: number;
+  model: string;
+}
 
 /**
  * One server on the Servers page, with its state and the actions it allows.
@@ -37,8 +50,12 @@ export const NOT_CAPACITY_LABEL = 'No sale record';
  */
 export interface CapacityTableRow extends CapacityRow {
   state: ServerStateView;
-  /** False for a Device that is a server with no sale record: `name` is then the Device's. */
+  /** False for a Device that is a server with no sale record, or a planned slot with none: `name` is then the Device's or the DeviceClaim's. */
   saleRecord?: false;
+  /** The rack slot of a planned slot or a planned capacity. */
+  slot?: SlotPlace;
+  /** The Devices recorded at a planned capacity's slot: Attach server attaches the one. */
+  arrived?: Device[];
   actions: CapacityActions;
   /** Reserved for a project that cannot use it: what would let it, or why nothing the UI writes would. */
   fix?: ReservationFix;
@@ -73,29 +90,40 @@ function Muted({ children }: { children: React.ReactNode }) {
 // Device's when it differs, are the tooltip. A repeated label is followed by
 // the resource name.
 /** Why a capacity's name does not link to a Device page, or undefined when it does. */
-export function noDeviceLinkReason(capacity: Pick<CapacityRow, 'device' | 'namespace'>, deviceKnown: boolean | undefined): string | undefined {
+export function noDeviceLinkReason(capacity: Pick<CapacityRow, 'device' | 'namespace' | 'planned'>, deviceKnown: boolean | undefined): string | undefined {
+  // A planned server has no Device yet: nothing is missing.
+  if (capacity.planned) return undefined;
   if (!capacity.device) return 'Its sale record names no Device.';
   if (capacity.namespace !== INVENTORY_NAMESPACE) return 'Not in the site inventory.';
   if (deviceKnown === false) return `No Device named ${capacity.device} is in the inventory.`;
   return undefined;
 }
 
+/** Site · rack U position · expected model, for a planned row. */
+export function slotText(slot: SlotPlace): string {
+  const rack = slot.rack && `${slot.rack}${slot.position !== undefined ? ` U${slot.position}` : ''}`;
+  return [slot.site, rack, slot.model].filter(Boolean).join(' · ');
+}
+
 function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowAction[] }) {
   const { slug } = useParams();
-  const identifiers = capacity.saleRecord === false
+  const identifiers = capacity.slot
+    ? [capacity.name !== capacity.label && capacity.name, capacity.expectedProfile && `Expected ${capacity.expectedProfile}`, capacity.expectedDelivery && `Due ${capacity.expectedDelivery}`].filter(Boolean).join(' · ')
+    : capacity.saleRecord === false
     ? [capacity.name !== capacity.label && `Device ${capacity.name}`, 'No sale record'].filter(Boolean).join(' · ')
     : [capacity.name, capacity.device && capacity.device !== capacity.label && `Device ${capacity.device}`].filter(Boolean).join(' · ');
   const text = capacity.shown === capacity.label ? capacity.label : <>{capacity.label}<Muted> · {capacity.name}</Muted></>;
-  const noLink = capacity.deviceLink && !capacity.deviceLink.linked ? capacity.deviceLink.reason : noDeviceLinkReason(capacity, undefined);
+  const noLink = capacity.deviceLink ? (capacity.deviceLink.linked ? undefined : capacity.deviceLink.reason) : noDeviceLinkReason(capacity, undefined);
   const name = !noLink && capacity.device
     ? <Link className="fleet-link" to={deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, capacity.device)}>{text}</Link>
     : <Text weight="medium">{text}</Text>;
   return (
     <div className="fleet-name-cell">
       <span>
-        <Tooltip message={identifiers} hidden={identifiers === capacity.label}>
+        <Tooltip message={identifiers} hidden={!identifiers || identifiers === capacity.label}>
           <span data-testid="fleet-plugin-capacity-name">{name}</span>
         </Tooltip>
+        {capacity.slot && <Muted><span data-testid="fleet-plugin-capacity-slot"> · {slotText(capacity.slot)}</span></Muted>}
         {noLink && (
           <StatePopover
             label="No device record"
@@ -117,6 +145,7 @@ export function matchesCapacitySearch(capacity: CapacityTableRow, search: string
   return [
     capacity.label, capacity.name, capacity.device, capacity.pool, capacity.location, capacity.reservedForLabel, capacity.reservedFor,
     capacity.machine, capacity.machineProjectLabel, capacity.machineProject, capacity.state.label, capacity.state.reason,
+    capacity.slot && slotText(capacity.slot), capacity.expectedProfile,
   ]
     .filter(Boolean)
     .join(' ')
@@ -237,10 +266,15 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   { id: 'memory', header: 'Memory', cell: ({ row }) => <Muted>{row.original.memory ?? '—'}</Muted> },
 ];
 
+/** Opens Mark as capacity for a planned slot, or Attach server for a planned capacity. */
+export type RowDialog = (row: CapacityTableRow) => void;
+
 /** The row menu's entries, from the actions the row allows. */
-export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation): RowAction[] {
+export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation, onMark?: RowDialog, onAttach?: RowDialog): RowAction[] {
   const { actions, machineTarget } = row;
   const entries: RowAction[] = [];
+  if (onMark && actions.mark) entries.push({ key: 'mark', label: 'Mark as capacity…', disabledReason: actions.mark.reason, onSelect: () => onMark(row) });
+  if (onAttach && actions.attach) entries.push({ key: 'attach', label: 'Attach server…', disabledReason: actions.attach.reason, onSelect: () => onAttach(row) });
   if (onSetLocation && actions.setLocation) entries.push({ key: 'set-location', label: 'Set Location…', onSelect: () => onSetLocation(row) });
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Deliver a machine…', onSelect: () => onCreateMachine(machineTarget) });
   if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
@@ -259,8 +293,14 @@ export function CapacityTable({
   onResult,
   onCreateMachine,
   onSetLocation,
+  onMark,
+  onAttach,
 }: {
   capacities: CapacityTableRow[];
+  /** Opens Mark as capacity for a planned slot. */
+  onMark?: RowDialog;
+  /** Opens Attach server for a planned capacity whose server arrived. */
+  onAttach?: RowDialog;
   onDelete: (capacity: CapacityTableRow) => void;
   onReserve?: (capacity: CapacityTableRow, mode: ReservationMode) => void;
   /** Says what a row's own action (Open to project) did. */
@@ -278,14 +318,14 @@ export function CapacityTable({
   }, [capacities]);
   const location = spansLocations(capacities);
   const withActions = useMemo<CapacityColumn[]>(
-    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation), onResult, onCreateMachine, location),
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, location]
+    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, onMark, onAttach), onResult, onCreateMachine, location),
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, onMark, onAttach, location]
   );
   return (
     <DataTable.Client
       data={rows}
       columns={withActions}
-      getRowId={(capacity) => `${capacity.saleRecord === false ? 'device:' : ''}${capacity.namespace ?? ''}/${capacity.name}`}
+      getRowId={(capacity) => `${capacity.saleRecord === false ? (capacity.slot ? 'slot:' : 'device:') : ''}${capacity.namespace ?? ''}/${capacity.name}`}
       defaultSort={[{ id: 'name', desc: false }]}
       className="space-y-6">
       {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
@@ -325,7 +365,8 @@ export interface CapacityFilters {
  * for a Device's, so a link to Device default/node-a cannot open an unrelated
  * sale record that happens to be called node-a.
  */
-export function serverKey(row: Pick<CapacityTableRow, 'device' | 'name' | 'namespace' | 'saleRecord' | 'deviceLink'>): string {
+export function serverKey(row: Pick<CapacityTableRow, 'device' | 'name' | 'namespace' | 'saleRecord' | 'deviceLink' | 'slot'>): string {
+  if (row.saleRecord === false && row.slot) return slotServerKey(row.namespace ?? INVENTORY_NAMESPACE, row.name);
   if (row.saleRecord === false) return deviceServerKey(row.namespace ?? INVENTORY_NAMESPACE, row.name);
   const unlinked = row.deviceLink ? !row.deviceLink.linked : !!noDeviceLinkReason(row, undefined);
   if (row.device && !unlinked) return deviceServerKey(row.namespace ?? INVENTORY_NAMESPACE, row.device);
@@ -383,17 +424,46 @@ export function CapacityToolbar({
   const present = new Set(rows.map((row) => row.state.key));
   const states: { value: ServerStateView['key']; label: string }[] = CAPACITY_STATE_ORDER.filter((key) => present.has(key) || key === filters.state).map((value) => ({ value, label: CAPACITY_STATE_LABEL[value] }));
   if (present.has('not-capacity') || filters.state === 'not-capacity') states.push({ value: 'not-capacity', label: NOT_CAPACITY_LABEL });
+  if (present.has('planned') || filters.state === 'planned') states.push({ value: 'planned', label: PLANNED_LABEL });
   return (
     <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
       <ServerSearch key={searchKey} search={filters.search} onSearch={(search) => onChange({ search })} />
       <FieldSelect aria-label="Filter by project" value={filters.project} onValueChange={(project) => onChange({ project })} none="All projects" options={projects} />
       <FieldSelect aria-label="Filter by pool" value={filters.pool} onValueChange={(pool) => onChange({ pool })} none="All pools" options={pools} />
       <FieldSelect aria-label="Filter by state" value={filters.state} onValueChange={(state) => onChange({ state })} none="All states" options={states} />
+      <PlannedCounts rows={rows} state={filters.state} onState={(state) => onChange({ state })} />
       {onClear && (
         <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter" onClick={onClear}>
           Clear filters
         </Button>
       )}
     </div>
+  );
+}
+
+/** Planned servers not yet attached, by delivery state, in the order staff act on them. */
+const PLANNED_COUNTS: { key: ServerStateView['key']; label: string }[] = [
+  { key: 'mismatch', label: CAPACITY_STATE_LABEL.mismatch },
+  { key: 'arrived', label: CAPACITY_STATE_LABEL.arrived },
+  { key: 'awaiting-delivery', label: CAPACITY_STATE_LABEL['awaiting-delivery'] },
+  { key: 'planned', label: PLANNED_LABEL },
+];
+
+/** How many planned servers are outstanding, arrived or mismatched; each count filters the table to its state. */
+export function plannedCounts(rows: Pick<CapacityTableRow, 'state' | 'planned' | 'slot' | 'saleRecord'>[]): { key: ServerStateView['key']; label: string; count: number }[] {
+  return PLANNED_COUNTS.map((entry) => ({ ...entry, count: rows.filter((row) => (row.planned || (row.saleRecord === false && row.slot)) && row.state.key === entry.key).length })).filter((entry) => entry.count > 0);
+}
+
+function PlannedCounts({ rows, state, onState }: { rows: CapacityTableRow[]; state: string; onState: (state: string) => void }) {
+  const counts = plannedCounts(rows);
+  if (!counts.length) return null;
+  return (
+    <span className="fleet-planned-counts" data-testid="fleet-plugin-planned-counts">
+      {counts.map(({ key, label, count }) => (
+        <Button key={key} type="secondary" theme={state === key ? 'solid' : 'outline'} size="small" htmlType="button" aria-pressed={state === key} data-state-key={key} onClick={() => onState(state === key ? '' : key)}>
+          {label} {count}
+        </Button>
+      ))}
+    </span>
   );
 }

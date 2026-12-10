@@ -56,9 +56,8 @@ func TestOnlyTheStageTwoFieldsChange(t *testing.T) {
 		"owner references": func(c *metal.MachineCapacity) {
 			c.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "owner", UID: "owner-uid"}}
 		},
-		"reclaim policy":   func(c *metal.MachineCapacity) { c.Spec.ReclaimPolicy = "Delete" },
-		"Device reference": func(c *metal.MachineCapacity) { c.Spec.DeviceRef.Name = "another-server" },
-		"another label":    func(c *metal.MachineCapacity) { c.Labels = map[string]string{"edited": "true"} },
+		"reclaim policy": func(c *metal.MachineCapacity) { c.Spec.ReclaimPolicy = "Delete" },
+		"another label":  func(c *metal.MachineCapacity) { c.Labels = map[string]string{"edited": "true"} },
 		"another annotation": func(c *metal.MachineCapacity) {
 			c.Annotations["example.com/note"] = "edited"
 		},

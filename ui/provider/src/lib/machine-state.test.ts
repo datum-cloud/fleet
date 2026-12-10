@@ -291,7 +291,7 @@ describe('the fixture Machines', () => {
       fixtureProjectMachines(project).map((m) => `${m.metadata.name}: ${machineState({ machine: m, project, offerings, assignments, capacities, profiles, allocations: FIXTURE_ALLOCATIONS }).label}`)
     );
     expect(labels).toEqual([
-      'web-01: Ready on device-synthetic-example-srv-a01-01',
+      'web-01: Ready on example-srv-a01-01-install',
       'old-01: Release not confirmed on central1-baremetal-08',
       'batch-01: Waiting for capacity · no servers in pool',
       'reserved-02: Allocated, not provisioned on central1-baremetal-10',

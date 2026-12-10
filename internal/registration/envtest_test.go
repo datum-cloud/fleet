@@ -8,6 +8,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"io"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,6 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	"sigs.k8s.io/yaml"
 )
 
@@ -141,7 +141,7 @@ func (api *liveAPI) installWebhook() *httptest.Server {
 // configuration.
 func (api *liveAPI) installHandler(handler *Handler) *httptest.Server {
 	api.t.Helper()
-	server := httptest.NewTLSServer(&admission.Webhook{Handler: handler})
+	server := httptest.NewTLSServer(handler.Transport(nil, nil))
 	api.t.Cleanup(server.Close)
 	data, err := os.ReadFile("../../config/components/registration-admission/webhook.yaml")
 	if err != nil {
@@ -151,8 +151,12 @@ func (api *liveAPI) installHandler(handler *Handler) *httptest.Server {
 	if err := yaml.UnmarshalStrict(data, webhooks); err != nil {
 		api.t.Fatal(err)
 	}
-	url := server.URL
 	for index := range webhooks.Webhooks {
+		packaged, err := neturl.Parse(*webhooks.Webhooks[index].ClientConfig.URL)
+		if err != nil {
+			api.t.Fatal(err)
+		}
+		url := server.URL + packaged.Path
 		webhooks.Webhooks[index].ClientConfig = admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})}
 	}
 	if err := api.admin.Create(context.Background(), webhooks); err != nil {
@@ -160,7 +164,6 @@ func (api *liveAPI) installHandler(handler *Handler) *httptest.Server {
 	}
 	operator := api.actor("operator", "system:masters")
 	api.eventually("registration webhook", func() bool {
-		// Only marked capacity is routed, so the probe carries the marker.
 		probe := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("webhook-probe"), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: "webhook-probe", DeviceVersionAnnotation: "1", OperationAnnotation: "webhook-probe"}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "absent"}, DeviceRef: &metal.LocalReference{Name: "absent"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 		return apierrors.IsForbidden(operator.Create(context.Background(), probe, client.DryRunAll))
 	})

@@ -43,7 +43,7 @@ export function heldServers(view: MachinesView, project: string): HeldServer[] {
     const server = view.serverFor(capacity);
     const fix = reservationFix(capacity, project, view.offerings, view.assignments, view.profiles);
     const fixOffering = fix && stepOffering(fix);
-    const fixProfile = fix && stepProfile(fix, view.profiles, capacity.hardware);
+    const fixProfile = fix && stepProfile(fix, view.profiles, capacity);
     const target = view.allocations && read && machineTarget({ ...capacity, label: server.label }, view.offerings, view.profiles);
     const offering = target && view.offerings?.find((o) => o.name === target.offering);
     const waiting = target && offering && read?.machines && existingMachine({ capacity, project, offering, machines: read.machines, capacities: view.capacities ?? [], allocations: view.allocations ?? [] });

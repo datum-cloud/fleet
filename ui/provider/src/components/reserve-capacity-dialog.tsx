@@ -476,7 +476,7 @@ export function ReserveCapacityDialog({
       onDone?.(releaseChoiceResult(capacity.label, reclaim, takenFrom));
     } else if (createsMachine && project && who && offering) {
       // The reservation stands whatever happens next: a failed Machine is said, never rolled back.
-      const profile = stepProfile(step, profiles.data, written.hardware);
+      const profile = stepProfile(step, profiles.data, written);
       const target: MachineTarget = { project, capacity: { name: written.name, namespace: written.namespace, pool: written.pool, labels: written.labels }, label: capacity.label, offering, profile: profile ?? '', location: written.location ?? '' };
       let said: string;
       let retry: MachineTarget | undefined;

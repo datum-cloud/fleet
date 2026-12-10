@@ -190,8 +190,14 @@ export type ReservationReleasePolicy = 'Retain' | 'Reclaim';
 export interface MachineCapacity {
   metadata: ObjectMeta;
   spec: {
-    /** Immutable Device name. Registration records the Device UID and version in annotations. */
-    deviceRef: LocalReference;
+    /** The DeviceClaim, the rack slot, the capacity belongs to. Required and immutable; the capacity is named after it. */
+    deviceClaimRef: LocalReference;
+    /** The attached Device. Absent means planned: no server yet. Set once, then never changed or cleared. Registration records the Device UID and version in annotations. */
+    deviceRef?: LocalReference;
+    /** The MachineProfile staff expect the slot's machine to satisfy; required while no Device is attached. */
+    expectedMachineProfileRef?: LocalReference;
+    /** YYYY-MM-DD, staff only; never shown to a consumer. */
+    expectedDelivery?: string;
     /** Defaults to Disabled. */
     allocationPolicy: AllocationPolicy;
     cleaningPolicyRef: LocalReference;
@@ -203,7 +209,7 @@ export interface MachineCapacity {
   };
   status?: {
     hardware?: Hardware;
-    /** Prepared, Healthy and Available. */
+    /** Prepared, Healthy, Available and Delivered. */
     conditions?: Condition[];
   };
 }
@@ -327,6 +333,8 @@ export interface Device {
     // lifecycle defaults to Active. Active and Decommissioning move between
     // each other, Decommissioning moves to Retired, and Retired is terminal.
     lifecycle?: DeviceLifecycle;
+    /** What the asset is for; unset means nobody has said. */
+    role?: 'server' | 'network' | 'power' | 'passive';
   };
   status?: DeviceStatus;
 }

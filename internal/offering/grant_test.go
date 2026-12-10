@@ -216,3 +216,21 @@ func TestOnlyAReservationWithinTheSelectorGrants(t *testing.T) {
 		t.Fatalf("an ordinary offering implied %+v", got)
 	}
 }
+
+// A planned capacity, with no Device attached, is a capacity: its
+// reservation alone grants the reserved-only offering, and clearing it
+// withdraws the grant.
+func TestAPlannedReservationGrantsTheReservedOnlyOffering(t *testing.T) {
+	dedicated := reservedOffer("dedicated", false, "gpu")
+	planned := capacityIn("fleet-provider", "slot-a01", "dedicated", ptr(tenancy.Project("consumer-a")))
+	planned.Spec.DeviceClaimRef = fleetv1.LocalReference{Name: "slot-a01"}
+	planned.Spec.ExpectedMachineProfileRef = &fleetv1.LocalReference{Name: "gpu"}
+	planned.Spec.AllocationPolicy = "Disabled"
+	if !reservedFor(t, reader(t, planned), dedicated, "consumer-a") {
+		t.Fatal("a planned reservation did not grant the offering")
+	}
+	planned.Spec.ReservedFor = nil
+	if reservedFor(t, reader(t, planned), dedicated, "consumer-a") {
+		t.Fatal("a cleared planned reservation still grants the offering")
+	}
+}

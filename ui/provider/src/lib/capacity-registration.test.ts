@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Device, DeviceClaim, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
-import { capacityNameFor, deviceSite, isRegistered, isServer, registerCapacity, ineligibleReason, registrationAction, registrationChoices, registrationPools, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown, searchChoices } from './capacity-registration';
+import { attachDevice, attachPatch, attachRefusal, capacityNameFor, deviceSite, isRegistered, isServer, plannedCapacityBody, registerCapacity, registerPlannedCapacity, ineligibleReason, REGISTRATION_OPERATION, registrationAction, registrationChoices, registrationPools, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown, searchChoices } from './capacity-registration';
 import { InventoryOperationScope } from './inventory-operation';
 
 const device: Device = { metadata: { name: 'chosen-hardware', namespace: 'default', uid: 'device-1', resourceVersion: '7' }, spec: { claimRef: { name: 'installation' }, identity: { model: 'test', serial: 'serial-1', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
@@ -15,10 +15,10 @@ beforeEach(() => {
   });
 });
 
-it('uses the exact selected Device, the Device-derived name, Disabled/Retain, its Location and no synthetic policy', async () => {
+it('uses the exact selected Device, its slot as the name and claim, Disabled/Retain, its Location and no synthetic policy', async () => {
   const result = await registerCapacity(device, 'operation-1', new InventoryOperationScope().begin(), PLACE);
-  expect(result.metadata.name).toBe('device-device-1');
-  expect(result.spec).toEqual({ deviceRef: { name: 'chosen-hardware' }, allocationPolicy: 'Disabled', reclaimPolicy: 'Retain', cleaningPolicyRef: { name: '' }, locationRef: { name: 'us-central-1' } });
+  expect(result.metadata.name).toBe('installation');
+  expect(result.spec).toEqual({ deviceClaimRef: { name: 'installation' }, deviceRef: { name: 'chosen-hardware' }, allocationPolicy: 'Disabled', reclaimPolicy: 'Retain', cleaningPolicyRef: { name: '' }, locationRef: { name: 'us-central-1' } });
   expect(result.metadata.annotations).toMatchObject({ [REGISTRATION_DEVICE_UID]: 'device-1', [REGISTRATION_DEVICE_VERSION]: '7' });
   expect(result.status).toBeUndefined();
   const writes = transport.mock.calls.filter(([url, init]) => String(url).includes('machinecapacities?') && init?.method === 'POST');
@@ -67,7 +67,7 @@ it('marks every Device sharing a normalized hardware alias as conflicting', () =
   expect(ineligibleReason(unrelated, [device, twin, unrelated])).toBeUndefined();
   const hosted = (uid: string, id: string): Device => ({ ...unrelated, metadata: { ...unrelated.metadata, uid }, spec: { ...unrelated.spec, identity: { model: 'test', serial: `serial-${uid}`, systemUUID: uid === 'a' ? '44444444-4444-4444-4444-444444444444' : '55555555-5555-5555-5555-555555555555' }, providerHostRef: { system: 'Provider', type: 'server', id } } });
   expect(ineligibleReason(hosted('a', 'host-1'), [hosted('a', 'host-1'), hosted('b', ' HOST-1')])).toContain('Conflicting');
-  expect(capacityNameFor(device)).toBe('device-device-1');
+  expect(capacityNameFor(device)).toBe('installation');
 });
 
 it('rejects partial and unidentified identity and non-default inventory', () => {
@@ -102,7 +102,7 @@ it('labels the capacity with the chosen pool, checks the receipt carries it, and
 
 describe('the register picker', () => {
   const server = (name: string, uid: string, extra: Partial<Device['spec']> = {}): Device => ({ metadata: { name, namespace: 'default', uid, resourceVersion: '1' }, spec: { claimRef: { name: `plan-${name}` }, bmc: { endpoint: 'https://192.0.2.1:443' }, identity: { model: 'Example 1U', serial: `serial-${uid}`, systemUUID: `${uid.padStart(8, '0').slice(-8)}-1111-1111-1111-111111111111` }, ...extra } });
-  const capacityFor = (name: string, uid?: string): MachineCapacity => ({ metadata: { name: uid ? `device-${uid}` : `legacy-${name}`, namespace: 'default', labels: { 'fleet.datumapis.com/capacity-pool': 'general-metal' } }, spec: { deviceRef: { name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' } });
+  const capacityFor = (name?: string, slot = `plan-${name}`): MachineCapacity => ({ metadata: { name: slot, namespace: 'default', labels: { 'fleet.datumapis.com/capacity-pool': 'general-metal' } }, spec: { deviceClaimRef: { name: slot }, ...(name && { deviceRef: { name } }), allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' } });
 
   it('treats a Device with a management controller endpoint as a server', () => {
     expect(isServer(server('srv', '1'))).toBe(true);
@@ -110,10 +110,11 @@ describe('the register picker', () => {
     expect(isServer({ ...server('panel', '3'), spec: { ...server('panel', '3').spec, bmc: { endpoint: ' ' } } })).toBe(false);
   });
 
-  it('knows a Device is registered by the capacity that names it or the name derived from its UID', () => {
-    expect(isRegistered(server('srv', '1'), [capacityFor('srv')])).toBe(true);
-    expect(isRegistered(server('srv', '1'), [capacityFor('renamed', '1')])).toBe(true);
-    expect(isRegistered(server('srv', '1'), [capacityFor('other', '2')])).toBe(false);
+  it('knows a Device is registered by the capacity that names it, or taken by the capacity of its slot', () => {
+    expect(isRegistered(server('srv', '1'), [capacityFor('srv', 'elsewhere')])).toBe(true);
+    // A planned capacity at its slot: the server is attached to it, never registered beside it.
+    expect(isRegistered(server('srv', '1'), [capacityFor(undefined, 'plan-srv')])).toBe(true);
+    expect(isRegistered(server('srv', '1'), [capacityFor('other')])).toBe(false);
   });
 
   it('phrases what is missing as the action that fixes it', () => {
@@ -153,5 +154,59 @@ describe('the register picker', () => {
 
   it('lists the pools registered capacity carries', () => {
     expect(registrationPools([capacityFor('a'), { ...capacityFor('b'), metadata: { name: 'b', labels: { 'fleet.datumapis.com/capacity-pool': 'edge' } } }, { ...capacityFor('c'), metadata: { name: 'c' } }])).toEqual(['edge', 'general-metal']);
+  });
+});
+
+describe('a planned slot', () => {
+  const claim: DeviceClaim = { metadata: { name: 'example-plan-u20', namespace: 'default' }, spec: { lifecycle: 'Installation', expectedIdentity: { manufacturer: 'Example', model: 'EX-G1' }, placement: { scope: 'RackUnits', rackRef: { name: 'rack-a' }, position: 20, height: 1, face: 'front' } } };
+  const PLANNED = { pool: 'gpu-metal', location: 'example-location', profile: 'gpu-8x', expectedDelivery: '2027-03-01' };
+
+  it('is marked as Disabled capacity named after its claim, with the expected profile and no Device', async () => {
+    expect(plannedCapacityBody(claim, 'operation-p', PLANNED)).toEqual({
+      apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'MachineCapacity',
+      metadata: { name: 'example-plan-u20', namespace: 'default', labels: { 'fleet.datumapis.com/capacity-pool': 'gpu-metal' }, annotations: { [REGISTRATION_OPERATION]: 'operation-p' } },
+      spec: { deviceClaimRef: { name: 'example-plan-u20' }, expectedMachineProfileRef: { name: 'gpu-8x' }, expectedDelivery: '2027-03-01', allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain', locationRef: { name: 'example-location' } },
+    });
+    await registerPlannedCapacity(claim, 'operation-p', { ...PLANNED, expectedDelivery: undefined });
+    const writes = transport.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(writes).toHaveLength(1);
+    const body = JSON.parse(String(writes[0][1]!.body));
+    expect(body.spec.deviceRef).toBeUndefined();
+    expect(body.spec.expectedDelivery).toBeUndefined();
+    expect(body.spec.allocationPolicy).toBe('Disabled');
+  });
+
+  it('refuses a missing machine type, Location or malformed date without dispatching', async () => {
+    await expect(registerPlannedCapacity(claim, 'op', { ...PLANNED, profile: '' })).rejects.toThrow('expected machine type');
+    await expect(registerPlannedCapacity(claim, 'op', { ...PLANNED, location: '' })).rejects.toThrow('Choose a Location.');
+    await expect(registerPlannedCapacity(claim, 'op', { ...PLANNED, expectedDelivery: 'March' })).rejects.toThrow('YYYY-MM-DD');
+    expect(transport).not.toHaveBeenCalled();
+  });
+});
+
+describe('attaching an arrived server', () => {
+  const arrived: Device = { ...device, spec: { ...device.spec, claimRef: { name: 'example-plan-u20' } } };
+  const planned = { name: 'example-plan-u20', namespace: 'default', deviceClaim: 'example-plan-u20', planned: true, resourceVersion: '41' };
+
+  it('sets the Device and pins its incarnation and version, guarded by the capacity version, and nothing else', async () => {
+    expect(attachPatch(planned, arrived)).toEqual({
+      metadata: { resourceVersion: '41', annotations: { [REGISTRATION_DEVICE_UID]: 'device-1', [REGISTRATION_DEVICE_VERSION]: '7' } },
+      spec: { deviceRef: { name: 'chosen-hardware' } },
+    });
+    transport.mockImplementation(async () => Response.json({ data: arrived }));
+    await attachDevice(planned, arrived);
+    const patches = transport.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+    expect(patches).toHaveLength(1);
+    expect(String(patches[0][0])).toContain('/namespaces/default/machinecapacities/example-plan-u20');
+    expect((patches[0][1]!.headers as Record<string, string>)['Content-Type']).toBe('application/merge-patch+json');
+    expect(JSON.parse(String(patches[0][1]!.body))).toEqual(attachPatch(planned, arrived));
+  });
+
+  it('refuses a Device of another slot, an attached capacity, or a changed Device', async () => {
+    expect(attachRefusal(planned, device)).toBe('The server is not recorded at this slot.');
+    expect(attachRefusal({ ...planned, planned: false }, arrived)).toBe('A server is already attached.');
+    transport.mockImplementation(async () => Response.json({ data: { ...arrived, metadata: { ...arrived.metadata, resourceVersion: '8' } } }));
+    await expect(attachDevice(planned, arrived)).rejects.toThrow('The server changed');
+    expect(transport.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
   });
 });

@@ -1,0 +1,49 @@
+package registration
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	admissionv1 "k8s.io/api/admission/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+)
+
+// ClaimDeletionPath serves the DeviceClaim deletion guard.
+const ClaimDeletionPath = "/validate-deviceclaim-deletion"
+
+// guardClaimDeletion refuses the delete of a DeviceClaim while a
+// MachineCapacity in its namespace names it: the claim is the capacity's
+// slot, and a capacity whose slot is gone could never be attached. A delete
+// outside the provider scope, or one the guard cannot check, is refused; no
+// capacity can be registered outside the scope, so a provider keeps its
+// inventory there.
+func (handler *Handler) guardClaimDeletion(ctx context.Context, request admission.Request) admission.Response {
+	if request.Resource.Group != inventory.GroupVersion.Group || request.Resource.Resource != "deviceclaims" || request.SubResource != "" || request.Operation != admissionv1.Delete || request.Name == "" {
+		return admission.Denied("the DeviceClaim guard admits only DeviceClaim deletes")
+	}
+	name, err := projectName(request.UserInfo)
+	if err != nil {
+		return admission.Denied(err.Error())
+	}
+	if !slices.Contains(handler.Projects, name) {
+		return admission.Denied("project is outside the configured provider registration scope")
+	}
+	project, err := handler.Resolve(ctx, name)
+	if err != nil || !project.Identity.Valid() || project.Identity.RouteName != name {
+		return admission.Denied("provider project lifetime is unavailable")
+	}
+	var capacities metal.MachineCapacityList
+	if err := project.Client.List(ctx, &capacities, client.InNamespace(request.Namespace)); err != nil {
+		return admission.Denied("the capacities that may name the DeviceClaim are unavailable")
+	}
+	for _, capacity := range capacities.Items {
+		if capacity.Spec.DeviceClaimRef.Name == request.Name {
+			return admission.Denied(fmt.Sprintf("capacity %s names the DeviceClaim; delete the capacity first", capacity.Name))
+		}
+	}
+	return admission.Allowed("no capacity names the DeviceClaim")
+}

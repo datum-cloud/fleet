@@ -1,9 +1,11 @@
 // Package capacity derives MachineCapacity status from evidence: the
 // Device's latest commissioning and current plan, discovery, custody, the
 // cleaning policy, and duplicate identities. The Projector is the only
-// writer of a capacity's Prepared, Healthy and Available conditions and its
-// hardware. The allocator calls Evaluate on live inputs and never reads the
-// conditions, so editing status cannot make a server allocatable.
+// writer of a capacity's Prepared, Healthy, Available and Delivered
+// conditions and its hardware. The allocator calls Evaluate on live inputs
+// and never reads the conditions, so editing status cannot make a server
+// allocatable. Delivered is staff information derived from the slot's
+// DeviceClaim and the Devices recorded at it; nothing allocates from it.
 package capacity
 
 import (
@@ -241,24 +243,27 @@ func Duplicate(ctx context.Context, reader client.Reader, device *inventory.Devi
 }
 
 // Project writes the capacity's projected status if it changed. Only the
-// projector's identity may write the status of registered capacity.
+// projector's identity may write the status of registered capacity. A
+// delivery that cannot be read is written Unknown, and the read error is
+// returned after the write.
 func (p *Projector) Project(ctx context.Context, capacity *metal.MachineCapacity) (bool, error) {
 	projection, err := p.Evaluate(ctx, capacity)
 	if err != nil {
 		return false, err
 	}
+	delivered, unread := p.Delivery(ctx, capacity)
 	next := capacity.DeepCopyObject().(*metal.MachineCapacity)
-	for _, condition := range projection.Conditions {
+	for _, condition := range append(projection.Conditions, delivered) {
 		apiMeta.SetStatusCondition(&next.Status.Conditions, condition)
 	}
 	next.Status.Hardware = hardware(projection.Hardware)
 	if apiequality.Semantic.DeepEqual(next.Status, capacity.Status) {
-		return false, nil
+		return false, unread
 	}
 	if err := p.Writer.Status().Update(ctx, next); err != nil {
-		return false, err
+		return false, errors.Join(err, unread)
 	}
-	return true, nil
+	return true, unread
 }
 
 // ProjectAll projects every capacity in the namespace, reading each list

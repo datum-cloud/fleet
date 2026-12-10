@@ -3,16 +3,15 @@ kind: ValidatingWebhookConfiguration
 metadata:
   name: fleet-capacity-registration
 webhooks:
-  # Only inventory-backed capacity is routed here, and it is fail-closed.
-  # Creates are checked against live Devices. Updates may change only the
-  # allocation policy, cleaning policy and pool label, under the stage-2
-  # rules; deletes only remove Disabled capacity whose Device is gone or
-  # Retired; status writes come only from the capacity projector. Capacity is
-  # inventory-backed when it carries a registration annotation
-  # (fleet.datumapis.com/registration-*) on the new or old object, or when a
-  # create uses the name derived from its DeviceClaim, the claim's own name.
-  # Capacity without the marker, such as synthetic or hand-made capacity, is
-  # not routed and is governed by RBAC alone.
+  # Every MachineCapacity write is routed here, whatever its name, and it is
+  # fail-closed. A capacity must carry the name derived from its DeviceClaim.
+  # Creates register planned capacity, with no Device, or installed capacity
+  # checked against the live Device. An update attaches a Device to planned
+  # capacity once, or changes only the fields the registration rules allow;
+  # deletes only remove Disabled capacity whose Device is gone or Retired and
+  # that no allocation names; status writes come only from the capacity
+  # projector. Roots that must create capacity without registration, such as
+  # the synthetic Milo root, do not include this component.
   - name: registration.fleet.datumapis.com
     admissionReviewVersions: [v1]
     failurePolicy: Fail
@@ -27,14 +26,19 @@ webhooks:
         operations: [CREATE, UPDATE, DELETE]
         resources: [machinecapacities, machinecapacities/status]
         scope: Namespaced
-    matchConditions:
-      - name: inventory-backed-capacity
-        expression: >-
-          (request.operation == 'CREATE' && object != null
-          && has(object.metadata.name) && has(object.spec)
-          && has(object.spec.deviceClaimRef) && has(object.spec.deviceClaimRef.name)
-          && object.metadata.name == object.spec.deviceClaimRef.name)
-          || (object != null && has(object.metadata.annotations)
-          && object.metadata.annotations.exists(key, key.startsWith('fleet.datumapis.com/registration-')))
-          || (oldObject != null && has(oldObject.metadata.annotations)
-          && oldObject.metadata.annotations.exists(key, key.startsWith('fleet.datumapis.com/registration-')))
+  # A DeviceClaim is a capacity's slot. Its delete is refused while a
+  # MachineCapacity in its namespace names it.
+  - name: deviceclaims.registration.fleet.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 20
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-deviceclaim-deletion
+    rules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [DELETE]
+        resources: [deviceclaims]
+        scope: Namespaced

@@ -21,6 +21,7 @@ func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerw
 	mux.Handle(customerPreflightPath, &admission.Webhook{Handler: admission.HandlerFunc(handler.customerPreflight)})
 	mux.Handle("/validate-device-uuid", &admission.Webhook{Handler: admission.HandlerFunc(handler.completeUUID)})
 	mux.Handle("/validate-registration", &admission.Webhook{Handler: handler})
+	mux.Handle(ClaimDeletionPath, &admission.Webhook{Handler: admission.HandlerFunc(handler.guardClaimDeletion)})
 	mux.Handle(creatorwebhook.Path, &admission.Webhook{Handler: creator})
 	mux.Handle(powerwebhook.Path, &admission.Webhook{Handler: power})
 	mux.Handle(machineadmission.MutatePath, &admission.Webhook{Handler: machineadmission.Mutator{}})

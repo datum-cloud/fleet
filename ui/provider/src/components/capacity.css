@@ -1,6 +1,9 @@
 /* Servers page: the filter row and the state tooltip. */
 .fleet-capacity-toolbar .fleet-capacity-search { flex:1; max-width:none; min-width:200px; }
 .fleet-capacity-toolbar .field-select { width:180px; max-width:100%; }
+.fleet-planned-counts { display:inline-flex; flex-wrap:wrap; gap:6px; }
+.fleet-planned-counts > button { min-height:44px; }
+@media (min-width: 768px) { .fleet-planned-counts > button { min-height:0; } }
 .fleet-state-badge { display:inline-flex; }
 .fleet-state-tooltip { display:flex; flex-direction:column; gap:2px; max-width:320px; }
 .fleet-state-raw { font-family:var(--font-mono, ui-monospace, monospace); font-size:11px; opacity:.75; }

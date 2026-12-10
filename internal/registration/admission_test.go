@@ -38,7 +38,11 @@ func testScheme(t *testing.T) *runtime.Scheme {
 func fixture(t *testing.T) (*Handler, *inventory.Device) {
 	t.Helper()
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-1", ResourceVersion: "1"}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot-a01"}, Identity: inventory.DeviceIdentity{Serial: "SERIAL-1", SystemUUID: "11111111-1111-1111-1111-111111111111", Model: "test"}}}
-	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device).Build()
+	// The slot the Device is recorded at, and a profile a planned capacity
+	// for a slot can expect.
+	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: "slot-a01", Namespace: "default"}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation, ExpectedIdentity: inventory.ExpectedIdentity{Model: "test"}}}
+	profile := &metal.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}}
+	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device, claim, profile).Build()
 	return &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "provider", UID: "project-1"}, Client: api}, nil
 	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, authorizationv1.ResourceAttributes) error {
@@ -474,30 +478,15 @@ func TestCapacityNameIsDerivedFromDeviceClaim(t *testing.T) {
 	}
 }
 
-// The create matched by the packaged webhook is the one under the name
-// derived from its DeviceClaim; any other unannotated create is not routed.
-func TestCreateUnderTheSlotNameIsGoverned(t *testing.T) {
-	_, device := fixture(t)
-	request := registrationRequest(t, device)
-	request.Object.Raw, _ = json.Marshal(map[string]any{"metadata": map[string]any{"name": "slot-a01"}, "spec": map[string]any{"deviceClaimRef": map[string]any{"name": "slot-a01"}}})
-	if backed, err := inventoryBacked(request); err != nil || !backed {
-		t.Fatalf("create under the slot name not governed: %v %v", backed, err)
-	}
-	request.Object.Raw, _ = json.Marshal(map[string]any{"metadata": map[string]any{"name": "hand-made"}, "spec": map[string]any{"deviceClaimRef": map[string]any{"name": "slot-a01"}}})
-	if backed, err := inventoryBacked(request); err != nil || backed {
-		t.Fatalf("unannotated create under another name governed: %v %v", backed, err)
-	}
-}
-
-// A planned capacity, with no Device, is read without dereferencing its
-// absent Device: the scan of the provider scope returns a decision.
-func TestPlannedCapacityDoesNotCrashTheScan(t *testing.T) {
+// A planned capacity, with no Device, is expected: the scan of the provider
+// scope skips it, so it blocks no other server's registration.
+func TestPlannedCapacityDoesNotBlockRegistration(t *testing.T) {
 	handler, device := fixture(t)
 	planned := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("slot-planned"), Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "slot-planned"}, ExpectedMachineProfileRef: &metal.LocalReference{Name: "gpu"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	if err := providerClient(t, handler).Create(context.Background(), planned); err != nil {
 		t.Fatal(err)
 	}
-	if response := handler.Handle(context.Background(), registrationRequest(t, device)); response.Result == nil {
-		t.Fatal("no decision")
+	if response := handler.Handle(context.Background(), registrationRequest(t, device)); !response.Allowed {
+		t.Fatalf("planned capacity blocked an unrelated registration: %+v", response.Result)
 	}
 }

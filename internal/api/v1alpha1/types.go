@@ -282,6 +282,35 @@ func (s MachineCapacitySpec) DeviceName() string {
 	return s.DeviceRef.Name
 }
 
+// ConditionDelivered says whether the slot's machine has arrived and been
+// attached. The capacity projector writes it from the DeviceClaim, the Devices
+// recorded at it and the capacity's spec. It is staff information: nothing
+// reads it to decide allocation, supply or what a consumer is told.
+const ConditionDelivered = "Delivered"
+
+// Delivered reasons. ReasonAwaitingDelivery is also the reason a Machine
+// gives while its project's reservation for the requested machine type and
+// Location is on capacity that is not yet on sale.
+const (
+	// ReasonAwaitingDelivery: no identified, non-Retired Device is recorded
+	// at the slot.
+	ReasonAwaitingDelivery = "AwaitingDelivery"
+	// ReasonArrived: exactly one identified, non-Retired Device is recorded at
+	// the slot and it is the model the slot expects. It is not attached.
+	ReasonArrived = "Arrived"
+	// ReasonMismatch: the Device at the slot is not the expected model, or
+	// more than one candidate Device is recorded there.
+	ReasonMismatch = "Mismatch"
+	// ReasonAttached: a Device is attached to the capacity.
+	ReasonAttached = "Attached"
+	// ReasonDeviceClaimMissing: the slot's DeviceClaim does not exist, so
+	// delivery is Unknown.
+	ReasonDeviceClaimMissing = "DeviceClaimMissing"
+	// ReasonInventoryUnreadable: the DeviceClaim or the Devices could not be
+	// read, so delivery is Unknown.
+	ReasonInventoryUnreadable = "InventoryUnreadable"
+)
+
 type MachineCapacityStatus struct {
 	Hardware   Hardware           `json:"hardware,omitempty"`
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

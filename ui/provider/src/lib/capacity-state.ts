@@ -6,7 +6,10 @@
 // Capacity, Offerings and Machines tabs count the same servers. Keep this
 // file free of imports so any view can use it.
 
-export type CapacityStateKey = 'available' | 'no-location' | 'reserved' | 'in-use' | 'releasing' | 'busy' | 'disabled' | 'retired' | 'not-ready' | 'unhealthy' | 'unknown';
+export type CapacityStateKey = 'available' | 'no-location' | 'reserved' | 'in-use' | 'releasing' | 'busy' | 'disabled' | 'retired' | 'not-ready' | 'unhealthy' | 'unknown' | 'awaiting-delivery' | 'arrived' | 'mismatch';
+
+/** The states of a planned capacity, from its Delivered condition: no server is attached. */
+export const PLANNED_STATE_KEYS: readonly CapacityStateKey[] = ['awaiting-delivery', 'arrived', 'mismatch'];
 
 /** The consumer a reservation or an allocation names: a Project, or a Namespace. */
 export interface ConsumerRef {
@@ -64,6 +67,10 @@ export interface CapacityStateInput {
   prepared?: CapacityConditionInput;
   healthy?: CapacityConditionInput;
   available?: CapacityConditionInput;
+  /** No Device is attached: the capacity stands for a planned server. */
+  planned?: boolean;
+  /** The Delivered condition: whether a server is recorded at the slot, and whether it matches the plan. */
+  delivered?: CapacityConditionInput;
 }
 
 /** What the server's Device says about its discovery, from discoveryCause() in device-discovery.ts. */
@@ -108,10 +115,13 @@ export const CAPACITY_STATE_LABEL: Record<CapacityStateKey, string> = {
   'not-ready': 'Not ready',
   unhealthy: 'Unhealthy',
   unknown: 'Unknown',
+  'awaiting-delivery': 'Awaiting delivery',
+  arrived: 'Arrived',
+  mismatch: 'Mismatch',
 };
 
 /** States in the order a person scans for them: problems first, then what can be sold. */
-export const CAPACITY_STATE_ORDER: CapacityStateKey[] = ['unhealthy', 'not-ready', 'no-location', 'unknown', 'available', 'reserved', 'in-use', 'releasing', 'busy', 'disabled', 'retired'];
+export const CAPACITY_STATE_ORDER: CapacityStateKey[] = ['unhealthy', 'mismatch', 'not-ready', 'no-location', 'unknown', 'arrived', 'available', 'reserved', 'in-use', 'releasing', 'busy', 'awaiting-delivery', 'disabled', 'retired'];
 
 const TONE: Record<CapacityStateKey, CapacityTone> = {
   available: 'positive',
@@ -125,12 +135,16 @@ const TONE: Record<CapacityStateKey, CapacityTone> = {
   'not-ready': 'attention',
   unhealthy: 'fault',
   unknown: 'attention',
+  'awaiting-delivery': 'neutral',
+  arrived: 'attention',
+  mismatch: 'fault',
 };
 
 type Finding = Omit<CapacityStateView, 'raw' | 'tone' | 'label'> & { tone?: CapacityTone; label?: string };
 
 // Prepared=False reasons (internal/custody/capacity.go, ProjectCapacity).
 const PREPARED: Record<string, Finding> = {
+  NoDevice: { key: 'not-ready', reason: 'No server is attached; it is planned.' },
   DeviceUnidentified: { key: 'not-ready', reason: 'The server has no serial number or system UUID on record.', next: 'Record its serial number and system UUID' },
   DeviceReplaced: { key: 'not-ready', tone: 'fault', reason: 'Its Device was replaced after the server was registered.', next: 'Register the new Device' },
   NotCommissioned: { key: 'not-ready', reason: 'The server has not been qualified.', next: 'Qualify the server' },
@@ -174,6 +188,7 @@ export const KNOWN_CAPACITY_REASONS = {
 
 function rawConditions(capacity: CapacityStateInput): string {
   const one = (type: string, c?: CapacityConditionInput) => `${type} ${c?.state ?? 'Unknown'}${c?.reason ? ` (${c.reason})` : ''}`;
+  if (capacity.planned) return one('Delivered', capacity.delivered);
   return [one('Prepared', capacity.prepared), one('Healthy', capacity.healthy), one('Available', capacity.available)].join(' · ');
 }
 
@@ -184,6 +199,20 @@ function rawConditions(capacity: CapacityStateInput): string {
  */
 function holderOf(available?: CapacityConditionInput): string | undefined {
   return available?.message?.match(/^the holder is (\w+)$/)?.[1];
+}
+
+/**
+ * A planned capacity's state, from its Delivered condition alone: no server
+ * is attached, so Prepared, Healthy and Available say nothing about it, and
+ * it is never for sale. Unknown never reads as arrived.
+ */
+function plannedState(capacity: CapacityStateInput, view: (finding: Finding) => CapacityStateView): CapacityStateView {
+  if (capacity.deleting) return view({ key: 'retired', label: 'Deleting', reason: "The planned server's record is being deleted." });
+  const delivered = capacity.delivered;
+  if (delivered?.state === 'False' && delivered.reason === 'AwaitingDelivery') return view({ key: 'awaiting-delivery', reason: 'No server is recorded at its slot yet.' });
+  if (delivered?.state === 'False' && delivered.reason === 'Arrived') return view({ key: 'arrived', reason: 'A server of the planned model is recorded at its slot.', next: 'Attach server' });
+  if (delivered?.state === 'False' && delivered.reason === 'Mismatch') return view({ key: 'mismatch', reason: delivered.message || 'The server at its slot is not what was planned.' });
+  return view({ key: 'unknown', reason: delivered?.message || 'Fleet has not reported whether its server arrived.' });
 }
 
 /** Why a server cannot be given to a request, or undefined when it can. */
@@ -221,6 +250,8 @@ export function isReservedFor(capacity: Pick<CapacityStateInput, 'reservedFor' |
 export function capacityRefusal(capacity: CapacityStateInput, request: CapacityRequest = {}): CapacityRefusal | undefined {
   if (capacity.machine || capacity.machinePhase) return 'bound';
   if (capacity.deleting) return 'deleting';
+  // A planned server is never supply, whatever its policy says.
+  if (capacity.planned) return 'disabled';
   if (capacity.allocationPolicy !== 'Enabled') return 'disabled';
   if (!capacity.location || (request.location !== undefined && capacity.location !== request.location)) return 'location';
   if (capacity.available?.state !== 'True') return 'not-available';
@@ -274,6 +305,7 @@ export function capacityState(capacity: CapacityStateInput, context: CapacitySta
     ...(finding.next && { next: finding.next }),
     raw,
   });
+  if (capacity.planned) return plannedState(capacity, view);
   const { prepared, healthy, available } = capacity;
   const holder = available?.state === 'False' && available.reason === 'Held' ? holderOf(available) : undefined;
   const problem = evidenceProblem(capacity, context.discovery);

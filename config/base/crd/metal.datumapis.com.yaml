@@ -166,6 +166,9 @@ spec:
     - {name: Policy, type: string, jsonPath: .spec.allocationPolicy}
     - {name: Location, type: string, jsonPath: .spec.locationRef.name}
     - {name: Reserved, type: string, jsonPath: .spec.reservedFor.name}
+    - {name: Device, type: string, jsonPath: .spec.deviceRef.name}
+    - {name: Delivered, type: string, jsonPath: '.status.conditions[?(@.type=="Delivered")].reason'}
+    - {name: Available, type: string, jsonPath: '.status.conditions[?(@.type=="Available")].status'}
     schema:
       openAPIV3Schema:
         type: object
