@@ -69,7 +69,7 @@ an install request with `burnIn` or `imageDigest`, are refused.
   "burnIn": {
     "version": "fleet.datumapis.com/burnin-config/v1",
     "operation": "<window key>",
-    "systemUUID": "f4ae43d8-9887-01df-d311-debf4ad6466b",
+    "systemUUID": "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
     "durationSeconds": 600,
     "report": {
       "url": "https://<boot address>/boot/v1/report/<window key>",
@@ -215,7 +215,7 @@ The image posts one report to its report URL when the workload ends:
 {
   "token": "<the window's report token>",
   "result": "passed",
-  "systemUUID": "f4ae43d8-9887-01df-d311-debf4ad6466b",
+  "systemUUID": "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
   "cpus": 64,
   "testedBytes": 137438953472,
   "passes": 41
@@ -272,7 +272,7 @@ neither, so it reads as it did before.
     "lastStatusAt": "2026-12-06T12:13:10Z",
     "report": {
       "result": "passed",
-      "systemUUID": "f4ae43d8-9887-01df-d311-debf4ad6466b",
+      "systemUUID": "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
       "cpus": 64,
       "testedBytes": 137438953472,
       "passes": 41

@@ -21,7 +21,7 @@ spec:
   path: ./config/multiplane/karmada
 ---
 # Handoff CRD and namespace on the Karmada API. prune false: never
-# garbage-collect a CRD with retained intent (as datum-cloud/infra karmada-crds).
+# garbage-collect a CRD with retained intent.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata: {name: fleet-karmada-coordination, namespace: karmada-system}

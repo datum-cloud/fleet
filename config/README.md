@@ -71,10 +71,10 @@ enable UI registration. This does not enable production allocation or
 provisioning.
 
 `config/components/service-catalog-staging` is a Kustomize component with
-staging's Bare Metal prices: committed servers and server setup, which
-contracts charge, as billing ServicePricings for `metal.datumapis.com`. Staging's infra enables it
-on `config/milo`; production doesn't, so production has no Bare Metal prices.
-A price change is a new `-v2` pricing, since a ServicePricing can't be changed.
+trial Bare Metal prices: committed servers and server setup, which contracts
+charge, as billing ServicePricings for `metal.datumapis.com`. It is not part of
+`config/milo`; a deploying repository enables it only where it wants these
+prices. A price change is a new `-v2` pricing, since a ServicePricing can't be changed.
 
 `config/components/inventory` registers the operator-written `DeviceClaim` and
 `Device` kinds of `fleet.datumapis.com` in Milo: their CRDs, ProtectedResources,
@@ -679,7 +679,7 @@ It may provide a third, which the Deployment mounts as optional:
 
 The manager never uses the root endpoint as a project cache. Kubeconfigs,
 service-account tokens, provider credentials, and rendered Secrets remain owned
-by `infra` and must not be added to this repository.
+by the deploying repository and must not be added to this repository.
 
 ### Role bindings
 

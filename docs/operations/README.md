@@ -39,7 +39,7 @@ share a cluster with another Fleet controller or retained lifecycle state.
 
 Fleet publishes separate manifest roots for the Milo root control plane and the
 Fleet management cluster. Environment-specific configuration, credentials, and
-immutable image selection remain in `infra`. See the
+immutable image selection belong to the deploying repository. See the
 [manifest guide](../../config/README.md) for exact destinations and required inputs.
 
 Keep standalone and synthetic-staging fixtures separate from production. Do not
@@ -57,7 +57,8 @@ nothing runs the custody coordinator there. The only
 effect is pinning `status.requestedHardware` and `RequestResolved` on Machines.
 `/readyz` reports discovery and cache health, not provider readiness, and
 passing it enables nothing. Fleet ships the code, Milo roles, and manifests;
-`infra` supplies the configuration, kubeconfigs, role bindings, and image pin.
+The deploying repository supplies the configuration, kubeconfigs, role bindings,
+and image pin.
 See the [environment inputs](../../config/README.md#environment-owned-inputs).
 
 To diagnose an unready manager, compare the projects with an Active `metal`

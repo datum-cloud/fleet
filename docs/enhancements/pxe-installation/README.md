@@ -43,12 +43,10 @@ target contracts, with no compatibility or migration requirement for earlier
 draft shapes. The [canonical lifecycle design](../machine-lifecycle/README.md)
 and [examples](../machine-lifecycle/api-examples.md) use the same source union.
 
-Companion review on 2026-11-14 used [BMC #41](https://github.com/datum-cloud/fleet/pull/41)
-at `b72c314624bd0b05849059815619c9783607818c`,
-[control planes #51](https://github.com/datum-cloud/fleet/pull/51) at
-`16e7cb2a268cf20bc58d490493b5a3fef9237027`, and
-[offerings #58](https://github.com/datum-cloud/fleet/pull/58) at
-`031477d011090ea6ec378d526e975bbfae07a060`. The decisions here replace those drafts'
+The companion proposals are
+[BMC #41](https://github.com/datum-cloud/fleet/pull/41),
+[control planes #51](https://github.com/datum-cloud/fleet/pull/51), and
+[offerings #58](https://github.com/datum-cloud/fleet/pull/58). The decisions here replace those drafts'
 provider MachineClass policy, direct cell-to-hub status writing, and independent
 provisioning-session boot authority where they differ. Companion branches must
 converge on these contracts; this PR does not edit their branches or rewrite the

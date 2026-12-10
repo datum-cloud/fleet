@@ -39,8 +39,7 @@ supported metrics ingestion endpoint. Platform Telemetry owns downstream storage
 Project-scoped access, retention, and customer exports. Fleet is a telemetry
 producer, not a telemetry distribution service.
 
-This is the agreed architectural direction as of December 1, 2026. The fixed-device
-staging integration has demonstrated fan and temperature delivery. Dynamic
+This is the agreed architectural direction as of December 1, 2026. Dynamic
 configuration belongs in the existing Fleet manager as optional reconciliation,
 not a separate telemetry controller. Fleet supplies desired configuration; the
 deployment owner applies it and restarts workloads. Discovery and compiler tests
@@ -128,7 +127,7 @@ not take over downstream delivery or query authorization.
 
 Repository research on December 1, 2026 used `milo-os/telemetry` commit
 `bae2a1901a5dec61e8a01eb4cf28fd7c962b4a30`. These are checked-in capabilities,
-not confirmation of the running staging deployment:
+not confirmation of any running deployment:
 
 | Capability | Current repository contract | Fleet implication |
 | --- | --- | --- |
@@ -149,17 +148,11 @@ service implementation details, not Fleet-owned per-Device resources. Confirm
 that ingestion reaches the store used for Project queries and ExportPolicy.
 Writing to an arbitrary site-local store does not establish that delivery.
 
-Infra inspection at commit `d4f2945d8293c3984b9af4dbc0239e4aed17922a`
-identified a concrete integration gap: central remote write enters
-`vmcluster-metrics`, while the checked-in QueryAPI and ExportPolicy configuration
-read `vmsingle-datum-resource-metrics`. The fixed-device proof bridges these stores
-through federation. Removing that bridge without an agreed platform-owned shared
-replacement or supported direct ingress would make accepted writes invisible to
-Project queries. Do not remove the proof bridge merely because remote write
-succeeds. This is repository evidence, not a live observation. Sources:
-[query backend](https://github.com/datum-cloud/infra/blob/d4f2945d8293c3984b9af4dbc0239e4aed17922a/apps/o11y-system/queryapi/base/app-sync.yaml),
-[resource-metrics destination](https://github.com/datum-cloud/infra/blob/d4f2945d8293c3984b9af4dbc0239e4aed17922a/apps/datum-cloud-telemetry-system/base/vmagent.yaml),
-and [proof bridge](https://github.com/datum-cloud/infra/blob/d4f2945d8293c3984b9af4dbc0239e4aed17922a/apps/fleet-system/hardware-telemetry/otel/staging/federation/scrape.yaml).
+Check that the metrics store which central remote write feeds is the store the
+query API and ExportPolicy read. Where they differ, accepted writes are
+invisible to Project queries until a platform-owned replacement or direct
+ingress exists, so do not remove an interim bridge only because remote write
+succeeds.
 
 The required Project-routing label is
 `resourcemanager_datumapis_com_project_name`. The generated Collector configuration
@@ -187,7 +180,7 @@ The resulting samples use the existing shared telemetry delivery path. A Project
 label identifies the intended attribution; it does not authorize a query. The
 telemetry platform remains responsible for authenticated Project-scoped access.
 
-The fixed-device staging proof currently uses a federation rule selecting the
+The fixed-device proof uses a federation rule selecting the
 exact Device and Project. That is a delivery mechanism for the proof, not a
 requirement for an additional attribution step or a permanent federation rule
 per Device. The target architecture does not have Fleet create those rules on
@@ -257,7 +250,7 @@ scraper authentication, bounded collection, and request/session budgets remain
 part of collection; simplifying orchestration does not remove them.
 
 Use the separate [resource metadata feed](resource-metadata.md) to present readable
-hostnames such as `srv3.example`, Project names, and rack selectors in Grafana.
+hostnames such as `server-1.example`, Project names, and rack selectors in Grafana.
 UIDs remain stable identity keys, not the preferred display text. Discover and
 verify the available metadata/join keys before replacing the current dashboard's
 fixed aliases. Missing display metadata must not prevent sensor collection or
@@ -348,14 +341,14 @@ site/quarantine state, block reconciliation pending explicit migration. Fleet do
 not blindly delete them or read Pods to infer safety. Their owners must handle
 old shared credential mounts, retained Secrets, and credential rotation.
 
-A separate reviewed infra change must establish protected inputs, configuration
+A separate reviewed deployment change must establish protected inputs, configuration
 application/restarts, and the supported ingress and Project-query path. Verify
 that path before retiring fixed-device collection or its proof federation bridge,
 without gaps or duplicate delivery. Synthetic tests do not verify this rollout.
 
 ### Acceptance tests
 
-Acceptance requires live staging evidence that registering another supported,
+Acceptance requires evidence from a test environment that registering another supported,
 credentialed Device adds both metric families without hand-editing scrape jobs;
 retiring/removing it stops new collection and active delivery; updates and process
 restarts converge without duplicate targets or changed component IDs; and Collector
@@ -375,7 +368,7 @@ that the old fixed-device federation configuration is not duplicating delivery.
 
 ### Feature enablement and rollback
 
-**How is it enabled?** Through a separately reviewed staging configuration after
+**How is it enabled?** Through a separately reviewed test-environment configuration after
 inventory scope, BMC credentials/trust, and the platform ingestion contract are
 verified. The manager flag alone is not approval to activate workload delivery.
 
@@ -391,7 +384,7 @@ application can cause revision mismatch; an incorrect destination can accept
 writes without making metrics available to Project queries. Migration must check
 positive delivery before treating the old proof path as safely replaced.
 
-**What has been verified?** The fixed-device staging proof and component-level
+**What has been verified?** The fixed-device proof and component-level
 synthetic tests do not establish dynamic shared-pipeline rollout, upgrade, or
 rollback. Those acceptance checks remain outstanding.
 
@@ -419,7 +412,7 @@ authorization model is defined here.
 
 ## Implementation history
 
-- The fixed-device staging proof demonstrated fan and temperature delivery using
+- A fixed-device proof demonstrated fan and temperature delivery using
   explicit assignment, Collector configuration, and proof-specific federation.
 - PR #293 added discovery and a per-Device worker prototype; that deployment
   approach is superseded, not a prerequisite for this shared-pipeline design.

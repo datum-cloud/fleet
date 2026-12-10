@@ -216,7 +216,7 @@ func TestPlannedCapacityThroughTheWebhook(t *testing.T) {
 		device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: InventoryNamespace, Labels: map[string]string{"fleet.datumapis.com/hardware-model": "example"}}, Spec: inventory.DeviceSpec{
 			ClaimRef:   inventory.LocalReference{Name: name},
 			Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-server-example-001", SystemUUID: "00000000-0000-4000-8000-000000000101"},
-			BMC:        &inventory.BMC{Endpoint: "https://[2001:db8::1]"},
+			BMC:        &inventory.BMC{Endpoint: "https://192.0.2.1:443"},
 			Interfaces: []inventory.Interface{{Name: "primary", MACAddress: "02:00:00:00:00:01"}},
 		}}
 		if err := api.admin.Create(ctx, device); err != nil {
