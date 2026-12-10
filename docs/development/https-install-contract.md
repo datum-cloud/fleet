@@ -553,6 +553,12 @@ downloads:
   the config is refused before any status is posted. The installer
   fetches it with a client that trusts only the boot root, not the system
   CA bundle.
+- **One stream at a time.** An endpoint process streams a window's image
+  to one request at a time. A second request while the first runs is
+  answered 503 on a closed connection, which the installer retries. A
+  capability that leaked from the pinned source cannot start parallel
+  pulls through one process. Each replica keeps its own count, so the
+  bound is one stream per replica.
 - **A store failure is transient.** A store that does not answer, or
   answers other than 200, 206 or 416, is answered 502 on a closed
   connection, which the installer retries within its attempts.
@@ -580,10 +586,13 @@ limit, 4 installs at once by default.
 
 ### Rollout
 
-- **Endpoint and CRD before worker.** An endpoint or a `BootWindow` CRD
-  from before this change refuses a `gs://` config (400) or drops
-  `spec.osImage`. Apply the CRD and roll the endpoint before any worker
-  opens a window for a private image.
+- **Endpoint and CRD before worker.** An endpoint from before this change
+  refuses a `gs://` config with 400. A `BootWindow` CRD from before it
+  prunes `spec.osImage` without an error, so the endpoint compares the
+  window the store answered with the one it opened. When the location is
+  missing it deletes the window and answers 500 with
+  `OSImageDroppedMessage`, which names the CRD to apply. The open leaves
+  nothing behind, and a public image still opens.
 - **No earlier installer is served a private image.** The worker names
   its own build's installer, and only a worker of this build or later
   sends `gs://`, so the installer the window boots trusts the boot root
@@ -707,8 +716,9 @@ The smallest safe option was taken each time.
     lowercases the snapshot's UUID; custody compares ignoring case.
 15. **The image URL must be https with a path and no user, query or
     fragment,** or, in the worker's config only, a private store location
-    (see [Private OS images](#private-os-images)). A mirror for the simulated mode is a different URL with the
-    same digest and needs its own installation.
+    (see [Private OS images](#private-os-images)). A mirror for the
+    simulated mode is a different URL with the same digest and needs its
+    own installation.
 16. **Every URL the contract checks is lowercase `https://`, printable
     ASCII, with no space, control character, `?` or `#` anywhere in the raw
     text.** An image URL may name a port, written in decimal in 1-65535

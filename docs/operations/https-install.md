@@ -1146,11 +1146,40 @@ What goes wrong, and where it shows:
 | The installer fails `image-http-status` after its retries, and the endpoint logs `image-store-failed` with a `status` | The bucket refused the read: 403 is IAM or workload identity, 404 a missing object |
 | The installer fails `image-http-status` and `image-store-failed` has no `status` | No token from the metadata server, or no route to Cloud Storage |
 | The installer fails `image-digest-mismatch` | The object is not the bytes the digest was taken from |
+| The open is refused with 500 `the window store dropped the window's OS image location` | The `BootWindow` CRD predates `spec.osImage`. The endpoint deleted the window; apply the CRD and the worker's next open succeeds |
+| The endpoint logs `image-stream-busy` | A second request for the window's image reached a replica already streaming it. The installer's resume after a cut can meet the old stream before it ends, and is answered on its next attempt |
 
 The image passes through the endpoint once per install, plus any resumes:
-up to `FLEET_BOOT_MAX_WINDOWS` images at once. A rollout that stops an
-endpoint process cuts the downloads it serves; the installer resumes each
-from another process with a range request.
+up to `FLEET_BOOT_MAX_WINDOWS` images at once, one per window on each
+replica.
+
+#### A restart in the middle of an image
+
+The endpoint does not wait for image streams beyond its existing shutdown
+budget. A replica told to stop keeps serving for `FLEET_BOOT_SHUTDOWN_DELAY`
+(75 seconds), then gives requests in flight `FLEET_BOOT_SHUTDOWN_TIMEOUT`
+(2 minutes), and then cuts what is left. A stream in flight when the stop
+arrives has 3 minutes 15 seconds to finish. A whole 4.45 GB image takes
+about 45 seconds at 100 MB/s and about 4 minutes at 20 MB/s.
+
+What a cut costs the installer:
+
+1. It sees the body end early, or nothing for 60 seconds, and waits 2
+   seconds.
+2. It asks again from the byte it reached, with `Range` and `If-Range`.
+   The bundle's rolling update has another replica ready before the old
+   one stops, so the request reaches it and resumes.
+3. The cut uses one of the 8 image requests the download may make, and
+   the time spent counts against the download's 30-minute budget, which
+   does not grow.
+
+If no replica answers, as with an environment that runs one replica or
+replaces replicas all at once, each request fails at once and the pauses
+between the 8 requests are 2, 4, 8, 16, 30, 30 and 30 seconds: 2 minutes
+in all. A replacement that is not ready within about 2 minutes, and a
+replica reading its boot files from a cold disk can take up to 5, fails
+the install with `image-body-cut-*-quarter` or `image-connect-failed`. The
+worker then fails the operation and the install can be run again.
 
 ### Deploying the endpoint
 
@@ -1211,7 +1240,10 @@ needs the right to create a CRD, a Namespace and an admission policy.
 
 ### Redeploying the endpoint
 
-A rollout of the endpoint does not interrupt an install or a burn-in. The
+A rollout of the endpoint does not interrupt an install or a burn-in. An
+install whose [private image](#private-os-images) is being streamed may
+have that stream cut, and resumes it from another replica: see
+[a restart in the middle of an image](#a-restart-in-the-middle-of-an-image). The
 windows are objects in the cluster's API, every replica serves every open
 window, and the Deployment replaces its replicas one at a time:
 

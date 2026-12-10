@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -281,6 +282,9 @@ type installs struct {
 	root    string
 	server  *Server
 	store   WindowStore
+
+	streamsMu sync.Mutex
+	streams   map[string]bool
 }
 
 func initrdFile(kind string) string {
@@ -744,6 +748,15 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 			return
 		case err != nil:
 			storeFailed(w)
+			return
+		}
+		if opened.OSImage != opening.OSImage {
+			if err := i.store.Delete(ctx, key, opened.BootSHA256); err != nil {
+				storeFailed(w)
+				return
+			}
+			emitted.add(map[string]string{"event": "window-os-image-dropped", "window": key})
+			http.Error(w, OSImageDroppedMessage, http.StatusInternalServerError)
 			return
 		}
 		// The window is open whether or not older ones could be dropped.
@@ -1292,6 +1305,25 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 
 func terminal(state string) bool { return state == InstallerWritten || state == InstallerFailed }
 
+func (i *installs) startStream(key string) bool {
+	i.streamsMu.Lock()
+	defer i.streamsMu.Unlock()
+	if i.streams[key] {
+		return false
+	}
+	if i.streams == nil {
+		i.streams = map[string]bool{}
+	}
+	i.streams[key] = true
+	return true
+}
+
+func (i *installs) endStream(key string) {
+	i.streamsMu.Lock()
+	defer i.streamsMu.Unlock()
+	delete(i.streams, key)
+}
+
 func imageOpen(w Window, now time.Time) bool {
 	return w.Kind == WindowKindInstall && w.OSImage != "" && w.ReportOpen(now) && w.ConfigTaken && !terminal(w.Installer.State) && !w.Reported()
 }
@@ -1320,6 +1352,13 @@ func (i *installs) osImage(ctx context.Context, arrived time.Time, w http.Respon
 		return Delivery{}, false
 	}
 	ctx = verifiedReads(ctx)
+	if !i.startStream(found.Key) {
+		i.options.Event(map[string]string{"event": "image-stream-busy", "window": found.Key})
+		w.Header().Set("Connection", "close")
+		http.Error(w, "this endpoint process already streams the window's image", http.StatusServiceUnavailable)
+		return Delivery{Route: RouteInstallImage, Source: from.String()}, true
+	}
+	defer i.endStream(found.Key)
 	if i.options.Images == nil || !i.options.Images.Holds(found.OSImage) {
 		w.Header().Set("Connection", "close")
 		http.Error(w, "this endpoint process reads no private image store that holds the window's image", http.StatusServiceUnavailable)

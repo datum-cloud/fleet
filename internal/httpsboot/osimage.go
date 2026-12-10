@@ -17,6 +17,8 @@ const (
 	MetadataTokenURL  = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
 	imageWriteTimeout = 31 * time.Minute
 	tokenEarly        = time.Minute
+
+	OSImageDroppedMessage = "the window store dropped the window's OS image location: apply the BootWindow CRD that carries spec.osImage before opening a window for a private image"
 )
 
 type ImageStore interface {

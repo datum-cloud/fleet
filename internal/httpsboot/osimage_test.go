@@ -28,7 +28,20 @@ type fakeImages struct {
 	status  int
 	err     error
 	gets    []http.Header
+	hold    chan struct{}
 }
+
+type heldBody struct {
+	hold <-chan struct{}
+	body io.Reader
+}
+
+func (h *heldBody) Read(p []byte) (int, error) {
+	<-h.hold
+	return h.body.Read(p)
+}
+
+func (h *heldBody) Close() error { return nil }
 
 func (f *fakeImages) Holds(location string) bool {
 	bucket, _, ok := ParseStoreImage(location)
@@ -61,6 +74,9 @@ func (f *fakeImages) Get(_ context.Context, location string, header http.Header)
 	http.ServeContent(recorder, request, "", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), bytes.NewReader(f.image))
 	result := recorder.Result()
 	result.ContentLength = int64(recorder.Body.Len())
+	if f.hold != nil {
+		result.Body = &heldBody{hold: f.hold, body: result.Body}
+	}
 	return result, nil
 }
 
@@ -324,5 +340,71 @@ func TestMetadataTokenIsCachedUntilItNearlyExpires(t *testing.T) {
 	now = now.Add(59 * time.Minute)
 	if token, err := source.Token(t.Context()); err != nil || token != "token-2" || asked.Load() != 2 {
 		t.Fatalf("%q %v after %d", token, err, asked.Load())
+	}
+}
+
+type droppingStore struct{ WindowStore }
+
+func (d droppingStore) Create(ctx context.Context, w Window, secrets WindowSecrets, admission Admission) (Window, error) {
+	w.OSImage = ""
+	return d.WindowStore.Create(ctx, w, secrets, admission)
+}
+
+func TestAnOpenWhoseStoreDropsTheOSImageIsRefused(t *testing.T) {
+	images := &fakeImages{buckets: []string{privateBucket}, image: privateBytes}
+	f := newInstallFixture(t, func(o *InstallOptions) {
+		o.Images = images
+		o.Store = droppingStore{NewMemoryWindowStore()}
+	})
+	request := f.defaultRequest()
+	request.Config.Image.URL = privateImage
+	for range 2 {
+		if got := f.open(request); got.code != http.StatusInternalServerError || !strings.Contains(got.body, OSImageDroppedMessage) {
+			t.Fatalf("open: %d %s", got.code, got.body)
+		}
+		if windows := f.windows(); len(windows) != 0 {
+			t.Fatalf("the refused open left %d windows", len(windows))
+		}
+	}
+	if !strings.Contains(f.events.String(), "window-os-image-dropped") {
+		t.Fatalf("events %s", f.events.String())
+	}
+	public := f.defaultRequest()
+	if got := f.open(public); got.code != http.StatusOK {
+		t.Fatalf("a public image on the same store: %d %s", got.code, got.body)
+	}
+}
+
+func TestAWindowStreamsItsImageOnceAtATime(t *testing.T) {
+	f, images, request := newPrivateFixture(t)
+	f.pin(request, installSource)
+	capability := f.capability(installSource, installMACs[0])
+	takeConfig(t, f, capability)
+	images.mu.Lock()
+	images.hold = make(chan struct{})
+	images.mu.Unlock()
+	first := make(chan *httptest.ResponseRecorder)
+	go func() { first <- getImage(f, capability, installSource, nil) }()
+	for images.count() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- getImage(f, capability, installSource, nil) }()
+	var second *httptest.ResponseRecorder
+	select {
+	case second = <-answered:
+	case <-time.After(10 * time.Second):
+		close(images.hold)
+		t.Fatal("a second stream was started while the first ran")
+	}
+	if second.Code != http.StatusServiceUnavailable || second.Header().Get("Connection") != "close" || images.count() != 1 {
+		t.Fatalf("a second stream while the first runs: %d, the store read %d times", second.Code, images.count())
+	}
+	close(images.hold)
+	if got := <-first; got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), privateBytes) {
+		t.Fatalf("the first stream: %d, %d bytes", got.Code, got.Body.Len())
+	}
+	if got := getImage(f, capability, installSource, map[string]string{"Range": "bytes=10-"}); got.Code != http.StatusPartialContent {
+		t.Fatalf("a resume after the first stream ended: %d", got.Code)
 	}
 }
