@@ -205,6 +205,12 @@ func marked(object *metav1.PartialObjectMetadata) bool {
 
 const mutationDisabled = "registered capacity changes only its allocation policy, cleaning policy, pool label, reservation, reservation release policy and HTTPS install target; registration annotations cannot be added, changed or removed"
 
+// ChangeReasonAnnotation carries the reason staff give for a write, in the
+// same request, so the activity policies can add it to the sentence they
+// record. It describes the request and grants nothing, so registered
+// capacity accepts it beside any change it allows, and on its own.
+const ChangeReasonAnnotation = "fleet.datumapis.com/change-reason"
+
 // evaluateUpdate admits an update of registered capacity that changes only
 // the allocation policy, the cleaning policy reference, the pool label, the
 // reservation and the reservation release policy. While the capacity is
@@ -299,6 +305,13 @@ func onlyStageTwoFields(previous, next metal.MachineCapacity) bool {
 			}
 		}
 		capacity.Labels = labels
+		annotations := map[string]string{}
+		for key, value := range capacity.Annotations {
+			if key != ChangeReasonAnnotation {
+				annotations[key] = value
+			}
+		}
+		capacity.Annotations = annotations
 		capacity.ResourceVersion, capacity.Generation, capacity.ManagedFields = "", 0, nil
 		return capacity
 	}

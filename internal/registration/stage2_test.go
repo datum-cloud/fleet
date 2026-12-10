@@ -270,3 +270,54 @@ func TestStatusWritesComeOnlyFromTheProjector(t *testing.T) {
 }
 
 var _ = json.Marshal
+
+// A change reason describes the request and grants nothing, so it is
+// accepted with every change the stage-2 rules allow, and alone. Any other
+// annotation is still refused.
+func TestTheChangeReasonRidesWithAnAllowedChange(t *testing.T) {
+	reason := func(text string) func(*metal.MachineCapacity) {
+		return func(c *metal.MachineCapacity) { c.Annotations[ChangeReasonAnnotation] = text }
+	}
+	both := func(steps ...func(*metal.MachineCapacity)) func(*metal.MachineCapacity) {
+		return func(c *metal.MachineCapacity) {
+			for _, step := range steps {
+				step(c)
+			}
+		}
+	}
+	disable := func(c *metal.MachineCapacity) {
+		enable(c)
+		c.Spec.AllocationPolicy = "Disabled"
+	}
+	for _, step := range []struct {
+		name     string
+		from, to func(*metal.MachineCapacity)
+	}{
+		{"put up for sale with a reason", nil, both(enable, reason("Qualified; request req-example-1"))},
+		{"take off sale with a reason", enable, both(disable, reason("Rack maintenance; request req-example-2"))},
+		{"a new reason replaces an old one", both(enable, reason("first")), both(disable, reason("second"))},
+		{"a reason alone", nil, reason("note only")},
+		{"a reason removed", reason("old"), func(*metal.MachineCapacity) {}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			handler, device := stageTwo(t)
+			if response := handler.Handle(context.Background(), update(t, device, step.from, step.to)); !response.Allowed {
+				t.Fatalf("%s was denied: %+v", step.name, response.Result)
+			}
+		})
+	}
+	t.Run("another annotation beside a reason", func(t *testing.T) {
+		handler, device := stageTwo(t)
+		request := update(t, device, nil, both(enable, reason("why"), func(c *metal.MachineCapacity) { c.Annotations["example.com/note"] = "edited" }))
+		if response := handler.Handle(context.Background(), request); response.Allowed || response.Result.Message != mutationDisabled {
+			t.Fatalf("an extra annotation beside a reason was %+v", response.Result)
+		}
+	})
+	t.Run("a reason does not lift the Enabled rule", func(t *testing.T) {
+		handler, device := stageTwo(t)
+		request := update(t, device, enable, both(enable, reason("why"), func(c *metal.MachineCapacity) { c.Labels[PoolLabel] = "other" }))
+		if response := handler.Handle(context.Background(), request); response.Allowed || !strings.Contains(response.Result.Message, "disable it before changing") {
+			t.Fatalf("a pool change while Enabled, with a reason, was %+v", response.Result)
+		}
+	})
+}
