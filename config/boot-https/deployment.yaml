@@ -58,11 +58,15 @@ spec:
       labels:
         app.kubernetes.io/name: fleet-boot-https
     spec:
-      # A stopping endpoint waits for no window: it keeps accepting for 5
-      # seconds, gives the requests in flight 30 seconds to finish, and
-      # exits. The rest is margin. The windows stay open and the other
-      # replica serves them.
-      terminationGracePeriodSeconds: 60
+      # A stopping endpoint waits for no window. It turns unready and keeps
+      # serving for FLEET_BOOT_SHUTDOWN_DELAY, 75 seconds: a load balancer
+      # that sends to Pods directly keeps opening connections to a stopping
+      # Pod for about a minute. Then it stops accepting and gives the
+      # requests in flight FLEET_BOOT_SHUTDOWN_TIMEOUT, 120 seconds, which
+      # is a kernel or initrd download on a slow link. The rest is margin.
+      # An environment that raises either variable raises this with it. The
+      # windows stay open and the other replica serves them.
+      terminationGracePeriodSeconds: 210
       # The ServiceAccount's token is the endpoint's access to its windows.
       # Its Role is in fleet-boot-windows alone, so the token reaches no
       # Secret in this namespace.
@@ -126,12 +130,16 @@ spec:
             # there; an environment that moves one moves the other.
             - name: FLEET_BOOT_WINDOWS_NAMESPACE
               value: fleet-boot-windows
-            # -fresh-reads-per-second and -fresh-reads-burst: the reads of
-            # the API a refusal about a window this replica holds may rest
-            # on. -probe-reads-per-second and -probe-reads-burst: the
-            # reads made for a key, secret or MAC that matches no window
-            # it holds, which is all a caller guessing at the boot port
-            # can cause. Past either bound the answer is 503.
+            # Three budgets of the reads of the API that a refusal may
+            # rest on. -fresh-reads-per-second and -fresh-reads-burst: for
+            # a window's own server, which names the window's boot secret
+            # or capability or asks from the address the window is pinned
+            # to. -probe-reads-per-second and -probe-reads-burst: for every
+            # other request to the boot port, which is all that a caller
+            # guessing, or one that knows a MAC, can cause.
+            # -worker-reads-per-second and -worker-reads-burst: for a
+            # request with the evidence bearer token. Past a bound the
+            # answer is 503.
             - name: FLEET_BOOT_FRESH_READS_PER_SECOND
               value: "10"
             - name: FLEET_BOOT_FRESH_READS_BURST
@@ -140,6 +148,21 @@ spec:
               value: "2"
             - name: FLEET_BOOT_PROBE_READS_BURST
               value: "4"
+            - name: FLEET_BOOT_WORKER_READS_PER_SECOND
+              value: "10"
+            - name: FLEET_BOOT_WORKER_READS_BURST
+              value: "20"
+            # -api-timeout: how long one request to the API server may
+            # take before the endpoint answers 503.
+            - name: FLEET_BOOT_API_TIMEOUT
+              value: 3s
+            # -shutdown-delay and -shutdown-timeout: how long a stopping
+            # replica keeps serving, and how long the requests in flight
+            # then get. terminationGracePeriodSeconds covers both.
+            - name: FLEET_BOOT_SHUTDOWN_DELAY
+              value: 1m15s
+            - name: FLEET_BOOT_SHUTDOWN_TIMEOUT
+              value: 2m0s
           ports:
             - name: boot
               containerPort: 8443

@@ -20,8 +20,9 @@
 // boot address and any of them answers for any window. A process that has
 // not loaded the windows, or cannot read the API for an answer that needs
 // it, answers 503 and never that a window is missing. Told to stop, it
-// finishes the requests in flight and exits: the windows stay open and the
-// other processes serve them.
+// turns unready, keeps serving for -shutdown-delay so that whatever still
+// routes to it is answered, finishes the requests in flight and exits: the
+// windows stay open and the other processes serve them.
 package main
 
 import (
@@ -79,7 +80,8 @@ type config struct {
 	maxWindows                                                                              int
 	windowsNamespace                                                                        string
 	freshPerSecond, freshBurst, probePerSecond, probeBurst                                  int
-	healthEvery, shutdownDelay, shutdownTimeout                                             time.Duration
+	workerPerSecond, workerBurst                                                            int
+	healthEvery, shutdownDelay, shutdownTimeout, apiTimeout                                 time.Duration
 	// fromEnv names, per flag, the environment variable its value came from.
 	fromEnv map[string]string
 }
@@ -100,19 +102,43 @@ var envSettings = []struct{ flag, env string }{
 	{"fresh-reads-burst", "FLEET_BOOT_FRESH_READS_BURST"},
 	{"probe-reads-per-second", "FLEET_BOOT_PROBE_READS_PER_SECOND"},
 	{"probe-reads-burst", "FLEET_BOOT_PROBE_READS_BURST"},
+	{"worker-reads-per-second", "FLEET_BOOT_WORKER_READS_PER_SECOND"},
+	{"worker-reads-burst", "FLEET_BOOT_WORKER_READS_BURST"},
+	{"api-timeout", "FLEET_BOOT_API_TIMEOUT"},
+	{"shutdown-delay", "FLEET_BOOT_SHUTDOWN_DELAY"},
+	{"shutdown-timeout", "FLEET_BOOT_SHUTDOWN_TIMEOUT"},
 }
 
 const (
 	// defaultWindowsNamespace is where the packaged component puts the
 	// windows and their Secrets.
 	defaultWindowsNamespace = "fleet-boot-windows"
-	// The defaults of the two budgets of API reads. A read that an answer
-	// of "no" rests on draws on the first when it concerns a window this
-	// process holds, and on the second, smaller one when it names a key, a
-	// secret or a MAC the process has never seen.
-	defaultFreshPerSecond, defaultFreshBurst = 10, 20
-	defaultProbePerSecond, defaultProbeBurst = 2, 4
-	maxReadsPerSecond                        = 1000
+	// The defaults of the three budgets of API reads that an answer of "no"
+	// rests on. The first is for a boot-port request that is a window's own:
+	// it names the window's boot secret or capability, or comes from the
+	// address the window is pinned to. The second, smaller one is for every
+	// other boot-port request. The third is for a request with the evidence
+	// bearer token.
+	defaultFreshPerSecond, defaultFreshBurst   = 10, 20
+	defaultProbePerSecond, defaultProbeBurst   = 2, 4
+	defaultWorkerPerSecond, defaultWorkerBurst = 10, 20
+	maxReadsPerSecond                          = 1000
+	// defaultAPITimeout bounds one request to the API server. It is well
+	// under the loader's 10 second patience for the next script and the
+	// listeners' write timeouts, so a request the API server never answers
+	// is still answered 503 in time to be tried again.
+	defaultAPITimeout = 3 * time.Second
+	maxAPITimeout     = 30 * time.Second
+	// defaultShutdownDelay is how long a stopping endpoint keeps serving. A
+	// load balancer that sends to Pods directly may keep sending new
+	// connections to a stopping Pod for about a minute after it turned
+	// unready.
+	defaultShutdownDelay = 75 * time.Second
+	maxShutdownDelay     = 10 * time.Minute
+	// defaultShutdownTimeout is how long the requests in flight then get: a
+	// kernel or an initrd download on a slow link.
+	defaultShutdownTimeout = 120 * time.Second
+	maxShutdownTimeout     = 20 * time.Minute
 )
 
 var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -146,12 +172,15 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most windows, install and burn-in together, open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
 	fs.StringVar(&c.windowsNamespace, "windows-namespace", defaultWindowsNamespace, "the namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets and nothing else")
-	fs.IntVar(&c.freshPerSecond, "fresh-reads-per-second", defaultFreshPerSecond, "the most reads of the API a second that a refusal about a window this process holds may rest on")
+	fs.IntVar(&c.freshPerSecond, "fresh-reads-per-second", defaultFreshPerSecond, "the most reads of the API a second that a refusal to a window's own server may rest on: a request that names the window's boot secret or capability, or comes from the address the window is pinned to")
 	fs.IntVar(&c.freshBurst, "fresh-reads-burst", defaultFreshBurst, "the most such reads at once after a pause")
-	fs.IntVar(&c.probePerSecond, "probe-reads-per-second", defaultProbePerSecond, "the most reads of the API a second made for a key, secret or MAC that matches no window this process holds")
+	fs.IntVar(&c.probePerSecond, "probe-reads-per-second", defaultProbePerSecond, "the most reads of the API a second made for every other request to the boot port")
 	fs.IntVar(&c.probeBurst, "probe-reads-burst", defaultProbeBurst, "the most such reads at once after a pause")
-	fs.DurationVar(&c.shutdownDelay, "shutdown-delay", 5*time.Second, "how long a stopping endpoint keeps accepting connections, so whatever routes to it stops first")
-	fs.DurationVar(&c.shutdownTimeout, "shutdown-timeout", 30*time.Second, "how long the requests in flight get to finish after that; the Pod's termination grace period must cover both")
+	fs.IntVar(&c.workerPerSecond, "worker-reads-per-second", defaultWorkerPerSecond, "the most reads of the API a second made for a request with the evidence bearer token")
+	fs.IntVar(&c.workerBurst, "worker-reads-burst", defaultWorkerBurst, "the most such reads at once after a pause")
+	fs.DurationVar(&c.apiTimeout, "api-timeout", defaultAPITimeout, "how long one request to the API server may take before the endpoint answers 503")
+	fs.DurationVar(&c.shutdownDelay, "shutdown-delay", defaultShutdownDelay, "how long a stopping endpoint, already unready, keeps accepting and serving requests, so whatever still routes to it is answered")
+	fs.DurationVar(&c.shutdownTimeout, "shutdown-timeout", defaultShutdownTimeout, "how long the requests in flight get to finish after that; the Pod's termination grace period must cover both")
 	for _, removed := range []string{"allow", "evidence-allow"} {
 		fs.Func(removed, "removed: the endpoint takes no source address list", func(string) error {
 			return errors.New("the flag is removed: the endpoint takes no source address list")
@@ -171,7 +200,11 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 			continue
 		}
 		if err := fs.Set(setting.flag, value); err != nil {
-			return c, fmt.Errorf("%s must be a whole number, not %q", setting.env, value)
+			what := "a whole number"
+			if _, duration := fs.Lookup(setting.flag).Value.(flag.Getter).Get().(time.Duration); duration {
+				what = "a duration such as 90s"
+			}
+			return c, fmt.Errorf("%s must be %s, not %q", setting.env, what, value)
 		}
 		c.fromEnv[setting.flag] = setting.env
 	}
@@ -185,13 +218,20 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	if problems := validation.IsDNS1123Label(c.windowsNamespace); len(problems) != 0 {
 		return c, errors.New(c.setting("windows-namespace") + " must be a namespace name")
 	}
-	for name, value := range map[string]int{"fresh-reads-per-second": c.freshPerSecond, "fresh-reads-burst": c.freshBurst, "probe-reads-per-second": c.probePerSecond, "probe-reads-burst": c.probeBurst} {
+	for name, value := range map[string]int{"fresh-reads-per-second": c.freshPerSecond, "fresh-reads-burst": c.freshBurst, "probe-reads-per-second": c.probePerSecond, "probe-reads-burst": c.probeBurst,
+		"worker-reads-per-second": c.workerPerSecond, "worker-reads-burst": c.workerBurst} {
 		if value < 1 || value > maxReadsPerSecond {
 			return c, fmt.Errorf("%s must be 1 to %d", c.setting(name), maxReadsPerSecond)
 		}
 	}
-	if c.shutdownDelay < 0 || c.shutdownDelay > time.Minute || c.shutdownTimeout <= 0 || c.shutdownTimeout > 10*time.Minute {
-		return c, errors.New("-shutdown-delay must be zero to a minute and -shutdown-timeout positive and at most ten minutes")
+	if c.apiTimeout <= 0 || c.apiTimeout > maxAPITimeout {
+		return c, fmt.Errorf("%s must be positive and at most %s", c.setting("api-timeout"), maxAPITimeout)
+	}
+	if c.shutdownDelay < 0 || c.shutdownDelay > maxShutdownDelay {
+		return c, fmt.Errorf("%s must be zero to %s", c.setting("shutdown-delay"), maxShutdownDelay)
+	}
+	if c.shutdownTimeout <= 0 || c.shutdownTimeout > maxShutdownTimeout {
+		return c, fmt.Errorf("%s must be positive and at most %s", c.setting("shutdown-timeout"), maxShutdownTimeout)
 	}
 	for name, digest := range map[string]string{"loader-digest": c.digest, "installer-digest": c.installerDigest, "burnin-digest": c.burnInDigest} {
 		if digest != "" && !sha256Digest.MatchString(digest) {
@@ -273,7 +313,8 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 		// as the endpoint's events.
 		ctrllog.SetLogger(funcr.NewJSON(func(line string) { encoder.Encode(json.RawMessage(line)) }, funcr.Options{}))
 		store, err = apistore.New(access, apistore.Options{Namespace: c.windowsNamespace,
-			FreshPerSecond: float32(c.freshPerSecond), FreshBurst: c.freshBurst, ProbePerSecond: float32(c.probePerSecond), ProbeBurst: c.probeBurst})
+			FreshPerSecond: float32(c.freshPerSecond), FreshBurst: c.freshBurst, ProbePerSecond: float32(c.probePerSecond), ProbeBurst: c.probeBurst,
+			WorkerPerSecond: float32(c.workerPerSecond), WorkerBurst: c.workerBurst, Timeout: c.apiTimeout})
 		if err != nil {
 			return err
 		}
@@ -348,7 +389,7 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 	}
 	select {
 	case <-ctx.Done():
-		err = stopping(state, c.shutdownDelay, errs, event)
+		err = stopping(state, c.shutdownDelay, c.shutdownTimeout, errs, event)
 	case err = <-errs:
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), c.shutdownTimeout)
@@ -369,13 +410,17 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 }
 
 // stopping is what the endpoint does when it is told to stop. It turns the
-// probe unready and keeps accepting connections for delay, so that whatever
-// routes to the endpoint stops sending before the listeners close. It waits
-// for no window: the windows are kept in the API, they stay open, and the
-// other processes serve them. It returns early with the error of a listener,
-// of the certificate watch or of the store that stopped.
-func stopping(state *health, delay time.Duration, errs <-chan error, event func(map[string]string)) error {
-	event(map[string]string{"event": "stopping", "delay": delay.String()})
+// probe unready and keeps accepting and serving for delay. Whatever routes
+// to the endpoint takes a while to stop: a load balancer that sends to Pods
+// directly keeps opening connections to a stopping Pod for about a minute
+// after it turned unready, and a connection the endpoint refused in that
+// time would be a server's request that failed. Serving them is safe: the
+// windows are kept in the API, so a stopping process answers for them as
+// any other does. It waits for no window: they stay open, and the other
+// processes serve them. It returns early with the error of a listener, of
+// the certificate watch or of the store that stopped.
+func stopping(state *health, delay, timeout time.Duration, errs <-chan error, event func(map[string]string)) error {
+	event(map[string]string{"event": "stopping", "delay": delay.String(), "timeout": timeout.String()})
 	if err := state.stop(); err != nil {
 		return err
 	}

@@ -218,15 +218,15 @@ type replica struct {
 
 // start runs a replica over namespace that serves image. It does not wait
 // for the replica to be ready.
-func (s *site) start(t *testing.T, name, namespace, image string, g *gate) *replica {
+func (s *site) start(t *testing.T, name, namespace, image string, g *gate, settings ...string) *replica {
 	t.Helper()
 	r := &replica{t: t, boot: freeAddress(t), evidence: freeAddress(t), health: filepath.Join(s.dir, name+"-"+namespace+".health"), gate: g, out: &lockedBuffer{}, done: make(chan error, 1)}
-	c, err := parseFlags([]string{"-loader=" + s.loader, "-root=" + s.root, "-boot-address=" + rolloutAddress, "-tls-cert=" + s.cert, "-tls-key=" + s.key,
+	c, err := parseFlags(append([]string{"-loader=" + s.loader, "-root=" + s.root, "-boot-address=" + rolloutAddress, "-tls-cert=" + s.cert, "-tls-key=" + s.key,
 		"-listen=" + r.boot, "-evidence-listen=" + r.evidence, "-evidence-token-file=" + s.token, "-health-file=" + r.health, "-health-interval=200ms",
 		"-installer-dir=" + image, "-burnin-dir=", "-windows-namespace=" + namespace, "-shutdown-delay=100ms", "-shutdown-timeout=10s",
 		// A test asks more often than a server, so only the test of the
 		// budgets keeps them.
-		"-fresh-reads-per-second=1000", "-fresh-reads-burst=1000", "-probe-reads-per-second=1000", "-probe-reads-burst=1000"}, func(string) string { return "" })
+		"-fresh-reads-per-second=1000", "-fresh-reads-burst=1000", "-probe-reads-per-second=1000", "-probe-reads-burst=1000"}, settings...), func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,10 +432,15 @@ func rolledInstall(t *testing.T, s *site, loaderFromFirst bool) {
 	if !bytes.Contains(config, []byte(request.Config.Report.Token)) {
 		t.Fatal("the served config does not carry the report token")
 	}
-	second.settled("the config asked for again", http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), nil, http.StatusGone)
+	// An installer that lost the answer asks again and is served the same
+	// config, until its first status says it began.
+	if again := second.settled("the config asked for again", http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), nil, http.StatusOK); !bytes.Equal(again, config) {
+		t.Fatal("the config asked for again is another config")
+	}
 	for _, state := range []string{`{"state":"started"}`, `{"state":"written"}`} {
 		second.settled("the installer status "+state, http.MethodPost, httpsboot.WindowPath(capability, httpsboot.WindowStatusFile), []byte(state), http.StatusNoContent)
 	}
+	second.settled("the config after the installer began", http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), nil, http.StatusGone)
 	report, err := json.Marshal(httpsboot.InstallReport{Token: request.Config.Report.Token, SystemUUID: request.Config.SystemUUID, RootDiskSerial: request.Config.TargetDisk.Serial,
 		ImageDigest: request.Config.Image.Digest, BootMode: httpsboot.BootModeUEFI, BootID: "0b5a6c1e-2f3d-4e5f-8a9b-0c1d2e3f4a5b"})
 	if err != nil {
@@ -473,6 +478,9 @@ func TestRollout(t *testing.T) {
 	// An install outlives the replica that opened its window.
 	t.Run("the opening replica stops after the loader fetch", func(t *testing.T) { rolledInstall(t, s, true) })
 	t.Run("the opening replica stops before the loader fetch", func(t *testing.T) { rolledInstall(t, s, false) })
+	t.Run("an open during a rollout to another image", func(t *testing.T) { openAcrossImages(t, s) })
+	t.Run("a stopping replica serves while it is unready", func(t *testing.T) { stoppingServes(t, s) })
+	t.Run("a download cut by a stopping replica is fetched again", func(t *testing.T) { cutDownload(t, s) })
 
 	// A replica that cannot reach the API server listens, is live and is not
 	// ready, and answers 503. It answers 404 to nothing: it does not know

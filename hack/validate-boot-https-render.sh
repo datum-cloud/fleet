@@ -31,7 +31,12 @@ assert deployment["strategy"] == {"type": "RollingUpdate", "rollingUpdate": {"ma
 assert deployment["minReadySeconds"] >= 5, "a new replica takes traffic before the next old one goes"
 assert deployment["selector"] == {"matchLabels": labels} and deployment["template"]["metadata"]["labels"] == labels
 pod = deployment["template"]["spec"]
-assert 45 <= pod["terminationGracePeriodSeconds"] <= 120, "a stopping endpoint waits for no window: its 5 second delay, its 30 seconds for requests in flight, and a margin: %s" % pod.get("terminationGracePeriodSeconds")
+seconds = lambda text: sum(int(n) * {"h": 3600, "m": 60, "s": 1}[unit] for n, unit in re.findall(r"(\d+)([hms])", text))
+variables = {e["name"]: e.get("value", "") for e in pod["containers"][0]["env"]}
+delay, finish = seconds(variables["FLEET_BOOT_SHUTDOWN_DELAY"]), seconds(variables["FLEET_BOOT_SHUTDOWN_TIMEOUT"])
+assert delay >= 75, "a stopping endpoint keeps serving for longer than a load balancer that sends to Pods directly keeps sending to it, about a minute: %s" % delay
+assert finish >= 120, "the requests in flight then get the time of a kernel or initrd download on a slow link: %s" % finish
+assert delay + finish + 15 <= pod["terminationGracePeriodSeconds"] <= delay + finish + 60, "the grace period covers the delay, the requests in flight and a margin, and no window is waited for: %s" % pod.get("terminationGracePeriodSeconds")
 assert pod["serviceAccountName"] == name and pod["automountServiceAccountToken"] is True, "the endpoint reaches its windows with its ServiceAccount token"
 assert not pod.get("nodeSelector") and not pod.get("initContainers") and len(pod["containers"]) == 1
 assert pod["topologySpreadConstraints"] == [{"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": {"matchLabels": labels}}], "the replicas prefer different nodes and still schedule on one: %s" % pod.get("topologySpreadConstraints")
@@ -47,7 +52,8 @@ assert "args" not in endpoint, "every setting is a variable an environment patch
 assert endpoint["env"][0] == {"name": "FLEET_BOOT_ADDRESS", "valueFrom": {"configMapKeyRef": {"name": "fleet-boot-https", "key": "boot-address"}}}, endpoint["env"][0]
 settings = [(e["name"], e.get("value", "")) for e in endpoint["env"][1:]]
 assert settings == [("FLEET_BOOT_MAX_WINDOWS", "4"), ("FLEET_BOOT_INSTALLER_DIR", "/boot/installer"), ("FLEET_BOOT_BURNIN_DIR", "/boot/burnin"), ("FLEET_BOOT_LOADER_DIGEST", ""), ("FLEET_BOOT_INSTALLER_DIGEST", ""), ("FLEET_BOOT_BURNIN_DIGEST", ""),
-    ("FLEET_BOOT_WINDOWS_NAMESPACE", windows), ("FLEET_BOOT_FRESH_READS_PER_SECOND", "10"), ("FLEET_BOOT_FRESH_READS_BURST", "20"), ("FLEET_BOOT_PROBE_READS_PER_SECOND", "2"), ("FLEET_BOOT_PROBE_READS_BURST", "4")], "the endpoint must find both images, is told no digest, keeps its windows where its Role is, and every setting is stated at its default: %s" % settings
+    ("FLEET_BOOT_WINDOWS_NAMESPACE", windows), ("FLEET_BOOT_FRESH_READS_PER_SECOND", "10"), ("FLEET_BOOT_FRESH_READS_BURST", "20"), ("FLEET_BOOT_PROBE_READS_PER_SECOND", "2"), ("FLEET_BOOT_PROBE_READS_BURST", "4"),
+    ("FLEET_BOOT_WORKER_READS_PER_SECOND", "10"), ("FLEET_BOOT_WORKER_READS_BURST", "20"), ("FLEET_BOOT_API_TIMEOUT", "3s"), ("FLEET_BOOT_SHUTDOWN_DELAY", "1m15s"), ("FLEET_BOOT_SHUTDOWN_TIMEOUT", "2m0s")], "the endpoint must find both images, is told no digest, keeps its windows where its Role is, and every setting is stated at its default: %s" % settings
 rendered = yaml.safe_dump(by[("Deployment", namespace, name)])
 assert not re.search(r"sha256:[0-9a-f]{64}", rendered), "the committed bundle pins no digest: the publish run stamps the image"
 assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", yaml.safe_dump([d for d in docs if d["kind"] != "CustomResourceDefinition"])), "the bundle names no address"
