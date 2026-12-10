@@ -214,6 +214,7 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   "macs": [
     "02:00:00:00:00:01"
   ],
+  "loaderDigest": "sha256:<hex>",
   "installerDigest": "sha256:<hex>",
   "fetchExpires": "2026-12-05T12:15:00Z",
   "reportExpires": "2026-12-05T13:00:00Z",
@@ -221,6 +222,11 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
 }
 ```
 
+- **A request names the loader its server must be given.** `loaderDigest`
+  is required. The window records it beside `installerDigest`, and the
+  endpoint serves the window that loader and that installer, its own or
+  ones its image carries from an earlier build. A request without it is
+  refused with 400.
 - **A request that still names `source` is refused with 400.** The decoder
   rejects unknown fields, and a worker that believes it chose the source must
   not be answered as if it had. The site worker and the endpoint therefore
@@ -549,14 +555,19 @@ The smallest safe option was taken each time.
 5. **Window refusals map to three errors.** 409 is `ErrWindowConflict`
    (another window for the key, the Device or one of the MACs; no room),
    401 and 403 are `ErrWindowDenied`, and 400 is `ErrWindowInvalid`. Each
-   means no window state changed. An open for another installer than the
-   answering process serves is not one of them: it is answered 503 with
-   the header `Fleet-Refusal: other-installer` on a connection the endpoint
-   closes, which the client maps to both `ErrEndpointUnavailable` and
-   `ErrInstallerImage`. Another process may serve that installer, so the
-   worker sends the open again, and reads the refusal as final only when
-   every answer for 45 seconds names it. The repeat of an open is looked up
-   before the image is checked, and any process answers it.
+   means no window state changed. An open that names a loader or an
+   installer the answering process does not hold is not one of them: it is
+   answered 503 with the header `Fleet-Refusal: other-loader` or
+   `other-installer` on a connection the endpoint closes, which the client
+   maps to `ErrEndpointUnavailable` and to `ErrLoaderImage` or
+   `ErrInstallerImage`. Another process may hold the file, so the worker
+   sends the open again, and reads the refusal as final only when every
+   answer for 45 seconds names it. The repeat of an open is looked up
+   before the files are checked, and any process answers it.
+   `GET /evidence/v1/loaders/sha256:<hex>` answers the same question
+   before an open: 200 with the loader when the process holds it, and the
+   `other-loader` 503 when it does not. `HoldsLoader` checks the bytes it
+   gets against the digest.
 6. **`WindowStatus` also names its `operation` and `fence`,** so a worker that
    finds a window can tell whether it is its own, the `source` the window
    is pinned to, and `bootSecretSHA256`, the digest of the window's boot

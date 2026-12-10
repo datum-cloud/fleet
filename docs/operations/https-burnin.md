@@ -117,8 +117,9 @@ spec:
 ```
 
 - `burnIn.image.digest` is the digest of the burn-in image's `SHA256SUMS`,
-  which the site's boot endpoint derives from the image it serves. A plan
-  that pins another image is refused when the run opens its window.
+  which the site's boot endpoint derives from the images it holds. A plan
+  that pins an image the endpoint does not hold is refused when the run
+  opens its window.
 - `burnIn.duration` is whole seconds from 1 minute to 30 minutes. The API
   refuses a longer one: `an HTTPSBootBurnIn runs from 1 minute to 30 minutes`.
 - `inspection` is what the BMC must report before anything boots. `cpu.cores`
@@ -508,6 +509,12 @@ endpoint started with no burn-in directory named, whose image holds no
 burn-in image, refuses every burn-in window, and each run ends
 `MediaWindowRefused`. The bundle's Deployment names the directory, so there
 an image without a burn-in image refuses to start instead.
+
+A plan pins one burn-in image by digest. The endpoint serves it when its
+image holds that digest, as its own burn-in image or as one carried from
+an earlier build, so a commission in flight goes on across a rollout that
+changes the burn-in image; see
+[a rollout to another image](https-install.md#a-rollout-to-another-image).
 
 ## Tested offline
 

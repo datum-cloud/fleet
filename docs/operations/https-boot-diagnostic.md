@@ -357,11 +357,70 @@ Rosetta, a newer qemu or an amd64 host.
 
 `hack/boot-https/check-image-build <root> <address> <dir>` builds the whole
 image for both platforms twice without cache and fails unless both builds
-have the same image digest and every platform carries the same loader. CI
+have the same image digest, every platform carries the same loader and no
+earlier generation is carried. CI
 runs it on every change against a throwaway root from
 `hack/boot-https/fixture-root`, whose key is deleted as it is made. That root
 is never a boot root and its loader is never served. CI builds it for the
 documentation address `203.0.113.10`.
+
+### Boot files of earlier builds
+
+An image holds the boot files of its own build and of the builds published
+before it on the same line, so an endpoint on a newer build still serves a
+window opened under an older one. How the endpoint uses them is in
+[a rollout to another image](https-install.md#a-rollout-to-another-image),
+and the layout is in
+[the boot files of earlier builds](https-install.md#the-boot-files-of-earlier-builds).
+
+| Build argument | Default | Content |
+|---|---|---|
+| `BOOT_GENERATIONS` | `3` | How many generations the image holds, its own included. `1` carries nothing |
+| `PREVIOUS_IMAGE` | `scratch` | The image to carry earlier generations from, by digest. `scratch` carries nothing |
+
+A publish run sets `PREVIOUS_IMAGE` itself.
+`hack/boot-https/previous-image <repository> <git ref>` resolves the image
+published before on the same line to a digest: the image tagged for `main`
+on a push to `main`, and the image of the nearest earlier release tag on a
+release tag. It prints `scratch` for the first build of a line, when the
+registry has no such image. Any other registry failure fails the run rather
+than publish an image that carries nothing. A pull request and a local
+build name no previous image and carry nothing.
+
+`hack/boot-https/carry-generations` runs in the image build, with the
+previous image mounted read-only. It:
+
+- lists the build's own generation first. Its digests are computed from
+  the build's own files and do not depend on what is carried;
+- checks every generation the previous image lists, its own and the ones
+  it carried, against the digests they are filed under, and fails the build
+  on any mismatch, any missing file and any index it cannot read. A carried
+  file is never trusted by its name;
+- carries nothing when the previous image has no index, which is how an
+  image from before this layout reads, or when the previous image was built
+  for another boot root or boot address. A loader or an installer built for
+  another root or address trusts or calls another endpoint, so it is never
+  served;
+- keeps the newest generations up to `BOOT_GENERATIONS`, drops the rest,
+  and stores each distinct loader, installer and burn-in image once.
+
+The carried files are copied byte for byte with fixed times, so two builds
+of one commit against one previous image have the same digest.
+`check-image-build` builds without a previous image, and also fails unless
+the image lists exactly its own generation and carries no other.
+`hack/boot-https/test-carry-generations.sh` covers the script: the first
+build, an image from before this layout, the limit, each kind of mismatch
+and a change of root or address.
+
+Publish runs on one ref run one at a time, so each build carries from the
+image the run before it pushed. When several pushes wait, only the newest
+waiting run is kept; the superseded ones publish nothing, and the next run
+carries from the last image that was published.
+
+The image grows with each generation it holds: about 205 MB with one, and
+about 195 MB more for each earlier generation whose installer and burn-in
+image both differ. Lower `BOOT_GENERATIONS` to trade image size against how
+many boot-file changes an in-flight window survives.
 
 The address is embedded in the loader's script, so the loader digest
 changes with it: a local `build-loader` run must use the same address as

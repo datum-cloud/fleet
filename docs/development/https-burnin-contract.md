@@ -62,6 +62,7 @@ an install request with `burnIn` or `imageDigest`, are refused.
     "02:00:00:00:00:0a"
   ],
   "kind": "burnin",
+  "loaderDigest": "sha256:<sha256 of the loader the window's URL serves>",
   "imageDigest": "sha256:<sha256 of the burn-in SHA256SUMS>",
   "fetchExpires": "2026-12-06T12:20:00Z",
   "reportExpires": "2026-12-06T13:00:00Z",
@@ -90,19 +91,25 @@ Refusals, each before any window exists:
 | Answer | `Fleet-Refusal` header | Client error | Meaning |
 |---|---|---|---|
 | `501` | `no-burnin-image` | `ErrBurnInOff` | The endpoint serves no burn-in image |
-| `503` | `other-burnin-image` | `ErrEndpointUnavailable` and `ErrBurnInImage` | This endpoint process serves another burn-in image than `imageDigest`. Another process may serve it |
-| `503` | `other-installer` | `ErrEndpointUnavailable` and `ErrInstallerImage` | An install window only: this endpoint process serves another installer than `installerDigest`. Another process may serve it |
+| `503` | `other-burnin-image` | `ErrEndpointUnavailable` and `ErrBurnInImage` | This endpoint process does not hold the burn-in image `imageDigest`, as its own or as one carried from an earlier build. Another process may hold it |
+| `503` | `other-installer` | `ErrEndpointUnavailable` and `ErrInstallerImage` | An install window only: this endpoint process does not hold the installer `installerDigest`. Another process may hold it |
+| `503` | `other-loader` | `ErrEndpointUnavailable` and `ErrLoaderImage` | This endpoint process does not hold the loader `loaderDigest`. Another process may hold it |
 | `409` | none | `ErrWindowConflict` | The key, the Device or a MAC is taken, or the endpoint has no room |
 | `400` | none | `ErrWindowInvalid` | The request does not validate, trusts another root, or its report window is too short for its duration |
 | `501` | none | `ErrInstallsOff` | The endpoint serves no windows at all |
 
-The two `503` answers close the connection, so the worker's next try can
-reach another process. During a rollout from one image to the next one
-process has each. The worker sends the open again for its usual 45 seconds,
-and when every answer in that time names the image it reads the refusal as
-final: no process serves the image. A window this request already opened is
-looked up first, by its key and the request's digest, and answered by any
-process whatever image it serves.
+The three `503` answers close the connection, so the worker's next try can
+reach another process. A process holds the files of its own build and of
+the builds its image carries, so during a rollout a process on the newer
+build opens a window for the older one, and only a process on the older
+build answers this way, for a worker that is already on the newer. The
+worker sends the open again for its usual 45 seconds, and when every answer
+in that time names the file it reads the refusal as final: no process holds
+it. A window this request already opened is looked up first, by its key and
+the request's digest, and answered by any process whatever files it holds.
+
+`loaderDigest` is required for both kinds. The window records it, and the
+window's loader URL serves the loader with that digest and no other.
 
 An endpoint from before burn-in windows decodes requests strictly, so it
 answers a burn-in request `400`.
