@@ -16,6 +16,7 @@ import (
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type handoffSite struct {
@@ -189,5 +190,93 @@ func TestPhysicalUnverifiedHandoffBindsWithoutAWipe(t *testing.T) {
 	// Binding again finds the same allocation and claims nothing more.
 	if again, err := env.allocator.Allocate(env.ctx, env.request(1)); err != nil || again.Name != allocation.Name {
 		t.Fatalf("second allocate = %v, %v", again, err)
+	}
+}
+
+// The setting skips the wipe proof when a physical server is bound. It does
+// not open the way back: a server released under it stays held for its
+// release, and is offered to no one, until a wipe of it has succeeded. While
+// the site runs no wipe, another project cannot bind the server.
+func TestPhysicalUnverifiedHandoffReleaseStillNeedsAVerifiedWipe(t *testing.T) {
+	env := startEnv(t)
+	device := env.server(1)
+	storage := cleaning.StorageOf(device)
+	for index := range device.Status.Discovery.Inventory.Systems {
+		if system := &device.Status.Discovery.Inventory.Systems[index]; system.Storage != nil {
+			system.Storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+		}
+	}
+	if err := env.admin.Status().Update(env.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	capacity := env.capacity(device.Name)
+	capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+	if err := env.admin.Update(env.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	env.allocator.PhysicalHTTPS, env.allocator.UnverifiedHandoff = true, true
+	first, err := env.allocator.Allocate(env.ctx, env.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Spec.CleanHandoff != nil || first.Spec.AllocationOnly {
+		t.Fatalf("allocation = %+v", first.Spec)
+	}
+
+	// The site accepts the wipe and never runs it, as a site with no
+	// physical wipe worker does.
+	env.site.mu.Lock()
+	env.site.holdDeliver = true
+	env.site.mu.Unlock()
+	env.until("the release waits for its wipe", func() bool {
+		if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(first), first); err != nil {
+			t.Fatal(err)
+		}
+		if released, err := env.allocator.Release(env.ctx, first, machine(1)); released {
+			t.Fatal("the allocation was released with no wipe")
+		} else if err != nil {
+			t.Logf("release: %v", err)
+		}
+		active := env.custody(device.Name).Spec.ActiveOperation
+		return active != nil && active.Kind == "DeviceWipe"
+	})
+	for range 5 {
+		if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(first), first); err != nil {
+			t.Fatal(err)
+		}
+		if released, _ := env.allocator.Release(env.ctx, first, machine(1)); released {
+			t.Fatal("the allocation was released with no wipe")
+		}
+		if err := env.loop.Pass(env.ctx); err != nil {
+			t.Logf("pass: %v", err)
+		}
+	}
+	state := env.custody(device.Name)
+	if holder := state.Spec.Holder; holder.Type != ops.HolderRelease || !slices.Contains(holder.OpenGates, ops.GateCleaning) || Free(state, env.device(device.Name)) {
+		t.Fatalf("holder with no wipe = %+v", holder)
+	}
+	if second, err := env.allocator.Allocate(env.ctx, env.request(2)); err == nil {
+		t.Fatalf("another project bound the unwiped server: %+v", second.Spec)
+	}
+	if holder := env.custody(device.Name).Spec.Holder; holder.Type != ops.HolderRelease || holder.AllocationRef == nil || holder.AllocationRef.Name != first.Name {
+		t.Fatalf("holder after the refused bind = %+v", holder)
+	}
+
+	// Once the wipe runs and succeeds, the server is free, and custody's
+	// last result is that wipe at the current fence.
+	env.site.mu.Lock()
+	env.site.holdDeliver = false
+	env.site.mu.Unlock()
+	env.release(first, machine(1))
+	state = env.custody(device.Name)
+	if last := state.Spec.LastResult; state.Spec.Holder.Type != ops.HolderNone || last == nil || last.Kind != "DeviceWipe" || last.Phase != ops.PhaseSucceeded || last.Fence != state.Spec.Fence {
+		t.Fatalf("custody after the release = %+v", state.Spec)
+	}
+	second, err := env.allocator.Allocate(env.ctx, env.request(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder := env.custody(device.Name).Spec.Holder; holder.Type != ops.HolderAllocation || holder.AllocationRef == nil || holder.AllocationRef.Name != second.Name {
+		t.Fatalf("holder after the wipe = %+v", holder)
 	}
 }
