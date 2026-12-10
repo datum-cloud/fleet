@@ -23,6 +23,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/sealed"
+	"go.datum.net/fleet/internal/serverstatus"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/siteapi"
 )
@@ -107,7 +108,11 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		BootstrapKey: bootstrapDigestKey(flags.bootstrapDigestKeyFile, log)}
 
 	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace)}
-	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector,
+	// The capacity projector's identity also writes the server summaries:
+	// one writer of derived status, reading what it already reads plus the
+	// allocations that name each server.
+	summaries := &serverstatus.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace}
+	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector, ServerStatus: summaries,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
 	if !flags.syntheticStaging && !flags.physicalLifecycle {

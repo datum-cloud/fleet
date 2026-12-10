@@ -1,0 +1,16 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: ProtectedResource
+metadata:
+  name: fleet.datumapis.com-serverstatus
+spec:
+  serviceRef:
+    name: fleet.datumapis.com
+  kind: ServerStatus
+  plural: serverstatuses
+  singular: serverstatus
+  # A read-only summary, never patched. Only the capacity projector role,
+  # which runs the server status projector, holds a write verb.
+  permissions: [list, get, watch, create, update, delete]
+  parentResources:
+    - apiGroup: resourcemanager.miloapis.com
+      kind: Project

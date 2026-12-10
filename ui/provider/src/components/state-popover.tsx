@@ -8,11 +8,12 @@
 // and keyboard.
 
 import { Popover, PopoverContent, PopoverTrigger } from '@datum-cloud/datum-ui/popover';
+import { Text } from '@datum-cloud/datum-ui/typography';
 import { TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { CAPACITY_TONE_BADGE, StatusBadge, type BadgeType } from './status-badge';
-import type { CapacityStateView } from '../lib/capacity-state';
+import { serverBadgeLabel, type ServerStateView } from '../lib/server-status';
 import './capacity.css';
 
 export interface StateNext {
@@ -104,21 +105,25 @@ export function StatePopover({ label, labelText, badge, attention, reason, reaso
 }
 
 /**
- * A server's state as a badge that opens its reason, the next step and the
- * conditions as Fleet wrote them, with a warning mark when a held server's
- * evidence has a problem. `nextTo` makes the next step a link.
+ * A server's summary as a badge that opens Fleet's reason, the next step and
+ * the reason codes as Fleet wrote them. `show` picks the badge text: the
+ * stage with its health when it is not OK (the default, where one badge
+ * stands for the server), or the health alone (beside a Stage column).
+ * `nextTo` makes the next step a link.
  */
-export function CapacityStateBadge({ state, nextTo, testId }: { state: Omit<CapacityStateView, 'key'> & { key: string }; nextTo?: string; testId?: string }) {
+export function ServerStateBadge({ state, nextTo, testId, show = 'stage' }: { state: ServerStateView; nextTo?: string; testId?: string; show?: 'stage' | 'health' }) {
+  const label = show === 'health' ? state.label : serverBadgeLabel(state);
+  const extra = state.heldBy && state.heldBy !== 'None' ? <Text as="p">Held by: {state.heldBySummary ?? state.heldBy}</Text> : undefined;
   return (
     <StatePopover
-      label={state.label}
+      label={label}
       badge={CAPACITY_TONE_BADGE[state.tone]}
-      warning={state.warning}
       reason={state.reason}
+      extra={extra}
       next={state.next ? { text: state.next, to: nextTo } : undefined}
-      detail={[state.raw]}
+      detail={state.raw}
       testId={testId ?? 'fleet-plugin-capacity-state'}
-      data={{ state: state.key, tone: state.tone }}
+      data={{ stage: state.stage, health: state.health, tone: state.tone }}
     />
   );
 }

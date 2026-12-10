@@ -13,6 +13,7 @@ import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
 import { readFailure } from './failure';
+import { indexServerStatuses, missingFrom, serverState, summaryForCapacity, useServerStatuses, useSummaryClock, type ServerStateView } from './server-status';
 import type { MachineCapacity, MachineOffering, MachineProfile, OfferingAssignment } from '../types';
 import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
@@ -247,6 +248,8 @@ export interface MachinesView {
   refetchAllocations: () => void;
   /** A server by its capacity, or by the allocation naming it when the capacity is not listed. */
   serverFor: (capacity: MachineCapacity | undefined, allocation?: AllocationRecord) => ServerRef;
+  /** Fleet's summary of a server, by its capacity: its stage, health, reason and next step. */
+  serverState: (capacity: Pick<MachineCapacity, 'namespace' | 'name'>) => ServerStateView;
 }
 
 /**
@@ -274,6 +277,14 @@ export function useMachinesView(project?: string): MachinesView {
     [capacities.data, allocations.data, allocations.isPending]
   );
   const bindingError = allocations.error ? readFailure(allocations.error).reason : undefined;
+  const summaries = useServerStatuses(!!capacities.data?.length);
+  const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
+  const missing = missingFrom(summaries);
+  const now = useSummaryClock();
+  const serverStateOf = useMemo(
+    () => (capacity: Pick<MachineCapacity, 'namespace' | 'name'>) => serverState(summaryForCapacity(summaryIndex, capacity), { missing, projectLabel, now }),
+    [summaryIndex, missing, projectLabel, now]
+  );
 
   const serverFor = useMemo(
     () =>
@@ -344,6 +355,7 @@ export function useMachinesView(project?: string): MachinesView {
     allocationsError: allocations.error,
     refetchAllocations: () => void allocations.refetch(),
     serverFor,
+    serverState: serverStateOf,
   };
 }
 

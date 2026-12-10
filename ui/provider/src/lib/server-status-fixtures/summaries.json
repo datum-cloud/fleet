@@ -1,0 +1,1086 @@
+{
+ "kind": "ServerStatusList",
+ "apiVersion": "fleet.datumapis.com/v1alpha1",
+ "metadata": {},
+ "items": [
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-a01-01",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute a01-01",
+    "deviceRef": {
+     "name": "example-srv-a01-01",
+     "uid": "synthetic-example-srv-a01-01"
+    },
+    "machineCapacityRef": {
+     "name": "device-synthetic-example-srv-a01-01"
+    },
+    "stage": "InUse",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "NeedsAction",
+    "reasons": [
+     {
+      "reason": "InUse",
+      "message": "Used by web-01 in example-project-alpha; discovery has not matched the hardware to this version of the record."
+     },
+     {
+      "reason": "IdentityNotChecked",
+      "message": "Discovery has not matched the hardware to this version of the record."
+     }
+    ],
+    "summary": "Used by web-01 in example-project-alpha; discovery has not matched the hardware to this version of the record.",
+    "next": "Retry discovery",
+    "forSale": true,
+    "heldBy": {
+     "type": "Customer",
+     "summary": "example-project-alpha",
+     "consumerRef": {
+      "apiGroup": "resourcemanager.miloapis.com",
+      "kind": "Project",
+      "name": "example-project-alpha"
+     },
+     "project": "example-project-alpha",
+     "machine": {
+      "namespace": "default",
+      "name": "web-01"
+     },
+     "allocationPhase": "Active"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a01",
+     "position": 2
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-01",
+    "location": "example-location",
+    "pool": "example-dc1-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-a01-02",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute a01-02",
+    "deviceRef": {
+     "name": "example-srv-a01-02",
+     "uid": "synthetic-example-srv-a01-02"
+    },
+    "machineCapacityRef": {
+     "name": "device-synthetic-example-srv-a01-02"
+    },
+    "stage": "Offered",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Reserved",
+      "message": "Only example-project-bravo can use this server."
+     }
+    ],
+    "summary": "Only example-project-bravo can use this server.",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "reservedFor": {
+     "apiGroup": "resourcemanager.miloapis.com",
+     "kind": "Project",
+     "name": "example-project-bravo"
+    },
+    "reservationSource": "MachineCapacity",
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a01",
+     "position": 3
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-02",
+    "location": "example-location",
+    "pool": "example-dc1-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-a01-05",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute a01-05",
+    "deviceRef": {
+     "name": "example-srv-a01-05",
+     "uid": "synthetic-example-srv-a01-05"
+    },
+    "machineCapacityRef": {
+     "name": "device-synthetic-example-srv-a01-05"
+    },
+    "stage": "Qualified",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "NeedsAction",
+    "reasons": [
+     {
+      "reason": "BMCKeyNotApproved",
+      "message": "The management controller's TLS key has not been approved."
+     }
+    ],
+    "summary": "The management controller's TLS key has not been approved.",
+    "next": "Approve the BMC key",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a01",
+     "position": 4
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-03",
+    "location": "example-location",
+    "pool": "example-dc1-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-a02-02",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute a02-02",
+    "deviceRef": {
+     "name": "example-srv-a02-02",
+     "uid": "synthetic-example-srv-a02-02"
+    },
+    "stage": "Racked",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "DiscoveryPending",
+      "message": "BMC discovery has not read the server yet."
+     }
+    ],
+    "summary": "BMC discovery has not read the server yet.",
+    "next": "Wait for discovery, or retry it",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a02",
+     "position": 21
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-12",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-a02-03",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute a02-03",
+    "deviceRef": {
+     "name": "example-srv-a02-03",
+     "uid": "synthetic-example-srv-a02-03"
+    },
+    "machineCapacityRef": {
+     "name": "device-synthetic-example-srv-a02-03"
+    },
+    "stage": "Offered",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Available",
+      "message": "Free for any project with an offering for its pool."
+     }
+    ],
+    "summary": "Free for any project with an offering for its pool.",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a02",
+     "position": 30
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-13",
+    "location": "example-location",
+    "pool": "example-dc1-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-a03-02",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute a03-02 (decommissioning)",
+    "deviceRef": {
+     "name": "example-srv-a03-02",
+     "uid": "synthetic-example-srv-a03-02"
+    },
+    "stage": "Retired",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "DeviceNotActive",
+      "message": "Its Device is being decommissioned or is retired."
+     }
+    ],
+    "summary": "Its Device is being decommissioned or is retired.",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a03",
+     "position": 10
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-15",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-a03-04",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute a03-04",
+    "deviceRef": {
+     "name": "example-srv-a03-04",
+     "uid": "synthetic-example-srv-a03-04"
+    },
+    "stage": "Planned",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "NeedsAction",
+    "reasons": [
+     {
+      "reason": "DeviceUnidentified",
+      "message": "The server has no serial number or system UUID on record."
+     }
+    ],
+    "summary": "The server has no serial number or system UUID on record.",
+    "next": "Record its serial number and system UUID",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a03",
+     "position": 14
+    },
+    "model": "EX-C1",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-01",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-01",
+    "deviceRef": {
+     "name": "synthetic-device-central-01"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-01"
+    },
+    "stage": "Offered",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Available",
+      "message": "Free for any project with an offering for its pool."
+     }
+    ],
+    "summary": "Free for any project with an offering for its pool.",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-central-01-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-02",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-02",
+    "deviceRef": {
+     "name": "synthetic-device-central-02"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-02"
+    },
+    "stage": "InUse",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "InUse",
+      "message": "Used by app-01 in example-project-bravo."
+     }
+    ],
+    "summary": "Used by app-01 in example-project-bravo.",
+    "forSale": true,
+    "heldBy": {
+     "type": "Customer",
+     "summary": "example-project-bravo",
+     "consumerRef": {
+      "apiGroup": "resourcemanager.miloapis.com",
+      "kind": "Project",
+      "name": "example-project-bravo"
+     },
+     "project": "example-project-bravo",
+     "machine": {
+      "namespace": "default",
+      "name": "app-01"
+     },
+     "allocationPhase": "Active"
+    },
+    "serial": "synthetic-device-central-02-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-03",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-03",
+    "deviceRef": {
+     "name": "synthetic-device-central-03"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-03"
+    },
+    "stage": "Reachable",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "Unknown",
+    "reasons": [
+     {
+      "reason": "NotChecked",
+      "message": "Fleet has not checked this server yet."
+     }
+    ],
+    "summary": "Fleet has not checked this server yet.",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-central-03-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-04",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-04",
+    "deviceRef": {
+     "name": "synthetic-device-central-04"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-04"
+    },
+    "stage": "Offered",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Reserved",
+      "message": "Only example-project-bravo can use this server."
+     }
+    ],
+    "summary": "Only example-project-bravo can use this server.",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "reservedFor": {
+     "apiGroup": "resourcemanager.miloapis.com",
+     "kind": "Project",
+     "name": "example-project-bravo"
+    },
+    "reservationSource": "MachineCapacity",
+    "serial": "synthetic-device-central-04-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-05",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-05",
+    "deviceRef": {
+     "name": "synthetic-device-central-05"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-05"
+    },
+    "stage": "Qualified",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "NeedsAction",
+    "reasons": [
+     {
+      "reason": "DiscoveryStale",
+      "message": "The last hardware read was 3 d ago; Fleet needs one from the last 2 h."
+     }
+    ],
+    "summary": "The last hardware read was 3 d ago; Fleet needs one from the last 2 h.",
+    "next": "Retry discovery",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-central-05-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-06",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-06",
+    "deviceRef": {
+     "name": "synthetic-device-central-06"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-06"
+    },
+    "stage": "Reachable",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "NeedsAction",
+    "reasons": [
+     {
+      "reason": "NotCommissioned",
+      "message": "The server has not been qualified."
+     }
+    ],
+    "summary": "The server has not been qualified.",
+    "next": "Qualify the server",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-central-06-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-07",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-07",
+    "deviceRef": {
+     "name": "synthetic-device-central-07"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-07"
+    },
+    "stage": "Qualified",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "AllocationDisabled",
+      "message": "The server is not for sale."
+     }
+    ],
+    "summary": "The server is not for sale.",
+    "next": "Put up for sale",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-central-07-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-08",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-08",
+    "deviceRef": {
+     "name": "synthetic-device-central-08"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-08"
+    },
+    "stage": "Releasing",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Releasing",
+      "message": "Being wiped after old-01 in example-project-alpha was deleted."
+     }
+    ],
+    "summary": "Being wiped after old-01 in example-project-alpha was deleted.",
+    "forSale": true,
+    "heldBy": {
+     "type": "Release",
+     "summary": "example-project-alpha",
+     "consumerRef": {
+      "apiGroup": "resourcemanager.miloapis.com",
+      "kind": "Project",
+      "name": "example-project-alpha"
+     },
+     "project": "example-project-alpha",
+     "machine": {
+      "namespace": "default",
+      "name": "old-01"
+     },
+     "allocationPhase": "Releasing"
+    },
+    "serial": "synthetic-device-central-08-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-09",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-09",
+    "deviceRef": {
+     "name": "synthetic-device-central-09"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-09"
+    },
+    "stage": "InUse",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "InUse",
+      "message": "Used by reserved-01 in example-project-bravo."
+     }
+    ],
+    "summary": "Used by reserved-01 in example-project-bravo.",
+    "forSale": true,
+    "heldBy": {
+     "type": "Customer",
+     "summary": "example-project-bravo",
+     "consumerRef": {
+      "apiGroup": "resourcemanager.miloapis.com",
+      "kind": "Project",
+      "name": "example-project-bravo"
+     },
+     "project": "example-project-bravo",
+     "machine": {
+      "namespace": "default",
+      "name": "reserved-01"
+     },
+     "allocationPhase": "Active"
+    },
+    "reservedFor": {
+     "apiGroup": "resourcemanager.miloapis.com",
+     "kind": "Project",
+     "name": "example-project-bravo"
+    },
+    "reservationSource": "MachineCapacity",
+    "serial": "synthetic-device-central-09-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-10",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-10",
+    "deviceRef": {
+     "name": "synthetic-device-central-10"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-10"
+    },
+    "stage": "InUse",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "NeedsAction",
+    "reasons": [
+     {
+      "reason": "InUse",
+      "message": "Used by reserved-02 in example-project-alpha. Taking it back was refused: Fleet cannot show that nothing ran on it."
+     },
+     {
+      "reason": "ReclaimRefused",
+      "message": "Taking the server back was refused: Fleet cannot show that nothing ran on it."
+     }
+    ],
+    "summary": "Used by reserved-02 in example-project-alpha. Taking it back was refused: Fleet cannot show that nothing ran on it.",
+    "forSale": true,
+    "heldBy": {
+     "type": "Customer",
+     "summary": "example-project-alpha",
+     "consumerRef": {
+      "apiGroup": "resourcemanager.miloapis.com",
+      "kind": "Project",
+      "name": "example-project-alpha"
+     },
+     "project": "example-project-alpha",
+     "machine": {
+      "namespace": "default",
+      "name": "reserved-02"
+     },
+     "allocationPhase": "Active"
+    },
+    "serial": "synthetic-device-central-10-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-11",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-11",
+    "deviceRef": {
+     "name": "synthetic-device-central-11"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-11"
+    },
+    "stage": "Releasing",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Reclaiming",
+      "message": "Being taken back from reserved-03 in example-project-charlie because its reservation was removed."
+     }
+    ],
+    "summary": "Being taken back from reserved-03 in example-project-charlie because its reservation was removed.",
+    "forSale": true,
+    "heldBy": {
+     "type": "Release",
+     "summary": "example-project-charlie",
+     "consumerRef": {
+      "apiGroup": "resourcemanager.miloapis.com",
+      "kind": "Project",
+      "name": "example-project-charlie"
+     },
+     "project": "example-project-charlie",
+     "machine": {
+      "namespace": "default",
+      "name": "reserved-03"
+     },
+     "allocationPhase": "Releasing"
+    },
+    "serial": "synthetic-device-central-11-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-12",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-12",
+    "deviceRef": {
+     "name": "synthetic-device-central-12"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-12"
+    },
+    "stage": "InUse",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "InUse",
+      "message": "Used by reserved-05 in example-project-alpha."
+     }
+    ],
+    "summary": "Used by reserved-05 in example-project-alpha.",
+    "forSale": true,
+    "heldBy": {
+     "type": "Customer",
+     "summary": "example-project-alpha",
+     "consumerRef": {
+      "apiGroup": "resourcemanager.miloapis.com",
+      "kind": "Project",
+      "name": "example-project-alpha"
+     },
+     "project": "example-project-alpha",
+     "machine": {
+      "namespace": "default",
+      "name": "reserved-05"
+     },
+     "allocationPhase": "Active"
+    },
+    "serial": "synthetic-device-central-12-serial",
+    "location": "example-location",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-13",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-13",
+    "deviceRef": {
+     "name": "synthetic-device-central-13"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-13"
+    },
+    "stage": "Qualified",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "NeedsAction",
+    "reasons": [
+     {
+      "reason": "NoLocation",
+      "message": "It has no Location, so no Machine can be given it."
+     }
+    ],
+    "summary": "It has no Location, so no Machine can be given it.",
+    "next": "Set its Location",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-central-13-serial",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-central-14",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-central-14",
+    "deviceRef": {
+     "name": "synthetic-device-central-14"
+    },
+    "machineCapacityRef": {
+     "name": "central1-baremetal-14"
+    },
+    "stage": "Offered",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Available",
+      "message": "Free for any project with an offering for its pool."
+     }
+    ],
+    "summary": "Free for any project with an offering for its pool.",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-central-14-serial",
+    "location": "example-location-2",
+    "pool": "central-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-edge-01",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-edge-01",
+    "deviceRef": {
+     "name": "synthetic-device-edge-01"
+    },
+    "machineCapacityRef": {
+     "name": "edge1-baremetal-01"
+    },
+    "stage": "Offered",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Available",
+      "message": "Free for any project with an offering for its pool."
+     }
+    ],
+    "summary": "Free for any project with an offering for its pool.",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-edge-01-serial",
+    "location": "example-location",
+    "pool": "edge-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-edge-02",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-edge-02",
+    "deviceRef": {
+     "name": "synthetic-device-edge-02"
+    },
+    "machineCapacityRef": {
+     "name": "edge1-baremetal-02"
+    },
+    "stage": "Offered",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Reserved",
+      "message": "Only example-project-alpha can use this server."
+     }
+    ],
+    "summary": "Only example-project-alpha can use this server.",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "reservedFor": {
+     "apiGroup": "resourcemanager.miloapis.com",
+     "kind": "Project",
+     "name": "example-project-alpha"
+    },
+    "reservationSource": "MachineCapacity",
+    "serial": "synthetic-device-edge-02-serial",
+    "location": "example-location",
+    "pool": "edge-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "synthetic-device-edge-03",
+    "namespace": "fleet-provider",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "synthetic-device-edge-03",
+    "deviceRef": {
+     "name": "synthetic-device-edge-03"
+    },
+    "machineCapacityRef": {
+     "name": "edge1-baremetal-03"
+    },
+    "stage": "Offered",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "Available",
+      "message": "Free for any project with an offering for its pool."
+     }
+    ],
+    "summary": "Free for any project with an offering for its pool.",
+    "forSale": true,
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "serial": "synthetic-device-edge-03-serial",
+    "location": "example-location",
+    "pool": "edge-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  }
+ ]
+}

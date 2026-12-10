@@ -127,7 +127,7 @@
 .fleet-table,.fleet-machines-dense,.inventory-list-table { position:relative; }
 .fleet-table[data-scroll-more]::after,.fleet-machines-dense[data-scroll-more]::after,.inventory-list-table[data-scroll-more]::after { content:""; position:absolute; top:0; right:0; bottom:0; z-index:2; width:28px; pointer-events:none; background:linear-gradient(to right, color-mix(in oklab, var(--card) 0%, transparent), var(--card)); }
 /* Phone: the Servers and Machines tables (.fleet-phone-columns) keep every column and scroll sideways inside
-   their frame, never the page. The first three (Server, State, Project; Machine, State, Project or Server)
+   their frame, never the page. The first three (Server, Stage, Project; Machine, State, Project or Server)
    share the frame's width, so they fit at 360-390 px with nothing scrolled, and wrap; the rest stay one line
    each and are a swipe away, with the edge fade (scroll-fade.tsx) saying more are off screen. The name stays
    pinned on the left, on the card colour. The frame is the viewport less the page's 16 px padding and its

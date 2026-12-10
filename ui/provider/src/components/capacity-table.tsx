@@ -1,8 +1,8 @@
 import { FieldSelect } from './field-select';
 import { MakeUsable, type ReservationFix } from './make-usable';
 import { RowMenu, type RowAction } from './row-menu';
-import { CapacityStateBadge, StatePopover } from './state-popover';
-import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, type CapacityStateKey, type CapacityStateView } from '../lib/capacity-state';
+import { ServerStateBadge, StatePopover } from './state-popover';
+import { HEALTH_LABEL, HEALTH_ORDER, STAGE_LABEL, STAGE_ORDER, type ServerStateView } from '../lib/server-status';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { capacityServerKey, deviceHardwareHref, deviceHref, deviceServerKey, machineHref, projectHref } from '../lib/links';
@@ -23,17 +23,18 @@ import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
 import './capacity.css';
 
-/** A row's state: a sale record's, or 'not-capacity' for a server with none. */
-export type ServerStateView = Omit<CapacityStateView, 'key'> & { key: CapacityStateKey | 'not-capacity' };
-
-/** The state of a server no sale record names; its label is the Devices list's own. */
+/** The badge of a server no sale record names; its label is the Devices list's own. */
 export const NOT_CAPACITY_LABEL = 'No sale record';
 
+/** The Stage filter's value for a server with no sale record. */
+export const NOT_CAPACITY = 'not-capacity';
+
 /**
- * One server on the Servers page, with its state and the actions it allows.
- * Most rows stand for a sale record (MachineCapacity) and its Device; a row
- * with `saleRecord: false` is a server Device nobody has registered, named by
- * its Device and offering no action until it is registered.
+ * One server on the Servers page, with Fleet's summary of it and the actions
+ * it allows. Most rows stand for a sale record (MachineCapacity) and its
+ * Device; a row with `saleRecord: false` is a server Device nobody has
+ * registered, named by its Device and offering no action until it is
+ * registered.
  */
 export interface CapacityTableRow extends CapacityRow {
   state: ServerStateView;
@@ -116,7 +117,7 @@ export function matchesCapacitySearch(capacity: CapacityTableRow, search: string
   if (!needle) return true;
   return [
     capacity.label, capacity.name, capacity.device, capacity.pool, capacity.location, capacity.reservedForLabel, capacity.reservedFor,
-    capacity.machine, capacity.machineProjectLabel, capacity.machineProject, capacity.state.label, capacity.state.reason,
+    capacity.machine, capacity.machineProjectLabel, capacity.machineProject, capacity.state.stageLabel, capacity.state.label, capacity.state.reason,
   ]
     .filter(Boolean)
     .join(' ')
@@ -152,15 +153,25 @@ function MachineCell({ capacity }: { capacity: CapacityRow }) {
   );
 }
 
-// The state; every next step is an action on the server, done from its
-// Device page's Hardware & management tab, so it links there whenever the
-// server has a Device page.
+// The health Fleet's summary gives, with its reason and next step; every
+// next step is an action on the server, done from its Device page's Hardware
+// & management tab, so it links there whenever the server has a Device page.
 // A server with no sale record is registered from its Device page.
-function StateCell({ row }: { row: ShownRow }) {
+function HealthCell({ row }: { row: ShownRow }) {
   const { slug } = useParams();
   const onDevice = row.state.next && row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
   const to = !onDevice ? undefined : row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!);
-  return <CapacityStateBadge state={row.state} nextTo={to} />;
+  return <ServerStateBadge show="health" state={row.state} nextTo={to} />;
+}
+
+// The stage as a word, then its health: one column, so the phone layout keeps Server, Stage and Project together.
+function StageCell({ row }: { row: ShownRow }) {
+  return (
+    <>
+      <Text data-testid="fleet-plugin-capacity-stage">{row.state.stageLabel}</Text>{' '}
+      <HealthCell row={row} />
+    </>
+  );
 }
 
 /** Why a reserved row carries the take-back mark: its release choice is not the default. */
@@ -207,7 +218,7 @@ function ProjectCell({ row, onResult, onCreateMachine }: { row: CapacityTableRow
   );
 }
 
-// Server, State and Project lead: on a phone (fleet-phone-columns) they fill the frame and the rest scroll sideways; the row menu sits in the name cell.
+// Server, Stage and Project lead: on a phone (fleet-phone-columns) they fill the frame and the rest scroll sideways; the row menu sits in the name cell.
 /** Opens Deliver a machine for a target; `auto` runs it at once when nothing needs choosing. */
 export type CreateMachine = (target: MachineTarget, auto?: boolean) => void;
 
@@ -228,7 +239,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
     header: 'Server',
     cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
   },
-  { id: 'state', header: 'State', cell: ({ row }) => <StateCell row={row.original} /> },
+  { id: 'state', header: 'Stage', cell: ({ row }) => <StageCell row={row.original} /> },
   { id: 'reservedFor', header: () => <><span className="fleet-wide-only">Reserved for</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <ProjectCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
   { id: 'machine', header: 'Machine', cell: ({ row }) => <MachineCell capacity={row.original} /> },
   { id: 'pool', header: 'Pool', cell: ({ row }) => <Muted>{row.original.pool ?? '—'}</Muted> },
@@ -313,7 +324,10 @@ export interface CapacityFilters {
   search: string;
   project: string;
   pool: string;
-  state: string;
+  /** A stage, as the API names it, or NOT_CAPACITY for a server with no sale record. */
+  stage: string;
+  /** A health, as the API names it. */
+  health: string;
   /** One server, by its typed key (serverKey): the Devices list links here with its Device's. */
   server?: string;
 }
@@ -338,7 +352,8 @@ export function filterCapacities(rows: CapacityTableRow[], filters: CapacityFilt
     (row) =>
       (!filters.project || row.reservedFor === filters.project || row.machineProject === filters.project) &&
       (!filters.pool || row.pool === filters.pool) &&
-      (!filters.state || row.state.key === filters.state) &&
+      (!filters.stage || (filters.stage === NOT_CAPACITY ? row.saleRecord === false : row.saleRecord !== false && row.state.stage === filters.stage)) &&
+      (!filters.health || row.state.health === filters.health) &&
       (!filters.server || serverKey(row) === filters.server) &&
       matchesCapacitySearch(row, filters.search)
   );
@@ -356,7 +371,7 @@ function ServerSearch({ search, onSearch }: { search: string; onSearch: (value: 
 }
 
 /**
- * Search and the project, pool and state filters in one row. Choices list
+ * Search and the project, pool, stage and health filters in one row. Choices list
  * only what the rows hold; projects read by their labels.
  */
 export function CapacityToolbar({
@@ -380,15 +395,19 @@ export function CapacityToolbar({
     .map((value) => ({ value, label: projectLabel(value), hint: projectLabel(value) === value ? undefined : value }))
     .sort((a, b) => a.label.localeCompare(b.label));
   const pools = [...new Set(rows.map((row) => row.pool).filter((p): p is string => !!p))].sort().map((value) => ({ value, label: value }));
-  const present = new Set(rows.map((row) => row.state.key));
-  const states: { value: ServerStateView['key']; label: string }[] = CAPACITY_STATE_ORDER.filter((key) => present.has(key) || key === filters.state).map((value) => ({ value, label: CAPACITY_STATE_LABEL[value] }));
-  if (present.has('not-capacity') || filters.state === 'not-capacity') states.push({ value: 'not-capacity', label: NOT_CAPACITY_LABEL });
+  const stagesPresent = new Set<string>(rows.flatMap((row) => (row.state.stage && row.saleRecord !== false ? [row.state.stage] : [])));
+  const stages: { value: string; label: string }[] = STAGE_ORDER.filter((key) => stagesPresent.has(key) || key === filters.stage).map((value) => ({ value, label: STAGE_LABEL[value] }));
+  const healthPresent = new Set<string>(rows.map((row) => row.state.health));
+  const health = HEALTH_ORDER.filter((key) => healthPresent.has(key) || key === filters.health).map((value) => ({ value, label: HEALTH_LABEL[value] }));
+  const unregistered = rows.some((row) => row.saleRecord === false);
+  if (unregistered || filters.stage === NOT_CAPACITY) stages.push({ value: NOT_CAPACITY, label: NOT_CAPACITY_LABEL });
   return (
     <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
       <ServerSearch key={searchKey} search={filters.search} onSearch={(search) => onChange({ search })} />
       <FieldSelect aria-label="Filter by project" value={filters.project} onValueChange={(project) => onChange({ project })} none="All projects" options={projects} />
       <FieldSelect aria-label="Filter by pool" value={filters.pool} onValueChange={(pool) => onChange({ pool })} none="All pools" options={pools} />
-      <FieldSelect aria-label="Filter by state" value={filters.state} onValueChange={(state) => onChange({ state })} none="All states" options={states} />
+      <FieldSelect aria-label="Filter by stage" value={filters.stage} onValueChange={(stage) => onChange({ stage })} none="All stages" options={stages} />
+      <FieldSelect aria-label="Filter by health" value={filters.health} onValueChange={(health) => onChange({ health })} none="Any health" options={health} />
       {onClear && (
         <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter" onClick={onClear}>
           Clear filters

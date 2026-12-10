@@ -6,7 +6,8 @@ export type BadgeType = 'success' | 'warning' | 'danger' | 'muted';
 // Matches staff-portal's own status badges (STATUS_BADGE_CLASS and the
 // BadgeState / BadgeCondition colors in app/components/badge). A plugin has no
 // CSS build, so it may only use classes the host already ships; these are.
-const STATUS_BADGE_CLASS = 'h-4 px-[5px] text-4xs leading-4 font-medium tracking-[0.3px] uppercase';
+// whitespace-nowrap keeps a two-word state ("Needs action") on one line inside the fixed-height badge when the cell wraps.
+const STATUS_BADGE_CLASS = 'h-4 px-[5px] text-4xs leading-4 font-medium tracking-[0.3px] uppercase whitespace-nowrap';
 
 const TONE_CLASS: Record<BadgeType, string> = {
   success:

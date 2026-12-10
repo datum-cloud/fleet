@@ -1,7 +1,8 @@
 import type { Device, ObjectMeta } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch } from './api';
 import { displayLabel, type Named } from './display-names';
-import { projectRef, sameConsumer, type BindingPhase, type CapacityStateView, type MachineReclaim } from './capacity-state';
+import { projectRef, sameConsumer, type BindingPhase, type MachineReclaim } from './capacity-state';
+import { serverBadgeLabel, type ServerStateView } from './server-status';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { ensureReservedOffering, type EnsuredOffering, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
@@ -189,11 +190,12 @@ export interface ActionState {
 }
 
 /**
- * What the Capacity row menu offers. Reserve only a server that is
- * Available; Edit and Release any reserved one, whatever runs on it: the
- * dialog says what happens to a bound Machine. Deleting a server a Machine uses, or one Fleet is
- * still allocating or wiping, is refused with the reason. Capacity
- * registered from inventory is kept, so it offers no deletion.
+ * What the Capacity row menu offers. Reserve only a server Fleet's summary
+ * reads Offered and OK; Edit and Release any reserved one, whatever runs on
+ * it: the dialog says what happens to a bound Machine. Deleting a server a
+ * Machine uses, or one Fleet is still allocating, wiping or working on, is
+ * refused with the reason. Capacity registered from inventory is kept, so it
+ * offers no deletion.
  */
 export interface CapacityActions {
   reserve?: ActionState;
@@ -206,26 +208,43 @@ export interface CapacityActions {
   delete?: ActionState;
 }
 
-// Why a busy server cannot be deleted, in a clause: the menu shows it under the disabled item.
-const BUSY_FOR_DELETE: Partial<Record<CapacityStateView['key'], string>> = { 'in-use': 'A Machine uses it', busy: 'Fleet is working on it', releasing: 'Being wiped' };
+/**
+ * Why a busy server cannot be deleted, in a clause the menu shows under the
+ * disabled item; undefined when it is not busy. The allocations the page read
+ * come first, so a server a Machine holds is never offered Delete when Fleet's
+ * summary is missing; without a current summary nothing shows the server idle,
+ * so Delete waits for one. With one, the summary decides even when the page
+ * could not read allocations, as the projector read them.
+ */
+function busyForDelete(
+  capacity: Pick<MachineCapacity, 'machine' | 'machinePhase' | 'bindingUnknown'>,
+  state: Pick<ServerStateView, 'stage' | 'heldBy' | 'allocationPhase' | 'operation' | 'current'>
+): string | undefined {
+  if (capacity.machine || capacity.machinePhase) return capacity.machinePhase === 'Pending' ? 'Being allocated' : capacity.machinePhase === 'Releasing' ? 'Being wiped' : 'A Machine uses it';
+  if (!state.current) return capacity.bindingUnknown ? 'Allocations could not be read' : 'Its state is not known';
+  if (state.stage === 'InUse') return state.allocationPhase === 'Pending' ? 'Being allocated' : 'A Machine uses it';
+  if (state.stage === 'Releasing') return 'Being wiped';
+  if (state.heldBy === 'Service' || state.operation) return 'Fleet is working on it';
+  return undefined;
+}
 
 export function capacityActions(
   capacity: Pick<MachineCapacity, 'location' | 'deleting' | 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected' | 'machinePhase' | 'machineReservedOnly' | 'reclaimOnRelease'>,
-  state: Pick<CapacityStateView, 'key' | 'label' | 'reason'>
+  state: Pick<ServerStateView, 'stage' | 'stageLabel' | 'health' | 'label' | 'heldBy' | 'allocationPhase' | 'operation' | 'current'>
 ): CapacityActions {
-  // Only the clause that blocks the action: the state's own reason is in its popover.
-  const why = state.label;
+  // Only the clause that blocks the action: the summary's own reason is in its popover.
+  const why = serverBadgeLabel(state);
   const reserved = !!(capacity.reservedFor || capacity.reservedForRef);
   const actions: CapacityActions = reserved
     ? { change: {}, release: {} }
-    : { reserve: state.key === 'available' ? {} : { reason: why } };
+    : { reserve: state.stage === 'Offered' && state.health === 'OK' ? {} : { reason: why } };
   // Setting take-back on an unreserved server makes Fleet take it back from such a Machine at once.
   if (!reserved && !capacity.bindingUnknown && capacity.machine && capacity.machinePhase === 'Active' && capacity.machineReservedOnly && !capacity.reclaimOnRelease) actions.takeBack = {};
   if (!capacity.location && !capacity.deleting) actions.setLocation = {};
   if (!capacity.registrationProtected) {
-    // Busy states block deletion here; Fleet's own lifecycle fences still guard a delete the list could not see coming.
-    const busy = BUSY_FOR_DELETE[state.key];
-    actions.delete = busy ? { reason: state.label === 'Allocating' ? 'Being allocated' : busy } : {};
+    // Busy servers block deletion here; Fleet's own lifecycle fences still guard a delete the list could not see coming.
+    const busy = busyForDelete(capacity, state);
+    actions.delete = busy ? { reason: busy } : {};
   }
   return actions;
 }

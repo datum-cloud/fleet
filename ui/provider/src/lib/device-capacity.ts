@@ -10,21 +10,20 @@ import type { Device } from '../../../shared/fleet-api';
 import { CAPACITY_TONE_BADGE, type BadgeType } from '../components/status-badge';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { type ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from './api';
-import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, capacityState, type CapacityStateContext, type CapacityStateKey, type CapacityStateView } from './capacity-state';
+import { HEALTH_LABEL, STAGE_LABEL, STAGE_ORDER, indexServerStatuses, missingFrom, serverState, summaryForDevice, fetchServerStatuses, useSummaryClock, SERVER_STATUS_QUERY_KEY, type MissingSummary, type ServerHealth, type ServerStage, type ServerStateView, type ServerStatusIndex } from './server-status';
 import { ineligibleReason, isServer } from './capacity-registration';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { useInventoryRead } from './inventory-read';
 import { allocationRecords, withBinding } from './reservation';
 import { inOfferingPool } from './offerings';
-import { discoveryCause } from './device-discovery';
 import { readFailure } from './failure';
 
 export { isServer, readFailure };
 
 const REFETCH_INTERVAL_MS = 10_000;
 
-/** The Servers page's states, plus a server no MachineCapacity names. */
-export type UsageKey = CapacityStateKey | 'not-capacity';
+/** A server's stage from Fleet's summary on the Servers page, Unknown without one, or a server no MachineCapacity names. */
+export type UsageKey = ServerStage | 'unknown' | 'not-capacity';
 
 export interface Usage {
   key: UsageKey;
@@ -34,16 +33,15 @@ export interface Usage {
   reason?: string;
   /** What staff do about it. */
   next?: string;
-  /** The conditions as Fleet wrote them: secondary detail. */
-  raw?: string;
-  /** The shared state, when the server is capacity. */
-  state?: CapacityStateView;
+  /** Fleet's health for the server, when it is capacity. */
+  health?: ServerHealth;
+  /** Fleet's summary, when the server is capacity: the Servers page's own badge. */
+  state?: ServerStateView;
 }
 
-/** A capacity's state on the inventory pages: capacityState(), the Servers page's own wording. */
-export function capacityUsage(capacity: MachineCapacity, context: CapacityStateContext = {}): Usage {
-  const state = capacityState(capacity, context);
-  return { key: state.key, label: state.label, tone: CAPACITY_TONE_BADGE[state.tone], reason: state.reason, next: state.next, raw: state.raw, state };
+/** A capacity's usage on the inventory pages: Fleet's summary, as the Servers page shows it. */
+export function capacityUsage(state: ServerStateView): Usage {
+  return { key: state.stage ?? 'unknown', label: state.stage ? state.stageLabel : state.label, tone: CAPACITY_TONE_BADGE[state.tone], reason: state.reason, next: state.next, health: state.health, state };
 }
 
 /** The badge is short, as it repeats down the Devices list; its popover says it in full, with why. */
@@ -56,12 +54,14 @@ export function notCapacity(steps: RegistrationStep[]): Usage {
     : { ...NOT_CAPACITY, next: 'Register server' };
 }
 
-/** Usage the list filter asks for: every server, one capacity state, or not capacity. */
-export type UsageFilter = 'servers' | UsageKey;
+/** Usage the list filter asks for: every server, a health, a stage, or not capacity. */
+export type UsageFilter = 'servers' | 'needs-action' | 'health-unknown' | UsageKey;
 
 export const USAGE_FILTERS: { value: UsageFilter; label: string }[] = [
   { value: 'servers', label: 'All servers' },
-  ...CAPACITY_STATE_ORDER.map(key => ({ value: key, label: CAPACITY_STATE_LABEL[key] })),
+  { value: 'needs-action', label: HEALTH_LABEL.NeedsAction },
+  { value: 'health-unknown', label: `${HEALTH_LABEL.Unknown} health` },
+  ...STAGE_ORDER.map(key => ({ value: key, label: STAGE_LABEL[key] })),
   { value: 'not-capacity', label: 'No sale record' },
 ];
 
@@ -69,6 +69,8 @@ export function matchesUsage(usage: Usage | undefined, filter: string): boolean 
   if (!filter) return true;
   if (!usage) return false;
   if (filter === 'servers') return true;
+  if (filter === 'needs-action') return usage.health === 'NeedsAction';
+  if (filter === 'health-unknown') return usage.health === 'Unknown';
   return usage.key === filter;
 }
 
@@ -120,6 +122,11 @@ export interface DeviceCapacityRead {
   offerings?: MachineOffering[];
   error?: ApiError | null;
   offeringsError?: ApiError | null;
+  /** Fleet's summaries by Device, and why one is missing when it is. */
+  summaries?: ServerStatusIndex;
+  summariesMissing?: MissingSummary;
+  /** The time summaries are judged against (useSummaryClock). */
+  summariesNow?: number;
   pending: boolean;
   refetch: () => void;
 }
@@ -159,9 +166,13 @@ export function useDeviceCapacity(enabled: boolean): DeviceCapacityRead {
   const capacities = useInventoryCapacities(enabled);
   const readAllocations = useInventoryRead(allocationRecords);
   const readOfferings = useInventoryRead(fetchMachineOfferings);
+  const readSummaries = useInventoryRead(fetchServerStatuses);
   const backed = enabled && !!capacities.data?.some(capacity => capacity.namespace === INVENTORY_NAMESPACE);
   const allocations = useQuery({ queryKey: [PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], queryFn: readAllocations, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
   const offerings = useQuery<MachineOffering[], ApiError>({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], queryFn: readOfferings, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
+  const summaries = useQuery({ queryKey: SERVER_STATUS_QUERY_KEY, queryFn: readSummaries, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
+  const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
+  const now = useSummaryClock();
   const data = capacities.data;
   const bindings = allocations.data;
   const byDevice = useMemo(() => data && capacitiesByDevice(data, bindings), [data, bindings]);
@@ -170,6 +181,9 @@ export function useDeviceCapacity(enabled: boolean): DeviceCapacityRead {
     offerings: offerings.data,
     error: capacities.error,
     offeringsError: offerings.error,
+    summaries: summaryIndex,
+    summariesMissing: missingFrom(summaries),
+    summariesNow: now,
     pending: enabled && capacities.isPending,
     refetch: () => void capacities.refetch(),
   };
@@ -197,7 +211,7 @@ export function sameModelAsServer(device: Device, listed: Device[]): boolean {
 
 const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet qualifies a server and checks its health through its management controller.' };
 
-export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'error' | 'pending'>, listed: Device[] = [], context: CapacityStateContext = {}): DeviceUsage | undefined {
+export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'error' | 'pending' | 'summaries' | 'summariesMissing' | 'summariesNow'>, listed: Device[] = [], context: { projectLabel?: (project: string) => string } = {}): DeviceUsage | undefined {
   const capacities = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name) ?? [] : [];
   // A Device of a server's model without a management controller recorded is a server that cannot be registered yet.
   const noBmc = !isServer(device, capacities.length > 0) && sameModelAsServer(device, listed);
@@ -208,10 +222,10 @@ export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDe
     const steps = noBmc ? [NO_BMC, ...registrationSteps(device, listed)] : registrationSteps(device, listed);
     return { kind: 'none', usage: notCapacity(steps), steps };
   }
+  // Admission allows one capacity per Device; Fleet's summary says when more than one names it.
   const [capacity] = capacities;
-  // Admission allows one capacity per Device; more than one is a record problem, not a state.
-  if (capacities.length > 1) return { kind: 'capacity', capacity, usage: { key: 'unknown', label: CAPACITY_STATE_LABEL.unknown, tone: 'warning', reason: `${capacities.length} MachineCapacities name this Device: ${capacities.map(item => item.name).join(', ')}` } };
-  return { kind: 'capacity', capacity, usage: capacityUsage(capacity, { ...context, discovery: context.discovery ?? discoveryCause(device) }) };
+  const summary = read.summaries && summaryForDevice(read.summaries, device);
+  return { kind: 'capacity', capacity, usage: capacityUsage(serverState(summary, { missing: read.summariesMissing ?? 'pending', projectLabel: context.projectLabel, now: read.summariesNow })) };
 }
 
 /** The usage the list's badge and filter use: undefined for a non-server, or while unread. */

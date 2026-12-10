@@ -1,0 +1,175 @@
+# Server status summary
+
+`ServerStatus` (`fleet.datumapis.com/v1alpha1`) is a read-only summary of one
+physical server. It answers "what stage is this server in, is it OK, what do I
+do next, and who holds it?" from one record, for the staff portal, the CLI and
+agents. It implements decision D4 of the asset-clarity proposal ("its own
+read-only, projector-written kind") and slice 11 of its build list.
+
+Status: **implemented and verified against envtest.** It is not yet verified
+in a live Milo environment. The staff UI's Servers list, Device page and
+Machines views read this summary (slice 12); the browser no longer computes a
+verdict. Staff need `fleet.datumapis.com-server-status-viewer` to see it:
+without it every server reads Unknown and Reserve is unavailable.
+
+## Reading it
+
+```sh
+kubectl get serverstatuses -n default
+kubectl get serverstatuses -n default -o wide              # adds Reserved For and Facility
+kubectl get serverstatuses -n default --field-selector status.stage=Offered
+kubectl get serverstatuses -n default --field-selector status.displayName=srv1.rk01.dfw3
+datumctl get serverstatuses --project <provider-project> -n default
+```
+
+The printer columns are Display Name, Stage, Health, Reason, Next, Held By and
+Computed. `status.displayName`, `status.stage` and `status.health` are
+selectable fields.
+
+Reading a summary needs `fleet.datumapis.com-server-status-viewer`. That role is
+separate from `fleet.datumapis.com-device-operations-viewer` because a summary
+names the customer project that holds the server, which the operations viewer
+deliberately does not show.
+
+## Who writes it
+
+The server status projector (`internal/serverstatus`) is the only writer. It
+runs in the custody loop (`internal/delivery.Loop`) right after the capacity
+projector, so each pass reads the `Prepared`, `Healthy` and `Available`
+conditions that pass just wrote. It uses the capacity projector's identity, so
+an environment binds nothing new: the `fleet.datumapis.com-capacity-projector`
+role now also reads MachineAllocations and writes ServerStatus. No other role
+holds a write verb (pinned by
+`TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets`).
+
+The manager wires it in the Milo modes that run the custody loop (synthetic
+staging and the physical site). The standalone smoke and the multi-plane
+acceptance runs do not run it.
+
+Each pass:
+
+1. Lists Devices, MachineCapacities, DeviceCustodies and MachineAllocations
+   once. A list that fails fails the pass: a summary is never derived from a
+   partial read.
+2. Builds the set of servers: every Device with a BMC endpoint, every Device a
+   MachineCapacity names, and the Device name of a MachineCapacity whose Device
+   does not exist. A switch or PDU with no BMC and no sale record gets no
+   summary.
+3. Derives each summary with `serverstatus.Derive`, a pure function, and
+   writes the ones that changed. An unchanged summary is rewritten only once a
+   minute, to refresh `computedAt`.
+4. Deletes the summaries it wrote (label
+   `app.kubernetes.io/managed-by=fleet-server-status-projector`) for servers
+   that no longer exist.
+
+Nothing reads a ServerStatus to decide anything. The allocator, the coordinator
+and admission keep reading live inputs, so editing a summary cannot make a
+server allocatable.
+
+A reader should treat a summary whose `computedAt` is much older than the
+custody loop's interval (one second by default) as Unknown: the projector has
+stopped.
+
+## Stages
+
+A server is in exactly one of the nine stages. Retirement and customer use win
+over the sale ladder; otherwise the stage is the furthest step the evidence
+proves.
+
+| Stage | When |
+| --- | --- |
+| Planned | The Device has no serial number or system UUID, or a sale record names a Device that does not exist |
+| Received | A Device with a serial number or system UUID exists |
+| Racked | Its reported placement names a rack |
+| Reachable | BMC discovery matched the hardware at the current generation, read it within the discovery age, recorded the key at the current endpoint, and `Authenticated` is True (the key is approved) |
+| Qualified | The sale record's `Prepared` is True: qualification (commissioning) passed under the current approved plan |
+| Offered | For sale, in a Location and `Available` is True. A reserved server is Offered too, with `reservedFor` set |
+| InUse | A live MachineAllocation names the server (Pending or Active), or custody's holder is Allocation |
+| Releasing | The allocation is Releasing or being reclaimed, or custody's holder is Release |
+| Retired | The Device's lifecycle is Decommissioning or Retired, or custody's holder is Retired |
+
+Planned slots without any Device (DeviceClaims nothing fulfils) get no summary
+yet. The Planned slots page lists them.
+
+## Health and reasons
+
+`health` is `OK`, `NeedsAction` or `Unknown`. `reasons` explains it, most
+important first; the first reason's code is stable, so filters and
+InsightPolicies can match it. `summary` is one plain sentence and `next` is the
+step staff take, in the §2 staff words ("Qualify the server", "Put up for
+sale"), which slice 12 will show unchanged on the Server page.
+
+`Derive` ports the reading order of the UI's former `capacityState`, so a
+server read the same as on the Servers page before the page switched to this
+summary: an allocation's phase first, then
+`Prepared`, then `Healthy` (with stale discovery explained from the Device, as
+`discoveryCause` does), then `Available`. The UI's eleven states fold into
+health like this:
+
+| UI state | Health |
+| --- | --- |
+| Not ready, Unhealthy, No Location | NeedsAction |
+| Unknown | Unknown |
+| Available, Reserved, In use, Releasing, Busy, Disabled, Retired | OK, unless a held server's evidence has a problem, which makes it NeedsAction |
+
+The reason codes are the projector's condition reasons where one applies
+(`NotCommissioned`, `CommissioningFailed`, `AllocationDisabled`,
+`CleaningPolicyUnresolved`, …), discovery causes (`BMCUnreachable`,
+`BMCKeyNotApproved`, `BMCKeyChanged`, `DiscoveryStale`, …), and a few the
+summary adds: `NotRegistered` (a reachable server with no sale record),
+`DiscoveryPending`, `NoInventoryRecord`, `CapacityAmbiguous`,
+`AllocationsAmbiguous`, `ReclaimRefused`. `TestReasonCoverage` fails when a code
+in `verdict.go` has no test case, and `TestWordingForEveryProjectorReason`
+fails when the capacity projector writes a reason the summary has no words for.
+
+`TestMatchesTheServersPage` pins the verdict over 10,472 combinations of the
+three conditions (every reason, Unknown and absent), the allocation policy, the
+Location and a reservation. Its golden file was first written from the Servers
+page's own `capacityState`, so the port began by reading every combination as
+the page did; that TypeScript function is gone now that the page reads this
+summary, and the file records that agreement. A change there is a change to
+what staff see: after a deliberate one, run
+`go test ./internal/serverstatus -run TestMatchesTheServersPage -update`. The
+allocation phases and Device-only states are covered case by case in
+`verdict_test.go`.
+
+`TestUIFixtures` derives the staff UI preview's summaries
+(`ui/provider/src/lib/server-status-fixtures/summaries.json`) from the
+preview's records with `Projector.Inputs` and `Derive`, so the preview shows
+what Fleet would write. See "Servers" in
+[staff-inventory-ui.md](staff-inventory-ui.md) for how to regenerate it.
+
+Where the summary differs from what the Servers page showed before it read the summary:
+
+- It reads custody's holder directly instead of parsing the `Available`
+  message, when custody exists.
+- It does not resolve project display labels or organizations: `heldBy` and
+  `reservedFor` carry the project name. The portal resolves labels.
+- It does not yet check that an active offering selects the server's pool;
+  Offered means allocatable now, as the Servers page's Available does.
+
+## Reservations and MachineAssignment
+
+`reservedFor` is read through the `serverstatus.Reservations` interface. Today
+`CapacityReservations` reads `MachineCapacity.spec.reservedFor` and sets
+`reservationSource: MachineCapacity`. When `MachineAssignment` (fleet#313)
+lands, an implementation that lists assignments replaces it and sets
+`reservationSource: MachineAssignment`; `Derive` does not change. The
+assignment's `Assigned` condition then decides whether a reservation shows,
+which needs one more field read in that implementation.
+
+## Platform capabilities
+
+- **Quota**: does not apply. One summary per physical server, written by Fleet.
+- **Insights**: applies, as the next slice. The stable first reason code,
+  `health`, `stage` and `stageSince` are what InsightPolicies match. The rules
+  the proposal says need a joined record now have one, for example
+  `capacity-without-device` (`reasons[0].reason == 'NoInventoryRecord'` or a
+  `NoInventoryRecord` entry) and `server-ready-not-for-sale` (`stage ==
+  'Qualified' && reasons[0].reason == 'AllocationDisabled'` for 7 days since
+  `stageSince`). No InsightPolicy ships in this change.
+- **Telemetry**: applies, later. `fleet_servers{stage,facility}` is a count over
+  summaries; Fleet defines no Prometheus metrics yet.
+- **Activity**: the summary itself is derived state and needs no
+  ActivityPolicy. Stage changes are visible through `stage` and `stageSince`;
+  the actions behind them are audited on the records that changed (slice 10).
