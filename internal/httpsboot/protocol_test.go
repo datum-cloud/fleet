@@ -147,3 +147,67 @@ func encoded(t *testing.T, value any) string {
 	}
 	return string(data)
 }
+
+// The site worker reads a burn-in window from the evidence port and decides
+// the operation from it, and during a rollout it reads from an endpoint one
+// build older or newer than itself. This pins the shape of that answer at
+// each step of a burn-in, so a field that is renamed, dropped or changes its
+// type fails here.
+func TestTheEvidencePortServesABurnInWindowAsBefore(t *testing.T) {
+	var sections []protocoltest.Section
+	for _, run := range []struct {
+		name  string
+		steps []string
+	}{
+		{"a burn-in that passes", []string{"started", "running", "passed"}},
+		{"a burn-in that finds a fault", []string{"started", "running", "faulted"}},
+		{"a burn-in that refuses to run", []string{"started", "refused"}},
+	} {
+		f := newBurnInFixture(t)
+		request := f.defaultBurnIn()
+		key := WindowKey(request.Operation)
+		section := protocoltest.Section{Name: run.name}
+		read := func(after string) {
+			got := call(f.evidence, http.MethodGet, EvidenceWindowPath(key), workerSource, nil, true)
+			if got.code != http.StatusOK || got.header.Get("Content-Type") != "application/json" {
+				t.Fatalf("%s, %s: the window was not served: %d %s", run.name, after, got.code, got.body)
+			}
+			section.Lines = append(section.Lines, "GET /evidence/v1/windows/{key} "+after, "  -> 200 application/json "+protocoltest.Shape(t, []byte(got.body)))
+		}
+		sent := func(what string, got response, want int) {
+			if got.code != want {
+				t.Fatalf("%s, %s: %d %s", run.name, what, got.code, got.body)
+			}
+		}
+		sent("open", f.open(request), http.StatusOK)
+		read("after the open")
+		f.pin(request, installSource)
+		capability := f.capability(installSource, request.MACs[0])
+		sent("config", call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false), http.StatusOK)
+		read("after the image fetched its config")
+		for _, step := range run.steps {
+			switch step {
+			case "started":
+				sent(step, f.post(capability, installSource, `{"state":"started"}`), http.StatusNoContent)
+				read("after the image started")
+			case "running":
+				sent(step, f.post(capability, installSource, `{"state":"running"}`), http.StatusNoContent)
+				read("after the workload began")
+			case "refused":
+				sent(step, f.post(capability, installSource, `{"state":"failed","code":"cpu-affinity"}`), http.StatusNoContent)
+				read("after the image refused to run")
+			case "passed", "faulted":
+				// A verdict is taken once the workload ran its duration.
+				f.clock.Advance(time.Duration(request.BurnIn.DurationSeconds) * time.Second)
+				report := passed(request.Operation)
+				if step == "faulted" {
+					report.Result, report.Code = BurnInFailed, "memory-mismatch"
+				}
+				sent(step, f.verdict(key, installSource, report), http.StatusOK)
+				read("after the verdict")
+			}
+		}
+		sections = append(sections, section)
+	}
+	protocoltest.Compare(t, filepath.Join("testdata", "burnin_status.golden"), protocoltest.Format(sections))
+}
