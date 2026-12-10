@@ -336,6 +336,23 @@ func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertif
 	if err != nil {
 		return nil, err
 	}
+	members, err := bootCertificateMembers(api, sys)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BootCertificate, 0, len(members))
+	for _, member := range members {
+		out = append(out, member.BootCertificate)
+	}
+	return out, nil
+}
+
+type bootCertificateMember struct {
+	BootCertificate
+	path string
+}
+
+func bootCertificateMembers(api *gofish.APIClient, sys System) ([]bootCertificateMember, error) {
 	settings, err := readBoot(api, sys)
 	if err != nil {
 		return nil, err
@@ -352,7 +369,7 @@ func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertif
 	case more:
 		return nil, errors.New("redfish: boot certificate collection exceeds its bound")
 	}
-	var out []BootCertificate
+	var out []bootCertificateMember
 	for _, path := range paths {
 		var doc struct {
 			ID     string `json:"Id"`
@@ -362,10 +379,34 @@ func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertif
 			return nil, err
 		}
 		if fingerprint, err := BootCertificateSHA256(doc.String); err == nil {
-			out = append(out, BootCertificate{ID: clipID(doc.ID), SHA256: fingerprint})
+			out = append(out, bootCertificateMember{BootCertificate: BootCertificate{ID: clipID(doc.ID), SHA256: fingerprint}, path: path})
 		}
 	}
 	return out, nil
+}
+
+func (c *Client) RemoveBootCertificate(ctx context.Context, sys System, fingerprint string) (removed int, err error) {
+	unsent := func(err error) error { return fmt.Errorf("%w: %w", ErrNotSent, err) }
+	api, err := c.connect(ctx)
+	if err != nil {
+		return 0, unsent(err)
+	}
+	members, err := bootCertificateMembers(api, sys)
+	if err != nil {
+		return 0, unsent(err)
+	}
+	for _, member := range members {
+		if member.SHA256 != fingerprint {
+			continue
+		}
+		resp, err := api.Delete(member.path)
+		schemas.DeferredCleanupHTTPResponse(resp)
+		if err := classify(err); err != nil {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 // BootCertificateSHA256 is the hex SHA-256 of the DER encoding of a body

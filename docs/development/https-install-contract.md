@@ -637,6 +637,20 @@ The smallest safe option was taken each time.
     leaves about 20 minutes of the 60-minute deadline for the write and
     the first boot. The table is in
     [installer failure codes](../operations/https-install.md#installer-failure-codes).
+22. **Fleet's boot root leaves the firmware with the install.** Once the
+    restore shows the boot override and URI cleared, the worker deletes every
+    `Boot.Certificates` member whose fingerprint is the boot root's and reads
+    the collection until it no longer lists one, before the disk power on.
+    It removes the root whoever enrolled it: the firmware needs it only for
+    the HTTPS boot the restore just ended, and the next install or burn-in
+    enrolls it again. A failure removes the root only when its own
+    enrollment was read back and the window is shown closed, so a root a
+    person enrolled survives a failed install. A removal the BMC refuses or
+    that never reads back does not fail a verified install: the `Succeeded`
+    message says the root could not be shown removed. The evidence's step
+    list is unchanged, because custody takes at most 10 steps and an install
+    that prepared the server already records 10; the journal keeps the
+    removal as `install-remove-root`.
 
 ## Existing site workers
 

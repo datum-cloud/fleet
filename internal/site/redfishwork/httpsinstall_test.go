@@ -781,8 +781,14 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	if len(evidence.Steps) > 8 || strings.Contains(string(result.Evidence), "token") {
 		t.Fatalf("evidence %s", result.Evidence)
 	}
-	if journal := r.journal(t); !slices.Equal(journal, HTTPSInstallSteps) || len(journal) > 8 {
+	if journal := r.journal(t); !slices.Equal(journal, HTTPSInstallSteps) || len(journal) > 9 {
 		t.Fatalf("journal %v", journal)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	enrolled, removedWith := r.bmc.certificate, slices.Clone(r.bmc.removedWith)
+	r.bmc.diagBMC.mu.Unlock()
+	if enrolled || !slices.Equal(removedWith, []string{`Disabled "" Off`}) || result.Message != "" {
+		t.Fatalf("root enrolled %v, removed while %v, message %q", enrolled, removedWith, result.Message)
 	}
 	patches, resets := r.bootRequests()
 	if len(patches) != 2 || !slices.Equal(resets, []string{"On", "On"}) {
@@ -2313,6 +2319,12 @@ func TestHTTPSInstallPreparesTheServerItself(t *testing.T) {
 			if again, _ := r.run(t); again.Phase != ops.PhaseSucceeded || len(r.enrollments()) != test.posts {
 				t.Fatal("a rerun changed the result or enrolled again")
 			}
+			r.bmc.diagBMC.mu.Lock()
+			enrolled, removals := r.bmc.certificate, r.bmc.removals
+			r.bmc.diagBMC.mu.Unlock()
+			if enrolled || removals != 1 {
+				t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
+			}
 		})
 	}
 }
@@ -2321,11 +2333,11 @@ func TestHTTPSInstallPreparesTheServerItself(t *testing.T) {
 // running server with no boot root that fails. A window the endpoint refuses
 // fails it before the first write: the BMC takes no enrollment and no reset,
 // and the server keeps running. A failure after the worker enrolled the root
-// and powered the server off closes the window and sends no reset: the
-// server stays off, the root stays enrolled, and the message says the worker
-// did both.
+// and powered the server off closes the window, removes the root it
+// enrolled and sends no reset: the server stays off, and the message says
+// the worker powered it off.
 func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
-	const did = "the worker powered the server off and enrolled the boot root before failing, and that is not undone"
+	const did = "the worker powered the server off before failing, and that is not undone"
 	for _, scenario := range []string{"window-refused", "arm-rejected", "installer-failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newInstallRun(t)
@@ -2359,8 +2371,11 @@ func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
 			r.bmc.diagBMC.mu.Lock()
 			enrolled := r.bmc.certificate
 			r.bmc.diagBMC.mu.Unlock()
-			if enrolled != (posts == 1) || len(r.enrollments()) != posts {
-				t.Fatalf("root enrolled %v after %d POSTs, want %d", enrolled, len(r.enrollments()), posts)
+			if enrolled || len(r.enrollments()) != posts || r.bmc.removals != posts {
+				t.Fatalf("root enrolled %v after %d POSTs and %d DELETEs, want %d of each", enrolled, len(r.enrollments()), r.bmc.removals, posts)
+			}
+			if strings.Contains(result.Message, "enrolled the boot root") {
+				t.Fatalf("the message names an enrollment that was undone: %q", result.Message)
 			}
 			if status, found := r.endpoint.window(r.bmc.key); found && !status.Closed {
 				t.Fatal("the failed install left its window open")
@@ -2851,5 +2866,60 @@ func TestHTTPSInstallCertificateReadBounds(t *testing.T) {
 				t.Fatalf("%d window opens, %d PATCHes, resets %v", opens, len(patches), resets)
 			}
 		})
+	}
+}
+
+func TestHTTPSInstallNotesARootItCouldNotRemove(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.rejectRemove = http.StatusMethodNotAllowed
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.FirstBoot == nil {
+		t.Fatalf("%+v", result)
+	}
+	if !strings.Contains(result.Message, "boot root could not be shown removed") {
+		t.Fatalf("message %q", result.Message)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	enrolled, removals := r.bmc.certificate, r.bmc.removals
+	r.bmc.diagBMC.mu.Unlock()
+	if !enrolled || removals != 1 {
+		t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
+	}
+	entries, err := r.runner.Store.Journal(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if journal := r.journal(t); !slices.Equal(journal, HTTPSInstallSteps) || slices.ContainsFunc(entries, func(e site.Entry) bool { return e.Step == stepInstallRemoveRoot && e.State == site.StepDone }) {
+		t.Fatalf("journal %v", journal)
+	}
+}
+
+func TestHTTPSInstallFailureKeepsARootItFoundEnrolled(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.rejectArm = true
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed {
+		t.Fatalf("%+v", result)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	enrolled, removals := r.bmc.certificate, r.bmc.removals
+	r.bmc.diagBMC.mu.Unlock()
+	if !enrolled || removals != 0 || slices.Contains(r.journal(t), stepInstallRemoveRoot) {
+		t.Fatalf("root enrolled %v after %d DELETEs, journal %v", enrolled, removals, r.journal(t))
+	}
+}
+
+func TestHTTPSInstallFailureKeepsARootItCouldNotRemove(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.certificate, r.bmc.rejectArm, r.bmc.rejectRemove = false, true, http.StatusMethodNotAllowed
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the worker enrolled the boot root before failing, and that is not undone") {
+		t.Fatalf("%+v", result)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	enrolled, removals := r.bmc.certificate, r.bmc.removals
+	r.bmc.diagBMC.mu.Unlock()
+	if !enrolled || removals != 1 {
+		t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
 	}
 }

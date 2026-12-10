@@ -89,7 +89,7 @@ type HTTPSInstall struct {
 
 var _ site.Kind = HTTPSInstall{}
 
-// The install's journaled steps, in order. There are never more than ten:
+// The install's journaled steps, in order. There are never more than eleven:
 // the enrollment and the power off are journaled only when the worker has to
 // do them. The window opens before either, so everything that can refuse the
 // install has refused before the server is changed.
@@ -101,6 +101,7 @@ const (
 	stepInstallArm        = "install-arm"
 	stepInstallPowerOn    = "install-power-on"
 	stepInstallRestore    = "install-restore"
+	stepInstallRemoveRoot = "install-remove-root"
 	stepDiskPowerOn       = "disk-power-on"
 	stepConfirmDiskBoot   = "confirm-disk-boot"
 	stepReportVerified    = "install-report-verified"
@@ -133,6 +134,7 @@ type bootFlow struct {
 	// powerReturn is the power off that returns a server to the Off it was
 	// found in when its boot fetched nothing. Empty, the flow has none.
 	powerReturn string
+	removeRoot  string
 	// noun names the run in a message, and purpose what staff asked for.
 	noun, purpose string
 }
@@ -140,7 +142,7 @@ type bootFlow struct {
 var installFlow = bootFlow{record: stepInstallRecord, window: stepInstallWindow, enrollRoot: stepInstallEnrollRoot, powerOff: stepInstallPowerOff,
 	arm: stepInstallArm, powerOn: stepInstallPowerOn, restore: stepInstallRestore, close: stepInstallClose,
 	windowRecord: installWindowRecord, enrollRecord: installEnrollRecord, firmware: firmwareStepsOf("install"), powerReturn: stepInstallPowerReturn,
-	noun: "install", purpose: "an HTTPS installation"}
+	removeRoot: stepInstallRemoveRoot, noun: "install", purpose: "an HTTPS installation"}
 
 // as is the flow the worker runs: the install's, unless another kind
 // borrowed the worker's boot steps.
@@ -152,7 +154,7 @@ func (k HTTPSInstall) as() bootFlow {
 }
 
 // HTTPSInstallSteps are the steps every install journals.
-var HTTPSInstallSteps = []string{stepInstallRecord, stepInstallWindow, stepInstallArm, stepInstallPowerOn, stepInstallRestore, stepDiskPowerOn, stepReportVerified, stepInstallClose}
+var HTTPSInstallSteps = []string{stepInstallRecord, stepInstallWindow, stepInstallArm, stepInstallPowerOn, stepInstallRestore, stepInstallRemoveRoot, stepDiskPowerOn, stepReportVerified, stepInstallClose}
 
 // HTTPSInstallPrepareSteps are the steps an install journals, between the
 // window and the arm, only when it changes the server to make it ready: the
@@ -163,7 +165,7 @@ var HTTPSInstallPrepareSteps = []string{stepInstallEnrollRoot, stepInstallPowerO
 // installEvidenceSteps are the steps a success records as evidence, with
 // the prepare steps it journaled after the window. The evidence adds one
 // more, naming the boot order the restore left.
-var installEvidenceSteps = HTTPSInstallSteps[1:]
+var installEvidenceSteps = []string{stepInstallWindow, stepInstallArm, stepInstallPowerOn, stepInstallRestore, stepDiskPowerOn, stepReportVerified, stepInstallClose}
 
 // enrollObserve bounds how long an accepted enrollment is read back before
 // it counts as not shown. Some BMCs list a new certificate a moment late.
@@ -571,7 +573,8 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		// Every failure after the window was requested, or after an earlier
 		// process's window was found, undoes: it closes the window and
 		// clears a boot override that is still this install's. It never
-		// changes power, and it leaves an enrolled root enrolled.
+		// changes power. Once the window is shown closed it removes a root
+		// this install enrolled.
 		if _, requested, _ := journalEntry(work, stepInstallWindow); !windowRefused && (requested || adopted) {
 			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
@@ -613,8 +616,8 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		return nil, &site.Cause{Message: "the allocation install window was opened without disk boot confirmation"}
 	}
 	// The server is made ready inside the open window. A failure here
-	// closes the window and changes nothing back: an enrolled root stays
-	// enrolled and a server powered off stays off.
+	// closes the window and removes a root it enrolled; a server powered
+	// off stays off.
 	if !closed && !armed {
 		if err := k.ready(ctx, work, &unsent.root); err != nil {
 			return nil, err
@@ -665,10 +668,24 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// The enrollment's record has served the evidence. It holds no secret,
 	// so one a failed delete leaves behind is harmless.
 	_ = work.Store().DeleteRecord(work.Device, installEnrollRecord, work.Key())
-	if note := k.firmwareNote(work); note != "" {
-		return site.Noted{Evidence: evidence, Message: note}, nil
+	var notes []string
+	for _, note := range []string{k.firmwareNote(work), k.rootNote(work)} {
+		if note != "" {
+			notes = append(notes, note)
+		}
+	}
+	if len(notes) > 0 {
+		return site.Noted{Evidence: evidence, Message: strings.Join(notes, ". ")}, nil
 	}
 	return evidence, nil
+}
+
+func (k HTTPSInstall) rootNote(work *site.Work) string {
+	name := k.as().removeRoot
+	if _, begun, err := journalEntry(work, name); name == "" || err != nil || !begun || work.Journaled(name) {
+		return ""
+	}
+	return "Fleet's boot root could not be shown removed from the server's Boot.Certificates after the " + k.as().noun + "; remove it by hand"
 }
 
 // serverChanges says what the worker did to the server before the arm, for
@@ -689,7 +706,7 @@ func (k HTTPSInstall) serverChanges(work *site.Work, unsent unsentWrites) string
 		}
 	}
 	note(flow.powerOff, "powered the server off")
-	if !unsent.root {
+	if !unsent.root && (flow.removeRoot == "" || !work.Journaled(flow.removeRoot)) {
 		note(flow.enrollRoot, "enrolled the boot root")
 	}
 	did = append(did, k.firmwareChanges(work, unsent)...)
@@ -1037,7 +1054,8 @@ type enrollPayload struct {
 // not there, with one POST, and requires a read of the collection to show it
 // within the enrollment's bound before the install goes on. It deletes and
 // replaces nothing. A resumed worker observes the collection instead of
-// posting again. The enrollment outlives the install, whatever its outcome.
+// posting again. The install removes the root again once the server no longer
+// boots from the endpoint.
 func (k HTTPSInstall) enrollRoot(ctx context.Context, work *site.Work, rootUnsent *bool) error {
 	connection, flow := conn(work), k.as()
 	if _, begun, err := journalEntry(work, flow.enrollRoot); err != nil {
@@ -1385,6 +1403,9 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	restored, err := k.restore(ctx, work, plan, record)
 	if err != nil {
 		return unproven("the boot settings restore is unverified", err)
+	}
+	if err := k.removeRoot(ctx, work); err != nil && ctx.Err() != nil {
+		return err
 	}
 	installerBootstrap, err := k.verifiedBootstrap(ctx, work, plan, window)
 	if err != nil {
@@ -1993,7 +2014,8 @@ func (k HTTPSInstall) adoptedCloseStep(work *site.Work, plan installPlan) site.S
 // override that is still this install's. adopted says the window is one an
 // earlier site process opened. It never changes power and never writes over
 // settings someone else changed; Run returns the power of a server the
-// install powered on and nothing fetched from, after undo. It returns cause,
+// install powered on and nothing fetched from, after undo. Once the window is
+// shown closed it removes a boot root this run enrolled. It returns cause,
 // saying so when the override or the window could not be shown cleared and
 // closed.
 func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot, adopted bool, cause error) error {
@@ -2009,8 +2031,46 @@ func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPla
 	}
 	if work.Step(ctx, closing) == nil {
 		_ = work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key())
+		if !adopted && work.Journaled(k.as().enrollRoot) {
+			_ = k.removeRoot(ctx, work)
+		}
 	} else {
 		unproven = append(unproven, "the install window could not be shown closed")
 	}
 	return appendCause(ctx, cause, strings.Join(unproven, ", and "))
+}
+
+var errRootStillListed = errors.New("the boot root is still listed in Boot.Certificates")
+
+func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
+	name := k.as().removeRoot
+	if name == "" {
+		return nil
+	}
+	if _, begun, err := journalEntry(work, name); err != nil {
+		return err
+	} else if !begun {
+		if enrolled, err := k.rootEnrolled(ctx, work); err == nil && !enrolled {
+			return nil
+		}
+	}
+	connection := conn(work)
+	return work.Step(ctx, site.Step{Name: name, Payload: enrollPayload{RootSHA256: k.RootSHA256}, Idempotent: true,
+		Send: func(ctx context.Context) error {
+			if _, err := connection.BMC.RemoveBootCertificate(ctx, connection.System, k.RootSHA256); err != nil {
+				return err
+			}
+			for end := k.now().Add(k.enrollWait()); ; {
+				enrolled, err := k.rootEnrolled(ctx, work)
+				switch {
+				case err == nil && !enrolled:
+					return nil
+				case !k.now().Before(end):
+					return errors.Join(errRootStillListed, err)
+				}
+				if err := sleep(ctx, k.poll()); err != nil {
+					return err
+				}
+			}
+		}})
 }

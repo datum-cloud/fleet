@@ -74,7 +74,7 @@ def effects(certificates, kinds):
 
 
 PREPARED = steps.PREPARE_STEPS + ['install-power-on']
-AMI = ['refused:owner-guid-missing', 'added:owner-guid']
+AMI = steps.ROOT_EFFECTS
 check('a prepared install passes', steps.prepare_problems(PREPARED, effects(AMI, ['ForceOff', 'On', 'On'])) == [])
 for name, evidence, certificates, kinds in (
         ('evidence without the enrollment', PREPARED[:1] + PREPARED[2:], AMI, ['ForceOff', 'On', 'On']),
@@ -83,6 +83,7 @@ for name, evidence, certificates, kinds in (
         ('evidence that does not name the owner GUID', [PREPARED[0], 'install-enroll-root'] + PREPARED[2:], AMI, ['ForceOff', 'On', 'On']),
         ('no enrollment', PREPARED, [], ['ForceOff', 'On', 'On']),
         ('an enrollment without the owner GUID retry', PREPARED, ['added'], ['ForceOff', 'On', 'On']),
+        ('a root left enrolled', PREPARED, AMI[:2], ['ForceOff', 'On', 'On']),
         ('a second retry', PREPARED, AMI[:1] + AMI, ['ForceOff', 'On', 'On']),
         ('no power-off', PREPARED, AMI, ['On', 'On']),
         ('a power-off after power-on', PREPARED, AMI, ['On', 'ForceOff', 'On']),
