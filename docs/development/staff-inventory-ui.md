@@ -1174,7 +1174,7 @@ and is left for later. Non-server Devices keep the Device page.
   capacity, draw from telemetry), the component picture and table, the Device
   page's Hardware & management content, placement (the Device page's Location
   facts), recorded firmware and Sensors "Not reported". Operations is the Device
-  page's power history. History is a placeholder until slice P5.
+  page's power history. History is the server's timeline (slice P5, below).
 - **Words.** Every Server page word is in `SERVER_PAGE` and `HOLDER_WORDS` in
   `ui/shared/wording.ts`.
 
@@ -1186,6 +1186,12 @@ screenshot list captures `server-detail`, `server-page-healthy`,
 `server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
 and `server-page-more`.
 
+- **History (slice P5).** The Server page's History tab tells the server's
+  changes and operations as Fleet's ActivityPolicy sentences (actor, reason,
+  bulk request) and its notes (AssetNote, D18 with D10 A) in one timeline; see
+  `ui/provider/README.md`. A request's entries are read from two 30-day
+  windows, up to 2,000. It replaces the History placeholder this page
+  carried since slice 6.
 - **Operations (slice P4).** A Server page's Running now tile shows the
   Device's running operation as its custody names it, read through
   `operationView` (`lib/operations.ts`), the same reading as the Servers

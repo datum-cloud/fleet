@@ -270,6 +270,32 @@ Machine reads **In use**; API phase names stay in popovers.
   attention leaves those servers out of the queue with one note under it.
   A server's rack and unit are its reported ones, else its installation
   plan's, as the rack elevation draws it.
+- **History** (slice P5). The Server page's History tab is one timeline of the
+  server's changes, operations and notes, newest first, grouped by day.
+  Changes and operations are the sentences Fleet's ActivityPolicies make
+  (`docs/development/activity-policies.md`), read with one ActivityQuery in
+  the provider project using the filter that doc gives for a server. Milo
+  answers at most 30 days per query, so the tab reads a 30-day window at a
+  time, in pages of 50, and Load older steps back a window, to 90 days; the
+  windows are fixed when the tab first reads, so pages neither gap nor
+  overlap. Cable changes are not listed yet. Each entry shows the policy's
+  sentence with the server's display name, the actor (a person by username,
+  Fleet's controllers as Fleet, importers and service accounts by their own
+  name and never under People), the reason the writer gave, and "Part of
+  request r-..." when a bulk request (P3) wrote it, which opens the writes
+  made under that request across servers, read from the 30-day window that
+  holds the entry and the one before it, up to 2,000 entries, and says so when
+  it stops at that cap (Fleet's outcomes stay on each server's History). Chips
+  filter by Changes, Operations and Notes, and by People or Fleet. Notes (D18,
+  D10 A) are AssetNotes with a kind, text and an optional https link; the API
+  sets the author. The note path is proposed: it is written against the shape
+  D10 A describes and is not yet checked against the AssetNote kind, which is
+  in its own draft PR; only the fixtures exercise it. The tab asks the API's
+  discovery whether it serves `assetnotes` with list and create, and shows
+  only notes on this Device's group, name and UID; until discovery lists it
+  (and on a 404), the composer is hidden and the tab says notes are coming.
+  `ServerHistory` in `components/server-history.tsx` is where the host's
+  `<ActivityTimeline>` goes when slice 22 lands.
 - **Long-running operations** (slice P4). Servers has an **Operations** tab
   (third, after Overview and All servers, its tab counting those running):
   every power operation, qualification (`DeviceCommissioning`), wipe

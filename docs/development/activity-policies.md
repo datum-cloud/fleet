@@ -9,9 +9,13 @@ of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 2,142 sentence tests that cover every rule. No Milo
-applies the policies yet, and until Milo records request and response bodies
-for Fleet's API groups, only the shorter sentences below appear. See
+every policy and runs 2,142 sentence tests that cover every rule. Staging
+Milo answers ActivityQuery with Fleet's sentences in full (read 2026-12-10:
+install runs, wipes, power operations, allocations and sale changes of a
+staging server, with their actions and actors), so it applies the policies
+and records bodies for these kinds. Elsewhere, until Milo records request and
+response bodies for Fleet's API groups, only the shorter sentences below
+appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
 
 ## What a change reads like
@@ -109,11 +113,19 @@ server's changes, operations, allocations and sale changes:
   || (spec.resource.kind == 'MachineCapacity' && spec.resource.name == 'device-<device uid>')
 ```
 
-A Cable names Devices only by name, so its sentences carry no Device UID. The
-History tab finds a server's cable changes by listing the Cables that name the
-Device and filtering on their names.
+A Cable names Devices only by name, so its sentences carry no Device UID. A
+server's cable changes are found by listing the Cables that name the Device
+and filtering on their names; the History tab (slice P5) does not do this
+yet, so it lists no cable changes.
 
 ## What has to happen before they run
+
+Staging is past steps 1 and 2: an ActivityQuery in the `datum-cloud` project
+on 2026-12-10 (`spec.filter` as in the section above, for a staging server)
+returned full sentences with actions, actors and allocations. Fleet's
+controllers came back as actor type `system` with changeSource `system`, and
+staff as type `user` with changeSource `human`. Production is not past steps
+1 and 2, and step 3 is open everywhere.
 
 1. **Milo must record Fleet's request and response bodies.** Production Milo's
    audit policy logs `fleet.datumapis.com`, `metal.datumapis.com` and

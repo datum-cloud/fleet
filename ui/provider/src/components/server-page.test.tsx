@@ -147,11 +147,11 @@ describe('Server page: Put up for sale / Take off sale', () => {
 });
 
 describe('Server page: tabs', () => {
-  it('has Overview, Hardware & cabling, Operations and History, with History a placeholder', () => {
+  it("has Overview, Hardware & cabling, Operations and History, with History the server's timeline", () => {
     show(HEALTHY, { tab: 'history' });
     const tabs = within(screen.getByRole('tablist', { name: /details$/ }));
     expect(tabs.getAllByRole('tab').map(tab => tab.textContent?.replace(/\s*\d+$/, ''))).toEqual([W.tabs.overview, W.tabs.hardware, W.tabs.operations, W.tabs.history]);
-    expect(screen.getByTestId('fleet-plugin-server-history')).toHaveTextContent(W.history.placeholder);
+    expect(within(screen.getByTestId('fleet-plugin-server-history')).getByRole('region', { name: /^History/ })).toBeInTheDocument();
   });
 
   it('lists uplinks from Cable records, naming the switch port, and an uncabled port as Not recorded', () => {
