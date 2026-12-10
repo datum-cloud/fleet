@@ -1,0 +1,36 @@
+# The endpoint's identity and its access, limited to its own namespace: its
+# windows and their status. It reaches no Secret. The Secret that will hold
+# one window's plaintext values, and the namespace it lives in, arrive with
+# the store.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fleet-boot-https
+  namespace: fleet-boot-https
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fleet-boot-https-windows
+  namespace: fleet-boot-https
+rules:
+  - apiGroups: [boot.fleet.datumapis.com]
+    resources: [bootwindows]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [boot.fleet.datumapis.com]
+    resources: [bootwindows/status]
+    verbs: [update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fleet-boot-https-windows
+  namespace: fleet-boot-https
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fleet-boot-https-windows
+subjects:
+  - kind: ServiceAccount
+    name: fleet-boot-https
+    namespace: fleet-boot-https

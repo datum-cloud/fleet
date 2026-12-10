@@ -150,6 +150,14 @@ stopping endpoint serves its open install and burn-in windows until they
 end, for at most 30 minutes. See
 [redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint).
 
+`config/components/boot-windows` is a Kustomize component for the same
+cluster. It holds the `BootWindow` CRD, the `fleet-boot-https` ServiceAccount,
+a Role and RoleBinding in the `fleet-boot-https` namespace, and an admission
+policy that lets only that ServiceAccount's username create or update a
+window. No root includes it and the endpoint does not use it yet: the
+Deployment is unchanged and still mounts no token. See
+[boot windows in the API](../docs/operations/https-install.md#boot-windows-in-the-api).
+
 Every published bundle names a boot image its own publish run built, and
 its site image carries that image's digests. The boot image trusts one boot
 CA and calls one boot address, chosen by what published the bundle: a push
