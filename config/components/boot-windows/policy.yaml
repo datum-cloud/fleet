@@ -1,5 +1,10 @@
-# The endpoint is the only writer of a window and of its status. The policy
-# matches the caller by username. It does not cover DELETE, which RBAC
+# The endpoint is the only writer of a window and of its status, in whatever
+# namespace: RBAC limits the endpoint to the window namespace. The policy
+# matches the caller by username. After its create a window changes only
+# through its status, for every caller, the endpoint included: the store
+# reads the order two windows were created in from their resourceVersions,
+# and a window that has no status must still have the one its create
+# returned. The policy does not cover DELETE, which RBAC
 # governs: garbage collection and namespace cleanup delete windows under
 # their own identities. It also lets any caller RBAC allows update a window
 # that is already being deleted when the update leaves its spec, status,
@@ -32,6 +37,10 @@ spec:
         request.userInfo.username == 'system:serviceaccount:fleet-boot-https:fleet-boot-https'
       reason: Forbidden
       message: Only the boot endpoint may write a BootWindow.
+    - expression: >-
+        request.operation != 'UPDATE' || (has(request.subResource) && request.subResource == 'status')
+      reason: Forbidden
+      message: A BootWindow changes only through its status.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

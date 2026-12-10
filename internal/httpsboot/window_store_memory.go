@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // memoryWindows is the WindowStore of one process: the windows live in its
@@ -56,6 +57,16 @@ func (m *memoryWindows) List(_ context.Context, selector WindowSelector) ([]Wind
 	return found, nil
 }
 
+// Fresh is Get: the process's memory is the state the windows are kept in.
+func (m *memoryWindows) Fresh(ctx context.Context, key string, _ time.Time) (Window, error) {
+	return m.Get(ctx, key)
+}
+
+// FreshList is List, as Fresh is Get.
+func (m *memoryWindows) FreshList(ctx context.Context, selector WindowSelector, _ time.Time) ([]Window, error) {
+	return m.List(ctx, selector)
+}
+
 func (m *memoryWindows) Secrets(_ context.Context, key string) (WindowSecrets, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -103,18 +114,20 @@ func (m *memoryWindows) Update(_ context.Context, window Window) (Window, error)
 	return m.keep(kept, window), nil
 }
 
-func (m *memoryWindows) DropSecrets(_ context.Context, key string, parts SecretParts) error {
+func (m *memoryWindows) DropSecrets(_ context.Context, key, bootSHA256 string, parts SecretParts) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if kept := m.windows[key]; kept != nil {
+	if kept := m.windows[key]; kept != nil && kept.window.BootSHA256 == bootSHA256 {
 		kept.secrets = kept.secrets.Without(parts)
 	}
 	return nil
 }
 
-func (m *memoryWindows) Delete(_ context.Context, key string) error {
+func (m *memoryWindows) Delete(_ context.Context, key, bootSHA256 string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.windows, key)
+	if kept := m.windows[key]; kept != nil && kept.window.BootSHA256 == bootSHA256 {
+		delete(m.windows, key)
+	}
 	return nil
 }

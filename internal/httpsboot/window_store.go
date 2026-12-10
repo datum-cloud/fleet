@@ -27,6 +27,19 @@ var (
 	// the snapshot it was given was read. The caller reads the window again
 	// and decides again.
 	ErrStoreConflict = errors.New("httpsboot: the window changed since it was read")
+	// ErrStoreNotSynced means the store has not loaded its state yet, so it
+	// can say nothing about any window. A caller must not read it as a
+	// window that is gone.
+	ErrStoreNotSynced = errors.New("httpsboot: the window store has not loaded its state")
+	// ErrStoreUnsettled means the window is kept but the store cannot hand
+	// out or change what it asked for yet: its open has not finished, or its
+	// plaintext is not where a finished open leaves it. It is not a window
+	// that is gone, and not one whose plaintext was dropped. The caller
+	// answers that it cannot answer, and the request is tried again.
+	ErrStoreUnsettled = errors.New("httpsboot: the window's open has not finished")
+	// ErrStoreBusy means a change kept losing to other writers and was given
+	// up. Nothing was written.
+	ErrStoreBusy = errors.New("httpsboot: the window kept changing")
 )
 
 // Window is one window's record as a store keeps it: an immutable snapshot.
@@ -45,8 +58,12 @@ type Window struct {
 	Operation string
 	Fence     int64
 	// Kind is WindowKindInstall or WindowKindBurnIn.
-	Kind          string
-	MACs          []string
+	Kind string
+	MACs []string
+	// ImageDigest is sha256:<hex> of the boot image the window was opened
+	// for: the installer's for an install window and the burn-in image's for
+	// a burn-in window.
+	ImageDigest   string
 	FetchExpires  time.Time
 	ReportExpires time.Time
 	// Request is the SHA-256 of the canonical open request, which a repeat
@@ -122,13 +139,42 @@ type Admission struct {
 // open, what is final and who may reach it, is decided by the caller from a
 // snapshot and written back with Update, which refuses a stale snapshot. A
 // store is safe for concurrent use, by several processes if it is shared.
+//
+// A store may keep times to the whole second. A snapshot's expiries are then
+// rounded up, so they can be up to a second later than the ones the store
+// was given and are never earlier, and its other times can be up to a second
+// earlier. A store that has not loaded its state answers every call with
+// ErrStoreNotSynced.
+//
+// A store shared by several processes may hold a window whose open another
+// process has not finished. Get and List return it, so it holds its key, and
+// Secrets and Update answer ErrStoreUnsettled for it.
+//
+// A store shared by several processes may also answer Get and List from a
+// copy of its own, which can be behind what another process wrote. A window
+// it returns may then be in an older state: not yet pinned, its config not
+// yet taken, its report phase not yet moved on. That is enough to serve a
+// request from, because every change is written with Update, which refuses
+// a stale snapshot. It is not enough to refuse one from. Before a caller
+// answers that a window is missing, or that its state does not allow what
+// was asked, it decides again from Fresh or FreshList.
 type WindowStore interface {
 	// Get returns the window kept under key, or ErrStoreNotFound.
 	Get(ctx context.Context, key string) (Window, error)
 	// List returns the windows the selector matches, in no order.
 	List(ctx context.Context, selector WindowSelector) ([]Window, error)
-	// Secrets returns the plaintext still kept for a window, or
+	// Fresh is Get answered from the state the store is kept in, as read
+	// after since: no earlier write of any process is missing from it. The
+	// caller passes when its request arrived. A store that cannot make such
+	// a read, or has made as many as it may, answers an error that is not
 	// ErrStoreNotFound.
+	Fresh(ctx context.Context, key string, since time.Time) (Window, error)
+	// FreshList is List under Fresh's rules.
+	FreshList(ctx context.Context, selector WindowSelector, since time.Time) ([]Window, error)
+	// Secrets returns the plaintext still kept for a window, or
+	// ErrStoreNotFound. A part that is empty was dropped: a store that
+	// cannot tell a dropped part from one it does not hold yet answers
+	// ErrStoreUnsettled instead.
 	Secrets(ctx context.Context, key string) (WindowSecrets, error)
 
 	// Create keeps a new window and its secrets and returns the stored
@@ -142,13 +188,16 @@ type WindowStore interface {
 	// window.Revision. Otherwise it changes nothing and answers
 	// ErrStoreConflict, or ErrStoreNotFound if the window is gone.
 	Update(ctx context.Context, window Window) (Window, error)
-	// DropSecrets forgets the named parts of a window's plaintext. Dropping
-	// a part twice, or from a window that is gone, is not an error: callers
-	// repeat it freely.
-	DropSecrets(ctx context.Context, key string, parts SecretParts) error
-	// Delete forgets a window and its secrets. A window that is gone is not
-	// an error.
-	Delete(ctx context.Context, key string) error
+	// DropSecrets forgets the named parts of the plaintext of the window kept
+	// under key whose boot secret has the hash bootSHA256. It touches no
+	// other window: one opened later under the same key has another boot
+	// secret. Dropping a part twice, or from a window that is gone, is not
+	// an error and writes nothing: callers repeat it freely.
+	DropSecrets(ctx context.Context, key, bootSHA256 string, parts SecretParts) error
+	// Delete forgets the window kept under key whose boot secret has the
+	// hash bootSHA256, and its secrets. A window that is gone, or another
+	// window under the key, is not an error and is left alone.
+	Delete(ctx context.Context, key, bootSHA256 string) error
 }
 
 // FetchOpen reports whether the window still serves its files.

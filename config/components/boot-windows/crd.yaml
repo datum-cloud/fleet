@@ -1,7 +1,8 @@
 # One window of the HTTPS boot endpoint (#506). The endpoint is the only
 # writer. Spec is written once, at open, and status holds what changes
 # afterwards. The kind holds no secret: only the SHA-256 of the window's
-# boot secret, capability and report token.
+# boot secret, capability and report token. Their plaintext is in a Secret
+# beside the window.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -84,13 +85,20 @@ spec:
             x-kubernetes-validations:
             # What is settled stays settled. A flag or counter that is absent
             # reads as false or zero.
+            - {rule: '!has(oldSelf.secretWritten) || !oldSelf.secretWritten || (has(self.secretWritten) && self.secretWritten)', message: a finished open stays finished}
             - {rule: '!has(oldSelf.source) || (has(self.source) && self.source == oldSelf.source)', message: a window stays pinned to its first source}
             - rule: >-
                 !has(oldSelf.served) || (has(self.served) && (!has(oldSelf.served.loader) || !oldSelf.served.loader || (has(self.served.loader) && self.served.loader)) && (!has(oldSelf.served.script) || !oldSelf.served.script || (has(self.served.script) && self.served.script)) && (!has(oldSelf.served.vmlinuz) || !oldSelf.served.vmlinuz || (has(self.served.vmlinuz) && self.served.vmlinuz)) && (!has(oldSelf.served.initrd) || !oldSelf.served.initrd || (has(self.served.initrd) && self.served.initrd)) && (!has(oldSelf.served.config) || !oldSelf.served.config || (has(self.served.config) && self.served.config)))
               message: a served file stays served
             - {rule: '!has(oldSelf.configTaken) || !oldSelf.configTaken || (has(self.configTaken) && self.configTaken)', message: a config that was taken stays taken}
             - {rule: '!has(oldSelf.installer) || has(self.installer)', message: an installer status is never removed}
+            # Started is the only installer state that is followed by another.
+            - {rule: "!has(oldSelf.installer) || !has(self.installer) || oldSelf.installer.state == 'Started' || self.installer == oldSelf.installer", message: a written or failed installer status is final}
             - {rule: '!has(oldSelf.burnIn) || has(self.burnIn)', message: a burn-in status is never removed}
+            # Started, then Running, then Failed. Failed is final with its code.
+            - {rule: "!has(oldSelf.burnIn) || !has(oldSelf.burnIn.state) || !has(self.burnIn) || (has(self.burnIn.state) && (oldSelf.burnIn.state == 'Started' || self.burnIn.state == 'Failed' || (oldSelf.burnIn.state == 'Running' && self.burnIn.state == 'Running')))", message: a burn-in state never goes backwards}
+            - {rule: "!has(oldSelf.burnIn) || !has(oldSelf.burnIn.state) || oldSelf.burnIn.state != 'Failed' || !has(self.burnIn) || (has(self.burnIn.code) ? self.burnIn.code : '') == (has(oldSelf.burnIn.code) ? oldSelf.burnIn.code : '')", message: a failed burn-in keeps its code}
+            - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.runStartedAt) || !has(self.burnIn) || (has(self.burnIn.runStartedAt) && self.burnIn.runStartedAt == oldSelf.burnIn.runStartedAt)', message: a burn-in run starts once}
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.report) || (has(self.burnIn) && has(self.burnIn.report) && self.burnIn.report == oldSelf.burnIn.report)', message: an accepted burn-in report never changes}
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.reportReceivedAt) || (has(self.burnIn) && has(self.burnIn.reportReceivedAt) && self.burnIn.reportReceivedAt == oldSelf.burnIn.reportReceivedAt)', message: a burn-in report's arrival time never changes}
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.from) || (has(self.burnIn) && has(self.burnIn.from) && self.burnIn.from == oldSelf.burnIn.from)', message: a burn-in report's source never changes}
@@ -103,6 +111,9 @@ spec:
             - {rule: '!has(self.closedAt) || (has(self.closed) && self.closed)', message: only a closed window has a closing time}
             - {rule: '!has(self.closed) || !self.closed || has(self.closedAt)', message: a closed window has a closing time}
             properties:
+              # Set by the write that ends the open, after the window's
+              # Secret was written.
+              secretWritten: {type: boolean}
               source: {type: string, minLength: 1, maxLength: 45}
               served:
                 type: object
@@ -122,7 +133,6 @@ spec:
                   state: {type: string, enum: [Started, Written, Failed]}
                   code: {type: string, pattern: '^[a-z-]{1,32}$'}
                   bootstrap: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
-                  lastStatusAt: {type: string, format: date-time}
               burnIn:
                 type: object
                 properties:

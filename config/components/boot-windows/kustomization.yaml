@@ -1,14 +1,18 @@
 # The boot endpoint's window store (#506): the BootWindow kind, the
-# endpoint's ServiceAccount and namespaced access, and the policy that makes
-# the endpoint the kind's only writer. Opt in: no root includes it, and
-# nothing reads or writes the kind yet. It does not change the endpoint's
-# Deployment, which still mounts no token. See
+# endpoint's ServiceAccount, its access to the namespace that holds the
+# windows and their Secrets, and the policy that makes the endpoint the
+# kind's only writer. Opt in: no root includes it, and the endpoint does not
+# use the store yet. It does not change the endpoint's Deployment, which
+# still mounts no token. See
 # docs/operations/https-install.md#boot-windows-in-the-api.
 #
-# The admission policy names the ServiceAccount's namespace literally, in the
-# username it compares. Kustomize does not rewrite it, so an overlay that
-# sets another namespace must patch the policy's expression too, or the
-# endpoint is refused.
+# The component names two namespaces: fleet-boot-https, where the
+# ServiceAccount lives, and fleet-boot-windows, where its Role does. An
+# overlay must not set one namespace for the whole component: that would put
+# the windows' Secrets beside the endpoint's own. The admission policy names
+# the ServiceAccount's namespace literally, in the username it compares.
+# Kustomize does not rewrite it, so an overlay that moves the ServiceAccount
+# must patch the policy's expression too, or the endpoint is refused.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:

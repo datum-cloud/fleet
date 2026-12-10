@@ -1,7 +1,14 @@
-# The endpoint's identity and its access, limited to its own namespace: its
-# windows and their status. It reaches no Secret. The Secret that will hold
-# one window's plaintext values, and the namespace it lives in, arrive with
-# the store.
+# The endpoint's identity and its access. The ServiceAccount lives with the
+# endpoint, in the namespace that holds its serving certificate and tokens.
+# Its access is to another namespace, fleet-boot-windows, which holds the
+# windows and the Secret of each window's plaintext values and nothing else:
+# the endpoint's API credential reaches no Secret in its own namespace. The
+# environment creates both namespaces.
+#
+# The endpoint creates and deletes windows and writes their status; it never
+# updates a window, whose spec does not change. It creates a window's Secret,
+# updates it to drop a value, and deletes it with its window. It reads both
+# kinds from the API server to confirm what its cache does not show.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -12,20 +19,23 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: fleet-boot-https-windows
-  namespace: fleet-boot-https
+  namespace: fleet-boot-windows
 rules:
   - apiGroups: [boot.fleet.datumapis.com]
     resources: [bootwindows]
-    verbs: [get, list, watch, create, update, patch, delete]
+    verbs: [get, list, watch, create, delete]
   - apiGroups: [boot.fleet.datumapis.com]
     resources: [bootwindows/status]
-    verbs: [update, patch]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: fleet-boot-https-windows
-  namespace: fleet-boot-https
+  namespace: fleet-boot-windows
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

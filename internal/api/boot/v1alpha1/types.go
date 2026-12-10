@@ -1,16 +1,18 @@
 // Package v1alpha1 holds BootWindow in boot.fleet.datumapis.com: one window
 // of the HTTPS boot endpoint, as proposed in datum-cloud/fleet#506.
 //
-// A BootWindow lives in the cluster the boot endpoint runs in, in the
-// endpoint's namespace, and is named by the window key. The endpoint is its
+// A BootWindow lives in the cluster the boot endpoint runs in, in a
+// namespace kept for windows and their Secrets, and is named by the window
+// key. The endpoint is its
 // only writer. Spec is written once, when the window opens, and is immutable.
 // Status holds everything that changes afterwards.
 //
 // The kind holds no secret. The boot secret, the capability and the rendered
 // config, which carries the report token, are plaintext the endpoint keeps
-// elsewhere; the window holds only their SHA-256.
+// in a Secret beside the window; the window holds only their SHA-256.
 //
-// Nothing reads or writes this kind yet.
+// The store in internal/httpsboot/apistore reads and writes this kind. The
+// endpoint does not use that store yet.
 package v1alpha1
 
 import (
@@ -115,6 +117,10 @@ const MaxRejectedReports = 16
 // what is settled: the source, a served file, a taken config, a report phase,
 // an accepted report or verdict, a counter, or the close.
 type BootWindowStatus struct {
+	// SecretWritten is set by the write that ends the open, once the window
+	// was admitted and its Secret written, and stays set. A window without
+	// it serves nothing: its open is still running, or stopped partway.
+	SecretWritten bool `json:"secretWritten,omitempty"`
 	// Source is the one address the window serves and takes reports from.
 	// It is unset until the first fetch of the window's loader pins it.
 	Source string `json:"source,omitempty"`
@@ -162,17 +168,16 @@ const (
 	InstallerFailed  InstallerState = "Failed"
 )
 
-// InstallerStatus is the last status the installer posted and when the
-// endpoint accepted it. State is required, so an installer that has posted
-// no status is left out of the window's status entirely, never written
-// empty.
+// InstallerStatus is the last status the installer posted. State is
+// required, so an installer that has posted no status is left out of the
+// window's status entirely, never written empty. Written and Failed are
+// final: the API server refuses any change to a status that holds one.
 type InstallerStatus struct {
 	State InstallerState `json:"state"`
 	Code  string         `json:"code,omitempty"`
 	// Bootstrap is the digest of the bootstrap data a written installer
 	// says it wrote.
-	Bootstrap    string       `json:"bootstrap,omitempty"`
-	LastStatusAt *metav1.Time `json:"lastStatusAt,omitempty"`
+	Bootstrap string `json:"bootstrap,omitempty"`
 }
 
 // BurnInState is the last state the burn-in image posted.
@@ -193,7 +198,9 @@ const (
 )
 
 // BurnInStatus is the burn-in part of a window's status. Every time in it
-// is the endpoint's clock when the request arrived.
+// is the endpoint's clock when the request arrived. The state never goes
+// backwards: Started, then Running, then Failed, and Failed is final with
+// its code.
 type BurnInStatus struct {
 	State BurnInState `json:"state,omitempty"`
 	Code  string      `json:"code,omitempty"`
