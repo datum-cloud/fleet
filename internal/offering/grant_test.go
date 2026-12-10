@@ -129,7 +129,7 @@ func reservedOffer(name string, custom bool, profiles ...string) *providerv1.Mac
 // capacityIn is a capacity in a namespace, labelled with a pool and
 // reserved for reserved, unreserved when it is nil.
 func capacityIn(namespace, name, pool string, reserved *fleetv1.TypedReference) *fleetv1.MachineCapacity {
-	return &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: map[string]string{"pool": pool}}, Spec: fleetv1.MachineCapacitySpec{ReservedFor: reserved}}
+	return &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: map[string]string{"pool": pool}}, Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: name}, ReservedFor: reserved}}
 }
 
 func reader(t *testing.T, objects ...client.Object) client.Reader {
@@ -232,5 +232,19 @@ func TestAPlannedReservationGrantsTheReservedOnlyOffering(t *testing.T) {
 	planned.Spec.ReservedFor = nil
 	if reservedFor(t, reader(t, planned), dedicated, "consumer-a") {
 		t.Fatal("a cleared planned reservation still grants the offering")
+	}
+}
+
+// TestCapacityWithoutASlotGrantsNothing: capacity stored before the slot model
+// names no DeviceClaim, and a reservation on it grants no offering.
+func TestCapacityWithoutASlotGrantsNothing(t *testing.T) {
+	reserved := tenancy.Project("consumer-a")
+	capacity := capacityIn("fleet-provider", "old", "gpu", &reserved)
+	if ReservedProject(capacity) != "consumer-a" {
+		t.Fatal("capacity with a slot grants its reservation")
+	}
+	capacity.Spec.DeviceClaimRef = fleetv1.LocalReference{}
+	if project := ReservedProject(capacity); project != "" {
+		t.Fatalf("capacity without a slot grants %q", project)
 	}
 }

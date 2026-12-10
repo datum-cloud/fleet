@@ -166,7 +166,8 @@ func Reserved(ctx context.Context, reader client.Reader, offering *providerv1.Ma
 // it is unreserved or reserved for a tenant that is not a Project.
 func ReservedProject(capacity *fleetv1.MachineCapacity) string {
 	reserved := capacity.Spec.ReservedFor
-	if reserved == nil || reserved.Name == "" || *reserved != tenancy.Project(reserved.Name) {
+	// Capacity that predates the slot model grants nothing.
+	if !capacity.Spec.HasSlot() || reserved == nil || reserved.Name == "" || *reserved != tenancy.Project(reserved.Name) {
 		return ""
 	}
 	return reserved.Name

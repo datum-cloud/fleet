@@ -413,6 +413,18 @@ device reference becomes optional.
    changes reserved supply.
 8. **An attached server is never swapped.** Replacement hardware gets a new
    capacity and a fresh reservation decision.
+9. **Capacity status writes fail closed.** Every capacity write passes the
+   registration check, so while that service is down, capacity status stops
+   updating and staff see status that is behind. It recovers on its own: the
+   next refresh after the service returns writes whatever changed. Failing
+   open was rejected because the check is what guarantees one writer of
+   capacity status. During an outage any identity allowed to write status
+   could mark capacity available, and capacity wrongly shown available is
+   worse than status that is stale. Allocation does not trust the shown
+   status; it re-checks the server's live state before it assigns capacity.
+10. **Only staff register capacity.** Fleet's own service identities, the
+    manager included, cannot create, attach, change or delete capacity, even
+    where a role would let them.
 
 ## Implementation history
 
@@ -432,6 +444,11 @@ device reference becomes optional.
   - A machine whose project loses its last reservation before the machine
     was first accepted keeps saying its machine type is pending, not that
     access is not granted.
+- 2026-12-10: Follow-ups. Capacity left over from before slots existed is
+  never sold: it is not assigned, not counted as supply and grants no catalog
+  access, and Fleet reports each one in its logs and a metric until an
+  operator deletes it. A second server recorded at a slot after one is
+  attached is reported on the capacity, naming it, and changes nothing else.
 
 ## Drawbacks
 

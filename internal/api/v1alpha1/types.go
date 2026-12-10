@@ -273,6 +273,13 @@ func (s MachineCapacitySpec) HasDevice() bool {
 	return s.DeviceRef != nil && s.DeviceRef.Name != ""
 }
 
+// HasSlot reports whether the capacity names its DeviceClaim. Stored capacity
+// that predates the slot model has none and no longer satisfies the schema:
+// Fleet never allocates from it, offers it or counts it as supply.
+func (s MachineCapacitySpec) HasSlot() bool {
+	return s.DeviceClaimRef.Name != ""
+}
+
 // DeviceName is the attached Device's name, or empty for planned capacity.
 // Callers check HasDevice first; an empty name is never read.
 func (s MachineCapacitySpec) DeviceName() string {
@@ -303,6 +310,13 @@ const (
 	ReasonMismatch = "Mismatch"
 	// ReasonAttached: a Device is attached to the capacity.
 	ReasonAttached = "Attached"
+	// ReasonSlotContested: a Device is attached, and another identified,
+	// non-Retired Device is also recorded at the slot. Delivery stays True;
+	// allocation and availability are unchanged.
+	ReasonSlotContested = "SlotContested"
+	// ReasonSlotMissing: the capacity names no DeviceClaim, so it predates
+	// the slot model. It is never sold; delete it and register it again.
+	ReasonSlotMissing = "SlotMissing"
 	// ReasonDeviceClaimMissing: the slot's DeviceClaim does not exist, so
 	// delivery is Unknown.
 	ReasonDeviceClaimMissing = "DeviceClaimMissing"

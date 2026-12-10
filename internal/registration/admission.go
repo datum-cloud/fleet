@@ -77,6 +77,11 @@ type Handler struct {
 	// Projectors are the usernames of the capacity projector, the only
 	// identity that may write the status of registered capacity.
 	Projectors []string
+	// Managers are the usernames of the Fleet manager's Milo identity. With
+	// the Projectors they are Fleet's own service identities: they inherit
+	// the provider role, yet capacity is registered by staff, so none of them
+	// creates, changes or deletes capacity.
+	Managers []string
 }
 
 // PoolLabel is the label a MachineClass selects capacity by.
@@ -117,6 +122,9 @@ func (handler *Handler) Handle(ctx context.Context, request admission.Request) a
 	if !slices.Contains(handler.Projects, name) {
 		return admission.Denied("project is outside the configured provider registration scope")
 	}
+	if request.SubResource == "" && (slices.Contains(handler.Managers, request.UserInfo.Username) || slices.Contains(handler.Projectors, request.UserInfo.Username)) {
+		return admission.Denied(serviceRefused)
+	}
 	switch {
 	case request.SubResource == "status" && request.Operation == admissionv1.Update:
 		// Only the capacity projector writes the status of registered
@@ -145,6 +153,8 @@ func (handler *Handler) Handle(ctx context.Context, request admission.Request) a
 	}
 	return admission.Allowed("inert inventory registration only; no availability or preparation authority")
 }
+
+const serviceRefused = "capacity is registered by staff; service identities cannot change it"
 
 // slotNamed refuses capacity whose name is not the one derived from its
 // DeviceClaim. Every create and update is held to it, so no capacity can

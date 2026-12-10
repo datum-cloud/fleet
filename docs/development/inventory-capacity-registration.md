@@ -629,13 +629,31 @@ webhook was installed.
   status writes, and every DeviceClaim delete, and nothing else: Device,
   other DeviceClaim, namespace and Project writes do not pass through the
   registration webhook.
+- Capacity status writes stay fail closed on purpose: the check is what makes
+  the projector the only writer of capacity status, and a check that failed
+  open would let any identity that may write status mark capacity available
+  during an outage. During an outage the projector's writes are refused and
+  its passes report errors, so capacity status stops updating and the
+  projector logs the refusals. Nothing is lost: each pass re-derives status
+  from live state and writes what differs, so status catches up on its own
+  within a pass or two of the service returning. Allocation does not read
+  capacity status; it re-evaluates each candidate from live Device and
+  custody state, so stale status does not cause a wrong allocation.
+- Fleet's own service identities cannot create, change or delete capacity,
+  though the manager's Milo identity inherits the provider role. The
+  registration service refuses them by username: the projector usernames in
+  `--capacity-projectors` and the manager username in `--machine-power-writer`.
+  Without `--machine-power-writer` the manager is not recognised here, so set
+  it wherever capacity registration is enforced. Staff identities are
+  unaffected.
 - `config/milo` also includes the fail-closed
   [Machine power webhook](device-custody.md#machine-power) on the same
   service. It matches only Machine status writes that change `status.power`,
   so an unreachable service also blocks power changes, and no other Machine
   write.
 - The same server serves the creator webhook for Device operations. Its
-  `--client-identities` pin applies to all three webhooks, so until an environment sets the
+  `--client-identities` pin applies to the whole listener, so to every
+  webhook the server hosts, and until an environment sets the
   real API-server identities, the base manifest's placeholder refuses every
   caller: no capacity registration and no operation create succeeds. `args`
   is a list, so an overlay replaces it as a whole.
@@ -775,9 +793,35 @@ After the upgrade, record each server's Device again at its DeviceClaim,
 register capacity for the slot, which takes the claim's name, and configure
 and enable it as for any new capacity.
 
+Before taking the release, list the capacity that has no slot. Run this
+read-only command against the provider project, with the old release still
+running, and expect every capacity it lists to be removed by the steps above;
+after the upgrade, an empty list means nothing was left behind:
+
+```sh
+kubectl get machinecapacities.metal.datumapis.com -A -o json | jq -r \
+  '.items[] | select((.spec.deviceClaimRef.name // "") == "") | .metadata.namespace + "/" + .metadata.name'
+```
+
+The new release also reports it. When the set of capacity that names no
+DeviceClaim changes, the projector logs one error line, `MachineCapacity
+predates the slot model and is never sold; delete it and register the server
+again`, with the namespace and the capacity names. The manager also keeps the
+gauge `fleet_machinecapacity_without_slot`, the number of such objects as of
+the last projection pass. The packaged manager serves no metrics endpoint, so
+the log line is the signal unless a deployment exposes one.
+
+Such capacity is never sold: it is never allocated from, never counted as
+available supply, and a reservation on it grants no offering, even while it
+is `Enabled` and names a healthy Device. Its status is not corrected. The API
+server refuses a write to an object that fails the schema, so the conditions
+stored before the upgrade stay, and a view that reads them can still show the
+capacity as available. A Machine already bound to such capacity keeps
+running and can be released; only new allocation is refused.
+
 If capacity was left behind, a cluster administrator removes it. Leftover
-capacity that is `Enabled` stays on sale after the upgrade and cannot be
-disabled; moving its Device to `Decommissioning` stops the sale. Capacity
+capacity that is `Enabled` is no longer sold after the upgrade, but it still
+cannot be disabled, so it stays in the count until it is deleted. Capacity
 that is `Disabled`, whose Device is gone or `Retired`, and that no allocation
 holds is still deleted under the delete rules. Any other leftover needs the
 registration webhook configuration absent, because the webhook fails closed:

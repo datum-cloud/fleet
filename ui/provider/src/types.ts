@@ -109,7 +109,7 @@ export interface MachineCapacity {
   prepared: ConditionSummary;
   healthy: ConditionSummary;
   available: ConditionSummary;
-  /** Whether a server is recorded and attached at the slot: AwaitingDelivery, Arrived, Mismatch or Attached. */
+  /** Whether a server is recorded and attached at the slot: AwaitingDelivery, Arrived, Mismatch, Attached or SlotContested. */
   delivered?: ConditionSummary;
 }
 

@@ -45,14 +45,33 @@ func MatchesClaim(claim *inventory.DeviceClaim, device *inventory.Device) bool {
 }
 
 // Delivery derives the capacity's Delivered condition from its spec, its
-// DeviceClaim and the Devices recorded at that claim. Attached capacity reads
-// nothing. A read that fails, or a claim that does not exist, gives Unknown,
-// never Arrived; the read error is returned with it.
+// DeviceClaim and the Devices recorded at that claim. A read that fails, or a
+// claim that does not exist, gives Unknown, never Arrived or Attached; the read
+// error is returned with it.
 func (p *Projector) Delivery(ctx context.Context, capacity *metal.MachineCapacity) (metav1.Condition, error) {
 	condition := func(status metav1.ConditionStatus, reason, message string) metav1.Condition {
 		return metav1.Condition{Type: metal.ConditionDelivered, Status: status, Reason: reason, Message: message, ObservedGeneration: capacity.Generation}
 	}
+	if !capacity.Spec.HasSlot() {
+		return condition(metav1.ConditionUnknown, metal.ReasonSlotMissing, "The capacity names no DeviceClaim; it predates the slot model and is never sold."), nil
+	}
 	if capacity.Spec.HasDevice() {
+		// Attached capacity reports other Devices at its slot, but never
+		// refuses them, and never reads as Attached when the Devices cannot be
+		// read.
+		var devices inventory.DeviceList
+		if err := p.Reader.List(ctx, &devices, client.InNamespace(capacity.Namespace)); err != nil {
+			return condition(metav1.ConditionUnknown, metal.ReasonInventoryUnreadable, "The Devices recorded at the slot could not be read."), err
+		}
+		var others []string
+		for _, device := range SlotCandidates(capacity.Spec.DeviceClaimRef.Name, devices.Items) {
+			if device.Name != capacity.Spec.DeviceName() {
+				others = append(others, device.Name)
+			}
+		}
+		if len(others) > 0 {
+			return condition(metav1.ConditionTrue, metal.ReasonSlotContested, fmt.Sprintf("Device %s is attached, but %s also recorded at the slot.", capacity.Spec.DeviceName(), namesOf(others))), nil
+		}
 		return condition(metav1.ConditionTrue, metal.ReasonAttached, fmt.Sprintf("Device %s is attached.", capacity.Spec.DeviceName())), nil
 	}
 	name := capacity.Spec.DeviceClaimRef.Name
@@ -81,6 +100,25 @@ func (p *Projector) Delivery(ctx context.Context, capacity *metal.MachineCapacit
 		return condition(metav1.ConditionFalse, metal.ReasonMismatch, fmt.Sprintf("Device %s is %s, but the slot expects %s.", candidates[0].Name, identity(recorded.Manufacturer, recorded.Model), identity(expected.Manufacturer, expected.Model))), nil
 	}
 	return condition(metav1.ConditionFalse, metal.ReasonArrived, fmt.Sprintf("Device %s is recorded at the slot and is the expected model; it is not attached.", candidates[0].Name)), nil
+}
+
+// maxNamed bounds the Device names a message spells out.
+const maxNamed = 3
+
+// namesOf names the sorted Devices, at most maxNamed of them, then a count.
+func namesOf(names []string) string {
+	if len(names) == 1 {
+		return fmt.Sprintf("Device %s is", names[0])
+	}
+	shown := names
+	if len(shown) > maxNamed {
+		shown = shown[:maxNamed]
+	}
+	list := strings.Join(shown, ", ")
+	if len(names) > maxNamed {
+		list = fmt.Sprintf("%s and %d more", list, len(names)-maxNamed)
+	}
+	return fmt.Sprintf("Devices %s are", list)
 }
 
 func identity(manufacturer, model string) string {

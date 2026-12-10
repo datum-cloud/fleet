@@ -41,7 +41,7 @@ func (a *Allocator) AwaitingDelivery(ctx context.Context, request Request) (bool
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
 		reserved := capacity.Spec.ReservedFor
-		if reserved == nil || *reserved != request.Machine.Consumer || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) || !inLocation(capacity, request.Location) {
+		if !capacity.Spec.HasSlot() || reserved == nil || *reserved != request.Machine.Consumer || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) || !inLocation(capacity, request.Location) {
 			continue
 		}
 		if capacity.Spec.HasDevice() && capacity.Spec.AllocationPolicy == "Enabled" {
