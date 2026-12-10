@@ -76,7 +76,7 @@ type firmwarePlan struct {
 	// Baseline is the digest of the boot settings read before the plan,
 	// which the power on requires unchanged, so no boot override is armed.
 	Baseline string   `json:"b"`
-	Override string   `json:"v"`
+	Override string   `json:"v,omitempty"`
 	MACs     []string `json:"m"`
 }
 
@@ -127,13 +127,16 @@ func bootDigest(enabled, target, mode string, uri redfish.URIState, next string,
 	return hex.EncodeToString(sum[:])
 }
 
-func overrideDigest(enabled, target, mode string, uri redfish.URIState) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{enabled, target, mode, string(uri)}, "\x00")))
+func overrideDigest(enabled, target string) string {
+	sum := sha256.Sum256([]byte(enabled + "\x00" + target))
 	return hex.EncodeToString(sum[:])
 }
 
 func (p firmwarePlan) ownOverride(b redfish.BootSettings) bool {
-	return overrideDigest(b.OverrideEnabled, b.OverrideTarget, b.OverrideMode, b.URIState) == p.Override
+	if p.Override == "" {
+		return b.OverrideEnabled == "Disabled" && (b.OverrideTarget == "None" || b.OverrideTarget == "")
+	}
+	return overrideDigest(b.OverrideEnabled, b.OverrideTarget) == p.Override
 }
 
 func (r installRecord) digest() string {
@@ -158,7 +161,7 @@ func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan i
 	}
 	var firmware firmwarePlan
 	if planned {
-		if json.Unmarshal(entry.Payload, &firmware) != nil || firmware.Baseline == "" || firmware.Override == "" || len(firmware.MACs) == 0 {
+		if json.Unmarshal(entry.Payload, &firmware) != nil || firmware.Baseline == "" || len(firmware.MACs) == 0 {
 			return installRecord{}, &site.Cause{Message: "the " + flow.noun + "'s firmware preparation record is unreadable; nothing more was sent"}
 		}
 	} else {
@@ -213,7 +216,7 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read")
 	}
 	firmware := firmwarePlan{Option: redfish.HTTPBootOption(options, macs), Incomplete: incomplete, Enroll: record.enroll,
-		Baseline: record.digest(), Override: overrideDigest(record.Enabled, record.Target, record.Mode, record.URIState), MACs: macs, Force: contains(connection.System.ResetTypes, "ForceOff")}
+		Baseline: record.digest(), Override: overrideDigest(record.Enabled, record.Target), MACs: macs, Force: contains(connection.System.ResetTypes, "ForceOff")}
 	if !firmware.cycle() && !firmware.Enroll {
 		return firmwarePlan{}, false, nil
 	}
@@ -326,7 +329,7 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 	defer func() {
 		if err != nil && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
 			entry, begun, _ := journalEntry(work, steps.applyOn)
-			err = k.firmwareUndo(ctx, work, err, sent || (begun && entry.State == site.StepDone))
+			err = k.firmwareUndo(ctx, work, firmware, err, sent || (begun && entry.State == site.StepDone))
 		}
 	}()
 	if firmware.Enroll {
@@ -596,7 +599,7 @@ var errForeignOverride = errors.New("the server reads on with a boot override Fl
 // be replaced or is not needed. Planning refuses a BMC without ForceOff. It
 // is sent again after a crash: a server that reads Off is sent nothing, and
 // one whose boot override is not the one the plan recorded, as a person's
-// boot into firmware setup leaves it, is left on.
+// unused setup boot leaves it, is left on.
 func (k HTTPSInstall) forceOffStep(work *site.Work, name string, firmware firmwarePlan) site.Step {
 	connection := conn(work)
 	return site.Step{Name: name, Payload: powerOffPayload{SentAt: k.now().UTC()}, Idempotent: true,
@@ -628,7 +631,7 @@ func (k HTTPSInstall) forceOffStep(work *site.Work, name string, firmware firmwa
 // boot override Fleet did not arm reads set; anything else is left as it
 // is. A worker that lost its fence sends nothing. The setting, once
 // written, stays written; the run's message says so.
-func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, cause error, powered bool) error {
+func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, firmware firmwarePlan, cause error, powered bool) error {
 	if !powered {
 		return cause
 	}
@@ -648,10 +651,6 @@ func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, cause e
 	// Once the worker powered the server off after the setting applied, a
 	// server that reads on may have been powered on by a person.
 	off, offDone, _ := journalEntry(work, k.as().firmware.applyOff)
-	var firmware firmwarePlan
-	if entry, planned, _ := journalEntry(work, k.as().firmware.plan); planned {
-		_ = json.Unmarshal(entry.Payload, &firmware)
-	}
 	err = work.Step(undo, k.forceOffStep(work, k.as().firmware.undoOff, firmware))
 	if errors.Is(err, errForeignOverride) {
 		return appendCauseOf(noun, ctx, cause, "the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on")

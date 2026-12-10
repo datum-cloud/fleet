@@ -835,6 +835,39 @@ func TestHTTPSInstallStopBetweenJournalAndPowerOn(t *testing.T) {
 	}
 }
 
+// Only the override's enabled state and target, the fields a person sets to
+// boot into setup, tell a person's override from the plan's; a plan
+// journaled before the plan recorded the override falls back to the
+// cleared override its power on required.
+func TestFirmwarePlanOwnOverride(t *testing.T) {
+	settings := func(enabled, target, mode string, uri redfish.URIState) redfish.BootSettings {
+		return redfish.BootSettings{OverrideEnabled: enabled, OverrideTarget: target, OverrideMode: mode, URIState: uri}
+	}
+	var old firmwarePlan
+	if err := json.Unmarshal([]byte(`{"b":"baseline","m":["02:00:00:00:00:01"]}`), &old); err != nil || old.Override != "" {
+		t.Fatalf("%+v %v", old, err)
+	}
+	for name, test := range map[string]struct {
+		plan     firmwarePlan
+		settings redfish.BootSettings
+		own      bool
+	}{
+		"unchanged":            {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "None", "UEFI", redfish.URINull), true},
+		"mode changed":         {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "None", "Legacy", redfish.URINull), true},
+		"URI state changed":    {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "None", "UEFI", redfish.URIEmpty), true},
+		"setup armed":          {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Once", "BiosSetup", "UEFI", redfish.URINull), false},
+		"setup consumed":       {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "BiosSetup", "UEFI", redfish.URINull), false},
+		"old plan, cleared":    {old, settings("Disabled", "None", "Legacy", redfish.URIEmpty), true},
+		"old plan, no target":  {old, settings("Disabled", "", "UEFI", redfish.URINull), true},
+		"old plan, setup":      {old, settings("Disabled", "BiosSetup", "UEFI", redfish.URINull), false},
+		"old plan, setup once": {old, settings("Once", "BiosSetup", "UEFI", redfish.URINull), false},
+	} {
+		if own := test.plan.ownOverride(test.settings); own != test.own {
+			t.Errorf("%s: own %v", name, own)
+		}
+	}
+}
+
 // The wait counts the setting applied only once it reads enabled with
 // nothing else staged for it, and counts a changed ETag or value as the BIOS
 // reporting.
