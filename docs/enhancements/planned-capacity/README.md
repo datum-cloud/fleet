@@ -429,6 +429,9 @@ device reference becomes optional.
     refreshed, about a second later, not at once.
   - A slot deleted at the moment its capacity is created leaves capacity that
     reports unknown and can only be deleted.
+  - A machine whose project loses its last reservation before the machine
+    was first accepted keeps saying its machine type is pending, not that
+    access is not granted.
 
 ## Drawbacks
 

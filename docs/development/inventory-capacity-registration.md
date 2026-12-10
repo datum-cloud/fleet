@@ -745,19 +745,21 @@ Before this release, capacity was named for its Device and named no
 DeviceClaim. There is no migration. After the upgrade such capacity cannot be
 updated, so it cannot be disabled; it cannot be registered again, because the
 scan finds the Device already backing it; and the capacity projector cannot
-write its status, because the new schema's slot rule fails on an object with
-no DeviceClaim. A test against a live API server confirmed that status and
-spec updates of such an object are refused and that its delete is not.
+write its status, because the new schema requires a DeviceClaim and its
+immutability rule cannot be evaluated on an object that lacks one. Deleting
+such an object is still possible, because schema validation does not run on
+delete.
 
 Remove that capacity **before** the upgrade, under the rules still running,
 and register it again after. For each capacity, in order:
 
-1. If a Machine is bound to the server, its owner deletes the Machine and
+1. Disable the capacity. Disabling is always admitted, and it stops a new
+   Machine from taking the server during the steps that follow.
+2. If a Machine is bound to the server, its owner deletes the Machine and
    Fleet releases it: the server is cleaned under its cleaning policy and the
    allocation reaches `Released`. The delete rules refuse capacity that an
    allocation still holds, so a customer cannot keep a server across the
    upgrade.
-2. Disable the capacity. Disabling is always admitted.
 3. Move its Device to `Decommissioning`, then `Retired`. The delete rules
    refuse capacity whose Device is still in service; where Device deletion
    protection is not installed, deleting the Device also satisfies them.
@@ -770,7 +772,9 @@ After the upgrade, record each server's Device again at its DeviceClaim,
 register capacity for the slot, which takes the claim's name, and configure
 and enable it as for any new capacity.
 
-If capacity was left behind, a cluster administrator removes it. Capacity
+If capacity was left behind, a cluster administrator removes it. Leftover
+capacity that is `Enabled` stays on sale after the upgrade and cannot be
+disabled; moving its Device to `Decommissioning` stops the sale. Capacity
 that is `Disabled`, whose Device is gone or `Retired`, and that no allocation
 holds is still deleted under the delete rules. Any other leftover needs the
 registration webhook configuration absent, because the webhook fails closed:
