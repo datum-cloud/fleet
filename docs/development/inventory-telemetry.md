@@ -136,7 +136,7 @@ are not whole-switch throughput. These are interface rates, not unique traffic f
   instance), `observedAt`, `staleAfterSeconds` and an optional 24-hour
   `series`.
 - The default source is `none`: every view reads "Not reported" and "No
-  telemetry source configured". This is what staging and production show.
+  telemetry source configured". This is what a deployment shows today.
 - `ui/provider/src/lib/telemetry-mock.ts` is a synthetic source for the
   fixture preview only, with `normal`, `high-load`, `stale`, `missing` and
   `mismatch` scenarios (`?telemetry=<scenario>`, or `none`). It is loaded

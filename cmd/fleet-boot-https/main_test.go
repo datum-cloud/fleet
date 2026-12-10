@@ -58,9 +58,9 @@ func issue(t *testing.T, dir string) pki {
 	}
 	rootCert, rootKey, root := ca("root")
 	_, _, other := ca("other")
-	cert, key := leaf(rootCert, rootKey, "192.0.2.152", "leaf")
+	cert, key := leaf(rootCert, rootKey, "192.0.2.200", "leaf")
 	wrongCert, wrongKey := leaf(rootCert, rootKey, "192.0.2.153", "wrong")
-	expiredCert, expiredKey := leaf(rootCert, rootKey, "192.0.2.152", "expired")
+	expiredCert, expiredKey := leaf(rootCert, rootKey, "192.0.2.200", "expired")
 	return pki{dir: dir, root: root, other: other, cert: cert, key: key, wrongCert: wrongCert, wrongKey: wrongKey, expiredCert: expiredCert, expiredKey: expiredKey}
 }
 
@@ -74,7 +74,7 @@ func TestStartupRefusals(t *testing.T) {
 	token := filepath.Join(dir, "token")
 	os.WriteFile(token, []byte(strings.Repeat("x", 40)), 0o600)
 	base := func(overrides ...string) []string {
-		args := map[string]string{"-loader": loader, "-loader-digest": digest, "-root": p.root, "-boot-address": "192.0.2.152",
+		args := map[string]string{"-loader": loader, "-loader-digest": digest, "-root": p.root, "-boot-address": "192.0.2.200",
 			"-tls-cert": p.cert, "-tls-key": p.key, "-listen": "127.0.0.1:18443", "-evidence-listen": "127.0.0.1:19443", "-health-file": filepath.Join(dir, "missing", "state"), "-evidence-token-file": token}
 		for i := 0; i < len(overrides); i += 2 {
 			args[overrides[i]] = overrides[i+1]
@@ -153,7 +153,7 @@ func TestWatchStopsOnAnExpiredPairAndProbeFails(t *testing.T) {
 	dir := t.TempDir()
 	p := issue(t, dir)
 	root, _ := os.ReadFile(p.root)
-	address := netip.MustParseAddr("192.0.2.152")
+	address := netip.MustParseAddr("192.0.2.200")
 	var mu sync.Mutex
 	clock := time.Now()
 	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
@@ -194,7 +194,7 @@ func TestProbeFailsWhileARotationIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	p := issue(t, dir)
 	root, _ := os.ReadFile(p.root)
-	address := netip.MustParseAddr("192.0.2.152")
+	address := netip.MustParseAddr("192.0.2.200")
 	cert, key := filepath.Join(dir, "serving.crt"), filepath.Join(dir, "serving.key")
 	copyFile := func(from, to string) { data, _ := os.ReadFile(from); os.WriteFile(to, data, 0o600) }
 	copyFile(p.cert, cert)
@@ -241,7 +241,7 @@ func TestBurnInStartupRefusals(t *testing.T) {
 	tampered, _ := image("tampered", "burnin.cpio.gz")
 	sums, _ := os.ReadFile(filepath.Join(burnIn, "SHA256SUMS"))
 	os.WriteFile(filepath.Join(tampered, "SHA256SUMS"), sums, 0o600)
-	base := []string{"-loader=" + loader, "-loader-digest=sha256:" + hexSum("loader"), "-root=" + p.root, "-boot-address=192.0.2.152", "-tls-cert=" + p.cert, "-tls-key=" + p.key,
+	base := []string{"-loader=" + loader, "-loader-digest=sha256:" + hexSum("loader"), "-root=" + p.root, "-boot-address=192.0.2.200", "-tls-cert=" + p.cert, "-tls-key=" + p.key,
 		"-listen=127.0.0.1:18443", "-evidence-listen=127.0.0.1:19443", "-health-file=" + filepath.Join(dir, "missing", "state"), "-evidence-token-file=" + token}
 	installs := append(append([]string{}, base...), "-installer-dir="+installer, "-installer-digest="+installerDigest)
 	for name, scenario := range map[string]struct {
@@ -457,7 +457,7 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	env := func(values map[string]string) func(string) string {
 		return func(key string) string { return values[key] }
 	}
-	set := map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_MAX_WINDOWS": "1", "FLEET_BOOT_INSTALLER_DIR": "/srv/installer", "FLEET_BOOT_BURNIN_DIR": "/srv/burnin", "FLEET_BOOT_PREVIOUS_DIR": "/srv/previous",
+	set := map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.200", "FLEET_BOOT_MAX_WINDOWS": "1", "FLEET_BOOT_INSTALLER_DIR": "/srv/installer", "FLEET_BOOT_BURNIN_DIR": "/srv/burnin", "FLEET_BOOT_PREVIOUS_DIR": "/srv/previous",
 		"FLEET_BOOT_LOADER_DIGEST": digest("1"), "FLEET_BOOT_INSTALLER_DIGEST": digest("2"), "FLEET_BOOT_BURNIN_DIGEST": digest("3"),
 		"FLEET_BOOT_WINDOWS_NAMESPACE": "boot-windows", "FLEET_BOOT_FRESH_READS_PER_SECOND": "30", "FLEET_BOOT_FRESH_READS_BURST": "40", "FLEET_BOOT_PROBE_READS_PER_SECOND": "5", "FLEET_BOOT_PROBE_READS_BURST": "6",
 		"FLEET_BOOT_WORKER_READS_PER_SECOND": "50", "FLEET_BOOT_WORKER_READS_BURST": "60", "FLEET_BOOT_API_TIMEOUT": "4s", "FLEET_BOOT_SHUTDOWN_DELAY": "90s", "FLEET_BOOT_SHUTDOWN_TIMEOUT": "3m"}
@@ -468,7 +468,7 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.address != "192.0.2.152" || c.maxWindows != 1 || c.installerDir != "/srv/installer" || c.burnInDir != "/srv/burnin" || c.previousDir != "/srv/previous" || c.digest != digest("1") || c.installerDigest != digest("2") || c.burnInDigest != digest("3") ||
+	if c.address != "192.0.2.200" || c.maxWindows != 1 || c.installerDir != "/srv/installer" || c.burnInDir != "/srv/burnin" || c.previousDir != "/srv/previous" || c.digest != digest("1") || c.installerDigest != digest("2") || c.burnInDigest != digest("3") ||
 		c.windowsNamespace != "boot-windows" || c.freshPerSecond != 30 || c.freshBurst != 40 || c.probePerSecond != 5 || c.probeBurst != 6 ||
 		c.workerPerSecond != 50 || c.workerBurst != 60 || c.apiTimeout != 4*time.Second || c.shutdownDelay != 90*time.Second || c.shutdownTimeout != 3*time.Minute {
 		t.Errorf("the environment set %+v", c)
@@ -527,10 +527,10 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	}{
 		"a malformed address":              {map[string]string{"FLEET_BOOT_ADDRESS": "boot.example"}, "FLEET_BOOT_ADDRESS must be an IPv4 address"},
 		"an IPv6 address":                  {map[string]string{"FLEET_BOOT_ADDRESS": "2001:db8::1"}, "FLEET_BOOT_ADDRESS must be an IPv4 address"},
-		"another loader":                   {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_LOADER_DIGEST": digest("0")}, "the loader does not have the digest FLEET_BOOT_LOADER_DIGEST asserts"},
-		"a named directory that is absent": {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": filepath.Join(dir, "absent")}, "FLEET_BOOT_INSTALLER_DIR names " + filepath.Join(dir, "absent") + ": httpsboot: the installer SHA256SUMS is unreadable"},
-		"a relative installer directory":   {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": "boot/installer"}, `FLEET_BOOT_INSTALLER_DIR must be an absolute directory, not "boot/installer"`},
-		"a relative burn-in directory":     {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": "", "FLEET_BOOT_BURNIN_DIR": "burnin"}, `FLEET_BOOT_BURNIN_DIR must be an absolute directory, not "burnin"`},
+		"another loader":                   {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.200", "FLEET_BOOT_LOADER_DIGEST": digest("0")}, "the loader does not have the digest FLEET_BOOT_LOADER_DIGEST asserts"},
+		"a named directory that is absent": {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.200", "FLEET_BOOT_INSTALLER_DIR": filepath.Join(dir, "absent")}, "FLEET_BOOT_INSTALLER_DIR names " + filepath.Join(dir, "absent") + ": httpsboot: the installer SHA256SUMS is unreadable"},
+		"a relative installer directory":   {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.200", "FLEET_BOOT_INSTALLER_DIR": "boot/installer"}, `FLEET_BOOT_INSTALLER_DIR must be an absolute directory, not "boot/installer"`},
+		"a relative burn-in directory":     {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.200", "FLEET_BOOT_INSTALLER_DIR": "", "FLEET_BOOT_BURNIN_DIR": "burnin"}, `FLEET_BOOT_BURNIN_DIR must be an absolute directory, not "burnin"`},
 	} {
 		for _, setting := range envSettings {
 			t.Setenv(setting.env, scenario.env[setting.env])

@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	diagURL    = "https://192.0.2.152/boot/v1/ipxe.efi"
+	diagURL    = "https://192.0.2.200/boot/v1/ipxe.efi"
 	diagRoot   = "1111111111111111111111111111111111111111111111111111111111111111"
 	diagLoader = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 )
@@ -498,7 +498,7 @@ func newDiagRun(t *testing.T) *diagRun {
 	worker := runner.Kinds["DeviceCommissioning"].(Commissioning)
 	worker.BurnInDigest = ""
 	worker.PowerOffBound = 2 * time.Second
-	worker.HTTPSBoot = &HTTPSBoot{Device: device, BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}, LoaderDigest: diagLoader, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence, Settle: 30 * time.Millisecond}
+	worker.HTTPSBoot = &HTTPSBoot{Device: device, BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.200")}, LoaderDigest: diagLoader, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence, Settle: 30 * time.Millisecond}
 	runner.Kinds["DeviceCommissioning"] = worker
 	spec := planSpec(t, func(plan *ops.CommissioningPlanContent) {
 		plan.BurnIn = ops.CommissioningBurnIn{Method: ops.HTTPSBootDiagnostic, Image: ops.ImageInput{Name: "fleet-https-diagnostic", Digest: diagLoader}, Duration: metav1.Duration{Duration: time.Minute}}

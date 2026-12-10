@@ -29,23 +29,23 @@ func (r *installRun) storeURI(uri string) {
 func TestBootURISecret(t *testing.T) {
 	secret := strings.Repeat("ab", 32)
 	for stored, want := range map[string]bool{
-		"https://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi":                  true,
-		"https://192.0.2.152:443/boot/v1/b/" + secret + "/ipxe.efi":              true,
-		"HTTPS://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi":                  true,
-		"https://192.0.2.152:8443/boot/v1/b/" + secret + "/ipxe.efi":             false,
-		"http://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi":                   false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi":                  true,
+		"https://192.0.2.200:443/boot/v1/b/" + secret + "/ipxe.efi":              true,
+		"HTTPS://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi":                  true,
+		"https://192.0.2.200:8443/boot/v1/b/" + secret + "/ipxe.efi":             false,
+		"http://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi":                   false,
 		"https://192.0.2.153/boot/v1/b/" + secret + "/ipxe.efi":                  false,
-		"https://192.0.2.152/boot/v1/b/" + secret + "/other.efi":                 false,
-		"https://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi?a=b":              false,
-		"https://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi#a":                false,
-		"https://u@192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi":                false,
-		"https://192.0.2.152/boot/v1/b/" + strings.ToUpper(secret) + "/ipxe.efi": false,
-		"https://192.0.2.152/boot/v1/b/" + secret[:63] + "/ipxe.efi":             false,
-		"https://192.0.2.152/boot/v1/b/%61" + secret[1:] + "/ipxe.efi":           false,
-		"https://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi/..":               false,
-		"https://192.0.2.152/boot/v1/b/[redacted]/ipxe.efi":                      false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/other.efi":                 false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi?a=b":              false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi#a":                false,
+		"https://u@192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi":                false,
+		"https://192.0.2.200/boot/v1/b/" + strings.ToUpper(secret) + "/ipxe.efi": false,
+		"https://192.0.2.200/boot/v1/b/" + secret[:63] + "/ipxe.efi":             false,
+		"https://192.0.2.200/boot/v1/b/%61" + secret[1:] + "/ipxe.efi":           false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi/..":               false,
+		"https://192.0.2.200/boot/v1/b/[redacted]/ipxe.efi":                      false,
 		diagURL: false,
-		"https://192.0.2.152/boot/v1/ipxe.efi?secret=" + secret: false,
+		"https://192.0.2.200/boot/v1/ipxe.efi?secret=" + secret: false,
 		"": false,
 	} {
 		got, ok := bootURISecret(stored, installBootURL)
@@ -80,7 +80,7 @@ func TestOwnedByInstallNeedsTheArmedSecret(t *testing.T) {
 		"the secret as the digest": func(_ *redfish.BootSettings, d *string) { *d = secret },
 		"another digest":           func(_ *redfish.BootSettings, d *string) { *d = httpsboot.SecretSHA256(other) },
 		"another endpoint": func(b *redfish.BootSettings, _ *string) {
-			b.URI = strings.Replace(b.URI, "192.0.2.152", "192.0.2.153", 1)
+			b.URI = strings.Replace(b.URI, "192.0.2.200", "192.0.2.153", 1)
 		},
 		"no URI":                func(b *redfish.BootSettings, _ *string) { b.URIState, b.URI = redfish.URINull, "" },
 		"legacy mode":           func(b *redfish.BootSettings, _ *string) { b.OverrideMode = "Legacy" },

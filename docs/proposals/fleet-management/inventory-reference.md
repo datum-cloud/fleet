@@ -225,7 +225,7 @@ spec:
     manufacturer: Dell
     model: PowerEdge-R650
     serialNumber: EXAMPLE-SERVER-001
-    assetTag: {issuer: datum-infra, value: EXAMPLE-ASSET-001}
+    assetTag: {issuer: example-operator, value: EXAMPLE-ASSET-001}
   placement:
     rackRef: {name: ex1-r12}
     position: 20

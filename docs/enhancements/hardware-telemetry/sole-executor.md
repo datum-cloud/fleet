@@ -1,7 +1,7 @@
 # Sole telemetry request executor: minimum implementation
 
 This is implemented locally and covered by synthetic tests, not deployed or
-qualified for production. Activation remains disabled; srv3 remains excluded
+qualified for production. Activation remains disabled; no Device is included
 from rollout. The independent inventory poller is unchanged.
 
 ## Ownership and request path

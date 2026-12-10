@@ -8,7 +8,8 @@ them before adding `MILO_ACCEPTANCE_CONFIG` or placing kubeconfigs on a runner.
 
 - Repository environment: `milo-acceptance`.
 - Deployment branches: selected branches only, exactly `main`; tags are denied.
-- Required reviewers: `ecv` and `kevwilliams`; prevent self-review is enabled.
+- Required reviewers: those the policy file below lists; prevent self-review is
+  enabled.
 - Organization runner group: `fleet-milo-acceptance`, restricted to the selected
   repository `datum-cloud/fleet` rather than all repositories.
 - Runner-group workflow access: `restricted_to_workflows` is `true`, and
@@ -20,9 +21,9 @@ them before adding `MILO_ACCEPTANCE_CONFIG` or placing kubeconfigs on a runner.
   hold no credentials until every setting above has been independently verified.
 
 The machine-readable desired state is
-`.github/milo-acceptance-policy.json`. The designated reviewer user IDs reviewed
-on 2026-11-04 are `ecv` (`684695`) and `kevwilliams` (`1724763`). IDs are inputs
-to GitHub's environment API; logins remain the human review surface.
+`.github/milo-acceptance-policy.json`. GitHub's environment API takes reviewer
+user IDs; look them up with `gh api users/<login>`. Logins remain the human
+review surface.
 
 ## Verification
 
@@ -58,13 +59,3 @@ may they attach the non-secret config path as `MILO_ACCEPTANCE_CONFIG` and place
 the owner-only kubeconfig files on the dedicated runner. A dispatch from a tag or
 non-main branch must fail in `trust-gate` without requesting the protected
 environment or the self-hosted runner.
-
-## Current observed state
-
-Read-only inspection on 2026-11-04 found no `milo-acceptance` repository
-environment (the API returned `404`) and no repository-level self-hosted runner.
-Organization runner-group inspection returned `403` because the inspecting token
-lacked `admin:org` or fine-grained runner-group permission. Therefore live
-credentials remain intentionally unattached and the workflow cannot run its
-protected job yet. Issue #28 is not closeable until an administrator applies and
-verifies the environment, runner-group, selected-workflow, and runner settings.

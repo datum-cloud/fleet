@@ -266,7 +266,7 @@ func TestHTTPSBurnInPassesOnTheImagesVerdict(t *testing.T) {
 	r.endpoint.mu.Unlock()
 	config := request.BurnIn
 	if request.Kind != httpsboot.WindowKindBurnIn || request.ImageDigest != burnInImage || request.InstallerDigest != "" || config == nil || config.SystemUUID != uuid ||
-		config.DurationSeconds != 60 || config.Status != nil || config.Report.URL != "https://192.0.2.152/boot/v1/report/"+r.bmc.key || len(request.MACs) == 0 || request.MACs[0] != mac {
+		config.DurationSeconds != 60 || config.Status != nil || config.Report.URL != "https://192.0.2.200/boot/v1/report/"+r.bmc.key || len(request.MACs) == 0 || request.MACs[0] != mac {
 		t.Fatalf("open request %+v", request)
 	}
 	journaled, _ := json.Marshal(entries)
