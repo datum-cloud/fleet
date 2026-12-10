@@ -1804,8 +1804,9 @@ the first time.
 Every published bundle names a boot image its own publish run built. That
 image trusts the boot root and calls the boot address of one publish line,
 `main` or release tags, so apply this path only in the environment that
-line was built for. A release tag publishes no boot image, no site image
-and no bundle until its own root and address exist; see [the image](https-boot-diagnostic.md#image).
+line was built for. A publish line without its own root and address
+publishes no boot image, no site image and no bundle; see
+[the image](https-boot-diagnostic.md#image).
 
 ## Following a build
 
