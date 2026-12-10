@@ -347,10 +347,9 @@ gh variable set BOOT_HTTPS_RELEASE_ADDRESS --body 203.0.113.20
 BOOT_HTTPS_ADDRESS=203.0.113.10 BOOT_HTTPS_RELEASE_ADDRESS=203.0.113.20 ./hack/boot-https/publish-inputs refs/tags/v1.2.3
 ```
 
-The addresses above are documentation addresses. Every
-environment that follows one line gets that line's root and address, so two
-environments with different boot CAs or boot addresses cannot both follow
-release tags.
+The addresses above are documentation addresses. Every environment that
+follows one line gets that line's root and address, so two environments
+with different boot CAs or boot addresses cannot both follow release tags.
 
 The root of the `main` line is the `ca.crt` of the `fleet-boot-https-ca`
 Secret in the control plane of the environment that follows `main`,
