@@ -27,6 +27,13 @@ var (
 	// the snapshot it was given was read. The caller reads the window again
 	// and decides again.
 	ErrStoreConflict = errors.New("httpsboot: the window changed since it was read")
+	// ErrStoreNotSynced means the store has not loaded its state yet, so it
+	// can say nothing about any window. A caller must not read it as a
+	// window that is gone.
+	ErrStoreNotSynced = errors.New("httpsboot: the window store has not loaded its state")
+	// ErrStoreBusy means a change kept losing to other writers and was given
+	// up. Nothing was written.
+	ErrStoreBusy = errors.New("httpsboot: the window kept changing")
 )
 
 // Window is one window's record as a store keeps it: an immutable snapshot.
@@ -45,8 +52,12 @@ type Window struct {
 	Operation string
 	Fence     int64
 	// Kind is WindowKindInstall or WindowKindBurnIn.
-	Kind          string
-	MACs          []string
+	Kind string
+	MACs []string
+	// ImageDigest is sha256:<hex> of the boot image the window was opened
+	// for: the installer's for an install window and the burn-in image's for
+	// a burn-in window.
+	ImageDigest   string
 	FetchExpires  time.Time
 	ReportExpires time.Time
 	// Request is the SHA-256 of the canonical open request, which a repeat
@@ -122,6 +133,10 @@ type Admission struct {
 // open, what is final and who may reach it, is decided by the caller from a
 // snapshot and written back with Update, which refuses a stale snapshot. A
 // store is safe for concurrent use, by several processes if it is shared.
+//
+// A store may keep times to the whole second, so a snapshot's times can be
+// up to a second earlier than the ones it was given. A store that has not
+// loaded its state answers every call with ErrStoreNotSynced.
 type WindowStore interface {
 	// Get returns the window kept under key, or ErrStoreNotFound.
 	Get(ctx context.Context, key string) (Window, error)
@@ -142,13 +157,16 @@ type WindowStore interface {
 	// window.Revision. Otherwise it changes nothing and answers
 	// ErrStoreConflict, or ErrStoreNotFound if the window is gone.
 	Update(ctx context.Context, window Window) (Window, error)
-	// DropSecrets forgets the named parts of a window's plaintext. Dropping
-	// a part twice, or from a window that is gone, is not an error: callers
-	// repeat it freely.
-	DropSecrets(ctx context.Context, key string, parts SecretParts) error
-	// Delete forgets a window and its secrets. A window that is gone is not
-	// an error.
-	Delete(ctx context.Context, key string) error
+	// DropSecrets forgets the named parts of the plaintext of the window kept
+	// under key whose boot secret has the hash bootSHA256. It touches no
+	// other window: one opened later under the same key has another boot
+	// secret. Dropping a part twice, or from a window that is gone, is not
+	// an error and writes nothing: callers repeat it freely.
+	DropSecrets(ctx context.Context, key, bootSHA256 string, parts SecretParts) error
+	// Delete forgets the window kept under key whose boot secret has the
+	// hash bootSHA256, and its secrets. A window that is gone, or another
+	// window under the key, is not an error and is left alone.
+	Delete(ctx context.Context, key, bootSHA256 string) error
 }
 
 // FetchOpen reports whether the window still serves its files.

@@ -103,18 +103,20 @@ func (m *memoryWindows) Update(_ context.Context, window Window) (Window, error)
 	return m.keep(kept, window), nil
 }
 
-func (m *memoryWindows) DropSecrets(_ context.Context, key string, parts SecretParts) error {
+func (m *memoryWindows) DropSecrets(_ context.Context, key, bootSHA256 string, parts SecretParts) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if kept := m.windows[key]; kept != nil {
+	if kept := m.windows[key]; kept != nil && kept.window.BootSHA256 == bootSHA256 {
 		kept.secrets = kept.secrets.Without(parts)
 	}
 	return nil
 }
 
-func (m *memoryWindows) Delete(_ context.Context, key string) error {
+func (m *memoryWindows) Delete(_ context.Context, key, bootSHA256 string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.windows, key)
+	if kept := m.windows[key]; kept != nil && kept.window.BootSHA256 == bootSHA256 {
+		delete(m.windows, key)
+	}
 	return nil
 }

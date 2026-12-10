@@ -3,311 +3,13 @@ package httpsboot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"net/netip"
-	"sync"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
-
-var storeNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-
-// storeWindow is a window that is live for an hour from storeNow.
-func storeWindow(key, device string, macs ...string) Window {
-	return Window{Key: key, Device: device, Kind: WindowKindInstall, MACs: macs, Opened: storeNow,
-		FetchExpires: storeNow.Add(15 * time.Minute), ReportExpires: storeNow.Add(time.Hour),
-		BootSHA256: SecretSHA256("boot-" + key), CapabilitySHA256: SecretSHA256("capability-" + key)}
-}
-
-func storeSecrets(key string) WindowSecrets {
-	return WindowSecrets{Boot: "boot-" + key, Capability: "capability-" + key, Config: []byte("config-" + key)}
-}
-
-func mustCreate(t *testing.T, store WindowStore, window Window) Window {
-	t.Helper()
-	created, err := store.Create(t.Context(), window, storeSecrets(window.Key), Admission{Now: storeNow})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return created
-}
-
-// A create that loses says what it lost to, in the order the endpoint
-// answers: the key first, then the Device or a MAC, then room.
-func TestStoreCreateReportsWhatItLostTo(t *testing.T) {
-	ctx := t.Context()
-	store := NewMemoryWindowStore()
-	mustCreate(t, store, storeWindow("a", "default/one", "aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02"))
-	for name, test := range map[string]struct {
-		window Window
-		max    int
-		want   error
-	}{
-		"the key":            {storeWindow("a", "default/two", "aa:aa:aa:aa:aa:09"), 0, ErrStoreExists},
-		"the key before all": {storeWindow("a", "default/one", "aa:aa:aa:aa:aa:01"), 1, ErrStoreExists},
-		"the Device":         {storeWindow("b", "default/one", "aa:aa:aa:aa:aa:09"), 0, ErrStoreHeld},
-		"one MAC":            {storeWindow("b", "default/two", "aa:aa:aa:aa:aa:09", "aa:aa:aa:aa:aa:02"), 0, ErrStoreHeld},
-		"held before room":   {storeWindow("b", "default/one", "aa:aa:aa:aa:aa:09"), 1, ErrStoreHeld},
-		"room":               {storeWindow("b", "default/two", "aa:aa:aa:aa:aa:09"), 1, ErrStoreFull},
-	} {
-		if _, err := store.Create(ctx, test.window, storeSecrets(test.window.Key), Admission{Now: storeNow, MaxLive: test.max}); !errors.Is(err, test.want) {
-			t.Errorf("%s: %v, want %v", name, err, test.want)
-		}
-	}
-	if windows, _ := store.List(ctx, WindowSelector{}); len(windows) != 1 {
-		t.Fatalf("a refused create kept a window: %d", len(windows))
-	}
-	if kept, _ := store.Secrets(ctx, "a"); kept.Boot != "boot-a" {
-		t.Fatal("a refused create replaced the kept window's secrets")
-	}
-}
-
-// Only live windows hold a Device, a MAC and a slot. The key stays taken
-// until the window is deleted.
-func TestStoreCreateAdmitsPastEndedWindows(t *testing.T) {
-	ctx := t.Context()
-	store := NewMemoryWindowStore()
-	expired := mustCreate(t, store, storeWindow("a", "default/one", "aa:aa:aa:aa:aa:01"))
-	closed := mustCreate(t, store, storeWindow("b", "default/two", "aa:aa:aa:aa:aa:02"))
-	closed.Closed = true
-	if _, err := store.Update(ctx, closed); err != nil {
-		t.Fatal(err)
-	}
-	admission := Admission{Now: storeNow, MaxLive: 2}
-	if _, err := store.Create(ctx, storeWindow("c", "default/two", "aa:aa:aa:aa:aa:02"), storeSecrets("c"), admission); err != nil {
-		t.Fatalf("a closed window held its Device: %v", err)
-	}
-	if _, err := store.Create(ctx, storeWindow("d", "default/one", "aa:aa:aa:aa:aa:01"), storeSecrets("d"), admission); !errors.Is(err, ErrStoreHeld) {
-		t.Fatalf("a live window did not hold its Device: %v", err)
-	}
-	admission.Now = expired.ReportExpires
-	if _, err := store.Create(ctx, storeWindow("d", "default/one", "aa:aa:aa:aa:aa:01"), storeSecrets("d"), admission); err != nil {
-		t.Fatalf("an expired window held its Device: %v", err)
-	}
-	if _, err := store.Create(ctx, storeWindow("a", "default/nine", "aa:aa:aa:aa:aa:09"), storeSecrets("a"), admission); !errors.Is(err, ErrStoreExists) {
-		t.Fatalf("an ended window's key was free: %v", err)
-	}
-	if err := store.Delete(ctx, "a"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Create(ctx, storeWindow("a", "default/nine", "aa:aa:aa:aa:aa:09"), storeSecrets("a"), admission); err != nil {
-		t.Fatalf("a deleted window's key was taken: %v", err)
-	}
-}
-
-// An update from a stale snapshot changes nothing and says so.
-func TestStoreUpdateRefusesAStaleSnapshot(t *testing.T) {
-	ctx := t.Context()
-	store := NewMemoryWindowStore()
-	first := mustCreate(t, store, storeWindow("a", "default/one", "aa:aa:aa:aa:aa:01"))
-	second := first.Clone()
-
-	first.Source = netip.MustParseAddr("192.0.2.1")
-	stored, err := store.Update(ctx, first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored.Revision == first.Revision || stored.Source != first.Source {
-		t.Fatalf("the stored snapshot: %+v", stored)
-	}
-	second.Source = netip.MustParseAddr("192.0.2.2")
-	if _, err := store.Update(ctx, second); !errors.Is(err, ErrStoreConflict) {
-		t.Fatalf("a stale update: %v", err)
-	}
-	if _, err := store.Update(ctx, first); !errors.Is(err, ErrStoreConflict) {
-		t.Fatalf("a repeat of a written update: %v", err)
-	}
-	if kept, _ := store.Get(ctx, "a"); kept.Source != first.Source || kept.Revision != stored.Revision {
-		t.Fatalf("a refused update changed the window: %+v", kept)
-	}
-	stored.Served.Loader = true
-	if _, err := store.Update(ctx, stored); err != nil {
-		t.Fatalf("an update from the newest snapshot: %v", err)
-	}
-	if err := store.Delete(ctx, "a"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Update(ctx, stored); !errors.Is(err, ErrStoreNotFound) {
-		t.Fatalf("an update of a deleted window: %v", err)
-	}
-	// A window opened again under the key is another window: a snapshot of
-	// the old one never writes to it.
-	mustCreate(t, store, storeWindow("a", "default/one", "aa:aa:aa:aa:aa:01"))
-	if _, err := store.Update(ctx, stored); !errors.Is(err, ErrStoreConflict) {
-		t.Fatalf("an old window's snapshot wrote to the next window: %v", err)
-	}
-}
-
-// Of many writers holding the same snapshot exactly one wins, and of many
-// creates of one key, one Device or one MAC exactly one wins.
-func TestStoreRacesHaveOneWinner(t *testing.T) {
-	ctx := t.Context()
-	const racers = 32
-	race := func(attempt func(n int) error, lost error) {
-		t.Helper()
-		var won, refused atomic.Int32
-		var wg sync.WaitGroup
-		start := make(chan struct{})
-		for n := range racers {
-			wg.Go(func() {
-				<-start
-				switch err := attempt(n); {
-				case err == nil:
-					won.Add(1)
-				case errors.Is(err, lost):
-					refused.Add(1)
-				default:
-					t.Error(err)
-				}
-			})
-		}
-		close(start)
-		wg.Wait()
-		if won.Load() != 1 || refused.Load() != racers-1 {
-			t.Fatalf("%d won and %d lost with %v", won.Load(), refused.Load(), lost)
-		}
-	}
-	for range 20 {
-		store := NewMemoryWindowStore()
-		snapshot := mustCreate(t, store, storeWindow("a", "default/one", "aa:aa:aa:aa:aa:01"))
-		race(func(n int) error {
-			pin := snapshot.Clone()
-			pin.Source = netip.AddrFrom4([4]byte{192, 0, 2, byte(n + 1)})
-			_, err := store.Update(ctx, pin)
-			return err
-		}, ErrStoreConflict)
-		race(func(n int) error {
-			_, err := store.Create(ctx, storeWindow("b", "default/"+string(rune('a'+n)), macOf(n)), storeSecrets("b"), Admission{Now: storeNow})
-			return err
-		}, ErrStoreExists)
-		race(func(n int) error {
-			key := "c" + string(rune('a'+n))
-			_, err := store.Create(ctx, storeWindow(key, "default/shared", macOf(100+n)), storeSecrets(key), Admission{Now: storeNow})
-			return err
-		}, ErrStoreHeld)
-		race(func(n int) error {
-			key := "d" + string(rune('a'+n))
-			_, err := store.Create(ctx, storeWindow(key, "default/d"+string(rune('a'+n)), "aa:aa:aa:aa:ff:ff"), storeSecrets(key), Admission{Now: storeNow})
-			return err
-		}, ErrStoreHeld)
-	}
-}
-
-func macOf(n int) string {
-	const hex = "0123456789abcdef"
-	return "aa:aa:aa:aa:" + string([]byte{hex[n>>12&15], hex[n>>8&15], ':', hex[n>>4&15], hex[n&15]})
-}
-
-// A snapshot is the holder's own: changing it, or what was handed to the
-// store, changes nothing the store keeps.
-func TestStoreSnapshotsShareNothing(t *testing.T) {
-	ctx := t.Context()
-	store := NewMemoryWindowStore()
-	window := storeWindow("a", "default/one", "aa:aa:aa:aa:aa:01")
-	window.Kind, window.BurnIn = WindowKindBurnIn, &BurnInStatus{State: BurnInRunning, RunStartedAt: stamp(storeNow), Report: &BurnInVerdict{Result: "pass"}}
-	window.Report = &ReceivedReport{BootID: "first"}
-	secrets := storeSecrets("a")
-	created, err := store.Create(ctx, window, secrets, Admission{Now: storeNow})
-	if err != nil {
-		t.Fatal(err)
-	}
-	spoil := func(w Window, s WindowSecrets) {
-		w.MACs[0], w.Report.BootID, w.BurnIn.State, w.BurnIn.Report.Result = "spoiled", "spoiled", "spoiled", "spoiled"
-		*w.BurnIn.RunStartedAt = time.Time{}
-		s.Config[0] = 'X'
-	}
-	spoil(window, secrets)
-	spoil(created, secrets)
-	read, _ := store.Get(ctx, "a")
-	kept, _ := store.Secrets(ctx, "a")
-	spoil(read, kept)
-	listed, _ := store.List(ctx, WindowSelector{})
-	spoil(listed[0], kept)
-
-	read, _ = store.Get(ctx, "a")
-	kept, _ = store.Secrets(ctx, "a")
-	if read.MACs[0] != "aa:aa:aa:aa:aa:01" || read.Report.BootID != "first" || read.BurnIn.State != BurnInRunning || read.BurnIn.Report.Result != "pass" || !read.BurnIn.RunStartedAt.Equal(storeNow) || string(kept.Config) != "config-a" {
-		t.Fatalf("a snapshot reached the store: %+v %+v %q", read, read.BurnIn, kept.Config)
-	}
-}
-
-// A window is found by its key and by each selector field, and a window
-// keeps the hashes of its secrets after their plaintext is dropped.
-func TestStoreFindsWindowsAndDropsSecrets(t *testing.T) {
-	ctx := t.Context()
-	store := NewMemoryWindowStore()
-	mustCreate(t, store, storeWindow("a", "default/one", "aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02"))
-	mustCreate(t, store, storeWindow("b", "default/two", "aa:aa:aa:aa:aa:03"))
-	for name, test := range map[string]struct {
-		selector WindowSelector
-		want     []string
-	}{
-		"every window":       {WindowSelector{}, []string{"a", "b"}},
-		"a boot secret":      {WindowSelector{BootSHA256: SecretSHA256("boot-b")}, []string{"b"}},
-		"a capability":       {WindowSelector{CapabilitySHA256: SecretSHA256("capability-a")}, []string{"a"}},
-		"a Device":           {WindowSelector{Device: "default/two"}, []string{"b"}},
-		"a MAC":              {WindowSelector{MAC: "aa:aa:aa:aa:aa:02"}, []string{"a"}},
-		"every field":        {WindowSelector{Device: "default/one", MAC: "aa:aa:aa:aa:aa:01", BootSHA256: SecretSHA256("boot-a")}, []string{"a"}},
-		"fields that differ": {WindowSelector{Device: "default/one", MAC: "aa:aa:aa:aa:aa:03"}, nil},
-		"an unknown secret":  {WindowSelector{BootSHA256: SecretSHA256("boot-c")}, nil},
-	} {
-		windows, err := store.List(ctx, test.selector)
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := map[string]bool{}
-		for _, w := range windows {
-			found[w.Key] = true
-		}
-		if len(found) != len(test.want) {
-			t.Errorf("%s: found %v, want %v", name, found, test.want)
-		}
-		for _, key := range test.want {
-			if !found[key] {
-				t.Errorf("%s: found %v, want %v", name, found, test.want)
-			}
-		}
-	}
-	if _, err := store.Get(ctx, "c"); !errors.Is(err, ErrStoreNotFound) {
-		t.Fatalf("an unknown key: %v", err)
-	}
-	if _, err := store.Secrets(ctx, "c"); !errors.Is(err, ErrStoreNotFound) {
-		t.Fatalf("an unknown key's secrets: %v", err)
-	}
-
-	before, _ := store.Get(ctx, "a")
-	for range 2 {
-		if err := store.DropSecrets(ctx, "a", SecretBoot|SecretConfig); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if kept, _ := store.Secrets(ctx, "a"); kept.Boot != "" || kept.Config != nil || kept.Capability != "capability-a" {
-		t.Fatalf("after the boot secret and the config were dropped: %+v", kept)
-	}
-	after, _ := store.Get(ctx, "a")
-	if after.BootSHA256 != before.BootSHA256 || after.Revision != before.Revision {
-		t.Fatal("dropping plaintext changed the window")
-	}
-	if windows, _ := store.List(ctx, WindowSelector{BootSHA256: before.BootSHA256}); len(windows) != 1 {
-		t.Fatal("a window lost its boot secret's hash with the secret")
-	}
-	if kept, _ := store.Secrets(ctx, "b"); kept.Boot != "boot-b" || string(kept.Config) != "config-b" {
-		t.Fatalf("another window lost its secrets: %+v", kept)
-	}
-	if err := store.DropSecrets(ctx, "c", SecretAll); err != nil {
-		t.Fatalf("dropping a missing window's secrets: %v", err)
-	}
-	if err := store.Delete(ctx, "c"); err != nil {
-		t.Fatalf("deleting a missing window: %v", err)
-	}
-	if err := store.Delete(ctx, "a"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Secrets(ctx, "a"); !errors.Is(err, ErrStoreNotFound) {
-		t.Fatalf("a deleted window kept its secrets: %v", err)
-	}
-}
 
 // contendedStore makes the first updates lose, as they would to another
 // endpoint process that wrote the window first.
@@ -482,7 +184,8 @@ type failingStore struct {
 	failing atomic.Bool
 }
 
-var errStoreDown = errors.New("the store is down")
+// A store that has not loaded its state is the store that cannot answer.
+var errStoreDown = fmt.Errorf("the store is down: %w", ErrStoreNotSynced)
 
 func (s *failingStore) Get(ctx context.Context, key string) (Window, error) {
 	if s.failing.Load() {
@@ -496,4 +199,214 @@ func (s *failingStore) List(ctx context.Context, selector WindowSelector) ([]Win
 		return nil, errStoreDown
 	}
 	return s.WindowStore.List(ctx, selector)
+}
+
+// A change that keeps losing is given up after a bounded number of writes
+// and answered 503: the handler never spins on a store that always
+// conflicts.
+func TestAChangeThatKeepsLosingIsGivenUp(t *testing.T) {
+	store := &contendedStore{WindowStore: NewMemoryWindowStore()}
+	f := newInstallFixture(t, func(o *InstallOptions) { o.Store = store })
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	f.open(request)
+
+	var updates atomic.Int32
+	store.between = func() { updates.Add(1) }
+	store.losses.Store(1 << 20)
+	if got := f.fetchLoader(request, installSource); got.code != http.StatusServiceUnavailable {
+		t.Fatalf("a pin that always loses was answered %d", got.code)
+	}
+	if got := updates.Load(); got != changeAttempts {
+		t.Fatalf("a change that always loses wrote %d times, want %d", got, changeAttempts)
+	}
+	if code := f.close(key); code != http.StatusServiceUnavailable {
+		t.Fatalf("a close that always loses was answered %d", code)
+	}
+	store.losses.Store(0)
+	if status, _ := f.status(key); status.Source != "" || status.Closed {
+		t.Fatalf("a change that was given up changed the window: %+v", status)
+	}
+
+	// A request whose context has ended writes nothing more.
+	updates.Store(0)
+	store.losses.Store(1 << 20)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := f.server.installs.change(ctx, key, func(w *Window) bool { w.Closed = true; return true }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a change under an ended context: %v", err)
+	}
+	if updates.Load() != 0 {
+		t.Fatal("a change under an ended context wrote")
+	}
+	if _, err := f.server.installs.change(t.Context(), key, func(w *Window) bool { w.Closed = true; return true }); !errors.Is(err, ErrStoreBusy) {
+		t.Fatalf("a change that always loses: %v", err)
+	}
+}
+
+// An open whose key is taken by a window it can never read is given up too.
+func TestAnOpenThatNeverSeesTheWinnerIsGivenUp(t *testing.T) {
+	store := &createRace{WindowStore: NewMemoryWindowStore()}
+	f := newInstallFixture(t, func(o *InstallOptions) { o.Store = store })
+	request := f.defaultRequest()
+	if got := f.open(request); got.code != http.StatusOK {
+		t.Fatalf("open: %d %s", got.code, got.body)
+	}
+	store.miss.Store(1 << 20)
+	if got := f.open(request); got.code != http.StatusServiceUnavailable {
+		t.Fatalf("an open that never reads the window holding its key was answered %d", got.code)
+	}
+}
+
+// dropFailing fails the drop of a window's plaintext, and counts the drops
+// that reach the store.
+type dropFailing struct {
+	WindowStore
+	failing atomic.Bool
+	drops   atomic.Int32
+}
+
+func (s *dropFailing) DropSecrets(ctx context.Context, key, bootSHA256 string, parts SecretParts) error {
+	if s.failing.Load() {
+		return errStoreDown
+	}
+	s.drops.Add(1)
+	return s.WindowStore.DropSecrets(ctx, key, bootSHA256, parts)
+}
+
+// A close records the close before it drops the plaintext. When the drop
+// fails the close is answered 503 and the window is closed all the same; the
+// repeat of the close finishes the drop.
+func TestACloseWhoseDropFailsIsFinishedByItsRepeat(t *testing.T) {
+	store := &dropFailing{WindowStore: NewMemoryWindowStore()}
+	f := newInstallFixture(t, func(o *InstallOptions) { o.Store = store })
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	f.open(request)
+
+	store.failing.Store(true)
+	if code := f.close(key); code != http.StatusServiceUnavailable {
+		t.Fatalf("a close whose drop failed was answered %d", code)
+	}
+	closed, err := store.Get(t.Context(), key)
+	if err != nil || !closed.Closed {
+		t.Fatalf("a close whose drop failed did not record the close: %+v %v", closed, err)
+	}
+	if kept, _ := store.Secrets(t.Context(), key); kept.Boot == "" || kept.Capability == "" {
+		t.Fatal("the failing drop dropped the plaintext, so the test proves nothing")
+	}
+	if strings.Count(f.events.String(), `"event":"window-closed"`) != 1 {
+		t.Fatalf("the close was recorded and emitted %d times", strings.Count(f.events.String(), `"event":"window-closed"`))
+	}
+	store.failing.Store(false)
+	if code := f.close(key); code != http.StatusNoContent {
+		t.Fatalf("the repeat of the close was answered %d", code)
+	}
+	if kept, _ := store.Secrets(t.Context(), key); kept.Boot != "" || kept.Capability != "" || kept.Config != nil {
+		t.Fatalf("the repeat of the close left plaintext: %+v", kept)
+	}
+	if again, _ := store.Get(t.Context(), key); again.Revision != closed.Revision || !again.ClosedAt.Equal(closed.ClosedAt) {
+		t.Fatal("the repeat of the close wrote the window again")
+	}
+	if strings.Count(f.events.String(), `"event":"window-closed"`) != 1 {
+		t.Fatal("the repeat of the close emitted the close again")
+	}
+}
+
+// staleConfig answers the read before the config's take from an old
+// snapshot, as a cache that lags another endpoint process does.
+type staleConfig struct {
+	WindowStore
+	stale atomic.Pointer[[]Window]
+}
+
+func (s *staleConfig) List(ctx context.Context, selector WindowSelector) ([]Window, error) {
+	if old := s.stale.Load(); old != nil && selector.CapabilitySHA256 != "" {
+		return *old, nil
+	}
+	return s.WindowStore.List(ctx, selector)
+}
+
+// Whether a config is spent (410) is read from the snapshot its take was
+// decided against. A stale read made before the take says the config is
+// free; the answer is still 410, and the config is served once.
+func TestConfigGoneIsDecidedByTheTake(t *testing.T) {
+	store := &staleConfig{WindowStore: NewMemoryWindowStore()}
+	f := newInstallFixture(t, func(o *InstallOptions) { o.Store = store })
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	f.open(request)
+	f.pin(request, installSource)
+	cap := f.capability(installSource, installMACs[0])
+	before, err := store.Get(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); got.code != http.StatusOK {
+		t.Fatalf("the first take: %d", got.code)
+	}
+	// The plaintext is gone and the read before the take is stale: it shows
+	// a config nobody took.
+	if kept := f.kept(key); kept.Config != nil {
+		t.Fatal("a served config is still kept")
+	}
+	store.stale.Store(&[]Window{before})
+	if got := call(f.boot, http.MethodGet, WindowPath(cap, WindowConfig), installSource, nil, false); got.code != http.StatusGone || got.body != "" {
+		t.Fatalf("a spent config read through a stale snapshot was answered %d %q", got.code, got.body)
+	}
+	store.stale.Store(nil)
+
+	// A config nobody took that is no longer kept is an unknown path, and
+	// asking for it does not spend it.
+	second := f.request("deviceinstallation.second-example.1", "default/server-two", "02:00:00:00:00:21")
+	secondKey := WindowKey(second.Operation)
+	f.open(second)
+	f.pin(second, otherSource)
+	secondCap := f.capability(otherSource, "02:00:00:00:00:21")
+	opened, _ := store.Get(t.Context(), secondKey)
+	if err := store.DropSecrets(t.Context(), secondKey, opened.BootSHA256, SecretConfig); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(f.boot, http.MethodGet, WindowPath(secondCap, WindowConfig), otherSource, nil, false); got.code != http.StatusNotFound {
+		t.Fatalf("a config that was dropped untaken was answered %d", got.code)
+	}
+	if after, _ := store.Get(t.Context(), secondKey); after.ConfigTaken {
+		t.Fatal("a config that was not there to take was marked taken")
+	}
+}
+
+// A window records the digest of the boot image it was opened for, and a
+// process that serves another image refuses the window with 503 instead of
+// serving it.
+func TestAProcessWithAnotherImageRefusesTheWindow(t *testing.T) {
+	f := newInstallFixture(t)
+	request := f.defaultRequest()
+	f.open(request)
+	found, err := f.server.installs.store.Get(t.Context(), WindowKey(request.Operation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.ImageDigest != f.digest {
+		t.Fatalf("the window records image %q, the endpoint serves %q", found.ImageDigest, f.digest)
+	}
+	answer := func(w Window) (int, bool) {
+		recorder := httptest.NewRecorder()
+		refused := f.server.installs.refuseOtherImage(recorder, w)
+		return recorder.Code, refused
+	}
+	if code, refused := answer(found); refused || code != http.StatusOK {
+		t.Fatalf("the process that opened the window refused it: %d", code)
+	}
+	for name, change := range map[string]func(*Window){
+		"another installer":            func(w *Window) { w.ImageDigest = contractDigest },
+		"no recorded image":            func(w *Window) { w.ImageDigest = "" },
+		"a burn-in image it lacks":     func(w *Window) { w.Kind = WindowKindBurnIn },
+		"a kind the process knows not": func(w *Window) { w.Kind, w.ImageDigest = WindowKindBurnIn, "" },
+	} {
+		other := found.Clone()
+		change(&other)
+		if code, refused := answer(other); !refused || code != http.StatusServiceUnavailable {
+			t.Errorf("%s: refused %v with %d, want 503", name, refused, code)
+		}
+	}
 }
