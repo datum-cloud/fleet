@@ -265,9 +265,41 @@ func (f *installFixture) status(key string) (WindowStatus, int) {
 // secretOf is the boot secret of a window opened outside the fixture's open,
 // read from the endpoint's own state.
 func (f *installFixture) secretOf(key string) string {
-	f.server.installs.mu.Lock()
-	defer f.server.installs.mu.Unlock()
-	return f.server.installs.windows[key].boot
+	return f.kept(key).Boot
+}
+
+// windows is every window the endpoint's store keeps.
+func (f *installFixture) windows() []Window {
+	f.t.Helper()
+	windows, err := f.server.installs.store.List(f.t.Context(), WindowSelector{})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return windows
+}
+
+// kept is the plaintext the endpoint's store still keeps for a window: all
+// empty for a window that is gone.
+func (f *installFixture) kept(key string) WindowSecrets {
+	f.t.Helper()
+	secrets, err := f.server.installs.store.Secrets(f.t.Context(), key)
+	if err != nil && !errors.Is(err, ErrStoreNotFound) {
+		f.t.Fatal(err)
+	}
+	return secrets
+}
+
+// keptSecrets counts the capabilities and the boot secrets the store keeps.
+func (f *installFixture) keptSecrets() (capabilities, boots int) {
+	for _, w := range f.windows() {
+		if kept := f.kept(w.Key); kept.Capability != "" {
+			capabilities++
+		}
+		if kept := f.kept(w.Key); kept.Boot != "" {
+			boots++
+		}
+	}
+	return capabilities, boots
 }
 
 func (f *installFixture) close(key string) int {
@@ -753,9 +785,8 @@ func TestEndedWindowsAreBounded(t *testing.T) {
 		f.close(WindowKey(request.Operation))
 		f.clock.Advance(time.Second)
 	}
-	f.server.installs.mu.Lock()
-	kept, capabilities, secrets := len(f.server.installs.windows), len(f.server.installs.byCapability), len(f.server.installs.byBoot)
-	f.server.installs.mu.Unlock()
+	kept := len(f.windows())
+	capabilities, secrets := f.keptSecrets()
 	if kept > retainedWindows+1 || capabilities != 0 || secrets != 0 {
 		t.Fatalf("kept %d windows, %d capabilities and %d boot secrets", kept, capabilities, secrets)
 	}
@@ -1203,16 +1234,12 @@ func TestEndedWindowsDropTheirCapabilityAndConfig(t *testing.T) {
 	key := WindowKey(request.Operation)
 	f.open(request)
 	held := func() (bool, bool) {
-		f.server.installs.mu.Lock()
-		defer f.server.installs.mu.Unlock()
-		w := f.server.installs.windows[key]
-		return w.capability != "" && len(f.server.installs.byCapability) == 1, w.config != nil
+		capabilities, _ := f.keptSecrets()
+		return f.kept(key).Capability != "" && capabilities == 1, f.kept(key).Config != nil
 	}
 	boot := func() bool {
-		f.server.installs.mu.Lock()
-		defer f.server.installs.mu.Unlock()
-		w := f.server.installs.windows[key]
-		return w.boot != "" || len(f.server.installs.byBoot) != 0
+		_, boots := f.keptSecrets()
+		return f.kept(key).Boot != "" || boots != 0
 	}
 	if capability, config := held(); !capability || !config || !boot() {
 		t.Fatal("an open window lost its capability, config or boot secret")

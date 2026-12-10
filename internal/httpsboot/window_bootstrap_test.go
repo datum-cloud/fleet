@@ -55,10 +55,8 @@ func (f *installFixture) bootstrapRequest(size int) OpenRequest {
 // heldPayload reports whether any window still holds the bootstrap data.
 func (f *installFixture) heldPayload(data []byte) bool {
 	encoded := []byte(base64.StdEncoding.EncodeToString(data))
-	f.server.installs.mu.Lock()
-	defer f.server.installs.mu.Unlock()
-	for _, w := range f.server.installs.windows {
-		if bytes.Contains(w.config, encoded) || bytes.Contains(w.config, []byte(userDataMarker)) {
+	for _, w := range f.windows() {
+		if config := f.kept(w.Key).Config; bytes.Contains(config, encoded) || bytes.Contains(config, []byte(userDataMarker)) {
 			return true
 		}
 	}

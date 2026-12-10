@@ -1,0 +1,230 @@
+package httpsboot
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"net/netip"
+	"slices"
+	"time"
+)
+
+// Errors a WindowStore answers with. A caller tells them apart with
+// errors.Is; any other error means the store could not answer, and says
+// nothing about the window.
+var (
+	// ErrStoreNotFound means the store keeps no window under the key.
+	ErrStoreNotFound = errors.New("httpsboot: no such window")
+	// ErrStoreExists means Create lost to a window already kept under the
+	// key. The caller reads that window and decides again.
+	ErrStoreExists = errors.New("httpsboot: the window key is taken")
+	// ErrStoreHeld means Create lost to a live window that holds the Device
+	// or one of the MACs.
+	ErrStoreHeld = errors.New("httpsboot: another window holds the Device or one of the MACs")
+	// ErrStoreFull means Create found as many live windows as it may.
+	ErrStoreFull = errors.New("httpsboot: no room for another window")
+	// ErrStoreConflict means Update lost a race: the window changed after
+	// the snapshot it was given was read. The caller reads the window again
+	// and decides again.
+	ErrStoreConflict = errors.New("httpsboot: the window changed since it was read")
+)
+
+// Window is one window's record as a store keeps it: an immutable snapshot.
+// It holds no secret plaintext, only the SHA-256 of each secret, so it can
+// be kept where the plaintext must not be. A store returns a copy nothing
+// else holds, and a holder may change its copy freely: the change reaches
+// the store only through Update.
+type Window struct {
+	// Revision names the stored state this snapshot was read from. The store
+	// sets it and Update compares it; nothing else reads it.
+	Revision string
+
+	// These are set by the open and never change.
+	Key       string
+	Device    string
+	Operation string
+	Fence     int64
+	// Kind is WindowKindInstall or WindowKindBurnIn.
+	Kind          string
+	MACs          []string
+	FetchExpires  time.Time
+	ReportExpires time.Time
+	// Request is the SHA-256 of the canonical open request, which a repeat
+	// of the open must match.
+	Request [sha256.Size]byte
+	Opened  time.Time
+	// BootSHA256, CapabilitySHA256 and TokenSHA256 are the lowercase hex
+	// SHA-256 of the boot secret, the capability and the report token. They
+	// outlive the plaintext. BootSHA256 is unique to one open, so it also
+	// tells a window from a later one opened under the same key.
+	BootSHA256       string
+	CapabilitySHA256 string
+	TokenSHA256      string
+
+	// Source is the one address the window serves and takes reports from. It
+	// is unset until the first GET of the window's loader URL pins it.
+	Source      netip.Addr
+	ConfigTaken bool
+	Closed      bool
+	ClosedAt    time.Time
+	ReportPhase string
+	Served      Served
+	Installer   InstallerStatus
+	Report      *ReceivedReport
+	Duplicates  int
+	Rejected    int
+	// BurnIn is set for a burn-in window only.
+	BurnIn *BurnInStatus
+}
+
+// WindowSecrets is the plaintext a window needs while it serves: the boot
+// secret, the capability and the rendered config, which carries the report
+// token. A store keeps it apart from the Window. A part that was dropped is
+// empty.
+type WindowSecrets struct {
+	Boot       string
+	Capability string
+	Config     []byte
+}
+
+// SecretParts names parts of a WindowSecrets.
+type SecretParts uint8
+
+const (
+	SecretBoot SecretParts = 1 << iota
+	SecretCapability
+	SecretConfig
+
+	SecretAll = SecretBoot | SecretCapability | SecretConfig
+)
+
+// WindowSelector picks windows. Every set field must match; the zero
+// selector matches every window.
+type WindowSelector struct {
+	BootSHA256       string
+	CapabilitySHA256 string
+	Device           string
+	// MAC matches a window that lists it.
+	MAC string
+}
+
+// Admission is what Create checks, in one step with the write.
+type Admission struct {
+	// Now decides which windows are live.
+	Now time.Time
+	// MaxLive bounds the live windows; zero is no bound.
+	MaxLive int
+}
+
+// WindowStore keeps the windows. It holds no rule of its own beyond the two
+// that need the write to be atomic: one window per key, and one live window
+// per Device and per MAC. Everything else about a window, such as when it is
+// open, what is final and who may reach it, is decided by the caller from a
+// snapshot and written back with Update, which refuses a stale snapshot. A
+// store is safe for concurrent use, by several processes if it is shared.
+type WindowStore interface {
+	// Get returns the window kept under key, or ErrStoreNotFound.
+	Get(ctx context.Context, key string) (Window, error)
+	// List returns the windows the selector matches, in no order.
+	List(ctx context.Context, selector WindowSelector) ([]Window, error)
+	// Secrets returns the plaintext still kept for a window, or
+	// ErrStoreNotFound.
+	Secrets(ctx context.Context, key string) (WindowSecrets, error)
+
+	// Create keeps a new window and its secrets and returns the stored
+	// snapshot. It refuses with ErrStoreExists when a window, live or not,
+	// is kept under the key; otherwise with ErrStoreHeld when a window live
+	// at admission.Now holds the Device or one of the MACs; otherwise with
+	// ErrStoreFull when admission.MaxLive windows are live.
+	Create(ctx context.Context, window Window, secrets WindowSecrets, admission Admission) (Window, error)
+	// Update replaces the window kept under window.Key with window and
+	// returns the stored snapshot, but only if the kept window still has
+	// window.Revision. Otherwise it changes nothing and answers
+	// ErrStoreConflict, or ErrStoreNotFound if the window is gone.
+	Update(ctx context.Context, window Window) (Window, error)
+	// DropSecrets forgets the named parts of a window's plaintext. Dropping
+	// a part twice, or from a window that is gone, is not an error: callers
+	// repeat it freely.
+	DropSecrets(ctx context.Context, key string, parts SecretParts) error
+	// Delete forgets a window and its secrets. A window that is gone is not
+	// an error.
+	Delete(ctx context.Context, key string) error
+}
+
+// FetchOpen reports whether the window still serves its files.
+func (w Window) FetchOpen(now time.Time) bool { return !w.Closed && now.Before(w.FetchExpires) }
+
+// ReportOpen reports whether the window still takes statuses and reports.
+func (w Window) ReportOpen(now time.Time) bool { return !w.Closed && now.Before(w.ReportExpires) }
+
+// Live windows hold their Device, their MACs and a slot.
+func (w Window) Live(now time.Time) bool { return w.ReportOpen(now) }
+
+// PinnedTo reports whether the window is pinned to from. An unpinned window
+// is pinned to nobody.
+func (w Window) PinnedTo(from netip.Addr) bool { return w.Source.IsValid() && w.Source == from }
+
+// Reported reports whether the window accepted its report or verdict.
+func (w Window) Reported() bool {
+	return w.Report != nil || (w.BurnIn != nil && w.BurnIn.Report != nil)
+}
+
+// Holds reports whether the window holds the Device or one of the MACs.
+func (w Window) Holds(device string, macs []string) bool {
+	return w.Device == device || slices.ContainsFunc(macs, func(mac string) bool { return slices.Contains(w.MACs, mac) })
+}
+
+// Matches reports whether the selector picks the window.
+func (s WindowSelector) Matches(w Window) bool {
+	return (s.BootSHA256 == "" || s.BootSHA256 == w.BootSHA256) &&
+		(s.CapabilitySHA256 == "" || s.CapabilitySHA256 == w.CapabilitySHA256) &&
+		(s.Device == "" || s.Device == w.Device) &&
+		(s.MAC == "" || slices.Contains(w.MACs, s.MAC))
+}
+
+// Clone returns a copy that shares nothing with w.
+func (w Window) Clone() Window {
+	w.MACs = slices.Clone(w.MACs)
+	if w.Report != nil {
+		report := *w.Report
+		w.Report = &report
+	}
+	if w.BurnIn != nil {
+		burnIn := *w.BurnIn
+		burnIn.RunStartedAt, burnIn.LastStatusAt, burnIn.ReportReceivedAt = cloneTime(burnIn.RunStartedAt), cloneTime(burnIn.LastStatusAt), cloneTime(burnIn.ReportReceivedAt)
+		if burnIn.Report != nil {
+			verdict := *burnIn.Report
+			burnIn.Report = &verdict
+		}
+		w.BurnIn = &burnIn
+	}
+	return w
+}
+
+func cloneTime(at *time.Time) *time.Time {
+	if at == nil {
+		return nil
+	}
+	copied := *at
+	return &copied
+}
+
+// Clone returns a copy that shares nothing with s.
+func (s WindowSecrets) Clone() WindowSecrets {
+	s.Config = slices.Clone(s.Config)
+	return s
+}
+
+// Without returns s with the named parts emptied.
+func (s WindowSecrets) Without(parts SecretParts) WindowSecrets {
+	if parts&SecretBoot != 0 {
+		s.Boot = ""
+	}
+	if parts&SecretCapability != 0 {
+		s.Capability = ""
+	}
+	if parts&SecretConfig != 0 {
+		s.Config = nil
+	}
+	return s
+}
