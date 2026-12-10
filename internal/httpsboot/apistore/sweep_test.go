@@ -160,7 +160,8 @@ func sweepTests(t *testing.T, c *cluster) {
 		namespace := c.namespace(t)
 		store := c.process(t, namespace)
 		old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + window.Key,
-			Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("an earlier window's boot secret")}},
+			Annotations:     map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("an earlier window's boot secret")},
+			OwnerReferences: earlierWindow(window.Key)},
 			Data: map[string][]byte{secretBoot: []byte("an earlier window's boot secret")}}
 		if err := c.direct.Create(ctx, old); err != nil {
 			t.Fatal(err)
