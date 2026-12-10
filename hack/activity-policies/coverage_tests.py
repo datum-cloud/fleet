@@ -26,12 +26,12 @@ PLURAL = {
     "DeviceCommissioningPlanApproval": "devicecommissioningplanapprovals", "DeviceCustody": "devicecustodies",
     "CleaningPolicy": "cleaningpolicies", "MachineOffering": "machineofferings",
     "MachineOfferingAssignment": "machineofferingassignments", "MachineProfile": "machineprofiles",
-    "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations",
+    "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations", "AssetNote": "assetnotes",
 }
 FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider.metal.datumapis.com"
 for k in ["Device", "DeviceClaim", "Site", "Facility", "Rack", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType", "Cable",
           "DevicePowerOperation", "DeviceWipe", "DeviceInstallation", "DeviceCommissioning", "DeviceCommissioningPlan",
-          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy"]:
+          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "AssetNote"]:
     GROUP_OF[k] = FLEET
 for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation"]:
     GROUP_OF[k] = METAL
@@ -448,6 +448,44 @@ t("DeviceCustody deleted", "DeviceCustody", audit("DeviceCustody", "delete", dev
 t("DeviceCustody changed by a person", "DeviceCustody", audit("DeviceCustody", "patch", dev), "update",
   f"alice@example.com changed the custody record of server {dev}")
 
+# ---- notes ----------------------------------------------------------------
+DEVICE_TARGET = {"apiGroup": FLEET, "kind": "Device", "name": "srv2-rk01-dfw3", "uid": "00000000-0000-4000-8000-000000000001"}
+nspec = {"author": {"username": ALICE}, "targetRef": DEVICE_TARGET, "type": "Note", "text": "Swapped disk 2",
+         "links": [{"url": "https://tickets.example.com/OPS-1234"}]}
+t("AssetNote added to a device", "AssetNote", audit("AssetNote", "create", None, resp=obj("AssetNote", "note-x7k2p", nspec)),
+  "add", "alice@example.com added a note to device srv2-rk01-dfw3")
+t("AssetNote wipe record on sale settings", "AssetNote", audit("AssetNote", "create", None, user="bm@example.com",
+  resp=obj("AssetNote", "note-w1p3d", dict(nspec, type="WipeRecord", targetRef={"apiGroup": METAL, "kind": "MachineCapacity",
+                                                                                "name": "device-00000000", "uid": "u-2"}))),
+  "add", "bm@example.com added a wipe record to sale settings device-00000000")
+t("AssetNote ticket on a rack", "AssetNote", audit("AssetNote", "create", "rk01-ticket",
+  resp=obj("AssetNote", "rk01-ticket", dict(nspec, type="Ticket", targetRef={"apiGroup": FLEET, "kind": "Rack", "name": "rk01-dfw3", "uid": "u-3"}))),
+  "add", "alice@example.com added a ticket to rack rk01-dfw3")
+t("AssetNote on a kind added later", "AssetNote", audit("AssetNote", "create", None,
+  resp=obj("AssetNote", "note-k9", dict(nspec, targetRef={"apiGroup": FLEET, "kind": "Widget", "name": "w1", "uid": "u-4"}))),
+  "add", "alice@example.com added a note to Widget w1")
+t("AssetNote created, metadata level", "AssetNote", audit("AssetNote", "create", "note-x7k2p"), "create",
+  "alice@example.com added note note-x7k2p")
+t("AssetNote deleted by an admin", "AssetNote", audit("AssetNote", "delete", "note-x7k2p", user="admin@example.com"), "delete",
+  "admin@example.com deleted note note-x7k2p")
+NOTE_AUDIT = "deletes.assetnotes.fleet.datumapis.com/"
+deleted_note = {NOTE_AUDIT + "note-type": "WipeRecord", NOTE_AUDIT + "target-api-group": FLEET, NOTE_AUDIT + "target-kind": "Device",
+                NOTE_AUDIT + "target-name": "srv2-rk01-dfw3", NOTE_AUDIT + "target-uid": "00000000-0000-4000-8000-000000000001"}
+t("AssetNote deleted, naming its record from the webhook's audit annotations", "AssetNote",
+  dict(audit("AssetNote", "delete", "note-w1p3d", user="admin@example.com"), annotations=deleted_note), "delete-from-target",
+  "admin@example.com deleted wipe record note-w1p3d from device srv2-rk01-dfw3")
+t("AssetNote deleted, with a Status response and the annotations", "AssetNote",
+  dict(audit("AssetNote", "delete", "note-x7k2p", user="admin@example.com",
+             resp={"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": "note-x7k2p"}}),
+       annotations={k: v for k, v in deleted_note.items() if not k.endswith("note-type")} | {NOTE_AUDIT + "target-kind": "MachineCapacity",
+                    NOTE_AUDIT + "target-api-group": METAL, NOTE_AUDIT + "target-name": "device-00000000"}),
+  "delete-from-target", "admin@example.com deleted note note-x7k2p from sale settings device-00000000")
+t("AssetNote deleted without the webhook's annotations", "AssetNote",
+  dict(audit("AssetNote", "delete", "note-x7k2p", user="admin@example.com"), annotations={"authorization.k8s.io/decision": "allow"}),
+  "delete", "admin@example.com deleted note note-x7k2p")
+t("AssetNote is immutable, so an update is not described", "AssetNote", audit("AssetNote", "patch", "note-x7k2p"), no_match=True)
+negatives("AssetNote", "note-x7k2p")
+
 simple = [
     ("DeviceCommissioningPlan", "qualification plan", "burnin-v3"),
     ("CleaningPolicy", "cleaning policy", "nist-clear"),
@@ -521,7 +559,7 @@ for kind, word in [("MachineCapacity", "sale settings"), ("MachineAllocation", "
                    ("DeviceCommissioningPlan", "qualification plan"), ("DeviceCommissioningPlanApproval", "qualification plan approval"),
                    ("DeviceCustody", "custody record"), ("CleaningPolicy", "cleaning policy"), ("MachineOffering", "offering"),
                    ("MachineOfferingAssignment", "access grant"), ("MachineProfile", "hardware profile"),
-                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install")]:
+                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install"), ("AssetNote", "note")]:
     t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, "generated-x7k2p", {})),
       "create-generated", f"alice@example.com added {word} generated-x7k2p")
     t(f"{kind} created with generateName, metadata level", kind, audit(kind, "create", None), no_match=True)

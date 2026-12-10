@@ -28,6 +28,7 @@ resource_kinds:
     devicecommissioningplanapprovals: "DeviceCommissioningPlanApproval"
     devicecustodies: "DeviceCustody"
     cleaningpolicies: "CleaningPolicy"
+    assetnotes: "AssetNote"
   metal.datumapis.com:
     machinecapacities: "MachineCapacity"
     machineallocations: "MachineAllocation"
@@ -37752,6 +37753,908 @@ tests:
         subresource: "status"
       responseStatus: {"code": 200}
     exp_no_match: true
+  - name: "AssetNote added to a device"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-x7k2p", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef:
+            apiGroup: "fleet.datumapis.com"
+            kind: "Device"
+            name: "srv2-rk01-dfw3"
+            uid: "00000000-0000-4000-8000-000000000001"
+          type: "Note"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "add"
+    exp_summary: "alice@example.com added a note to device srv2-rk01-dfw3"
+  - name: "AssetNote added to a device, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-x7k2p", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef:
+            apiGroup: "fleet.datumapis.com"
+            kind: "Device"
+            name: "srv2-rk01-dfw3"
+            uid: "00000000-0000-4000-8000-000000000001"
+          type: "Note"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_no_match: true
+  - name: "AssetNote added to a device, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote added to a device, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-x7k2p", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef:
+            apiGroup: "fleet.datumapis.com"
+            kind: "Device"
+            name: "srv2-rk01-dfw3"
+            uid: "00000000-0000-4000-8000-000000000001"
+          type: "Note"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "add"
+    exp_summary: "eve@fleet.datumapis.com added a note to device srv2-rk01-dfw3"
+  - name: "AssetNote wipe record on sale settings"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "bm@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-w1p3d", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "metal.datumapis.com", "kind": "MachineCapacity", "name": "device-00000000", "uid": "u-2"}
+          type: "WipeRecord"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "add"
+    exp_summary: "bm@example.com added a wipe record to sale settings device-00000000"
+  - name: "AssetNote wipe record on sale settings, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes?dryRun=All"
+      user: {"username": "bm@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-w1p3d", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "metal.datumapis.com", "kind": "MachineCapacity", "name": "device-00000000", "uid": "u-2"}
+          type: "WipeRecord"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_no_match: true
+  - name: "AssetNote wipe record on sale settings, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "bm@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote wipe record on sale settings, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-w1p3d", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "metal.datumapis.com", "kind": "MachineCapacity", "name": "device-00000000", "uid": "u-2"}
+          type: "WipeRecord"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "add"
+    exp_summary: "eve@fleet.datumapis.com added a wipe record to sale settings device-00000000"
+  - name: "AssetNote ticket on a rack"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/rk01-ticket"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "rk01-ticket"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "rk01-ticket", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "fleet.datumapis.com", "kind": "Rack", "name": "rk01-dfw3", "uid": "u-3"}
+          type: "Ticket"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "add"
+    exp_summary: "alice@example.com added a ticket to rack rk01-dfw3"
+  - name: "AssetNote ticket on a rack, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/rk01-ticket?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "rk01-ticket"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "rk01-ticket", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "fleet.datumapis.com", "kind": "Rack", "name": "rk01-dfw3", "uid": "u-3"}
+          type: "Ticket"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_no_match: true
+  - name: "AssetNote ticket on a rack, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/rk01-ticket"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "rk01-ticket"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote ticket on a rack, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/rk01-ticket"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "rk01-ticket"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "rk01-ticket", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "fleet.datumapis.com", "kind": "Rack", "name": "rk01-dfw3", "uid": "u-3"}
+          type: "Ticket"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "add"
+    exp_summary: "eve@fleet.datumapis.com added a ticket to rack rk01-dfw3"
+  - name: "AssetNote on a kind added later"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-k9", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "fleet.datumapis.com", "kind": "Widget", "name": "w1", "uid": "u-4"}
+          type: "Note"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "add"
+    exp_summary: "alice@example.com added a note to Widget w1"
+  - name: "AssetNote on a kind added later, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-k9", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "fleet.datumapis.com", "kind": "Widget", "name": "w1", "uid": "u-4"}
+          type: "Note"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_no_match: true
+  - name: "AssetNote on a kind added later, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote on a kind added later, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-k9", "namespace": "default"}
+        spec:
+          author: {"username": "alice@example.com"}
+          targetRef: {"apiGroup": "fleet.datumapis.com", "kind": "Widget", "name": "w1", "uid": "u-4"}
+          type: "Note"
+          text: "Swapped disk 2"
+          links: [{"url": "https://tickets.example.com/OPS-1234"}]
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "add"
+    exp_summary: "eve@fleet.datumapis.com added a note to Widget w1"
+  - name: "AssetNote created, metadata level"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "create"
+    exp_summary: "alice@example.com added note note-x7k2p"
+  - name: "AssetNote created, metadata level, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "AssetNote created, metadata level, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote created, metadata level, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "create"
+    exp_summary: "eve@fleet.datumapis.com added note note-x7k2p"
+  - name: "AssetNote deleted by an admin"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "delete"
+    exp_summary: "admin@example.com deleted note note-x7k2p"
+  - name: "AssetNote deleted by an admin, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p?dryRun=All"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "AssetNote deleted by an admin, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote deleted by an admin, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "delete"
+    exp_summary: "eve@fleet.datumapis.com deleted note note-x7k2p"
+  - name: "AssetNote deleted, naming its record from the webhook's audit annotations"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-w1p3d"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-w1p3d"
+      responseStatus: {"code": 200}
+      annotations:
+        deletes.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "Device"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "delete-from-target"
+    exp_summary: "admin@example.com deleted wipe record note-w1p3d from device srv2-rk01-dfw3"
+  - name: "AssetNote deleted, naming its record from the webhook's audit annotations, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-w1p3d?dryRun=All"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-w1p3d"
+      responseStatus: {"code": 200}
+      annotations:
+        deletes.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "Device"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+    exp_no_match: true
+  - name: "AssetNote deleted, naming its record from the webhook's audit annotations, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-w1p3d"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-w1p3d"
+      responseStatus: {"code": 422}
+      annotations:
+        deletes.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "Device"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote deleted, naming its record from the webhook's audit annotations, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-w1p3d"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-w1p3d"
+      responseStatus: {"code": 200}
+      annotations:
+        deletes.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "Device"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "delete-from-target"
+    exp_summary: "eve@fleet.datumapis.com deleted wipe record note-w1p3d from device srv2-rk01-dfw3"
+  - name: "AssetNote deleted, with a Status response and the annotations"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": "note-x7k2p"}}
+      annotations:
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "delete-from-target"
+    exp_summary: "admin@example.com deleted note note-x7k2p from sale settings device-00000000"
+  - name: "AssetNote deleted, with a Status response and the annotations, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p?dryRun=All"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": "note-x7k2p"}}
+      annotations:
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+    exp_no_match: true
+  - name: "AssetNote deleted, with a Status response and the annotations, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+      annotations:
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+    exp_no_match: true
+  - name: "AssetNote deleted, with a Status response and the annotations, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": "note-x7k2p"}}
+      annotations:
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "delete-from-target"
+    exp_summary: "eve@fleet.datumapis.com deleted note note-x7k2p from sale settings device-00000000"
+  - name: "AssetNote deleted without the webhook's annotations"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+      annotations: {"authorization.k8s.io/decision": "allow"}
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "delete"
+    exp_summary: "admin@example.com deleted note note-x7k2p"
+  - name: "AssetNote deleted without the webhook's annotations, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p?dryRun=All"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+      annotations: {"authorization.k8s.io/decision": "allow"}
+    exp_no_match: true
+  - name: "AssetNote deleted without the webhook's annotations, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "admin@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 422}
+      annotations: {"authorization.k8s.io/decision": "allow"}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote deleted without the webhook's annotations, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+      annotations: {"authorization.k8s.io/decision": "allow"}
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "delete"
+    exp_summary: "eve@fleet.datumapis.com deleted note note-x7k2p"
+  - name: "AssetNote is immutable, so an update is not described"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "AssetNote create refused with 422 is not a change"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote dry-run create is not a change"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "AssetNote patch refused with 422 is not a change"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote dry-run patch is not a change"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "AssetNote update refused with 422 is not a change"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote dry-run update is not a change"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "AssetNote delete refused with 422 is not a change"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote dry-run delete is not a change"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "AssetNote status write by a person is not described"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "AssetNote status write by a person with a body is not described"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes/note-x7k2p/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+        name: "note-x7k2p"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec:
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          locationRef: null
+          reservedFor: null
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "note-x7k2p", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "srv2-rk01-dfw3"}
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          machineOfferingRef: {"name": "o"}
+          audience: {"projectRef": {"name": "p"}}
+    exp_no_match: true
   - name: "DeviceCommissioningPlan deleted"
     policy: "fleet.datumapis.com-devicecommissioningplan"
     audit:
@@ -42616,6 +43519,91 @@ tests:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "installations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "AssetNote created with generateName"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "generated-x7k2p", "namespace": "default"}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "create-generated"
+    exp_summary: "alice@example.com added note generated-x7k2p"
+  - name: "AssetNote created with generateName, as a dry run"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "generated-x7k2p", "namespace": "default"}
+        spec: {}
+    exp_no_match: true
+  - name: "AssetNote created with generateName, refused"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "AssetNote created with generateName, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "AssetNote"
+        metadata: {"name": "generated-x7k2p", "namespace": "default"}
+        spec: {}
+    exp_policy: "fleet.datumapis.com-assetnote"
+    exp_rule: "create-generated"
+    exp_summary: "eve@fleet.datumapis.com added note generated-x7k2p"
+  - name: "AssetNote created with generateName, metadata level"
+    policy: "fleet.datumapis.com-assetnote"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/assetnotes"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "assetnotes"
         namespace: "default"
       responseStatus: {"code": 201}
     exp_no_match: true

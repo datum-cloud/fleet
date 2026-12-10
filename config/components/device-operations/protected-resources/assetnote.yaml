@@ -1,0 +1,16 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: ProtectedResource
+metadata:
+  name: fleet.datumapis.com-assetnote
+spec:
+  serviceRef:
+    name: fleet.datumapis.com
+  kind: AssetNote
+  plural: assetnotes
+  singular: assetnote
+  # A note has no status. No role grants update or patch: the spec is
+  # immutable, and a note's metadata is not anyone's to edit.
+  permissions: [list, get, watch, create, update, patch, delete]
+  parentResources:
+    - apiGroup: resourcemanager.miloapis.com
+      kind: Project

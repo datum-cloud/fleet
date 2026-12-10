@@ -13,6 +13,7 @@ resources:
   - fixtures.yaml
   - site.yaml
   - machine-power.yaml
+  - asset-note-author.yaml
   - smoke-cronjobs.yaml
 images:
   - name: ghcr.io/datum-cloud/fleet-simulator

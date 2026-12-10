@@ -41,6 +41,11 @@ smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 The [power kind's control plane](device-custody.md#device-power-operations)
 is implemented on the same custody, and nothing creates power operations yet.
 
+[Asset notes](asset-notes.md) are **implemented**: an immutable `AssetNote`
+about one physical record, whose author admission sets from the caller, listed
+by field selector on its target and described in activity. Only the note admin
+role deletes one. No portal writes notes yet.
+
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the
