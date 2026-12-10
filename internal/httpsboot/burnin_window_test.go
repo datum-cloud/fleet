@@ -22,7 +22,7 @@ var (
 	burnInKernel = []byte("synthetic burn-in kernel")
 	burnInInitrd = bytes.Repeat([]byte("synthetic burn-in initrd "), 64)
 	burnInOp     = "deviceburnin.server-example-burnin-abcde.3"
-	burnInUUID   = "f4ae43d8-9887-01df-d311-debf4ad6466b"
+	burnInUUID   = "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021"
 )
 
 func writeBurnIn(t *testing.T) (string, string) {

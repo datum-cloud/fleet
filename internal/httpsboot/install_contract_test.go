@@ -50,7 +50,7 @@ func renderedConfig(t *testing.T) InstallConfig {
 	return InstallConfig{
 		Version:    InstallConfigVersion,
 		Operation:  key,
-		SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
+		SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
 		TargetDisk: TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: DefaultMinDiskBytes},
 		Image:      ImageConfig{URL: "https://cloud.debian.org/images/cloud/bookworm/20260101-0000/debian-12-generic-amd64-20260101-0000.raw", Digest: contractDigest},
 		Report:     ReportConfig{URL: ReportURL(contractEndpoint, key), Token: contractToken},
@@ -336,7 +336,7 @@ func TestInstallerStatus(t *testing.T) {
 }
 
 func validReport() InstallReport {
-	return InstallReport{Token: contractToken, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest, BootMode: BootModeUEFI,
+	return InstallReport{Token: contractToken, SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest, BootMode: BootModeUEFI,
 		BootID: "0b6f9a8e-3c1d-4f6e-9a7b-2d5c8e1f4a3b"}
 }
 
@@ -440,7 +440,7 @@ func TestWindowStatusRoundTripAndVerify(t *testing.T) {
 			t.Fatalf("a site without boot secrets would accept this endpoint's %s answer", name)
 		}
 	}
-	want := ReportExpectation{SystemUUID: "F4AE43D8-9887-01DF-D311-DEBF4AD6466B", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
+	want := ReportExpectation{SystemUUID: "0E1D2C3B-4A59-4687-9A8B-7C6D5E4F3021", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
 	if err := status.VerifyReport(want); err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +520,7 @@ func TestTightenedValidators(t *testing.T) {
 		}
 	}
 	for _, good := range []string{
-		"https://35.236.220.152/images/debian-13-generic-amd64.raw",
+		"https://203.0.113.10/images/debian-13-generic-amd64.raw",
 		"https://cloud.debian.org/images/cloud/trixie/20251117-2299/debian-13-generic-amd64-20251117-2299.raw",
 		"https://192.168.77.1:8443/debian-13-generic-amd64.raw",
 		"https://192.168.77.1:65535/debian-13-generic-amd64.raw",

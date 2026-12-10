@@ -136,7 +136,7 @@ def negatives(kind, name):
     t(f"{kind} status write by a person with a body is not described", kind, audit(kind, "patch", name, sub="status",
       req={"spec": {"allocationPolicy": "Enabled", "lifecycle": "Retired", "lanes": [], "state": "Suspended", "powerState": "Off",
                     "locationRef": None, "reservedFor": None}},
-      resp=obj(kind, name, {"deviceRef": {"name": "srv2-rk01-dfw3"}, "allocationPolicy": "Enabled", "lifecycle": "Retired", "lanes": [],
+      resp=obj(kind, name, {"deviceRef": {"name": "node7-rack9-exa1"}, "allocationPolicy": "Enabled", "lifecycle": "Retired", "lanes": [],
                             "state": "Suspended", "powerState": "Off", "machineOfferingRef": {"name": "o"},
                             "audience": {"projectRef": {"name": "p"}}})), no_match=True)
 
@@ -153,22 +153,22 @@ def shapes(kind, name, update_summary, delete_summary):
 # Sentences name a record by its spec.displayName, and by its object name only
 # when the response carries no display name.
 inventory = [
-    ("Device", "device", "srv2-rk01-dfw3", "srv2.rk01.dfw3", "dcim.devices"),
-    ("DeviceClaim", "planned slot", "nb-slot-12", "rk01 U12", "dcim.devices"),
-    ("Site", "site", "dfw", "Dallas", "dcim.regions"),
-    ("Facility", "facility", "dfw3", "DFW3", "dcim.sites"),
-    ("Rack", "rack", "rk01-dfw3", "rk01", "dcim.racks"),
-    ("PowerPanel", "power panel", "pp-a-dfw3", "Panel A", "dcim.power-panels"),
-    ("PowerFeed", "power feed", "pf-a1-dfw3", "Feed A1", "dcim.power-feeds"),
+    ("Device", "device", "node7-rack9-exa1", "node7.rack9.exa1", "dcim.devices"),
+    ("DeviceClaim", "planned slot", "nb-slot-12", "rack9 U12", "dcim.devices"),
+    ("Site", "site", "exa", "Example City", "dcim.regions"),
+    ("Facility", "facility", "exa1", "EXA1", "dcim.sites"),
+    ("Rack", "rack", "rack9-exa1", "rack9", "dcim.racks"),
+    ("PowerPanel", "power panel", "pp-a-exa1", "Panel A", "dcim.power-panels"),
+    ("PowerFeed", "power feed", "pf-a1-exa1", "Feed A1", "dcim.power-feeds"),
     ("Manufacturer", "manufacturer", "dell", "Dell", "dcim.manufacturers"),
     ("DeviceType", "device type", "dell-r650", "PowerEdge R650", "dcim.device-types"),
-    ("Cable", "cable", "c-srv2-ipmi", "srv2 IPMI", "dcim.cables"),
+    ("Cable", "cable", "c-node7-ipmi", "node7 IPMI", "dcim.cables"),
 ]
 NB_USER = "system:netbox-provider@netbox.miloapis.com"
 FM = "?fieldManager=netbox-provider&force=false"
 for kind, word, name, display, nbtype in inventory:
     shown = {"displayName": display}
-    labels = {"netbox.miloapis.com/source": "datum-infra", "netbox.miloapis.com/type": nbtype, "netbox.miloapis.com/id": "42"}
+    labels = {"netbox.miloapis.com/source": "example-source", "netbox.miloapis.com/type": nbtype, "netbox.miloapis.com/id": "42"}
     ann = {"netbox.miloapis.com/mapping-revision": "r1"}
     t(f"{kind} imported", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
       resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=1)),
@@ -264,10 +264,10 @@ for kind, word, name, display, nbtype in inventory:
       "create-generated", f"alice@example.com added {word} {name}-x7k2p")
     negatives(kind, name)
 
-dev = "srv2-rk01-dfw3"
+dev = "node7-rack9-exa1"
 t("Device retired", "Device", audit("Device", "patch", dev, req=with_reason({"spec": {"lifecycle": "Retired"}}),
-  resp=obj("Device", dev, {"displayName": "srv2.rk01.dfw3", "lifecycle": "Retired"})), "retire",
-  f"alice@example.com retired device srv2.rk01.dfw3: {REASON}")
+  resp=obj("Device", dev, {"displayName": "node7.rack9.exa1", "lifecycle": "Retired"})), "retire",
+  f"alice@example.com retired device node7.rack9.exa1: {REASON}")
 t("Device retired, no display name", "Device", audit("Device", "patch", dev, req={"spec": {"lifecycle": "Retired"}},
   resp=obj("Device", dev, {"lifecycle": "Retired"})), "retire", f"alice@example.com retired device {dev}")
 t("Device decommissioning", "Device", audit("Device", "patch", dev, req={"spec": {"lifecycle": "Decommissioning"}},
@@ -278,14 +278,14 @@ t("Device back in service by JSON Patch", "Device", audit("Device", "patch", dev
 t("Device lifecycle by Fleet is not described", "Device", audit("Device", "patch", dev, user="system:control@fleet.datumapis.com",
   req={"spec": {"lifecycle": "Retired"}}, resp=obj("Device", dev, {"lifecycle": "Retired"})), no_match=True)
 
-cable = "c-srv2-ipmi"
-one_lane = {"displayName": "srv2 IPMI", "lanes": [{"id": "1", "a": {"deviceRef": {"name": dev}, "componentID": "ipmi"},
-                       "b": {"powerFeedRef": {"name": "pf-a1-dfw3"}, "componentID": "outlet-3"}}]}
+cable = "c-node7-ipmi"
+one_lane = {"displayName": "node7 IPMI", "lanes": [{"id": "1", "a": {"deviceRef": {"name": dev}, "componentID": "ipmi"},
+                       "b": {"powerFeedRef": {"name": "pf-a1-exa1"}, "componentID": "outlet-3"}}]}
 two_lanes = {"displayName": "Trunk A01 to B01", "lanes": [{"id": str(i), "a": {"deviceRef": {"name": "pp-a01"}, "componentID": "rear", "position": i},
                         "b": {"deviceRef": {"name": "pp-b01"}, "componentID": "rear", "position": i}} for i in (1, 2)]}
 t("Cable added with one lane", "Cable", audit("Cable", "create", cable, req=with_reason(obj("Cable", cable, one_lane)),
   resp=obj("Cable", cable, one_lane)), "create-one-lane",
-  f"alice@example.com added cable srv2 IPMI between {dev} ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}")
+  f"alice@example.com added cable node7 IPMI between {dev} ipmi and power feed pf-a1-exa1 outlet-3: {REASON}")
 t("Cable added with two lanes", "Cable", audit("Cable", "create", "trunk-a01-b01", resp=obj("Cable", "trunk-a01-b01", two_lanes)),
   "create-lanes", "alice@example.com added cable Trunk A01 to B01 with 2 lanes")
 t("Cable added, metadata level", "Cable", audit("Cable", "create", cable), "create", f"alice@example.com added cable {cable}")
@@ -294,22 +294,22 @@ t("Cable added by Fleet", "Cable", audit("Cable", "create", cable, user="system:
 t("Cable added by another system identity", "Cable", audit("Cable", "create", cable, user="system:serviceaccount:milo-system:importer"),
   "create", f"system:serviceaccount:milo-system:importer added cable {cable}")
 t("Cable reconnected", "Cable", audit("Cable", "patch", cable, req=with_reason({"spec": one_lane}), resp=obj("Cable", cable, one_lane)),
-  "reconnect-one-lane", f"alice@example.com reconnected cable srv2 IPMI between {dev} ipmi and power feed pf-a1-dfw3 outlet-3: {REASON}")
+  "reconnect-one-lane", f"alice@example.com reconnected cable node7 IPMI between {dev} ipmi and power feed pf-a1-exa1 outlet-3: {REASON}")
 bare_one = {k: v for k, v in one_lane.items() if k != "displayName"}
 bare_two = {k: v for k, v in two_lanes.items() if k != "displayName"}
 t("Cable reconnected, no display name", "Cable", audit("Cable", "patch", cable, req={"spec": bare_one}, resp=obj("Cable", cable, bare_one)),
-  "reconnect-one-lane", f"alice@example.com reconnected cable {cable} between {dev} ipmi and power feed pf-a1-dfw3 outlet-3")
+  "reconnect-one-lane", f"alice@example.com reconnected cable {cable} between {dev} ipmi and power feed pf-a1-exa1 outlet-3")
 t("Cable trunk reconnected, no display name", "Cable", audit("Cable", "patch", "trunk-a01-b01", req={"spec": bare_two},
   resp=obj("Cable", "trunk-a01-b01", bare_two)), "reconnect", "alice@example.com reconnected cable trunk-a01-b01 with 2 lanes")
 t("Cable added with one lane, no display name", "Cable", audit("Cable", "create", cable, resp=obj("Cable", cable, bare_one)),
-  "create-one-lane", f"alice@example.com added cable {cable} between {dev} ipmi and power feed pf-a1-dfw3 outlet-3")
+  "create-one-lane", f"alice@example.com added cable {cable} between {dev} ipmi and power feed pf-a1-exa1 outlet-3")
 t("Cable added with two lanes, no display name", "Cable", audit("Cable", "create", "trunk-a01-b01", resp=obj("Cable", "trunk-a01-b01", bare_two)),
   "create-lanes", "alice@example.com added cable trunk-a01-b01 with 2 lanes")
 t("Cable trunk reconnected", "Cable", audit("Cable", "patch", "trunk-a01-b01", req={"spec": two_lanes},
   resp=obj("Cable", "trunk-a01-b01", two_lanes)), "reconnect", "alice@example.com reconnected cable Trunk A01 to B01 with 2 lanes")
 
 # ---- sale settings -------------------------------------------------------
-cap = "slot-rk01-u02"
+cap = "slot-rack9-u02"
 capspec = {"deviceClaimRef": {"name": cap}, "deviceRef": {"name": dev}, "allocationPolicy": "Disabled", "cleaningPolicyRef": {"name": ""}, "reclaimPolicy": "Retain"}
 on_sale = dict(capspec, allocationPolicy="Enabled")
 t("MachineCapacity created off sale", "MachineCapacity", audit("MachineCapacity", "create", cap, resp=obj("MachineCapacity", cap, capspec)),
@@ -326,8 +326,8 @@ t("MachineCapacity put up for sale outside a pool", "MachineCapacity", audit("Ma
   "put-up-for-sale", f"alice@example.com put server {dev} up for sale")
 t("MachineCapacity put up for sale by JSON Patch", "MachineCapacity", audit("MachineCapacity", "patch", cap,
   req=[{"op": "replace", "path": "/spec/allocationPolicy", "value": "Enabled"}],
-  resp=obj("MachineCapacity", cap, on_sale, labels={"fleet.datumapis.com/capacity-pool": "dfw3-general"})),
-  "put-up-for-sale-in-pool", f"alice@example.com put server {dev} up for sale in pool dfw3-general")
+  resp=obj("MachineCapacity", cap, on_sale, labels={"fleet.datumapis.com/capacity-pool": "exa1-general"})),
+  "put-up-for-sale-in-pool", f"alice@example.com put server {dev} up for sale in pool exa1-general")
 t("MachineCapacity taken off sale", "MachineCapacity", audit("MachineCapacity", "patch", cap,
   req=with_reason({"spec": {"allocationPolicy": "Disabled"}}), resp=obj("MachineCapacity", cap, capspec)),
   "take-off-sale", f"alice@example.com took server {dev} off sale: {REASON}")

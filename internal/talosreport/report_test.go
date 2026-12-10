@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	testUUID   = "f4ae43d8-9887-01df-d311-debf4ad6466b"
+	testUUID   = "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021"
 	testSerial = "S5XXNA0R123456"
 	testBootID = "0b9f2a4c-7d1e-4c3b-9a8f-6e5d4c3b2a19"
 	testDigest = "sha256:" + "ab0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"

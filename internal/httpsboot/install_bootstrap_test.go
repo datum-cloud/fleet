@@ -73,7 +73,7 @@ func TestNewInstallConfigFieldsRoundTrip(t *testing.T) {
 	for name, change := range map[string]func(*InstallConfig){
 		"none":        func(*InstallConfig) {},
 		"hostname":    func(c *InstallConfig) { c.Hostname = "server-example" },
-		"dotted name": func(c *InstallConfig) { c.Hostname = "server-example.dfw.example" },
+		"dotted name": func(c *InstallConfig) { c.Hostname = "server-example.ex1.example" },
 		"expiry":      func(c *InstallConfig) { c.Report.Expires = "2026-12-05T13:00:00Z" },
 		"offset":      func(c *InstallConfig) { c.Report.Expires = "2026-12-05T07:00:00.5-06:00" },
 		"bootstrap":   func(c *InstallConfig) { *c = withBootstrap(t, *c, 256) },

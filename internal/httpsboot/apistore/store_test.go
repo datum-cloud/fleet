@@ -926,7 +926,7 @@ func (i *installer) request(operation, device, mac string) httpsboot.OpenRequest
 	windowKey := httpsboot.WindowKey(operation)
 	return httpsboot.OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: []string{mac}, LoaderDigest: "sha256:" + sum(loaderBytes), InstallerDigest: i.digest, RequireDiskBoot: true,
 		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(time.Hour),
-		Config: httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: windowKey, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
+		Config: httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: windowKey, SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
 			TargetDisk: httpsboot.TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: httpsboot.DefaultMinDiskBytes},
 			Image:      httpsboot.ImageConfig{URL: "https://images.example.com/os/example.raw", Digest: osDigest},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(bootAddress, windowKey), Token: installToken}, TrustPEM: string(i.root)}}
