@@ -1028,9 +1028,10 @@ request and may be a moment behind another process's write.
   window that gave way at its open never holds a Device or a slot again.
 - A process serves a request from what it holds, and never refuses one
   from it. The one answer it does not give from what it holds is a config
-  served a second time, which waits for the same read. Before a route answers 404 or 410, or refuses in any way other
-  than 503, it decides again from a read of every window that the process
-  started after the request arrived. That covers a process that holds no
+  served a second time, which waits for the same read. Before a route
+  answers 404 or 410, or refuses in any way other than 503, it decides
+  again from a read of every window that the process started after the
+  request arrived. That covers a process that holds no
   window for a key, a boot secret, a capability, a Device or a MAC, and one
   that holds the window in an older state: not yet pinned, its config not
   yet taken, its installer's last status or the disk boot not yet recorded.
