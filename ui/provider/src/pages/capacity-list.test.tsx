@@ -24,6 +24,7 @@ const salePermission = vi.hoisted(() => ({ blocked: undefined as string | undefi
 vi.mock('../components/sale-dialog', async () => ({
   ...(await vi.importActual<typeof import('../components/sale-dialog')>('../components/sale-dialog')),
   useSalePermission: () => salePermission.blocked,
+  useSalePermissions: () => salePermission.blocked,
 }));
 
 vi.mock('../lib/api', async () => {
@@ -251,9 +252,9 @@ describe('CapacityList', () => {
     // The Device names the row, so it has no column of its own; allocation policy reads in the summary, not a column.
     // Server, Stage and Health lead: on a phone they fill the screen and the rest scroll; the row menu sits in the name cell.
     // The servers are in more than one Location (one in none) and no facility is known, so Location is a column.
-    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Server', 'Stage', 'Health', 'Where', 'Operation', 'CustomerProject', 'Offering', 'Location', 'Model', 'Next step']);
+    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['', 'Server', 'Stage', 'Health', 'Where', 'Operation', 'CustomerProject', 'Offering', 'Location', 'Model', 'Next step']);
     expect(table).toHaveClass('fleet-phone-columns');
-    const project = within(table).getAllByRole('columnheader')[5];
+    const project = within(table).getAllByRole('columnheader')[6];
     expect(project.querySelector('.fleet-wide-only')).toHaveTextContent(/^Customer$/);
     expect(project.querySelector('.fleet-phone-only')).toHaveTextContent(/^Project$/);
     expect(within(table).queryByText('Enabled')).toBeNull();
@@ -2231,7 +2232,7 @@ describe('CapacityList names', () => {
     fireEvent.click(marks[0]);
     expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('When this reservation is released or moved, the server is taken back from the Machine using it.');
     // No column of its own.
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Server', 'Stage', 'Health', 'Where', 'Operation', 'Customer', 'Offering', 'Model', 'Next step'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['', 'Server', 'Stage', 'Health', 'Where', 'Operation', 'Customer', 'Offering', 'Model', 'Next step'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
   });
 
   it('says in the state popover when taking the server back is under way, or was refused, as Fleet\'s summary says it', async () => {
@@ -2556,5 +2557,54 @@ describe('CapacityList names', () => {
     await within(table).findByRole('link', { name: 'Example server 01' });
     expect(within(table).getByRole('link', { name: 'example-capacity-01' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${OTHER}&namespace=default`);
     expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
+  });
+});
+
+describe('bulk actions (slice P3)', () => {
+  const bar = () => screen.getByTestId('fleet-plugin-bulk-bar');
+
+  it('selects rows into one selection that the bar counts, keeps it across filters, and clears it', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    expect(bar()).toHaveAttribute('data-count', '0');
+    // With nothing selected, no action can start.
+    expect(within(bar()).getByTestId('fleet-plugin-bulk-takeOff')).toBeDisabled();
+    const boxes = screen.getAllByTestId('fleet-plugin-select-row');
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[1]);
+    expect(bar()).toHaveAttribute('data-count', '2');
+    expect(within(bar()).getByTestId('fleet-plugin-bulk-takeOff')).toBeEnabled();
+    // A filter that hides a selected row keeps it selected.
+    fireEvent.click(within(facet('health')).getByRole('checkbox', { name: 'Needs action' }));
+    expect(bar()).toHaveAttribute('data-count', '2');
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Clear' }));
+    expect(bar()).toHaveAttribute('data-count', '0');
+  });
+
+  it('opens with every listed server selected from the rack page\'s link, and shows the slices not built yet as disabled with their reason', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage('/plugins/metal-datumapis-com?tab=all&stage=qualified&select=shown');
+    const listed = within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('row').length - 1;
+    await waitFor(() => expect(bar()).toHaveAttribute('data-count', String(listed)));
+    expect(listed).toBeGreaterThan(0);
+    const qualify = within(bar()).getByRole('button', { name: 'Qualify' });
+    expect(qualify).toBeDisabled();
+    expect(qualify).toHaveAccessibleDescription('Bulk qualification comes with slice 13.');
+  });
+
+  it('sorts the selection into will change, already done and skipped before any write', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    fireEvent.click(screen.getByTestId('fleet-plugin-select-all'));
+    const count = Number(bar().dataset.count);
+    expect(count).toBeGreaterThan(2);
+    fireEvent.click(within(bar()).getByTestId('fleet-plugin-bulk-takeOff'));
+    const dialog = await screen.findByTestId('fleet-plugin-bulk-dialog');
+    const counts = ['change', 'done', 'skip'].map((state) => Number(within(dialog).getByTestId(`fleet-plugin-bulk-preflight-${state}`).dataset.count));
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(count);
+    expect(counts[0]).toBeGreaterThan(0);
+    // Nothing can run before the server-side check: only Check is offered, and it waits for a reason.
+    expect(screen.queryByTestId('fleet-plugin-bulk-run')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-bulk-check')).toBeDisabled();
   });
 });

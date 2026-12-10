@@ -10,7 +10,7 @@ import { Panel, shortAge, StatStrip } from '../components/fleet-ui';
 import { ResultNote, useResult } from '../components/result-note';
 import { useServerActions } from '../components/server-actions';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
-import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
+import { PLUGIN_ID, PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
 import { notCapacity, serverRegistrationSteps } from '../lib/device-capacity';
 import { capacityLabel, displayLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
@@ -26,15 +26,23 @@ import { deviceVerdict } from '../lib/server-page';
 import type { Device } from '../../../shared/fleet-api';
 import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
 import type { MachineCapacity, MachineOffering } from '../types';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { FleetOverview, type OverviewRows, type OverviewView } from '../components/fleet-overview';
+import { BulkBar, BulkDialog, BulkResults, useBulkRun, type BulkGroup } from '../components/bulk-actions';
+import { capacityRowKey } from '../components/capacity-table';
+import { useSalePermissions } from '../components/sale-dialog';
+import { failedOrUnknownKeys, failedTargets, type BulkAction, type BulkTarget } from '../lib/bulk';
+import { usePowerPermission } from '../lib/device-power';
+import { deviceHref } from '../lib/links';
+import { BULK_WORDS } from '../../../shared/wording';
+import { useQueryClient } from '@tanstack/react-query';
 
 // Filters other pages link here with, and the search box. Facets, the view and grouping are the rest of the address (server-facets.ts).
 const FILTER_KEYS = ['q', 'project', 'pool', 'server'] as const;
 /** Every parameter that belongs to All servers: an address with one opens that tab. */
-const LIST_KEYS: string[] = [...FILTER_KEYS, 'namespace', 'view', 'group', ...FACET_KEYS];
+const LIST_KEYS: string[] = [...FILTER_KEYS, 'namespace', 'view', 'group', 'select', ...FACET_KEYS];
 
 export default function CapacityList() {
   const { data: all, isLoading, error, refetch } = useMachineCapacities();
@@ -168,6 +176,58 @@ export default function CapacityList() {
   };
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace || activeFacets > 0;
 
+  // ---- Bulk actions (slice P3, D15 A): a selection that survives filters and grouping, the bar, the dialog and the results. ----
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const select = useCallback((keys: string[], on: boolean) => setSelected((previous) => {
+    const next = new Set(previous);
+    for (const key of keys) if (on) next.add(key); else next.delete(key);
+    return next;
+  }), []);
+  const rowsByKey = useMemo(() => new Map((rows ?? []).map((row) => [capacityRowKey(row), row])), [rows]);
+  const targetOf = useCallback((row: CapacityTableRow): BulkTarget => ({
+    key: capacityRowKey(row),
+    label: row.label,
+    ...(row.saleRecord !== false && { capacity: row }),
+    ...(row.device && devices.get(row.device) && { device: devices.get(row.device) }),
+    ...(row.verdict?.stage && { stage: row.verdict.stage }),
+    ...(row.machine && { customer: row.machineProjectLabel ?? row.machineProject ?? row.machineNamespace }),
+  }), [devices]);
+  const selectedRows = useMemo(() => [...selected].flatMap((key) => rowsByKey.get(key) ?? []), [selected, rowsByKey]);
+  // "Select rack servers" on a rack page links here with select=shown: once the rack's servers are listed, they are the selection.
+  // Applied once: the address drops select=shown in a navigation that lands after this effect may run again.
+  const selectApplied = useRef(false);
+  useEffect(() => {
+    // Wait for the placements and Devices: until they are read, a rack filter lists none of the rack's servers.
+    const ready = (placement.loaded || placement.failed) && (devicesRead.loaded || devicesRead.failed || !!namespace);
+    if (params.get('select') !== 'shown' || !shown || !ready || selectApplied.current) return;
+    selectApplied.current = true;
+    setSelected(new Set(shown.map(capacityRowKey)));
+    setParams((previous) => { const next = new URLSearchParams(previous); next.delete('select'); return next; }, { replace: true });
+  }, [params, shown, setParams, placement.loaded, placement.failed, devicesRead.loaded, devicesRead.failed, namespace]);
+  const facilitiesSelected = [...new Set(selectedRows.map((row) => row.placement?.facility?.label).filter(Boolean))];
+  const racksSelected = [...new Set(selectedRows.map((row) => row.placement?.rack?.label).filter(Boolean))];
+  const scope = facilitiesSelected.length > 1 ? BULK_WORDS.facilities(facilitiesSelected.length) : facilitiesSelected.length === 1 ? [facilitiesSelected[0], racksSelected.length === 1 ? racksSelected[0] : undefined].filter(Boolean).join(' › ') : undefined;
+  const queryClient = useQueryClient();
+  // After a batch, read again what it changed. Called even when the page was left mid-run, so it reads the client, not the page.
+  const settledRef = useCallback(() => { void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID] }); }, [queryClient]);
+  // Sale permission in every namespace the selected sale records are in: a batch writes only where it was checked.
+  const saleNamespaces = useMemo(() => [...new Set(selectedRows.flatMap((row) => row.saleRecord === false ? [] : [row.namespace ?? '']))].sort(), [selectedRows]);
+  const salePermission = useSalePermissions(saleNamespaces.length ? saleNamespaces : [INVENTORY_NAMESPACE], selected.size > 0);
+  const powerAllowed = usePowerPermission(selected.size > 0);
+  const bulk = useBulkRun(settledRef);
+  const blocks = {
+    ...(bulk.blocked && { all: bulk.blocked }),
+    ...(salePermission && { sale: BULK_WORDS.permission.sale(salePermission) }),
+    ...(!powerAllowed.data && { power: powerAllowed.isPending ? BULK_WORDS.permission.checking : BULK_WORDS.permission.power }),
+  };
+  const [bulkAction, setBulkAction] = useState<BulkAction>();
+  const [bulkTargets, setBulkTargets] = useState<BulkTarget[]>([]);
+  const [retryOf, setRetryOf] = useState<string>();
+  // After a batch, read again what it changed.
+  const openBulk = (action: BulkAction, targets: BulkTarget[], retrying?: string) => { setBulkTargets(targets); setRetryOf(retrying); setBulkAction(action); };
+  const bulkGroups: BulkGroup[] | undefined = groups?.map((group) => ({ id: group.id, title: group.title, keys: group.rows.map(capacityRowKey) }));
+  const pluginRoot = useLocation().pathname.match(/^\/plugins\/[^/]+/)?.[0] ?? '';
+
   // Overview is the first tab (decision D14). An address that names a list filter, a view or a grouping opens All servers.
   const { pathname } = useLocation();
   const tab: 'overview' | 'all' = params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
@@ -262,7 +322,27 @@ export default function CapacityList() {
           </div>
           <div className="flex flex-col gap-4 md:flex-row md:items-start">
             <FacetSidebar facets={facetLists} active={activeFacets} onToggle={toggleFacet} onClear={clear} />
-            <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              {bulk.batch && (
+                <BulkResults
+                  batch={bulk.batch}
+                  checking={bulk.checking}
+                  serverHref={(target) => { const row = rowsByKey.get(target.key); return row?.device && row.namespace === INVENTORY_NAMESPACE ? deviceHref(pluginRoot, INVENTORY_NAMESPACE, row.device) : undefined; }}
+                  onRetryFailed={() => openBulk(bulk.batch!.action, failedTargets(bulk.batch!).flatMap((target) => { const row = rowsByKey.get(target.key); return row ? [targetOf(row)] : []; }), bulk.batch!.requestId)}
+                  onSelectFailed={() => setSelected(new Set(failedOrUnknownKeys(bulk.batch!)))}
+                  onCheckUnknown={() => void bulk.checkUnknown()}
+                  onDismiss={bulk.dismiss}
+                />
+              )}
+              <BulkBar
+                count={selectedRows.length}
+                scope={scope}
+                onClear={() => setSelected(new Set())}
+                onAction={(action) => openBulk(action, selectedRows.map(targetOf))}
+                blocks={blocks}
+                groups={bulkGroups}
+                onSelectGroup={(group) => select(group.keys, true)}
+              />
               <Panel
                 flush
                 title={<ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />}
@@ -272,7 +352,7 @@ export default function CapacityList() {
                     {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
                   </Text>
                 }>
-                <CapacityTable bare capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} />
+                <CapacityTable bare selection={{ selected, set: select }} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} />
               </Panel>
             </div>
           </div>
@@ -280,6 +360,8 @@ export default function CapacityList() {
       )}
 
       {server.dialogs}
+
+      <BulkDialog action={bulkAction} targets={bulkTargets} retryOf={retryOf} onClose={() => setBulkAction(undefined)} onStart={bulk.start} />
 
       <DeleteDialog
         name={deleting?.name}

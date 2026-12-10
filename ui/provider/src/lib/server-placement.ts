@@ -198,7 +198,7 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
 }
 
 /** The placement records, read once; `failed` says some could not be read. */
-export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; types?: PhysicalRecord[]; failed: boolean } {
+export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; types?: PhysicalRecord[]; loaded: boolean; failed: boolean } {
   const read = useQuery({
     queryKey: [PLUGIN_ID, 'server-placement', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
     queryFn: placementRecords,
@@ -211,5 +211,5 @@ export function useServerPlacement(enabled: boolean): { placementOf: (device?: D
   const facilities = useMemo(() => facilitySummaries(read.data?.records), [read.data]);
   // The hardware models, for the Servers list's management-port test (modelHasBmcPort).
   const types = useMemo(() => read.data?.records.filter((record) => record.kind === 'DeviceType'), [read.data]);
-  return { placementOf, facilities, types, failed: read.isError || !!read.data?.failed };
+  return { placementOf, facilities, types, loaded: !!read.data, failed: read.isError || !!read.data?.failed };
 }

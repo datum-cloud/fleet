@@ -443,3 +443,13 @@ export const fixturePhysicalRecords: PhysicalRecord[] = [
 export const fixturePhysicalClaims: RawDeviceClaim[] = fixtureDeviceClaims.map(record => ({ ...record, spec: { ...record.spec, displayName: `Server installation · U${record.spec.placement.position}`, placement: { scope: 'RackUnits', rackRef: { name: 'rack-01' }, position: record.spec.placement.position, height: 1, face: 'front' } } }));
 
 export const fixturePhysicalDevices: RawDevice[] = fixtureDevices.map((record, index) => index ? record : ({ ...record, spec: { ...record.spec, displayName: 'Example compute server', assetTag: 'EXAMPLE-001', topologyAuthority: 'Cable', modelShape: { heightUnits: 1, fullDepth: true }, components: [{ id: 'psu-1', name: 'Power supply 1', type: 'PowerInlet', connector: 'IEC C14', positions: 1 }, { id: 'eth0', name: 'Ethernet 0', type: 'NetworkPort', connector: 'SFP28', positions: 1 }] } }));
+
+/**
+ * Faults the preview injects into live sale writes (slice P3), so a bulk
+ * run shows a partial failure: one refused by admission, one whose reply
+ * never arrives. Dry runs pass, so preflight still says Will change.
+ */
+export const FIXTURE_WRITE_FAULTS: Record<string, 'refuse' | 'lost'> = {
+  'central1-baremetal-05': 'refuse',
+  'central1-baremetal-08': 'lost',
+};

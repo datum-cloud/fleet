@@ -270,6 +270,38 @@ Machine reads **In use**; API phase names stay in popovers.
   attention leaves those servers out of the queue with one note under it.
   A server's rack and unit are its reported ones, else its installation
   plan's, as the rack elevation draws it.
+- **Bulk actions** (slice P3, decision D15 A). All servers has a checkbox
+  column (datum-ui's selection column), a selection that survives filters
+  and grouping, **Select group** in the bar when grouped, and the rack page's
+  **Select rack servers**, which opens the list with the rack's servers
+  selected (`select=shown`). The bar offers Put up for sale, Take off sale
+  and Power (on, force off, force restart, cycle); Qualify, Retry discovery
+  and Retire are shown disabled until slices 13 to 15. The dialog runs
+  preflight before any write: each server is Will change, Already done or
+  Skipped with its reason, then **Check with the API** sends every change as
+  a server-side dry run (`dryRun=All`), moves refusals to Skipped and shows
+  the impact on offerings. A reason is required; Take off sale and the
+  power actions that stop a server need the count typed. One request ID
+  covers the batch and every write's reason carries it (the change-reason
+  annotation on sale records, the service request and annotation on power
+  operations). Where admission still refuses the annotation (before
+  fleet#441 is deployed), the check runs without it and the dialog says the
+  reason will not be recorded. The batch runs in the browser, four requests
+  at a time, one batch at a time, and outlives the page: leaving All servers
+  mid-run keeps its progress, and closing the tab asks first. The results
+  panel lists the outcome failed first: Done, Failed with the API's words,
+  Skipped, and Unknown for a reply that never came (30 s). Retry failed runs
+  preflight again on the failed only and folds the outcome into the same
+  panel; Select failed and unknown puts them back in the selection; Check
+  unknown re-reads each one, and only a read that sees the write settles it
+  (as Done): one that does not see it yet stays Unknown, never Failed, so a
+  lost power operation is never sent twice. While a batch runs, or the last
+  one still has Unknown servers, the bar starts no other. Sale permission is
+  checked in every namespace the selection touches. Nothing is rolled back.
+  `trackBatch` in `components/bulk-actions.tsx` is where the host task
+  queue's `useTaskQueue().enqueue` goes once plugins can use it
+  (staff-portal#944, portal-plugin-sdk#33). The fixture preview injects one
+  refused and one lost bulk sale write (`FIXTURE_WRITE_FAULTS`).
 - **Rack elevation** (slice N3). On the Rack page each server unit carries
   its stage colour, stage word and health dot; planned slots with no device
   are dashed outlines; runs of units no record names read "not recorded",

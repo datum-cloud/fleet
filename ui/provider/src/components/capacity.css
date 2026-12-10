@@ -147,6 +147,15 @@
   .fleet-table.fleet-phone-columns th:first-child,.fleet-table.fleet-phone-columns td:first-child { position:sticky; left:0; z-index:1; background:var(--card); box-shadow:inset -1px 0 var(--border); width:calc(var(--fleet-phone-frame) * .4); min-width:calc(var(--fleet-phone-frame) * .4); max-width:calc(var(--fleet-phone-frame) * .4); }
   .fleet-table.fleet-phone-columns th:nth-child(2),.fleet-table.fleet-phone-columns td:nth-child(2) { width:calc(var(--fleet-phone-frame) * .26); min-width:calc(var(--fleet-phone-frame) * .26); max-width:calc(var(--fleet-phone-frame) * .26); }
   .fleet-table.fleet-phone-columns th:nth-child(3),.fleet-table.fleet-phone-columns td:nth-child(3) { width:calc(var(--fleet-phone-frame) * .34); min-width:calc(var(--fleet-phone-frame) * .34); max-width:calc(var(--fleet-phone-frame) * .34); }
+  /* With the bulk selection column first (slice P3), the checkbox and the name are pinned together and
+     the three answer columns shift one place right; the name gives up the checkbox's 40 px. The wrapping
+     rule moves from columns 1-3 to 2-4 with them, so the fourth (Health) wraps as Health did before.
+     datum-ui's selection column has no sticky or phone layout of its own, so these extend the rules above. */
+  .fleet-table.fleet-phone-columns[data-select] th:nth-child(-n+4),.fleet-table.fleet-phone-columns[data-select] td:nth-child(-n+4) { white-space:normal; overflow-wrap:break-word; }
+  .fleet-table.fleet-phone-columns[data-select] th:first-child,.fleet-table.fleet-phone-columns[data-select] td:first-child { width:40px; min-width:40px; max-width:40px; box-shadow:none; }
+  .fleet-table.fleet-phone-columns[data-select] th:nth-child(2),.fleet-table.fleet-phone-columns[data-select] td:nth-child(2) { position:sticky; left:40px; z-index:1; background:var(--card); box-shadow:inset -1px 0 var(--border); width:calc(var(--fleet-phone-frame) * .4 - 40px); min-width:calc(var(--fleet-phone-frame) * .4 - 40px); max-width:calc(var(--fleet-phone-frame) * .4 - 40px); }
+  .fleet-table.fleet-phone-columns[data-select] th:nth-child(3),.fleet-table.fleet-phone-columns[data-select] td:nth-child(3) { position:static; box-shadow:none; width:calc(var(--fleet-phone-frame) * .26); min-width:calc(var(--fleet-phone-frame) * .26); max-width:calc(var(--fleet-phone-frame) * .26); }
+  .fleet-table.fleet-phone-columns[data-select] th:nth-child(4),.fleet-table.fleet-phone-columns[data-select] td:nth-child(4) { width:calc(var(--fleet-phone-frame) * .34); min-width:calc(var(--fleet-phone-frame) * .34); max-width:calc(var(--fleet-phone-frame) * .34); }
   .fleet-table.fleet-phone-columns .fleet-state-trigger { white-space:normal; text-align:left; }
   .fleet-table.fleet-phone-columns .fleet-name-cell { gap:2px; }
 }

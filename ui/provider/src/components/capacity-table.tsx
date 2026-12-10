@@ -9,13 +9,14 @@ import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
-import { HEALTH_REASON_WORDS, OPERATION_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { BULK_WORDS, HEALTH_REASON_WORDS, OPERATION_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
 import { saleVerb } from '../lib/sale-settings';
 import type { SaleTarget } from './sale-dialog';
 import { useSearchDraft } from '../lib/use-search-draft';
 import type { CapacityRow } from '../types';
 import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
+import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
 import { GroupedTable } from '@datum-cloud/datum-ui/grouped-table';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
@@ -23,7 +24,7 @@ import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Search, Undo2 } from 'lucide-react';
-import { useMemo } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
 import './capacity.css';
@@ -348,6 +349,42 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   return entries;
 }
 
+/** A row's key in the table and in the bulk selection: a server with no sale record is keyed by its Device. */
+export const capacityRowKey = (capacity: Pick<CapacityTableRow, 'saleRecord' | 'namespace' | 'name'>) => `${capacity.saleRecord === false ? 'device:' : ''}${capacity.namespace ?? ''}/${capacity.name}`;
+const rowId = capacityRowKey;
+
+/** The bulk selection the table shows as a checkbox column (slice P3). */
+export interface TableSelection {
+  selected: ReadonlySet<string>;
+  /** Selects or clears these rows. */
+  set: (keys: string[], on: boolean) => void;
+}
+
+// The selection reaches the checkboxes through context, so the column definitions stay the same object across
+// renders: datum-ui rebuilds the table's columns when they change, which would remount every checkbox.
+const SelectionContext = createContext<{ selection: TableSelection; keys: string[] } | undefined>(undefined);
+
+function SelectAllBox() {
+  const context = useContext(SelectionContext);
+  if (!context) return null;
+  const { selection, keys } = context;
+  const on = keys.filter((key) => selection.selected.has(key)).length;
+  return <Checkbox checked={on > 0 && on === keys.length ? true : on > 0 ? 'indeterminate' : false} onCheckedChange={(value) => selection.set(keys, value === true)} aria-label={BULK_WORDS.selectShown} data-testid="fleet-plugin-select-all" />;
+}
+
+function SelectRowBox({ row }: { row: ShownRow }) {
+  const context = useContext(SelectionContext);
+  if (!context) return null;
+  const key = rowId(row);
+  return <Checkbox checked={context.selection.selected.has(key)} onCheckedChange={(value) => context.selection.set([key], value === true)} aria-label={BULK_WORDS.selectRow(row.shown)} data-testid="fleet-plugin-select-row" />;
+}
+
+/** datum-ui's selection column (createSelectionColumn), its checkboxes bound to the page's selection. */
+const SELECTION_COLUMN = {
+  renderHeader: () => <SelectAllBox />,
+  renderCell: ({ row }: { row: { original: ShownRow } }) => <SelectRowBox row={row.original} />,
+};
+
 /** Rows a page of the ungrouped table shows. */
 export const SERVER_PAGE_SIZE = 50;
 
@@ -365,6 +402,7 @@ export function CapacityTable({
   onCreateMachine,
   onSetLocation,
   sale,
+  selection,
 }: {
   capacities: CapacityTableRow[];
   /** The rows in groups (Group by); absent, one paged table. */
@@ -383,6 +421,8 @@ export function CapacityTable({
   sale?: SaleAction;
   /** Clears the filters; offered when they leave nothing to show. */
   onClear?: () => void;
+  /** The bulk selection; absent, the table has no checkbox column. */
+  selection?: TableSelection;
 }) {
   const colliding = useMemo(() => collidingLabels(capacities.map((capacity) => capacity.label)), [capacities]);
   const shownOf = useMemo(() => (capacity: CapacityTableRow): ShownRow => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }), [colliding]);
@@ -394,7 +434,6 @@ export function CapacityTable({
     () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }), onResult, onCreateMachine, location, !!groups),
     [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, location, !!groups]
   );
-  const rowId = (capacity: ShownRow) => `${capacity.saleRecord === false ? 'device:' : ''}${capacity.namespace ?? ''}/${capacity.name}`;
   const empty = (
     <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">
       <Text textColor="muted">Nothing matches these filters.</Text>
@@ -434,28 +473,44 @@ export function CapacityTable({
           columns={withActions}
           groups={grouped}
           getRowId={rowId}
+          {...(selection && {
+            // datum-ui's grouped table adds its own checkbox column when row selection is on; it is controlled from the page's selection.
+            enableRowSelection: true,
+            rowSelection: Object.fromEntries(rows.filter((row) => selection.selected.has(rowId(row))).map((row) => [rowId(row), true])),
+            onRowSelectionChange: (update: Record<string, boolean> | ((old: Record<string, boolean>) => Record<string, boolean>)) => {
+              const old = Object.fromEntries(rows.filter((row) => selection.selected.has(rowId(row))).map((row) => [rowId(row), true]));
+              const next = typeof update === 'function' ? update(old) : update;
+              const keys = rows.map(rowId);
+              selection.set(keys.filter((key) => next[key] && !old[key]), true);
+              selection.set(keys.filter((key) => old[key] && !next[key]), false);
+            },
+          })}
           defaultExpanded={total <= OPEN_GROUP_ROWS ? 'all' : grouped.slice(0, 1).filter((group) => group.rows.length <= OPEN_GROUP_ROWS).map((group) => group.id)}
           empty={empty}
         />
       </div>
     );
   }
+  const selectionValue = selection && { selection, keys: rows.map(rowId) };
   return (
-    <DataTable.Client
-      data={rows}
-      columns={withActions}
-      getRowId={rowId}
-      pageSize={SERVER_PAGE_SIZE}
-      defaultSort={[{ id: 'name', desc: false }]}
-      className="space-y-2">
-      {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
-      <ScrollFrame className={`fleet-table fleet-phone-columns overflow-hidden${bare ? '' : ' rounded-lg border'}`} data-testid="fleet-plugin-capacity-table">
-        {/* datum-ui's compact density, one step tighter: a server per 32 px line, as the reference lists. */}
-        <DataTable.Content emptyMessage={empty} density="compact" headerCellClassName="h-8 px-2" cellClassName="px-2 py-1" />
-      </ScrollFrame>
-      {rows.some((row) => row.verdict?.fromRecords) && <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-from-records-note">{SERVER_LIST_WORDS.fromRecordsNote}</Text>}
-      {rows.length > SERVER_PAGE_SIZE && <DataTable.Pagination />}
-    </DataTable.Client>
+    <SelectionContext.Provider value={selectionValue}>
+      <DataTable.Client
+        data={rows}
+        columns={withActions}
+        getRowId={rowId}
+        {...(selection && { enableRowSelection: SELECTION_COLUMN })}
+        pageSize={SERVER_PAGE_SIZE}
+        defaultSort={[{ id: 'name', desc: false }]}
+        className="space-y-2">
+        {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
+        <ScrollFrame className={`fleet-table fleet-phone-columns overflow-hidden${bare ? '' : ' rounded-lg border'}`} data-testid="fleet-plugin-capacity-table" data-select={selection ? '' : undefined}>
+          {/* datum-ui's compact density, one step tighter: a server per 32 px line, as the reference lists. */}
+          <DataTable.Content emptyMessage={empty} density="compact" headerCellClassName="h-8 px-2" cellClassName="px-2 py-1" />
+        </ScrollFrame>
+        {rows.some((row) => row.verdict?.fromRecords) && <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-from-records-note">{SERVER_LIST_WORDS.fromRecordsNote}</Text>}
+        {rows.length > SERVER_PAGE_SIZE && <DataTable.Pagination />}
+      </DataTable.Client>
+    </SelectionContext.Provider>
   );
 }
 
