@@ -23,7 +23,7 @@ func TestHTTPSBootConfig(t *testing.T) {
 	os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
 	good := map[string]string{
 		"FLEET_HTTPS_BOOT_DEVICE":              "server-example-001",
-		"FLEET_HTTPS_BOOT_URL":                 "https://192.0.2.152/boot/v1/ipxe.efi",
+		"FLEET_HTTPS_BOOT_URL":                 "https://192.0.2.200/boot/v1/ipxe.efi",
 		"FLEET_HTTPS_BOOT_LOADER_DIGEST":       "sha256:" + strings.Repeat("a", 64),
 		"FLEET_HTTPS_BOOT_ROOT_FILE":           root,
 		"FLEET_HTTPS_BOOT_SOURCE":              "192.0.2.21",
@@ -47,7 +47,7 @@ func TestHTTPSBootConfig(t *testing.T) {
 		t.Fatal("configured without a boot URL")
 	}
 	for key, value := range map[string]string{
-		"FLEET_HTTPS_BOOT_URL":             "http://192.0.2.152/boot/v1/ipxe.efi",
+		"FLEET_HTTPS_BOOT_URL":             "http://192.0.2.200/boot/v1/ipxe.efi",
 		"FLEET_HTTPS_BOOT_LOADER_DIGEST":   "sha256:" + strings.Repeat("A", 64),
 		"FLEET_HTTPS_BOOT_ROOT_FILE":       filepath.Join(t.TempDir(), "missing"),
 		"FLEET_HTTPS_BOOT_SOURCE":          "2001:db8::1",

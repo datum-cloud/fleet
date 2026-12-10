@@ -2,15 +2,10 @@
 
 ## Scope and sources
 
-This change originally started at PR104 commit
-`4810fbf8b75fe50731a988326dd057f56e6b16cb` and now merges the exact stack base
-`54ea22234decf841c01d17641b5686e558e4976d`, including settled asynchronous host
-mount/test synchronization and the PR106 contract removal incorporated through
-`5b60656759033b61674ee202a9ad94f4d49f4a64`. Provenance, Device sourceIdentity,
-component sourceRef, placement method/snapshotDigest and NetBox importer tooling
-remain removed. Visible blur/focus remains a complete no-op; actual hidden,
-logout and stale-generation fences remain in force. PR107 integrates the landed
-PR109 feature-branch merge `ff1902cf24ed43e2756eff20fc0073b6e809b2d7`.
+Provenance, Device sourceIdentity, component sourceRef, placement
+method/snapshotDigest and NetBox importer tooling are not part of the inventory
+contract. Visible blur/focus is a complete no-op; actual hidden, logout and
+stale-generation fences remain in force.
 Manufacturer and DeviceType categories share the stable navigation shell and
 Datum table/form components. The catalog selector uses Datum Label with a native
 select, retaining unavailable-selection and authorization protections.
@@ -124,7 +119,7 @@ reuse is not a live freshness or newly granted permission claim.
 
 ## Validation
 
-- Provider after exact-base merge: `pnpm --dir ui/provider test`, typecheck and
+- Provider: `pnpm --dir ui/provider test`, typecheck and
   production build pass. Coverage asserts actual library slots/variants, field
   and button semantics, visible blur/focus node identity, permissions, immutable
   baselines, unknown outcomes and existing read/write fences.
@@ -135,21 +130,21 @@ reuse is not a live freshness or newly granted permission claim.
   principal, logout, denial, hidden/pagehide, explicit revalidation and unknown
   query changes. These do not mock Datum components.
 - Consumer: `pnpm --dir ui/consumer test`, typecheck and production build pass. Consumer implementation is untouched.
-- Seven focused session-boundary, tab-navigation, exact-staging, stable-control,
+- Seven focused session-boundary, tab-navigation, exact-target, stable-control,
   visible-focus-save, navigation-safety and revalidation-safety files pass three
   consecutive runs. The inherited settled async `mountHost`
   synchronization remains unchanged. The cached-create navigation test now
   asserts the removed recorder/reference controls are absent rather than filling
   obsolete fields; it still checks draft clearing and zero stale writes.
 - Documentation: `bash hack/validate-doc-links.sh`; whitespace: `git diff --check`.
-- Merged API contract: `go test ./internal/api/inventory/v1alpha1` passes.
+- API contract: `go test ./internal/api/inventory/v1alpha1` passes.
   Both UI builds retain the existing Module Federation warning about differing
   transitive `undici` versions; dependencies and lockfiles are not changed.
 - Synthetic rendering: the existing `session-fixture.html` uses in-memory API
   responses and never writes a live API. The test Vite config now includes the
   existing Tailwind plugin so this harness compiles the same Datum tokens and
   component utilities instead of inspecting unprocessed CSS.
-- Before the exact-base merge, local headless Brave/Chromium 146 checks at 1280px
+- Local headless Brave/Chromium 146 checks at 1280px
   and 390px inspected directory,
   create, display-name edit, reported-location edit and rack rendering, light/dark
   tokens, horizontal overflow, keyboard rack-face activation, exact visible

@@ -1,0 +1,71 @@
+# Address literals hack/validate-ip-literals.sh accepts besides documentation,
+# loopback and unspecified addresses. One rule per line: CIDR [path-prefix].
+# Only synthetic values belong here, never an address of a real deployment.
+
+# The isolated network the local VM, multi-plane and Redfish labs create.
+192.168.77.0/24
+# Service addresses inside a local kind cluster.
+10.96.0.0/16
+# The host gateway of the local container VM.
+192.168.5.2/32 hack/multiplane/
+
+# Netmasks, broadcast and multicast values that parsers must handle or refuse.
+255.255.255.0/32
+255.255.255.255/32
+224.0.0.1/32 internal/httpsboot/
+
+# Placeholders in tests.
+10.0.0.1/32 hack/boot-https/
+10.0.0.1/32 hack/multiplane/test-snapshot.py
+10.0.0.1/32 internal/api/inventory/v1alpha1/
+1.1.1.1/32 hack/https-install-lab/egress.sh
+
+# The ranges the checker itself looks in for IPv6.
+2000::/128 hack/validate-ip-literals.sh
+fc00::/128 hack/validate-ip-literals.sh
+
+# Unique local addresses in design examples.
+fd20:0:0:1::a/128 docs/proposals/
+fd20:0:0:1::b/128 docs/proposals/
+fd53::53/128 docs/proposals/
+fd53::54/128 docs/proposals/
+
+# The base addresses of the ranges the lab site runtime refuses.
+10.0.0.0/32 hack/local-vm/
+100.64.0.0/32 hack/local-vm/
+169.254.0.0/32 hack/local-vm/
+172.16.0.0/32 hack/local-vm/
+192.0.0.0/32 hack/local-vm/
+192.168.0.0/32 hack/local-vm/
+198.18.0.0/32 hack/local-vm/
+224.0.0.0/32 hack/local-vm/
+
+# Public addresses just outside those ranges, which the runtime's test admits.
+8.8.8.8/32 hack/local-vm/test-site-runtime.sh
+100.63.255.255/32 hack/local-vm/test-site-runtime.sh
+100.128.0.1/32 hack/local-vm/test-site-runtime.sh
+172.15.255.255/32 hack/local-vm/test-site-runtime.sh
+172.32.0.1/32 hack/local-vm/test-site-runtime.sh
+192.0.1.1/32 hack/local-vm/test-site-runtime.sh
+192.169.0.1/32 hack/local-vm/test-site-runtime.sh
+198.17.0.1/32 hack/local-vm/test-site-runtime.sh
+198.20.0.1/32 hack/local-vm/test-site-runtime.sh
+223.255.255.255/32 hack/local-vm/test-site-runtime.sh
+
+# Addresses inside those ranges, which the test refuses.
+0.1.2.3/32 hack/local-vm/test-site-runtime.sh
+10.0.0.1/32 hack/local-vm/test-site-runtime.sh
+10.0.0.5/32 hack/local-vm/test-site-runtime.sh
+100.64.0.1/32 hack/local-vm/test-site-runtime.sh
+100.64.1.1/32 hack/local-vm/test-site-runtime.sh
+100.127.255.255/32 hack/local-vm/test-site-runtime.sh
+169.254.169.254/32 hack/local-vm/test-site-runtime.sh
+172.16.0.1/32 hack/local-vm/test-site-runtime.sh
+172.31.255.255/32 hack/local-vm/test-site-runtime.sh
+192.0.0.8/32 hack/local-vm/test-site-runtime.sh
+198.18.0.1/32 hack/local-vm/test-site-runtime.sh
+198.19.255.255/32 hack/local-vm/test-site-runtime.sh
+224.0.0.1/32 hack/local-vm/test-site-runtime.sh
+224.0.0.251/32 hack/local-vm/test-site-runtime.sh
+239.255.255.250/32 hack/local-vm/test-site-runtime.sh
+240.0.0.1/32 hack/local-vm/test-site-runtime.sh

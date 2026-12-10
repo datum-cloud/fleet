@@ -55,7 +55,7 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 	handler := &Handler{Projects: []string{"datum-cloud"}, Authorize: Authorize, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "datum-cloud", UID: "project-uid"}, Client: api.admin}, nil
 	}}
-	server := httptest.NewTLSServer(handler.Transport(nil, nil))
+	server := httptest.NewTLSServer(handler.Transport(nil, nil, nil))
 	defer server.Close()
 	var config admissionregistration.ValidatingWebhookConfiguration
 	must(yaml.UnmarshalStrict(file("webhook.yaml"), &config))

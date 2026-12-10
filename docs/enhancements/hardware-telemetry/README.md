@@ -16,13 +16,13 @@ their rollout. That overview supersedes both per-Device workers and a standalone
 telemetry controller. The broader consumer service proposal below remains separate.
 
 The architecture in this document is proposed, not deployed or qualified.
-Metric names, labels, intervals, and timings are provisional. The
-[2026-11-29 live validation](validation-2026-11-29.md) records working hardware
-reads and exporter coverage, reproduced gaps, and unverified integration.
+Metric names, labels, intervals, and timings are provisional.
+[Known exporter gaps](exporter-gaps.md) lists behavior to fix or qualify before
+tenant release.
 
 The implementation now includes a [pinned collector overlay](../../../third_party/idrac_exporter/README.md),
 a [consumer projection library](consumer-integration.md), and
-[disabled staging packaging](../../../config/hardware-telemetry/README.md).
+[disabled packaging](../../../config/hardware-telemetry/README.md).
 Synthetic tests cover these components; they are not an end-to-end consumer
 service. Qualified read-only credentials, verified handoff activation, a fenced
 authority adapter, and tenant query/export isolation remain deployment gates.

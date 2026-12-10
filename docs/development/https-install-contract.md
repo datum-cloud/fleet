@@ -140,7 +140,7 @@ the boot endpoint received it:
     {"name": "install-window", "completedAt": "2026-12-05T12:00:00Z"}
   ],
   "firstBoot": {
-    "systemUUID": "f4ae43d8-9887-01df-d311-debf4ad6466b",
+    "systemUUID": "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
     "rootDiskSerial": "S5XXNA0R123456",
     "imageDigest": "sha256:<hex>",
     "bootMode": "UEFI",
@@ -439,7 +439,7 @@ Two constraints bind the later steps:
 {
   "version": "fleet.datumapis.com/install-config/v1",
   "operation": "<window key>",
-  "systemUUID": "f4ae43d8-9887-01df-d311-debf4ad6466b",
+  "systemUUID": "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021",
   "hostname": "server-example",
   "targetDisk": {
     "serial": "S5XXNA0R123456",
@@ -450,7 +450,7 @@ Two constraints bind the later steps:
     "digest": "sha256:<hex>"
   },
   "report": {
-    "url": "https://192.0.2.152/boot/v1/report/<window key>",
+    "url": "https://192.0.2.200/boot/v1/report/<window key>",
     "token": "<64 hex>",
     "expires": "2026-12-05T13:00:00Z"
   },

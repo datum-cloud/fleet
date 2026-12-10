@@ -141,7 +141,7 @@ func (api *liveAPI) installWebhook() *httptest.Server {
 // configuration.
 func (api *liveAPI) installHandler(handler *Handler) *httptest.Server {
 	api.t.Helper()
-	server := httptest.NewTLSServer(handler.Transport(nil, nil))
+	server := httptest.NewTLSServer(handler.Transport(nil, nil, nil))
 	api.t.Cleanup(server.Close)
 	data, err := os.ReadFile("../../config/components/registration-admission/webhook.yaml")
 	if err != nil {

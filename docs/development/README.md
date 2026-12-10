@@ -547,7 +547,10 @@ runs the custody coordinator loop and fixture discovery under its leader lease.
 It is event-driven: claim, class, profile, Machine, namespace, and deletion
 events route exact work; it adds no periodic re-sync. One synthetic Machine is
 exclusively bound, competing claims remain pending, release must complete before
-finalizer removal, and release wakes waiting claims for reuse. Public conditions
+finalizer removal, and release wakes waiting claims for reuse. Only the manager
+may remove that finalizer, and a Machine that disappears without a release is
+released anyway; see
+[Machine deletion and protection](device-custody.md#machine-deletion-and-protection). Public conditions
 say `SyntheticStagingAdmission`, so this result cannot be mistaken for Milo
 caller-preserving authorization.
 
@@ -776,7 +779,8 @@ reservation, deletion safety, adoption or new hardware-effect path is establishe
 [Activity policies](activity-policies.md) are **implemented and tested
 offline**: one ActivityPolicy per Fleet kind in `config/milo/activity/policies`,
 so each change reads as a sentence with actor and reason. No Milo applies them
-yet, and Milo records Fleet's API groups without request bodies, so until infra
+yet, and Milo records Fleet's API groups without request bodies, so until the
+deployment
 changes both only the shorter sentences appear.
 
 ## Boot endpoint windows

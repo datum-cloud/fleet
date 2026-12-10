@@ -45,29 +45,36 @@ The one `fleet-manager` Deployment serves every Milo project that consumes the
 `metal` service; see [project discovery](#project-discovery).
 
 The separate `fleet-registration` Deployment serves inert inventory-backed
-capacity admission, the operation creator webhook, and the Machine power
-webhook. `config/components/machine-power-admission` admits a change to a
+capacity admission, the operation creator webhook, the Machine power webhook,
+and the Machine protection webhook. `config/components/machine-power-admission` admits a change to a
 Machine's `status.power` only from the identity named by `fleet-registration`'s
 `--machine-power-writer` flag, the manager's Milo identity; unset, every power
 change is refused. `config/milo` includes it, and `config/standalone` enforces
 the same rule with a ValidatingAdmissionPolicy. See
 [Machine power](../docs/development/device-custody.md#machine-power).
+`config/components/machine-protection-admission` refuses an update that removes
+a Machine's protection finalizer from anyone but that same identity; unset,
+every removal is refused, so a deleted Machine is released but does not finish
+deleting. `config/milo` includes it, and the management-plane overlay enforces
+the same rule with a ValidatingAdmissionPolicy. See
+[Machine deletion and protection](../docs/development/device-custody.md#machine-deletion-and-protection).
 The service keeps no state: each capacity create is checked against live
 Devices and capacities in the provider projects. Its TLS trust, read/SAR
 credentials and webhook serving CA are environment-owned; it has no host RBAC
 and mounts no service account token. Read the
 [registration rollout contract](../docs/development/inventory-capacity-registration.md#production-packaging-and-rollout)
 before applying either root: an unavailable service blocks capacity writes,
-operation creates and Machine power changes globally, and nothing else. Pod
+operation creates, Machine power changes and protection finalizer removals
+globally, and nothing else. Pod
 TCP readiness is transport-only; it must not
 enable UI registration. This does not enable production allocation or
 provisioning.
 
 `config/components/service-catalog-staging` is a Kustomize component with
-staging's Bare Metal prices: committed servers and server setup, which
-contracts charge, as billing ServicePricings for `metal.datumapis.com`. Staging's infra enables it
-on `config/milo`; production doesn't, so production has no Bare Metal prices.
-A price change is a new `-v2` pricing, since a ServicePricing can't be changed.
+trial Bare Metal prices: committed servers and server setup, which contracts
+charge, as billing ServicePricings for `metal.datumapis.com`. It is not part of
+`config/milo`; a deploying repository enables it only where it wants these
+prices. A price change is a new `-v2` pricing, since a ServicePricing can't be changed.
 
 `config/components/inventory` registers the operator-written `DeviceClaim` and
 `Device` kinds of `fleet.datumapis.com` in Milo: their CRDs, ProtectedResources,
@@ -672,7 +679,7 @@ It may provide a third, which the Deployment mounts as optional:
 
 The manager never uses the root endpoint as a project cache. Kubeconfigs,
 service-account tokens, provider credentials, and rendered Secrets remain owned
-by `infra` and must not be added to this repository.
+by the deploying repository and must not be added to this repository.
 
 ### Role bindings
 

@@ -463,6 +463,55 @@ simulator site. Only synthetic staging runs the reclaimer.
   handler reads it from the allocation before it checks any grant. Deleting
   the Machine then completes at once.
 
+### Machine deletion and protection
+
+**Implemented and verified** by tests against a real API server. Not verified
+against a running Milo.
+
+The finalizer `fleet.datumapis.com/machine-protection` holds a Machine until
+its server, quota claim and network attachments are released. The manager adds
+it before it allocates (the creator webhooks also add it on create where they
+are installed) and removes it once the release has finished. Deleting a
+Machine is how a customer gives a server back.
+
+**Only the manager removes the finalizer.** The consumer and claimant roles
+hold `update` and `patch` on Machines, so RBAC cannot stop a removal.
+Admission does, matching the username as RBAC would:
+
+| Mode | Guard | Admitted remover |
+| --- | --- | --- |
+| Production Milo root (`config/milo`) | The Machine protection webhook, `config/components/machine-protection-admission`, served by `fleet-registration` at `/validate-machine-protection`. Only updates that remove the finalizer are routed, fail-closed. | The username in `fleet-registration`'s `--machine-power-writer` flag, the manager's Milo identity. Unset, every removal is refused. |
+| Plain clusters (`config/overlays/management-plane`) | The ValidatingAdmissionPolicy `fleet-machine-finalizer-protection` | The manager's service account |
+| Synthetic Milo root and multi-plane local Milo | None | Anyone who can update the Machine. The release below still runs. |
+
+Update, every kind of patch, apply, and a change made while the Machine is
+being deleted are all refused, whether or not a finalizer of the caller's own
+takes its place. A status write cannot change finalizers. Finalizers other
+than Fleet's stay the caller's to add and remove, including the ones a
+foreground or orphan delete adds. A Machine that never got the finalizer
+deletes at once.
+
+Staff have no exemption. To take the finalizer off by hand, someone who
+administers the root must first remove the guard.
+
+**A Machine that is gone is released anyway.** If a Machine disappears while it
+still holds something, the manager runs the release a deleted Machine gets: the
+same gates, the same wipe, custody back to `None`, then the quota claim.
+
+- It starts only when a read that bypasses the cache says the Machine of that
+  name is missing, or has another UID. Any other answer releases nothing,
+  including a project that does not serve Machines.
+- It is woken by the Machine's delete event, by the consumer project engaging,
+  and by the provider project's allocation and custody events, which a starting
+  manager lists once. There is no periodic re-sync.
+- Nothing is released for a project that is not engaged, that is deleted, or
+  that was recreated under the same name.
+- What cannot be shown clean stays held, as in any release: an allocation-only
+  allocation with an admitted operation, a wipe that does not succeed, or
+  missing custody.
+- A quota claim with no allocation is released only on the Machine's delete
+  event. A manager that was not running then does not find it later.
+
 ### Quota claim
 
 `internal/milo` creates a Milo `ResourceClaim` named `fleet-machine-` and the same
@@ -620,7 +669,7 @@ the projector's identity.
 
 | Mode | Guard | Writer |
 | --- | --- | --- |
-| Production Milo root (`config/milo`) | The Machine power webhook, served by `fleet-registration` at `/validate-machine-power`. Only status writes that change `status.power` are routed, fail-closed. | The username in `fleet-registration`'s `--machine-power-writer` flag: the manager's Milo identity. Unset, every power change is refused. Set it before a power projector runs against this root. |
+| Production Milo root (`config/milo`) | The Machine power webhook, served by `fleet-registration` at `/validate-machine-power`. Only status writes that change `status.power` are routed, fail-closed. | The username in `fleet-registration`'s `--machine-power-writer` flag: the manager's Milo identity. Unset, every power change is refused. Set it before a power projector runs against this root. The same flag names the only remover of the [Machine protection finalizer](#machine-deletion-and-protection). |
 | Standalone (`config/standalone`) | A ValidatingAdmissionPolicy on `machines/status` | The smoke runner's service account, which runs the projector for its fixtures |
 | Synthetic Milo root and multi-plane local Milo | None. Neither runs `fleet-registration`, and Milo ignores policies stored in a project. RBAC grants Machine status only to the manager, but the consumer roles' `update` permission still reaches it. | See [Points for a person](#points-for-a-person) |
 
@@ -1570,8 +1619,8 @@ against a real API server.
 ## Device power operations
 
 This section records how Fleet implements the power kind of the [device power
-operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173,
-pinned at `d6744ab`) on this foundation. Step P1, the control plane, is
+operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173)
+on this foundation. Step P1, the control plane, is
 **implemented**: the coordinator admits power operations in
 every mode the cutover wires. Step P2, the site worker, is **implemented**
 behind the site worker contract. Only the manager's customer power request

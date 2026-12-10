@@ -24,7 +24,7 @@ metadata:
   namespace: acme
 status:
   interfaceID: if-primary
-  addresses: [10.42.0.23/24]
+  addresses: [198.51.100.23/24]
   conditions:
     - {type: Prepared, status: "True", reason: ResourcesReserved}
     - {type: Ready, status: "False", reason: ProvisioningInProgress}
@@ -38,7 +38,7 @@ metadata:
   namespace: acme
 status:
   interfaceID: if-primary
-  addresses: [10.42.0.23/24]
+  addresses: [198.51.100.23/24]
   conditions:
     - {type: Ready, status: "True", reason: TenantAttachmentVerified}
 ---

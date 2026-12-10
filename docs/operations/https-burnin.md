@@ -193,10 +193,12 @@ disk may begin to boot for a few seconds before the worker forces it off,
 and for up to the full 10-minute wait when the setting never applies; a
 burn-in does not overwrite that disk. The power on follows the server's own
 boot order, so one that puts a network entry first may boot whatever the
-site's network serves it. A setting that never applies is tried again, with
-another power on and 10-minute wait, by every later operation; nothing caps
-the retries. A worker stopped from outside, by a site shutdown or a newer
-operation, skips the undo, so a server it powered on may stay on until the
+site's network serves it. A setting that did not apply is held as an
+install holds it: no later install or burn-in powers the server on for it
+again until its BIOS settings change, as
+[Preparing the firmware](https-install.md#preparing-the-firmware) says. A
+worker stopped from outside, by a site shutdown or a newer operation, skips
+the undo, so a server it powered on may stay on until the
 next operation for the Device powers it off. Those steps take from 18
 minutes 5 seconds to 26 minutes at their bound, counting
 preparing the server, and the deadline does not grow for them, so the worker
@@ -285,30 +287,30 @@ status:
   phase: Succeeded
   evidence:
     result: Passed
-    serialNumber: SRV031
-    systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
+    serialNumber: EXAMPLE-SERVER-001
+    systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
     burnIn:
       method: HTTPSBootBurnIn
       workloadDigest: sha256:<burn-in SHA256SUMS>
       result: Passed
       redfishOff: true
-      startedAt: "2026-12-07T10:04:11Z"
-      completedAt: "2026-12-07T10:14:19Z"
+      startedAt: "2030-01-01T10:04:11Z"
+      completedAt: "2030-01-01T10:14:19Z"
       report:
-        systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
-        sourceAddress: 10.20.0.31
+        systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
+        sourceAddress: 198.51.100.31
         cpus: 128
         testedBytes: 270582939648
         passes: 41
       httpsBoot:
         bootURI: https://203.0.113.10/boot/v1/b/<redacted>/ipxe.efi
-        sourceAddress: 10.20.0.31
+        sourceAddress: 198.51.100.31
         restored: true
         overrideConsumed: true
         powerAfter: "Off"
     steps:
       - name: netburnin-window
-        completedAt: "2026-12-07T10:01:02Z"
+        completedAt: "2030-01-01T10:01:02Z"
       # ... one entry per step above
 ```
 
@@ -347,8 +349,8 @@ status:
       result: Failed
       redfishOff: true
       report:
-        systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
-        sourceAddress: 10.20.0.31
+        systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
+        sourceAddress: 198.51.100.31
         cpus: 128
         testedBytes: 270582939648
         passes: 12

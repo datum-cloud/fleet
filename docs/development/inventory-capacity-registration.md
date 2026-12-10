@@ -8,7 +8,7 @@ the capacity projector, as the [commissioning
 proposal](https://github.com/datum-cloud/fleet/pull/185) describes. Sections
 below that describe stage 1 say where stage 2 changed them. Registration is
 not hardware enrollment, preparation, allocation or verification. It supersedes the blocker-only UI
-guardrail in PR140 (`12439e1fdf0d229352b4e32c27d9985993ca117d`). The synthetic
+guardrail in PR140. The synthetic
 name-derived Device reference, invented cleaning default, allocation checkbox,
 and unrestricted frontend create helper remain removed. Existing capacity
 listing and legacy values remain visible; no existing object is migrated.
@@ -672,7 +672,8 @@ Environment-owned inputs, none of which this repository supplies:
    `client-ca.crt`. Configure Milo's admission webhook client with an
    API-server client certificate signed by that CA, patch the webhook URL for
    reachability, and set `clientConfig.caBundle` to the serving CA. Do the
-   same for the Machine power webhook, or every power change fails closed.
+   same for the Machine power webhook, or every power change fails closed, and
+   for the Machine protection webhook, or no deleted Machine finishes deleting.
 3. Keep `--provider-projects` equal to the complete provider scope. Set
    `--client-identities` to the subjects of the API-server webhook client
    certificates, and `--capacity-projectors` to the capacity projector's
@@ -680,7 +681,9 @@ Environment-owned inputs, none of which this repository supplies:
    its requests carry the project context the webhook requires.
    Before a power projector runs against the root, set `--machine-power-writer`
    to the username Milo reports for the manager in a routed project request.
-   A mismatch refuses every power change.
+   A mismatch refuses every power change and every removal of the
+   [Machine protection finalizer](device-custody.md#machine-deletion-and-protection),
+   so set it before the manager releases Machines against the root.
 4. Decide whether the Milo root you apply includes
    `config/components/device-deletion-protection`. With it, the only Device
    deletes admitted are of Retired Devices, of Devices in a deleting namespace,

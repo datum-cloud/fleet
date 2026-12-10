@@ -64,10 +64,10 @@ func syntheticRoot(t *testing.T) string {
 
 func installEnv(t *testing.T) map[string]string {
 	return map[string]string{
-		"FLEET_HTTPS_BOOT_URL":                 "https://192.0.2.152/boot/v1/ipxe.efi",
+		"FLEET_HTTPS_BOOT_URL":                 "https://192.0.2.200/boot/v1/ipxe.efi",
 		"FLEET_HTTPS_BOOT_LOADER_DIGEST":       "sha256:" + strings.Repeat("a", 64),
 		"FLEET_HTTPS_BOOT_ROOT_FILE":           syntheticRoot(t),
-		"FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN":     "https://192.0.2.152:443",
+		"FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN":     "https://192.0.2.200:443",
 		"FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE": tokenFile(t, strings.Repeat("c", httpsboot.MinTokenLength)+"\n"),
 		"FLEET_HTTPS_INSTALL_INSTALLER_DIGEST": "sha256:" + strings.Repeat("b", 64),
 	}
@@ -235,11 +235,11 @@ func TestHardwareHTTPSInstallConfig(t *testing.T) {
 		"FLEET_HTTPS_BOOT_DEVICE":              "default/server-example-001",
 		"FLEET_HTTPS_BOOT_SOURCE":              "192.0.2.22",
 		"FLEET_HTTPS_BOOT_TRUST":               "Enrolled",
-		"FLEET_HTTPS_BOOT_URL":                 "http://192.0.2.152/boot/v1/ipxe.efi",
+		"FLEET_HTTPS_BOOT_URL":                 "http://192.0.2.200/boot/v1/ipxe.efi",
 		"FLEET_HTTPS_BOOT_LOADER_DIGEST":       "sha256:" + strings.Repeat("A", 64),
 		"FLEET_HTTPS_INSTALL_INSTALLER_DIGEST": "sha512:" + strings.Repeat("b", 64),
 		"FLEET_HTTPS_BOOT_ROOT_FILE":           tokenFile(t, "not a certificate"),
-		"FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN":     "http://192.0.2.152:443",
+		"FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN":     "http://192.0.2.200:443",
 	} {
 		values := maps.Clone(good)
 		values[key] = value
