@@ -796,6 +796,7 @@ func TestHTTPSBootDiagnosticFailuresRestoreOnceAndNeverResend(t *testing.T) {
 			case "restore-rejected":
 				r.bmc.rejectRestore = true
 				r.bmc.firmware = r.deliver(mac, true)
+				wantPatches = 3
 			case "evidence-lost":
 				r.bmc.firmware = func(*diagBMC) {
 					r.evidence.mu.Lock()

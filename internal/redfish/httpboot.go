@@ -226,7 +226,7 @@ const (
 	ClearWithEmptyString ClearStyle = "Empty"
 )
 
-// HTTPBootURIClearStyle is the one HTTP boot quirk Fleet knows: this
+// HTTPBootURIClearStyle is the style ClearHTTPBoot tries first. This
 // model's BMC rejects a null HttpBootUri with 400 and nothing applied, and
 // accepts the empty string. Its BMC names the manufacturer either way.
 // Every other System gets the schema's null.
@@ -260,9 +260,27 @@ func (c *Client) SetHTTPBootOnce(ctx context.Context, sys System, uri string, ow
 }
 
 // ClearHTTPBoot reads the System and, only if owns accepts that read, sends
-// exactly one PATCH conditional on its ETag disabling the override in UEFI
-// mode and clearing HttpBootUri in the given style, and reads it back.
+// one PATCH conditional on its ETag disabling the override in UEFI mode and
+// clearing HttpBootUri in the given style, and reads it back. A PATCH
+// refused with HTTP 400 applied nothing, so the clear is made once more in
+// the other style, after a fresh read that owns must still accept.
 func (c *Client) ClearHTTPBoot(ctx context.Context, sys System, style ClearStyle, owns func(BootSettings) bool) error {
+	err := c.clearHTTPBoot(ctx, sys, style, owns)
+	var refused Status
+	if !errors.As(err, &refused) || refused.Code != http.StatusBadRequest {
+		return err
+	}
+	other := ClearWithEmptyString
+	if style == ClearWithEmptyString {
+		other = ClearWithNull
+	}
+	if retried := c.clearHTTPBoot(ctx, sys, other, owns); retried != nil {
+		return fmt.Errorf("redfish: HttpBootUri clear refused as %s (%w) and as %s: %w", style, err, other, retried)
+	}
+	return nil
+}
+
+func (c *Client) clearHTTPBoot(ctx context.Context, sys System, style ClearStyle, owns func(BootSettings) bool) error {
 	var uri any
 	switch style {
 	case ClearWithNull:

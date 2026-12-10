@@ -903,6 +903,20 @@ func TestHTTPSInstallWithModeUnreported(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallRestoresAfterManufacturerRename(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.likeCX171()
+	r.bmc.manufacturer = "Micro-Star Intl."
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	patches, _ := r.bootRequests()
+	if len(patches) != 3 || string(patches[1]["HttpBootUri"]) != "null" || string(patches[2]["HttpBootUri"]) != `""` || !r.restored() {
+		t.Fatalf("%d patches %v", len(patches), patches)
+	}
+}
+
 // An arm that reads back no mode is unproven. The undo clears the override,
 // which its URI shows is the install's own, and the server stays off.
 func TestHTTPSInstallArmWithoutModeIsCleared(t *testing.T) {
