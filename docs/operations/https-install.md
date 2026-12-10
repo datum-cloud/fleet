@@ -801,10 +801,12 @@ open window.
   first report.
 - The component `config/components/boot-windows`, which `config/boot-https`
   includes: the CRD, the window namespace, the `fleet-boot-https`
-  ServiceAccount, a Role and RoleBinding in the window namespace, and an
+  ServiceAccount, a Role and RoleBinding in the window namespace, an
   admission policy that refuses a create or an update of a window, or of
   its status, from any other username, and refuses every update of a window
-  that is not an update of its status.
+  that is not an update of its status, and an admission policy that refuses
+  every Secret in the window namespace that is not a window's, written by
+  the endpoint.
 
 The endpoint has no other store. Its unit tests and the worker's use a store
 in memory with the same rules; the binary does not.
@@ -826,12 +828,14 @@ second delay is a default and not a measurement.
 
 Windows and their Secrets live in one namespace kept for them,
 `fleet-boot-windows` in the component, which also creates it. It is not the
-namespace that holds the endpoint's serving certificate and tokens, and it
-must hold nothing else: the endpoint's Role grants every verb it lists on
-every Secret in that namespace, because RBAC cannot limit a create or a list
-by name. The endpoint is told the namespace by `-windows-namespace`. An
-environment that moves it patches the variable, the Namespace, the Role and
-the RoleBinding together.
+namespace that holds the endpoint's serving certificate and tokens. The
+endpoint's Role grants every verb it lists on every Secret in that
+namespace, because RBAC cannot limit a create or a list by name, so an
+admission policy keeps every other Secret out of it; see
+[Secrets in the window namespace](#secrets-in-the-window-namespace). The
+endpoint is told the namespace by `-windows-namespace`. An environment that
+moves it patches the variable, the Namespace, the Role and the RoleBinding
+together, and keeps the Namespace's label.
 
 The ServiceAccount stays in the endpoint's namespace. Its Role and
 RoleBinding are in the window namespace and nowhere else, so the endpoint's
@@ -848,14 +852,14 @@ The environment creates both namespaces. An overlay must not set one
 namespace for the whole component, which would put the windows' Secrets
 beside the endpoint's own.
 
-The admission policy leaves deletion to RBAC, so garbage collection and
+The window policy leaves deletion to RBAC, so garbage collection and
 namespace cleanup are not blocked. For the same reason it lets through an
 update of a window that is already being deleted when the update changes
 none of its spec, status, labels or annotations: that is how the garbage
-collector removes the finalizer of a foreground or orphan delete. The
-policy names the ServiceAccount's namespace literally, so an overlay that
-moves the ServiceAccount must change the policy too. It does not name the
-window namespace.
+collector removes the finalizer of a foreground or orphan delete. Both
+policies name the ServiceAccount's namespace literally, so an overlay that
+moves the ServiceAccount must change both. Neither names the window
+namespace.
 
 The policy also refuses every update of a window that is not an update of
 its status, from every caller, the endpoint included. So a label, an
@@ -864,6 +868,36 @@ The store depends on this: it reads the order two windows were created in
 from their resourceVersions, and a window that has no status must still
 have the resourceVersion its create returned. To hold a window's delete
 open with a finalizer, set it in the create.
+
+#### Secrets in the window namespace
+
+The endpoint's API credential can read, change and delete every Secret in
+the window namespace, so a second admission policy admits no Secret there
+but a window's. It applies to every namespace that carries the label
+`boot.fleet.datumapis.com/window-store: "true"`, which the component's
+Namespace does. In such a namespace a Secret is created or updated only:
+
+- by the endpoint's username: every other caller is refused, a cluster
+  administrator included; and
+- as the Secret the store writes for a window: of type `Opaque`, named
+  `boot-window-` and a window key, annotated with the SHA-256 of the
+  window's boot secret, and owned by the `BootWindow` of that key and by
+  nothing else.
+
+So the credential reaches the plaintext of windows and no other Secret. A
+Secret put in the namespace before the policy was applied stays readable
+with the credential until it is removed; the policy refuses its next
+update. An environment that removes the label from the Namespace removes
+the guard.
+
+The policy leaves deletion to RBAC: the endpoint deletes a Secret with its
+window, and garbage collection and namespace cleanup delete under their own
+identities. It lets through an update of a Secret that is already being
+deleted when the update changes none of its type, data, labels,
+annotations or owner, which is how the garbage collector ends a foreground
+delete. It does not let the garbage collector take a Secret from its
+window, so a window deleted with the orphan propagation policy stays in
+deletion until its Secret is deleted.
 
 #### The window object
 

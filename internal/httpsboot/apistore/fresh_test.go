@@ -630,7 +630,7 @@ func guardTests(t *testing.T, c *cluster) {
 		window := storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01")
 		name := client.ObjectKey{Namespace: namespace, Name: SecretNamePrefix + window.Key}
 		secret := func(boot string) *corev1.Secret {
-			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name.Name, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256(boot)}},
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name.Name, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256(boot)}, OwnerReferences: earlierWindow(window.Key)},
 				Data: map[string][]byte{secretBoot: []byte(boot)}}
 		}
 		old := secret("an earlier window's boot secret")
@@ -673,7 +673,8 @@ func guardTests(t *testing.T, c *cluster) {
 		store := c.process(t, namespace)
 		// An open that stopped between writing the Secret and ending.
 		left := c.leftover(t, namespace, storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"))
-		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + left.Name, Annotations: map[string]string{BootSecretAnnotation: left.Spec.BootSecretSHA256}},
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + left.Name, Annotations: map[string]string{BootSecretAnnotation: left.Spec.BootSecretSHA256},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: bootv1.GroupVersion.String(), Kind: "BootWindow", Name: left.Name, UID: left.UID}}},
 			Data: map[string][]byte{secretBoot: []byte("boot-a"), secretCapability: []byte("capability-a")}}
 		if err := c.direct.Create(ctx, secret); err != nil {
 			t.Fatal(err)

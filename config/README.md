@@ -173,18 +173,21 @@ and [what the environment changes with this version](../docs/operations/https-in
 `config/components/boot-windows` is the Kustomize component the root
 includes. It holds the `BootWindow` CRD, the `fleet-boot-windows` Namespace,
 the `fleet-boot-https` ServiceAccount,
-a Role and RoleBinding in the `fleet-boot-windows` namespace, and an admission
-policy that lets only that ServiceAccount's username create a window or
-update its status, and lets nobody update a window in any other way. The Role reaches the windows and the Secrets of that namespace, which
-holds nothing else, and no Secret in the endpoint's own namespace. The Role
-grants its verbs on every Secret in the window namespace, because RBAC
-cannot limit a create or a list by name; that is accepted, and is why the
-namespace is kept for windows alone. The environment creates the endpoint's
-namespace, and whoever applies the root needs the right to create a CRD, a
-Namespace and an admission policy. The policy names the ServiceAccount
-`fleet-boot-https` in the namespace `fleet-boot-https`: an environment that
-runs the endpoint under another name or namespace must patch the policy and
-the RoleBinding with it. See
+a Role and RoleBinding in the `fleet-boot-windows` namespace, and two
+admission policies. One lets only that ServiceAccount's username create a
+window or update its status, and lets nobody update a window in any other
+way. The Role reaches the windows and the Secrets of that namespace, and no
+Secret in the endpoint's own namespace. The Role grants its verbs on every
+Secret in the window namespace, because RBAC cannot limit a create or a
+list by name. So the other policy keeps every other Secret out of that
+namespace: there, only the endpoint creates or updates a Secret, and only
+as the Secret of a window. It selects the namespace by the label
+`boot.fleet.datumapis.com/window-store` on the component's Namespace. The
+environment creates the endpoint's namespace, and whoever applies the root
+needs the right to create a CRD, a Namespace and an admission policy. Both
+policies name the ServiceAccount `fleet-boot-https` in the namespace
+`fleet-boot-https`: an environment that runs the endpoint under another
+name or namespace must patch both policies and the RoleBinding with it. See
 [boot windows in the API](../docs/operations/https-install.md#boot-windows-in-the-api).
 
 Every published bundle names a boot image its own publish run built, and
