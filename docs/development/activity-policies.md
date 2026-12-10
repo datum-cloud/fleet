@@ -2,14 +2,14 @@
 
 [Implementation status](README.md) · [Configuration](../../config/README.md)
 
-Fleet ships one Milo ActivityPolicy for each of 26 kinds, so every change to a
+Fleet ships one Milo ActivityPolicy for each of 27 kinds, so every change to a
 server, an inventory record, an offering or a customer's machine reads as one
 sentence with who made it and, when the writer gave one, why. They are slice 10
 of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 2,142 sentence tests that cover every rule. No Milo
+every policy and runs 2,182 sentence tests that cover every rule. No Milo
 applies the policies yet, and until Milo records request and response bodies
 for Fleet's API groups, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
@@ -31,6 +31,7 @@ for Fleet's API groups, only the shorter sentences below appear. See
 | Staff retire a Device | `alice@example.com retired device srv2.rk01.dfw3: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
 | A customer turns a machine off | `carol@example.com turned machine web-1 off` |
+| Staff add a note to a server | `alice@example.com added a note to device srv2-rk01-dfw3` |
 
 [`test/activity-policies/journeys.test.yaml`](../../test/activity-policies/journeys.test.yaml)
 holds these cases with their full audit events.
@@ -85,6 +86,9 @@ should send it, and P3 should put its request ID in it.
   finalizers, labels, custody rewrites, or a lifecycle or sale change. Only
   people's changes are described; Fleet's creates and deletes are described
   too.
+- A note's text. A note's sentence links the note and its record; the History
+  tab reads the text from the note. Deleting a note, for example one that
+  holds a secret, then removes its text, which activity would keep.
 - A create with `generateName` when Milo records no bodies, because the request
   names nothing.
 - netbox-provider's second write after each create, which records only its
@@ -108,6 +112,11 @@ server's changes, operations, allocations and sale changes:
   || (spec.resource.kind == 'Device' && spec.resource.name == '<device name>')
   || (spec.resource.kind == 'MachineCapacity' && spec.resource.name == 'device-<device uid>')
 ```
+
+An [asset note](asset-notes.md) links the record it is about with that record's
+UID, so the same filter finds a server's notes when the note names the Device.
+A note on the sale settings carries the MachineCapacity's UID instead, so the
+portal writes a server's notes on its Device.
 
 A Cable names Devices only by name, so its sentences carry no Device UID. The
 History tab finds a server's cable changes by listing the Cables that name the

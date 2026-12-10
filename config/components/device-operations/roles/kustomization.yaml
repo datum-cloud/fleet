@@ -12,3 +12,5 @@ resources:
   - capacity-projector.yaml
   - power-operator.yaml
   - power-requester.yaml
+  - asset-note-author.yaml
+  - asset-note-admin.yaml

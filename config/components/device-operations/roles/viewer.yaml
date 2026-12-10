@@ -4,7 +4,7 @@ metadata:
   name: fleet.datumapis.com-device-operations-viewer
   annotations:
     kubernetes.io/display-name: Fleet Device Operations Viewer
-    kubernetes.io/description: Read Device custody and operations. Does not read MachineAllocations, so it does not see which customer holds a Device.
+    kubernetes.io/description: Read Device custody, operations and notes. Does not read MachineAllocations, so it does not see which customer holds a Device.
 spec:
   launchStage: Alpha
   includedPermissions:
@@ -32,3 +32,6 @@ spec:
     - fleet.datumapis.com/devicecommissioningplanapprovals.get
     - fleet.datumapis.com/devicecommissioningplanapprovals.list
     - fleet.datumapis.com/devicecommissioningplanapprovals.watch
+    - fleet.datumapis.com/assetnotes.get
+    - fleet.datumapis.com/assetnotes.list
+    - fleet.datumapis.com/assetnotes.watch

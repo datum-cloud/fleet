@@ -4,7 +4,7 @@
 
 Usage: hack/activity-policies/policies.py <output directory>
 
-The 26 policies share a handful of guards and phrases. Writing them from one
+The 27 policies share a handful of guards and phrases. Writing them from one
 place keeps those identical; the YAML in config/milo/activity/policies is what
 ships and what reviewers read. hack/validate-activity-policies.sh fails when
 the YAML differs from this script's output. See
@@ -325,6 +325,26 @@ policies.append(policy(FLEET, "DeviceCommissioningPlanApproval", "An approval le
          before_create=[rule("approve", [CREATE, MAIN, *OK, BODY],
                              f"{WHO_ANY} approved qualification plan {{{{ {R}.spec.planRef.name }}}}")],
          delete_summary=f"{WHO_ANY} withdrew qualification plan approval {DELETED}")))
+# ---- notes -------------------------------------------------------------------
+# A note links the record it is about, with that record's UID, so the History
+# tab finds it by UID. The sentence never carries the note's text: deleting a
+# note, say one holding a secret, must remove the text, and activity is kept.
+T = f"{R}.spec.targetRef"
+TARGET_WORDS = ("{'Device': 'device', 'DeviceClaim': 'planned slot', 'Site': 'site', 'Facility': 'facility',"
+                " 'Rack': 'rack', 'PowerPanel': 'power panel', 'PowerFeed': 'power feed', 'Cable': 'cable',"
+                " 'Manufacturer': 'manufacturer', 'DeviceType': 'device type', 'MachineCapacity': 'sale settings'}")
+NOTE_NOUNS = "{'Note': 'a note', 'WipeRecord': 'a wipe record', 'Ticket': 'a ticket'}"
+NOTE_TARGET = (f"{{{{ {T}.kind in {TARGET_WORDS} ? {TARGET_WORDS}[{T}.kind] : {T}.kind }}}}"
+               f" {{{{ link({T}.name, {{'apiGroup': {T}.apiGroup, 'kind': {T}.kind,"
+               f" 'namespace': audit.objectRef.namespace, 'name': {T}.name, 'uid': {T}.uid}}) }}}}")
+NOTE_NOUN = f"{{{{ link({R}.spec.type in {NOTE_NOUNS} ? {NOTE_NOUNS}[{R}.spec.type] : 'a note', {R}) }}}}"
+policies.append(policy(FLEET, "AssetNote",
+    "An AssetNote is a note a person or tool writes about one physical record. It is\n"
+    "immutable, so only its creation and deletion are described.",
+    crud("note", update=False,
+         specific=[rule("add", [CREATE, MAIN, *OK, BODY, f"has({T})"], f"{WHO_ANY} added {NOTE_NOUN} to {NOTE_TARGET}",
+                        "Staff create notes with generateName, so this rule does not need a name.\n"
+                        "The target link carries the record's UID.")])))
 policies.append(policy(FLEET, "DeviceCustody",
     "DeviceCustody records who holds a server and has the server's name. The custody\n"
     "coordinator rewrites it for every operation, which the operation kinds already\n"

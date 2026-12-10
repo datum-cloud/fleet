@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-asset-note-author
+  annotations:
+    kubernetes.io/display-name: Fleet Asset Note Author
+    kubernetes.io/description: Write notes on physical records. Admission records the caller as the author. An author cannot change or delete a note.
+spec:
+  launchStage: Alpha
+  inheritedRoles:
+    - name: fleet.datumapis.com-device-operations-viewer
+  includedPermissions:
+    - fleet.datumapis.com/assetnotes.create
