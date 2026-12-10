@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # check=skip=FromPlatformFlagConstDisallowed
-# The HTTPS boot diagnostic service: fleet-boot-https and one iPXE loader
-# built from pinned source with an embedded script and one trusted root.
+# The HTTPS boot service: fleet-boot-https, one iPXE loader built from
+# pinned source with an embedded script and one trusted root, the installer
+# and the burn-in image.
 # The root is the committed public certificate build/boot-https/roots/
 # <BOOT_ROOT>.pem, or the build context named bootroot that
 # hack/boot-https/build-loader passes. It is never a placeholder and never
@@ -11,7 +12,19 @@
 # whatever the build host or target platform, so every builder compiles the
 # same source with the same compiler build and every image carries the same
 # x86-64 EFI loader.
+#
+# The image also carries the boot files of the generations before its own,
+# so an endpoint serves a window that an earlier version opened. They come
+# from PREVIOUS_IMAGE, the boot image published before this one on the same
+# publish line, which hack/boot-https/previous-image names by digest for the
+# publish workflow. Every other build leaves it at scratch and carries
+# nothing. BOOT_GENERATIONS is how many generations an image holds, its own
+# included. The stages that build this image's own loader, installer and
+# burn-in image never read PREVIOUS_IMAGE, so their digests do not depend on
+# what is carried.
 ARG BOOT_ROOT
+ARG PREVIOUS_IMAGE=scratch
+FROM --platform=linux/amd64 ${PREVIOUS_IMAGE} AS previous
 FROM scratch AS bootroot
 ARG BOOT_ROOT
 COPY build/boot-https/roots/${BOOT_ROOT}.pem /root.pem
@@ -158,6 +171,25 @@ RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
 FROM scratch AS burnin
 COPY --from=burnin-build /out/ /
 
+# /boot as the image ships it: this build's own generation where it always
+# was, and the earlier generations under /boot/previous in directories named
+# by their digest, with /boot/GENERATIONS listing them newest first.
+# hack/boot-https/carry-generations checks every carried file against the
+# digest it is named by and fails the build on a mismatch. Like the loader
+# it runs as linux/amd64 whatever the target platform, so every platform of
+# the image carries the same files.
+FROM --platform=linux/amd64 docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS generations
+ARG BOOT_ADDRESS
+ARG BOOT_GENERATIONS=3
+ARG INSTALLER_EPOCH=1772812135
+COPY --chmod=755 hack/boot-https/carry-generations /usr/local/bin/carry-generations
+COPY --from=loader-build /out/ /boot/
+COPY --from=installer-build /out/ /boot/installer/
+COPY --from=burnin-build /out/ /boot/burnin/
+RUN --mount=type=bind,from=previous,source=/,target=/previous \
+    carry-generations /previous/boot /boot "$BOOT_ADDRESS" "$BOOT_GENERATIONS" \
+ && find /boot/previous /boot/GENERATIONS -exec touch -h -d "@${INSTALLER_EPOCH}" {} +
+
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS server-build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
@@ -169,7 +201,5 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpat
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=server-build /out/fleet-boot-https /usr/local/bin/fleet-boot-https
-COPY --from=loader-build /out/ /boot/
-COPY --from=installer-build /out/ /boot/installer/
-COPY --from=burnin-build /out/ /boot/burnin/
+COPY --from=generations /boot/ /boot/
 ENTRYPOINT ["/usr/local/bin/fleet-boot-https"]

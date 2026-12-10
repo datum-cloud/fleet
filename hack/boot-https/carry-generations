@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Carry the boot files of earlier generations into a new boot image.
+#
+#   carry-generations PREVIOUS_BOOT BOOT ADDRESS LIMIT
+#
+# BOOT is the new image's /boot with its own generation in place: ipxe.efi,
+# root.pem, installer/ and burnin/. PREVIOUS_BOOT is /boot of the image
+# published before it on the same line, or a path that does not exist.
+# ADDRESS is the boot address the new loader is built for and LIMIT is how
+# many generations the new image holds, its own included.
+#
+# A generation is one loader, one installer and one burn-in image, each
+# named by its digest: sha256 of ipxe.efi, and of the SHA256SUMS that lists
+# an image's kernel and initrd. The script writes
+#
+#   BOOT/GENERATIONS          "scope <sha256 of root.pem> <ADDRESS>", then one
+#                             line per generation, the image's own first and
+#                             the others newest first:
+#                             "sha256:<loader> sha256:<installer> sha256:<burnin>"
+#   BOOT/previous/loader/<hex>/ipxe.efi
+#   BOOT/previous/installer/<hex>/{vmlinuz,installer.cpio.gz,SHA256SUMS}
+#   BOOT/previous/burnin/<hex>/{vmlinuz,burnin.cpio.gz,SHA256SUMS}
+#
+# BOOT/previous holds what the earlier generations name and the image's own
+# generation does not, so a file two generations share is stored once.
+# Nothing of the image's own generation is read from PREVIOUS_BOOT or changed
+# by it.
+#
+# It carries nothing when PREVIOUS_BOOT has no GENERATIONS, which is a first
+# build or an image from before generations, and nothing when the previous
+# image was built for another root or boot address: its loaders trust or
+# call another endpoint. Otherwise every generation the previous image
+# lists is checked: its files must be there and must have the digests they
+# are named by. One that does not stops the build.
+set -euo pipefail
+usage="usage: carry-generations PREVIOUS_BOOT BOOT ADDRESS LIMIT"
+previous=${1:?$usage}
+boot=${2:?$usage}
+address=${3:?$usage}
+limit=${4:?$usage}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+if command -v sha256sum >/dev/null 2>&1; then
+  sha() { sha256sum "$1" | cut -d' ' -f1; }
+else
+  sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+fi
+[[ $limit =~ ^[1-9][0-9]?$ ]] || fail "LIMIT must be 1 to 99 generations, not: $limit"
+[[ $address =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail "ADDRESS must be an IPv4 address, not: $address"
+
+# image DIR INITRD prints the digest of the image in DIR after checking that
+# its SHA256SUMS lists exactly vmlinuz and INITRD and that both match it.
+image() {
+  local dir=$1 initrd=$2 listed name want
+  [ -s "$dir/SHA256SUMS" ] || fail "$dir/SHA256SUMS is missing"
+  listed=$(awk '{ print $2 }' "$dir/SHA256SUMS" | sort | tr '\n' ' ')
+  [ "$listed" = "$(printf '%s\n' "$initrd" vmlinuz | sort | tr '\n' ' ')" ] || fail "$dir/SHA256SUMS must list exactly vmlinuz and $initrd, not: $listed"
+  while read -r want name; do
+    [ -f "$dir/$name" ] && [ "$(sha "$dir/$name")" = "$want" ] || fail "$dir/$name does not match its SHA256SUMS"
+  done < "$dir/SHA256SUMS"
+  sha "$dir/SHA256SUMS"
+}
+# generation BOOT prints "loader installer burnin", bare hex, of the
+# generation a boot directory holds as its own.
+generation() {
+  local dir=$1 installer burnin
+  [ -s "$dir/ipxe.efi" ] || fail "$dir/ipxe.efi is missing"
+  installer=$(image "$dir/installer" installer.cpio.gz)
+  burnin=$(image "$dir/burnin" burnin.cpio.gz)
+  echo "$(sha "$dir/ipxe.efi") $installer $burnin"
+}
+kinds=(loader installer burnin)
+# digest KIND DIR prints the digest of the files of one kind in DIR.
+digest() {
+  case $1 in
+    loader) [ -s "$2/ipxe.efi" ] || fail "$2/ipxe.efi is missing"; sha "$2/ipxe.efi" ;;
+    installer) image "$2" installer.cpio.gz ;;
+    burnin) image "$2" burnin.cpio.gz ;;
+  esac
+}
+
+[ -s "$boot/root.pem" ] || fail "$boot/root.pem is missing"
+own=$(generation "$boot")
+read -r -a own_digests <<< "$own"
+scope="scope $(sha "$boot/root.pem") $address"
+rm -rf "$boot/previous" "$boot/GENERATIONS"
+mkdir -p "$boot/previous"
+kept=("$own")
+if [ ! -e "$previous/GENERATIONS" ]; then
+  echo "carried nothing: the previous image lists no generations" >&2
+elif [ "$(head -n 1 "$previous/GENERATIONS")" != "$scope" ]; then
+  [[ $(head -n 1 "$previous/GENERATIONS") =~ ^scope\ [0-9a-f]{64}\ [0-9.]+$ ]] || fail "the previous image's GENERATIONS does not start with its scope"
+  echo "carried nothing: the previous image was built for another root or boot address" >&2
+else
+  theirs=$(generation "$previous")
+  read -r -a their_digests <<< "$theirs"
+  # held N HEX prints where the previous image holds the files of kind N
+  # with the digest: in place when they are its own, or under previous/.
+  held() {
+    if [ "$2" = "${their_digests[$1]}" ]; then
+      case ${kinds[$1]} in loader) echo "$previous" ;; *) echo "$previous/${kinds[$1]}" ;; esac
+    else
+      echo "$previous/previous/${kinds[$1]}/$2"
+    fi
+  }
+  line=0
+  while IFS= read -r entry || [ -n "$entry" ]; do
+    line=$((line + 1))
+    [ "$line" -gt 1 ] || continue
+    [[ $entry =~ ^sha256:([0-9a-f]{64})\ sha256:([0-9a-f]{64})\ sha256:([0-9a-f]{64})$ ]] || fail "line $line of the previous image's GENERATIONS is malformed"
+    found=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+    if [ "$line" = 2 ]; then
+      [ "${found[*]}" = "$theirs" ] || fail "the previous image's GENERATIONS does not list the generation it serves as its own"
+    fi
+    # Every generation the previous image lists is checked, kept or not.
+    for n in 0 1 2; do
+      from=$(held "$n" "${found[$n]}")
+      [ -d "$from" ] || fail "the previous image lists the ${kinds[$n]} ${found[$n]} and does not hold it"
+      got=$(digest "${kinds[$n]}" "$from")
+      [ "$got" = "${found[$n]}" ] || fail "the ${kinds[$n]} the previous image holds as ${found[$n]} has the digest $got"
+    done
+    duplicate=false
+    for have in "${kept[@]}"; do [ "$have" != "${found[*]}" ] || duplicate=true; done
+    if $duplicate || [ "${#kept[@]}" -ge "$limit" ]; then continue; fi
+    kept+=("${found[*]}")
+    for n in 0 1 2; do
+      to="$boot/previous/${kinds[$n]}/${found[$n]}"
+      if [ "${found[$n]}" = "${own_digests[$n]}" ] || [ -d "$to" ]; then continue; fi
+      from=$(held "$n" "${found[$n]}")
+      mkdir -p "$to"
+      case ${kinds[$n]} in
+        loader) cp "$from/ipxe.efi" "$to/" ;;
+        installer) cp "$from/vmlinuz" "$from/installer.cpio.gz" "$from/SHA256SUMS" "$to/" ;;
+        burnin) cp "$from/vmlinuz" "$from/burnin.cpio.gz" "$from/SHA256SUMS" "$to/" ;;
+      esac
+    done
+  done < "$previous/GENERATIONS"
+  [ "$line" -ge 2 ] || fail "the previous image's GENERATIONS lists no generation"
+fi
+{
+  echo "$scope"
+  for entry in "${kept[@]}"; do
+    read -r loader installer burnin <<< "$entry"
+    echo "sha256:$loader sha256:$installer sha256:$burnin"
+  done
+} > "$boot/GENERATIONS"
+find "$boot/previous" -type d -exec chmod 755 {} +
+find "$boot/previous" -type f -exec chmod 644 {} +
+chmod 644 "$boot/GENERATIONS"
+echo "generations=${#kept[@]}"

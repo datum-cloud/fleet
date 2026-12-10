@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Print, for the publish workflow, the boot image whose generations the
+# image of this run carries forward: the one published before it on the same
+# publish line.
+#   previous=REPOSITORY@sha256:<digest>   or   previous=scratch
+#   refs/heads/main   the image tagged v0.0.0-main, which the last publish
+#                     from main moved
+#   refs/tags/v*      the image of the nearest release tag the tagged commit
+#                     descends from
+# Any other ref fails: nothing else publishes. The tag is resolved to a
+# digest here, once, so every platform of the new image carries the same
+# files. "scratch" means there is nothing to carry: a release with no
+# release before it, or a tag the registry has no image for. Every other
+# failure to resolve the tag fails the run, so a registry that cannot be
+# reached never publishes an image that silently dropped its earlier
+# generations.
+set -euo pipefail
+repository=${1:?usage: previous-image REPOSITORY GIT_REF}
+ref=${2:?usage: previous-image REPOSITORY GIT_REF}
+fail() { echo "::error::$*" >&2; exit 1; }
+case $ref in
+  refs/heads/main) tag=v0.0.0-main ;;
+  refs/tags/v*)
+    tag=$(git describe --tags --abbrev=0 --match 'v*' "${ref#refs/tags/}^" 2>/dev/null || true)
+    if [ -z "$tag" ]; then
+      echo "::notice::${ref#refs/tags/} descends from no release, so its boot image carries no earlier generation" >&2
+      echo "previous=scratch"
+      exit 0
+    fi ;;
+  *) fail "$ref publishes nothing: images are published from main and from v* tags only" ;;
+esac
+if ! image=$(docker buildx imagetools inspect "$repository:$tag" --format '{{.Manifest.Digest}}' 2>&1); then
+  shopt -s nocasematch
+  if [[ $image =~ not\ found|manifest\ unknown|manifest_unknown ]]; then
+    echo "::warning::the registry has no $repository:$tag, so the boot image of this run carries no earlier generation" >&2
+    echo "previous=scratch"
+    exit 0
+  fi
+  fail "$repository:$tag could not be resolved, so the earlier generations cannot be carried: $image"
+fi
+[[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || fail "$repository:$tag did not resolve to a digest: $image"
+echo "previous=$repository@$image"

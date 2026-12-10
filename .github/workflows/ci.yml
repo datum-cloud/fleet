@@ -167,6 +167,7 @@ jobs:
     - run: ./hack/burnin/test-check-no-storage.sh
     - run: ./hack/boot-https/test-lint-diag-script.sh
     - run: ./hack/boot-https/test-image-build-guards.sh
+    - run: ./hack/boot-https/test-carry-generations.sh
     - run: ./hack/boot-https/test-published-digests.sh
     - run: ./hack/boot-https/test-publish-inputs.sh
     - run: shellcheck -S warning hack/validate-workflows.sh hack/test-validate-workflows.sh

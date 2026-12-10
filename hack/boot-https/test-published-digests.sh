@@ -19,6 +19,7 @@ image() {
   (cd "$boot/installer" && shasum -a 256 installer.cpio.gz vmlinuz > SHA256SUMS)
   printf 'kernel' > "$boot/burnin/vmlinuz"; printf 'burnin' > "$boot/burnin/burnin.cpio.gz"
   (cd "$boot/burnin" && shasum -a 256 burnin.cpio.gz vmlinuz > SHA256SUMS)
+  printf 'scope %064d 203.0.113.10\nsha256:%s sha256:%s sha256:%s\n' 0 "$(sha "$boot/ipxe.efi")" "$(sha "$boot/installer/SHA256SUMS")" "$(sha "$boot/burnin/SHA256SUMS")" > "$boot/GENERATIONS"
 }
 image amd64; image arm64
 index="sha256:$(printf '%064d' 5)"
@@ -63,7 +64,14 @@ refuses "a tag that resolves to no digest" "did not resolve to a digest" env FAK
 printf 'other' > "$work/images/arm64/boot/burnin/burnin.cpio.gz"
 refuses "a changed file" "does not match its SHA256SUMS" run example.test/boot v1
 (cd "$work/images/arm64/boot/burnin" && shasum -a 256 burnin.cpio.gz vmlinuz > SHA256SUMS)
+printf 'scope %064d 203.0.113.10\nsha256:%s sha256:%s sha256:%s\n' 0 "$(sha "$work/images/arm64/boot/ipxe.efi")" "$(sha "$work/images/arm64/boot/installer/SHA256SUMS")" "$(sha "$work/images/arm64/boot/burnin/SHA256SUMS")" > "$work/images/arm64/boot/GENERATIONS"
 refuses "platforms that differ" "platforms carry different boot files" run example.test/boot v1
+image arm64
+sed -i.bak '2s/sha256:./sha256:0/' "$work/images/arm64/boot/GENERATIONS"
+refuses "an index that names other files" "does not list the boot files it serves" run example.test/boot v1
+image arm64
+rm "$work/images/arm64/boot/GENERATIONS"
+refuses "an image without its index" "does not list the boot files it serves" run example.test/boot v1
 image arm64
 printf 'other' > "$work/images/arm64/boot/ipxe.efi"
 refuses "a changed loader" "loader" run example.test/boot v1

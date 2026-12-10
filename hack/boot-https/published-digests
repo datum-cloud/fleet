@@ -51,6 +51,9 @@ for platform in "${platforms[@]}"; do
   sums "$boot/installer" installer.cpio.gz
   sums "$boot/burnin" burnin.cpio.gz
   got="loader_digest=sha256:$loader installer_digest=sha256:$(sha "$boot/installer/SHA256SUMS") burnin_digest=sha256:$(sha "$boot/burnin/SHA256SUMS")"
+  # The image lists the generation it serves as its own first; a site built
+  # with these digests is then one whose windows every later image carries.
+  [ "$(sed -n 2p "$boot/GENERATIONS" 2>/dev/null)" = "sha256:$loader sha256:$(sha "$boot/installer/SHA256SUMS") sha256:$(sha "$boot/burnin/SHA256SUMS")" ] || fail "$platform does not list the boot files it serves as its own generation"
   [ -z "$first" ] || [ "$first" = "$got" ] || fail "platforms carry different boot files: $first / $got"
   first=$got
 done

@@ -21,6 +21,15 @@ on:
     branches: [main]
     tags: ['v*']
 
+# The boot image of a run carries the boot files of the image published
+# before it on the same line, so two runs of one line must not overlap: the
+# second has to read the tag the first moved. A run waits for the one before
+# it and is never cancelled once it started. When several pushes to main
+# wait, only the newest is kept, and the others publish nothing.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish-container-image:
     permissions:
@@ -43,20 +52,38 @@ jobs:
   # or address is missing or malformed, or whose pair is also the other
   # line's, fails here, and the run then publishes no boot image, no site
   # image and no bundle.
+  #
+  # The image also carries the boot files of the image published before it
+  # on the same line, so an endpoint still serves an install the version
+  # before a rollout started. That image is named here by its digest: for
+  # main the one tagged v0.0.0-main, and for a release tag the one of the
+  # nearest release the tag descends from, which needs the tags and the
+  # history. A registry that cannot say which image that is fails the run.
   boot-https-root:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
     outputs:
       root: ${{ steps.inputs.outputs.root }}
       address: ${{ steps.inputs.outputs.address }}
+      previous: ${{ steps.previous.outputs.previous }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
       - id: inputs
         env:
           BOOT_HTTPS_ADDRESS: ${{ vars.BOOT_HTTPS_ADDRESS }}
           BOOT_HTTPS_RELEASE_ADDRESS: ${{ vars.BOOT_HTTPS_RELEASE_ADDRESS }}
         run: ./hack/boot-https/publish-inputs "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: previous
+        run: ./hack/boot-https/previous-image ghcr.io/datum-cloud/fleet-boot-https "$GITHUB_REF" >> "$GITHUB_OUTPUT"
 
   publish-boot-https-image:
     needs: boot-https-root
@@ -72,6 +99,7 @@ jobs:
       extra-build-args: |
         BOOT_ROOT=${{ needs.boot-https-root.outputs.root }}
         BOOT_ADDRESS=${{ needs.boot-https-root.outputs.address }}
+        PREVIOUS_IMAGE=${{ needs.boot-https-root.outputs.previous }}
     secrets: inherit
 
   # The digests of what the boot image this run just published serves, read
