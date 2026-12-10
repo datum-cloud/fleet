@@ -468,7 +468,7 @@ t("AssetNote created, metadata level", "AssetNote", audit("AssetNote", "create",
   "alice@example.com added note note-x7k2p")
 t("AssetNote deleted by an admin", "AssetNote", audit("AssetNote", "delete", "note-x7k2p", user="admin@example.com"), "delete",
   "admin@example.com deleted note note-x7k2p")
-NOTE_AUDIT = "author.assetnotes.fleet.datumapis.com/"
+NOTE_AUDIT = "deletes.assetnotes.fleet.datumapis.com/"
 deleted_note = {NOTE_AUDIT + "note-type": "WipeRecord", NOTE_AUDIT + "target-api-group": FLEET, NOTE_AUDIT + "target-kind": "Device",
                 NOTE_AUDIT + "target-name": "srv2-rk01-dfw3", NOTE_AUDIT + "target-uid": "00000000-0000-4000-8000-000000000001"}
 t("AssetNote deleted, naming its record from the webhook's audit annotations", "AssetNote",

@@ -38253,11 +38253,11 @@ tests:
         name: "note-w1p3d"
       responseStatus: {"code": 200}
       annotations:
-        author.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
-        author.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
-        author.assetnotes.fleet.datumapis.com/target-kind: "Device"
-        author.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
-        author.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+        deletes.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "Device"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
     exp_policy: "fleet.datumapis.com-assetnote"
     exp_rule: "delete-from-target"
     exp_summary: "admin@example.com deleted wipe record note-w1p3d from device srv2-rk01-dfw3"
@@ -38275,11 +38275,11 @@ tests:
         name: "note-w1p3d"
       responseStatus: {"code": 200}
       annotations:
-        author.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
-        author.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
-        author.assetnotes.fleet.datumapis.com/target-kind: "Device"
-        author.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
-        author.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+        deletes.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "Device"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
     exp_no_match: true
   - name: "AssetNote deleted, naming its record from the webhook's audit annotations, refused"
     policy: "fleet.datumapis.com-assetnote"
@@ -38295,11 +38295,11 @@ tests:
         name: "note-w1p3d"
       responseStatus: {"code": 422}
       annotations:
-        author.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
-        author.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
-        author.assetnotes.fleet.datumapis.com/target-kind: "Device"
-        author.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
-        author.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+        deletes.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "Device"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
   - name: "AssetNote deleted, naming its record from the webhook's audit annotations, by a person in Fleet's domain"
@@ -38316,11 +38316,11 @@ tests:
         name: "note-w1p3d"
       responseStatus: {"code": 200}
       annotations:
-        author.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
-        author.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
-        author.assetnotes.fleet.datumapis.com/target-kind: "Device"
-        author.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
-        author.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+        deletes.assetnotes.fleet.datumapis.com/note-type: "WipeRecord"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "fleet.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "Device"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "srv2-rk01-dfw3"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
     exp_policy: "fleet.datumapis.com-assetnote"
     exp_rule: "delete-from-target"
     exp_summary: "eve@fleet.datumapis.com deleted wipe record note-w1p3d from device srv2-rk01-dfw3"
@@ -38339,10 +38339,10 @@ tests:
       responseStatus: {"code": 200}
       responseObject: {"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": "note-x7k2p"}}
       annotations:
-        author.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
-        author.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
-        author.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
-        author.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
     exp_policy: "fleet.datumapis.com-assetnote"
     exp_rule: "delete-from-target"
     exp_summary: "admin@example.com deleted note note-x7k2p from sale settings device-00000000"
@@ -38361,10 +38361,10 @@ tests:
       responseStatus: {"code": 200}
       responseObject: {"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": "note-x7k2p"}}
       annotations:
-        author.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
-        author.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
-        author.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
-        author.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
     exp_no_match: true
   - name: "AssetNote deleted, with a Status response and the annotations, refused"
     policy: "fleet.datumapis.com-assetnote"
@@ -38381,10 +38381,10 @@ tests:
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
       annotations:
-        author.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
-        author.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
-        author.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
-        author.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
     exp_no_match: true
   - name: "AssetNote deleted, with a Status response and the annotations, by a person in Fleet's domain"
     policy: "fleet.datumapis.com-assetnote"
@@ -38401,10 +38401,10 @@ tests:
       responseStatus: {"code": 200}
       responseObject: {"kind": "Status", "apiVersion": "v1", "status": "Success", "details": {"name": "note-x7k2p"}}
       annotations:
-        author.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
-        author.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
-        author.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
-        author.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
+        deletes.assetnotes.fleet.datumapis.com/target-api-group: "metal.datumapis.com"
+        deletes.assetnotes.fleet.datumapis.com/target-kind: "MachineCapacity"
+        deletes.assetnotes.fleet.datumapis.com/target-name: "device-00000000"
+        deletes.assetnotes.fleet.datumapis.com/target-uid: "00000000-0000-4000-8000-000000000001"
     exp_policy: "fleet.datumapis.com-assetnote"
     exp_rule: "delete-from-target"
     exp_summary: "eve@fleet.datumapis.com deleted note note-x7k2p from sale settings device-00000000"

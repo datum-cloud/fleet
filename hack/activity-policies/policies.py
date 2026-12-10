@@ -339,7 +339,7 @@ NOTE_TARGET = (f"{{{{ {T}.kind in {TARGET_WORDS} ? {TARGET_WORDS}[{T}.kind] : {T
                f" 'namespace': audit.objectRef.namespace, 'name': {T}.name, 'uid': {T}.uid}}) }}}}")
 NOTE_WORDS = "{'Note': 'note', 'WipeRecord': 'wipe record', 'Ticket': 'ticket'}"
 NOTE_NOUN = f"{{{{ link({R}.spec.type in {NOTE_NOUNS} ? {NOTE_NOUNS}[{R}.spec.type] : 'a note', {R}) }}}}"
-NOTE_AUDIT = "author.assetnotes.fleet.datumapis.com/"
+NOTE_AUDIT = "deletes.assetnotes.fleet.datumapis.com/"
 TARGET_KEYS = ["target-api-group", "target-kind", "target-name", "target-uid"]
 AN = {k: f"audit.annotations['{NOTE_AUDIT}{k}']" for k in TARGET_KEYS + ["note-type"]}
 DELETED_WORD = (f"{{{{ '{NOTE_AUDIT}note-type' in audit.annotations && {AN['note-type']} in {NOTE_WORDS}"
@@ -357,8 +357,8 @@ policies.append(policy(FLEET, "AssetNote",
                    rule("delete-from-target", [DELETE, MAIN, *OK, "has(audit.annotations)", *[f"'{NOTE_AUDIT}{k}' in audit.annotations" for k in TARGET_KEYS]],
                         f"{WHO_ANY} deleted {DELETED_WORD} {DELETED} from {DELETED_TARGET}",
                         "The API server answers a delete with a Status that names only the note. The\n"
-                        "note author webhook copies the note's type and record into the delete's audit\n"
-                        "annotations, which Milo records at every audit level, so the sentence names\n"
+                        "note delete webhook copies the note's type and record into the delete's audit\n"
+                        "annotations, which are recorded at every audit level, so the sentence names\n"
                         "the record and its UID and a deleted note stays on that record's History.")])))
 policies.append(policy(FLEET, "DeviceCustody",
     "DeviceCustody records who holds a server and has the server's name. The custody\n"

@@ -13,7 +13,9 @@ import (
 )
 
 // TestWebhooksMatchOnlyNotes pins the packaged rules to note writes, so when
-// fleet-registration is down only note writes fail.
+// fleet-registration is down only note creates and updates fail. The delete
+// webhook fails open, so a delete, a namespace's cascade included, never
+// waits on fleet-registration.
 func TestWebhooksMatchOnlyNotes(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "config", "components", "device-operations", "asset-note-webhook.yaml"))
 	if err != nil {
@@ -50,9 +52,18 @@ func TestWebhooksMatchOnlyNotes(t *testing.T) {
 			if err := yaml.UnmarshalStrict(document, &config); err != nil {
 				t.Fatal(err)
 			}
+			want := map[string]struct {
+				rules  []admissionregistrationv1.RuleWithOperations
+				policy admissionregistrationv1.FailurePolicyType
+			}{
+				"author.assetnotes.fleet.datumapis.com":  {rule(admissionregistrationv1.Create, admissionregistrationv1.Update), admissionregistrationv1.Fail},
+				"deletes.assetnotes.fleet.datumapis.com": {rule(admissionregistrationv1.Delete), admissionregistrationv1.Ignore},
+			}
 			for _, webhook := range config.Webhooks {
 				validating++
-				if !reflect.DeepEqual(webhook.Rules, rule(admissionregistrationv1.Create, admissionregistrationv1.Update, admissionregistrationv1.Delete)) || webhook.ObjectSelector != nil || webhook.NamespaceSelector != nil {
+				expected, ok := want[webhook.Name]
+				if !ok || !reflect.DeepEqual(webhook.Rules, expected.rules) || webhook.FailurePolicy == nil || *webhook.FailurePolicy != expected.policy ||
+					webhook.ObjectSelector != nil || webhook.NamespaceSelector != nil {
 					t.Fatalf("%s rules = %+v", webhook.Name, webhook.Rules)
 				}
 			}
@@ -60,7 +71,7 @@ func TestWebhooksMatchOnlyNotes(t *testing.T) {
 			t.Fatalf("unexpected %v", raw["kind"])
 		}
 	}
-	if mutating != 1 || validating != 1 {
-		t.Fatalf("got %d mutating and %d validating webhooks, want one of each", mutating, validating)
+	if mutating != 1 || validating != 2 {
+		t.Fatalf("got %d mutating and %d validating webhooks, want one mutating, and one validating for writes and one for deletes", mutating, validating)
 	}
 }

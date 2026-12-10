@@ -323,7 +323,7 @@ func TestDeleteAuditNamesTheRecord(t *testing.T) {
 	if err := actorIn(t, config, scheme, "admin-example", provider).Delete(ctx, created); err != nil {
 		t.Fatal(err)
 	}
-	prefix := "author.assetnotes.fleet.datumapis.com/"
+	prefix := "deletes.assetnotes.fleet.datumapis.com/"
 	want := map[string]string{prefix + "note-type": "WipeRecord", prefix + "target-api-group": "fleet.datumapis.com", prefix + "target-kind": "Device",
 		prefix + "target-name": "server-example-001", prefix + "target-uid": "uid-1"}
 	deadline := time.Now().Add(15 * time.Second)
