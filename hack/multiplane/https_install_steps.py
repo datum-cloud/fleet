@@ -32,8 +32,9 @@ counts, never a token, capability, credential or request body.
                      cloud-init ran from NoCloud with this window's
                      instance-id, its stages ended with no error, and
                      /etc/hostname is the Device's name. The worker
-                     enrolled the root itself, on its second request, and
-                     powered the server off itself, and its evidence says so;
+                     enrolled the root itself, on its second request,
+                     powered the server off itself, and its evidence says so,
+                     and removed the root again once the boot was restored;
                      the endpoint, told no source address, pinned the window
                      to target A and only through the window's loader URL,
                      which carries the boot secret; every next-script request
@@ -41,7 +42,8 @@ counts, never a token, capability, credential or request body.
                      while the window was open and unpinned
   Each negative must fail for its own cause, named by the worker's message
   (CAUSES), not only end Failed. Each starts from a server that is off and
-  holds the root the positive install enrolled, so none prepares anything.
+  holds the root verify enrolled again after the positive install removed
+  it, so none prepares anything.
   neg-firmware-trust the BMC lists the root but the firmware is not given it:
                      no loader served, Failed when the fetch window expires,
                      both disks unchanged
@@ -368,17 +370,21 @@ def enrollments(entries):
     return [e.get('effect') for e in rf.mutating(entries, SYSTEM) if e['path'].rstrip('/').startswith(CERTIFICATES)]
 
 
+ROOT_EFFECTS = ['refused:owner-guid-missing', 'added:owner-guid', 'removed']
+
+
 def prepare_problems(steps, entries):
     """Why the positive install does not show the worker preparing the
     server itself: it must send one refused enrollment and one with the
-    owner GUID, power the server off once before powering it on twice, and
-    name both steps in its evidence, after the window and before the arm."""
+    owner GUID, remove the root once, power the server off once before
+    powering it on twice, and name both prepare steps in its evidence, after
+    the window and before the arm."""
     problems = []
     if steps[:4] != PREPARE_STEPS:
         problems.append('the evidence does not begin with %s: %s' % (', '.join(PREPARE_STEPS), steps[:4]))
     sent = enrollments(entries)
-    if sent != ['refused:owner-guid-missing', 'added:owner-guid']:
-        problems.append('Boot.Certificates took %s, not one refused enrollment and one with the owner GUID' % sent)
+    if sent != ROOT_EFFECTS:
+        problems.append('Boot.Certificates took %s, not one refused enrollment, one with the owner GUID and one removal' % sent)
     kinds = [e.get('resetType') for e in resets(entries)]
     if kinds != ['ForceOff', 'On', 'On']:
         problems.append('resets %s, not one power-off and two power-ons' % kinds)
@@ -409,8 +415,8 @@ def verify(s):
     if len(patches) != 2 or len(ons) != 2:
         problems.append('%d boot PATCHes and %d power-ons, not 2 and 2' % (len(patches), len(ons)))
     problems += prepare_problems(got.get('steps') or [], entries)
-    if not root_enrolled(s):
-        problems.append('the boot root is not in Boot.Certificates after the install')
+    if root_enrolled(s):
+        problems.append('the boot root is still in Boot.Certificates after the install')
     lines = endpoint_lines(s)
     pinned = pin_problem(lines)
     if pinned:
@@ -430,16 +436,19 @@ def verify(s):
     for line in booted_lines(seed, booted):
         print(line, flush=True)
     op = [o for o in rf.installs(s) if o['steps']]
-    if op and len(op[-1]['steps']) > 10:
-        problems.append('more than 10 journaled steps')
+    if op and len(op[-1]['steps']) > 11:
+        problems.append('more than 11 journaled steps')
     rf.write(lab(s) / 'verify.json', {'problems': problems, 'disks': now, 'patches': len(patches), 'powerOns': len(ons), 'seed': seed, 'booted': booted,
                                       'enrollments': enrollments(entries), 'resets': [e.get('resetType') for e in resets(entries)]})
     if problems:
         rf.die('verify: ' + '; '.join(problems))
     fault(s, 'clear')
+    status, _, _ = redfish(s, 'POST', CERTIFICATES, {'CertificateString': c['rootPEM'], 'CertificateType': 'PEM'})
+    if status != 201 or not root_enrolled(s):
+        rf.die('verify: the boot root could not be enrolled again for the negatives: %d' % status)
     print('verify: Succeeded from the first-boot report on %s; decoy unchanged; override cleared; window record gone; '
           'window pinned to target A through its loader URL; %d next-script probes from the site runtime all answered 404' % (TARGET['diskSerial'], len(got['probes'])))
-    print('verify: the worker enrolled the boot root on its second request, with the owner GUID, and powered the server off itself')
+    print('verify: the worker enrolled the boot root on its second request, with the owner GUID, powered the server off itself, and removed the root after the install')
 
 
 # Each negative's own cause: the worker's failure message must begin with one
@@ -827,8 +836,8 @@ def neg_secure_boot(s):
     """A refusal before the first write, end to end: target A is running,
     holds no boot root and reports Secure Boot on. The install must fail for
     Secure Boot with no certificate POST, no reset, no boot PATCH and no
-    window. The undo enrolls the root again, as the positive install left
-    it, for the negatives that follow."""
+    window. The undo enrolls the root again, as verify left it, for the
+    negatives that follow."""
     def prepare():
         for member in certificates(s):
             status, _, _ = redfish(s, 'DELETE', member)
