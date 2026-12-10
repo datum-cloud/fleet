@@ -137,11 +137,18 @@ func eventually(t *testing.T, what string, done func() bool) {
 	}
 }
 
-// namespace creates an empty namespace for one test's windows.
+// earlierWindow is the owner of a Secret that a window which is gone left
+// under key: the packaged policy admits no Secret without its window.
+func earlierWindow(key string) []metav1.OwnerReference {
+	return []metav1.OwnerReference{{APIVersion: bootv1.GroupVersion.String(), Kind: "BootWindow", Name: key, UID: "00000000-0000-4000-8000-000000000001"}}
+}
+
+// namespace creates the namespace of one test's windows, under the packaged
+// policy for the Secrets of a window namespace.
 func (c *cluster) namespace(t *testing.T) string {
 	t.Helper()
 	name := fmt.Sprintf("boot-windows-%d", c.next.Add(1))
-	if err := c.admin.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+	if err := c.admin.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"boot.fleet.datumapis.com/window-store": "true"}}}); err != nil {
 		t.Fatal(err)
 	}
 	return name
@@ -490,7 +497,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		namespace := c.namespace(t)
 		store := c.process(t, namespace)
 		window := storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01")
-		leftover := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + window.Key, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("an older boot secret")}},
+		leftover := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + window.Key, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("an older boot secret")}, OwnerReferences: earlierWindow(window.Key)},
 			Data: map[string][]byte{"boot": []byte("an older boot secret")}}
 		if err := c.direct.Create(ctx, leftover); err != nil {
 			t.Fatal(err)
@@ -513,7 +520,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		if kept, err := store.Secrets(ctx, orphan.Name); !errors.Is(err, httpsboot.ErrStoreUnsettled) {
 			t.Fatalf("a window without a Secret: %+v %v", kept, err)
 		}
-		foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + orphan.Name, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("another open")}},
+		foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + orphan.Name, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("another open")}, OwnerReferences: earlierWindow(orphan.Name)},
 			Data: map[string][]byte{"boot": []byte("another open")}}
 		if err := c.direct.Create(ctx, foreign); err != nil {
 			t.Fatal(err)
@@ -720,7 +727,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 	t.Run("the packaged Role is the access the store needs", func(t *testing.T) {
 		const endpointNamespace, windowNamespace = "fleet-boot-https", "fleet-boot-windows"
 		for _, name := range []string{endpointNamespace, windowNamespace} {
-			if err := c.admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+			if err := c.admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"boot.fleet.datumapis.com/window-store": "true"}}}); err != nil {
 				t.Fatal(err)
 			}
 		}
