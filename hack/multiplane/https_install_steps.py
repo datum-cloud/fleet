@@ -456,6 +456,7 @@ CAUSES = {
     'neg-site-restart': ('StepFailed', UNKNOWN_OUTCOME),
 }
 NEGATIVES = tuple(CAUSES)
+POWER_RETURN = 'the server was shown powered off, as it was before the install'
 # httpsboot.InstallFetchWindow. neg-firmware-trust ends when it expires: the
 # window opens after admission, and the worker notices within a poll and
 # undoes within a few minutes more.
@@ -787,7 +788,19 @@ def seed_problems(seed, device):
     return problems
 
 
-def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, timeout=75 * 60, observe=None):
+def power_problem(label, out, power_returned):
+    kinds, message = out['resets'], out.get('message') or ''
+    on = kinds.index('On') if 'On' in kinds else len(kinds)
+    if out['enrollments'] or 'ForceOff' in kinds[:on]:
+        return '%s: the worker prepared a server that needed nothing: enrollments %s, resets %s' % (label, out['enrollments'], kinds)
+    if power_returned and not (kinds[on:] == ['On', 'ForceOff'] and POWER_RETURN in message):
+        return '%s: the worker did not power the server off again after an empty fetch window: resets %s, message %r' % (label, kinds, message)
+    if not power_returned and ('ForceOff' in kinds[on:] or POWER_RETURN in message):
+        return '%s: the worker powered the server off after powering it on: resets %s, message %r' % (label, kinds, message)
+    return None
+
+
+def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, power_returned=False, timeout=75 * 60, observe=None):
     """Run one negative: prepare the fault, create the install, require
     Failed for its own cause, then check what reached the BMC and the
     disks. Only the BMC requests between the fault and the install's end
@@ -813,8 +826,9 @@ def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, ti
     problem = cause_problem(label, out)
     if problem:
         rf.die(problem)
-    if out['enrollments'] or 'ForceOff' in out['resets']:
-        rf.die('%s: the worker prepared a server that needed nothing: enrollments %s, resets %s' % (label, out['enrollments'], out['resets']))
+    problem = power_problem(label, out, power_returned)
+    if problem:
+        rf.die(problem)
     if sent_nothing and (out['patches'] or out['resets']):
         rf.die('%s: the worker sent %d boot PATCHes and resets %s' % (label, out['patches'], out['resets']))
     if disks_unchanged and disks(s) != before:
@@ -858,7 +872,8 @@ def neg_secure_boot(s):
 def neg_firmware_trust(s):
     if not root_enrolled(s):
         rf.die('neg-firmware-trust: Boot.Certificates does not hold the boot root, so a refused loader would prove nothing')
-    refused(s, 'neg-firmware-trust', lambda: fault(s, 'withhold-cacerts', SYSTEM), lambda: reset(s, 'ForceOff'), sent_nothing=False)
+    refused(s, 'neg-firmware-trust', lambda: fault(s, 'withhold-cacerts', SYSTEM), lambda: reset(s, 'ForceOff'), sent_nothing=False,
+            power_returned=True)
 
 
 def neg_wrong_uuid(s):
