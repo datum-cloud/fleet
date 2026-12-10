@@ -3,7 +3,8 @@
 #   - a push trigger names only main and v* tags, written as
 #     `branches: [main]` and `tags: ['v*']`, so no working branch is named
 #     and no other branch publishes;
-#   - a workflow that can write packages runs only on a push to those, or by
+#   - a workflow that can write packages, by `packages: write` or
+#     `permissions: write-all`, runs only on a push to those, or by
 #     hand, and never on a pull request or a release event;
 #   - every use of the shared datum-cloud/actions workflows is at one
 #     version;
@@ -23,7 +24,7 @@ for workflow in "$dir"/*.yml "$dir"/*.yaml; do
       *) bad "$name:$line: a trigger names only main and v* tags, as \`branches: [main]\` and \`tags: ['v*']\`" ;;
     esac
   done < <(grep -nE '^[[:space:]]*(branches|branches-ignore|tags|tags-ignore):' "$workflow" || true)
-  if grep -qE '^[[:space:]]*packages:[[:space:]]*write' "$workflow"; then
+  if grep -qE '^[[:space:]]*(packages:[[:space:]]*write|permissions:[[:space:]]*write-all)' "$workflow"; then
     grep -qE '^    branches: \[main\]$' "$workflow" && grep -qE "^    tags: \['v\*'\]$" "$workflow" || bad "$name: a workflow that publishes runs on a push to main and to v* tags"
     while IFS= read -r line; do
       bad "$name:$line: a workflow that publishes runs only on a push or by hand"

@@ -28,7 +28,7 @@ root=$roots/$line.pem
 [ -e "$root" ] || fail "the $line line has no boot root: commit the public certificate of its boot CA as build/boot-https/roots/$line.pem"
 [ "$("$here/root-present" "$root")" = present=true ] || fail "$root is not a public root"
 ipv4='^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$'
-[[ $address =~ $ipv4 ]] || fail "set the repository variable $variable to the IPv4 address of the $line line's boot service; nothing is published without it"
+[[ $address =~ $ipv4 ]] || fail "set the repository variable $variable to the IPv4 address of the $line line's boot service; no boot image, site image or bundle is published without it"
 if [ -e "$roots/$other.pem" ] && [ "$(fingerprint "$root")" = "$(fingerprint "$roots/$other.pem")" ]; then
   fail "build/boot-https/roots/main.pem and release.pem are the same certificate: each line needs its own environment's root"
 fi

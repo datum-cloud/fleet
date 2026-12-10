@@ -291,7 +291,9 @@ variable to set, when the line's root is not committed, holds a key or more
 than one certificate, or when its address is not an IPv4 address. It also
 fails when both lines have the same root or the same address, so a release
 never trusts or calls the environment that follows `main`. A run that fails
-there publishes no boot image, no site image and no bundle. Nothing builds
+there publishes no boot image, no site image and no bundle. It still pushes
+the manager, portal plugin and telemetry images, which do not wait for the
+boot check; no bundle names them, so no deployment takes them. Nothing builds
 against a placeholder, and a pull request builds the image against a
 throwaway root and pushes nothing.
 

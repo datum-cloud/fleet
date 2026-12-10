@@ -70,6 +70,7 @@ refuses "a publish on every push" "runs on a push to main" publish.yml '/branche
 refuses "a publish on a pull request" "only on a push or by hand" publish.yml 's/^  workflow_dispatch:/  pull_request:/'
 refuses "a publish on a release event" "only on a push or by hand" publish.yml 's/^  workflow_dispatch:/  release:/'
 refuses "a publish on a schedule" "only on a push or by hand" publish.yml 's/^  workflow_dispatch:/  schedule:/'
+refuses "a pull request workflow with every permission" "runs on a push to main" ci.yml 's/^jobs:/permissions: write-all\njobs:/'
 refuses "two versions of the shared workflows" "more than one version" publish.yml 's/publish-kustomize-bundle.yaml@v1.2.3/publish-kustomize-bundle.yaml@v1.2.4/'
 refuses "an action pinned by tag" "full commit hash" ci.yml "s/checkout@$hash/checkout@v6/"
 refuses "an action pinned by a short hash" "full commit hash" ci.yml "s/checkout@$hash/checkout@0000001/"

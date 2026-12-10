@@ -78,4 +78,4 @@ grep -q '^        BOOT_ADDRESS=\${{ needs.boot-https-root.outputs.address }}$' "
 # No job has a condition, so a job runs only when every job it needs
 # succeeded: a run publishes every image and the bundle, or stops.
 if grep -nE '^\s+if:|continue-on-error' "$workflow"; then fail "a publish job has a condition, so a run could publish a bundle without one of its images"; fi
-echo "PASS publish-inputs: each publish line builds the boot image with its own root and address, and a line without them publishes nothing"
+echo "PASS publish-inputs: each publish line builds the boot image with its own root and address, and a line without them publishes no bundle"

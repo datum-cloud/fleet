@@ -421,8 +421,9 @@ repointed to that prefix, because no working branch publishes any more.
 
 A publish run publishes every image and then the bundle, or it publishes no
 bundle: each job runs only when the jobs it needs succeeded. A release tag
-needs its own boot root and boot address before it publishes anything that
-depends on the boot image; see
+needs its own boot root and boot address before it publishes the boot image,
+the site image or the bundle. The other images do not wait for that check,
+and a run that fails it leaves them pushed with no bundle that names them; see
 [the image](../docs/operations/https-boot-diagnostic.md#image).
 
 `hack/validate-workflows.sh` fails when a workflow's trigger names a branch

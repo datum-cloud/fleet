@@ -14,6 +14,8 @@ name: Publish Fleet artifacts
 #
 # Every run publishes every image and the bundle, or publishes no bundle:
 # no job has a condition, so a job runs only when all it needs succeeded.
+# The images that need no other job are pushed even when the bundle is not;
+# a deployment takes its images from the bundle, so it never sees them.
 on:
   push:
     branches: [main]
