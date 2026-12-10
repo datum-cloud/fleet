@@ -274,7 +274,11 @@ func (c *Client) ClearHTTPBoot(ctx context.Context, sys System, style ClearStyle
 	if style == ClearWithEmptyString {
 		other = ClearWithNull
 	}
-	if retried := c.clearHTTPBoot(ctx, sys, other, owns); retried != nil {
+	retried := c.clearHTTPBoot(ctx, sys, other, owns)
+	if errors.Is(retried, ErrBootChanged) {
+		return fmt.Errorf("redfish: HttpBootUri clear refused as %s (%w), and the read before a retry no longer showed this operation's settings, so the override may still be armed: %v", style, err, retried)
+	}
+	if retried != nil {
 		return fmt.Errorf("redfish: HttpBootUri clear refused as %s (%w) and as %s: %w", style, err, other, retried)
 	}
 	return nil

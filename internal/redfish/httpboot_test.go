@@ -43,6 +43,7 @@ type quirkyBMC struct {
 	etag                  int
 	rejectNull            bool
 	rejectEmpty           bool
+	partialOnReject       bool
 	staleBeforePatch      bool
 	lieAfterPatch         bool
 	patches               []map[string]json.RawMessage
@@ -107,6 +108,10 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, hasEnabled := body.Boot["BootSourceOverrideEnabled"]
 		_, hasMode := body.Boot["BootSourceOverrideMode"]
 		if !hasEnabled || !hasMode || (b.rejectNull && string(body.Boot["HttpBootUri"]) == "null") || (b.rejectEmpty && string(body.Boot["HttpBootUri"]) == `""`) {
+			if raw, ok := body.Boot["HttpBootUri"]; ok && b.partialOnReject {
+				b.uri = raw
+				b.etag++
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -342,13 +347,28 @@ func TestClearHTTPBootQuirk(t *testing.T) {
 			t.Fatalf("error names neither form: %v", err)
 		}
 	})
+	t.Run("a refusal that applied part of the clear is reported as a refusal", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.partialOnReject = true
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, func(b BootSettings) bool { return b.URI == bootURI })
+		var status Status
+		if errors.Is(err, ErrBootChanged) || !errors.As(err, &status) || status.Code != http.StatusBadRequest || bmc.patchCount() != 1 || bmc.enabled != "Once" {
+			t.Fatalf("want the 400 reported and no retry sent: %v after %d patches, enabled %s", err, bmc.patchCount(), bmc.enabled)
+		}
+		if !strings.Contains(err.Error(), "may still be armed") {
+			t.Fatalf("error does not say the override may still be armed: %v", err)
+		}
+	})
 	t.Run("a retry is not sent once the override is no longer owned", func(t *testing.T) {
 		bmc := newQuirkyBMC()
 		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
 		client, system := bootClient(t, bmc)
 		reads := 0
 		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, func(BootSettings) bool { reads++; return reads == 1 })
-		if !errors.Is(err, ErrBootChanged) || bmc.patchCount() != 1 || bmc.enabled != "Once" {
+		var status Status
+		if errors.Is(err, ErrBootChanged) || !errors.As(err, &status) || bmc.patchCount() != 1 || bmc.enabled != "Once" {
 			t.Fatalf("want the retry refused before it is sent: %v, %d patches", err, bmc.patchCount())
 		}
 	})
