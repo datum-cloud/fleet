@@ -775,27 +775,58 @@ when the endpoint restarts. The plan in
 window as an object in the API of the cluster the endpoint runs in. This
 section separates what exists from what is planned.
 
-Implemented and tested against an API server, and used by nothing:
+Implemented and tested against an API server, and not used by the endpoint:
 
 - The `BootWindow` kind in `boot.fleet.datumapis.com/v1alpha1`. A window is
-  namespaced, lives in the endpoint's namespace and is named by the window
-  key.
+  namespaced and is named by the window key.
+- A window store backed by the API (`internal/httpsboot/apistore`). It keeps
+  each window as one `BootWindow` and the window's plaintext values in one
+  Secret beside it. It passes the same suite as the in-memory store, and an
+  install has run through the endpoint's routes over two stores sharing one
+  namespace, each request answered by the other process.
 - The opt-in component `config/components/boot-windows`: the CRD, the
-  `fleet-boot-https` ServiceAccount, a Role and RoleBinding limited to the
-  endpoint's namespace, and an admission policy that refuses a create or an
-  update of a window, or of its status, from any other username. The Role
-  reaches windows and their status, and no Secret. The policy leaves
-  deletion to RBAC, so garbage collection and namespace cleanup are not
-  blocked. For the same reason it lets through an update of a window that
-  is already being deleted when the update changes none of its spec,
-  status, labels or annotations: that is how the garbage collector removes
-  the finalizer of a foreground or orphan delete. The policy names the ServiceAccount's namespace literally, so an
-  overlay that sets another namespace must change the policy too.
+  `fleet-boot-https` ServiceAccount, a Role and RoleBinding in the window
+  namespace, and an admission policy that refuses a create or an update of
+  a window, or of its status, from any other username.
 
-Not implemented: the endpoint does not read or write the kind. It still
-keeps its windows in memory, still mounts no API credential, and
+Not implemented: the endpoint does not use the store. It still keeps its
+windows in memory, still mounts no API credential, still runs as one
+process that waits for its windows before it stops, and
 `config/boot-https` does not include the component. Applying the component
 changes nothing the endpoint does.
+
+#### Namespaces and access
+
+Windows and their Secrets live in one namespace kept for them,
+`fleet-boot-windows` in the component. It is not the namespace that holds
+the endpoint's serving certificate and tokens. The store is told the
+namespace when it is built; nothing reads it from the environment yet.
+
+The ServiceAccount stays in the endpoint's namespace. Its Role and
+RoleBinding are in the window namespace and nowhere else, so the endpoint's
+API credential reaches the Secrets of its windows and no Secret beside the
+endpoint. The Role allows:
+
+| Resource | Verbs | Why |
+| --- | --- | --- |
+| `bootwindows` | get, list, watch, create, delete | The spec never changes, so there is no update |
+| `bootwindows/status` | update | Every change after the open |
+| `secrets` | get, list, watch, create, update, delete | One Secret per window: written at the open, updated to drop a value, deleted with its last value |
+
+The environment creates both namespaces. An overlay must not set one
+namespace for the whole component, which would put the windows' Secrets
+beside the endpoint's own.
+
+The admission policy leaves deletion to RBAC, so garbage collection and
+namespace cleanup are not blocked. For the same reason it lets through an
+update of a window that is already being deleted when the update changes
+none of its spec, status, labels or annotations: that is how the garbage
+collector removes the finalizer of a foreground or orphan delete. The
+policy names the ServiceAccount's namespace literally, so an overlay that
+moves the ServiceAccount must change the policy too. It does not name the
+window namespace.
+
+#### The window object
 
 `spec` is what the open records. The API server refuses any change to it.
 
@@ -811,32 +842,105 @@ changes nothing the endpoint does.
 | `requestDigest` | `sha256:<hex>` of the open request, so a repeated open is answered only for the same request |
 | `bootSecretSHA256`, `capabilitySHA256`, `reportTokenSHA256` | Lowercase hex SHA-256 of the three values. The values themselves are never in the object |
 
-`status` is a subresource and holds what changes after the open. A create
-stores no status, so the first status is a second write. Once a status is
-written, the API server refuses an update that removes it, and refuses a
-change that takes back what the table calls settled.
+`status` is a subresource and holds what changes after the open. Once a
+status is written, the API server refuses an update that removes it, and
+refuses a change that takes back what the table calls settled.
 
 | Field | Content |
 | --- | --- |
 | `source` | The address the window is pinned to. Once set it cannot change |
 | `served` | Which of the loader, script, kernel, initrd and config were delivered completely. A flag that is set stays set |
 | `configTaken` | The config was handed out, which happens once. Once set it stays set |
-| `installer` | The last state the installer posted (`Started`, `Written` or `Failed`), its code, the bootstrap digest it wrote, and when the status arrived. Absent until the installer posts, and never removed |
-| `burnIn` | The burn-in state and code, when the run started, the last heartbeat, and the accepted verdict with its arrival time and source. The verdict, its arrival time and its source cannot change once set |
+| `installer` | The last state the installer posted (`Started`, `Written` or `Failed`), its code and the bootstrap digest it wrote. Absent until the installer posts, and never removed. `Written` and `Failed` are final: a status that holds one cannot change |
+| `burnIn` | The burn-in state and code, when the run started, the last heartbeat, and the accepted verdict with its arrival time and source. The state goes from `Started` to `Running` to `Failed` and never back, `Failed` keeps its code, and the run start, the verdict, its arrival time and its source cannot change once set |
 | `reportPhase` | Set only on a window that requires a disk boot: `AwaitingDiskBoot`, then `DiskBootObserved` once the worker confirmed the disk boot. It never goes backwards |
 | `report` | The first install report accepted, without its token. Once set it cannot change |
 | `duplicates`, `rejected` | Counters that never decrease. `rejected` stops at 16; `duplicates` has no limit, as in the endpoint today |
 | `closed`, `closedAt` | Set together. A closed window stays closed and its closing time cannot change |
 
-Because a create stores no status, a window that requires a disk boot
-exists for a moment with an empty `reportPhase`, and stays that way if the
-endpoint stops between the two writes. A reader must treat a window whose
-`spec.requireDiskBoot` is set and whose `reportPhase` is empty as
-`AwaitingDiskBoot`, never as free to report.
+The installer's status records no time. The endpoint keeps none for it
+today, so the field the kind first proposed was removed rather than left
+without a writer. A burn-in's times are kept, because the worker reads its
+heartbeat.
+
+An open is one write. A create stores no status, and the store writes none
+after it: everything a new window needs is in its spec. So a window that
+requires a disk boot has an empty `reportPhase` until its first change, and
+a reader must treat a window whose `spec.requireDiskBoot` is set and whose
+`reportPhase` is empty as `AwaitingDiskBoot`, never as free to report. The
+store does. In the same way an installer that has posted nothing and a
+burn-in nothing has reached are left out of the status, never written as
+empty values.
+
+The store maps the lowercase values the endpoint's window API uses, such as
+`written` and `awaiting-disk-boot`, to the kind's names and back. The
+window API is unchanged. A counter past what its field holds is stored at
+the limit, so it never fails the write that carries it.
+
+The object's times hold whole seconds. A window read back from the API can
+end up to a second earlier than the worker asked for.
 
 These rules guard against a bug in the endpoint, not against the endpoint.
 The endpoint may delete a window and create it again under the same name,
 which starts from an empty status.
+
+#### The window's Secret
+
+The boot secret, the capability and the rendered config, which carries the
+report token, are in a Secret named `boot-window-<window key>` in the
+window namespace. The window owns it, so the garbage collector removes a
+Secret whose window is gone. An annotation holds the SHA-256 of the
+window's boot secret. That ties the Secret to one open: a Secret an earlier
+window left under the same key is never read as the new window's, and a
+late drop or delete meant for the earlier window does not touch the new
+one.
+
+A value is removed from the Secret when the endpoint drops it: the config
+once it is served, the boot secret and the config when the fetch ends, and
+everything when the window closes or expires. The Secret is deleted with
+its last value. A drop of what is already gone makes no request.
+
+A close is recorded on the window before its values are dropped. If the
+drop fails, the close is answered 503 and the window stays closed; the
+repeat of the close, or any later request to the endpoint, finishes the
+drop.
+
+#### Several processes
+
+Each process reads from its own cache, which a watch keeps current, and
+writes straight to the API server. A read costs no request and may be a
+moment behind another process's write.
+
+- Every change is a write that names the version of the window it was
+  decided from. The API server refuses it when the window has changed, and
+  the process then reads the window again and decides again. It gives up
+  after eight lost writes, or when the request ends, and answers 503
+  having changed nothing.
+- A process never reads behind its own writes: a write returns once the
+  process's cache shows it.
+- Until a process has loaded its cache it knows nothing, so the store
+  answers that it has not loaded and the routes answer 503. A window is
+  never answered as missing because the process has not looked yet. The
+  store reports whether it has loaded, for a readiness check.
+- The API server keeps one window per key. It cannot keep one live window
+  per Device and per MAC, or bound the number of live windows, because
+  those rules span objects. So an open writes its window, reads every
+  window from the API server, and gives way to each live one that came
+  first: it deletes its own window and answers that the Device or a MAC is
+  held, or that there is no room. Of two opens racing for one Device,
+  exactly one is admitted.
+- The Secret is written only for an admitted window. A window that gave
+  way, or one a process left behind by stopping in the middle of an open,
+  has no Secret and serves nothing. Such a leftover still holds its key,
+  its Device and a slot until its report expiry, or until the worker
+  closes it.
+- Whether a config is already spent (410) is decided by the write that
+  takes it, never by a read made before that write.
+
+A window records the digest of the boot image it was opened for. A process
+configured with another image must not serve it, and the check that
+answers 503 in that case exists and is tested. It is not applied yet: one
+process serves only windows it opened itself.
 
 The kind records no endpoint instance. Today each endpoint process reports
 an instance ID in a window's status, and the worker compares it when it
@@ -845,13 +949,6 @@ process that opened it, so that comparison is planned to be removed from
 the worker when the endpoint switches to the stored windows. It is not
 removed yet: the endpoint and the worker still exchange and compare the
 instance ID.
-
-The boot secret, the capability and the rendered config, which carries the
-report token, are planned to live in a Secret per window. That Secret and
-the namespace it lives in arrive with the store: the plan is a dedicated
-namespace for windows and their Secrets, apart from the endpoint's serving
-certificate and tokens, with the Role limited to it. No code creates the
-Secret yet, and the Role in this component grants no access to Secrets.
 
 ### Deploying the endpoint
 
@@ -910,11 +1007,12 @@ the old one's. A redeploy therefore waits for the installs and burn-ins in
 flight.
 
 The window routes read and write windows through a store, and the memory
-of one process is the only store there is. The routes decide from a
-snapshot of a window and write a change back only if the window has not
-changed since, so the same rules can later run over a store that several
-endpoint processes share. Until such a store exists, everything in this
-section holds as written:
+of one process is the only store the endpoint uses. The routes decide from
+a snapshot of a window and write a change back only if the window has not
+changed since, so the same rules run over a store that several endpoint
+processes share. That store exists and is described under
+[boot windows in the API](#boot-windows-in-the-api). Until the endpoint
+uses it, everything in this section holds as written:
 
 | When the endpoint is told to stop | What it does |
 | --- | --- |
@@ -968,10 +1066,19 @@ Three things in the bundle and around it make the drain work:
   That is not enough for every Service. A load balancer that follows ready
   endpoints alone drops the Pod, and so does one that health-checks nodes
   under `externalTrafficPolicy: Local`. The bundle ships no Service, so
-  this is the environment's to settle: `publishNotReadyAddresses: true`
-  keeps the Pod listed. This is not tested in the repository. Check it once
-  per environment: restart the Deployment during an install and see that
-  the install succeeds.
+  this is the environment's to settle, and no Service setting settles it
+  everywhere. `publishNotReadyAddresses: true` keeps the Pod listed for
+  proxies that follow the Service's endpoints. It does not help on a load
+  balancer that attaches Pods by network endpoint group: there the Pod is
+  detached about a minute after its termination starts, whatever the
+  Service says. On such a load balancer the drain cannot work. The servers
+  and the worker stop reaching the stopping endpoint, the installs in
+  flight fail after the full wait, and no new install starts until the
+  wait ends. Keeping the windows in the API, so that a new process can
+  serve them, is what removes the need to reach a terminating Pod; see
+  [boot windows in the API](#boot-windows-in-the-api). Check the behaviour
+  once per environment: restart the Deployment during an install and see
+  whether the install succeeds.
 
 The bundle ships no PodDisruptionBudget. With one replica a budget can only
 forbid every eviction, which blocks node drains for good and knows nothing

@@ -28,8 +28,10 @@ import (
 )
 
 const (
-	endpointNamespace = "fleet-boot-https"
-	endpointUsername  = "system:serviceaccount:fleet-boot-https:fleet-boot-https"
+	// windowNamespace holds the windows. The endpoint's ServiceAccount lives
+	// in another one, which its username names.
+	windowNamespace  = "fleet-boot-windows"
+	endpointUsername = "system:serviceaccount:fleet-boot-https:fleet-boot-https"
 )
 
 var componentRoot = filepath.Join("..", "..", "..", "..", "config", "components", "boot-windows")
@@ -42,7 +44,7 @@ func at(minutes int) metav1.Time {
 
 // installWindow is a valid install window. Every value is synthetic.
 func installWindow(name string) *BootWindow {
-	return &BootWindow{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpointNamespace}, Spec: BootWindowSpec{
+	return &BootWindow{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: windowNamespace}, Spec: BootWindowSpec{
 		Purpose:           PurposeInstall,
 		DeviceRef:         DeviceReference{APIGroup: DeviceAPIGroup, Kind: DeviceKind, Namespace: "provider-example", Name: "server-example-001"},
 		Operation:         "deviceinstallation.install-example.3",
@@ -67,7 +69,7 @@ func fullStatus() BootWindowStatus {
 		Source:      "192.0.2.10",
 		Served:      Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true},
 		ConfigTaken: true,
-		Installer:   &InstallerStatus{State: InstallerWritten, Bootstrap: "sha256:" + hex("f", 64), LastStatusAt: stamp(5)},
+		Installer:   &InstallerStatus{State: InstallerWritten, Bootstrap: "sha256:" + hex("f", 64)},
 		ReportPhase: ReportPhaseDiskBootObserved,
 		Report: &AcceptedReport{SystemUUID: "00000000-0000-4000-8000-000000000001", RootDiskSerial: "SERIAL-EXAMPLE-1", ImageDigest: "sha256:" + hex("1", 64),
 			BootMode: "UEFI", BootID: "00000000-0000-4000-8000-000000000002", ReceivedAt: at(20), From: "192.0.2.10"},
@@ -137,10 +139,10 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: endpointNamespace}}); err != nil {
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: windowNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	key := client.ObjectKey{Namespace: endpointNamespace, Name: "0123456789abcdef"}
+	key := client.ObjectKey{Namespace: windowNamespace, Name: "0123456789abcdef"}
 
 	t.Run("a valid window is accepted and read back as written", func(t *testing.T) {
 		window := installWindow(key.Name)
@@ -275,16 +277,22 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		}
 		// The stored status is fullStatus: pinned, served, reported and closed.
 		for name, c := range map[string]refusal{
-			"another source":           {func(s *BootWindowStatus) { s.Source = "192.0.2.99" }, "a window stays pinned to its first source"},
-			"no source":                {func(s *BootWindowStatus) { s.Source = "" }, "a window stays pinned to its first source"},
-			"an unserved loader":       {func(s *BootWindowStatus) { s.Served.Loader = false }, "a served file stays served"},
-			"an unserved script":       {func(s *BootWindowStatus) { s.Served.Script = false }, "a served file stays served"},
-			"an unserved kernel":       {func(s *BootWindowStatus) { s.Served.Vmlinuz = false }, "a served file stays served"},
-			"an unserved initrd":       {func(s *BootWindowStatus) { s.Served.Initrd = false }, "a served file stays served"},
-			"an unserved config":       {func(s *BootWindowStatus) { s.Served.Config = false }, "a served file stays served"},
-			"nothing served":           {func(s *BootWindowStatus) { s.Served = Served{} }, "a served file stays served"},
-			"a config handed back":     {func(s *BootWindowStatus) { s.ConfigTaken = false }, "a config that was taken stays taken"},
-			"no installer":             {func(s *BootWindowStatus) { s.Installer = nil }, "an installer status is never removed"},
+			"another source":            {func(s *BootWindowStatus) { s.Source = "192.0.2.99" }, "a window stays pinned to its first source"},
+			"no source":                 {func(s *BootWindowStatus) { s.Source = "" }, "a window stays pinned to its first source"},
+			"an unserved loader":        {func(s *BootWindowStatus) { s.Served.Loader = false }, "a served file stays served"},
+			"an unserved script":        {func(s *BootWindowStatus) { s.Served.Script = false }, "a served file stays served"},
+			"an unserved kernel":        {func(s *BootWindowStatus) { s.Served.Vmlinuz = false }, "a served file stays served"},
+			"an unserved initrd":        {func(s *BootWindowStatus) { s.Served.Initrd = false }, "a served file stays served"},
+			"an unserved config":        {func(s *BootWindowStatus) { s.Served.Config = false }, "a served file stays served"},
+			"nothing served":            {func(s *BootWindowStatus) { s.Served = Served{} }, "a served file stays served"},
+			"a config handed back":      {func(s *BootWindowStatus) { s.ConfigTaken = false }, "a config that was taken stays taken"},
+			"no installer":              {func(s *BootWindowStatus) { s.Installer = nil }, "an installer status is never removed"},
+			"a written install started": {func(s *BootWindowStatus) { s.Installer = &InstallerStatus{State: InstallerStarted} }, "a written or failed installer status is final"},
+			"a written install failed": {func(s *BootWindowStatus) {
+				s.Installer = &InstallerStatus{State: InstallerFailed, Code: "write-failed"}
+			}, "a written or failed installer status is final"},
+			"another bootstrap":        {func(s *BootWindowStatus) { s.Installer.Bootstrap = "sha256:" + hex("9", 64) }, "a written or failed installer status is final"},
+			"a code after the write":   {func(s *BootWindowStatus) { s.Installer.Code = "late-code" }, "a written or failed installer status is final"},
 			"a phase taken back":       {func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseAwaitingDiskBoot }, "a report phase never goes backwards"},
 			"no phase":                 {func(s *BootWindowStatus) { s.ReportPhase = "" }, "a report phase never goes backwards"},
 			"another report":           {func(s *BootWindowStatus) { s.Report.RootDiskSerial = "SERIAL-EXAMPLE-2" }, "an accepted report never changes"},
@@ -333,18 +341,22 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			t.Fatalf("a refused update changed status: %+v", stored.Status)
 		}
 		// The burn-in window stored above holds an accepted verdict.
-		burnInKey := client.ObjectKey{Namespace: endpointNamespace, Name: "00000000000000b0"}
+		burnInKey := client.ObjectKey{Namespace: windowNamespace, Name: "00000000000000b0"}
 		for name, c := range map[string]refusal{
-			"another verdict":          {func(s *BootWindowStatus) { s.BurnIn.Report.Passes++ }, "an accepted burn-in report never changes"},
-			"no verdict":               {func(s *BootWindowStatus) { s.BurnIn.Report = nil }, "an accepted burn-in report never changes"},
-			"another verdict time":     {func(s *BootWindowStatus) { later := at(7); s.BurnIn.ReportReceivedAt = &later }, "a burn-in report's arrival time never changes"},
-			"no verdict time":          {func(s *BootWindowStatus) { s.BurnIn.ReportReceivedAt = nil }, "a burn-in report's arrival time never changes"},
-			"another verdict source":   {func(s *BootWindowStatus) { s.BurnIn.From = "192.0.2.99" }, "a burn-in report's source never changes"},
-			"no verdict source":        {func(s *BootWindowStatus) { s.BurnIn.From = "" }, "a burn-in report's source never changes"},
-			"no burn-in":               {func(s *BootWindowStatus) { s.BurnIn = nil }, "a burn-in status is never removed"},
-			"a phase without a disk":   {func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseAwaitingDiskBoot }, "only a window that requires a disk boot has a report phase"},
-			"a bad burn-in UUID":       {func(s *BootWindowStatus) { s.BurnIn.Report.SystemUUID = "not-a-uuid" }, "status.burnIn.report.systemUUID"},
-			"an unknown burn-in state": {func(s *BootWindowStatus) { s.BurnIn.State = "running" }, "status.burnIn.state"},
+			"another verdict":           {func(s *BootWindowStatus) { s.BurnIn.Report.Passes++ }, "an accepted burn-in report never changes"},
+			"no verdict":                {func(s *BootWindowStatus) { s.BurnIn.Report = nil }, "an accepted burn-in report never changes"},
+			"another verdict time":      {func(s *BootWindowStatus) { later := at(7); s.BurnIn.ReportReceivedAt = &later }, "a burn-in report's arrival time never changes"},
+			"no verdict time":           {func(s *BootWindowStatus) { s.BurnIn.ReportReceivedAt = nil }, "a burn-in report's arrival time never changes"},
+			"another verdict source":    {func(s *BootWindowStatus) { s.BurnIn.From = "192.0.2.99" }, "a burn-in report's source never changes"},
+			"no verdict source":         {func(s *BootWindowStatus) { s.BurnIn.From = "" }, "a burn-in report's source never changes"},
+			"no burn-in":                {func(s *BootWindowStatus) { s.BurnIn = nil }, "a burn-in status is never removed"},
+			"a running burn-in started": {func(s *BootWindowStatus) { s.BurnIn.State = BurnInStarted }, "a burn-in state never goes backwards"},
+			"no burn-in state":          {func(s *BootWindowStatus) { s.BurnIn.State = "" }, "a burn-in state never goes backwards"},
+			"another run start":         {func(s *BootWindowStatus) { later := at(7); s.BurnIn.RunStartedAt = &later }, "a burn-in run starts once"},
+			"no run start":              {func(s *BootWindowStatus) { s.BurnIn.RunStartedAt = nil }, "a burn-in run starts once"},
+			"a phase without a disk":    {func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseAwaitingDiskBoot }, "only a window that requires a disk boot has a report phase"},
+			"a bad burn-in UUID":        {func(s *BootWindowStatus) { s.BurnIn.Report.SystemUUID = "not-a-uuid" }, "status.burnIn.report.systemUUID"},
+			"an unknown burn-in state":  {func(s *BootWindowStatus) { s.BurnIn.State = "running" }, "status.burnIn.state"},
 		} {
 			var window BootWindow
 			if err := admin.Get(ctx, burnInKey, &window); err != nil {
@@ -431,10 +443,10 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			{"the config taken", func(s *BootWindowStatus) { s.ConfigTaken = true }},
 			{"the config served", func(s *BootWindowStatus) { s.Served.Config = true }},
 			{"started", func(s *BootWindowStatus) {
-				s.Installer = &InstallerStatus{State: InstallerStarted, LastStatusAt: stamp(3)}
+				s.Installer = &InstallerStatus{State: InstallerStarted}
 			}},
 			{"written", func(s *BootWindowStatus) {
-				s.Installer = &InstallerStatus{State: InstallerWritten, Bootstrap: "sha256:" + hex("f", 64), LastStatusAt: stamp(5)}
+				s.Installer = &InstallerStatus{State: InstallerWritten, Bootstrap: "sha256:" + hex("f", 64)}
 			}},
 			{"a report refused while awaiting", func(s *BootWindowStatus) { s.Rejected++ }},
 			{"the disk boot observed", func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseDiskBootObserved }},
@@ -449,7 +461,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		run(installWindow("00000000000000f1"), []step{
 			{"the pin without a phase", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.10", true }},
 			{"written", func(s *BootWindowStatus) {
-				s.Installer = &InstallerStatus{State: InstallerWritten, LastStatusAt: stamp(5)}
+				s.Installer = &InstallerStatus{State: InstallerWritten}
 			}},
 			{"the disk boot observed", func(s *BootWindowStatus) { s.ReportPhase = ReportPhaseDiskBootObserved }},
 			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(21) }},
@@ -470,10 +482,10 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 		run(failed, []step{
 			{"the pin", func(s *BootWindowStatus) { s.Source, s.Served.Loader = "192.0.2.10", true }},
 			{"started", func(s *BootWindowStatus) {
-				s.Installer = &InstallerStatus{State: InstallerStarted, LastStatusAt: stamp(3)}
+				s.Installer = &InstallerStatus{State: InstallerStarted}
 			}},
 			{"failed", func(s *BootWindowStatus) {
-				s.Installer = &InstallerStatus{State: InstallerFailed, Code: "write-failed", LastStatusAt: stamp(4)}
+				s.Installer = &InstallerStatus{State: InstallerFailed, Code: "write-failed"}
 			}},
 			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(5) }},
 		})
@@ -517,6 +529,31 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			{"a report after the failure", func(s *BootWindowStatus) { s.Duplicates++ }},
 			{"the close", func(s *BootWindowStatus) { s.Closed, s.ClosedAt = true, stamp(3) }},
 		})
+	})
+
+	// The transitions above left a failed install and a failed burn-in.
+	t.Run("a failed installer and a failed burn-in are final", func(t *testing.T) {
+		type refusal struct {
+			window string
+			change func(*BootWindowStatus)
+			reason string
+		}
+		for name, c := range map[string]refusal{
+			"a failed install written":      {"00000000000000f4", func(s *BootWindowStatus) { s.Installer = &InstallerStatus{State: InstallerWritten} }, "a written or failed installer status is final"},
+			"a failed install started":      {"00000000000000f4", func(s *BootWindowStatus) { s.Installer = &InstallerStatus{State: InstallerStarted} }, "a written or failed installer status is final"},
+			"a failed install's other code": {"00000000000000f4", func(s *BootWindowStatus) { s.Installer.Code = "other-code" }, "a written or failed installer status is final"},
+			"a failed burn-in running":      {"00000000000000f7", func(s *BootWindowStatus) { s.BurnIn.State = BurnInRunning }, "a burn-in state never goes backwards"},
+			"a failed burn-in started":      {"00000000000000f7", func(s *BootWindowStatus) { s.BurnIn.State = BurnInStarted }, "a burn-in state never goes backwards"},
+			"a failed burn-in's other code": {"00000000000000f7", func(s *BootWindowStatus) { s.BurnIn.Code = "other-code" }, "a failed burn-in keeps its code"},
+			"a failed burn-in without code": {"00000000000000f7", func(s *BootWindowStatus) { s.BurnIn.Code = "" }, "a failed burn-in keeps its code"},
+		} {
+			var window BootWindow
+			if err := admin.Get(ctx, client.ObjectKey{Namespace: windowNamespace, Name: c.window}, &window); err != nil {
+				t.Fatal(err)
+			}
+			c.change(&window.Status)
+			refused(t, name, admin.Status().Update(ctx, &window), c.reason)
+		}
 	})
 
 	t.Run("required fields and formats are enforced", func(t *testing.T) {

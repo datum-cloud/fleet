@@ -1,4 +1,5 @@
-# The endpoint is the only writer of a window and of its status. The policy
+# The endpoint is the only writer of a window and of its status, in whatever
+# namespace: RBAC limits the endpoint to the window namespace. The policy
 # matches the caller by username. It does not cover DELETE, which RBAC
 # governs: garbage collection and namespace cleanup delete windows under
 # their own identities. It also lets any caller RBAC allows update a window

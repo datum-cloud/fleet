@@ -1,0 +1,897 @@
+package apistore
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/yaml"
+
+	bootv1 "go.datum.net/fleet/internal/api/boot/v1alpha1"
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/httpsboot/storetest"
+)
+
+// The username the packaged policy lets write a window.
+const endpointUsername = "system:serviceaccount:fleet-boot-https:fleet-boot-https"
+
+var componentRoot = filepath.Join("..", "..", "..", "config", "components", "boot-windows")
+
+// cluster is an API server with the packaged BootWindow CRD and writer
+// policy installed.
+type cluster struct {
+	admin    client.Client
+	endpoint *rest.Config
+	// direct writes as the endpoint, without a store.
+	direct client.Client
+	next   atomic.Int32
+}
+
+func startCluster(t *testing.T) *cluster {
+	t.Helper()
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS required")
+	}
+	ctrllog.SetLogger(logr.Discard())
+	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{filepath.Join(componentRoot, "crd.yaml")}, ErrorIfPathMissing: true}}
+	config, err := environment.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = environment.Stop() })
+	scheme, err := Scheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, add := range []func(*runtime.Scheme) error{admissionregistrationv1.AddToScheme, rbacv1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin, err := client.New(config, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &cluster{admin: admin, endpoint: rest.CopyConfig(config)}
+	c.endpoint.Impersonate = rest.ImpersonationConfig{UserName: endpointUsername, Groups: []string{"system:masters"}}
+	if c.direct, err = client.New(c.endpoint, client.Options{Scheme: scheme}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The packaged policy, so every write the store makes is one the
+	// endpoint's username is allowed.
+	data, err := os.ReadFile(filepath.Join(componentRoot, "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, document := range bytes.Split(data, []byte("\n---\n")) {
+		var meta metav1.TypeMeta
+		if err := yaml.Unmarshal(document, &meta); err != nil {
+			t.Fatal(err)
+		}
+		var object client.Object = &admissionregistrationv1.ValidatingAdmissionPolicy{}
+		if meta.Kind == "ValidatingAdmissionPolicyBinding" {
+			object = &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+		}
+		if err := yaml.UnmarshalStrict(document, object); err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.Create(context.Background(), object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := c.namespace(t)
+	object, err := toObject(probe, storetest.Window("probe", "default/probe", "aa:aa:aa:aa:aa:01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the writer policy to engage", func() bool {
+		return apierrors.IsForbidden(admin.Create(context.Background(), object.DeepCopy(), client.DryRunAll))
+	})
+	return c
+}
+
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// namespace creates an empty namespace for one test's windows.
+func (c *cluster) namespace(t *testing.T) string {
+	t.Helper()
+	name := fmt.Sprintf("boot-windows-%d", c.next.Add(1))
+	if err := c.admin.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// process is one endpoint process's store over namespace: its own cache and
+// its own clients, loaded before it is returned.
+func (c *cluster) process(t *testing.T, namespace string) *Store {
+	t.Helper()
+	return c.processAs(t, c.endpoint, namespace)
+}
+
+// processAs is process with the access config has.
+func (c *cluster) processAs(t *testing.T, config *rest.Config, namespace string) *Store {
+	t.Helper()
+	store, err := New(config, Options{Namespace: namespace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- store.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Errorf("the store's cache stopped with %v", err)
+		}
+	})
+	eventually(t, "the store to load its state", store.Synced)
+	return store
+}
+
+func (c *cluster) store(t *testing.T) httpsboot.WindowStore { return c.process(t, c.namespace(t)) }
+
+func (c *cluster) object(t *testing.T, namespace, key string) *bootv1.BootWindow {
+	t.Helper()
+	var object bootv1.BootWindow
+	if err := c.admin.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: key}, &object); err != nil {
+		t.Fatal(err)
+	}
+	return &object
+}
+
+func (c *cluster) secretOf(t *testing.T, namespace, key string) *corev1.Secret {
+	t.Helper()
+	var secret corev1.Secret
+	err := c.admin.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: SecretNamePrefix + key}, &secret)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &secret
+}
+
+func TestStoreAgainstAPIServer(t *testing.T) {
+	c := startCluster(t)
+	ctx := context.Background()
+	admission := httpsboot.Admission{Now: storetest.Now}
+
+	t.Run("the store passes the suite every store runs", func(t *testing.T) {
+		storetest.Run(t, c.store, storetest.Options{RaceRounds: 5, Racers: 16})
+	})
+
+	t.Run("a store that has not loaded its state says so", func(t *testing.T) {
+		store, err := New(c.endpoint, Options{Namespace: c.namespace(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store.Synced() {
+			t.Fatal("a store that never started says it has loaded its state")
+		}
+		storetest.Unsynced(t, store)
+	})
+
+	t.Run("a window is one object and one Secret in the window namespace", func(t *testing.T) {
+		namespace := c.namespace(t)
+		store := c.process(t, namespace)
+		window := storetest.Window("a", "provider-example/server-example-001", "aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02")
+		window.ReportPhase = httpsboot.ReportPhasePending
+		window.Request = sha256.Sum256([]byte("request"))
+		created, err := store.Create(ctx, window, storetest.Secrets("a"), admission)
+		if err != nil {
+			t.Fatal(err)
+		}
+		object := c.object(t, namespace, window.Key)
+		want := bootv1.BootWindowSpec{
+			Purpose:   bootv1.PurposeInstall,
+			DeviceRef: bootv1.DeviceReference{APIGroup: "fleet.datumapis.com", Kind: "Device", Namespace: "provider-example", Name: "server-example-001"},
+			Operation: "a", Fence: 1, MACs: []string{"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02"}, ImageDigest: window.ImageDigest,
+			OpenedAt: metav1.NewTime(window.Opened), FetchExpires: metav1.NewTime(window.FetchExpires), ReportExpires: metav1.NewTime(window.ReportExpires),
+			RequireDiskBoot: true, RequestDigest: "sha256:" + hex.EncodeToString(window.Request[:]),
+			BootSecretSHA256: window.BootSHA256, CapabilitySHA256: window.CapabilitySHA256, ReportTokenSHA256: window.TokenSHA256,
+		}
+		for _, at := range []*metav1.Time{&object.Spec.OpenedAt, &object.Spec.FetchExpires, &object.Spec.ReportExpires, &want.OpenedAt, &want.FetchExpires, &want.ReportExpires} {
+			*at = metav1.NewTime(at.UTC())
+		}
+		if !reflect.DeepEqual(object.Spec, want) {
+			t.Fatalf("the stored spec:\n got %+v\nwant %+v", object.Spec, want)
+		}
+		// The open is one write: nothing a reader cannot tell from the spec
+		// is written as status, and awaiting the disk boot is read from it.
+		if !reflect.DeepEqual(object.Status, bootv1.BootWindowStatus{}) || object.ResourceVersion != created.Revision {
+			t.Fatalf("an open wrote a status: %+v", object.Status)
+		}
+		if created.ReportPhase != httpsboot.ReportPhasePending {
+			t.Fatalf("a window that requires a disk boot and has no phase reads as %q", created.ReportPhase)
+		}
+
+		secret := c.secretOf(t, namespace, window.Key)
+		if secret == nil || secret.Namespace != namespace || secret.Type != corev1.SecretTypeOpaque {
+			t.Fatalf("the window's Secret: %+v", secret)
+		}
+		if got := secret.Annotations[BootSecretAnnotation]; got != window.BootSHA256 {
+			t.Fatalf("the Secret names boot secret hash %q", got)
+		}
+		if owners := secret.OwnerReferences; len(owners) != 1 || owners[0].UID != object.UID || owners[0].Kind != "BootWindow" || owners[0].Name != window.Key || owners[0].APIVersion != "boot.fleet.datumapis.com/v1alpha1" {
+			t.Fatalf("the Secret is not owned by its window: %+v", owners)
+		}
+		if !reflect.DeepEqual(secret.Data, map[string][]byte{"boot": []byte("boot-a"), "capability": []byte("capability-a"), "config": []byte("config-a")}) {
+			t.Fatalf("the Secret holds keys %v", reflect.ValueOf(secret.Data).MapKeys())
+		}
+		raw, err := json.Marshal(object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, plaintext := range []string{"boot-a", "capability-a", "config-a"} {
+			if bytes.Contains(raw, []byte(plaintext)) {
+				t.Fatalf("the window object holds the plaintext %q", plaintext)
+			}
+		}
+
+		// An update writes the status and never the spec, even when the
+		// snapshot's own fields were changed.
+		created.Device, created.Fence, created.Source = "provider-example/server-example-002", 99, netip.MustParseAddr("192.0.2.10")
+		stored, err := store.Update(ctx, created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		object = c.object(t, namespace, window.Key)
+		if object.Spec.DeviceRef.Name != "server-example-001" || object.Spec.Fence != 1 || object.Generation != 1 {
+			t.Fatalf("an update changed the spec: %+v generation %d", object.Spec, object.Generation)
+		}
+		if object.Status.Source != "192.0.2.10" || object.Status.ReportPhase != bootv1.ReportPhaseAwaitingDiskBoot {
+			t.Fatalf("the stored status: %+v", object.Status)
+		}
+		if stored.Device != window.Device || stored.Fence != 1 {
+			t.Fatalf("the stored snapshot repeats what the caller changed in the spec: %+v", stored)
+		}
+
+		// A counter past what the kind holds stops there and the write is
+		// accepted.
+		stored.Rejected, stored.Duplicates = httpsboot.MaxRejectedReports+4, math.MaxInt32+7
+		if stored, err = store.Update(ctx, stored); err != nil {
+			t.Fatalf("a counter past its limit failed the write: %v", err)
+		}
+		if stored.Rejected != bootv1.MaxRejectedReports || stored.Duplicates != math.MaxInt32 {
+			t.Fatalf("the counters were stored as %d rejected and %d duplicates", stored.Rejected, stored.Duplicates)
+		}
+
+		// A snapshot without a revision never writes.
+		stored.Revision = ""
+		if _, err := store.Update(ctx, stored); !errors.Is(err, httpsboot.ErrStoreConflict) {
+			t.Fatalf("an update without a revision: %v", err)
+		}
+
+		// Dropping what is already dropped writes nothing.
+		parts := httpsboot.SecretBoot | httpsboot.SecretConfig
+		if err := store.DropSecrets(ctx, window.Key, window.BootSHA256, parts); err != nil {
+			t.Fatal(err)
+		}
+		dropped := c.secretOf(t, namespace, window.Key)
+		if !reflect.DeepEqual(dropped.Data, map[string][]byte{"capability": []byte("capability-a")}) {
+			t.Fatalf("after the boot secret and the config were dropped the Secret holds %v", reflect.ValueOf(dropped.Data).MapKeys())
+		}
+		for range 3 {
+			if err := store.DropSecrets(ctx, window.Key, window.BootSHA256, parts); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if again := c.secretOf(t, namespace, window.Key); again.ResourceVersion != dropped.ResourceVersion {
+			t.Fatal("a repeated drop wrote the Secret again")
+		}
+		// The last part takes the Secret with it.
+		if err := store.DropSecrets(ctx, window.Key, window.BootSHA256, httpsboot.SecretAll); err != nil {
+			t.Fatal(err)
+		}
+		if left := c.secretOf(t, namespace, window.Key); left != nil {
+			t.Fatalf("a window with no plaintext left keeps a Secret: %v", reflect.ValueOf(left.Data).MapKeys())
+		}
+		if err := store.DropSecrets(ctx, window.Key, window.BootSHA256, httpsboot.SecretAll); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Delete(ctx, window.Key, window.BootSHA256); err != nil {
+			t.Fatal(err)
+		}
+		var gone bootv1.BootWindow
+		if err := c.admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: window.Key}, &gone); !apierrors.IsNotFound(err) {
+			t.Fatalf("a deleted window's object: %v", err)
+		}
+	})
+
+	t.Run("a Secret another open left under the name is not this window's", func(t *testing.T) {
+		namespace := c.namespace(t)
+		store := c.process(t, namespace)
+		window := storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01")
+		leftover := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + window.Key, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("an older boot secret")}},
+			Data: map[string][]byte{"boot": []byte("an older boot secret")}}
+		if err := c.direct.Create(ctx, leftover); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Create(ctx, window, storetest.Secrets("a"), admission); err != nil {
+			t.Fatal(err)
+		}
+		if kept, err := store.Secrets(ctx, window.Key); err != nil || kept.Boot != "boot-a" {
+			t.Fatalf("a new window reads the plaintext an older open left: %+v %v", kept, err)
+		}
+
+		// A window whose Secret is another open's, or is missing, keeps no
+		// plaintext. It is not a window that is gone.
+		orphan, err := toObject(namespace, storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.direct.Create(ctx, orphan); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the store to see the window", func() bool { _, err := store.Get(ctx, orphan.Name); return err == nil })
+		if kept, err := store.Secrets(ctx, orphan.Name); err != nil || kept.Boot != "" || kept.Capability != "" || kept.Config != nil {
+			t.Fatalf("a window without a Secret: %+v %v", kept, err)
+		}
+		foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretNamePrefix + orphan.Name, Annotations: map[string]string{BootSecretAnnotation: httpsboot.SecretSHA256("another open")}},
+			Data: map[string][]byte{"boot": []byte("another open")}}
+		if err := c.direct.Create(ctx, foreign); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the store to see the Secret", func() bool {
+			var seen corev1.Secret
+			return store.cache.Get(ctx, client.ObjectKeyFromObject(foreign), &seen) == nil
+		})
+		if kept, err := store.Secrets(ctx, orphan.Name); err != nil || kept.Boot != "" {
+			t.Fatalf("a window read another open's Secret: %+v %v", kept, err)
+		}
+		// A drop and a delete for the window leave that Secret alone.
+		if err := store.DropSecrets(ctx, orphan.Name, orphan.Spec.BootSecretSHA256, httpsboot.SecretAll); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Delete(ctx, orphan.Name, orphan.Spec.BootSecretSHA256); err != nil {
+			t.Fatal(err)
+		}
+		if left := c.secretOf(t, namespace, orphan.Name); left == nil || string(left.Data["boot"]) != "another open" {
+			t.Fatal("a drop or a delete reached another open's Secret")
+		}
+	})
+
+	// Two stores over one namespace are two endpoint processes.
+	t.Run("two processes share the windows", func(t *testing.T) {
+		namespace := c.namespace(t)
+		first, second := c.process(t, namespace), c.process(t, namespace)
+		opened, err := first.Create(ctx, storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"), storetest.Secrets("a"), admission)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the other process to see the window and its Secret", func() bool {
+			kept, err := second.Secrets(ctx, opened.Key)
+			return err == nil && kept.Boot == "boot-a"
+		})
+		seen, err := second.Get(ctx, opened.Key)
+		if err != nil || seen.Revision != opened.Revision {
+			t.Fatalf("the other process reads %+v %v", seen, err)
+		}
+		// The other process writes first. This one's snapshot is stale: its
+		// write is refused, and the read it makes next already shows what it
+		// lost to, so it does not lose to the same state twice.
+		seen.Source = netip.MustParseAddr("192.0.2.2")
+		won, err := second.Update(ctx, seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened.Source = netip.MustParseAddr("192.0.2.1")
+		if _, err := first.Update(ctx, opened); !errors.Is(err, httpsboot.ErrStoreConflict) {
+			t.Fatalf("a write from a stale snapshot: %v", err)
+		}
+		if current, err := first.Get(ctx, opened.Key); err != nil || current.Revision != won.Revision || current.Source != seen.Source {
+			t.Fatalf("after a lost write the process reads %+v %v, want revision %s", current, err, won.Revision)
+		}
+		// The window is deleted by the other process: a write from a
+		// snapshot of it says the window is gone.
+		if err := second.Delete(ctx, won.Key, won.BootSHA256); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := first.Update(ctx, won); !errors.Is(err, httpsboot.ErrStoreNotFound) {
+			t.Fatalf("a write to a window another process deleted: %v", err)
+		}
+	})
+
+	t.Run("two processes that open for one Device at once admit one", func(t *testing.T) {
+		namespace := c.namespace(t)
+		stores := []*Store{c.process(t, namespace), c.process(t, namespace)}
+		for round := range 10 {
+			device := fmt.Sprintf("default/device-%d", round)
+			errs := make([]error, len(stores))
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for n, store := range stores {
+				wg.Go(func() {
+					<-start
+					name := fmt.Sprintf("held-%d-%d", round, n)
+					_, errs[n] = store.Create(ctx, storetest.Window(name, device, fmt.Sprintf("aa:aa:aa:%02x:00:%02x", round, n)), storetest.Secrets(name), admission)
+				})
+			}
+			close(start)
+			wg.Wait()
+			won := 0
+			for _, err := range errs {
+				switch {
+				case err == nil:
+					won++
+				case !errors.Is(err, httpsboot.ErrStoreHeld):
+					t.Fatalf("round %d: %v", round, err)
+				}
+			}
+			var kept bootv1.BootWindowList
+			if err := c.admin.List(ctx, &kept, client.InNamespace(namespace)); err != nil {
+				t.Fatal(err)
+			}
+			holders := 0
+			for _, object := range kept.Items {
+				if object.Spec.DeviceRef.Name == fmt.Sprintf("device-%d", round) {
+					holders++
+					if c.secretOf(t, namespace, object.Name) == nil {
+						t.Fatalf("round %d: the admitted window has no Secret", round)
+					}
+				}
+			}
+			if won != 1 || holders != 1 {
+				t.Fatalf("round %d: %d creates were admitted and %d windows hold the Device", round, won, holders)
+			}
+		}
+		var secrets corev1.SecretList
+		if err := c.admin.List(ctx, &secrets, client.InNamespace(namespace)); err != nil {
+			t.Fatal(err)
+		}
+		if len(secrets.Items) != 10 {
+			t.Fatalf("%d Secrets are kept for 10 admitted windows: a create that gave way left one", len(secrets.Items))
+		}
+	})
+
+	t.Run("two processes that open at the room limit at once admit one", func(t *testing.T) {
+		namespace := c.namespace(t)
+		stores := []*Store{c.process(t, namespace), c.process(t, namespace)}
+		for round := range 10 {
+			limit := httpsboot.Admission{Now: storetest.Now, MaxLive: round + 1}
+			errs := make([]error, len(stores))
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for n, store := range stores {
+				wg.Go(func() {
+					<-start
+					name := fmt.Sprintf("room-%d-%d", round, n)
+					_, errs[n] = store.Create(ctx, storetest.Window(name, "default/"+name, fmt.Sprintf("aa:aa:bb:%02x:00:%02x", round, n)), storetest.Secrets(name), limit)
+				})
+			}
+			close(start)
+			wg.Wait()
+			won := 0
+			for _, err := range errs {
+				switch {
+				case err == nil:
+					won++
+				case !errors.Is(err, httpsboot.ErrStoreFull):
+					t.Fatalf("round %d: %v", round, err)
+				}
+			}
+			var kept bootv1.BootWindowList
+			if err := c.admin.List(ctx, &kept, client.InNamespace(namespace)); err != nil {
+				t.Fatal(err)
+			}
+			if won != 1 || len(kept.Items) != round+1 {
+				t.Fatalf("round %d: %d creates were admitted and %d windows are kept where %d have room", round, won, len(kept.Items), round+1)
+			}
+		}
+	})
+
+	// A window left by a process that stopped inside its create has an empty
+	// status and no Secret. It came first, so it still holds its Device.
+	t.Run("a window left without a Secret holds its Device and serves nothing", func(t *testing.T) {
+		namespace := c.namespace(t)
+		store := c.process(t, namespace)
+		left, err := toObject(namespace, storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.direct.Create(ctx, left); err != nil {
+			t.Fatal(err)
+		}
+		// The store's cache may not show it yet: the create must still lose
+		// to it, from what the API server holds.
+		if _, err := store.Create(ctx, storetest.Window("b", "default/one", "aa:aa:aa:aa:aa:09"), storetest.Secrets("b"), admission); !errors.Is(err, httpsboot.ErrStoreHeld) {
+			t.Fatalf("a create for a Device an earlier window holds: %v", err)
+		}
+		var kept bootv1.BootWindowList
+		if err := c.admin.List(ctx, &kept, client.InNamespace(namespace)); err != nil || len(kept.Items) != 1 || kept.Items[0].Name != left.Name {
+			t.Fatalf("the create that gave way left its object: %d windows %v", len(kept.Items), err)
+		}
+		if secret := c.secretOf(t, namespace, storetest.Key("b")); secret != nil {
+			t.Fatal("the create that gave way wrote a Secret")
+		}
+	})
+
+	t.Run("an install runs through the endpoint over two processes", func(t *testing.T) {
+		namespace := c.namespace(t)
+		installOverTwoProcesses(t, c, namespace, []*Store{c.process(t, namespace), c.process(t, namespace)})
+	})
+
+	// The stores above run with every permission, so only the writer policy
+	// limits them. These run as the endpoint's ServiceAccount with the
+	// packaged Role and nothing else.
+	t.Run("the packaged Role is the access the store needs", func(t *testing.T) {
+		const endpointNamespace, windowNamespace = "fleet-boot-https", "fleet-boot-windows"
+		for _, name := range []string{endpointNamespace, windowNamespace} {
+			if err := c.admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := os.ReadFile(filepath.Join(componentRoot, "rbac.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, document := range bytes.Split(data, []byte("\n---\n")) {
+			var meta metav1.TypeMeta
+			if err := yaml.Unmarshal(document, &meta); err != nil {
+				t.Fatal(err)
+			}
+			var object client.Object
+			switch meta.Kind {
+			case "ServiceAccount":
+				object = &corev1.ServiceAccount{}
+			case "Role":
+				object = &rbacv1.Role{}
+			case "RoleBinding":
+				object = &rbacv1.RoleBinding{}
+			default:
+				t.Fatalf("the component's access holds a %s", meta.Kind)
+			}
+			if err := yaml.UnmarshalStrict(document, object); err != nil {
+				t.Fatal(err)
+			}
+			if object.GetNamespace() != windowNamespace && meta.Kind != "ServiceAccount" {
+				t.Fatalf("the %s grants access in %s", meta.Kind, object.GetNamespace())
+			}
+			if err := c.admin.Create(ctx, object); err != nil {
+				t.Fatal(err)
+			}
+		}
+		account := rest.CopyConfig(c.endpoint)
+		account.Impersonate = rest.ImpersonationConfig{UserName: endpointUsername, Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + endpointNamespace, "system:authenticated"}}
+		scheme, err := Scheme()
+		if err != nil {
+			t.Fatal(err)
+		}
+		limited, err := client.New(account, client.Options{Scheme: scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The ServiceAccount reaches the window namespace's Secrets and no
+		// other: not the ones beside the endpoint, and none cluster-wide.
+		eventually(t, "the Role to take effect", func() bool {
+			return limited.List(ctx, &corev1.SecretList{}, client.InNamespace(windowNamespace)) == nil
+		})
+		for name, err := range map[string]error{
+			"Secrets beside the endpoint":           limited.List(ctx, &corev1.SecretList{}, client.InNamespace(endpointNamespace)),
+			"Secrets of every namespace":            limited.List(ctx, &corev1.SecretList{}),
+			"windows beside the endpoint":           limited.List(ctx, &bootv1.BootWindowList{}, client.InNamespace(endpointNamespace)),
+			"creating a Secret beside the endpoint": limited.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: endpointNamespace, Name: "example"}}),
+		} {
+			if !apierrors.IsForbidden(err) {
+				t.Errorf("%s: %v, want forbidden", name, err)
+			}
+		}
+		stores := []*Store{c.processAs(t, account, windowNamespace), c.processAs(t, account, windowNamespace)}
+		installOverTwoProcesses(t, c, windowNamespace, stores)
+		// What the install did not reach: a create that gives way and removes
+		// its object, a drop of one value, and a delete.
+		store := stores[0]
+		opened, err := store.Create(ctx, storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01"), storetest.Secrets("a"), admission)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := toObject(windowNamespace, storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.direct.Create(ctx, held); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Create(ctx, storetest.Window("c", "default/two", "aa:aa:aa:aa:aa:03"), storetest.Secrets("c"), admission); !errors.Is(err, httpsboot.ErrStoreHeld) {
+			t.Fatalf("a create that gives way: %v", err)
+		}
+		if err := store.DropSecrets(ctx, opened.Key, opened.BootSHA256, httpsboot.SecretConfig); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Delete(ctx, opened.Key, opened.BootSHA256); err != nil {
+			t.Fatal(err)
+		}
+		var kept bootv1.BootWindowList
+		if err := c.admin.List(ctx, &kept, client.InNamespace(windowNamespace)); err != nil {
+			t.Fatal(err)
+		}
+		for _, object := range kept.Items {
+			if object.Name == opened.Key || object.Name == storetest.Key("c") {
+				t.Fatalf("window %s is still kept", object.Name)
+			}
+		}
+		if secret := c.secretOf(t, windowNamespace, opened.Key); secret != nil {
+			t.Fatal("a deleted window's Secret is still kept")
+		}
+	})
+}
+
+var (
+	bootAddress   = netip.MustParseAddr("192.0.2.152")
+	serverSource  = netip.MustParseAddr("192.0.2.22")
+	workerSource  = netip.MustParseAddr("198.51.100.9")
+	evidenceToken = strings.Repeat("t", 40)
+	loaderBytes   = []byte("synthetic loader bytes")
+	capabilityURL = regexp.MustCompile(`/boot/v1/w/([0-9a-f]{64})/vmlinuz`)
+)
+
+func sum(data []byte) string { digest := sha256.Sum256(data); return hex.EncodeToString(digest[:]) }
+
+// endpoint is one endpoint process: its handlers over its own store.
+type endpoint struct {
+	boot, evidence http.Handler
+}
+
+// ask sends one request to the process: to its evidence listener as the
+// worker, or to its boot listener.
+func (e endpoint) ask(evidence bool, method, target string, from netip.Addr, body []byte) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, target, bytes.NewReader(body))
+	request.RemoteAddr = from.String() + ":40000"
+	handler := e.boot
+	if evidence {
+		handler = e.evidence
+		request.Header.Set("Authorization", "Bearer "+evidenceToken)
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func newEndpoint(t *testing.T, store httpsboot.WindowStore, root []byte, installerDir, installerDigest string) endpoint {
+	t.Helper()
+	installer, err := httpsboot.LoadInstaller(installerDir, installerDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(installer.Close)
+	server, err := httpsboot.NewServer(loaderBytes, "sha256:"+sum(loaderBytes), time.Now, nil, httpsboot.WithInstalls(httpsboot.InstallOptions{
+		BootAddress: bootAddress, RootPEM: root, Installer: installer, MaxWindows: httpsboot.DefaultMaxWindows, Store: store}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := server.EvidenceHandler([]byte(evidenceToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return endpoint{boot: server.BootHandler(), evidence: evidence}
+}
+
+// installOverTwoProcesses runs one install through the endpoint's handlers,
+// alternating between two processes that share the windows: every request is
+// answered by the process that did not answer the one before it.
+func installOverTwoProcesses(t *testing.T, c *cluster, namespace string, stores []*Store) {
+	ctx := context.Background()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "synthetic install root"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+
+	kernel, initrd := []byte("synthetic installer kernel"), []byte("synthetic installer initrd")
+	dir := t.TempDir()
+	sums := sum(kernel) + "  " + httpsboot.InstallerKernelFile + "\n" + sum(initrd) + "  " + httpsboot.InstallerInitrdFile + "\n"
+	for name, data := range map[string][]byte{httpsboot.InstallerKernelFile: kernel, httpsboot.InstallerInitrdFile: initrd, httpsboot.InstallerSumsFile: []byte(sums)} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installerDigest := "sha256:" + sum([]byte(sums))
+	endpoints := []endpoint{newEndpoint(t, stores[0], root, dir, installerDigest), newEndpoint(t, stores[1], root, dir, installerDigest)}
+
+	const operation = "deviceinstallation.server-example-install-abcde.7"
+	const mac = "02:00:00:00:00:01"
+	windowKey := httpsboot.WindowKey(operation)
+	token := sum([]byte("token"))
+	osDigest := "sha256:" + strings.Repeat("d", 64)
+	now := time.Now()
+	request := httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{mac}, InstallerDigest: installerDigest, RequireDiskBoot: true,
+		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(time.Hour),
+		Config: httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: windowKey, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
+			TargetDisk: httpsboot.TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: httpsboot.DefaultMinDiskBytes},
+			Image:      httpsboot.ImageConfig{URL: "https://images.example.com/os/example.raw", Digest: osDigest},
+			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(bootAddress, windowKey), Token: token}, TrustPEM: string(root)}}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// turn is the process that answers the next request. Before it does, it
+	// must have seen what the other one last wrote: a process answers from
+	// its cache, and a request that arrives ahead of the watch is answered
+	// from the older state. The endpoint's callers retry; the test waits.
+	turn := 0
+	next := func() endpoint {
+		t.Helper()
+		turn++
+		at := stores[turn%2]
+		current := c.object(t, namespace, windowKey)
+		eventually(t, "the next process to see the window's last write", func() bool {
+			seen, err := at.Get(ctx, windowKey)
+			return err == nil && seen.Revision == current.ResourceVersion
+		})
+		secret := c.secretOf(t, namespace, windowKey)
+		eventually(t, "the next process to see the Secret's last write", func() bool {
+			var seen corev1.Secret
+			err := at.cache.Get(ctx, client.ObjectKey{Namespace: namespace, Name: SecretNamePrefix + windowKey}, &seen)
+			if secret == nil {
+				return apierrors.IsNotFound(err)
+			}
+			return err == nil && seen.ResourceVersion == secret.ResourceVersion
+		})
+		return endpoints[turn%2]
+	}
+	expect := func(what string, got *httptest.ResponseRecorder, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		if got.Code != code {
+			t.Fatalf("%s was answered %d %s, want %d", what, got.Code, got.Body, code)
+		}
+		return got
+	}
+
+	first := endpoints[0]
+	opened, err := httpsboot.DecodeOpenedWindow(expect("the open", first.ask(true, http.MethodPut, httpsboot.EvidenceWindowPath(windowKey), workerSource, body), http.StatusOK).Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.ReportPhase != httpsboot.ReportPhasePending {
+		t.Fatalf("the opened window's report phase is %q", opened.ReportPhase)
+	}
+	// The other process answers the repeat of the open with the same window.
+	e := next()
+	again, err := httpsboot.DecodeOpenedWindow(expect("the repeat of the open", e.ask(true, http.MethodPut, httpsboot.EvidenceWindowPath(windowKey), workerSource, body), http.StatusOK).Body)
+	if err != nil || again.BootSecret != opened.BootSecret || again.BootSecretSHA256 != opened.BootSecretSHA256 {
+		t.Fatalf("the other process answered the repeat with another window: %v", err)
+	}
+
+	e = next()
+	if got := expect("the loader", e.ask(false, http.MethodGet, httpsboot.BootSecretPath(opened.BootSecret), serverSource, nil), http.StatusOK); !bytes.Equal(got.Body.Bytes(), loaderBytes) {
+		t.Fatal("the loader's bytes")
+	}
+	e = next()
+	script := expect("the next script", e.ask(false, http.MethodGet, httpsboot.NextPath(mac), serverSource, nil), http.StatusOK)
+	match := capabilityURL.FindStringSubmatch(script.Body.String())
+	if match == nil {
+		t.Fatalf("the next script names no capability: %q", script.Body)
+	}
+	capability := match[1]
+	e = next()
+	if got := expect("the kernel", e.ask(false, http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowKernel), serverSource, nil), http.StatusOK); !bytes.Equal(got.Body.Bytes(), kernel) {
+		t.Fatal("the kernel's bytes")
+	}
+	e = next()
+	if got := expect("the initrd", e.ask(false, http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowInitrd), serverSource, nil), http.StatusOK); !bytes.Equal(got.Body.Bytes(), initrd) {
+		t.Fatal("the initrd's bytes")
+	}
+	e = next()
+	config := expect("the config", e.ask(false, http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), serverSource, nil), http.StatusOK)
+	if !bytes.Contains(config.Body.Bytes(), []byte(token)) {
+		t.Fatal("the served config does not carry the report token")
+	}
+	// The config is single use across processes.
+	e = next()
+	expect("the config asked for again", e.ask(false, http.MethodGet, httpsboot.WindowPath(capability, httpsboot.WindowConfig), serverSource, nil), http.StatusGone)
+	if secret := c.secretOf(t, namespace, windowKey); secret == nil || secret.Data["config"] != nil || secret.Data["capability"] == nil {
+		t.Fatal("a served config is still kept, or the capability is not")
+	}
+
+	for _, state := range []string{`{"state":"started"}`, `{"state":"written"}`} {
+		e = next()
+		expect("the installer status "+state, e.ask(false, http.MethodPost, httpsboot.WindowPath(capability, httpsboot.WindowStatusFile), serverSource, []byte(state)), http.StatusNoContent)
+	}
+	report, err := json.Marshal(httpsboot.InstallReport{Token: token, SystemUUID: request.Config.SystemUUID, RootDiskSerial: request.Config.TargetDisk.Serial, ImageDigest: osDigest,
+		BootMode: httpsboot.BootModeUEFI, BootID: "0b5a6c1e-2f3d-4e5f-8a9b-0c1d2e3f4a5b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = next()
+	expect("a report before the disk boot", e.ask(false, http.MethodPost, httpsboot.ReportPath(windowKey), serverSource, report), http.StatusTooEarly)
+
+	// The disk boot is confirmed and the window closed with the instance of
+	// the process that answers: the endpoint still compares it.
+	owner := func(e endpoint) []byte {
+		t.Helper()
+		status, err := httpsboot.DecodeWindowStatus(expect("the status", e.ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(windowKey), workerSource, nil), http.StatusOK).Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(httpsboot.DiskBootConfirmation{Instance: status.Instance, Operation: status.Operation, Fence: status.Fence, BootSecretSHA256: status.BootSecretSHA256})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	e = next()
+	expect("the disk boot confirmation", e.ask(true, http.MethodPost, httpsboot.EvidenceWindowPath(windowKey)+httpsboot.EvidenceDiskBootSuffix, workerSource, owner(e)), http.StatusNoContent)
+	e = next()
+	expect("the report", e.ask(false, http.MethodPost, httpsboot.ReportPath(windowKey), serverSource, report), http.StatusOK)
+	e = next()
+	expect("the close", e.ask(true, http.MethodPost, httpsboot.EvidenceWindowPath(windowKey)+"/close-owned", workerSource, owner(e)), http.StatusNoContent)
+
+	object := c.object(t, namespace, windowKey)
+	status := object.Status
+	if status.Source != serverSource.String() || status.Served != (bootv1.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || !status.ConfigTaken ||
+		status.Installer == nil || *status.Installer != (bootv1.InstallerStatus{State: bootv1.InstallerWritten}) || status.ReportPhase != bootv1.ReportPhaseDiskBootObserved ||
+		status.Report == nil || status.Report.RootDiskSerial != request.Config.TargetDisk.Serial || status.Report.From != serverSource.String() ||
+		status.Duplicates != 0 || status.Rejected != 0 || !status.Closed || status.ClosedAt == nil || status.BurnIn != nil {
+		t.Fatalf("the window after the install: %+v", status)
+	}
+	if object.Spec.ImageDigest != installerDigest || object.Spec.Purpose != bootv1.PurposeInstall || !object.Spec.RequireDiskBoot {
+		t.Fatalf("the window's spec: %+v", object.Spec)
+	}
+	if secret := c.secretOf(t, namespace, windowKey); secret != nil {
+		t.Fatal("a closed window keeps a Secret")
+	}
+	// Both processes read the closed window, and neither serves it.
+	for range 2 {
+		e = next()
+		closed, err := httpsboot.DecodeWindowStatus(expect("the status of the closed window", e.ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(windowKey), workerSource, nil), http.StatusOK).Body)
+		if err != nil || !closed.Closed || closed.FetchOpen || closed.ReportOpen || closed.Report == nil || closed.Installer.State != httpsboot.InstallerWritten {
+			t.Fatalf("the closed window reads as %+v %v", closed, err)
+		}
+		expect("the loader of a closed window", e.ask(false, http.MethodGet, httpsboot.BootSecretPath(opened.BootSecret), serverSource, nil), http.StatusNotFound)
+	}
+}

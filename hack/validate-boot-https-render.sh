@@ -44,8 +44,9 @@ print("PASS boot endpoint render: one unprivileged endpoint process, told its ad
 '
 
 # The window store (config/components/boot-windows) is opt in. Rendered with
-# the endpoint, it adds the BootWindow kind, the endpoint's identity and
-# namespaced access, and the writer policy, and leaves the Deployment as it is.
+# the endpoint, it adds the BootWindow kind, the endpoint's identity, its
+# access to the window namespace, and the writer policy, and leaves the
+# Deployment as it is.
 # Kustomize takes no absolute path, so the overlay is a sibling of the root.
 overlay=$(mktemp -d config/.boot-windows-render.XXXXXX)
 trap 'rm -rf "$overlay"' EXIT
@@ -62,17 +63,18 @@ import yaml
 docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 by = {(d["kind"], d["metadata"].get("namespace", ""), d["metadata"]["name"]): d for d in docs}
 namespace, name, username = "fleet-boot-https", "fleet-boot-https", "system:serviceaccount:fleet-boot-https:fleet-boot-https"
+windows = "fleet-boot-windows"
 assert sorted(by) == sorted([
     ("CustomResourceDefinition", "", "bootwindows.boot.fleet.datumapis.com"),
     ("Deployment", namespace, name),
-    ("Role", namespace, "fleet-boot-https-windows"),
-    ("RoleBinding", namespace, "fleet-boot-https-windows"),
+    ("Role", windows, "fleet-boot-https-windows"),
+    ("RoleBinding", windows, "fleet-boot-https-windows"),
     ("ServiceAccount", namespace, name),
     ("ValidatingAdmissionPolicy", "", "fleet-boot-window-writer"),
     ("ValidatingAdmissionPolicyBinding", "", "fleet-boot-window-writer"),
 ]), "the window store adds the kind, the identity, its access and the writer policy, and nothing else: %s" % sorted(by)
 endpoint = list(yaml.safe_load_all(open(sys.argv[1])))
-assert [by[("Deployment", namespace, name)]] == [d for d in endpoint if d], "the window store does not change the endpoint Deployment: nothing uses the kind yet"
+assert [by[("Deployment", namespace, name)]] == [d for d in endpoint if d], "the window store does not change the endpoint Deployment: the endpoint does not use the store yet"
 crd = by[("CustomResourceDefinition", "", "bootwindows.boot.fleet.datumapis.com")]["spec"]
 assert crd["scope"] == "Namespaced" and crd["names"]["kind"] == "BootWindow" and [v["name"] for v in crd["versions"]] == ["v1alpha1"], crd["names"]
 version = crd["versions"][0]
@@ -80,18 +82,22 @@ assert version["subresources"] == {"status": {}}, "status is a subresource"
 spec = version["schema"]["openAPIV3Schema"]["properties"]["spec"]
 assert {"rule": "self == oldSelf", "message": "a window\x27s spec never changes"} in spec["x-kubernetes-validations"], "spec is immutable"
 assert not [p for p in spec["properties"] if "uid" in p.lower()], "no spec field holds an object UID"
-rules = by[("Role", namespace, "fleet-boot-https-windows")]["rules"]
+assert windows != namespace, "the windows and their Secrets live apart from the endpoint\x27s serving certificate and tokens"
+rules = by[("Role", windows, "fleet-boot-https-windows")]["rules"]
 assert rules == [
-    {"apiGroups": ["boot.fleet.datumapis.com"], "resources": ["bootwindows"], "verbs": ["get", "list", "watch", "create", "update", "patch", "delete"]},
-    {"apiGroups": ["boot.fleet.datumapis.com"], "resources": ["bootwindows/status"], "verbs": ["update", "patch"]},
-], "the endpoint reaches its windows and their status, in its namespace only, and no Secret: %s" % rules
-binding = by[("RoleBinding", namespace, "fleet-boot-https-windows")]
+    {"apiGroups": ["boot.fleet.datumapis.com"], "resources": ["bootwindows"], "verbs": ["get", "list", "watch", "create", "delete"]},
+    {"apiGroups": ["boot.fleet.datumapis.com"], "resources": ["bootwindows/status"], "verbs": ["update"]},
+    {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "list", "watch", "create", "update", "delete"]},
+], "the endpoint reaches its windows, their status and their Secrets, in the window namespace only: %s" % rules
+assert [(d["kind"], d["metadata"].get("namespace", "")) for d in docs if d["kind"] in ("Role", "RoleBinding")] == [("Role", windows), ("RoleBinding", windows)], "the endpoint holds no access in its own namespace, so it reaches no Secret there"
+binding = by[("RoleBinding", windows, "fleet-boot-https-windows")]
 assert binding["roleRef"] == {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "fleet-boot-https-windows"}, binding["roleRef"]
 assert binding["subjects"] == [{"kind": "ServiceAccount", "name": name, "namespace": namespace}], binding["subjects"]
+assert not [d for d in docs if d["kind"] == "Namespace"], "the environment creates the namespaces"
 assert not [d for d in docs if d["kind"] in ("ClusterRole", "ClusterRoleBinding")], "the endpoint holds no cluster-wide access"
 policy = by[("ValidatingAdmissionPolicy", "", "fleet-boot-window-writer")]["spec"]
 assert policy["failurePolicy"] == "Fail" and policy["matchConstraints"]["resourceRules"] == [{"apiGroups": ["boot.fleet.datumapis.com"], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE"], "resources": ["bootwindows", "bootwindows/status"]}], policy["matchConstraints"]
 assert [v["expression"] for v in policy["validations"]] == ["request.userInfo.username == \x27%s\x27" % username], "the policy names the endpoint by username"
 assert by[("ValidatingAdmissionPolicyBinding", "", "fleet-boot-window-writer")]["spec"] == {"policyName": "fleet-boot-window-writer", "validationActions": ["Deny"]}
-print("PASS boot window store render: the kind, the endpoint identity with namespaced access, and the writer policy; the endpoint Deployment is unchanged")
+print("PASS boot window store render: the kind, the endpoint identity, its access to the window namespace alone, and the writer policy; the endpoint Deployment is unchanged")
 ' "$overlay/endpoint.yaml"

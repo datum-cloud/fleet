@@ -1,0 +1,296 @@
+package apistore
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	bootv1 "go.datum.net/fleet/internal/api/boot/v1alpha1"
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+// enum pairs the strings the endpoint's HTTP API uses for one set of values
+// with the kind's names for them.
+type enum[T ~string] struct {
+	what   string
+	toKind map[string]T
+	toWire map[T]string
+}
+
+func newEnum[T ~string](what string, pairs map[string]T) enum[T] {
+	e := enum[T]{what: what, toKind: pairs, toWire: map[T]string{}}
+	for wire, kind := range pairs {
+		e.toWire[kind] = wire
+	}
+	return e
+}
+
+func (e enum[T]) kind(wire string) (T, error) {
+	value, ok := e.toKind[wire]
+	if !ok {
+		return "", fmt.Errorf("apistore: %q is not a %s", wire, e.what)
+	}
+	return value, nil
+}
+
+func (e enum[T]) wire(kind T) (string, error) {
+	value, ok := e.toWire[kind]
+	if !ok {
+		return "", fmt.Errorf("apistore: %q is not a %s", kind, e.what)
+	}
+	return value, nil
+}
+
+// kindString and wireString are kind and wire over plain strings.
+func (e enum[T]) kindString(wire string) (string, error) {
+	value, err := e.kind(wire)
+	return string(value), err
+}
+
+func (e enum[T]) wireString(kind string) (string, error) { return e.wire(T(kind)) }
+
+var (
+	purposes = newEnum("window kind", map[string]bootv1.Purpose{
+		httpsboot.WindowKindInstall: bootv1.PurposeInstall,
+		httpsboot.WindowKindBurnIn:  bootv1.PurposeBurnIn,
+	})
+	installerStates = newEnum("installer state", map[string]bootv1.InstallerState{
+		httpsboot.InstallerStarted: bootv1.InstallerStarted,
+		httpsboot.InstallerWritten: bootv1.InstallerWritten,
+		httpsboot.InstallerFailed:  bootv1.InstallerFailed,
+	})
+	burnInStates = newEnum("burn-in state", map[string]bootv1.BurnInState{
+		httpsboot.InstallerStarted: bootv1.BurnInStarted,
+		httpsboot.BurnInRunning:    bootv1.BurnInRunning,
+		httpsboot.InstallerFailed:  bootv1.BurnInFailed,
+	})
+	burnInResults = newEnum("burn-in result", map[string]bootv1.BurnInResult{
+		httpsboot.BurnInPassed: bootv1.BurnInResultPassed,
+		httpsboot.BurnInFailed: bootv1.BurnInResultFailed,
+	})
+	reportPhases = newEnum("report phase", map[string]bootv1.ReportPhase{
+		httpsboot.ReportPhasePending:  bootv1.ReportPhaseAwaitingDiskBoot,
+		httpsboot.ReportPhaseDiskBoot: bootv1.ReportPhaseDiskBootObserved,
+	})
+)
+
+const digestPrefix = "sha256:"
+
+func kindTime(at time.Time) metav1.Time { return metav1.NewTime(at.UTC()) }
+
+func kindTimePointer(at *time.Time) *metav1.Time {
+	if at == nil {
+		return nil
+	}
+	converted := kindTime(*at)
+	return &converted
+}
+
+func wireTimePointer(at *metav1.Time) *time.Time {
+	if at == nil {
+		return nil
+	}
+	converted := at.Time.UTC()
+	return &converted
+}
+
+// toObject is the BootWindow that holds window, in namespace. The object's
+// resourceVersion is the window's revision. Its times hold whole seconds.
+func toObject(namespace string, window httpsboot.Window) (*bootv1.BootWindow, error) {
+	deviceNamespace, deviceName, ok := strings.Cut(window.Device, "/")
+	if !ok || deviceNamespace == "" || deviceName == "" {
+		return nil, errors.New("apistore: the window's device is not <namespace>/<name>")
+	}
+	purpose, err := purposes.kind(window.Kind)
+	if err != nil {
+		return nil, err
+	}
+	status, err := toStatus(window)
+	if err != nil {
+		return nil, err
+	}
+	return &bootv1.BootWindow{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: window.Key, ResourceVersion: window.Revision},
+		Spec: bootv1.BootWindowSpec{
+			Purpose:           purpose,
+			DeviceRef:         bootv1.DeviceReference{APIGroup: bootv1.DeviceAPIGroup, Kind: bootv1.DeviceKind, Namespace: deviceNamespace, Name: deviceName},
+			Operation:         window.Operation,
+			Fence:             window.Fence,
+			MACs:              slices.Clone(window.MACs),
+			ImageDigest:       window.ImageDigest,
+			OpenedAt:          kindTime(window.Opened),
+			FetchExpires:      kindTime(window.FetchExpires),
+			ReportExpires:     kindTime(window.ReportExpires),
+			RequireDiskBoot:   window.ReportPhase != "",
+			RequestDigest:     digestPrefix + hex.EncodeToString(window.Request[:]),
+			BootSecretSHA256:  window.BootSHA256,
+			CapabilitySHA256:  window.CapabilitySHA256,
+			ReportTokenSHA256: window.TokenSHA256,
+		},
+		Status: status,
+	}, nil
+}
+
+// toStatus is the status that holds what changed in window since its open.
+// A part nothing was recorded in is left out, never written as zero values:
+// the installer before its first status, and the burn-in before anything
+// reached it. The rejected counter stops at the kind's limit and the
+// duplicate counter at the largest value its field holds, so a counter never
+// fails the write that carries it.
+func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
+	status := bootv1.BootWindowStatus{
+		Served:      bootv1.Served(window.Served),
+		ConfigTaken: window.ConfigTaken,
+		Duplicates:  int32(min(max(window.Duplicates, 0), math.MaxInt32)),
+		Rejected:    int32(min(max(window.Rejected, 0), bootv1.MaxRejectedReports)),
+		Closed:      window.Closed,
+	}
+	if window.Source.IsValid() {
+		status.Source = window.Source.String()
+	}
+	if window.Closed {
+		status.ClosedAt = kindTimePointer(&window.ClosedAt)
+	}
+	if window.ReportPhase != "" {
+		phase, err := reportPhases.kind(window.ReportPhase)
+		if err != nil {
+			return bootv1.BootWindowStatus{}, err
+		}
+		status.ReportPhase = phase
+	}
+	if window.Installer != (httpsboot.InstallerStatus{}) {
+		state, err := installerStates.kind(window.Installer.State)
+		if err != nil {
+			return bootv1.BootWindowStatus{}, err
+		}
+		status.Installer = &bootv1.InstallerStatus{State: state, Code: window.Installer.Code, Bootstrap: window.Installer.Bootstrap}
+	}
+	if report := window.Report; report != nil {
+		status.Report = &bootv1.AcceptedReport{SystemUUID: report.SystemUUID, RootDiskSerial: report.RootDiskSerial, ImageDigest: report.ImageDigest,
+			BootMode: report.BootMode, BootID: report.BootID, ReceivedAt: kindTime(report.ReceivedAt), From: report.From}
+	}
+	if burnIn := window.BurnIn; burnIn != nil && !reflect.DeepEqual(*burnIn, httpsboot.BurnInStatus{}) {
+		converted := &bootv1.BurnInStatus{Code: burnIn.Code, RunStartedAt: kindTimePointer(burnIn.RunStartedAt), LastStatusAt: kindTimePointer(burnIn.LastStatusAt),
+			ReportReceivedAt: kindTimePointer(burnIn.ReportReceivedAt), From: burnIn.From}
+		if burnIn.State != "" {
+			state, err := burnInStates.kind(burnIn.State)
+			if err != nil {
+				return bootv1.BootWindowStatus{}, err
+			}
+			converted.State = state
+		}
+		if verdict := burnIn.Report; verdict != nil {
+			result, err := burnInResults.kind(verdict.Result)
+			if err != nil {
+				return bootv1.BootWindowStatus{}, err
+			}
+			converted.Report = &bootv1.BurnInVerdict{Result: result, Code: verdict.Code, SystemUUID: verdict.SystemUUID,
+				CPUs: int32(min(max(verdict.CPUs, 0), math.MaxInt32)), TestedBytes: verdict.TestedBytes, Passes: verdict.Passes}
+		}
+		status.BurnIn = converted
+	}
+	return status, nil
+}
+
+// settled reports whether a status records anything a reader could not tell
+// from the spec alone. Awaiting the disk boot is what a window that requires
+// one reads as without a status, so it alone settles nothing.
+func settled(status bootv1.BootWindowStatus) bool {
+	if status.ReportPhase == bootv1.ReportPhaseAwaitingDiskBoot {
+		status.ReportPhase = ""
+	}
+	return !reflect.DeepEqual(status, bootv1.BootWindowStatus{})
+}
+
+// fromObject is the window a BootWindow holds. A window that requires a disk
+// boot and records no phase is awaiting it, never free to report, and a
+// burn-in window always has a burn-in status, empty until something reached
+// it.
+func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
+	spec, status := object.Spec, object.Status
+	kind, err := purposes.wire(spec.Purpose)
+	if err != nil {
+		return httpsboot.Window{}, err
+	}
+	window := httpsboot.Window{
+		Revision:         object.ResourceVersion,
+		Key:              object.Name,
+		Device:           spec.DeviceRef.Namespace + "/" + spec.DeviceRef.Name,
+		Operation:        spec.Operation,
+		Fence:            spec.Fence,
+		Kind:             kind,
+		MACs:             slices.Clone(spec.MACs),
+		ImageDigest:      spec.ImageDigest,
+		Opened:           spec.OpenedAt.Time.UTC(),
+		FetchExpires:     spec.FetchExpires.Time.UTC(),
+		ReportExpires:    spec.ReportExpires.Time.UTC(),
+		BootSHA256:       spec.BootSecretSHA256,
+		CapabilitySHA256: spec.CapabilitySHA256,
+		TokenSHA256:      spec.ReportTokenSHA256,
+		ConfigTaken:      status.ConfigTaken,
+		Closed:           status.Closed,
+		Served:           httpsboot.Served(status.Served),
+		Duplicates:       int(status.Duplicates),
+		Rejected:         int(status.Rejected),
+	}
+	digest, ok := strings.CutPrefix(spec.RequestDigest, digestPrefix)
+	if n, err := hex.Decode(window.Request[:], []byte(digest)); !ok || err != nil || n != len(window.Request) {
+		return httpsboot.Window{}, errors.New("apistore: the window's request digest is not sha256:<hex>")
+	}
+	if status.Source != "" {
+		if window.Source, err = netip.ParseAddr(status.Source); err != nil {
+			return httpsboot.Window{}, errors.New("apistore: the window's source is not an address")
+		}
+	}
+	if status.ClosedAt != nil {
+		window.ClosedAt = status.ClosedAt.Time.UTC()
+	}
+	switch {
+	case status.ReportPhase != "":
+		if window.ReportPhase, err = reportPhases.wire(status.ReportPhase); err != nil {
+			return httpsboot.Window{}, err
+		}
+	case spec.RequireDiskBoot:
+		window.ReportPhase = httpsboot.ReportPhasePending
+	}
+	if installer := status.Installer; installer != nil {
+		state, err := installerStates.wire(installer.State)
+		if err != nil {
+			return httpsboot.Window{}, err
+		}
+		window.Installer = httpsboot.InstallerStatus{State: state, Code: installer.Code, Bootstrap: installer.Bootstrap}
+	}
+	if report := status.Report; report != nil {
+		window.Report = &httpsboot.ReceivedReport{SystemUUID: report.SystemUUID, RootDiskSerial: report.RootDiskSerial, ImageDigest: report.ImageDigest,
+			BootMode: report.BootMode, BootID: report.BootID, ReceivedAt: report.ReceivedAt.Time.UTC(), From: report.From}
+	}
+	if spec.Purpose == bootv1.PurposeBurnIn {
+		window.BurnIn = &httpsboot.BurnInStatus{}
+	}
+	if burnIn := status.BurnIn; burnIn != nil {
+		converted := &httpsboot.BurnInStatus{Code: burnIn.Code, RunStartedAt: wireTimePointer(burnIn.RunStartedAt), LastStatusAt: wireTimePointer(burnIn.LastStatusAt),
+			ReportReceivedAt: wireTimePointer(burnIn.ReportReceivedAt), From: burnIn.From}
+		if burnIn.State != "" {
+			if converted.State, err = burnInStates.wire(burnIn.State); err != nil {
+				return httpsboot.Window{}, err
+			}
+		}
+		if verdict := burnIn.Report; verdict != nil {
+			result, err := burnInResults.wire(verdict.Result)
+			if err != nil {
+				return httpsboot.Window{}, err
+			}
+			converted.Report = &httpsboot.BurnInVerdict{Result: result, Code: verdict.Code, SystemUUID: verdict.SystemUUID, CPUs: int(verdict.CPUs), TestedBytes: verdict.TestedBytes, Passes: verdict.Passes}
+		}
+		window.BurnIn = converted
+	}
+	return window, nil
+}

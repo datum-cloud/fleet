@@ -1,7 +1,8 @@
 # One window of the HTTPS boot endpoint (#506). The endpoint is the only
 # writer. Spec is written once, at open, and status holds what changes
 # afterwards. The kind holds no secret: only the SHA-256 of the window's
-# boot secret, capability and report token.
+# boot secret, capability and report token. Their plaintext is in a Secret
+# beside the window.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -90,7 +91,13 @@ spec:
               message: a served file stays served
             - {rule: '!has(oldSelf.configTaken) || !oldSelf.configTaken || (has(self.configTaken) && self.configTaken)', message: a config that was taken stays taken}
             - {rule: '!has(oldSelf.installer) || has(self.installer)', message: an installer status is never removed}
+            # Started is the only installer state that is followed by another.
+            - {rule: "!has(oldSelf.installer) || !has(self.installer) || oldSelf.installer.state == 'Started' || self.installer == oldSelf.installer", message: a written or failed installer status is final}
             - {rule: '!has(oldSelf.burnIn) || has(self.burnIn)', message: a burn-in status is never removed}
+            # Started, then Running, then Failed. Failed is final with its code.
+            - {rule: "!has(oldSelf.burnIn) || !has(oldSelf.burnIn.state) || !has(self.burnIn) || (has(self.burnIn.state) && (oldSelf.burnIn.state == 'Started' || self.burnIn.state == 'Failed' || (oldSelf.burnIn.state == 'Running' && self.burnIn.state == 'Running')))", message: a burn-in state never goes backwards}
+            - {rule: "!has(oldSelf.burnIn) || !has(oldSelf.burnIn.state) || oldSelf.burnIn.state != 'Failed' || !has(self.burnIn) || (has(self.burnIn.code) ? self.burnIn.code : '') == (has(oldSelf.burnIn.code) ? oldSelf.burnIn.code : '')", message: a failed burn-in keeps its code}
+            - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.runStartedAt) || !has(self.burnIn) || (has(self.burnIn.runStartedAt) && self.burnIn.runStartedAt == oldSelf.burnIn.runStartedAt)', message: a burn-in run starts once}
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.report) || (has(self.burnIn) && has(self.burnIn.report) && self.burnIn.report == oldSelf.burnIn.report)', message: an accepted burn-in report never changes}
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.reportReceivedAt) || (has(self.burnIn) && has(self.burnIn.reportReceivedAt) && self.burnIn.reportReceivedAt == oldSelf.burnIn.reportReceivedAt)', message: a burn-in report's arrival time never changes}
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.from) || (has(self.burnIn) && has(self.burnIn.from) && self.burnIn.from == oldSelf.burnIn.from)', message: a burn-in report's source never changes}
@@ -122,7 +129,6 @@ spec:
                   state: {type: string, enum: [Started, Written, Failed]}
                   code: {type: string, pattern: '^[a-z-]{1,32}$'}
                   bootstrap: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
-                  lastStatusAt: {type: string, format: date-time}
               burnIn:
                 type: object
                 properties:

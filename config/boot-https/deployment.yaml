@@ -27,8 +27,11 @@
 # A stopping endpoint drains: it refuses new windows and serves the ones it
 # holds until they end, for at most 30 minutes. Whatever exposes it must
 # keep sending to the Pod while it terminates. kube-proxy does, because the
-# Pod stays ready and is the only one; a load balancer that follows ready
-# endpoints alone needs publishNotReadyAddresses on its Service.
+# Pod stays ready and is the only one. A load balancer that follows ready
+# endpoints alone needs publishNotReadyAddresses on its Service, and one that
+# attaches Pods by network endpoint group detaches the Pod about a minute
+# into its termination whatever the Service says, so the drain cannot work
+# there. See docs/operations/https-install.md#redeploying-the-endpoint.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
