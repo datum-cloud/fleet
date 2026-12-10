@@ -621,7 +621,7 @@ The smallest safe option was taken each time.
     so the OS on the disk may begin to boot before the power off. It needs
     no API change: the `Succeeded` or `Failed` message names the setting and
     its old and new value, and the evidence's step list is unchanged. That
-    takes up to 25 minutes 30 seconds at its bound, and the worker refuses
+    takes up to 26 minutes at its bound, and the worker refuses
     an install whose deadline does not leave it plus the 10-minute fetch
     minimum, so the 60-minute deadline stays.
 21. **Each image download failure has its own code.** The installer posts

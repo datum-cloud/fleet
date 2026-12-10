@@ -737,6 +737,63 @@ func TestHTTPSInstallFirmwareUndoObservesThePower(t *testing.T) {
 	}
 }
 
+// A worker resumed after the power on that applies the setting, whose
+// server a person then booted into firmware setup, forces nothing off:
+// neither the power off once the setting applies nor the failure's undo.
+func TestHTTPSInstallResumedFirmwareLeavesAPersonsSetupBootOn(t *testing.T) {
+	for name, test := range map[string]struct {
+		stop    func(r *installRun, fw *fakeFirmware, stop func())
+		setup   func(r *installRun, fw *fakeFirmware)
+		message string
+	}{
+		"the setting applied": {
+			stop:    func(_ *installRun, fw *fakeFirmware, stop func()) { fw.onApply = stop },
+			setup:   func(r *installRun, _ *fakeFirmware) { r.intoSetup() },
+			message: "the firmware applied the setting, and the server was not forced off after it; the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on",
+		},
+		"the setting never applies": {
+			stop: func(r *installRun, fw *fakeFirmware, stop func()) {
+				fw.reportAfter = 1000
+				fw.onSystem = func(_, _ map[string]any) {
+					if r.stepState(installFlow.firmware.applyOn) == site.StepDone {
+						stop()
+					}
+				}
+			},
+			setup: func(r *installRun, fw *fakeFirmware) {
+				r.bmc.set("Once", "BiosSetup", nil)
+				fw.post(r.bmc.diagBMC)
+			},
+			message: "the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, fw := newFirmwareRun(t)
+			r.worker.FirmwareApply = 300 * time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			var once sync.Once
+			r.bmc.mu.Lock()
+			test.stop(r, fw, func() { once.Do(cancel) })
+			r.bmc.mu.Unlock()
+			if _, err := r.runWith(ctx); err == nil {
+				t.Fatal("a stopped worker stored a result")
+			}
+			if r.stepState(installFlow.firmware.applyOn) != site.StepDone {
+				t.Fatal("the power on was not journaled done")
+			}
+			r.bmc.mu.Lock()
+			fw.onApply, fw.onSystem, fw.reportAfter = nil, nil, 2
+			test.setup(r, fw)
+			r.bmc.mu.Unlock()
+			result, _ := r.run(t)
+			_, resets := r.bootRequests()
+			if result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"On"}) || r.bmc.power() != "On" || !strings.Contains(result.Message, test.message) {
+				t.Fatalf("%+v after resets %v", result, resets)
+			}
+		})
+	}
+}
+
 // A worker stopped after it journaled the power on that applies the setting
 // and before it sent it leaves the server off. Its resumption cannot tell
 // whether the power on was sent and fails, sending nothing; the next

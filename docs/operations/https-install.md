@@ -81,7 +81,7 @@ boot over IPv4 on the boot NIC's MAC, the worker prepares the firmware:
 | `install-http-boot-enable` | Only when the setting is off and not already pending. One PATCH of that one attribute to the `@Redfish.Settings` object, with `If-Match` from the read and `@Redfish.SettingsApplyTime` `OnReset` when the BMC offers it. The answer is read back as pending or current |
 | `install-power-off` | Only when the server is on, as in [Preparing the server](#preparing-the-server): `GracefulShutdown` with its 2-minute wait, then `ForceOff` |
 | `install-firmware-power-on` | Reads the boot settings, and only while the server is off with no boot override and the settings the plan read, sends `Reset On`. No override is armed, so firmware runs a normal power-on self test |
-| `install-firmware-power-off` | At the first poll, every 5 seconds for up to 10 minutes, where nothing is pending for the setting and it reads enabled, the HTTP boot option is listed and the BMC no longer reports its boot certificates out of sync (`CertificateDataIncomplete`): `ForceOff`, read back for up to 30 seconds |
+| `install-firmware-power-off` | At the first poll, every 5 seconds for up to 10 minutes, where nothing is pending for the setting and it reads enabled, the HTTP boot option is listed and the BMC no longer reports its boot certificates out of sync (`CertificateDataIncomplete`): reads the boot override, and only while it is the one the plan read sends `ForceOff`, read back for up to 30 seconds |
 
 **Why a normal power on.** On one CX171-S4056, a boot into firmware setup
 consumed the one-time override and applied nothing: for 10 minutes the
@@ -158,8 +158,8 @@ apply the setting, and off again, before the install`. A failure message
 names the same changes. The step names stay in the journal; the evidence
 lists only the install's steps.
 
-The firmware steps take up to 17 minutes 35 seconds at their bound for a
-server that is off with the root enrolled, and 25 minutes 30 seconds for one
+The firmware steps take up to 18 minutes 5 seconds at their bound for a
+server that is off with the root enrolled, and 26 minutes for one
 that is on with no root, counting preparing the server. The worker refuses,
 before it sends anything, an operation whose deadline does not leave that
 and the 10 minutes of fetch window when it starts: at most about 36 of the
@@ -179,6 +179,18 @@ powers it on again only if the boot options and the BIOS still show it
 needs to. A resumed worker reads the boot settings again before its first
 power change, and stops, sending nothing, if they are not the ones the plan
 read, as when a person has booted the server into firmware setup.
+
+**A server a person booted into setup is never forced off.** The plan
+journals the boot override it read, and Fleet arms none during the
+preparation. Before every forced power off, the one after the setting
+applies and the failure's undo, the worker reads the override again and
+sends nothing if it is not the one the plan journaled: a person who armed a
+one-time `BiosSetup` boot, consumed or not, has changed it. That holds for a
+resumed worker that finds the power on already journaled, and for one that
+never stopped. The failure says the server reads on with a boot override
+Fleet did not arm and was left on. A person who enters setup with a key
+press changes no override, so the worker cannot tell and forces that server
+off as before.
 
 ### Preparing the server
 
@@ -383,8 +395,10 @@ it off. Only a passed deadline runs it.
 **The undo cannot tell who powered the server on.** Once the worker has
 powered the server off after the setting applied, a person may power it on
 again. If a later read or step then fails, the undo reads the server on and
-forces it off. The message says the server read on after the worker had
-powered it off and may have been powered on by a person.
+forces it off, unless the boot override is not the one the plan journaled,
+as a person's boot into firmware setup leaves it. The message says the
+server read on after the worker had powered it off and may have been powered
+on by a person.
 
 A resumed worker that finds the power on journaled but not shown sent counts
 it sent only while the server reads on with the boot settings the plan read.
