@@ -404,6 +404,38 @@ kustomize build config/overlays/management-plane >/dev/null
 kustomize build config/overlays/synthetic-staging >/dev/null
 ```
 
+## Unverified handoff
+
+The manager's `--physical-unverified-handoff` flag binds a physical server to
+a customer with no verified wipe before it, and admits that server's
+installations. It exists for a site that has no worker to wipe physical drives
+yet. It must never reach production.
+
+`hack/validate-unverified-handoff.sh` renders every Kustomize root under
+`config` and fails if a root turns the flag on, unless the root is on the
+list of lab roots in `hack/unverified-handoff-validator.go`. The production
+roots are `config/milo` and `config/overlays/management-plane`; neither may be
+listed. The list holds one root:
+
+| Lab root | Why it may turn the flag on |
+| --- | --- |
+| `config/overlays/physical-catalog-staging` | The non-production overlay that serves physical servers from a site with no physical wipe worker. It builds on `config/overlays/synthetic-staging`, which must never be promoted to production. |
+
+A new root is refused until it is added to that list with its reason. A file
+that names the flag outside a lab root also fails, because a deploying
+repository could include it in a production root. A listed root that no longer
+turns the flag on must be removed from the list. `hack/test-unverified-handoff.sh`
+proves each of these refusals.
+
+The check covers the roots in this repository. A deploying repository that
+adds the flag in its own overlay is outside it, so that repository must run
+the same check on what it renders for production.
+
+The flag only changes an allocation that records no wipe. When an allocation
+does name a wipe, custody reads that wipe before it admits or dispatches an
+installation, with the flag on or off; see
+[allocation HTTPS installations](../docs/operations/site-execution.md#routing-a-providers-physical-devices).
+
 ## Published artifacts
 
 `.github/workflows/publish.yml` publishes the multi-architecture manager image

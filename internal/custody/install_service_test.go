@@ -89,13 +89,13 @@ func TestServiceInstallation(t *testing.T) {
 		spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
 		spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
 		env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
-			target.CleanHandoff = &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}
 			target.HTTPSInstall, target.TargetDisks = spec.HTTPSInstall, spec.TargetDisks
 			var err error
 			target.Drives, err = cleaning.Manifest(target.CleaningPolicy.Spec, storage)
 			if err != nil {
 				t.Fatal(err)
 			}
+			target.CleanHandoff = env.handoffWipe(device, target, "prior-"+name, 1, nil)
 		})
 		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, uid(n)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n), ops.LabelDeviceUID: string(device.UID)}}, Spec: spec}
 		for scenario, change := range map[string]func(*inventory.ObservedStorage){
@@ -136,7 +136,7 @@ func TestServiceInstallation(t *testing.T) {
 				spec.HTTPSInstall.BootMACAddress = "02:00:00:00:ee:ee"
 			}
 			env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
-				target.CleanHandoff = &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}
+				target.CleanHandoff = env.handoffWipe(device, target, "prior-"+name, 1, nil)
 				target.HTTPSInstall = spec.HTTPSInstall
 				target.TargetDisks = spec.TargetDisks
 			})
@@ -191,12 +191,16 @@ func TestServiceInstallation(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		unverified bool
-		proof      *metal.CleanHandoff
+		proof      string
 		wantReason string
 	}{
-		{"no-handoff-refused", false, nil, ReasonTargetDisks},
-		{"no-handoff-admitted", true, nil, ""},
-		{"complete-proof-admitted", false, &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}, ""},
+		{"no-handoff-refused", false, "", ReasonTargetDisks},
+		{"no-handoff-admitted", true, "", ""},
+		{"complete-proof-admitted", false, "proven", ""},
+		// The setting admits an allocation with no proof. It never excuses
+		// a proof that names a wipe custody cannot find.
+		{"forged-proof-refused", false, "forged", ReasonTargetDisks},
+		{"forged-proof-refused-with-the-setting", true, "forged", ReasonTargetDisks},
 	} {
 		t.Run("allocation-https/unverified/"+tt.name, func(t *testing.T) {
 			env := e.sub(t)
@@ -207,7 +211,12 @@ func TestServiceInstallation(t *testing.T) {
 			spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
 			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
 			env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
-				target.CleanHandoff = tt.proof
+				switch tt.proof {
+				case "proven":
+					target.CleanHandoff = env.handoffWipe(device, target, "prior-"+name, 1, nil)
+				case "forged":
+					target.CleanHandoff = &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}
+				}
 				target.HTTPSInstall, target.TargetDisks = spec.HTTPSInstall, spec.TargetDisks
 			})
 			if err := env.coord.Claim(env.ctx, device.Name, device.UID, name); err != nil {

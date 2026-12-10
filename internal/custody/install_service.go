@@ -164,13 +164,12 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 	if matches != 1 {
 		return refuse(ReasonDeviceIdentityMismatch, "the Device does not name exactly one pinned boot interface")
 	}
-	proof := allocation.Spec.CleanHandoff
-	if (proof == nil && !admission.UnverifiedHandoff) || (proof != nil && (proof.Wipe == "" || proof.Fence < 1)) {
-		return refuse(ReasonTargetDisks, "the allocation does not identify a clean handoff")
-	}
 	current, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
 	if err != nil || !slices.Equal(current, allocation.Spec.Drives) {
 		return refuse(ReasonTargetDisks, "complete storage inventory does not match the allocation's cleaned drive manifest")
+	}
+	if refusal := checkCleanHandoff(ctx, admission, allocation); refusal != nil {
+		return refusal
 	}
 	return checkHTTPSInstallShape(admission)
 }
