@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest';
+import { FIXTURE_QUALIFICATION, fixtureOperations } from './operation-fixtures';
+import { durationWords, goDurationMs, operationRecord, operationView, recentOperations, runningFor } from './operations';
+
+const MIN = 60_000;
+
+describe('operationView: one reading for the row, the Server page and Operations', () => {
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  const qualification = runningFor(fixtureOperations(now), FIXTURE_QUALIFICATION.device)!;
+
+  it('reads a running qualification as its kind, phase and time since admission', () => {
+    const view = operationView(qualification, now);
+    expect(view).toMatchObject({ running: true, kindLabel: 'Qualifying', phaseLabel: 'Sent to the site', elapsed: '2 h 10 min', timing: 'normal' });
+    expect(view.line).toBe('Qualifying · Sent to the site · 2 h 10 min');
+  });
+
+  it('stays on time until Fleet\'s recorded deadline, then reads Needs action: no "taking longer" without a recorded expected duration', () => {
+    // The deadline is 4 h after admission: past the 3 h burn-in it is still on time, as Fleet expects no shorter run.
+    const late = operationView(qualification, now + 55 * MIN);
+    expect([late.timing, late.timingLabel, late.elapsed]).toEqual(['normal', undefined, '3 h 5 min']);
+    expect(qualification.expectedMs).toBeUndefined();
+    const overdue = operationView(qualification, now + 111 * MIN);
+    expect([overdue.timing, overdue.timingLabel]).toEqual(['overdue', 'Needs action']);
+    expect(overdue.timingHint).toMatch(/deadline Fleet set/);
+  });
+
+  it('goes from on time to Needs action at the deadline for every kind', () => {
+    const wipe = fixtureOperations(now).find((record) => record.kind === 'DeviceWipe')!;
+    expect(wipe.expectedMs).toBeUndefined();
+    expect(operationView(wipe, now).timing).toBe('overdue');
+    expect(operationView(wipe, now - 13 * MIN).timing).toBe('normal');
+  });
+
+  it('counts an ended operation to its end and never flags it', () => {
+    const power = fixtureOperations(now).find((record) => record.kind === 'DevicePowerOperation')!;
+    const view = operationView(power, now);
+    expect([view.running, view.kindLabel, view.phaseLabel, view.elapsed, view.timing]).toEqual([false, 'Power', 'Succeeded', '2 min', 'normal']);
+    expect(power.requestId).toBe('r-0000a001');
+  });
+
+  it('lists running operations and those that ended in the last day, newest first', () => {
+    const all = fixtureOperations(now);
+    const recent = recentOperations(all, now);
+    expect(recent.filter((record) => !record.finishedAt).length).toBe(all.filter((record) => !['Succeeded', 'Failed', 'Cancelled'].includes(record.phase ?? '')).length);
+    expect(recent.every((record) => !record.finishedAt || Date.parse(record.finishedAt) >= now - 24 * 60 * MIN)).toBe(true);
+    const starts = recent.map((record) => Date.parse(record.admittedAt ?? record.createdAt ?? '0'));
+    expect(starts).toEqual([...starts].sort((a, b) => b - a));
+  });
+});
+
+describe('reading the records', () => {
+  it('parses Go durations as metav1.Duration writes them, and nothing else', () => {
+    expect([goDurationMs('3h0m0s'), goDurationMs('45m'), goDurationMs('90s'), goDurationMs('1h30m'), goDurationMs('soon'), goDurationMs(undefined)]).toEqual([3 * 3_600_000, 45 * MIN, 90_000, 90 * MIN, undefined, undefined]);
+  });
+
+  it('takes the bulk request ID from the reason, and invents no expected duration', () => {
+    const record = operationRecord('DevicePowerOperation', { metadata: { name: 'p' }, spec: { deviceRef: { name: 'd' }, authority: { serviceRequest: { reason: 'PDU swap (request r-1234abcd)' } }, action: 'On' } });
+    expect([record.requestId, record.expectedMs]).toEqual(['r-1234abcd', undefined]);
+  });
+
+  it('words elapsed time in whole units', () => {
+    expect([durationWords(45_000), durationWords(12 * MIN), durationWords(130 * MIN), durationWords(120 * MIN)]).toEqual(['45 s', '12 min', '2 h 10 min', '2 h']);
+  });
+});

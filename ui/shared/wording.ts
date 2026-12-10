@@ -932,3 +932,52 @@ export const BULK_WORDS = {
     checking: 'Checking permission…',
   },
 } as const;
+
+/** Long-running operations (proposal slice P4): the row, the Server page and Servers › Operations read these. */
+export const OPERATIONS_WORDS = {
+  tab: 'Operations',
+  kinds: {
+    DevicePowerOperation: { running: 'Power', ended: 'Power' },
+    DeviceCommissioning: { running: 'Qualifying', ended: 'Qualification' },
+    DeviceWipe: { running: 'Wiping', ended: 'Wipe' },
+    DeviceInstallation: { running: 'Installing', ended: 'Install' },
+  },
+  kindFilter: {
+    DevicePowerOperation: 'Power',
+    DeviceCommissioning: 'Qualification',
+    DeviceWipe: 'Wipe',
+    DeviceInstallation: 'Install',
+  },
+  phases: {
+    Pending: 'Waiting to start',
+    Admitted: 'Admitted',
+    Dispatched: 'Sent to the site',
+    Verifying: 'Verifying',
+    Succeeded: 'Succeeded',
+    Failed: 'Failed',
+    Cancelled: 'Cancelled',
+    unknown: 'Phase not reported',
+  },
+  timing: {
+    slow: 'Taking longer than expected',
+    slowHint: (expected: string) => `Past its expected ${expected}.`,
+    overdue: 'Needs action',
+    overdueHint: (deadline: string) => `Past the deadline Fleet set when it admitted the operation (${deadline}). Fleet fails it shortly after; check the site.`,
+  },
+  columns: { server: 'Server', operation: 'Operation', started: 'Started', deadline: 'Deadline', request: 'Request', outcome: 'Outcome' },
+  filters: { kind: 'Kind', facility: 'Facility', request: 'Request', all: 'All' },
+  none: 'No operations running or ended in the last 24 hours.',
+  noneMatch: 'No operations match these filters.',
+  unreadable: (kinds: string) => `These could not be read, so they are not listed: ${kinds}.`,
+  blank: '—',
+  unknown: 'Not known: custody could not be read',
+  running: (count: number) => `${count.toLocaleString('en-US')} running`,
+  ended: (count: number) => `${count.toLocaleString('en-US')} ended in the last 24 h`,
+  bulk: {
+    title: 'Bulk requests',
+    line: (action: string, done: number, total: number, running: boolean) => `${action} · ${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} sent${running ? '' : ' · finished'}`,
+    open: 'Open results in All servers',
+    filter: 'Show its operations',
+    hint: 'A bulk request runs in this tab and is one group here; its power operations carry its request ID.',
+  },
+} as const;

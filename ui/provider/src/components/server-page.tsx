@@ -32,6 +32,9 @@ import { SmallTable, type RecordTab } from './inventory-record-layout';
 import type { DetailHelpers, DetailView } from './inventory-record-detail';
 import { FactRows, Future, healthTone, Panel, Pill, stageTone, type FactRow } from './fleet-ui';
 import { useDeviceCapacity } from '../lib/device-capacity';
+import { useDeviceOperation } from '../lib/operations';
+import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
+import { OperationLine } from './operations';
 import './capacity.css';
 import './server-page.css';
 
@@ -170,6 +173,9 @@ function Glance({ device, helpers, state, records }: { device: RawDevice; helper
   const power = useMemo(() => powerRows(device, helpers.inventory), [device, helpers.inventory]);
   const feeds = new Set((power ?? []).flatMap(row => row.feedRef ? [row.feedRef.name] : [])).size;
   const fromRecords = { passed: G.passed, failed: G.failed, 'not-qualified': G.notQualified } as const;
+  // The running operation, read as the Servers row and Servers › Operations read it (operationView).
+  const operation = useDeviceOperation(device.metadata.namespace === INVENTORY_NAMESPACE ? device : undefined);
+  const now = useSummaryClock();
   const qualification = !state.current ? (records.qualification ? fromRecords[records.qualification] : G.unknown)
     : state.reasonCode === 'CommissioningFailed' ? G.failed
       : state.stage && QUALIFIED_STAGES.has(state.stage) ? G.passed : G.notQualified;
@@ -178,7 +184,7 @@ function Glance({ device, helpers, state, records }: { device: RawDevice; helper
     { key: 'power', label: G.power, value: power ? G.psus(power.length, feeds) : G.unknown },
     { key: 'draw', label: G.draw, value: W.hardware.notReported, sub: <Future>{G.drawFuture}</Future> },
     { key: 'qualification', label: G.qualification, value: qualification, sub: <Future>{G.planFuture}</Future> },
-    { key: 'running', label: G.running, value: state.operation ?? (state.current ? G.nothingRunning : G.seeOperations), sub: <Future>{G.historyFuture}</Future> },
+    { key: 'running', label: G.running, value: operation ? <OperationLine record={operation} now={now} /> : state.operation ?? (state.current ? G.nothingRunning : G.seeOperations) },
   ];
   return <div role="group" aria-label={G.label} className="flex flex-wrap gap-2" data-testid="fleet-plugin-server-glance">
     {tiles.map(tile => <Card key={tile.key} data-key={tile.key} className="min-w-0 grow gap-0.5 rounded-md px-3 py-2 shadow-none">

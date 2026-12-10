@@ -9,7 +9,7 @@ import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
-import { BULK_WORDS, HEALTH_REASON_WORDS, OPERATION_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { BULK_WORDS, HEALTH_REASON_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
 import { saleVerb } from '../lib/sale-settings';
 import type { SaleTarget } from './sale-dialog';
 import { useSearchDraft } from '../lib/use-search-draft';
@@ -27,6 +27,8 @@ import { Search, Undo2 } from 'lucide-react';
 import { createContext, useContext, useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
+import { OperationCell } from './operations';
+import type { OperationRecord } from '../lib/operations';
 import './capacity.css';
 import { Pill, stageKeyTone, stageTone } from './fleet-ui';
 import { STAGE_LABEL } from '../lib/server-facets';
@@ -316,7 +318,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <StageCell row={row.original} /> },
   { id: 'state', size: 150, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
   { id: 'where', size: 130, header: SERVER_LIST_WORDS.where, cell: ({ row }) => <WhereCell row={row.original} /> },
-  { id: 'operation', size: 110, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <Muted>{OPERATION_WORDS[row.original.verdict?.operation ?? 'none']}</Muted> },
+  { id: 'operation', size: 200, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <RowOperation row={row.original} /> },
   { id: 'reservedFor', size: 200, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
   { id: 'offering', size: 170, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <Muted>{row.original.facets?.offering?.label ?? row.original.pool ?? (row.original.saleRecord === false ? NOT_CAPACITY_LABEL : '—')}</Muted> },
   ...(location ? [LOCATION_COLUMN] : []),
@@ -384,6 +386,21 @@ const SELECTION_COLUMN = {
   renderHeader: () => <SelectAllBox />,
   renderCell: ({ row }: { row: { original: ShownRow } }) => <SelectRowBox row={row.original} />,
 };
+
+/**
+ * What runs on each Device, from custody (slice P4), and the page's one clock,
+ * so every row reads its operation at the same instant. `unknown` when
+ * custody could not be read: a row then says so, never "nothing running".
+ */
+export interface RowOperations { runningOn: (device: string) => OperationRecord | undefined; now: number; unknown: boolean }
+export const OperationsContext = createContext<RowOperations>({ runningOn: () => undefined, now: 0, unknown: false });
+
+/** The row's running operation through operationView, as the Server page and Operations show it; else the summary's word. */
+function RowOperation({ row }: { row: ShownRow }) {
+  const { runningOn, now, unknown } = useContext(OperationsContext);
+  const record = row.device && row.namespace === INVENTORY_NAMESPACE ? runningOn(row.device) : undefined;
+  return <OperationCell record={record} now={now} fallback={unknown ? OPERATIONS_WORDS.unknown : OPERATION_WORDS[row.verdict?.operation ?? 'none']} />;
+}
 
 /** Rows a page of the ungrouped table shows. */
 export const SERVER_PAGE_SIZE = 50;

@@ -270,6 +270,27 @@ Machine reads **In use**; API phase names stay in popovers.
   attention leaves those servers out of the queue with one note under it.
   A server's rack and unit are its reported ones, else its installation
   plan's, as the rack elevation draws it.
+- **Long-running operations** (slice P4). Servers has an **Operations** tab
+  (third, after Overview and All servers, its tab counting those running):
+  every power operation, qualification (`DeviceCommissioning`), wipe
+  (`DeviceWipe`, from a release) and install (`DeviceInstallation`) that is
+  running or ended in the last 24 h, newest first, filtered by kind, facility
+  and request ID. A bulk batch running in this tab is one group above them,
+  and its power operations carry its request ID. One function, `operationView`
+  in `lib/operations.ts`, reads an operation for the row's Operation column,
+  the Server page's Running now tile and the tab: "Qualifying · Sent to the
+  site · 2 h 10 min", counted from when Fleet admitted it. Past the deadline
+  the coordinator recorded at admission (`status.deadline`, the same in
+  custody) it reads **Needs action**. Fleet records no expected duration apart
+  from that deadline (a qualification's deadline is its burn-in plus the
+  method's overhead), so nothing says "taking longer than expected";
+  `operationView` shows that state only for an operation that records an
+  expected duration, and none does yet. The rows and the tab's count read the
+  custody collection, one record per Device naming its active operation, every
+  10 s with one clock for every row; the four operation histories are read
+  only while the Operations tab is open. The Server page reads its Device's
+  custody, which it already reads for power. A kind or a custody list that
+  cannot be read is named, never shown as nothing running.
 - **Bulk actions** (slice P3, decision D15 A). All servers has a checkbox
   column (datum-ui's selection column), a selection that survives filters
   and grouping, **Select group** in the bar when grouped, and the rack page's

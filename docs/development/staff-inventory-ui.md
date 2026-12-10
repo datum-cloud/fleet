@@ -1186,6 +1186,15 @@ screenshot list captures `server-detail`, `server-page-healthy`,
 `server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
 and `server-page-more`.
 
+- **Operations (slice P4).** A Server page's Running now tile shows the
+  Device's running operation as its custody names it, read through
+  `operationView` (`lib/operations.ts`), the same reading as the Servers
+  list's Operation column and Servers › Operations: kind, phase and time since
+  admission, and Needs action past the deadline the coordinator recorded at
+  admission. Custody is already read for the page's power section, so the tile
+  adds no read. The Servers list and its Operations tab are described in
+  `ui/provider/README.md`.
+
 ### Names
 
 Views never show a generated resource name (`netbox-ca213d185ea9153b853f295e`,

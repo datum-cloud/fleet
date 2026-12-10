@@ -31,12 +31,14 @@ import { Link, useLocation, useSearchParams } from 'react-router';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { FleetOverview, type OverviewRows, type OverviewView } from '../components/fleet-overview';
 import { BulkBar, BulkDialog, BulkResults, useBulkRun, type BulkGroup } from '../components/bulk-actions';
-import { capacityRowKey } from '../components/capacity-table';
+import { capacityRowKey, OperationsContext } from '../components/capacity-table';
+import { OperationsTab, type OperationServer } from '../components/operations';
+import { useOperations, useRunningOperations } from '../lib/operations';
 import { useSalePermissions } from '../components/sale-dialog';
 import { failedOrUnknownKeys, failedTargets, type BulkAction, type BulkTarget } from '../lib/bulk';
 import { usePowerPermission } from '../lib/device-power';
 import { deviceHref } from '../lib/links';
-import { BULK_WORDS } from '../../../shared/wording';
+import { BULK_WORDS, OPERATIONS_WORDS } from '../../../shared/wording';
 import { useQueryClient } from '@tanstack/react-query';
 
 // Filters other pages link here with, and the search box. Facets, the view and grouping are the rest of the address (server-facets.ts).
@@ -230,7 +232,7 @@ export default function CapacityList() {
 
   // Overview is the first tab (decision D14). An address that names a list filter, a view or a grouping opens All servers.
   const { pathname } = useLocation();
-  const tab: 'overview' | 'all' = params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
+  const tab: 'overview' | 'all' | 'operations' = params.get('tab') === 'operations' ? 'operations' : params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
   const overviewView: OverviewView = params.get('overview') === 'table' ? 'table' : 'cards';
   const overviewRows: OverviewRows = (['facility', 'model', 'offering'] as const).find((key) => key === params.get('by')) ?? 'facility';
   // Other parameters (the preview's fixture choice, for one) ride along on every link.
@@ -245,6 +247,23 @@ export default function CapacityList() {
     const query = next.toString();
     return query ? `${pathname}?${query}` : pathname;
   }, [carried, pathname]);
+  // ---- Operations (slice P4): one read of every operation, for the tab, the row and its count. ----
+  const operationsHref = `${pathname}?tab=operations`;
+  // The rows and the tab's count read custody (one record per Device); the four operation histories only while the tab is open.
+  const uidOf = useCallback((device: string) => devices.get(device)?.metadata.uid, [devices]);
+  const running = useRunningOperations(!!capacities, uidOf);
+  const operations = useOperations(tab === 'operations');
+  const runningCount = running.byDevice.size;
+  const rowOperations = useMemo(() => ({ runningOn: (device: string) => running.byDevice.get(device), now, unknown: running.failed }), [running.byDevice, running.failed, now]);
+  const rowsByDevice = useMemo(() => new Map((rows ?? []).flatMap((row) => row.device && row.namespace === INVENTORY_NAMESPACE ? [[row.device, row] as const] : [])), [rows]);
+  const serverOf = useCallback((device: string): OperationServer | undefined => {
+    const row = rowsByDevice.get(device);
+    const listed = devices.get(device);
+    const label = row?.label ?? (listed ? displayLabel(listed) : undefined);
+    if (!label) return undefined;
+    const facility = row?.placement?.facility;
+    return { label, href: deviceHref(pluginRoot, INVENTORY_NAMESPACE, device), ...(facility && { facility: { key: facility.name, label: facility.label } }) };
+  }, [rowsByDevice, devices, pluginRoot]);
   const listHref = useCallback((facets: ServerQuery['facets'], group: ServerQuery['group'] = 'none') => {
     const next = carried();
     next.set('tab', 'all');
@@ -299,8 +318,13 @@ export default function CapacityList() {
           <TabsList aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
             <TabsLinkTrigger value="overview" href={tabHref('overview')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.overview}</TabsLinkTrigger>
             <TabsLinkTrigger value="all" href={tabHref('all')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.all}</TabsLinkTrigger>
+            <TabsLinkTrigger value="operations" href={operationsHref} linkComponent={Link} aria-controls={undefined} data-testid="fleet-plugin-operations-tab">{OPERATIONS_WORDS.tab}{running.failed ? <span className="inventory-count" title={OPERATIONS_WORDS.unknown}> ?</span> : runningCount > 0 && <span className="inventory-count"> {runningCount}</span>}</TabsLinkTrigger>
           </TabsList>
         </Tabs>
+      )}
+
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'operations' && (
+        <OperationsTab read={operations.data} serverOf={serverOf} allServersHref={tabHref('all')} />
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && (
@@ -352,7 +376,7 @@ export default function CapacityList() {
                     {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
                   </Text>
                 }>
-                <CapacityTable bare selection={{ selected, set: select }} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} />
+                <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={{ selected, set: select }} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} /></OperationsContext.Provider>
               </Panel>
             </div>
           </div>

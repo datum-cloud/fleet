@@ -199,7 +199,7 @@ export async function fetchPowerOperations(device: Device): Promise<DevicePowerO
 
 /** The Device's custody, or null when none exists. */
 export async function fetchCustody(device: Device): Promise<DeviceCustody | null> {
-  if (fixtures) return (await import('./power-fixtures')).fixtureCustody(device.metadata.name);
+  if (fixtures) return (await import('./operation-fixtures')).fixtureCustodyWithOperation(device.metadata.name);
   try {
     const custody = await proxyFetch<DeviceCustody>(PROVIDER_PROJECT, `${CUSTODIES}/${encodeURIComponent(device.metadata.name)}`);
     // Custody carries its Device incarnation in the device-uid label: a custody for a removed Device of the same name is not this one's.
