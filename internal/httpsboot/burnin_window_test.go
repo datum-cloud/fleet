@@ -56,7 +56,7 @@ func newBurnInFixture(t *testing.T, options ...func(*InstallOptions)) *burnInFix
 func (f *burnInFixture) burnInRequest(operation, device string, macs ...string) OpenRequest {
 	key := WindowKey(operation)
 	now := f.clock.Now()
-	return OpenRequest{Device: device, Operation: operation, Fence: 3, MACs: macs, Kind: WindowKindBurnIn, ImageDigest: f.image,
+	return OpenRequest{Device: device, Operation: operation, Fence: 3, MACs: macs, Kind: WindowKindBurnIn, LoaderDigest: loaderDigest, ImageDigest: f.image,
 		FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour),
 		BurnIn: &BurnInConfig{Version: BurnInConfigVersion, Operation: key, SystemUUID: burnInUUID, DurationSeconds: 600,
 			Report: ReportConfig{URL: ReportURL(installBoot, key), Token: reportToken(operation)}, TrustPEM: f.root}}
@@ -121,7 +121,7 @@ func TestLoadBurnIn(t *testing.T) {
 	if _, err := LoadBurnIn(dir, digest); err == nil || !strings.Contains(err.Error(), "the burn-in image burnin.cpio.gz does not match SHA256SUMS") {
 		t.Fatalf("loaded an initrd that does not match SHA256SUMS: %v", err)
 	}
-	if _, err := NewServer(loader, loaderDigest, nil, nil, WithInstalls(InstallOptions{BootAddress: installBoot, RootPEM: []byte(contractRoot(t)), Installer: image, BurnIn: &Installer{}, MaxWindows: 1})); err == nil {
+	if _, err := NewServer(loader, loaderDigest, nil, nil, WithInstalls(InstallOptions{BootAddress: installBoot, RootPEM: []byte(contractRoot(t)), Installer: image, BurnIn: &Installer{}, MaxWindows: 1, Store: NewMemoryWindowStore()})); err == nil {
 		t.Fatal("served an unloaded burn-in image")
 	}
 }
@@ -142,9 +142,11 @@ func TestBurnInOpenRefusals(t *testing.T) {
 		}
 	}
 	install := f.defaultRequest()
-	refused("another image digest", http.StatusConflict, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = contractDigest })
-	refused("the installer's digest", http.StatusConflict, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = f.digest })
+	refused("another image digest", http.StatusServiceUnavailable, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = contractDigest })
+	refused("the installer's digest", http.StatusServiceUnavailable, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = f.digest })
 	refused("no image digest", http.StatusBadRequest, "", func(r *OpenRequest) { r.ImageDigest = "" })
+	refused("no loader digest", http.StatusBadRequest, "", func(r *OpenRequest) { r.LoaderDigest = "" })
+	refused("a loader the endpoint does not hold", http.StatusServiceUnavailable, RefusalOtherLoader, func(r *OpenRequest) { r.LoaderDigest = contractDigest })
 	refused("a duration under a minute", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.DurationSeconds = MinBurnInSeconds - 1 })
 	refused("a duration over thirty minutes", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.DurationSeconds = MaxBurnInSeconds + 1 })
 	refused("no duration", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.DurationSeconds = 0 })
@@ -239,7 +241,7 @@ func TestBurnInWindowLifecycle(t *testing.T) {
 		t.Fatalf("the next script: %s", script)
 	}
 	for _, want := range []string{"initrd=" + WindowBurnInInitrd, CmdlineMAC + "=" + mac, CmdlineConfig + "=https://" + installBoot.String() + WindowPath(capability, WindowConfig),
-		"\ninitrd --timeout 900000 https://" + installBoot.String() + WindowPath(capability, WindowBurnInInitrd) + "\n"} {
+		"\ninitrd --timeout 900000 https://" + installBoot.String() + WindowPath(capability, WindowBurnInInitrd) + " && goto initrd_loaded ||\n"} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("the next script lacks %q: %s", want, script)
 		}
@@ -266,13 +268,18 @@ func TestBurnInWindowLifecycle(t *testing.T) {
 	if !reflect.DeepEqual(config, want) {
 		t.Fatalf("the served config is %+v, want %+v", config, want)
 	}
-	if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusGone || again.body != "" {
-		t.Fatalf("the config was served twice: %d %s", again.code, again.body)
+	// The image that lost the answer asks again and gets its config, until
+	// its first status shows it has it.
+	if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusOK || again.body != served.body {
+		t.Fatalf("the config asked for again before any status: %d %s", again.code, again.body)
 	}
 
 	for _, body := range []string{`{"state":"started"}`, `{"state":"running"}`, `{"state":"running"}`} {
 		if got := f.post(capability, installSource, body); got.code != http.StatusNoContent {
 			t.Fatalf("%s: %d %s", body, got.code, got.body)
+		}
+		if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusGone || again.body != "" {
+			t.Fatalf("the config was served after the status %s: %d %s", body, again.code, again.body)
 		}
 	}
 	if got := f.verdict(key, installSource, passed(request.Operation)); got.code != http.StatusOK || got.body != `{"report":"accepted"}` {
@@ -280,11 +287,11 @@ func TestBurnInWindowLifecycle(t *testing.T) {
 	}
 	status, _ = f.status(key)
 	wantVerdict := BurnInVerdict{Result: BurnInPassed, SystemUUID: burnInUUID, CPUs: 64, TestedBytes: 128 << 30, Passes: 41}
-	if status.Served != (Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Source != installSource.String() || status.Duplicates != 0 || status.Rejected != 0 ||
+	if status.Served != (Served{Loader: true, LoaderDigest: loaderDigest, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Source != installSource.String() || status.Duplicates != 0 || status.Rejected != 0 ||
 		status.BurnIn.State != BurnInRunning || status.BurnIn.Report == nil || *status.BurnIn.Report != wantVerdict || status.BurnIn.From != installSource.String() || status.Report != nil {
 		t.Fatalf("the finished window: %+v %+v", status, status.BurnIn)
 	}
-	for route, count := range map[string]int{RouteBurnInKernel: 1, RouteBurnInInitrd: 1, RouteBurnInConfig: 2, RouteBurnInStatus: 3, RouteBurnInReport: 1, RouteInstallKernel: 0, RouteInstallInitrd: 0, RouteInstallConfig: 0, RouteInstallStatus: 0, RouteReport: 0} {
+	for route, count := range map[string]int{RouteBurnInKernel: 1, RouteBurnInInitrd: 1, RouteBurnInConfig: 5, RouteBurnInStatus: 3, RouteBurnInReport: 1, RouteInstallKernel: 0, RouteInstallInitrd: 0, RouteInstallConfig: 0, RouteInstallStatus: 0, RouteReport: 0} {
 		if got := f.routes()[route]; got != count {
 			t.Errorf("route %s was recorded %d times, want %d", route, got, count)
 		}
@@ -425,7 +432,10 @@ func TestBurnInRoutesAnswerOnlyThePinnedSource(t *testing.T) {
 	if strings.Contains(f.events.String(), "burnin-status") || strings.Contains(f.events.String(), "burnin-report") {
 		t.Fatalf("a refused request left an event: %s", f.events.String())
 	}
-	for path, method := range routes {
+	// The config is asked for before the first status, as the image does:
+	// a status ends the config.
+	for _, path := range []string{WindowPath(capability, WindowKernel), WindowPath(capability, WindowBurnInInitrd), WindowPath(capability, WindowConfig), WindowPath(capability, WindowStatusFile), ReportPath(key)} {
+		method := routes[path]
 		if got := observe(f.boot, method, path, installSource, bodies[path]); got.code == http.StatusNotFound {
 			t.Errorf("%s %s from the pinned source: %d", method, path, got.code)
 		}
@@ -858,7 +868,7 @@ func TestVerifyBurnIn(t *testing.T) {
 	verdict := passed(burnInOp).Verdict()
 	good := func() WindowStatus {
 		report, ranAt, receivedAt := verdict, ran, received
-		return WindowStatus{Instance: "a", Operation: burnInOp, Fence: 3, BootSecretSHA256: strings.Repeat("0", 64), Source: contractSource, Kind: WindowKindBurnIn,
+		return WindowStatus{Operation: burnInOp, Fence: 3, BootSecretSHA256: strings.Repeat("0", 64), Source: contractSource, Kind: WindowKindBurnIn,
 			BurnIn: &BurnInStatus{State: BurnInRunning, RunStartedAt: &ranAt, LastStatusAt: &ranAt, Report: &report, ReportReceivedAt: &receivedAt, From: contractSource}}
 	}
 	want := BurnInExpectation{SystemUUID: strings.ToUpper(burnInUUID), Duration: 10 * time.Minute, MinCPUs: 64, MinTestedBytes: 128 << 30}
@@ -952,7 +962,7 @@ func TestInstallRequestsEncodeAsBefore(t *testing.T) {
 	for name := range fields {
 		names = append(names, name)
 	}
-	if len(fields) != 8 || fields["kind"] != nil || fields["imageDigest"] != nil || fields["burnIn"] != nil || fields["config"] == nil || fields["installerDigest"] == nil {
+	if len(fields) != 9 || fields["loaderDigest"] == nil || fields["kind"] != nil || fields["imageDigest"] != nil || fields["burnIn"] != nil || fields["config"] == nil || fields["installerDigest"] == nil {
 		t.Fatalf("an install request encodes the fields %v", names)
 	}
 	explicit := request
@@ -1033,7 +1043,7 @@ func TestEvidenceClientOpensAndReadsABurnInWindow(t *testing.T) {
 		t.Fatalf("a 30 second burn-in: %v", err)
 	}
 	opened, err := client.OpenWindow(ctx, key, request)
-	if err != nil || opened.Kind != WindowKindBurnIn || opened.BurnIn == nil || !ValidSecret(opened.BootSecret) || opened.Instance != f.server.Instance() {
+	if err != nil || opened.Kind != WindowKindBurnIn || opened.BurnIn == nil || !ValidSecret(opened.BootSecret) {
 		t.Fatalf("open: %+v %v", opened, err)
 	}
 	if again, err := client.OpenWindow(ctx, key, request); err != nil || !reflect.DeepEqual(again, opened) {
@@ -1053,7 +1063,7 @@ func TestEvidenceClientOpensAndReadsABurnInWindow(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("status: %v %v", found, err)
 	}
-	if verdict, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: request.BurnIn.Duration(), MinCPUs: 64, MinTestedBytes: 128 << 30}); err != nil || verdict.Result != BurnInPassed || status.Instance != opened.Instance {
+	if verdict, err := status.VerifyBurnIn(BurnInExpectation{SystemUUID: burnInUUID, Duration: request.BurnIn.Duration(), MinCPUs: 64, MinTestedBytes: 128 << 30}); err != nil || verdict.Result != BurnInPassed || status.BootSecretSHA256 != opened.BootSecretSHA256 {
 		t.Fatalf("the verdict the worker reads: %+v %v", verdict, err)
 	}
 	if err := client.CloseWindow(ctx, key); err != nil {

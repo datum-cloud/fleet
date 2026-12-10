@@ -1,0 +1,12 @@
+# an install that succeeds
+GET /boot/v1/w/{capability}/config.json
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+POST /boot/v1/w/{capability}/status application/json {"state":"written"}
+
+# an install that fails before it writes
+GET /boot/v1/w/{capability}/config.json
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+POST /boot/v1/w/{capability}/status application/json {"code":"string","state":"failed"}
+
+# the installed OS reports its first boot
+POST /boot/v1/report/{key} application/json {"bootID":"string","bootMode":"string","imageDigest":"string","rootDiskSerial":"string","systemUUID":"string","token":"string"}

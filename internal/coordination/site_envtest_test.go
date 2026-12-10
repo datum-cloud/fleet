@@ -494,6 +494,32 @@ func TestAStatusWriteWakesNoReconcile(t *testing.T) {
 	}
 }
 
+// TestACacheBehindTheSitesWriteIsNotAdopted: a reconcile that reads, from a
+// cache behind the site's own write, the same observation made earlier
+// keeps the one the site wrote. Adopting the older copy made the next
+// status-only change look like an overwrite and reconciled it.
+func TestACacheBehindTheSitesWriteIsNotAdopted(t *testing.T) {
+	s := startSite(t, nil, nil)
+	name := s.deliverAssignment(s.wipe(3, "00000000-0000-4000-8000-000000000208"))
+	s.result(name)
+	var live *MachineAllocationHandoff
+	eventually(t, "the site knows the result it wrote", func() bool {
+		live = s.handoff(name)
+		return live.Status.Observation.Result != nil && !s.reconciler.overwritten(live)
+	})
+	behind := live.DeepCopy()
+	behind.Status.Observation.ObservedAt = live.Status.Observation.ObservedAt.Add(-time.Second)
+	if err := s.reconciler.publish(s.ctx, behind, device, *live.Status.Observation.deepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if s.reconciler.overwritten(live) {
+		t.Fatal("the site took the cache's older copy for the observation it wrote")
+	}
+	if after := s.handoff(name); after.ResourceVersion != live.ResourceVersion {
+		t.Fatal("an unchanged observation was written again")
+	}
+}
+
 // TestShutdownStopsAndWaitsForRunningWorkers: the manager returns only once
 // the running worker stopped, and that worker stores no result.
 func TestShutdownStopsAndWaitsForRunningWorkers(t *testing.T) {

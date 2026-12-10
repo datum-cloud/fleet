@@ -99,14 +99,14 @@ should send it, and P3 should put its request ID in it.
 
 An Activity names its own resource, and an operation's or allocation's links
 name the server with the Device's UID, from the `fleet.datumapis.com/device-uid`
-label. ActivityQuery adds linked UIDs to `spec.relatedUIDs`. A registered
-server's sale settings are named `device-<Device UID>`. So one filter finds a
-server's changes, operations, allocations and sale changes:
+label. ActivityQuery adds linked UIDs to `spec.relatedUIDs`. A server's sale
+settings are named after its slot, the Device's `spec.claimRef`. So one
+filter finds a server's changes, operations, allocations and sale changes:
 
 ```text
 '<device uid>' in spec.relatedUIDs
   || (spec.resource.kind == 'Device' && spec.resource.name == '<device name>')
-  || (spec.resource.kind == 'MachineCapacity' && spec.resource.name == 'device-<device uid>')
+  || (spec.resource.kind == 'MachineCapacity' && spec.resource.name == '<device claim name>')
 ```
 
 A Cable names Devices only by name, so its sentences carry no Device UID. The

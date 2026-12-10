@@ -74,8 +74,10 @@ hi unprepared 600
 hi install 4800
 hi verify 1800
 bash hack/https-install-lab/diagnose.sh "$state" https-install-positive >/dev/null
-negatives=${FLEET_HTTPS_INSTALL_NEGATIVES:-neg-secure-boot neg-wrong-uuid neg-firmware-trust neg-endpoint-restart neg-site-restart}
-for negative in $negatives; do
+# endpoint-restart is a second positive install, run like a negative: from a
+# server that is off and a blank target disk.
+negatives=${FLEET_HTTPS_INSTALL_NEGATIVES:-neg-secure-boot neg-wrong-uuid neg-firmware-trust neg-site-restart}
+for negative in endpoint-restart $negatives; do
   ph "https-install-baseline-$negative" 600 python3 hack/multiplane/https_install_steps.py baseline "$state"
   ph "https-install-blank-$negative" 300 bash hack/https-install-lab/prepare-disks.sh "$state" blank-target
   hi "$negative" 4800

@@ -35,7 +35,7 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 	devices := []*inventory.Device{}
 	for _, name := range []string{"first", "second"} {
 		device := api.device(name, "default", name, "")
-		device.Spec.BMC = &inventory.BMC{Endpoint: "https://bmc.example.test"}
+		device.Spec.BMC = &inventory.BMC{Endpoint: "https://192.0.2.20:443"}
 		must(api.admin.Update(ctx, device))
 		stamp := metav1.Now()
 		device.Status.Discovery = &inventory.DeviceDiscovery{LastAttemptAt: &stamp, LastAttemptEndpoint: device.Spec.BMC.Endpoint, Inventory: &inventory.ObservedInventory{Endpoint: device.Spec.BMC.Endpoint, ObservedAt: stamp, Systems: []inventory.ObservedSystem{{ID: "system", UUID: uuid, SerialNumber: name}}}}

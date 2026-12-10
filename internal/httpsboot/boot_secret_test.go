@@ -2,6 +2,7 @@ package httpsboot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -32,9 +33,7 @@ func observe(handler http.Handler, method, target string, from netip.Addr, body 
 // internalCapability reads a window's capability from the endpoint's state:
 // no caller can learn it before the window is pinned.
 func (f *installFixture) internalCapability(key string) string {
-	f.server.installs.mu.Lock()
-	defer f.server.installs.mu.Unlock()
-	return f.server.installs.windows[key].capability
+	return f.kept(key).Capability
 }
 
 // Only a GET of the window's loader URL pins it. A caller that knows the
@@ -184,7 +183,7 @@ func TestOnlyTheBootSecretPinsAWindow(t *testing.T) {
 }
 
 func TestAnUnpinnedWindowIsPinnedToNobody(t *testing.T) {
-	if (&window{}).pinnedTo(netip.Addr{}) {
+	if (Window{}).PinnedTo(netip.Addr{}) {
 		t.Fatal("an unpinned window is pinned to a request with no source")
 	}
 }
@@ -267,6 +266,28 @@ func TestABootSecretEndsWithItsWindow(t *testing.T) {
 				t.Fatalf("%s: an ended window's open answered with a boot secret the worker would arm: %d", name, again.code)
 			}
 		}
+	}
+}
+
+// The repeat of an open whose window no longer keeps its boot secret is
+// refused. It is never answered 200 with an empty secret, which the worker
+// would arm a boot with.
+func TestARepeatedOpenWithoutItsBootSecretIsRefused(t *testing.T) {
+	store := NewMemoryWindowStore()
+	f := newInstallFixture(t, func(options *InstallOptions) { options.Store = store })
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	if got := f.open(request); got.code != http.StatusOK {
+		t.Fatalf("the open: %d %s", got.code, got.body)
+	}
+	status, _ := f.status(key)
+	if err := store.DropSecrets(context.Background(), key, status.BootSecretSHA256, SecretBoot); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(request)
+	again := call(f.evidence, http.MethodPut, EvidenceWindowPath(key), workerSource, data, true)
+	if again.code != http.StatusConflict || strings.Contains(again.body, "bootSecret") {
+		t.Fatalf("the repeat of an open whose boot secret was dropped: %d %s", again.code, again.body)
 	}
 }
 

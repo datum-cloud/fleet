@@ -22,6 +22,12 @@ import (
 	"time"
 )
 
+// ErrEndpointUnavailable means the endpoint could not be reached, or
+// answered that it cannot answer now: a process that has not loaded its
+// windows, cannot reach the API they are kept in, or is being replaced. It
+// says nothing about any window, and the request may be sent again.
+var ErrEndpointUnavailable = errors.New("httpsboot: the boot endpoint is unavailable")
+
 func parse(der []byte) (*x509.Certificate, error) {
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -131,7 +137,7 @@ func (c *EvidenceClient) sendRefusable(ctx context.Context, method, path string,
 	response, err := c.client.Do(request)
 	if err != nil {
 		// The error can name the origin; it never carries the token.
-		return fail(0, errors.New("httpsboot: the evidence listener is unreachable or failed TLS verification"))
+		return fail(0, fmt.Errorf("%w: the evidence listener is unreachable or failed TLS verification", ErrEndpointUnavailable))
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
@@ -146,10 +152,13 @@ func (c *EvidenceClient) get(ctx context.Context, path string, limit int64) ([]b
 	if err != nil {
 		return nil, err
 	}
-	if code != http.StatusOK {
-		return nil, errors.New("httpsboot: the evidence listener answered HTTP " + strconv.Itoa(code))
+	switch code {
+	case http.StatusOK:
+		return data, nil
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return nil, fmt.Errorf("%w: the evidence listener answered HTTP %d", ErrEndpointUnavailable, code)
 	}
-	return data, nil
+	return nil, errors.New("httpsboot: the evidence listener answered HTTP " + strconv.Itoa(code))
 }
 
 var _ WindowAPI = (*EvidenceClient)(nil)
@@ -157,21 +166,26 @@ var _ WindowAPI = (*EvidenceClient)(nil)
 // windowError maps a refused window request to the contract's errors, and
 // 501 to ErrInstallsOff. refusal is the answer's RefusalHeader, which tells
 // a missing or different burn-in image, and a different installer, from the
-// other 501 and 409 answers. body tells a bootstrap digest mismatch from the
-// other 400 answers. 503 with RefusalDraining is ErrDraining; a 503 without
-// it, such as one a proxy answers, says nothing about the window.
+// other 501 and 503 answers. body tells a bootstrap digest mismatch from the
+// other 400 answers. 502, 503 and 504 are ErrEndpointUnavailable: the
+// endpoint, or something in front of it, could not answer, which says
+// nothing about the window. An open for another image than the process
+// serves is 503 too, because another process may serve it: its error is
+// both ErrEndpointUnavailable and ErrInstallerImage or ErrBurnInImage.
 func windowError(code int, refusal string, body []byte) error {
 	switch {
 	case code == http.StatusBadRequest && refusal == "" && strings.TrimSpace(string(body)) == BootstrapMismatchMessage:
 		return ErrBootstrapMismatch
 	case code == http.StatusNotImplemented && refusal == RefusalNoBurnInImage:
 		return ErrBurnInOff
-	case code == http.StatusConflict && refusal == RefusalOtherBurnInImage:
-		return ErrBurnInImage
-	case code == http.StatusConflict && refusal == RefusalOtherInstaller:
-		return ErrInstallerImage
-	case code == http.StatusServiceUnavailable && refusal == RefusalDraining:
-		return ErrDraining
+	case code == http.StatusServiceUnavailable && refusal == RefusalOtherBurnInImage:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrBurnInImage)
+	case code == http.StatusServiceUnavailable && refusal == RefusalOtherInstaller:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrInstallerImage)
+	case code == http.StatusServiceUnavailable && refusal == RefusalOtherLoader:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrLoaderImage)
+	case code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout:
+		return fmt.Errorf("%w: the evidence listener answered HTTP %d", ErrEndpointUnavailable, code)
 	}
 	switch code {
 	case http.StatusConflict:
@@ -191,8 +205,9 @@ func windowError(code int, refusal string, body []byte) error {
 // sent. A burn-in request, one whose Kind is WindowKindBurnIn, opens a
 // burn-in window: ErrBurnInOff and ErrBurnInImage say the endpoint has no
 // burn-in image or another one, and an endpoint from before burn-in windows
-// answers ErrWindowInvalid. ErrDraining says the endpoint is stopping and
-// opened nothing.
+// answers ErrWindowInvalid. ErrEndpointUnavailable says the endpoint could
+// not answer; the same request may be sent again, and an open that did land
+// is answered with its window.
 func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request OpenRequest) (OpenedWindow, error) {
 	if err := request.Validate(key); err != nil {
 		return OpenedWindow{}, fmt.Errorf("%w: %v", ErrWindowInvalid, err)
@@ -225,6 +240,8 @@ func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request Ope
 }
 
 // Window reads a window's status; found is false when the endpoint has none.
+// An endpoint that could not answer is ErrEndpointUnavailable, never a
+// window that is not found.
 func (c *EvidenceClient) Window(ctx context.Context, key string) (WindowStatus, bool, error) {
 	if !ValidWindowKey(key) {
 		return WindowStatus{}, false, ErrWindowInvalid
@@ -312,13 +329,39 @@ func (c *EvidenceClient) LoaderDigest(ctx context.Context) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
+// HoldsLoader fetches the loader with the digest from the process that
+// answers and checks the bytes against it. A process that does not hold the
+// loader answers ErrLoaderImage, and one whose build has no such route
+// answers 404, which is ErrOlderEndpoint. Both are also
+// ErrEndpointUnavailable: during a rollout another process may hold the
+// loader. A current endpoint answers 404 only for a digest that is not
+// sha256:<hex>, which is refused here before it is sent.
+func (c *EvidenceClient) HoldsLoader(ctx context.Context, digest string) error {
+	if !validDigest(digest) {
+		return errors.New("httpsboot: the loader digest is not sha256:<hex>")
+	}
+	code, data, refusal, err := c.sendRefusable(ctx, http.MethodGet, EvidenceLoadersPrefix+digest, nil, 16<<20)
+	switch {
+	case err != nil:
+		return err
+	case code == http.StatusNotFound:
+		return fmt.Errorf("%w: %w", ErrEndpointUnavailable, ErrOlderEndpoint)
+	case code != http.StatusOK:
+		return windowError(code, refusal, nil)
+	case Digest(data) != digest:
+		return errors.New("httpsboot: the endpoint answered with another loader than the digest names")
+	}
+	return nil
+}
+
 // Correlation is what one boot delivered, from records after a baseline.
 type Correlation struct {
 	LoaderAt    time.Time
 	LoaderBytes int64
 	MarkerAt    time.Time
 	MarkerMAC   string
-	// Lost means the service restarted or dropped records after the
+	// Lost means another process answered than the one the baseline came
+	// from, or the service restarted or dropped records after the
 	// baseline, so absence proves nothing.
 	Lost bool
 }

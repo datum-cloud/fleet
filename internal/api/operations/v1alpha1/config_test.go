@@ -262,7 +262,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-power-requester":             slices.Concat(p(group+"devicepoweroperations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 		"fleet.datumapis.com-device-installation-requester": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"sealedpayloads", "create"), p(group+"deviceinstallations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...),
 			p(group+"devices", read...), p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
-		"fleet.datumapis.com-capacity-projector": slices.Concat(p(group+"cleaningpolicies", "get"), p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), p(group+"devices", read...), p(group+"devicecustodies", read...),
+		"fleet.datumapis.com-capacity-projector": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"deviceclaims", "get"), p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), p(group+"devices", read...), p(group+"devicecustodies", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-device-wipe-requester": slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 	}

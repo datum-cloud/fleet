@@ -1,0 +1,190 @@
+# One window of the HTTPS boot endpoint (#506). The endpoint is the only
+# writer. Spec is written once, at open, and status holds what changes
+# afterwards. The kind holds no secret: only the SHA-256 of the window's
+# boot secret, capability and report token. Their plaintext is in a Secret
+# beside the window.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: bootwindows.boot.fleet.datumapis.com
+spec:
+  group: boot.fleet.datumapis.com
+  names:
+    kind: BootWindow
+    listKind: BootWindowList
+    plural: bootwindows
+    singular: bootwindow
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - {name: Purpose, type: string, jsonPath: .spec.purpose}
+    - {name: Device, type: string, jsonPath: .spec.deviceRef.name}
+    - {name: Report-Expires, type: date, jsonPath: .spec.reportExpires}
+    - {name: Closed, type: boolean, jsonPath: .status.closed}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        x-kubernetes-validations:
+        - {rule: "self.metadata.name.matches('^[0-9a-f]{16}$')", message: a window is named by its window key}
+        # The rules under status that compare with the stored status run only
+        # when both the stored and the new object have a status, so a status
+        # that was written is never removed.
+        - {rule: '!has(oldSelf.status) || has(self.status)', message: a window's status is never removed}
+        - {rule: '!has(self.status) || !has(self.status.reportPhase) || (has(self.spec.requireDiskBoot) && self.spec.requireDiskBoot)', message: only a window that requires a disk boot has a report phase}
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            x-kubernetes-validations:
+            - {rule: 'self == oldSelf', message: a window's spec never changes}
+            # The times hold whole seconds, and the endpoint accepts a fetch
+            # that ends less than a second after the open.
+            - {rule: 'self.openedAt <= self.fetchExpires && self.fetchExpires <= self.reportExpires', message: a window's fetch ends no earlier than it opens and no later than its report}
+            - {rule: "self.purpose != 'BurnIn' || !has(self.requireDiskBoot) || !self.requireDiskBoot", message: a burn-in window does not boot the installed disk}
+            required: [purpose, deviceRef, operation, fence, macs, loaderDigest, imageDigest, bootRootSHA256, bootAddress, openedAt, fetchExpires, reportExpires, requestDigest, bootSecretSHA256, capabilitySHA256, reportTokenSHA256]
+            properties:
+              purpose: {type: string, enum: [Install, BurnIn]}
+              # The Device in the provider project the site worker reads it
+              # from. No object UID.
+              deviceRef:
+                type: object
+                required: [apiGroup, kind, namespace, name]
+                properties:
+                  apiGroup: {type: string, enum: [fleet.datumapis.com]}
+                  kind: {type: string, enum: [Device]}
+                  namespace: {type: string, pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'}
+                  name: {type: string, maxLength: 253, pattern: '^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$'}
+              # The site's key for the admitted operation, and its fence.
+              operation: {type: string, minLength: 1, maxLength: 253}
+              fence: {type: integer, format: int64, minimum: 1}
+              macs:
+                type: array
+                minItems: 1
+                maxItems: 8
+                x-kubernetes-list-type: set
+                items: {type: string, pattern: '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'}
+              # The loader and the boot image the window was opened for. An
+              # endpoint process serves the window exactly this image, from
+              # whichever generation of boot files in its image holds it. It
+              # serves this loader when it holds it and its own when it does
+              # not, and status.served.loaderDigest records which.
+              loaderDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+              imageDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+              # The scope the window was opened under: the SHA-256 of the
+              # boot root certificate and the boot address of the process
+              # that opened it. A process serves the window a loader only
+              # when both are its own.
+              bootRootSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              bootAddress: {type: string, maxLength: 15, pattern: '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'}
+              openedAt: {type: string, format: date-time}
+              fetchExpires: {type: string, format: date-time}
+              reportExpires: {type: string, format: date-time}
+              requireDiskBoot: {type: boolean}
+              requestDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+              bootSecretSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              capabilitySHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              reportTokenSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+          status:
+            type: object
+            x-kubernetes-validations:
+            # What is settled stays settled. A flag or counter that is absent
+            # reads as false or zero.
+            - {rule: '!has(oldSelf.secretWritten) || !oldSelf.secretWritten || (has(self.secretWritten) && self.secretWritten)', message: a finished open stays finished}
+            - {rule: '!has(oldSelf.source) || (has(self.source) && self.source == oldSelf.source)', message: a window stays pinned to its first source}
+            - rule: >-
+                !has(oldSelf.served) || (has(self.served) && (!has(oldSelf.served.loader) || !oldSelf.served.loader || (has(self.served.loader) && self.served.loader)) && (!has(oldSelf.served.script) || !oldSelf.served.script || (has(self.served.script) && self.served.script)) && (!has(oldSelf.served.vmlinuz) || !oldSelf.served.vmlinuz || (has(self.served.vmlinuz) && self.served.vmlinuz)) && (!has(oldSelf.served.initrd) || !oldSelf.served.initrd || (has(self.served.initrd) && self.served.initrd)) && (!has(oldSelf.served.config) || !oldSelf.served.config || (has(self.served.config) && self.served.config)))
+              message: a served file stays served
+            # The digest of the loader a boot was served is recorded with the
+            # delivery. A later delivery may record another loader.
+            - {rule: '!has(self.served) || !has(self.served.loaderDigest) || (has(self.served.loader) && self.served.loader)', message: only a served loader has a digest}
+            - {rule: '!has(oldSelf.served) || !has(oldSelf.served.loaderDigest) || (has(self.served) && has(self.served.loaderDigest))', message: a served loader keeps a digest}
+            - {rule: '!has(oldSelf.configTaken) || !oldSelf.configTaken || (has(self.configTaken) && self.configTaken)', message: a config that was taken stays taken}
+            - {rule: '!has(oldSelf.installer) || has(self.installer)', message: an installer status is never removed}
+            # Started is the only installer state that is followed by another.
+            - {rule: "!has(oldSelf.installer) || !has(self.installer) || oldSelf.installer.state == 'Started' || self.installer == oldSelf.installer", message: a written or failed installer status is final}
+            - {rule: '!has(oldSelf.burnIn) || has(self.burnIn)', message: a burn-in status is never removed}
+            # Started, then Running, then Failed. Failed is final with its code.
+            - {rule: "!has(oldSelf.burnIn) || !has(oldSelf.burnIn.state) || !has(self.burnIn) || (has(self.burnIn.state) && (oldSelf.burnIn.state == 'Started' || self.burnIn.state == 'Failed' || (oldSelf.burnIn.state == 'Running' && self.burnIn.state == 'Running')))", message: a burn-in state never goes backwards}
+            - {rule: "!has(oldSelf.burnIn) || !has(oldSelf.burnIn.state) || oldSelf.burnIn.state != 'Failed' || !has(self.burnIn) || (has(self.burnIn.code) ? self.burnIn.code : '') == (has(oldSelf.burnIn.code) ? oldSelf.burnIn.code : '')", message: a failed burn-in keeps its code}
+            - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.runStartedAt) || !has(self.burnIn) || (has(self.burnIn.runStartedAt) && self.burnIn.runStartedAt == oldSelf.burnIn.runStartedAt)', message: a burn-in run starts once}
+            - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.report) || (has(self.burnIn) && has(self.burnIn.report) && self.burnIn.report == oldSelf.burnIn.report)', message: an accepted burn-in report never changes}
+            - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.reportReceivedAt) || (has(self.burnIn) && has(self.burnIn.reportReceivedAt) && self.burnIn.reportReceivedAt == oldSelf.burnIn.reportReceivedAt)', message: a burn-in report's arrival time never changes}
+            - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.from) || (has(self.burnIn) && has(self.burnIn.from) && self.burnIn.from == oldSelf.burnIn.from)', message: a burn-in report's source never changes}
+            - {rule: "!has(oldSelf.reportPhase) || (has(self.reportPhase) && (self.reportPhase == oldSelf.reportPhase || oldSelf.reportPhase == 'AwaitingDiskBoot'))", message: a report phase never goes backwards}
+            - {rule: '!has(oldSelf.report) || (has(self.report) && self.report == oldSelf.report)', message: an accepted report never changes}
+            - {rule: '(has(self.duplicates) ? self.duplicates : 0) >= (has(oldSelf.duplicates) ? oldSelf.duplicates : 0)', message: the duplicate report counter never decreases}
+            - {rule: '(has(self.rejected) ? self.rejected : 0) >= (has(oldSelf.rejected) ? oldSelf.rejected : 0)', message: the rejected report counter never decreases}
+            - {rule: '!has(oldSelf.closed) || !oldSelf.closed || (has(self.closed) && self.closed)', message: a closed window stays closed}
+            - {rule: '!has(oldSelf.closedAt) || (has(self.closedAt) && self.closedAt == oldSelf.closedAt)', message: a closing time never changes}
+            - {rule: '!has(self.closedAt) || (has(self.closed) && self.closed)', message: only a closed window has a closing time}
+            - {rule: '!has(self.closed) || !self.closed || has(self.closedAt)', message: a closed window has a closing time}
+            properties:
+              # Set by the write that ends the open, after the window's
+              # Secret was written.
+              secretWritten: {type: boolean}
+              source: {type: string, minLength: 1, maxLength: 45}
+              served:
+                type: object
+                properties:
+                  loader: {type: boolean}
+                  loaderDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                  script: {type: boolean}
+                  vmlinuz: {type: boolean}
+                  initrd: {type: boolean}
+                  config: {type: boolean}
+              configTaken: {type: boolean}
+              # Absent until the installer posts its first status: state is
+              # required.
+              installer:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string, enum: [Started, Written, Failed]}
+                  code: {type: string, pattern: '^[a-z-]{1,32}$'}
+                  bootstrap: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+              burnIn:
+                type: object
+                properties:
+                  state: {type: string, enum: [Started, Running, Failed]}
+                  code: {type: string, pattern: '^[a-z-]{1,32}$'}
+                  runStartedAt: {type: string, format: date-time}
+                  lastStatusAt: {type: string, format: date-time}
+                  report:
+                    type: object
+                    required: [result, systemUUID, cpus, testedBytes, passes]
+                    properties:
+                      result: {type: string, enum: [Passed, Failed]}
+                      code: {type: string, pattern: '^[a-z-]{1,32}$'}
+                      systemUUID: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                      cpus: {type: integer, format: int32, minimum: 1, maximum: 65536}
+                      testedBytes: {type: integer, format: int64, minimum: 0}
+                      passes: {type: integer, format: int64, minimum: 0}
+                  reportReceivedAt: {type: string, format: date-time}
+                  from: {type: string, minLength: 1, maxLength: 45}
+              # Absent on a window that requires a disk boot reads as
+              # AwaitingDiskBoot: a create stores no status.
+              reportPhase: {type: string, enum: [AwaitingDiskBoot, DiskBootObserved]}
+              report:
+                type: object
+                required: [systemUUID, rootDiskSerial, imageDigest, bootMode, bootID, receivedAt, from]
+                properties:
+                  systemUUID: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                  rootDiskSerial: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$'}
+                  imageDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                  bootMode: {type: string, enum: [UEFI, BIOS]}
+                  bootID: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                  receivedAt: {type: string, format: date-time}
+                  from: {type: string, minLength: 1, maxLength: 45}
+              # Duplicates has no limit. Rejected stops at its limit.
+              duplicates: {type: integer, format: int32, minimum: 0}
+              rejected: {type: integer, format: int32, minimum: 0, maximum: 16}
+              closed: {type: boolean}
+              closedAt: {type: string, format: date-time}

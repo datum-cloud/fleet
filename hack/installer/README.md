@@ -46,7 +46,10 @@ The `fleet-boot-https` image carries the installer under `/boot/installer/`:
 | `SHA256SUMS` | `sha256sum installer.cpio.gz vmlinuz`, two lines in that order |
 
 The installer digest a window and the endpoint name is
-`sha256:<sha256 of SHA256SUMS>`. Every file in the archive carries a fixed
+`sha256:<sha256 of SHA256SUMS>`. A published image also carries the
+installers of the builds before it, each in the same three files under
+`/boot/previous/installer/<hex of that digest>/`; see
+[the boot files of earlier builds](../../docs/operations/https-install.md#the-boot-files-of-earlier-builds). Every file in the archive carries a fixed
 time and the packages come from a fixed Debian snapshot, so a rebuild gives
 the same `SHA256SUMS`.
 
@@ -70,8 +73,11 @@ download, before each resume, and before the write.
 
 In order, and before anything is written:
 
-1. Fetch `config.json` once, trusting only the baked boot root, and decode
-   it strictly. Post `started`. Every status goes out under the baked root.
+1. Fetch `config.json`, trusting only the baked boot root, and decode it
+   strictly. A fetch that got no answer, a cut one or a 503 is sent again:
+   the endpoint serves the config to the same capability from the same
+   address until the first status. Post `started`. Every status goes out
+   under the baked root.
 2. Refuse unless the config's `trustPEM` is the baked root. A config cannot
    widen what the installer or the installed OS trusts.
 3. Refuse unless DMI `product_uuid`, lowercased, equals `systemUUID`.

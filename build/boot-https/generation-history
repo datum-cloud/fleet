@@ -1,0 +1,7 @@
+# The generation history of the boot image. A publish carries earlier
+# generations only from an image built from a commit where this file read
+# the same, and only after that image's build record is verified; see
+# hack/boot-https/previous-image. Changing the number starts a new history
+# on every publish line: no publish carries anything from an image built
+# before the change.
+1

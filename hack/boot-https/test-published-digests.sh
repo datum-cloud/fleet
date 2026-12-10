@@ -19,6 +19,7 @@ image() {
   (cd "$boot/installer" && shasum -a 256 installer.cpio.gz vmlinuz > SHA256SUMS)
   printf 'kernel' > "$boot/burnin/vmlinuz"; printf 'burnin' > "$boot/burnin/burnin.cpio.gz"
   (cd "$boot/burnin" && shasum -a 256 burnin.cpio.gz vmlinuz > SHA256SUMS)
+  printf 'scope %064d 203.0.113.10\nsha256:%s sha256:%s sha256:%s\n' 0 "$(sha "$boot/ipxe.efi")" "$(sha "$boot/installer/SHA256SUMS")" "$(sha "$boot/burnin/SHA256SUMS")" > "$boot/GENERATIONS"
 }
 image amd64; image arm64
 index="sha256:$(printf '%064d' 5)"
@@ -42,17 +43,12 @@ chmod +x "$work/bin/docker"
 run() { PATH="$work/bin:$PATH" "$here/published-digests" "$@"; }
 
 want="image_tag=v1@$index
+image_digest=$index
 loader_digest=sha256:$(sha "$work/images/amd64/boot/ipxe.efi")
 installer_digest=sha256:$(sha "$work/images/amd64/boot/installer/SHA256SUMS")
 burnin_digest=sha256:$(sha "$work/images/amd64/boot/burnin/SHA256SUMS")"
 got=$(run example.test/boot v1)
 [ "$got" = "$want" ] || fail "published-digests printed: $got"
-
-# No boot image published: four empty values, so the workflow's outputs exist.
-got=$(run example.test/boot "" 2>/dev/null)
-[ "$got" = "$(printf 'image_tag=\nloader_digest=\ninstaller_digest=\nburnin_digest=')" ] || fail "an unpublished image printed: $got"
-got=$(BOOT_IMAGE_REQUIRED=false run example.test/boot "" 2>/dev/null)
-[ "$got" = "$(printf 'image_tag=\nloader_digest=\ninstaller_digest=\nburnin_digest=')" ] || fail "an image that was not required printed: $got"
 
 refuses() {
   local name=$1 says=$2
@@ -60,20 +56,23 @@ refuses() {
   if out=$("$@" 2>&1); then fail "$name: accepted: $out"; fi
   [[ $out == *"$says"* ]] || fail "$name: refused for another reason: $out"
 }
-# A run that had to publish a boot image and has none fails, and prints no
-# outputs a later job could read as empty digests.
-refuses "a required image with no tag" "had to publish a boot image" env BOOT_IMAGE_REQUIRED=true PATH="$work/bin:$PATH" "$here/published-digests" example.test/boot ""
-if out=$(BOOT_IMAGE_REQUIRED=true run example.test/boot "" 2>/dev/null) || [ -n "$out" ]; then fail "a required image with no tag printed outputs: $out"; fi
-got=$(BOOT_IMAGE_REQUIRED=true run example.test/boot v1)
-[ "$got" = "$want" ] || fail "a required image printed: $got"
-grep -q "BOOT_IMAGE_REQUIRED: \${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true' }}" "$root/.github/workflows/publish.yml" || fail "the publish workflow does not require a boot image on a branch push with the root committed"
-grep -q "needs.boot-https-root.result == 'success'" "$root/.github/workflows/publish.yml" || fail "the digests job does not require the root check"
+# A run with no boot image tag fails, and prints no outputs a later job
+# could read as empty digests.
+refuses "no tag" "has no boot image tag" run example.test/boot ""
+if out=$(run example.test/boot "" 2>/dev/null) || [ -n "$out" ]; then fail "no tag printed outputs: $out"; fi
 refuses "an unknown tag" "unknown tag" run example.test/boot v2
 refuses "a tag that resolves to no digest" "did not resolve to a digest" env FAKE_INDEX=latest PATH="$work/bin:$PATH" "$here/published-digests" example.test/boot v1
 printf 'other' > "$work/images/arm64/boot/burnin/burnin.cpio.gz"
 refuses "a changed file" "does not match its SHA256SUMS" run example.test/boot v1
 (cd "$work/images/arm64/boot/burnin" && shasum -a 256 burnin.cpio.gz vmlinuz > SHA256SUMS)
+printf 'scope %064d 203.0.113.10\nsha256:%s sha256:%s sha256:%s\n' 0 "$(sha "$work/images/arm64/boot/ipxe.efi")" "$(sha "$work/images/arm64/boot/installer/SHA256SUMS")" "$(sha "$work/images/arm64/boot/burnin/SHA256SUMS")" > "$work/images/arm64/boot/GENERATIONS"
 refuses "platforms that differ" "platforms carry different boot files" run example.test/boot v1
+image arm64
+sed -i.bak '2s/sha256:./sha256:0/' "$work/images/arm64/boot/GENERATIONS"
+refuses "an index that names other files" "does not list the boot files it serves" run example.test/boot v1
+image arm64
+rm "$work/images/arm64/boot/GENERATIONS"
+refuses "an image without its index" "does not list the boot files it serves" run example.test/boot v1
 image arm64
 printf 'other' > "$work/images/arm64/boot/ipxe.efi"
 refuses "a changed loader" "loader" run example.test/boot v1

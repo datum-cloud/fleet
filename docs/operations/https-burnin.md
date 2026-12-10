@@ -117,8 +117,9 @@ spec:
 ```
 
 - `burnIn.image.digest` is the digest of the burn-in image's `SHA256SUMS`,
-  which the site's boot endpoint derives from the image it serves. A plan
-  that pins another image is refused when the run opens its window.
+  which the site's boot endpoint derives from the images it holds. A plan
+  that pins an image the endpoint does not hold is refused when the run
+  opens its window.
 - `burnIn.duration` is whole seconds from 1 minute to 30 minutes. The API
   refuses a longer one: `an HTTPSBootBurnIn runs from 1 minute to 30 minutes`.
 - `inspection` is what the BMC must report before anything boots. `cpu.cores`
@@ -196,14 +197,14 @@ site's network serves it. A setting that never applies is tried again, with
 another power on and 10-minute wait, by every later operation; nothing caps
 the retries. A worker stopped from outside, by a site shutdown or a newer
 operation, skips the undo, so a server it powered on may stay on until the
-next operation for the Device powers it off. Those steps take from 17
-minutes 35 seconds to 25 minutes 30 seconds at their bound, counting
+next operation for the Device powers it off. Those steps take from 18
+minutes 5 seconds to 26 minutes at their bound, counting
 preparing the server, and the deadline does not grow for them, so the worker
 refuses, with nothing sent, a run whose deadline no longer leaves them, the
 run and 17 minutes for the report. A server that is off with the root
-enrolled fits if the worker starts within about 10 minutes of admission; a
-running server with the root enrolled, within about 4 minutes; a running
-server with no root, within about 2 minutes 30 seconds.
+enrolled fits if the worker starts within about 9 minutes 30 seconds of
+admission; a running server with the root enrolled, within about 3 minutes
+30 seconds; a running server with no root, within about 2 minutes.
 
 ## The sequence
 
@@ -393,7 +394,7 @@ status:
 | Cause | Message begins |
 | --- | --- |
 | A hang, a machine check or a lost network | `the burn-in image stopped reporting and sent no verdict` |
-| The boot endpoint restarted | `the boot endpoint restarted or lost the burn-in window` |
+| The window was deleted, or another one was opened under its key | `the boot endpoint no longer holds the burn-in window this operation opened` |
 | The site restarted mid-run | `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in` |
 | The same site process ran the operation twice | `an earlier run of this burn-in was interrupted, and a burn-in is never resumed` |
 | The endpoint did not serve the boot behind a failure | `the burn-in window holds a failure the endpoint did not serve the burn-in image for` |
@@ -509,6 +510,12 @@ burn-in image, refuses every burn-in window, and each run ends
 `MediaWindowRefused`. The bundle's Deployment names the directory, so there
 an image without a burn-in image refuses to start instead.
 
+A plan pins one burn-in image by digest. The endpoint serves it when its
+image holds that digest, as its own burn-in image or as one carried from
+an earlier build, so a commission in flight goes on across a rollout that
+changes the burn-in image; see
+[a rollout to another image](https-install.md#a-rollout-to-another-image).
+
 ## Tested offline
 
 `internal/site/redfishwork/httpsburnin_test.go` runs the worker against a
@@ -540,8 +547,9 @@ task multiplane:https-burnin-acceptance
 and also builds the burn-in image for the run's lab root. The endpoint
 serves it beside the installer, and the site is given no burn-in setting. The endpoint is started with no
 digest flag and must name the lab's digests in its `serving` event.
-`FLEET_HTTPS_BURNIN_NEGATIVES` narrows the negatives; it defaults to all
-six. A failed phase writes the lab's logs to `evidence/https-burnin`.
+`FLEET_HTTPS_BURNIN_NEGATIVES` narrows the phases that follow the positive
+run; it defaults to all seven, of which `endpoint-restart` is not a
+negative. A failed phase writes the lab's logs to `evidence/https-burnin`.
 
 | Phase | Proves |
 | --- | --- |
@@ -552,7 +560,7 @@ six. A failed phase writes the lab's logs to `evidence/https-burnin`.
 | `neg-wrong-uuid` | The guest's SMBIOS UUID differs: the image refuses to run with `wrong-server`, so `Failed` with no verdict, the server off, and the capacity not `Prepared` |
 | `neg-other-image` | The endpoint serves the same files under another digest: `MediaWindowRefused`, nothing reaches the server, and the capacity is not `Prepared` |
 | `neg-site-restart` | The site process is stopped while the image runs and starts again with an empty store: it finds the begun record and the window on the endpoint and ends the run `Failed` with no verdict; the server off, the override cleared, the window closed, and the capacity not `Prepared` |
-| `neg-endpoint-restart` | The endpoint restarts once the image reports `running`: `Failed` with the outcome unknown and no verdict; the server off, the override cleared, and the capacity not `Prepared` |
+| `endpoint-restart` | Not a negative. The endpoint is stopped and started once the image reports `running`. The new process loads the window from the cell's API and the run passes on the image's own report, with one window opened and none left open, and the capacity `Prepared`. Written with the stored windows and not run yet |
 | `neg-suspended` | The VM is suspended once the image reports `running`, as a hang: `Failed` when the heartbeat is five minutes old, with no verdict; the worker forces the server off |
 | `neg-forged-report` | A passed report for the open window, by its real key, from the site runtime's address: the endpoint answers `404` and records no report, and the run passes on the image's own report |
 

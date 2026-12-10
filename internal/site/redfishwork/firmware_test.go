@@ -737,6 +737,60 @@ func TestHTTPSInstallFirmwareUndoObservesThePower(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallResumedFirmwareLeavesAPersonsSetupBootOn(t *testing.T) {
+	for name, test := range map[string]struct {
+		stop    func(r *installRun, fw *fakeFirmware, stop func())
+		setup   func(r *installRun, fw *fakeFirmware)
+		message string
+	}{
+		"the setting applied": {
+			stop:    func(_ *installRun, fw *fakeFirmware, stop func()) { fw.onApply = stop },
+			setup:   func(r *installRun, _ *fakeFirmware) { r.intoSetup() },
+			message: "the firmware applied the setting, and the server was not forced off after it; the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on",
+		},
+		"the setting never applies": {
+			stop: func(r *installRun, fw *fakeFirmware, stop func()) {
+				fw.reportAfter = 1000
+				fw.onSystem = func(_, _ map[string]any) {
+					if r.stepState(installFlow.firmware.applyOn) == site.StepDone {
+						stop()
+					}
+				}
+			},
+			setup: func(r *installRun, fw *fakeFirmware) {
+				r.bmc.set("Once", "BiosSetup", nil)
+				fw.post(r.bmc.diagBMC)
+			},
+			message: "the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, fw := newFirmwareRun(t)
+			r.worker.FirmwareApply = 300 * time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			var once sync.Once
+			r.bmc.mu.Lock()
+			test.stop(r, fw, func() { once.Do(cancel) })
+			r.bmc.mu.Unlock()
+			if _, err := r.runWith(ctx); err == nil {
+				t.Fatal("a stopped worker stored a result")
+			}
+			if r.stepState(installFlow.firmware.applyOn) != site.StepDone {
+				t.Fatal("the power on was not journaled done")
+			}
+			r.bmc.mu.Lock()
+			fw.onApply, fw.onSystem, fw.reportAfter = nil, nil, 2
+			test.setup(r, fw)
+			r.bmc.mu.Unlock()
+			result, _ := r.run(t)
+			_, resets := r.bootRequests()
+			if result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"On"}) || r.bmc.power() != "On" || !strings.Contains(result.Message, test.message) {
+				t.Fatalf("%+v after resets %v", result, resets)
+			}
+		})
+	}
+}
+
 // A worker stopped after it journaled the power on that applies the setting
 // and before it sent it leaves the server off. Its resumption cannot tell
 // whether the power on was sent and fails, sending nothing; the next
@@ -775,6 +829,35 @@ func TestHTTPSInstallStopBetweenJournalAndPowerOn(t *testing.T) {
 	}
 	if setting, _, _, writes := fw.state(r.bmc.diagBMC); setting != fwEnabled || writes != 1 {
 		t.Fatalf("setting %s, %d BIOS writes", setting, writes)
+	}
+}
+
+func TestFirmwarePlanOwnOverride(t *testing.T) {
+	settings := func(enabled, target, mode string, uri redfish.URIState) redfish.BootSettings {
+		return redfish.BootSettings{OverrideEnabled: enabled, OverrideTarget: target, OverrideMode: mode, URIState: uri}
+	}
+	var old firmwarePlan
+	if err := json.Unmarshal([]byte(`{"b":"baseline","m":["02:00:00:00:00:01"]}`), &old); err != nil || old.Override != "" {
+		t.Fatalf("%+v %v", old, err)
+	}
+	for name, test := range map[string]struct {
+		plan     firmwarePlan
+		settings redfish.BootSettings
+		own      bool
+	}{
+		"unchanged":            {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "None", "UEFI", redfish.URINull), true},
+		"mode changed":         {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "None", "Legacy", redfish.URINull), true},
+		"URI state changed":    {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "None", "UEFI", redfish.URIEmpty), true},
+		"setup armed":          {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Once", "BiosSetup", "UEFI", redfish.URINull), false},
+		"setup consumed":       {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "BiosSetup", "UEFI", redfish.URINull), false},
+		"old plan, cleared":    {old, settings("Disabled", "None", "Legacy", redfish.URIEmpty), true},
+		"old plan, no target":  {old, settings("Disabled", "", "UEFI", redfish.URINull), true},
+		"old plan, setup":      {old, settings("Disabled", "BiosSetup", "UEFI", redfish.URINull), false},
+		"old plan, setup once": {old, settings("Once", "BiosSetup", "UEFI", redfish.URINull), false},
+	} {
+		if own := test.plan.ownOverride(test.settings); own != test.own {
+			t.Errorf("%s: own %v", name, own)
+		}
 	}
 }
 

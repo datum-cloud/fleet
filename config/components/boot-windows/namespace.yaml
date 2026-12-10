@@ -1,0 +1,10 @@
+# The namespace of the windows and of the Secret that holds each window's
+# plaintext values. The endpoint's Role reaches every Secret in it, so the
+# label puts it under the policy that admits no Secret here but a window's,
+# written by the endpoint. No Pod runs in it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fleet-boot-windows
+  labels:
+    boot.fleet.datumapis.com/window-store: "true"

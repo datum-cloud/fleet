@@ -4,11 +4,30 @@
 # relative to the loader, or reach anything but the boot address. Every
 # command is checked, including each one after || and &&. The only label is
 # :out and every goto out sits above it, so control only moves forward and
-# the script runs top to bottom once, then exits. The one chain comes after
-# the marker, and a failed marker fetch goes to :out, so no server chains to
-# an install unless the endpoint recorded its marker first. The endpoint
+# the script runs top to bottom once, then exits. The chain comes after the
+# marker, and a failed marker fetch goes to :out, so no server chains to an
+# install unless the endpoint recorded its marker first. The endpoint
 # answers the chain only for a MAC in an open install window.
+#
+# The chain is tried 40 times, because an endpoint process that cannot
+# answer for a window at that moment answers 503 and another process, or the
+# same one a moment later, answers. During a rollout a process that does not
+# hold the window's boot image stays in service for up to three minutes, the
+# rolling update and its shutdown delay, so the pauses between the tries add
+# up to more than that: 1, 2, 3 and 4 seconds, then 5 seconds each, 185
+# seconds in all. This script refuses pauses that total less than 180
+# seconds or more than 300. Each try takes at most its 10 second timeout, so
+# the loader gives up at most 585 seconds after its first try. The retry is
+# written out, never looped: chain, then imgfree, sleep, chain for each
+# further try. The imgfree drops whatever the failed attempt left loaded, so
+# the next attempt's kernel is not handed a stale image as an initrd.
+#
+# Loaders of earlier generations stay in service beside this one. The
+# requests this script makes are part of the protocol those generations
+# share with a newer endpoint: see "Compatibility between generations" in
+# docs/development/https-install-contract.md before changing a URL here.
 set -euo pipefail
+tries=40
 script=${1:?usage: lint-diag-script SCRIPT BOOT_ADDRESS}
 address=${2:?usage: lint-diag-script SCRIPT BOOT_ADDRESS}
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -35,6 +54,9 @@ sleeps=0
 frees=0
 ranfrees=0
 chains=0
+paused=0
+first_chain_at=0
+shape=
 exits=0
 number=0
 marker_at=0
@@ -61,12 +83,20 @@ while IFS= read -r line; do
       ':out') [ "$line" = ':out' ] || fail ":out must stand alone: $line"; label=$((label + 1)); label_at=$number ;;
       "$marker") marker_at=$number ;;
       'imgfree ran') ranfrees=$((ranfrees + 1)); ranfree_at=$number ;;
-      "$next") chains=$((chains + 1)); chain_at=$number ;;
+      "$next") chains=$((chains + 1)); chain_at=$number; [ "$first_chain_at" -gt 0 ] || first_chain_at=$number ;;
       ifconf\ *) ifconfs=$((ifconfs + 1)) ;;
       sleep\ *) sleeps=$((sleeps + 1)) ;;
       imgfree) frees=$((frees + 1)) ;;
       'exit 1') exits=$((exits + 1)) ;;
     esac
+    if [ "$first_chain_at" -gt 0 ] && [ "$label" = 0 ]; then
+      case $command in
+        "$next") shape+=C ;;
+        imgfree) shape+=F ;;
+        sleep\ *) shape+=S; paused=$((paused + ${command##* })) ;;
+        *) shape+=X ;;
+      esac
+    fi
     commands=$((commands + 1))
   done <<< "$separated"
 done < <(tail -n +2 "$script")
@@ -74,17 +104,21 @@ done < <(tail -n +2 "$script")
 [ "$label" = 1 ] || fail "expected exactly one :out label, found $label"
 [ "$gotos" -ge 1 ] || fail "no goto out parsed"
 [ "$ifconfs" = 1 ] || fail "expected exactly one ifconf, found $ifconfs"
-[ "$sleeps" -le 1 ] && [ "$frees" -le 1 ] || fail "sleep and imgfree may appear once each"
+[ "$sleeps" -le "$tries" ] && [ "$frees" -le "$tries" ] || fail "sleep and imgfree may appear once each between the chain attempts and once each after :out"
 [ "$exits" = 1 ] || fail "expected exactly one exit 1, found $exits"
-[ "$chains" = 1 ] || fail "expected exactly one chain to the next route, found $chains"
+[ "$chains" = "$tries" ] || fail "expected exactly $tries attempts to chain to the next route, found $chains"
+want=C
+for ((n = 1; n < tries; n++)); do want+=FSC; done
+[ "$shape" = "$want" ] || fail "the chain attempts must be chain, then imgfree, sleep, chain for each further try, then :out"
+[ "$paused" -ge 180 ] && [ "$paused" -le 300 ] || fail "the pauses between the chain attempts total $paused seconds, not 180 to 300: a rollout keeps a process without the window's files in service for up to three minutes"
 [ "$ranfrees" -le 1 ] || fail "imgfree ran may appear once"
-[ "$marker_at" -gt 0 ] && [ "$chain_at" -gt "$marker_at" ] && [ "$label_at" -gt "$chain_at" ] || fail "the chain must come after the marker and before :out"
-[ "$ranfree_at" = 0 ] || { [ "$ranfree_at" -gt "$marker_at" ] && [ "$chain_at" -gt "$ranfree_at" ]; } || fail "imgfree ran must sit between the marker and the chain"
+[ "$marker_at" -gt 0 ] && [ "$first_chain_at" -gt "$marker_at" ] && [ "$label_at" -gt "$chain_at" ] || fail "the chain must come after the marker and before :out"
+[ "$ranfree_at" = 0 ] || { [ "$ranfree_at" -gt "$marker_at" ] && [ "$first_chain_at" -gt "$ranfree_at" ]; } || fail "imgfree ran must sit between the marker and the chain"
 [ "$(grep -c 'imgfetch ' "$script")" = 2 ] || fail "expected exactly two imgfetch commands"
 grep -qxF "$plain && goto out ||" "$script" || fail "the plain HTTP refusal probe is missing or changed"
 grep -qxF "$marker || goto out" "$script" || fail "the HTTPS marker fetch is missing, changed or does not end at :out on failure"
-grep -qxF "$next ||" "$script" || fail "the chain to the next route is missing or changed"
+[ "$(grep -cxF "$next ||" "$script")" = "$tries" ] || fail "the chain to the next route is missing or changed"
 others=$(grep -o '[a-z]*://[^ ]*' "$script" | grep -v -e "^http://$address/boot/v1/ran/plain-http\$" -e "^https://$address/boot/v1/ran/\${netX/mac:hexhyp}\$" -e "^https://$address/boot/v1/next/\${netX/mac:hexhyp}\$" || true)
 [ -z "$others" ] || fail "unexpected URI: $others"
 [ "$(tail -n1 "$script")" = 'exit 1' ] || fail "last line is not exit 1"
-echo "OK: $commands commands on $lines lines, one refused plain HTTP probe, one verified HTTPS marker, one chain to the next route, ends with exit 1"
+echo "OK: $commands commands on $lines lines, one refused plain HTTP probe, one verified HTTPS marker, $tries attempts to chain to the next route with $paused seconds of pauses, ends with exit 1"

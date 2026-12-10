@@ -180,7 +180,21 @@ The cell has no worker that wipes physical drives, so no server can show a
 verified wipe. `--physical-unverified-handoff` binds a server without one and
 admits its installations; without the flag such a bind is refused. For the same
 reason the release of an installed server stops at its cleaning gate and the
-server stays held until staff resolve it.
+server stays held until staff resolve it. Only a listed lab root may turn the
+flag on, and a render check fails any other root that does; see
+[unverified handoff](../../config/README.md#unverified-handoff).
+
+An allocation bound without the flag records the wipe that cleaned its server
+and the fence that wipe was admitted at. The allocator checks that record when
+it binds, and custody does not take its word for it: before it admits an
+installation, and again before it sends one to the site, the coordinator reads
+the wipe the allocation names. The installation is refused unless that wipe
+exists, succeeded for this Device incarnation at the recorded fence, has not
+changed since it was admitted, ran under the allocation's cleaning policy with
+the plan for the server's current drives, and left evidence for every one of
+them. It is also refused when a later wipe of the same Device was admitted,
+because someone held the server after the wipe the allocation names. While the
+wipes cannot be read the installation waits and is not admitted.
 
 For a single-server customer trial, the offering selector need not identify
 one server: use a **reserved-only** offering and reserve only the intended
@@ -492,8 +506,12 @@ The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
 150 seconds the site gives cancelled workers, and a margin. The bundles set
 1980 seconds for the 30-minute limit. Raise both together. A kubelet that
 kills the process first turns the drain into a crash. A rollout can
-therefore stay in progress for up to 33 minutes, and a deploy tool that
-waits less reports a timeout while the site is still draining correctly.
+therefore stay in progress for up to 33 minutes. The bundles set
+`progressDeadlineSeconds` to 2400 so the Deployment does not report such a
+rollout as failed, with 7 minutes left for the new pod to start. A deploy
+tool that waits less, such as a Flux Kustomization with a `timeout` under
+41 minutes, reports a timeout while
+the site is still draining correctly.
 
 A drain covers a rollout, a scale-down and a node drain. It does not cover
 a crash, a kill, or a lost node: those are restarts.
@@ -565,9 +583,10 @@ recovery looks for them:
 
 Unknown is `StepFailed` before the operation's deadline and
 `DeadlineExceeded` after it. A recovery never reports `Stale`: with a begun
-record, nothing the server shows afterwards proves that nothing ran. The
-boot endpoint forgets its windows when it restarts, so a server that is off
-with clear boot settings and no window may hold a newly written disk.
+record, nothing the server shows afterwards proves that nothing ran. An
+earlier process may have closed its window after the installer wrote, so a
+server that is off with clear boot settings and no open window may hold a
+newly written disk.
 
 The recovery of a power operation sends and reads nothing. The earlier
 process may have sent its one command, so the command is never sent a

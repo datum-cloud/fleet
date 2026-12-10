@@ -5,6 +5,123 @@ imgfetch --timeout 5000 http://@BOOT_ADDRESS@/boot/v1/ran/plain-http && goto out
 imgfetch --name ran --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/ran/${netX/mac:hexhyp} || goto out
 imgfree ran ||
 chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 1 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 2 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 3 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 4 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
+imgfree ||
+sleep 5 ||
+chain --timeout 10000 https://@BOOT_ADDRESS@/boot/v1/next/${netX/mac:hexhyp} ||
 :out
 imgfree ||
 sleep 10 ||

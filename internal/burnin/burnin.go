@@ -1,8 +1,10 @@
 // Package burnin is fleet-burnin, the workload the network-booted burn-in
-// runs on a server. It fetches its one-time config, proves it runs on the
-// admitted server with every CPU available to it, loads every CPU while
-// writing and verifying memory for the configured time, posts one verdict
-// and powers the server off.
+// runs on a server. It fetches its config, proves it runs on the admitted
+// server with every CPU available to it, loads every CPU while writing and
+// verifying memory for the configured time, posts one verdict and powers
+// the server off. The config is not single use: the endpoint serves it
+// again to the same capability from the same address until the image posts
+// its first status, so a fetch whose answer was lost is sent again.
 //
 // It stores nothing and opens no block device: it reads four files and
 // lists one directory under /proc and /sys, and everything else it touches
@@ -48,7 +50,6 @@ const (
 )
 
 const (
-	configAttempts = 10
 	statusAttempts = 5
 	retryPause     = 3 * time.Second
 	requestTimeout = 15 * time.Second

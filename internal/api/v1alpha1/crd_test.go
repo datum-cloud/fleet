@@ -62,12 +62,21 @@ func TestAllocationCRDContract(t *testing.T) {
 	capacity := crds["machinecapacities.metal.datumapis.com"]
 	assertCRDKind(t, capacity, "MachineCapacity")
 	capacitySpec := schemaProperty(t, capacity, "spec")
-	assertRequired(t, capacitySpec.Required, "deviceRef")
+	assertRequired(t, capacitySpec.Required, "deviceClaimRef")
+	if slices.Contains(capacitySpec.Required, "deviceRef") {
+		t.Fatal("MachineCapacity.spec.deviceRef is required; planned capacity has no Device")
+	}
 	if _, found := capacitySpec.Properties["providerRef"]; found {
 		t.Fatal("MachineCapacity.spec.providerRef leaks an implementation-specific identity")
 	}
-	if len(capacitySpec.XValidations) == 0 || capacitySpec.XValidations[0].Rule != "self.deviceRef == oldSelf.deviceRef" {
-		t.Fatal("MachineCapacity.spec.deviceRef is not immutable")
+	rules := map[string]bool{}
+	for _, rule := range capacitySpec.XValidations {
+		rules[rule.Rule] = true
+	}
+	for _, rule := range []string{"self.deviceClaimRef == oldSelf.deviceClaimRef", "!has(oldSelf.deviceRef) || (has(self.deviceRef) && self.deviceRef == oldSelf.deviceRef)", "has(self.deviceRef) || self.allocationPolicy == 'Disabled'"} {
+		if !rules[rule] {
+			t.Fatalf("MachineCapacity.spec is missing rule %q", rule)
+		}
 	}
 	if location, found := capacitySpec.Properties["locationRef"]; !found || len(location.Required) != 1 || location.Required[0] != "name" {
 		t.Fatal("MachineCapacity.spec.locationRef does not name a Location")

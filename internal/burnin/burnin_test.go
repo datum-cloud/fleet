@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,7 @@ import (
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/httpsboot/protocoltest"
 )
 
 const (
@@ -170,6 +172,14 @@ type harness struct {
 	// endpoint's place.
 	answer func(path string, body []byte) int
 	posts  []posted
+	// cutConfigs is how many more answers to a config fetch are cut part
+	// way, after the endpoint served them. configs counts those fetches.
+	cutConfigs, configs int
+	// refusedConfigs is how many more config fetches are answered 503, as
+	// an endpoint process that does not hold the window's image does.
+	refusedConfigs int
+	// requests is every request the endpoint was sent, as a protocol line.
+	requests []string
 }
 
 type statusRecorder struct {
@@ -225,7 +235,7 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 	h := &harness{t: t, clock: newClock(), done: make(chan struct{})}
 	loader := []byte("loader")
 	server, err := httpsboot.NewServer(loader, "sha256:"+sum(loader), h.clock.Now, nil, httpsboot.WithInstalls(httpsboot.InstallOptions{
-		BootAddress: netip.MustParseAddr(endpointIP), RootPEM: rootPEM, Installer: installer, BurnIn: image, MaxWindows: httpsboot.DefaultMaxWindows}))
+		BootAddress: netip.MustParseAddr(endpointIP), RootPEM: rootPEM, Installer: installer, BurnIn: image, MaxWindows: httpsboot.DefaultMaxWindows, Store: httpsboot.NewMemoryWindowStore()}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +244,42 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 	}
 	boot := server.BootHandler()
 	listener := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(sent))
+		h.mu.Lock()
+		h.requests = append(h.requests, protocoltest.Request(t, r.Method, r.URL.Path, r.Header.Get("Content-Type"), sent))
+		h.mu.Unlock()
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+httpsboot.WindowConfig) {
+			h.mu.Lock()
+			h.configs++
+			refused := h.refusedConfigs > 0
+			if refused {
+				h.refusedConfigs--
+			}
+			cut := !refused && h.cutConfigs > 0
+			if cut {
+				h.cutConfigs--
+			}
+			h.mu.Unlock()
+			if refused {
+				w.Header().Set("Connection", "close")
+				http.Error(w, "this endpoint process does not hold the window's boot image", http.StatusServiceUnavailable)
+				return
+			}
+			if cut {
+				// The endpoint serves the config, and the connection ends
+				// before the whole answer is out.
+				served := httptest.NewRecorder()
+				boot.ServeHTTP(served, r)
+				if served.Code != http.StatusOK {
+					t.Errorf("the config that was to be cut was answered %d", served.Code)
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(served.Body.Len()))
+				w.Write(served.Body.Bytes()[:served.Body.Len()/2])
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}
+		}
 		if r.Method != http.MethodPost {
 			boot.ServeHTTP(w, r)
 			return
@@ -267,7 +313,7 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 
 	h.key = httpsboot.WindowKey(operation)
 	now := h.clock.Now()
-	request := httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{bootMAC}, Kind: httpsboot.WindowKindBurnIn, ImageDigest: burnInDigest,
+	request := httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{bootMAC}, Kind: httpsboot.WindowKindBurnIn, LoaderDigest: "sha256:" + sum([]byte("loader")), ImageDigest: burnInDigest,
 		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(httpsboot.MaxReportWindow),
 		BurnIn: &httpsboot.BurnInConfig{Version: httpsboot.BurnInConfigVersion, Operation: h.key, SystemUUID: testUUID, DurationSeconds: durationSeconds,
 			Report: httpsboot.ReportConfig{URL: httpsboot.ReportURL(netip.MustParseAddr(endpointIP), h.key), Token: strings.Repeat("7", 64)}, TrustPEM: string(rootPEM)}}
@@ -297,7 +343,7 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 	}
 	get(httpsboot.BootSecretPath(window.BootSecret))
 	script := get(httpsboot.NextPath(bootMAC))
-	h.cmdline = regexp.MustCompile(`(?m)^kernel --timeout \d+ \S+ (.*)$`).FindStringSubmatch(script)[1]
+	h.cmdline = regexp.MustCompile(`(?m)^kernel --timeout \d+ \S+ (.*) && goto kernel_loaded \|\|$`).FindStringSubmatch(script)[1]
 
 	h.sys = &recordingFS{FS: fstest.MapFS{
 		"sys/class/dmi/id/product_uuid": {Data: []byte(strings.ToUpper(testUUID) + "\n")},
@@ -468,6 +514,29 @@ func TestRunPassesAndPowersOff(t *testing.T) {
 		if !slices.Contains(allowed, name) {
 			t.Errorf("the workload opened %s", name)
 		}
+	}
+}
+
+// A config whose answer is cut on the way was served: the endpoint marked it
+// taken. The image fetches it again and is served it, as it has posted no
+// status yet, and the run goes on.
+func TestAConfigWhoseAnswerWasCutIsFetchedAgain(t *testing.T) {
+	h := newHarness(t, 60)
+	h.cutConfigs = 1
+	if err := h.run(); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	configs := h.configs
+	h.mu.Unlock()
+	if configs != 2 {
+		t.Fatalf("the config was fetched %d times, want the cut answer and one more", configs)
+	}
+	if reports := h.reports(); len(reports) != 1 || reports[0].code != http.StatusOK {
+		t.Fatalf("reports: %+v", reports)
+	}
+	if _, err := h.status().VerifyBurnIn(httpsboot.BurnInExpectation{SystemUUID: testUUID, Duration: time.Minute, MinCPUs: 2, MinTestedBytes: 4 << 20}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -797,6 +866,36 @@ func TestClientErrorsCarryNoURL(t *testing.T) {
 	}
 }
 
+// During a rollout an endpoint process that does not hold the window's
+// burn-in image answers 503 for the config for as long as it stays in
+// service. The image asks for longer than that, 40 times with 185 seconds
+// of pauses, and then gives up.
+func TestTheConfigIsFetchedForLongerThanARolloutKeepsAnOlderProcess(t *testing.T) {
+	for refused, served := range map[int]bool{39: true, 40: false} {
+		h := newHarness(t, 60)
+		configURL, _, err := httpsboot.ParseCmdline(h.cmdline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var waited time.Duration
+		h.runner.Sleep = func(_ context.Context, d time.Duration) error { waited += d; return nil }
+		client, err := endpointClient(h.runner.BootRoot, h.runner.Dial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.mu.Lock()
+		h.refusedConfigs = refused
+		h.mu.Unlock()
+		_, err = (&endpoint{runner: h.runner, client: client}).fetchConfig(h.ctx, configURL)
+		h.mu.Lock()
+		fetches := h.configs
+		h.mu.Unlock()
+		if (err == nil) != served || fetches != 40 || waited != 185*time.Second || waited <= httpsboot.RolloutSkew {
+			t.Fatalf("a config refused %d times: %v after %d fetches and %s of pauses; the fetches must outlast a rollout's %s", refused, err, fetches, waited, httpsboot.RolloutSkew)
+		}
+	}
+}
+
 func TestRequestErrorsCarryNoURL(t *testing.T) {
 	h := newHarness(t, 60)
 	secret := "https://192.0.2.1/boot/v1/w/capability\x7f/status"
@@ -825,4 +924,42 @@ func TestOnlineCPUs(t *testing.T) {
 			t.Errorf("%q parsed as %v", value, got)
 		}
 	}
+}
+
+// The burn-in image of one generation is served by endpoints of later
+// builds, for as many generations as an image carries. This pins every
+// request a burn-in image sends. The endpoint's own test answers exactly
+// these.
+func TestTheBurnInImageSendsWhatEarlierGenerationsSend(t *testing.T) {
+	sent := func(h *harness) []string { h.mu.Lock(); defer h.mu.Unlock(); return slices.Clone(h.requests) }
+	passing := newHarness(t, 60)
+	if err := passing.run(); err != nil {
+		t.Fatal(err)
+	}
+	faulty := newHarness(t, 60)
+	faulty.runner.tamper = func(cpu int, pass int64, memory []byte) { memory[len(memory)-1] ^= 0x80 }
+	if err := faulty.run(); err != nil {
+		t.Fatal(err)
+	}
+	refusing := newHarness(t, 60)
+	refusing.machine.affinity = []int{0}
+	if err := refusing.run(); err == nil {
+		t.Fatal("the run that was to refuse passed")
+	}
+	// The harness itself boots the window: its loader and script fetches
+	// come first and are the loader's requests, not the image's.
+	own := func(lines []string) []string {
+		for i, line := range lines {
+			if strings.HasSuffix(line, "/"+httpsboot.WindowConfig) {
+				return lines[i:]
+			}
+		}
+		t.Fatalf("the image fetched no config: %v", lines)
+		return nil
+	}
+	protocoltest.Compare(t, filepath.Join("testdata", "requests.golden"), protocoltest.Format([]protocoltest.Section{
+		{Name: "a burn-in that passes", Lines: own(sent(passing))},
+		{Name: "a burn-in that finds a fault", Lines: own(sent(faulty))},
+		{Name: "a burn-in that refuses to run", Lines: own(sent(refusing))},
+	}))
 }

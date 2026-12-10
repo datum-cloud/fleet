@@ -11,10 +11,10 @@ disagree with the code or the implementation status, the code wins.
 
 | Path | What it holds |
 | --- | --- |
-| `internal/api/` | API types. `v1alpha1` is `metal.datumapis.com`, `provider/v1alpha1` is `provider.metal.datumapis.com`, `inventory/v1alpha1` and `operations/v1alpha1` are the physical inventory and device-operations kinds in `fleet.datumapis.com`. The coordination kinds are in `internal/coordination`. |
+| `internal/api/` | API types. `v1alpha1` is `metal.datumapis.com`, `provider/v1alpha1` is `provider.metal.datumapis.com`, `inventory/v1alpha1` and `operations/v1alpha1` are the physical inventory and device-operations kinds in `fleet.datumapis.com`, `boot/v1alpha1` is the boot endpoint's window kind in `boot.fleet.datumapis.com`. The coordination kinds are in `internal/coordination`. |
 | `internal/` (other packages) | Controllers and libraries: allocation, custody and operations, capacity registration, offerings and catalog publication, BMC discovery, site execution and Redfish workers, network and IP address adapters, Milo integration, the manager, the simulator, and test harnesses. |
 | `cmd/` | One binary per directory: `fleet-manager`, `fleet-registration`, `fleet-bmc-discovery`, `fleet-multiplane` (multi-plane acceptance and the cell site process), `fleet-simulator`, the boot, install and burn-in tools, and smoke and preflight runners. |
-| `config/` | Kustomize roots and components. CRDs are in `config/base/crd` (Metal and provider groups), `config/components/inventory/crds`, `config/components/device-operations/crds`, and `config/multiplane/coordination`. See the [deployment guide](config/README.md). |
+| `config/` | Kustomize roots and components. CRDs are in `config/base/crd` (Metal and provider groups), `config/components/inventory/crds`, `config/components/device-operations/crds`, `config/components/boot-windows`, and `config/multiplane/coordination`. See the [deployment guide](config/README.md). |
 | `ui/provider`, `ui/consumer`, `ui/shared` | The staff-portal plugin, the cloud-portal plugin, and code both share. Each plugin is its own pnpm project. |
 | `docs/` | Architecture, implementation status, functionality, operations runbooks, enhancements, and pinned proposals. Start at [docs/README.md](docs/README.md). |
 | `hack/`, `build/`, `test/` | Validation and lab scripts, Dockerfiles and image inputs, and acceptance harnesses. |

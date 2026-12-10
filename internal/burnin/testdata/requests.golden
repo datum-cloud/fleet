@@ -1,0 +1,16 @@
+# a burn-in that passes
+GET /boot/v1/w/{capability}/config.json
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+POST /boot/v1/w/{capability}/status application/json {"state":"running"}
+POST /boot/v1/report/{key} application/json {"cpus":"number","passes":"number","result":"string","systemUUID":"string","testedBytes":"number","token":"string"}
+
+# a burn-in that finds a fault
+GET /boot/v1/w/{capability}/config.json
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+POST /boot/v1/w/{capability}/status application/json {"state":"running"}
+POST /boot/v1/report/{key} application/json {"code":"string","cpus":"number","passes":"number","result":"string","systemUUID":"string","testedBytes":"number","token":"string"}
+
+# a burn-in that refuses to run
+GET /boot/v1/w/{capability}/config.json
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+POST /boot/v1/w/{capability}/status application/json {"code":"string","state":"failed"}

@@ -661,7 +661,19 @@ func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocation
 		return err
 	}
 	observation.Fence = FenceReport{Seen: seen}
-	if current := handoff.Status.Observation; current != nil && sameObservation(*current, observation) {
+	current := handoff.Status.Observation
+	if current != nil && sameObservation(*current, observation) && r.wroteAtAnotherTime(handoff.Name, *current) {
+		// The cache shows this observation made at another time than the
+		// one the site last wrote. The cache may be behind the site's own
+		// write, and adopting its copy would make the next status-only
+		// change look like an overwrite. The API server says which it is.
+		live := &MachineAllocationHandoff{}
+		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(handoff), live); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		handoff, current = live, live.Status.Observation
+	}
+	if current != nil && sameObservation(*current, observation) {
 		// The site adopts an equal observation as its own, for example
 		// one a site process before this one wrote.
 		r.mu.Lock()
@@ -680,6 +692,15 @@ func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocation
 	// cannot conflict with the coordinator's label change. Any error is
 	// returned and the handoff is reconciled again with backoff.
 	return r.Client.Status().Patch(ctx, updated, client.MergeFrom(handoff))
+}
+
+// wroteAtAnotherTime reports whether the site last wrote the handoff an
+// observation made at another time than current.
+func (r *SiteReconciler) wroteAtAnotherTime(name string, current Observation) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	wrote, known := r.published[name]
+	return known && !wrote.ObservedAt.Equal(current.ObservedAt)
 }
 
 // sameObservation compares two observations apart from when they were made.

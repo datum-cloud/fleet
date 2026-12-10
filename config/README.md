@@ -117,7 +117,7 @@ Two paths under them are roots for a cell cluster of physical servers:
 
 | Root | Destination | Contents |
 | --- | --- | --- |
-| `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment, with its image stamped by the publish run. It ships no Namespace, Service, NetworkPolicy, ConfigMap or Secret |
+| `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment of two replicas, with its image stamped by the publish run, its PodDisruptionBudget, and the `config/components/boot-windows` component: the `BootWindow` CRD, the `fleet-boot-windows` Namespace, the endpoint's ServiceAccount, its Role and RoleBinding in that namespace, and the window writer policy. It ships no Service, NetworkPolicy, ConfigMap or Secret, and not the endpoint's own namespace |
 
 The environment supplies the endpoint's namespace, boot address, serving
 certificate, evidence token and everything that exposes it. See
@@ -136,26 +136,70 @@ the variable:
 | `FLEET_BOOT_MAX_WINDOWS` | `4` | Installs and burn-ins open at once, 1 to 64 |
 | `FLEET_BOOT_INSTALLER_DIR` | `/boot/installer` | Where the image holds the installer |
 | `FLEET_BOOT_BURNIN_DIR` | `/boot/burnin` | Where the image holds the burn-in image |
+| `FLEET_BOOT_PREVIOUS_DIR` | `/boot/previous` | Where the image holds the boot files of earlier builds, which the endpoint serves to windows opened under them |
 | `FLEET_BOOT_LOADER_DIGEST` | empty | Optional assertion of the loader's digest, `sha256:<hex>` |
 | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion of the installer's digest |
 | `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion of the burn-in image's digest |
+| `FLEET_BOOT_WINDOWS_NAMESPACE` | `fleet-boot-windows` | The namespace that holds the windows and their Secrets. Change it together with the Namespace, the Role and the RoleBinding |
+| `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | `10`, `20` | The budget of API reads for requests on the boot port that present a window's boot secret or capability, or name a MAC from the address the window is pinned to |
+| `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | `2`, `4` | The smaller budget of API reads for every other request on the boot port |
+| `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | `10`, `20` | The budget of API reads for requests that carry the evidence bearer token |
+| `FLEET_BOOT_API_TIMEOUT` | `3s` | How long one request to the cluster's API may take before the endpoint answers 503 |
+| `FLEET_BOOT_SHUTDOWN_DELAY` | `1m15s` | How long a stopping replica, already unready, keeps accepting and serving. At least the time the load balancer takes to stop sending to it |
+| `FLEET_BOOT_SHUTDOWN_TIMEOUT` | `2m0s` | How long the requests in flight then get. `terminationGracePeriodSeconds`, 210 in the bundle, must be the two together plus at least 15 seconds |
 
 An empty value is the same as an unset variable. A malformed value stops the
 endpoint at start with the variable's name in the error. The endpoint
 derives all three digests from the files it serves, so no environment needs
 an assertion: one that names another digest stops the endpoint at start.
 
-The Deployment gives the endpoint a 32 minute termination grace period: a
-stopping endpoint serves its open install and burn-in windows until they
-end, for at most 30 minutes. See
-[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint).
+The endpoint keeps its windows as objects in the API of the cluster it runs
+in, so a rollout does not interrupt an install or a burn-in. The Deployment
+runs two replicas and replaces them one at a time, each ready only once it
+has loaded the windows, and a PodDisruptionBudget keeps one serving through
+a node drain. A stopping replica waits for no window: it turns unready,
+serves for 75 more seconds while the load balancer stops sending to it, and
+gives the requests in flight 2 minutes. A replica that is unsure of an
+answer gives 503, which every caller retries. Each image carries the boot
+files of the builds before it, so a rollout that changes the loader, the
+installer or the burn-in image serves the windows opened before it; the
+few cases that can still fail an operation are listed under
+[what can still fail an install](../docs/operations/https-install.md#what-can-still-fail-an-install).
+A startup probe gives a replica five minutes to read its boot files from a
+cold disk before the liveness probe counts. See
+[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint)
+and [what the environment changes with this version](../docs/operations/https-install.md#what-the-environment-changes-with-this-version).
 
-`config/boot-https` is supported only from a bundle a push to `main`
-published. The boot image is not published for a release tag, or
-while the boot root is not committed, so a bundle built from one
-names a boot image that does not exist, the Pod stays
-in `ImagePullBackOff`, and that bundle's site image refuses every HTTPS
-install and burn-in because it carries no boot digests.
+`config/components/boot-windows` is the Kustomize component the root
+includes. It holds the `BootWindow` CRD, the `fleet-boot-windows` Namespace,
+the `fleet-boot-https` ServiceAccount,
+a Role and RoleBinding in the `fleet-boot-windows` namespace, and two
+admission policies. One lets only that ServiceAccount's username create a
+window or update its status, and lets nobody update a window in any other
+way. The Role reaches the windows and the Secrets of that namespace, and no
+Secret in the endpoint's own namespace. The Role grants its verbs on every
+Secret in the window namespace, because RBAC cannot limit a create or a
+list by name. So the other policy keeps every other Secret out of that
+namespace: there, only the endpoint creates or updates a Secret, and only
+as the Secret of a window. It selects the namespace by the label
+`boot.fleet.datumapis.com/window-store` on the component's Namespace. The
+environment creates the endpoint's namespace, and whoever applies the root
+needs the right to create a CRD, a Namespace and an admission policy. Both
+policies name the ServiceAccount `fleet-boot-https` in the namespace
+`fleet-boot-https`: an environment that runs the endpoint under another
+name or namespace must patch both policies and the RoleBinding with it. See
+[boot windows in the API](../docs/operations/https-install.md#boot-windows-in-the-api).
+
+Every published bundle names a boot image its own publish run built, and
+its site image carries that image's digests. That image also holds the boot
+files of earlier builds, taken from the image published before it only
+after the publish run verified that image's build record; see
+[the build record of a previous image](../docs/operations/https-boot-diagnostic.md#the-build-record-of-a-previous-image).
+The boot image trusts one boot
+CA and calls one boot address, chosen by what published the bundle: a push
+to `main` or a release tag. Apply `config/boot-https` only in the
+environment that publish line was built for; see
+[the image](../docs/operations/https-boot-diagnostic.md#image).
 
 The environment supplies the site's delivery declaration and BMC
 credentials, and the cell name. See
@@ -341,7 +385,7 @@ Devices, namespace and people in the examples below.
 
    ```json
    {"default/server-example-001": {
-     "bmcEndpoint": "https://[2001:db8::31]",
+     "bmcEndpoint": "https://192.0.2.31:443",
      "systemUUID": "00000000-0000-4000-8000-000000000031",
      "bootMACAddress": "02:00:00:00:00:31",
      "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131",
@@ -393,6 +437,38 @@ kustomize build config/overlays/management-plane >/dev/null
 kustomize build config/overlays/synthetic-staging >/dev/null
 ```
 
+## Unverified handoff
+
+The manager's `--physical-unverified-handoff` flag binds a physical server to
+a customer with no verified wipe before it, and admits that server's
+installations. It exists for a site that has no worker to wipe physical drives
+yet. It must never reach production.
+
+`hack/validate-unverified-handoff.sh` renders every Kustomize root under
+`config` and fails if a root turns the flag on, unless the root is on the
+list of lab roots in `hack/unverified-handoff-validator.go`. The production
+roots are `config/milo` and `config/overlays/management-plane`; neither may be
+listed. The list holds one root:
+
+| Lab root | Why it may turn the flag on |
+| --- | --- |
+| `config/overlays/physical-catalog-staging` | The non-production overlay that serves physical servers from a site with no physical wipe worker. It builds on `config/overlays/synthetic-staging`, which must never be promoted to production. |
+
+A new root is refused until it is added to that list with its reason. A file
+that names the flag outside a lab root also fails, because a deploying
+repository could include it in a production root. A listed root that no longer
+turns the flag on must be removed from the list. `hack/test-unverified-handoff.sh`
+proves each of these refusals.
+
+The check covers the roots in this repository. A deploying repository that
+adds the flag in its own overlay is outside it, so that repository must run
+the same check on what it renders for production.
+
+The flag only changes an allocation that records no wipe. When an allocation
+does name a wipe, custody reads that wipe before it admits or dispatches an
+installation, with the flag on or off; see
+[allocation HTTPS installations](../docs/operations/site-execution.md#routing-a-providers-physical-devices).
+
 ## Published artifacts
 
 `.github/workflows/publish.yml` publishes the multi-architecture manager image
@@ -418,6 +494,26 @@ with each publish; the others name one commit. A deployment that follows the
 development line selects bundle tags that start with `v0.0.0-main-` and takes
 the newest. A deployment that followed a working branch's tags must be
 repointed to that prefix, because no working branch publishes any more.
+
+A publish run publishes every image and then the bundle, or it publishes no
+bundle: each job runs only when the jobs it needs succeeded. A release tag
+needs its own boot root and boot address before it publishes the boot image,
+the site image or the bundle. The other images do not wait for that check,
+and a run that fails it leaves them pushed with no bundle that names them; see
+[the image](../docs/operations/https-boot-diagnostic.md#image).
+
+`hack/validate-workflows.sh` fails when a workflow's trigger names a branch
+other than `main` or a tag other than `v*`, when a workflow that publishes
+can run on anything but a push or a manual run, when the shared
+`datum-cloud/actions` workflows are used at more than one version, or when
+any other action is not pinned by a full commit hash. CI runs it, through
+its self-test:
+
+```sh
+./hack/validate-workflows.sh
+./hack/test-validate-workflows.sh
+./hack/boot-https/test-publish-inputs.sh
+```
 
 The same workflow publishes the portal plugins as
 `ghcr.io/datum-cloud/fleet-consumer-ui-plugin` (cloud-portal) and

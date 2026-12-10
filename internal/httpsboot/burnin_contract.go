@@ -85,11 +85,25 @@ const (
 	RefusalNoBurnInImage    = "no-burnin-image"
 	RefusalOtherBurnInImage = "other-burnin-image"
 	RefusalOtherInstaller   = "other-installer"
+	RefusalOtherLoader      = "other-loader"
 )
 
-// ErrInstallerImage is HTTP 409 with RefusalOtherInstaller: the endpoint
-// serves another installer than the one the request names. An endpoint from
-// before the header answers a plain 409, which is ErrWindowConflict.
+// ErrLoaderImage is HTTP 503 with RefusalOtherLoader: the endpoint process
+// that answered holds no loader with the digest the request names. It is
+// also ErrEndpointUnavailable, as ErrInstallerImage is.
+var ErrLoaderImage = errors.New("httpsboot: the endpoint holds no such loader")
+
+// ErrOlderEndpoint is HTTP 404 for the loaders route: the endpoint process
+// that answered runs a build from before the route existed, so it cannot
+// say which loaders it holds. It is also ErrEndpointUnavailable: during a
+// rollout another process may run the newer build.
+var ErrOlderEndpoint = errors.New("httpsboot: the endpoint runs an older build without the loaders route")
+
+// ErrInstallerImage is HTTP 503 with RefusalOtherInstaller: the endpoint
+// process that answered holds no installer with the digest the request
+// names. Another process may hold it, so the error is also
+// ErrEndpointUnavailable and the open is sent again; when every answer for
+// as long as the worker asks is this one, no process holds the installer.
 var ErrInstallerImage = errors.New("httpsboot: the endpoint serves another installer")
 
 // Errors a WindowAPI returns for a burn-in open the endpoint refused before
@@ -98,8 +112,10 @@ var (
 	// ErrBurnInOff is HTTP 501 with RefusalNoBurnInImage: the endpoint
 	// serves no burn-in image.
 	ErrBurnInOff = errors.New("httpsboot: the endpoint serves no burn-in image")
-	// ErrBurnInImage is HTTP 409 with RefusalOtherBurnInImage: the endpoint
-	// serves another burn-in image than the one the request names.
+	// ErrBurnInImage is HTTP 503 with RefusalOtherBurnInImage: the endpoint
+	// process that answered holds no burn-in image with the digest the
+	// request names. It is also ErrEndpointUnavailable, as ErrInstallerImage
+	// is.
 	ErrBurnInImage = errors.New("httpsboot: the endpoint serves another burn-in image")
 )
 
@@ -472,8 +488,8 @@ func (r BurnInReport) Verdict() BurnInVerdict {
 // never that the burn-in failed, and wraps ErrBurnInPending,
 // ErrBurnInUnverifiable, ErrBurnInExpectation or ErrNotBurnInWindow. A
 // window with no verdict is pending only while it can still take one. The
-// worker still checks that Instance is the one the window was opened on and
-// that LastStatusAt is fresh against its own deadline.
+// worker still checks that the window is the one it opened and that
+// LastStatusAt is fresh against its own deadline.
 func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error) {
 	burnIn := s.BurnIn
 	if err := want.Validate(); err != nil {

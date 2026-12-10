@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/httpsboot/protocoltest"
 )
 
 const (
@@ -412,6 +413,13 @@ type fixture struct {
 	stage         string
 	statuses      []httpsboot.InstallerStatus
 	configGets    int
+	// cutConfigs is how many more config answers are cut part way.
+	cutConfigs int
+	// refusedConfigs is how many more config fetches are answered 503, as
+	// an endpoint process that does not hold the window's installer does.
+	refusedConfigs int
+	// requests is every request the endpoint was sent, as a protocol line.
+	requests      []string
 	imageGets     int
 	imageLength   string
 	mirrorHandler http.Handler
@@ -511,21 +519,41 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		if status, err := httpsboot.DecodeInstallerStatus(bytes.NewReader(body)); err == nil && status.State == httpsboot.InstallerWritten {
 			f.hungPosts.Add(1)
 			<-r.Context().Done()
-			return
+			// Returning here would answer 200, and a client that is
+			// hanging up can still read it and take the post as accepted.
+			panic(http.ErrAbortHandler)
 		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	sent, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(sent))
+	f.requests = append(f.requests, protocoltest.Request(f.t, r.Method, r.URL.Path, r.Header.Get("Content-Type"), sent))
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowConfig):
+		// As the endpoint does, the config is served again until the
+		// installer's first status and is gone after it.
 		f.configGets++
-		if f.configGets > 1 {
+		if f.refusedConfigs > 0 {
+			f.refusedConfigs--
+			w.Header().Set("Connection", "close")
+			http.Error(w, "this endpoint process does not hold the window's boot image", http.StatusServiceUnavailable)
+			return
+		}
+		if f.configGets > 1 && len(f.statuses) > 0 {
 			http.Error(w, "gone", http.StatusGone)
 			return
 		}
 		body := f.rawConfig
 		if body == nil {
 			body, _ = json.Marshal(f.config)
+		}
+		if f.cutConfigs > 0 {
+			f.cutConfigs--
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = w.Write(body[:len(body)/2])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
 		}
 		_, _ = w.Write(body)
 	case r.Method == http.MethodPost && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowStatusFile):

@@ -4,7 +4,11 @@
 // also serves the install windows the worker opens, and with a burn-in image
 // its burn-in windows too. It takes the loader's, the installer's and the
 // burn-in image's digests from the files it serves and names them in its
-// serving event. -loader-digest, -installer-digest and -burnin-digest are
+// serving event. Its image also carries the boot files of the generations
+// before its own, under -previous-dir in directories named by their digest.
+// It verifies each against that name at start, serves a window the loader
+// and the image whose digests the window's open named, from whichever
+// generation holds them, and answers 503 for one it does not hold. -loader-digest, -installer-digest and -burnin-digest are
 // optional assertions: it refuses to start when one names another digest.
 // It has no HTTP listener and refuses to start unless the installer and
 // burn-in files match their SHA256SUMS and the serving certificate chains
@@ -13,9 +17,16 @@
 // URL, which carries a boot secret only the worker, the BMC and this
 // endpoint hold, and the evidence and window routes are guarded by the
 // bearer token. The pin needs the client's real source address, so nothing
-// in front of the boot port may rewrite it. Told to stop, it refuses new
-// windows and serves the live ones until they end, for at most
-// -drain-timeout: its windows are in memory and end with the process.
+// in front of the boot port may rewrite it.
+//
+// It keeps its windows in the Kubernetes API of the cluster it runs in, in
+// the namespace -windows-namespace names, so several processes serve one
+// boot address and any of them answers for any window. A process that has
+// not loaded the windows, or cannot read the API for an answer that needs
+// it, answers 503 and never that a window is missing. Told to stop, it
+// turns unready, keeps serving for -shutdown-delay so that whatever still
+// routes to it is answered, finishes the requests in flight and exits: the
+// windows stay open and the other processes serve them.
 package main
 
 import (
@@ -41,7 +52,14 @@ import (
 
 	"crypto/tls"
 
+	"github.com/go-logr/logr/funcr"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/rest"
+	clusterconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/httpsboot/apistore"
 )
 
 func main() {
@@ -62,9 +80,13 @@ type config struct {
 	loader, digest, root, address, cert, key, listen, evidenceListen, tokenFile, healthFile string
 	installerDir, installerDigest                                                           string
 	burnInDir, burnInDigest                                                                 string
-	installerDirSet, burnInDirSet                                                           bool
+	previousDir                                                                             string
+	installerDirSet, burnInDirSet, previousDirSet                                           bool
 	maxWindows                                                                              int
-	healthEvery, drainTimeout, drainSettle                                                  time.Duration
+	windowsNamespace                                                                        string
+	freshPerSecond, freshBurst, probePerSecond, probeBurst                                  int
+	workerPerSecond, workerBurst                                                            int
+	healthEvery, shutdownDelay, shutdownTimeout, apiTimeout                                 time.Duration
 	// fromEnv names, per flag, the environment variable its value came from.
 	fromEnv map[string]string
 }
@@ -77,10 +99,53 @@ var envSettings = []struct{ flag, env string }{
 	{"max-windows", "FLEET_BOOT_MAX_WINDOWS"},
 	{"installer-dir", "FLEET_BOOT_INSTALLER_DIR"},
 	{"burnin-dir", "FLEET_BOOT_BURNIN_DIR"},
+	{"previous-dir", "FLEET_BOOT_PREVIOUS_DIR"},
 	{"loader-digest", "FLEET_BOOT_LOADER_DIGEST"},
 	{"installer-digest", "FLEET_BOOT_INSTALLER_DIGEST"},
 	{"burnin-digest", "FLEET_BOOT_BURNIN_DIGEST"},
+	{"windows-namespace", "FLEET_BOOT_WINDOWS_NAMESPACE"},
+	{"fresh-reads-per-second", "FLEET_BOOT_FRESH_READS_PER_SECOND"},
+	{"fresh-reads-burst", "FLEET_BOOT_FRESH_READS_BURST"},
+	{"probe-reads-per-second", "FLEET_BOOT_PROBE_READS_PER_SECOND"},
+	{"probe-reads-burst", "FLEET_BOOT_PROBE_READS_BURST"},
+	{"worker-reads-per-second", "FLEET_BOOT_WORKER_READS_PER_SECOND"},
+	{"worker-reads-burst", "FLEET_BOOT_WORKER_READS_BURST"},
+	{"api-timeout", "FLEET_BOOT_API_TIMEOUT"},
+	{"shutdown-delay", "FLEET_BOOT_SHUTDOWN_DELAY"},
+	{"shutdown-timeout", "FLEET_BOOT_SHUTDOWN_TIMEOUT"},
 }
+
+const (
+	// defaultWindowsNamespace is where the packaged component puts the
+	// windows and their Secrets.
+	defaultWindowsNamespace = "fleet-boot-windows"
+	// The defaults of the three budgets of API reads that an answer of "no"
+	// rests on. The first is for a boot-port request that is a window's own:
+	// it names the window's boot secret or capability, or comes from the
+	// address the window is pinned to. The second, smaller one is for every
+	// other boot-port request. The third is for a request with the evidence
+	// bearer token.
+	defaultFreshPerSecond, defaultFreshBurst   = 10, 20
+	defaultProbePerSecond, defaultProbeBurst   = 2, 4
+	defaultWorkerPerSecond, defaultWorkerBurst = 10, 20
+	maxReadsPerSecond                          = 1000
+	// defaultAPITimeout bounds one request to the API server. It is well
+	// under the loader's 10 second patience for the next script and the
+	// listeners' write timeouts, so a request the API server never answers
+	// is still answered 503 in time to be tried again.
+	defaultAPITimeout = 3 * time.Second
+	maxAPITimeout     = 30 * time.Second
+	// defaultShutdownDelay is how long a stopping endpoint keeps serving. A
+	// load balancer that sends to Pods directly may keep sending new
+	// connections to a stopping Pod for about a minute after it turned
+	// unready.
+	defaultShutdownDelay = 75 * time.Second
+	maxShutdownDelay     = 10 * time.Minute
+	// defaultShutdownTimeout is how long the requests in flight then get: a
+	// kernel or an initrd download on a slow link.
+	defaultShutdownTimeout = 120 * time.Second
+	maxShutdownTimeout     = 20 * time.Minute
+)
 
 var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -110,10 +175,19 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&c.installerDigest, "installer-digest", "", "asserts the installer SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
 	fs.StringVar(&c.burnInDir, "burnin-dir", "/boot/burnin", "the directory holding the burn-in image's vmlinuz, burnin.cpio.gz and SHA256SUMS; burn-in windows are refused when the default is absent, or when this is empty")
 	fs.StringVar(&c.burnInDigest, "burnin-digest", "", "asserts the burn-in SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
+	fs.StringVar(&c.previousDir, "previous-dir", "/boot/previous", "the directory holding the boot files of earlier generations as loader/<hex>/ipxe.efi, installer/<hex>/ and burnin/<hex>/, each named by the hex of its digest; none are held when the default is absent, or when this is empty")
 	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most windows, install and burn-in together, open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
-	fs.DurationVar(&c.drainTimeout, "drain-timeout", httpsboot.DefaultDrainTimeout, "the longest a stopping endpoint waits for its live windows to end; the Pod's termination grace period must cover it")
-	fs.DurationVar(&c.drainSettle, "drain-settle", httpsboot.DefaultDrainSettle, "how long a stopping endpoint keeps answering after its last window ended")
+	fs.StringVar(&c.windowsNamespace, "windows-namespace", defaultWindowsNamespace, "the namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets and nothing else")
+	fs.IntVar(&c.freshPerSecond, "fresh-reads-per-second", defaultFreshPerSecond, "the most reads of the API a second that a refusal to a window's own server may rest on: a request that names the window's boot secret or capability, or comes from the address the window is pinned to")
+	fs.IntVar(&c.freshBurst, "fresh-reads-burst", defaultFreshBurst, "the most such reads at once after a pause")
+	fs.IntVar(&c.probePerSecond, "probe-reads-per-second", defaultProbePerSecond, "the most reads of the API a second made for every other request to the boot port")
+	fs.IntVar(&c.probeBurst, "probe-reads-burst", defaultProbeBurst, "the most such reads at once after a pause")
+	fs.IntVar(&c.workerPerSecond, "worker-reads-per-second", defaultWorkerPerSecond, "the most reads of the API a second made for a request with the evidence bearer token")
+	fs.IntVar(&c.workerBurst, "worker-reads-burst", defaultWorkerBurst, "the most such reads at once after a pause")
+	fs.DurationVar(&c.apiTimeout, "api-timeout", defaultAPITimeout, "how long one request to the API server may take before the endpoint answers 503")
+	fs.DurationVar(&c.shutdownDelay, "shutdown-delay", defaultShutdownDelay, "how long a stopping endpoint, already unready, keeps accepting and serving requests, so whatever still routes to it is answered")
+	fs.DurationVar(&c.shutdownTimeout, "shutdown-timeout", defaultShutdownTimeout, "how long the requests in flight get to finish after that; the Pod's termination grace period must cover both")
 	for _, removed := range []string{"allow", "evidence-allow"} {
 		fs.Func(removed, "removed: the endpoint takes no source address list", func(string) error {
 			return errors.New("the flag is removed: the endpoint takes no source address list")
@@ -133,19 +207,39 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 			continue
 		}
 		if err := fs.Set(setting.flag, value); err != nil {
-			return c, fmt.Errorf("%s must be a whole number, not %q", setting.env, value)
+			what := "a whole number"
+			if _, duration := fs.Lookup(setting.flag).Value.(flag.Getter).Get().(time.Duration); duration {
+				what = "a duration such as 90s"
+			}
+			return c, fmt.Errorf("%s must be %s, not %q", setting.env, what, value)
 		}
 		c.fromEnv[setting.flag] = setting.env
 	}
 	// A directory named by a flag or a variable must hold its image.
 	_, installerFromEnv := c.fromEnv["installer-dir"]
 	_, burnInFromEnv := c.fromEnv["burnin-dir"]
-	c.installerDirSet, c.burnInDirSet = explicit["installer-dir"] || installerFromEnv, explicit["burnin-dir"] || burnInFromEnv
+	_, previousFromEnv := c.fromEnv["previous-dir"]
+	c.installerDirSet, c.burnInDirSet, c.previousDirSet = explicit["installer-dir"] || installerFromEnv, explicit["burnin-dir"] || burnInFromEnv, explicit["previous-dir"] || previousFromEnv
 	if c.maxWindows < 1 || c.maxWindows > httpsboot.MaxWindowsLimit {
 		return c, fmt.Errorf("%s must be 1 to %d", c.setting("max-windows"), httpsboot.MaxWindowsLimit)
 	}
-	if c.drainTimeout <= 0 || c.drainSettle < 0 || c.drainSettle > c.drainTimeout {
-		return c, errors.New("-drain-timeout must be positive and -drain-settle between zero and it")
+	if problems := validation.IsDNS1123Label(c.windowsNamespace); len(problems) != 0 {
+		return c, errors.New(c.setting("windows-namespace") + " must be a namespace name")
+	}
+	for name, value := range map[string]int{"fresh-reads-per-second": c.freshPerSecond, "fresh-reads-burst": c.freshBurst, "probe-reads-per-second": c.probePerSecond, "probe-reads-burst": c.probeBurst,
+		"worker-reads-per-second": c.workerPerSecond, "worker-reads-burst": c.workerBurst} {
+		if value < 1 || value > maxReadsPerSecond {
+			return c, fmt.Errorf("%s must be 1 to %d", c.setting(name), maxReadsPerSecond)
+		}
+	}
+	if c.apiTimeout <= 0 || c.apiTimeout > maxAPITimeout {
+		return c, fmt.Errorf("%s must be positive and at most %s", c.setting("api-timeout"), maxAPITimeout)
+	}
+	if c.shutdownDelay < 0 || c.shutdownDelay > maxShutdownDelay {
+		return c, fmt.Errorf("%s must be zero to %s", c.setting("shutdown-delay"), maxShutdownDelay)
+	}
+	if c.shutdownTimeout <= 0 || c.shutdownTimeout > maxShutdownTimeout {
+		return c, fmt.Errorf("%s must be positive and at most %s", c.setting("shutdown-timeout"), maxShutdownTimeout)
 	}
 	for name, digest := range map[string]string{"loader-digest": c.digest, "installer-digest": c.installerDigest, "burnin-digest": c.burnInDigest} {
 		if digest != "" && !sha256Digest.MatchString(digest) {
@@ -160,6 +254,17 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	// A second signal stops the process at once.
+	context.AfterFunc(ctx, cancel)
+	return serve(ctx, c, clusterconfig.GetConfig, stdout)
+}
+
+// serve runs the endpoint until ctx ends or a listener, the certificate
+// watch or the window store fails. cluster returns the access to the API the
+// windows are kept in; it is asked only when the endpoint serves windows.
+func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), stdout io.Writer) error {
 	if err := httpsboot.ListenerAddress(c.listen); err != nil {
 		return err
 	}
@@ -175,6 +280,9 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	loader, loaderDigest, installer, burnIn := content.loader, content.loaderDigest, content.installer, content.burnIn
+	if installer == nil && c.maxWindows != httpsboot.DefaultMaxWindows {
+		return errors.New(c.setting("max-windows") + " needs an installer")
+	}
 	root, err := os.ReadFile(c.root)
 	if err != nil {
 		return errors.New("the root is unreadable")
@@ -184,14 +292,44 @@ func run(args []string, stdout io.Writer) error {
 		return errors.New("the evidence token is unreadable")
 	}
 	encoder := &lockedEncoder{encoder: json.NewEncoder(stdout)}
-	var options []httpsboot.Option
-	switch {
-	case installer != nil:
-		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, BurnIn: burnIn, MaxWindows: c.maxWindows,
-			Event: func(event map[string]string) { encoder.Encode(event) }}))
-	case c.maxWindows != httpsboot.DefaultMaxWindows:
-		return errors.New(c.setting("max-windows") + " needs an installer")
+	event := func(event map[string]string) { encoder.Encode(event) }
+	if c.healthEvery <= 0 || c.healthEvery > time.Minute {
+		return errors.New("-health-interval must be positive and at most a minute")
 	}
+	reloader, err := httpsboot.NewReloader(c.cert, c.key, nil, func(chain [][]byte, at time.Time) error {
+		return httpsboot.VerifyChain(chain, root, address, at)
+	}, event)
+	if err != nil {
+		return err
+	}
+	// The pair and the health file are checked before the endpoint asks for
+	// its access to the API. An endpoint that serves no windows has none to
+	// load.
+	state := &health{file: c.healthFile, synced: installer == nil}
+	certificate, err := state.certificate(reloader.Refresh())
+	if err != nil {
+		return err
+	}
+	var options []httpsboot.Option
+	var store *apistore.Store
+	if installer != nil {
+		access, err := cluster()
+		if err != nil {
+			return fmt.Errorf("the endpoint keeps its windows in the API of the cluster it runs in, and has no access to one: %w", err)
+		}
+		// What the store cannot answer a caller with goes to the same stream
+		// as the endpoint's events.
+		ctrllog.SetLogger(funcr.NewJSON(func(line string) { encoder.Encode(json.RawMessage(line)) }, funcr.Options{}))
+		store, err = apistore.New(access, apistore.Options{Namespace: c.windowsNamespace,
+			FreshPerSecond: float32(c.freshPerSecond), FreshBurst: c.freshBurst, ProbePerSecond: float32(c.probePerSecond), ProbeBurst: c.probeBurst,
+			WorkerPerSecond: float32(c.workerPerSecond), WorkerBurst: c.workerBurst, Timeout: c.apiTimeout})
+		if err != nil {
+			return err
+		}
+		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, BurnIn: burnIn,
+			EarlierInstallers: content.earlierInstallers, EarlierBurnIns: content.earlierBurnIns, MaxWindows: c.maxWindows, Store: store, Event: event}))
+	}
+	options = append(options, httpsboot.WithEarlierLoaders(content.earlierLoaders...))
 	server, err := httpsboot.NewServer(loader, loaderDigest, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)
 	if err != nil {
 		return err
@@ -202,19 +340,6 @@ func run(args []string, stdout io.Writer) error {
 	}
 	public, err := server.PublicHandler(evidence)
 	if err != nil {
-		return err
-	}
-	if c.healthEvery <= 0 || c.healthEvery > time.Minute {
-		return errors.New("-health-interval must be positive and at most a minute")
-	}
-	reloader, err := httpsboot.NewReloader(c.cert, c.key, nil, func(chain [][]byte, at time.Time) error {
-		return httpsboot.VerifyChain(chain, root, address, at)
-	}, func(event map[string]string) { encoder.Encode(event) })
-	if err != nil {
-		return err
-	}
-	health := reloader.Refresh()
-	if err := writeHealth(c.healthFile, health, time.Now()); err != nil {
 		return err
 	}
 	fingerprint, err := httpsboot.RootFingerprint(root)
@@ -234,89 +359,208 @@ func run(args []string, stdout io.Writer) error {
 		bootListener.Close()
 		return err
 	}
-	serving := map[string]string{"event": "serving", "loaderSHA256": loaderDigest, "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Instance(), "notAfter": health.NotAfter.UTC().Format(time.RFC3339)}
+	// The serving event names what the endpoint serves as its own, and
+	// every digest it holds, its own first: a window is served any of them.
+	held := func(images []*httpsboot.Installer) string {
+		digests := make([]string, len(images))
+		for i, image := range images {
+			digests[i] = image.Digest
+		}
+		return strings.Join(digests, ",")
+	}
+	serving := map[string]string{"event": "serving", "loaderSHA256": loaderDigest, "loadersHeld": strings.Join(server.LoaderDigests(), ","), "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Instance(), "notAfter": certificate.NotAfter.UTC().Format(time.RFC3339)}
 	if installer != nil {
 		serving["installerSHA256SUMS"] = installer.Digest
+		serving["installersHeld"] = held(append([]*httpsboot.Installer{installer}, content.earlierInstallers...))
 		serving["maxWindows"] = strconv.Itoa(c.maxWindows)
+		serving["windowsNamespace"] = c.windowsNamespace
 	}
 	if burnIn != nil {
 		serving["burnInSHA256SUMS"] = burnIn.Digest
+		serving["burnInsHeld"] = held(append([]*httpsboot.Installer{burnIn}, content.earlierBurnIns...))
 	}
 	encoder.Encode(serving)
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-	// The watch outlives the signal: a draining endpoint still serves, so it
-	// still re-checks its certificate and still writes its health.
-	watching, stopWatching := context.WithCancel(context.Background())
-	defer stopWatching()
-	errs := make(chan error, 3)
+	// The watch and the store outlive the signal: a stopping endpoint still
+	// answers the requests in flight, so it still re-checks its certificate
+	// and still reads and writes its windows.
+	running, stop := context.WithCancel(context.Background())
+	defer stop()
+	errs := make(chan error, 4)
 	go func() { errs <- boot.Serve(tls.NewListener(bootListener, httpsboot.BootTLSConfig(reloader))) }()
 	go func() { errs <- ev.Serve(tls.NewListener(evidenceListener, httpsboot.EvidenceTLSConfig(reloader))) }()
-	go func() { errs <- watch(watching, reloader, c.healthFile, c.healthEvery) }()
+	go func() { errs <- watch(running, reloader, state, c.healthEvery) }()
+	if store != nil {
+		go func() {
+			if err := store.Start(running); err != nil {
+				errs <- fmt.Errorf("the window store stopped: %w", err)
+			}
+		}()
+		// The listeners answer from the start, 503 for every window route.
+		// The probe turns ready when the windows are loaded.
+		go func() {
+			if !store.WaitForSync(running) {
+				return
+			}
+			if err := state.loaded(); err != nil {
+				errs <- err
+				return
+			}
+			event(map[string]string{"event": "windows-loaded", "windowsNamespace": c.windowsNamespace})
+		}()
+	}
 	select {
 	case <-ctx.Done():
-		// A second signal stops the process at once.
-		cancel()
-		err = drain(server, c.drainTimeout, c.drainSettle, time.Second, errs, func(event map[string]string) { encoder.Encode(event) })
+		err = stopping(state, c.shutdownDelay, c.shutdownTimeout, errs, event)
 	case err = <-errs:
 	}
-	stopWatching()
-	shutdown, stop := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer stop()
-	boot.Shutdown(shutdown)
-	ev.Shutdown(shutdown)
+	shutdown, cancel := context.WithTimeout(context.Background(), c.shutdownTimeout)
+	defer cancel()
+	cut := errors.Join(boot.Shutdown(shutdown), ev.Shutdown(shutdown))
+	if cut != nil {
+		// Requests still in flight after the timeout are cut: the server and
+		// the worker ask another process again.
+		boot.Close()
+		ev.Close()
+		event(map[string]string{"event": "requests-cut", "after": c.shutdownTimeout.String()})
+	}
+	stop()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
 	return err
 }
 
-// shutdownTimeout is how long requests in flight get once the endpoint has
-// drained or given up.
-const shutdownTimeout = 10 * time.Second
-
-// drainer is the part of httpsboot.Server a stopping endpoint uses.
-type drainer interface {
-	StartDrain()
-	LiveWindows() int
-	Drain(ctx context.Context, interval, settle time.Duration) int
-}
-
-// drain is what the endpoint does when it is told to stop. A new process
-// would hold none of this one's windows, so every install and burn-in in
-// flight would fail. It refuses new windows, keeps serving the live ones
-// until the last has ended and settle has passed, and gives up after timeout
-// with windows still live. It returns early with the error of a listener or
-// of the certificate watch that stopped.
-// errDrainTimeout ends a drain that gave up. The process exits non-zero
-// then, so an exit that abandoned live windows is told from a clean one.
-var errDrainTimeout = errors.New("the drain ran out before the endpoint's windows ended")
-
-func drain(server drainer, timeout, settle, interval time.Duration, errs <-chan error, event func(map[string]string)) error {
-	server.StartDrain()
-	event(map[string]string{"event": "draining", "liveWindows": strconv.Itoa(server.LiveWindows()), "timeout": timeout.String()})
-	ctx, stop := context.WithTimeout(context.Background(), timeout)
-	defer stop()
-	drained := make(chan int, 1)
-	go func() { drained <- server.Drain(ctx, interval, settle) }()
+// stopping is what the endpoint does when it is told to stop. It turns the
+// probe unready and keeps accepting and serving for delay. Whatever routes
+// to the endpoint takes a while to stop: a load balancer that sends to Pods
+// directly keeps opening connections to a stopping Pod for about a minute
+// after it turned unready, and a connection the endpoint refused in that
+// time would be a server's request that failed. Serving them is safe: the
+// windows are kept in the API, so a stopping process answers for them as
+// any other does. It waits for no window: they stay open, and the other
+// processes serve them. It returns early with the error of a listener, of
+// the certificate watch or of the store that stopped.
+func stopping(state *health, delay, timeout time.Duration, errs <-chan error, event func(map[string]string)) error {
+	event(map[string]string{"event": "stopping", "delay": delay.String(), "timeout": timeout.String()})
+	if err := state.stop(); err != nil {
+		return err
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	select {
-	case live := <-drained:
-		if live > 0 {
-			event(map[string]string{"event": "drain-timeout", "liveWindows": strconv.Itoa(live)})
-			return fmt.Errorf("%w with %d still live", errDrainTimeout, live)
-		}
-		event(map[string]string{"event": "drained"})
+	case <-timer.C:
 		return nil
 	case err := <-errs:
 		return err
 	}
 }
 
-// content is what the endpoint serves and the digests it derived from it.
+// content is what the endpoint serves and the digests it derived from it:
+// its own loader and images, and those of the earlier generations its image
+// carries.
 type content struct {
 	loader            []byte
 	loaderDigest      string
 	installer, burnIn *httpsboot.Installer
+
+	earlierLoaders                    [][]byte
+	earlierInstallers, earlierBurnIns []*httpsboot.Installer
+}
+
+// The directories of -previous-dir, one per kind of boot file, and the
+// loader's file name in its directory.
+const (
+	previousLoaders    = "loader"
+	previousInstallers = "installer"
+	previousBurnIns    = "burnin"
+	previousLoaderFile = "ipxe.efi"
+	// maxLoaderBytes bounds a loader read from an earlier generation.
+	maxLoaderBytes = 16 << 20
+)
+
+var hexName = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// readPrevious reads the boot files of the earlier generations into served.
+// Every directory is named by the SHA-256 its files' digest is made of, and
+// one whose files have another digest stops the endpoint: a window is served
+// the bytes its digest names or nothing. A directory with the digest of what
+// the endpoint already serves adds nothing. Earlier installers are read only
+// when the endpoint serves installs, and earlier burn-in images only when it
+// serves a burn-in image.
+func readPrevious(c config, served *content) error {
+	dir, setting := c.previousDir, c.setting("previous-dir")
+	if dir == "" {
+		return nil
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("%s must be an absolute directory, not %q", setting, dir)
+	}
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && !c.previousDirSet {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("%s names %s, which is unreadable", setting, dir)
+	}
+	// names lists the digest-named directories of one kind.
+	names := func(kind string) ([]string, error) {
+		entries, err := os.ReadDir(filepath.Join(dir, kind))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s names %s, whose %s directory is unreadable", setting, dir, kind)
+		}
+		var found []string
+		for _, entry := range entries {
+			if !entry.IsDir() || !hexName.MatchString(entry.Name()) {
+				return nil, fmt.Errorf("%s names %s: %s/%s is not a directory named by a SHA-256", setting, dir, kind, entry.Name())
+			}
+			found = append(found, entry.Name())
+		}
+		return found, nil
+	}
+	loaders, err := names(previousLoaders)
+	if err != nil {
+		return err
+	}
+	for _, name := range loaders {
+		file := filepath.Join(dir, previousLoaders, name, previousLoaderFile)
+		info, err := os.Stat(file)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxLoaderBytes {
+			return fmt.Errorf("%s names %s: the loader %s is not a file of 1 to %d bytes", setting, dir, name, maxLoaderBytes)
+		}
+		loader, err := os.ReadFile(file)
+		if err != nil || httpsboot.Digest(loader) != "sha256:"+name {
+			return fmt.Errorf("%s names %s: the loader %s does not have the digest it is named by", setting, dir, name)
+		}
+		if "sha256:"+name != served.loaderDigest {
+			served.earlierLoaders = append(served.earlierLoaders, loader)
+		}
+	}
+	for _, kind := range []struct {
+		name    string
+		current *httpsboot.Installer
+		load    func(dir, wantDigest string) (*httpsboot.Installer, error)
+		into    *[]*httpsboot.Installer
+	}{{previousInstallers, served.installer, httpsboot.LoadInstaller, &served.earlierInstallers}, {previousBurnIns, served.burnIn, httpsboot.LoadBurnIn, &served.earlierBurnIns}} {
+		if kind.current == nil {
+			continue
+		}
+		found, err := names(kind.name)
+		if err != nil {
+			return err
+		}
+		for _, name := range found {
+			if "sha256:"+name == kind.current.Digest {
+				continue
+			}
+			image, err := kind.load(filepath.Join(dir, kind.name, name), "sha256:"+name)
+			if err != nil {
+				return fmt.Errorf("%s names %s: %s/%s: %w", setting, dir, kind.name, name, err)
+			}
+			*kind.into = append(*kind.into, image)
+		}
+	}
+	return nil
 }
 
 // readContent reads the loader and the images, derives their digests and
@@ -338,6 +582,9 @@ func readContent(c config) (content, error) {
 	}
 	if served.burnIn != nil && served.installer == nil {
 		return content{}, errors.New("a burn-in image needs an installer: the endpoint serves burn-in windows only beside install windows")
+	}
+	if err := readPrevious(c, &served); err != nil {
+		return content{}, err
 	}
 	return served, nil
 }
@@ -374,7 +621,7 @@ func loadImage(c config, name, dir, assert string, named bool, load func(dir, wa
 // the process: the restart then refuses to start until a valid pair is
 // mounted, which shows as a crash loop instead of a Ready pod that firmware
 // cannot verify.
-func watch(ctx context.Context, reloader *httpsboot.Reloader, file string, every time.Duration) error {
+func watch(ctx context.Context, reloader *httpsboot.Reloader, state *health, every time.Duration) error {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -383,8 +630,8 @@ func watch(ctx context.Context, reloader *httpsboot.Reloader, file string, every
 			return nil
 		case <-ticker.C:
 		}
-		health := reloader.Refresh()
-		if err := writeHealth(file, health, time.Now()); err != nil {
+		health, err := state.certificate(reloader.Refresh())
+		if err != nil {
 			return err
 		}
 		if health.Invalid {
@@ -393,13 +640,58 @@ func watch(ctx context.Context, reloader *httpsboot.Reloader, file string, every
 	}
 }
 
+// healthRecord is what the endpoint writes for its probes. WindowsLoaded is
+// false until the window store has loaded every window, and Stopping is set
+// once the endpoint was told to stop. At is when the record was written: it
+// moves on as long as the process runs, whatever the API server does.
 type healthRecord struct {
 	httpsboot.Health
-	At time.Time `json:"at"`
+	WindowsLoaded bool      `json:"windowsLoaded"`
+	Stopping      bool      `json:"stopping,omitempty"`
+	At            time.Time `json:"at"`
 }
 
-func writeHealth(file string, health httpsboot.Health, at time.Time) error {
-	data, err := json.Marshal(healthRecord{Health: health, At: at.UTC()})
+// health holds what the health file says, and writes the file on every
+// change and on every tick of the certificate watch.
+type health struct {
+	file string
+
+	mu       sync.Mutex
+	served   httpsboot.Health
+	synced   bool
+	stopping bool
+}
+
+func (h *health) write() error {
+	return writeHealth(h.file, healthRecord{Health: h.served, WindowsLoaded: h.synced, Stopping: h.stopping, At: time.Now().UTC()})
+}
+
+// certificate records the serving certificate's health.
+func (h *health) certificate(served httpsboot.Health) (httpsboot.Health, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.served = served
+	return served, h.write()
+}
+
+// loaded records that the window store has loaded every window.
+func (h *health) loaded() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.synced = true
+	return h.write()
+}
+
+// stop records that the endpoint was told to stop.
+func (h *health) stop() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopping = true
+	return h.write()
+}
+
+func writeHealth(file string, record healthRecord) error {
+	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
@@ -410,13 +702,19 @@ func writeHealth(file string, health httpsboot.Health, at time.Time) error {
 	return os.Rename(temporary, file)
 }
 
-// probe is the container's readiness check. It reads the health file the
-// server writes and opens no connection, so routine probes add no TLS
-// handshake to the logs and expose nothing on the network.
+// probe is the container's readiness check and, with -live, its liveness
+// check. It reads the health file the server writes and opens no
+// connection, so routine probes add no TLS handshake to the logs and expose
+// nothing on the network. The endpoint is ready when its certificate is
+// healthy, its windows are loaded and it was not told to stop. It is live
+// while it keeps writing the file, which it does whether or not it can reach
+// the API server: an API outage makes it answer 503, and a restart would
+// not help.
 func probe(args []string, now time.Time) error {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	file := fs.String("health-file", "/run/health/state", "the server's health file")
 	maxAge := fs.Duration("max-age", 30*time.Second, "how old the health may be")
+	live := fs.Bool("live", false, "check only that the endpoint still writes its health")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -431,8 +729,14 @@ func probe(args []string, now time.Time) error {
 	switch {
 	case now.Sub(record.At) > *maxAge || record.At.After(now.Add(time.Minute)):
 		return errors.New("the health is stale")
+	case *live:
+		return nil
 	case !record.Ready:
 		return errors.New("not ready: " + record.Reason)
+	case !record.WindowsLoaded:
+		return errors.New("not ready: the windows are not loaded from the API yet")
+	case record.Stopping:
+		return errors.New("not ready: the endpoint is stopping")
 	}
 	return nil
 }

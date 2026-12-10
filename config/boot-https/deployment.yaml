@@ -17,30 +17,39 @@
 # The Pod stays in CreateContainerConfigError or ContainerCreating until all
 # three exist. The environment also owns everything that exposes or guards
 # the endpoint: the load balancer in front of port boot, which must keep the
-# client address, the NetworkPolicy, the certificate's issuer, a
-# PodDisruptionBudget, node placement, and any change to the replica count.
-# It changes a setting, such as the window limit, by patching the value of
-# its FLEET_BOOT_ variable on the container, never by adding an argument. The endpoint keeps its windows in memory, so one
-# replica serves an address: a second would answer for windows it never
-# opened.
+# client address, the NetworkPolicy, which must let the endpoint reach the
+# cluster's API server, the certificate's issuer and node placement. It
+# changes a setting, such as the window limit, by patching the value of its
+# FLEET_BOOT_ variable on the container, never by adding an argument.
 #
-# A stopping endpoint drains: it refuses new windows and serves the ones it
-# holds until they end, for at most 30 minutes. Whatever exposes it must
-# keep sending to the Pod while it terminates. kube-proxy does, because the
-# Pod stays ready and is the only one; a load balancer that follows ready
-# endpoints alone needs publishNotReadyAddresses on its Service.
+# The endpoint keeps its windows in this cluster's API, in the namespace
+# fleet-boot-windows, through the ServiceAccount the boot-windows component
+# adds. Every replica reads the same windows, so any of them answers any
+# request for any window, and a rollout replaces them one at a time without
+# ending an install in flight. A replica that has not loaded the windows is
+# not ready, and one that cannot answer for a window answers 503 and never
+# that the window is missing. See
+# docs/operations/https-install.md#redeploying-the-endpoint.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: fleet-boot-https
+  namespace: fleet-boot-https
   labels:
     app.kubernetes.io/name: fleet-boot-https
 spec:
-  replicas: 1
-  # The old Pod stops before the new one starts: two endpoints behind one
-  # address would split the windows between them.
+  # Two replicas, so one serves while the other is replaced or its node is
+  # drained. More are safe: they share the windows.
+  replicas: 2
+  # A new Pod is ready, with the windows loaded, before an old one stops.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  # Time for whatever routes to the endpoint to start sending to a new Pod
+  # before the rollout takes the next old one away.
+  minReadySeconds: 10
   selector:
     matchLabels:
       app.kubernetes.io/name: fleet-boot-https
@@ -49,11 +58,29 @@ spec:
       labels:
         app.kubernetes.io/name: fleet-boot-https
     spec:
-      # The endpoint's 30 minute drain, its 30 seconds of settling inside
-      # that, the 10 seconds requests in flight then get, and a margin. A
-      # shorter period kills the endpoint with installs in flight.
-      terminationGracePeriodSeconds: 1920
-      automountServiceAccountToken: false
+      # A stopping endpoint waits for no window. It turns unready and keeps
+      # serving for FLEET_BOOT_SHUTDOWN_DELAY, 75 seconds: a load balancer
+      # that sends to Pods directly keeps opening connections to a stopping
+      # Pod for about a minute. Then it stops accepting and gives the
+      # requests in flight FLEET_BOOT_SHUTDOWN_TIMEOUT, 120 seconds, which
+      # is a kernel or initrd download on a slow link. The rest is margin.
+      # An environment that raises either variable raises this with it. The
+      # windows stay open and the other replica serves them.
+      terminationGracePeriodSeconds: 210
+      # The ServiceAccount's token is the endpoint's access to its windows.
+      # Its Role is in fleet-boot-windows alone, so the token reaches no
+      # Secret in this namespace.
+      serviceAccountName: fleet-boot-https
+      automountServiceAccountToken: true
+      # The replicas prefer different nodes, so one node's loss leaves one
+      # serving. A cluster with one schedulable node still runs both.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: fleet-boot-https
       enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
@@ -88,6 +115,11 @@ spec:
               value: /boot/installer
             - name: FLEET_BOOT_BURNIN_DIR
               value: /boot/burnin
+            # -previous-dir: the boot files of the generations before the
+            # image's own, which a published image carries so that a window
+            # opened by the version before a rollout is still served.
+            - name: FLEET_BOOT_PREVIOUS_DIR
+              value: /boot/previous
             # -loader-digest, -installer-digest and -burnin-digest:
             # optional assertions, each sha256:<hex>. The endpoint derives
             # the digests from what it serves and refuses to start when an
@@ -98,6 +130,44 @@ spec:
               value: ""
             - name: FLEET_BOOT_BURNIN_DIGEST
               value: ""
+            # -windows-namespace: where the windows and their Secrets are
+            # kept. The boot-windows component puts the endpoint's Role
+            # there; an environment that moves one moves the other.
+            - name: FLEET_BOOT_WINDOWS_NAMESPACE
+              value: fleet-boot-windows
+            # Three budgets of the reads of the API that a refusal may
+            # rest on. -fresh-reads-per-second and -fresh-reads-burst: for
+            # a window's own server, which names the window's boot secret
+            # or capability or asks from the address the window is pinned
+            # to. -probe-reads-per-second and -probe-reads-burst: for every
+            # other request to the boot port, which is all that a caller
+            # guessing, or one that knows a MAC, can cause.
+            # -worker-reads-per-second and -worker-reads-burst: for a
+            # request with the evidence bearer token. Past a bound the
+            # answer is 503.
+            - name: FLEET_BOOT_FRESH_READS_PER_SECOND
+              value: "10"
+            - name: FLEET_BOOT_FRESH_READS_BURST
+              value: "20"
+            - name: FLEET_BOOT_PROBE_READS_PER_SECOND
+              value: "2"
+            - name: FLEET_BOOT_PROBE_READS_BURST
+              value: "4"
+            - name: FLEET_BOOT_WORKER_READS_PER_SECOND
+              value: "10"
+            - name: FLEET_BOOT_WORKER_READS_BURST
+              value: "20"
+            # -api-timeout: how long one request to the API server may
+            # take before the endpoint answers 503.
+            - name: FLEET_BOOT_API_TIMEOUT
+              value: 3s
+            # -shutdown-delay and -shutdown-timeout: how long a stopping
+            # replica keeps serving, and how long the requests in flight
+            # then get. terminationGracePeriodSeconds covers both.
+            - name: FLEET_BOOT_SHUTDOWN_DELAY
+              value: 1m15s
+            - name: FLEET_BOOT_SHUTDOWN_TIMEOUT
+              value: 2m0s
           ports:
             - name: boot
               containerPort: 8443
@@ -105,10 +175,10 @@ spec:
             - name: evidence
               containerPort: 9443
               protocol: TCP
-          # The probe reads the health file the server writes and opens no
-          # connection. It stays true while the endpoint drains: the
-          # servers and the worker of the windows it holds must still reach
-          # it, and the endpoint itself refuses new windows.
+          # The probes read the health file the server writes and open no
+          # connection. The endpoint is ready when its certificate is
+          # healthy, it has loaded the windows from the API, and it was
+          # not told to stop.
           readinessProbe:
             exec:
               command:
@@ -117,6 +187,35 @@ spec:
                 - -health-file=/run/health/state
             periodSeconds: 10
             failureThreshold: 2
+          # A starting replica reads every boot file its image holds and
+          # checks each against its digest before it first writes the
+          # file: about 590 MB for an image of three generations. On a
+          # disk that reads 5 MB a second, slower than a cold and
+          # throttled one, that takes two minutes. The startup probe
+          # allows five, so the liveness probe, which gives a replica 30
+          # seconds, does not restart one that is still reading. It
+          # passes at the first write, and the other probes start then.
+          startupProbe:
+            exec:
+              command:
+                - /usr/local/bin/fleet-boot-https
+                - probe
+                - -live
+                - -health-file=/run/health/state
+            periodSeconds: 5
+            failureThreshold: 60
+          # It is live while it keeps writing the file, whether or not it
+          # can reach the API server: during an API outage it answers 503,
+          # and a restart would not help.
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/fleet-boot-https
+                - probe
+                - -live
+                - -health-file=/run/health/state
+            periodSeconds: 10
+            failureThreshold: 3
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

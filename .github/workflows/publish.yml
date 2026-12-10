@@ -11,13 +11,44 @@ name: Publish Fleet artifacts
 #                v0.0.0-main and v0.0.0-<short commit>
 #   tag v1.2.3:  v1.2.3, v1.2, v1, latest and v0.0.0-<short commit>
 # The first tag in each list is the one stamped into the bundle.
+#
+# Every run publishes every image and the bundle, or publishes no bundle:
+# no job has a condition, so a job runs only when all it needs succeeded.
+# The images that need no other job are pushed even when the bundle is not;
+# a deployment takes its images from the bundle, so it never sees them.
 on:
   push:
     branches: [main]
     tags: ['v*']
 
+# The boot image of a run carries the boot files of the image published
+# before it on the same line, so two runs of one line must not overlap: the
+# second has to read what the first published. There are two lines, main and
+# the releases, and one group for each: every release tag is its own ref, so
+# a group for each ref would let two releases run at once. A run waits for
+# the one before it and is never cancelled once it started. When several
+# runs of a line wait, only the newest is kept, and the others publish
+# nothing. For main that loses nothing. For releases it leaves an earlier
+# release without an image, and the release after it then fails instead of
+# dropping generations: run the earlier release's publish again, then the
+# later one.
+concurrency:
+  group: publish-${{ startsWith(github.ref, 'refs/tags/') && 'releases' || 'main' }}
+  cancel-in-progress: false
+
 jobs:
+  release-ref:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - run: hack/check-release-ref.sh
+
   publish-container-image:
+    needs: release-ref
     permissions:
       id-token: write
       contents: read
@@ -29,35 +60,65 @@ jobs:
       platforms: linux/amd64,linux/arm64
     secrets: inherit
 
-  # The HTTPS boot image bakes in one public root, the staging boot CA's
-  # certificate, so it is published only once that root is committed. It also
-  # bakes in the boot address, read from the repository variable
-  # BOOT_HTTPS_ADDRESS so that no environment's address is committed.
-  # It is published from pushes to main only: a tag push would give this
-  # staging-trusting loader semver tags that read as a production build.
+  # The HTTPS boot image bakes in one public root and one boot address, so
+  # an image serves one environment. Each publish line has its own pair and
+  # names no environment: a push to main builds with the committed root
+  # build/boot-https/roots/main.pem and the repository variable
+  # BOOT_HTTPS_ADDRESS, and a release tag builds with roots/release.pem and
+  # BOOT_HTTPS_RELEASE_ADDRESS. No address is committed. A line whose root
+  # or address is missing or malformed, or whose pair is also the other
+  # line's, fails here, and the run then publishes no boot image, no site
+  # image and no bundle.
+  #
+  # The image also carries the boot files of the image published before it
+  # on the same line, so an endpoint still serves an install the version
+  # before a rollout started. That image is named here by its digest: for
+  # main the one tagged v0.0.0-main, and for a release tag the one of the
+  # nearest release the tag descends from, which needs the tags and the
+  # history. A registry that cannot say which image that is fails the run.
+  #
+  # It is named only after its build record is verified: the build
+  # provenance attestation that attest-boot-https-image, below, made in the
+  # run that published it. An image without one fails the run here, and
+  # nothing is carried from it. The job may read build records and can
+  # write nothing. A line starts a new history, and carries nothing, when
+  # the image under its tag was built from a commit where
+  # build/boot-https/generation-history read differently or was absent;
+  # that is how the images published before these records existed are left
+  # behind. The image names that commit, so the whole history is checked
+  # out to find it.
   boot-https-root:
+    needs: release-ref
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
+      attestations: read
     outputs:
-      present: ${{ steps.root.outputs.present }}
+      root: ${{ steps.inputs.outputs.root }}
+      address: ${{ steps.inputs.outputs.address }}
+      previous: ${{ steps.previous.outputs.previous }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - id: root
-        run: ./hack/boot-https/root-present build/boot-https/roots/staging.pem >> "$GITHUB_OUTPUT"
-      - name: Require the boot address
-        if: steps.root.outputs.present == 'true'
+        with:
+          fetch-depth: 0
+      - id: inputs
         env:
           BOOT_HTTPS_ADDRESS: ${{ vars.BOOT_HTTPS_ADDRESS }}
-        run: |
-          if ! [[ $BOOT_HTTPS_ADDRESS =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-            echo "::error::Set the repository variable BOOT_HTTPS_ADDRESS to the boot service's IPv4 address; the HTTPS boot image is not published without it."
-            exit 1
-          fi
+          BOOT_HTTPS_RELEASE_ADDRESS: ${{ vars.BOOT_HTTPS_RELEASE_ADDRESS }}
+        run: ./hack/boot-https/publish-inputs "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./hack/boot-https/previous-image ghcr.io/datum-cloud/fleet-boot-https "$GITHUB_REF" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
 
   publish-boot-https-image:
     needs: boot-https-root
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true'
     permissions:
       id-token: write
       contents: read
@@ -68,30 +129,27 @@ jobs:
       dockerfile-path: build/boot-https.Dockerfile
       platforms: linux/amd64,linux/arm64
       extra-build-args: |
-        BOOT_ROOT=staging
-        BOOT_ADDRESS=${{ vars.BOOT_HTTPS_ADDRESS }}
+        BOOT_ROOT=${{ needs.boot-https-root.outputs.root }}
+        BOOT_ADDRESS=${{ needs.boot-https-root.outputs.address }}
+        PREVIOUS_IMAGE=${{ needs.boot-https-root.outputs.previous }}
     secrets: inherit
 
   # The digests of what the boot image this run just published serves, read
   # from the image by its digest. They go into the site image below, so a
   # site expects exactly the loader, installer and burn-in image its own
   # publish run built, and into the bundle, which pins the boot image by the
-  # digest they were read from. A push to main with the boot root committed
-  # must publish a boot image, so this job fails when it has no tag to
-  # read, and it does not run when the root or address check failed: in
-  # both cases neither the site image nor the bundle is published. A
-  # tag push publishes no boot image and yields empty values:
-  # its site image carries no digests, and the bundle's boot endpoint path
-  # falls back to the bundle's own tag, which names no published boot image.
+  # digest they were read from. Every run publishes a boot image, so this
+  # job fails when it has no tag to read, and then neither the site image
+  # nor the bundle is published.
   boot-https-digests:
-    needs: [boot-https-root, publish-boot-https-image]
-    if: ${{ !cancelled() && needs.boot-https-root.result == 'success' && needs.publish-boot-https-image.result != 'failure' }}
+    needs: publish-boot-https-image
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: read
     outputs:
       image_tag: ${{ steps.digests.outputs.image_tag }}
+      image_digest: ${{ steps.digests.outputs.image_digest }}
       loader_digest: ${{ steps.digests.outputs.loader_digest }}
       installer_digest: ${{ steps.digests.outputs.installer_digest }}
       burnin_digest: ${{ steps.digests.outputs.burnin_digest }}
@@ -105,16 +163,50 @@ jobs:
       - id: digests
         env:
           BOOT_IMAGE_TAG: ${{ needs.publish-boot-https-image.outputs.tag }}
-          BOOT_IMAGE_REQUIRED: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && needs.boot-https-root.outputs.present == 'true' }}
         run: ./hack/boot-https/published-digests ghcr.io/datum-cloud/fleet-boot-https "$BOOT_IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
-  # The condition replaces the default one, which would skip this job when
-  # the boot image job above it was skipped. It still requires the digests
-  # job, so a run that should have had digests and has none publishes no
-  # site image.
+  # The build record of the boot image: a build provenance attestation for
+  # the digest the job above read and checked the image by. It is signed for
+  # this workflow on this ref and kept by GitHub, outside the image and the
+  # registry, and the next run of this line carries from the image only
+  # after verifying it. The job can write its record and nothing else. When
+  # it fails, no bundle is published; run it again before the next publish
+  # of the line, which fails until the record exists.
+  #
+  # That digest was read from the registry by the run's tag, some jobs after
+  # the build pushed it, and the shared publish workflow does not say which
+  # digest it pushed. So the tag is read once more here, as the last thing
+  # before the record, and a tag that has moved since the check records
+  # nothing. This narrows the gap and does not close it: an image put under
+  # the tag between the push and the check above is still recorded if it
+  # passes that check. Closing it needs the shared publish workflow to
+  # output the digest it pushed.
+  attest-boot-https-image:
+    needs: boot-https-digests
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+      packages: read
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - env:
+          IMAGE_TAG: ${{ needs.boot-https-digests.outputs.image_tag }}
+          IMAGE_DIGEST: ${{ needs.boot-https-digests.outputs.image_digest }}
+        run: |
+          now=$(docker buildx imagetools inspect "ghcr.io/datum-cloud/fleet-boot-https:${IMAGE_TAG%@*}" --format '{{.Manifest.Digest}}')
+          [ "$now" = "$IMAGE_DIGEST" ] || { echo "::error::the boot image tag ${IMAGE_TAG%@*} was checked as $IMAGE_DIGEST and is now $now, so no build record is made for either"; exit 1; }
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/datum-cloud/fleet-boot-https
+          subject-digest: ${{ needs.boot-https-digests.outputs.image_digest }}
+
   publish-site-runtime-image:
     needs: boot-https-digests
-    if: ${{ !cancelled() && needs.boot-https-digests.result == 'success' }}
     permissions:
       id-token: write
       contents: read
@@ -133,6 +225,7 @@ jobs:
   # The plugin images are deployed by config/components/{consumer,provider}-ui-plugin
   # in the same kustomize bundle.
   publish-consumer-ui-plugin-image:
+    needs: release-ref
     permissions:
       id-token: write
       contents: read
@@ -146,6 +239,7 @@ jobs:
     secrets: inherit
 
   publish-hardware-telemetry-image:
+    needs: release-ref
     permissions:
       id-token: write
       contents: read
@@ -158,6 +252,7 @@ jobs:
     secrets: inherit
 
   publish-provider-ui-plugin-image:
+    needs: release-ref
     permissions:
       id-token: write
       contents: read
@@ -173,15 +268,15 @@ jobs:
   publish-kustomize-bundle:
     needs:
       [
+        release-ref,
         publish-container-image,
         boot-https-digests,
+        attest-boot-https-image,
         publish-site-runtime-image,
         publish-consumer-ui-plugin-image,
         publish-provider-ui-plugin-image,
       ]
-    # Every job it names must have succeeded. The default condition would
-    # also skip it whenever the boot image job, two steps back, was skipped.
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') }}
+    # Every job it names must have succeeded, which is the default condition.
     permissions:
       id-token: write
       contents: read

@@ -1,0 +1,126 @@
+# The endpoint is the only writer of a window and of its status, in whatever
+# namespace: RBAC limits the endpoint to the window namespace. The policy
+# matches the caller by username. After its create a window changes only
+# through its status, for every caller, the endpoint included: the store
+# reads the order two windows were created in from their resourceVersions,
+# and a window that has no status must still have the one its create
+# returned. The policy does not cover DELETE, which RBAC
+# governs: garbage collection and namespace cleanup delete windows under
+# their own identities. It also lets any caller RBAC allows update a window
+# that is already being deleted when the update leaves its spec, status,
+# labels and annotations as they were: the garbage collector ends a
+# foreground or orphan delete by removing its finalizer with such an update.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fleet-boot-window-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: [boot.fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [CREATE, UPDATE]
+        resources: [bootwindows, bootwindows/status]
+  matchConditions:
+    - name: changes-a-window-or-one-not-being-deleted
+      expression: >-
+        !(request.operation == 'UPDATE'
+        && has(oldObject.metadata.deletionTimestamp)
+        && object.spec == oldObject.spec
+        && (has(object.status) ? object.status : {}) == (has(oldObject.status) ? oldObject.status : {})
+        && (has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})
+        && (has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}))
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:fleet-boot-https:fleet-boot-https'
+      reason: Forbidden
+      message: Only the boot endpoint may write a BootWindow.
+    - expression: >-
+        request.operation != 'UPDATE' || (has(request.subResource) && request.subResource == 'status')
+      reason: Forbidden
+      message: A BootWindow changes only through its status.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fleet-boot-window-writer
+spec:
+  policyName: fleet-boot-window-writer
+  validationActions: [Deny]
+---
+# The window namespace holds no Secret but a window's (#523). The endpoint's
+# Role grants its verbs on every Secret there, because RBAC cannot limit a
+# create or a list by name, so this policy keeps every other Secret out: in
+# a namespace that carries the window-store label, which the component's
+# Namespace does, a Secret is created or updated only by the endpoint, and
+# only as the Secret its store writes for a window. That is an Opaque Secret
+# named boot-window- and a window key, annotated with the SHA-256 of the
+# window's boot secret, and owned by the BootWindow of that key and nothing
+# else. The policy selects the namespace by label and not by name, so an
+# overlay that renames the namespace changes nothing here. Like the writer
+# policy it names the ServiceAccount's namespace in the username it
+# compares.
+#
+# It does not cover DELETE, which RBAC governs: the endpoint deletes a
+# Secret with its window, and garbage collection and namespace cleanup
+# delete under their own identities. It also lets any caller RBAC allows
+# update a Secret that is already being deleted when the update leaves its
+# type, data, labels, annotations and owner as they were: that is how the
+# garbage collector ends a foreground delete. Nobody but the endpoint may
+# take a window's Secret from its owner, so an orphaning delete of a window
+# does not finish until its Secret is deleted.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fleet-boot-window-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector:
+      matchLabels:
+        boot.fleet.datumapis.com/window-store: "true"
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ['*']
+        operations: [CREATE, UPDATE]
+        resources: [secrets]
+  matchConditions:
+    - name: changes-a-secret-or-one-not-being-deleted
+      expression: >-
+        !(request.operation == 'UPDATE'
+        && has(oldObject.metadata.deletionTimestamp)
+        && (has(object.type) ? object.type : '') == (has(oldObject.type) ? oldObject.type : '')
+        && (has(object.data) ? object.data : {}) == (has(oldObject.data) ? oldObject.data : {})
+        && (has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})
+        && (has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})
+        && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []))
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:fleet-boot-https:fleet-boot-https'
+      reason: Forbidden
+      message: Only the boot endpoint may write a Secret in the window namespace.
+    - expression: >-
+        object.metadata.name.matches('^boot-window-[0-9a-f]{16}$')
+        && has(object.type) && object.type == 'Opaque'
+        && has(object.metadata.annotations)
+        && 'boot.fleet.datumapis.com/boot-secret-sha256' in object.metadata.annotations
+        && object.metadata.annotations['boot.fleet.datumapis.com/boot-secret-sha256'].matches('^[0-9a-f]{64}$')
+        && has(object.metadata.ownerReferences)
+        && object.metadata.ownerReferences.size() == 1
+        && object.metadata.ownerReferences.all(owner,
+        owner.apiVersion.startsWith('boot.fleet.datumapis.com/')
+        && owner.kind == 'BootWindow'
+        && 'boot-window-' + owner.name == object.metadata.name)
+      reason: Forbidden
+      message: The window namespace holds only the Secret of a boot window, owned by that window.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fleet-boot-window-secrets
+spec:
+  policyName: fleet-boot-window-secrets
+  validationActions: [Deny]

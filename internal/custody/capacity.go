@@ -17,6 +17,10 @@ const (
 	ConditionAvailable = "Available"
 )
 
+// ReasonNoDevice is the Prepared reason of planned capacity, which has no
+// Device attached and so is never Prepared, Healthy or Available.
+const ReasonNoDevice = "NoDevice"
+
 // CleaningState is what the cleaning policy owner said about a capacity's
 // cleaning policy reference.
 type CleaningState string
@@ -71,6 +75,9 @@ type CapacityInputs struct {
 	// DeviceSerial and DeviceSystemUUID are the Device's recorded identity.
 	DeviceSerial, DeviceSystemUUID string
 	DeviceActive                   bool
+	// NoDevice is true when the capacity has no Device attached: it is
+	// planned, and nothing about it is a real machine.
+	NoDevice bool
 	// DeviceUnidentified is true when the capacity's Device has no hardware
 	// ID (inventory.CapacityBackingError). Such a Device never backs
 	// capacity.
@@ -127,6 +134,8 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 	var prepared metav1.Condition
 	plan := in.CurrentPlan
 	switch {
+	case in.NoDevice:
+		prepared = no(ConditionPrepared, ReasonNoDevice, "no Device is attached; the capacity is planned")
 	case in.DeviceUnidentified:
 		prepared = no(ConditionPrepared, "DeviceUnidentified", "the Device has no hardware ID, so it cannot back capacity")
 	case in.DeviceReplaced:

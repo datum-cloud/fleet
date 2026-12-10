@@ -377,10 +377,10 @@ describe('CapacityList', () => {
 });
 
 describe('CapacityList names', () => {
-  // Synthetic records: registered capacity named from a Device UID, an
+  // Synthetic records: registered capacity named from an importer's slot, an
   // importer-named Device with a display name, and a project in an organization.
   const UID = '0a1b2c3d-0000-4000-8000-000000000001';
-  const CAPACITY = `device-${UID}`;
+  const CAPACITY = 'importer-slot-0123456789abcdef0001';
   const DEVICE = 'importer-0123456789abcdef0123';
   const PROJECT = 'project-abc12';
   /** A second consumer project a reservation can move to. */
@@ -2258,7 +2258,7 @@ describe('CapacityList names', () => {
   it('tells apart rows that share a label, and deletes the row that was clicked', async () => {
     // Two Devices with the same display name back two capacities.
     const UID2 = '0a1b2c3d-0000-4000-8000-000000000002';
-    const CAPACITY2 = `device-${UID2}`;
+    const CAPACITY2 = 'importer-slot-0123456789abcdef0002';
     const DEVICE2 = 'importer-0123456789abcdef4567';
     respond({ extraDevices: [deviceRecord(DEVICE2, UID2)] });
     mockResult({ data: [registered, { ...registered, name: CAPACITY2, device: DEVICE2, deviceUID: UID2 }, { ...base, name: 'example-capacity-0' }] });
@@ -2331,7 +2331,7 @@ describe('CapacityList names', () => {
       mockResult({ data: [registered, orphan] });
       renderPage();
       expect(await screen.findByTestId('fleet-plugin-capacity-devices-unread')).toHaveTextContent('Devices could not be read, so servers without a sale record are not listed.');
-      expect(servers().sort()).toEqual([CAPACITY, 'example-orphan-capacity']);
+      expect(servers().sort()).toEqual([CAPACITY, 'example-orphan-capacity'].sort());
     });
 
     it('narrows to one server from the address, as the Devices list links, and filters servers with no sale record by state', async () => {

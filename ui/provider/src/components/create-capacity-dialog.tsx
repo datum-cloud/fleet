@@ -6,7 +6,7 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { RadioGroup, RadioGroupItem } from '@datum-cloud/datum-ui/radio-group';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
-import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Device } from '../../../shared/fleet-api';
 import {
   capacityNameFor, isServer, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationLocations, registrationPermission,
@@ -77,7 +77,29 @@ export function registrationLocation(locations: ProjectLocation[] | undefined, c
 }
 
 /** The pool picker's value for a pool typed in. Pool names never contain a space. */
-const NEW_POOL = 'new pool';
+export const NEW_POOL = 'new pool';
+
+/** The pool a pool choice names: the one typed for a new pool, else the one picked. */
+export const chosenPool = (choice: string, typed: string) => (choice === NEW_POOL ? typed.trim() : choice);
+
+/**
+ * Where a server is registered: its pool (an existing one, or a new one
+ * typed in) and, when there is more than one usable, its Location. Register
+ * server and Mark as capacity share it.
+ */
+export function PlaceFields({ pools, poolChoice, onPoolChoice, newPool, onNewPool, locations, locationChoice, onLocationChoice, children }: {
+  pools: string[]; poolChoice: string; onPoolChoice: (value: string) => void; newPool: string; onNewPool: (value: string) => void;
+  locations?: ProjectLocation[]; locationChoice: string; onLocationChoice: (value: string) => void; children?: ReactNode;
+}) {
+  const poolValid = POOL_PATTERN.test(chosenPool(poolChoice, newPool));
+  return <div className="fleet-register-pool">
+    {children}
+    <Label>Pool<FieldSelect required value={poolChoice} onValueChange={onPoolChoice} placeholder="Choose a pool" options={[...pools.map(value => ({ value, label: value })), { value: NEW_POOL, label: 'New pool…' }]} /></Label>
+    {poolChoice === NEW_POOL && <Label>New pool name<Input required value={newPool} maxLength={63} aria-invalid={!!newPool && !poolValid} onChange={event => onNewPool(event.target.value)} placeholder="e.g. general-metal" /></Label>}
+    {poolChoice === NEW_POOL && !!newPool && !poolValid && <p className="fleet-device-picker-missing" role="status">{POOL_MESSAGE}</p>}
+    {(locations?.length ?? 0) > 1 && <Label>Location<FieldSelect required value={locationChoice} onValueChange={onLocationChoice} placeholder="Choose a Location" options={locations!.map(item => ({ value: item.metadata.name, label: displayLabel(item), hint: displayLabel(item) === item.metadata.name ? undefined : item.metadata.name }))} /></Label>}
+  </div>;
+}
 
 // The servers that can be registered, searchable by name, site and model.
 // Registrable servers come first; the rest are listed, disabled, with what
@@ -162,7 +184,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
     else if (choice) setSearch(choice.device.metadata.name);
   }, [open, choices, initialDevice]);
   const available = ready && !!parent && permission.data === true;
-  const pool = poolChoice === NEW_POOL ? newPool.trim() : poolChoice;
+  const pool = chosenPool(poolChoice, newPool);
   const poolValid = POOL_PATTERN.test(pool);
   const dirty = !!selected || !!newPool;
   const dismiss = () => {
@@ -202,12 +224,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
           {loading && !blocked && <p role="status" className="inventory-loading"><Spinner aria-hidden="true" />Loading servers…</p>}
           {empty && <EmptyLine empty={empty} onReadAgain={readAgain} />}
           {choices && !empty && <DevicePicker choices={choices} selected={selectedUID} search={search} onSearch={setSearch} onSelect={choice => setSelected(structuredClone(choice.device))} />}
-          {choices && !empty && <div className="fleet-register-pool">
-            <Label>Pool<FieldSelect required value={poolChoice} onValueChange={setPoolChoice} placeholder="Choose a pool" options={[...pools.map(value => ({ value, label: value })), { value: NEW_POOL, label: 'New pool…' }]} /></Label>
-            {poolChoice === NEW_POOL && <Label>New pool name<Input required value={newPool} maxLength={63} aria-invalid={!!newPool && !poolValid} onChange={event => setNewPool(event.target.value)} placeholder="e.g. general-metal" /></Label>}
-            {poolChoice === NEW_POOL && !!newPool && !poolValid && <p className="fleet-device-picker-missing" role="status">{POOL_MESSAGE}</p>}
-            {(locations.data?.length ?? 0) > 1 && <Label>Location<FieldSelect required value={locationChoice} onValueChange={setLocationChoice} placeholder="Choose a Location" options={locations.data!.map(item => ({ value: item.metadata.name, label: displayLabel(item), hint: displayLabel(item) === item.metadata.name ? undefined : item.metadata.name }))} /></Label>}
-          </div>}
+          {choices && !empty && <PlaceFields pools={pools} poolChoice={poolChoice} onPoolChoice={setPoolChoice} newPool={newPool} onNewPool={setNewPool} locations={locations.data} locationChoice={locationChoice} onLocationChoice={setLocationChoice} />}
           {selected && poolValid && <p className="fleet-register-effect" data-testid="fleet-plugin-register-effect" title={`Creates MachineCapacity ${capacityNameFor(selected)}, Disabled, for Device ${selected.metadata.name}${location ? `, in Location ${locationLabel(location)}` : ''}.`}>
             Adds {selectedLabel ?? selected.metadata.name} to {pool}, not for sale until it is put up for sale. Nothing on the server changes.
           </p>}

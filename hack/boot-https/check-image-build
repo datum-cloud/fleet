@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the whole HTTPS boot image twice without cache for linux/amd64 and
 # linux/arm64 and fail unless the builds agree exactly: same image digest,
-# one x86-64 loader in every platform. ROOT_PEM is a public root, the
+# one x86-64 loader in every platform, and no earlier generation carried. ROOT_PEM is a public root, the
 # committed one or a throwaway from fixture-root. The builds run on a
 # builder this script creates and removes, export to OUT_DIR only, and push
 # and tag nothing. Logs are OUT_DIR/build-N.log. Every loader must embed the
@@ -47,5 +47,10 @@ sed "s/@BOOT_ADDRESS@/$address/g" "$repo/build/boot-https/diag.ipxe.in" > "$cont
 for boot in "$out"/fs-*/*/boot; do
   cmp -s "$boot/diag.ipxe" "$context/diag.ipxe" || fail "$boot/diag.ipxe is not the shipped script"
   grep -qa EFIPE "$boot/ipxe.efi" || fail "$boot/ipxe.efi was built without EFI image support"
+  # A build that names no previous image lists its own generation and
+  # carries no other.
+  [ "$(wc -l < "$boot/GENERATIONS" | tr -d ' ')" = 2 ] || fail "$boot/GENERATIONS does not list exactly the build's own generation"
+  [ "$(sed -n 2p "$boot/GENERATIONS")" = "sha256:$(shasum -a 256 "$boot/ipxe.efi" | cut -d' ' -f1) sha256:$(shasum -a 256 "$boot/installer/SHA256SUMS" | cut -d' ' -f1) sha256:$(shasum -a 256 "$boot/burnin/SHA256SUMS" | cut -d' ' -f1)" ] || fail "$boot/GENERATIONS does not name the files the image serves"
+  [ -d "$boot/previous" ] && [ -z "$(ls -A "$boot/previous")" ] || fail "$boot/previous is not an empty directory: a build without a previous image carried files"
 done
 echo "OK: every loader embeds the shipped script and can start an EFI-stub kernel"

@@ -41,7 +41,7 @@ def good(label):
         record.update(SENT_NOTHING)
     if label == 'neg-firmware-trust':
         record.update(loaderRequests=0, admittedAt='2026-12-06T11:18:30Z', finishedAt='2026-12-06T11:39:40.123456789Z')
-    if label in ('neg-site-restart', 'neg-endpoint-restart'):
+    if label == 'neg-site-restart':
         record.update(RESTART)
     return record
 
@@ -119,7 +119,7 @@ check('neg-firmware-trust rejects a failure long after the fetch window expired'
       steps.cause_problem('neg-firmware-trust', dict(trust, finishedAt='2026-12-06T12:10:00Z')) is not None)
 check('neg-firmware-trust rejects missing times', steps.cause_problem('neg-firmware-trust', dict(trust, finishedAt=None)) is not None)
 
-for label in ('neg-site-restart', 'neg-endpoint-restart'):
+for label in ('neg-site-restart',):
     for key, bad in (('arms', 2), ('decoyUnchanged', False), ('overrideCleared', False), ('reportRequests', 1),
                      ('targetWritten', False), ('debianRoot', False), ('reportFilesLeft', None),
                      ('reportFilesLeft', [steps.REPORT_FILES[0]]), ('postFaultTargetRoutes', []),
@@ -131,6 +131,21 @@ for label in ('neg-site-restart', 'neg-endpoint-restart'):
     for key in RESTART:
         check('%s rejects missing %s' % (label, key),
               steps.cause_problem(label, {k: v for k, v in good(label).items() if k != key}) is not None)
+
+ACROSS = {'phase': 'Succeeded', 'reason': None, 'message': None, 'firstBoot': {'rootDiskSerial': steps.TARGET['diskSerial'], 'imageDigest': 'sha256:' + 'a' * 64},
+          'faultAt': '2026-12-06T11:19:30Z', 'admittedAt': '2026-12-06T11:18:30Z', 'endpointStarts': 1, 'arms': 1, 'windowsOpened': 1, 'windowsLeftOpen': 0, 'windowRecords': 0,
+          'decoyUnchanged': True, 'overrideCleared': True, 'targetWritten': True, 'postFaultTargetRoutes': ['install-status', 'report']}
+check('an install across an endpoint restart verifies', steps.restart_problem(ACROSS, 'sha256:' + 'a' * 64) is None)
+check('an install across an endpoint restart verifies with requests the new process answered 503', steps.restart_problem(dict(ACROSS, postFaultTargetRoutes=['other', 'install-status', 'report', 'report']), None) is None)
+for key, bad in (('phase', 'Failed'), ('endpointStarts', 0), ('endpointStarts', 2), ('arms', 2), ('windowsOpened', 2), ('windowsLeftOpen', 1), ('windowRecords', 1), ('windowRecords', None),
+                 ('decoyUnchanged', False), ('overrideCleared', False), ('targetWritten', False), ('faultAt', None), ('postFaultTargetRoutes', []),
+                 ('postFaultTargetRoutes', ['install-status']), ('postFaultTargetRoutes', ['report']), ('firstBoot', {}),
+                 ('firstBoot', {'rootDiskSerial': 'another', 'imageDigest': 'sha256:' + 'a' * 64})):
+    check('an install across an endpoint restart rejects %s=%r' % (key, bad), steps.restart_problem(dict(ACROSS, **{key: bad}), 'sha256:' + 'a' * 64) is not None)
+check('an install across an endpoint restart rejects another image', steps.restart_problem(ACROSS, 'sha256:' + 'b' * 64) is not None)
+for key in ('endpointStarts', 'arms', 'windowsOpened', 'windowsLeftOpen', 'windowRecords', 'decoyUnchanged', 'overrideCleared', 'targetWritten', 'postFaultTargetRoutes'):
+    check('an install across an endpoint restart rejects missing %s' % key, steps.restart_problem({k: v for k, v in ACROSS.items() if k != key}, None) is not None)
+check('the lost-window message is no negative\'s cause', not any('restarted or lost' in m for _, messages in steps.CAUSES.values() for m in messages))
 
 check('routes skips non-JSON lines and events',
       steps.routes(['boot: listening', '{"route": "loader", "at": "x"}', '{"event": "window-opened"}', '{"route": "report", "at": "y"}', '[1]']) == ['loader', 'report'])
