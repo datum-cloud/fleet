@@ -91,6 +91,7 @@ func Fixed(digests map[string]string) CleaningResolver {
 // Projector derives and writes capacity status.
 type Projector struct {
 	// slotless is the capacity without a slot that the last pass logged.
+	// Only ProjectAll writes it, and one loop calls ProjectAll.
 	slotless string
 	// Reader reads the provider project. It must read the stored state.
 	Reader client.Reader

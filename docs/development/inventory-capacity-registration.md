@@ -800,18 +800,21 @@ kubectl get machinecapacities.metal.datumapis.com -A -o json | jq -r \
   '.items[] | select((.spec.deviceClaimRef.name // "") == "") | .metadata.namespace + "/" + .metadata.name'
 ```
 
-The new release also reports it. The manager's metrics endpoint serves the
-gauge `fleet_machinecapacity_without_slot`, the number of capacity objects
-that name no DeviceClaim, as of the last projection pass; alert on a value
-above zero. When the set of such capacity changes, the projector logs one
-error line, `MachineCapacity predates the slot model and is never sold; delete
-it and register the server again`, with the namespace and the capacity names.
-The projector also tries to set that capacity's
-`Delivered` condition to `Unknown` with reason `SlotMissing`; the API server
-usually refuses a write to an object that fails the schema, and the projector
-then logs and counts only. Such capacity is never sold: it is never allocated
-from, never counted as available supply, and a reservation on it grants no
-offering, even while it is `Enabled` and names a healthy Device.
+The new release also reports it. When the set of capacity that names no
+DeviceClaim changes, the projector logs one error line, `MachineCapacity
+predates the slot model and is never sold; delete it and register the server
+again`, with the namespace and the capacity names. The manager also keeps the
+gauge `fleet_machinecapacity_without_slot`, the number of such objects as of
+the last projection pass. The packaged manager serves no metrics endpoint, so
+the log line is the signal unless a deployment exposes one.
+
+Such capacity is never sold: it is never allocated from, never counted as
+available supply, and a reservation on it grants no offering, even while it
+is `Enabled` and names a healthy Device. Its status is not corrected. The API
+server refuses a write to an object that fails the schema, so the conditions
+stored before the upgrade stay, and a view that reads them can still show the
+capacity as available. A Machine already bound to such capacity keeps
+running and can be released; only new allocation is refused.
 
 If capacity was left behind, a cluster administrator removes it. Leftover
 capacity that is `Enabled` is no longer sold after the upgrade, but it still
