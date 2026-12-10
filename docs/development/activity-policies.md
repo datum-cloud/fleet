@@ -2,7 +2,7 @@
 
 [Implementation status](README.md) · [Configuration](../../config/README.md)
 
-Fleet ships one Milo ActivityPolicy for each of 29 kinds, so every change to a
+Fleet ships one Milo ActivityPolicy for each of 31 kinds, so every change to a
 server, an inventory record, an offering or a customer's machine reads as one
 sentence with who made it and, when the writer gave one, why. They are slice 10
 of the asset-clarity proposal. The History tab (slice P5) and `datumctl
@@ -36,6 +36,7 @@ appear. See
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
 | A customer turns a machine off | `carol@example.com turned machine web-1 off` |
 | Staff add a note to a server | `alice@example.com added a note to device srv2-rk01-dfw3` |
+| A note admin deletes it | `admin@example.com deleted note note-x7k2p from device srv2-rk01-dfw3` |
 
 [`test/activity-policies/journeys.test.yaml`](../../test/activity-policies/journeys.test.yaml)
 holds these cases with their full audit events.
@@ -103,8 +104,8 @@ annotation to null in a merge patch when it has none.
   or releases. Named deletes use the ordinary delete rule.
 - Unnamed updates, patches and deletes. A `generateName` create can use the
   response name. Without bodies only operation requests have an unnamed fallback.
-- A note's text. A note's sentence links the note and its record; the History
-  tab reads the text from the note. Deleting a note, for example one that
+- A note's text. A note's sentences, its deletion's included, link its record;
+  the History tab reads the text from the note. Deleting a note, for example one that
   holds a secret, then removes its text, which activity would keep.
 - netbox-provider's second write after each create, which records only its
   applied digest. It is recognised because the record's generation is still 1;

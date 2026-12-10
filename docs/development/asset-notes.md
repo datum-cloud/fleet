@@ -69,11 +69,13 @@ write a note in another person's name.
   UID when the credential has one, into `spec.author`, replacing anything the
   client sent. The validating webhook, which runs after it, refuses a create
   whose author is not the caller and any update that changes the spec. Both
-  refuse a caller outside the configured provider projects, as the operation
-  creator webhook does. Both are fail-closed, and both match only
-  `assetnotes`: the mutating one on create, the validating one on create and
-  update. If `fleet-registration` is down, only note writes fail.
-  `TestWebhooksMatchOnlyNotes` pins those rules.
+  refuse a create from a caller outside the configured provider projects, as
+  the operation creator webhook does. The validating webhook admits every
+  delete and records the deleted note's record in the delete's audit event;
+  see [Activity](#activity). Both are fail-closed, and both match only
+  `assetnotes`: the mutating one on create, the validating one on create,
+  update and delete. If `fleet-registration` is down, only note writes,
+  deletes included, fail. `TestWebhooksMatchOnlyNotes` pins those rules.
 - On a plain cluster, `config/standalone/asset-note-author.yaml` is a
   ValidatingAdmissionPolicy. A plain cluster has no mutating webhook, so it
   refuses a create whose author is not the caller instead of correcting it.
@@ -124,8 +126,19 @@ an earlier record of the same name.
 `alice@example.com added a note to device srv2-rk01-dfw3`, with the note and the
 record linked, and the record's link carrying its UID so the History tab finds
 it. See [Activity policies](activity-policies.md#how-the-history-tab-finds-a-servers-changes).
-A deletion reads `admin@example.com deleted note note-x7k2p`. The sentence
-never includes the note's text, so deleting a note removes the text everywhere.
+A deletion names the record too, as in `admin@example.com deleted wipe record
+note-x7k2p from device srv2-rk01-dfw3`, so a deleted note leaves a trace on that
+record's History. The API server answers a delete with a Status that names
+only the note, so the validating webhook copies the note's type and record
+into the delete's audit annotations: `note-type`, `target-api-group`,
+`target-kind`, `target-name` and `target-uid`, each prefixed with
+`author.assetnotes.fleet.datumapis.com/`. Milo records annotations at every audit level, so both
+sentences need no request bodies for the record's name. A delete without those
+annotations, from a root without the webhook, reads `admin@example.com deleted
+note note-x7k2p`.
+
+No sentence includes the note's text, so deleting a note removes the text
+everywhere.
 
 ## Where it ships
 
@@ -146,6 +159,7 @@ go test ./internal/assetnote/ ./internal/api/operations/v1alpha1/
 the stored author is the caller whatever the client sent, the spec does not
 change, a caller outside the provider projects is refused, the schema refuses
 bad targets, types, text and links, field selectors list a record's notes, and
-the standalone policy refuses a forged author.
+the standalone policy refuses a forged author. With a real audit log, a
+note's delete carries the record in the webhook's audit annotations.
 `internal/api/operations/v1alpha1` pins the CRD contract, the target kinds and
 selectable fields against the Go types, and the roles.
