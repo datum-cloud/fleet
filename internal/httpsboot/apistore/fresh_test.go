@@ -128,7 +128,7 @@ func (p *pair) confirmDiskBoot(n int) *httptest.ResponseRecorder {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	data, err := json.Marshal(httpsboot.DiskBootConfirmation{Instance: status.Instance, Operation: status.Operation, Fence: status.Fence, BootSecretSHA256: status.BootSecretSHA256})
+	data, err := json.Marshal(httpsboot.DiskBootConfirmation{Operation: status.Operation, Fence: status.Fence, BootSecretSHA256: status.BootSecretSHA256})
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -323,14 +323,18 @@ func freshTests(t *testing.T, c *cluster) {
 	})
 
 	t.Run("a refusal past the bound on reads is answered 503", func(t *testing.T) {
-		p := newPair(t, c, Options{FreshPerSecond: 0.001, FreshBurst: 1})
+		p := newPair(t, c, Options{FreshPerSecond: 0.001, FreshBurst: 1, ProbePerSecond: 0.001, ProbeBurst: 1})
 		p.open()
 		p.caughtUp()
 		p.freeze(true)
-		// The one read the bound allows, made before the pin so that it
-		// teaches the process nothing about it.
+		// The one read each bound allows, made before the pin so that it
+		// teaches the process nothing about it: one for a secret that matches
+		// no window the process holds, and one about the window it holds.
 		before := p.api.lists.Load()
 		p.want("an unknown boot secret", p.e[1].ask(false, http.MethodGet, httpsboot.BootSecretPath(httpsboot.SecretSHA256("guess")), serverSource, nil), http.StatusNotFound)
+		if _, err := p.stores[1].Fresh(ctx, p.key, time.Now()); err != nil {
+			t.Fatalf("the one read about a held window the bound allows: %v", err)
+		}
 		capability := p.capability()
 		for what, got := range map[string]*httptest.ResponseRecorder{
 			"the script":             p.script(1),
@@ -343,8 +347,34 @@ func freshTests(t *testing.T, c *cluster) {
 		if _, err := p.stores[1].Fresh(ctx, p.key, time.Now()); !errors.Is(err, errLimited) {
 			t.Fatalf("a fresh read past the bound: %v", err)
 		}
-		if made := p.api.lists.Load() - before; made != 1 {
-			t.Fatalf("the process read every window %d times past a bound of one", made)
+		if made := p.api.lists.Load() - before; made < 1 || made > 2 {
+			t.Fatalf("the process read every window %d times past two bounds of one", made)
+		}
+	})
+
+	// Guesses draw on their own, smaller budget. Spent, it leaves the reads
+	// about a window the process holds untouched.
+	t.Run("guesses past their bound do not starve a held window", func(t *testing.T) {
+		p := newPair(t, c, Options{FreshPerSecond: 10000, FreshBurst: 10000, ProbePerSecond: 0.001, ProbeBurst: 1})
+		p.open()
+		p.caughtUp()
+		p.freeze(true)
+		p.want("the first guess", p.e[1].ask(false, http.MethodGet, httpsboot.BootSecretPath(httpsboot.SecretSHA256("guess")), serverSource, nil), http.StatusNotFound)
+		for what, got := range map[string]*httptest.ResponseRecorder{
+			"an unknown boot secret": p.e[1].ask(false, http.MethodGet, httpsboot.BootSecretPath(httpsboot.SecretSHA256("another guess")), serverSource, nil),
+			"an unknown capability":  p.file(1, sum([]byte("guess")), httpsboot.WindowKernel),
+			"an unknown MAC":         p.e[1].ask(false, http.MethodGet, httpsboot.NextPath("aa:aa:aa:aa:aa:99"), serverSource, nil),
+			"an unknown window":      p.e[1].ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(storetest.Key("unknown")), workerSource, nil),
+		} {
+			p.want(what+" past the bound on guesses", got, http.StatusServiceUnavailable)
+		}
+		capability := p.capability()
+		p.want("the script of the held window", p.script(1), http.StatusOK)
+		p.want("the kernel of the held window", p.file(1, capability, httpsboot.WindowKernel), http.StatusOK)
+		for range 5 {
+			if _, err := p.stores[1].Fresh(ctx, p.key, time.Now()); err != nil {
+				t.Fatalf("a read about a held window, with the guesses spent: %v", err)
+			}
 		}
 	})
 

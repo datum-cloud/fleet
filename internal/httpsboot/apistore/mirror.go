@@ -2,6 +2,7 @@ package apistore
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -46,6 +47,19 @@ const (
 // follows must not bring the object back. If the watch never delivers the
 // object at all, the next event of the kind that is later than it ends that.
 //
+// "Later" is only a safe test for events of the live watch, which arrive in
+// resourceVersion order. The objects of a list, at the first sync and at
+// every relist after a watch broke, arrive in no order, each at or before
+// the list's own version. So an object of a relist can raise seen past a
+// deleted object's version before the same relist adds that object, when
+// the list was read before the delete. The mirror therefore also remembers
+// the UID of every object it learned is gone, and ignores a cached object
+// with such a UID: a UID is never used again, so that object is gone
+// whatever the cache shows. The other direction needs nothing: when a
+// relist makes the mirror drop an object it learned and the cache has yet to
+// add, the answer is miss, which the store confirms with the API server
+// before it says anything.
+//
 // An object a mirror returns is shared and must not be changed.
 type mirror[T client.Object] struct {
 	registration toolscache.ResourceEventHandlerRegistration
@@ -53,13 +67,50 @@ type mirror[T client.Object] struct {
 
 	mu     sync.Mutex
 	cached map[string]T
-	// seen is the newest resourceVersion the informer has delivered. The
-	// informer delivers a kind's events in resourceVersion order.
+	// seen is the newest resourceVersion the informer has delivered. Events
+	// of the live watch arrive in resourceVersion order; the objects of a
+	// list do not, so seen is the highest of them, not the last.
 	seen    string
 	learned map[string]*learnt[T]
+	// buried holds the UIDs of objects this process learned are gone, until
+	// the cache drops each, and at most maxBuried of them: buriedOrder is
+	// the order they were added in.
+	buried      map[types.UID]struct{}
+	buriedOrder []types.UID
 	// hold, when set, is handed every event instead of applying it. Tests
 	// set it to keep a process's cache behind.
 	hold func(apply func())
+}
+
+// maxBuried bounds the UIDs a mirror remembers as gone. An endpoint keeps at
+// most a few hundred windows, so a UID that far back is one no cache still
+// has to add.
+const maxBuried = 1024
+
+// bury remembers that the object with uid is gone. The caller holds mu.
+func (m *mirror[T]) bury(uid types.UID) {
+	if _, known := m.buried[uid]; known || uid == "" {
+		return
+	}
+	if len(m.buriedOrder) == maxBuried {
+		delete(m.buried, m.buriedOrder[0])
+		m.buriedOrder = m.buriedOrder[1:]
+	}
+	m.buried[uid] = struct{}{}
+	m.buriedOrder = append(m.buriedOrder, uid)
+}
+
+// kept returns what the cache holds under name, unless that is an object
+// this process learned is gone. The caller holds mu.
+func (m *mirror[T]) kept(name string) (T, bool) {
+	object, cached := m.cached[name]
+	if cached {
+		if _, dead := m.buried[object.GetUID()]; dead {
+			var none T
+			return none, false
+		}
+	}
+	return object, cached
 }
 
 // learnt is the state of one name as the API server last gave it to this
@@ -85,7 +136,7 @@ func follow[T client.Object](ctx context.Context, informers cache.Cache, object 
 	if err != nil {
 		return nil, err
 	}
-	m := &mirror[T]{trust: trust, cached: map[string]T{}, learned: map[string]*learnt[T]{}}
+	m := &mirror[T]{trust: trust, cached: map[string]T{}, learned: map[string]*learnt[T]{}, buried: map[types.UID]struct{}{}}
 	deliver := func(apply func()) {
 		m.mu.Lock()
 		hold := m.hold
@@ -131,6 +182,11 @@ func follow[T client.Object](ctx context.Context, informers cache.Cache, object 
 				m.mu.Lock()
 				if kept, ok := m.cached[object.GetName()]; ok && kept.GetUID() == object.GetUID() {
 					delete(m.cached, object.GetName())
+				}
+				// The cache has dropped the object, so it cannot add it again.
+				if _, dead := m.buried[object.GetUID()]; dead {
+					delete(m.buried, object.GetUID())
+					m.buriedOrder = slices.DeleteFunc(m.buriedOrder, func(uid types.UID) bool { return uid == object.GetUID() })
 				}
 				if !missed && newer(object.GetResourceVersion(), m.seen) {
 					m.seen = object.GetResourceVersion()
@@ -183,7 +239,7 @@ func (m *mirror[T]) caughtUp(e *learnt[T], kept T, cached bool) bool {
 // resolve answers for one name. The caller holds mu.
 func (m *mirror[T]) resolve(name string) (T, verdict) {
 	var none T
-	kept, cached := m.cached[name]
+	kept, cached := m.kept(name)
 	e := m.learned[name]
 	if e != nil && m.caughtUp(e, kept, cached) {
 		delete(m.learned, name)
@@ -212,8 +268,7 @@ func (m *mirror[T]) get(name string) (T, verdict) {
 func (m *mirror[T]) inCache(name string) (T, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	kept, ok := m.cached[name]
-	return kept, ok
+	return m.kept(name)
 }
 
 // all returns every object the mirror has, and whether some name could not
@@ -258,7 +313,7 @@ func (m *mirror[T]) learn(object T) {
 
 func (m *mirror[T]) record(object T) {
 	name, version := object.GetName(), object.GetResourceVersion()
-	if kept, cached := m.cached[name]; cached && !newer(version, kept.GetResourceVersion()) {
+	if kept, cached := m.kept(name); cached && !newer(version, kept.GetResourceVersion()) {
 		return
 	}
 	if e := m.learned[name]; e != nil && (newer(e.version, version) || (!e.present && e.uid != "" && e.uid == object.GetUID())) {
@@ -276,6 +331,7 @@ func (m *mirror[T]) deleted(name string, uid types.UID, version string) {
 		// Another object was written under the name since.
 		return
 	}
+	m.bury(uid)
 	m.learned[name] = &learnt[T]{version: version, uid: uid, at: time.Now()}
 }
 
@@ -285,15 +341,17 @@ func (m *mirror[T]) lost(name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.resolve(name)
-	kept, cached := m.cached[name]
+	kept, cached := m.kept(name)
 	e := m.learned[name]
 	switch {
 	case e != nil && e.present:
+		m.bury(e.object.GetUID())
 		m.learned[name] = &learnt[T]{version: e.version, uid: e.object.GetUID(), at: time.Now()}
 	case e != nil:
 		e.at = time.Now()
 	case cached:
 		m.learned[name] = &learnt[T]{version: kept.GetResourceVersion(), uid: kept.GetUID(), at: time.Now()}
+		m.bury(kept.GetUID())
 	}
 }
 
@@ -316,7 +374,7 @@ func (m *mirror[T]) absorb(objects []T, version string) {
 		if e != nil && newer(e.version, version) {
 			continue
 		}
-		kept, cached := m.cached[name]
+		kept, cached := m.kept(name)
 		switch {
 		case cached && !newer(kept.GetResourceVersion(), version):
 			m.learned[name] = &learnt[T]{version: version, at: time.Now()}
@@ -326,6 +384,7 @@ func (m *mirror[T]) absorb(objects []T, version string) {
 		case e.present:
 			// The cache has yet to add the object this process learned, and
 			// the list shows it is gone already.
+			m.bury(e.object.GetUID())
 			m.learned[name] = &learnt[T]{version: e.version, uid: e.object.GetUID(), at: time.Now()}
 		default:
 			// The list confirms what this process learned is gone, and the

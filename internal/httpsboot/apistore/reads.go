@@ -101,13 +101,20 @@ var errLimited = errors.New("apistore: too many reads of the API server, so the 
 // is running waits for the read after it, which every caller waiting then
 // shares. So a burst of lookups makes two requests, not one each.
 //
-// limiter bounds how often a read may start, so lookups of keys that do not
-// exist cannot load the API server. A read that may not start fails with
-// errLimited, as does every caller waiting for it.
+// Two budgets bound how often a read may start, so lookups cannot load the
+// API server. A caller says whether its lookup matches a window this process
+// already holds. A read that such a caller waits for draws on limiter. A
+// read that only other callers wait for draws on probes, which is smaller:
+// those lookups name a key, a secret or a MAC this process has never seen,
+// which is what a caller guessing at the boot port sends. So guessing can
+// use up probes and nothing else, and the refusals of an install in flight,
+// which always concern a window this process holds, keep their own budget.
+// A read that may not start fails with errLimited, as does every caller
+// waiting for it.
 type fresh struct {
 	// load reads every window and keeps what it finds.
-	load    func(context.Context) error
-	limiter flowcontrol.RateLimiter
+	load            func(context.Context) error
+	limiter, probes flowcontrol.RateLimiter
 
 	mu sync.Mutex
 	// read is when the newest read that succeeded started.
@@ -121,11 +128,15 @@ type listing struct {
 	started time.Time
 	done    chan struct{}
 	err     error
+	// held says that some caller waiting for the read asked about a window
+	// this process holds.
+	held bool
 }
 
 // since returns once what load keeps comes from a read that started after
-// arrived, and fails when no such read could be made.
-func (f *fresh) since(ctx context.Context, arrived time.Time) error {
+// arrived, and fails when no such read could be made. held says whether the
+// caller's lookup matches a window this process holds.
+func (f *fresh) since(ctx context.Context, arrived time.Time, held bool) error {
 	f.mu.Lock()
 	if f.read.After(arrived) {
 		f.mu.Unlock()
@@ -134,7 +145,7 @@ func (f *fresh) since(ctx context.Context, arrived time.Time) error {
 	var call *listing
 	switch {
 	case f.running == nil:
-		call = &listing{done: make(chan struct{})}
+		call = &listing{done: make(chan struct{}), held: held}
 		f.start(call)
 	case f.running.started.After(arrived):
 		call = f.running
@@ -142,6 +153,7 @@ func (f *fresh) since(ctx context.Context, arrived time.Time) error {
 		if f.waiting == nil {
 			f.waiting = &listing{done: make(chan struct{})}
 		}
+		f.waiting.held = f.waiting.held || held
 		call = f.waiting
 	}
 	f.mu.Unlock()
@@ -157,7 +169,11 @@ func (f *fresh) since(ctx context.Context, arrived time.Time) error {
 // from the caller that started it, so that caller giving up does not fail
 // the others. The caller holds mu.
 func (f *fresh) start(call *listing) {
-	if !f.limiter.TryAccept() {
+	limiter := f.probes
+	if call.held {
+		limiter = f.limiter
+	}
+	if !limiter.TryAccept() {
 		call.err = errLimited
 		close(call.done)
 		return

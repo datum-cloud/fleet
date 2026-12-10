@@ -140,7 +140,12 @@ func behindTests(t *testing.T, c *cluster) {
 		only("before the cache has heard of it")
 		// The cache now adds the window, and has yet to drop it.
 		eventually(t, "the cache to add the window that gave way", func() bool {
-			if _, cached := second.windows.inCache(lost.Key); cached {
+			// What the cache itself holds: the store already looks past an
+			// object it knows is gone.
+			second.windows.mu.Lock()
+			_, cached := second.windows.cached[lost.Key]
+			second.windows.mu.Unlock()
+			if cached {
 				return true
 			}
 			next()

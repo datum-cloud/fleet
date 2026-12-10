@@ -168,6 +168,9 @@ func (c *cluster) processWith(t *testing.T, config *rest.Config, options Options
 		// is asked for, so only the tests of the bound keep it.
 		options.FreshPerSecond, options.FreshBurst = 10000, 10000
 	}
+	if options.ProbeBurst == 0 {
+		options.ProbePerSecond, options.ProbeBurst = 10000, 10000
+	}
 	store, err := New(config, options)
 	if err != nil {
 		t.Fatal(err)
@@ -1029,15 +1032,15 @@ func runInstall(t *testing.T, c *cluster, namespace string, stores []*Store, ser
 	e = next()
 	expect("a report before the disk boot", e.ask(false, http.MethodPost, httpsboot.ReportPath(windowKey), serverSource, report), http.StatusTooEarly)
 
-	// The disk boot is confirmed and the window closed with the instance of
-	// the process that answers: the endpoint still compares it.
+	// The disk boot is confirmed and the window closed by naming the window's
+	// boot secret, whichever process answers.
 	owner := func(e endpoint) []byte {
 		t.Helper()
 		status, err := httpsboot.DecodeWindowStatus(expect("the status", e.ask(true, http.MethodGet, httpsboot.EvidenceWindowPath(windowKey), workerSource, nil), http.StatusOK).Body)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := json.Marshal(httpsboot.DiskBootConfirmation{Instance: status.Instance, Operation: status.Operation, Fence: status.Fence, BootSecretSHA256: status.BootSecretSHA256})
+		data, err := json.Marshal(httpsboot.DiskBootConfirmation{Operation: status.Operation, Fence: status.Fence, BootSecretSHA256: status.BootSecretSHA256})
 		if err != nil {
 			t.Fatal(err)
 		}
