@@ -49,7 +49,8 @@ Capacity with no server attached is never treated as a real machine. It cannot
 be put on sale, assigned, installed, or reported ready, and it is never counted
 as available supply.
 
-This enhancement is a proposal. Nothing in it is implemented.
+This enhancement is implemented, with the gaps listed under
+[Implementation history](#implementation-history).
 
 ## Motivation
 
@@ -314,9 +315,9 @@ on the customer's behalf.
 
 ### Changes to existing behavior
 
-- Machine capacity is named from its device claim, not from its device.
-  Existing capacities are deleted and registered again under the new name.
-  There is no compatibility path; the service has not reached production.
+- Existing capacity is removed before the upgrade and registered again
+  after it, under the name of its device claim. There is no compatibility
+  path: capacity left from before the upgrade cannot be changed or disabled.
 - The device reference changes from required and immutable to optional and
   set once.
 - Registration today refuses new registrations when any capacity has no
@@ -350,12 +351,13 @@ on the customer's behalf.
 
 ## Production readiness review questionnaire
 
-These controls are proposed, not implemented.
+These controls are implemented.
 
 ### How do operators enable or disable the feature?
 
 The changed machine capacity schema and registration rules ship together.
-Existing capacities are registered again once. To stop using the feature, stop
+Existing capacity is removed before the upgrade and registered again after
+it. To stop using the feature, stop
 creating capacity for slots that have no server.
 
 ### Does enabling the feature change any default behavior?
@@ -393,7 +395,8 @@ device reference becomes optional.
 ## Decisions
 
 1. **Planned capacity is machine capacity.** One record and one reservation
-   from plan to delivery. Existing capacities are recreated under slot names.
+   from plan to delivery. Existing capacity is removed before the upgrade
+   and registered again under its slot's name.
 2. **The expected machine type is required while no server is attached.**
    Without it the customer cannot be told which requests are awaiting
    delivery.
@@ -415,6 +418,17 @@ device reference becomes optional.
 
 - 2026-12-09: Proposed as a separate planned-capacity kind.
 - 2026-12-10: Redesigned to reuse machine capacity, anchored to the slot.
+- 2026-12-10: Implemented, with these known gaps:
+  - The customer portal still offers one location, so staff create the
+    waiting machine for the project.
+  - A slot reports its server arrived when that server is being
+    decommissioned, although it cannot be attached.
+  - A planned row appears for any slot with no device, including equipment
+    that is not a server, because slots do not say what they are for.
+  - The delivered status refreshes when the capacity status is next
+    refreshed, about a second later, not at once.
+  - A slot deleted at the moment its capacity is created leaves capacity that
+    reports unknown and can only be deleted.
 
 ## Drawbacks
 

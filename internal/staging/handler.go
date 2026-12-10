@@ -238,17 +238,20 @@ type acceptedRequest struct {
 func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*acceptedRequest, manager.Outcome) {
 	class := &fleetv1.MachineClass{}
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineClassRef.Name}, class); err != nil {
-		if apierrors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) && acceptedBefore(claim) {
 			// The publisher prunes the class once the project's last grant
-			// is withdrawn, as when its last reservation is cleared. The
-			// Machine then says access is not granted, as it does before
-			// the prune, rather than that the class is pending.
+			// is withdrawn, as when its last reservation is cleared. A
+			// Machine already accepted under the class then says access is
+			// not granted, as it does before the prune, rather than that
+			// the class is pending. A Machine never accepted under it keeps
+			// MachineClassPending, so naming a class the project does not
+			// have reveals nothing about the provider's offerings.
 			withdrawn, readErr := h.withdrawn(ctx, claim.Spec.MachineClassRef.Name)
 			if readErr != nil {
 				return nil, manager.Outcome{RetryError: readErr}
 			}
 			if withdrawn {
-				return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment or reservation gives this project offering %q.", claim.Spec.MachineClassRef.Name))
+				return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment or reservation gives this project MachineClass %q any longer.", claim.Spec.MachineClassRef.Name))
 			}
 		}
 		return nil, h.dependency(ctx, claim, "MachineClassPending", err)
@@ -316,6 +319,26 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 		return nil, h.pending(ctx, claim, "PublicationPending", "The class does not yet list this profile for the current offering.", nil)
 	}
 	return &acceptedRequest{class: class, offering: offered, profile: profile}, manager.Outcome{}
+}
+
+// acceptedBefore reports whether an earlier pass accepted the Machine under
+// its class: the allocation finalizer, which this handler adds only after
+// acquire passes, and a Bound reason written only after that, or the
+// AccessNotGranted this check itself reported. Without both, a missing class
+// is pending.
+func acceptedBefore(claim *fleetv1.Machine) bool {
+	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
+		return false
+	}
+	bound := apiMeta.FindStatusCondition(claim.Status.Conditions, "Bound")
+	if bound == nil || bound.Status != metav1.ConditionFalse {
+		return false
+	}
+	switch bound.Reason {
+	case fleetv1.ReasonAwaitingDelivery, "InsufficientCapacity", "AccessNotGranted":
+		return true
+	}
+	return false
 }
 
 // withdrawn reports whether the provider still offers the offering a

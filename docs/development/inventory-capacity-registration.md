@@ -167,10 +167,12 @@ rules:
 
 A create or update of capacity whose name is not its DeviceClaim's name is
 refused, before any project is resolved or anything is read. A delete is
-judged by the [delete rules](#removing-orphaned-capacity) whatever the name,
-so a record left under another name from before this rule can be removed once
-it is `Disabled`, its Device is gone or `Retired`, and no allocation names
-it. Status writes are admitted only from the capacity projector.
+judged by the [delete rules](#removing-orphaned-capacity) whatever the name.
+Capacity created before capacity was named for its slot cannot be updated,
+disabled or re-registered, and the capacity projector cannot write its
+status; remove it before the upgrade, as
+[Upgrading from Device-named capacity](#upgrading-from-device-named-capacity)
+describes. Status writes are admitted only from the capacity projector.
 
 An earlier revision routed only *inventory-backed* capacity: a create under
 the derived name, or a request whose object carried a
@@ -284,6 +286,15 @@ claim. It refuses a delete from a project outside the provider scope, and a
 delete when the capacities cannot be listed. It needs no SubjectAccessReview:
 the capacity it names has the claim's own name. Delete the capacity first.
 
+It has the one exemption [Device deletion protection](#device-deletion-protection)
+grants for teardown: a delete in a namespace that is being deleted is
+admitted without reading the capacities, so namespace deletion finishes.
+The guard reads the namespace with the service's credentials; a namespace it
+cannot read refuses the delete. Like the Device policy, it gives garbage
+collection no exemption of its own, and it has no cleanup-identity exemption,
+so Milo's project cleanup, which deletes the contents of `default` without
+marking the namespace, is refused for a claim that capacity still names.
+
 The guard and a planned create are separate reads, so a claim deleted at the
 moment its capacity is created can leave capacity naming a missing claim. Such
 capacity cannot be attached, because attaching reads the claim, and it can be
@@ -308,8 +319,9 @@ ownership.
 
 Two creates for the same slot carry the same derived name, so the API server
 rejects the second with `AlreadyExists` even when both pass admission
-concurrently. A Device is admitted only on the capacity of its own claim. The webhook also refuses a Device that a legacy capacity already
-references under another name. A replacement Device created under a deleted
+concurrently. A Device is admitted only on the capacity of its own claim. The
+webhook also refuses a Device that any other capacity already references, by
+name or by its UID annotation. A replacement Device created under a deleted
 Device's name is refused too, because the old capacity still references that
 name.
 
@@ -653,8 +665,8 @@ Environment-owned inputs, none of which this repository supplies:
 1. Keep the existing `fleet-manager-config` authority and discovery paths.
    Supply `fleet-registration-milo-kubeconfig` (Project reads) and
    `fleet-registration-project-kubeconfig` (Device and capacity get/list
-   across the complete provider scope, DeviceClaim, MachineProfile and
-   CleaningPolicy get, and SubjectAccessReview create). It
+   across the complete provider scope, DeviceClaim, MachineProfile,
+   CleaningPolicy and Namespace get, and SubjectAccessReview create). It
    needs no public writes, allocation permissions or provider credentials.
 2. Supply `fleet-registration-tls` with `tls.crt`, `tls.key` and a dedicated
    `client-ca.crt`. Configure Milo's admission webhook client with an
@@ -726,6 +738,46 @@ kubectl -n fleet-system delete configmap fleet-registration-control --ignore-not
 
 Environments that never deployed the registration service have none of these
 objects and nothing to clean.
+
+### Upgrading from Device-named capacity
+
+Before this release, capacity was named for its Device and named no
+DeviceClaim. There is no migration. After the upgrade such capacity cannot be
+updated, so it cannot be disabled; it cannot be registered again, because the
+scan finds the Device already backing it; and the capacity projector cannot
+write its status, because the new schema's slot rule fails on an object with
+no DeviceClaim. A test against a live API server confirmed that status and
+spec updates of such an object are refused and that its delete is not.
+
+Remove that capacity **before** the upgrade, under the rules still running,
+and register it again after. For each capacity, in order:
+
+1. If a Machine is bound to the server, its owner deletes the Machine and
+   Fleet releases it: the server is cleaned under its cleaning policy and the
+   allocation reaches `Released`. The delete rules refuse capacity that an
+   allocation still holds, so a customer cannot keep a server across the
+   upgrade.
+2. Disable the capacity. Disabling is always admitted.
+3. Move its Device to `Decommissioning`, then `Retired`. The delete rules
+   refuse capacity whose Device is still in service; where Device deletion
+   protection is not installed, deleting the Device also satisfies them.
+4. Delete the capacity.
+5. Delete the `Retired` Device. `Retired` is terminal, and a Device that
+   exists keeps its identity in the duplicate check, so the server could not
+   be recorded again while it remains.
+
+After the upgrade, record each server's Device again at its DeviceClaim,
+register capacity for the slot, which takes the claim's name, and configure
+and enable it as for any new capacity.
+
+If capacity was left behind, a cluster administrator removes it. Capacity
+that is `Disabled`, whose Device is gone or `Retired`, and that no allocation
+holds is still deleted under the delete rules. Any other leftover needs the
+registration webhook configuration absent, because the webhook fails closed:
+pause whatever applies it, delete the configuration, delete the leftover
+capacity, and apply the configuration again at once. Every capacity write is
+unchecked while it is absent. Do not remove capacity this way while an
+allocation that is not `Released` names it; release that Machine first.
 
 ## Stage 2
 
@@ -838,9 +890,8 @@ These checks land with stage 2 because enabling is what makes a recreated
 Device reachable: before it, registered capacity could not leave `Disabled`,
 so it was never offered. The custody claim's check of the live Device
 predates stage 2; stage 2 adds the test above, which fails without it.
-The name carries the raw UID rather than a hash of it, as stage 1 named it; it
-is deterministic and holds one capacity per incarnation. The no-UIDs-in-spec
-rule allows a UID in a name, so the naming stays.
+The capacity is named for its DeviceClaim, not its Device, so its name says
+nothing about the incarnation; the annotation alone records it.
 
 ### Status writes
 

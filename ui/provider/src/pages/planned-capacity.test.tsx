@@ -5,6 +5,7 @@ import CapacityList from './capacity-list';
 import * as api from '../lib/api';
 import { fixtureProfiles } from '../lib/fixtures';
 import { PUBLICATION_WAIT } from '../lib/reserved-machine';
+import { PLANNED_MACHINE } from '../components/reserve-capacity-dialog';
 import { REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION } from '../lib/capacity-registration';
 import { toMachineCapacity, toMachineProfile, type RawMachineCapacity } from '../types';
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
@@ -222,6 +223,9 @@ describe('Planned servers on the Servers page', () => {
     fireEvent.click(screen.getByRole('option', { name: PROJECT }));
     const reserve = screen.getByRole('button', { name: 'Reserve' });
     await waitFor(() => expect(reserve).toBeEnabled());
+    // Reserving a planned server also creates the project's waiting Machine, which holds quota now: Reserve's tooltip says so.
+    fireEvent.focus(reserve);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(PLANNED_MACHINE);
     fireEvent.click(reserve);
     // The reserved-only offering sells the expected machine type, then the reservation: the same write as an installed server.
     await waitFor(() => expect(writes('PATCH').some(([url]) => /machinecapacities\/example-plan-u20$/.test(String(url)))).toBe(true));

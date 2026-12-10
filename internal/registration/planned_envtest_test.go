@@ -5,8 +5,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -177,6 +179,63 @@ func TestPlannedCapacityThroughTheWebhook(t *testing.T) {
 		requireDenied(t, operator.Create(ctx, api.planned(claim.Name)), "DeviceClaim slot-removed does not exist")
 	})
 
+	// The slot the staging suite's planned-delivery test drives, as staff
+	// would write it through the webhook: that suite writes the capacity as
+	// an administrator, so this checks that the same slot passes admitted
+	// create, configuration, attach and enable. Only what registration
+	// requires differs: the default namespace, the operation annotation, the
+	// pool label key, and the cleaning policy set after the create.
+	t.Run("the staging slot is attached and enabled through admission", func(t *testing.T) {
+		if err := api.admin.Create(ctx, &metal.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "general-purpose-24c-128g"}, Spec: metal.MachineProfileSpec{CPU: metal.CPURequirement{Architecture: "amd64", Cores: 48}, Memory: metal.MemoryRequirement{Capacity: "128Gi"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.admin.Create(ctx, &ops.CleaningPolicy{ObjectMeta: metav1.ObjectMeta{Name: "example-cleaning", Namespace: InventoryNamespace}, Spec: ops.CleaningPolicySpec{Assurance: ops.AssuranceClear,
+			Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD}, Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: metav1.Duration{Duration: time.Hour}}}}}); err != nil {
+			t.Fatal(err)
+		}
+		const name = "slot-example-01"
+		if err := api.admin.Create(ctx, &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: InventoryNamespace}, Spec: inventory.DeviceClaimSpec{
+			Lifecycle:        inventory.ClaimInstallation,
+			ExpectedIdentity: inventory.ExpectedIdentity{Model: "example"},
+			Placement:        inventory.Placement{Scope: "RackUnits", RackRef: &inventory.LocalReference{Name: "rack-example-01"}, Position: 12, Height: 1, Face: "front"},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		reserved := metal.TypedReference{APIGroup: "resourcemanager.miloapis.com", Kind: "Project", Name: "consumer-example"}
+		capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName(name), Namespace: InventoryNamespace, Labels: map[string]string{PoolLabel: "example"}, Annotations: map[string]string{OperationAnnotation: "operation-" + name}},
+			Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: name}, ExpectedMachineProfileRef: &metal.LocalReference{Name: "general-purpose-24c-128g"},
+				LocationRef: &metal.LocalReference{Name: "us-central-1"}, ReservedFor: &reserved, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+		if err := operator.Create(ctx, capacity); err != nil {
+			t.Fatalf("planned create: %v", err)
+		}
+		configured := current(capacity)
+		configured.Spec.CleaningPolicyRef.Name = "example-cleaning"
+		if err := operator.Update(ctx, configured); err != nil {
+			t.Fatalf("setting the cleaning policy of planned capacity: %v", err)
+		}
+		device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: InventoryNamespace, Labels: map[string]string{"fleet.datumapis.com/hardware-model": "example"}}, Spec: inventory.DeviceSpec{
+			ClaimRef:   inventory.LocalReference{Name: name},
+			Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-server-example-001", SystemUUID: "00000000-0000-4000-8000-000000000101"},
+			BMC:        &inventory.BMC{Endpoint: "https://[2001:db8::1]"},
+			Interfaces: []inventory.Interface{{Name: "primary", MACAddress: "02:00:00:00:00:01"}},
+		}}
+		if err := api.admin.Create(ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		if err := operator.Update(ctx, attach(capacity, device)); err != nil {
+			t.Fatalf("admitted attach: %v", err)
+		}
+		enabled := current(capacity)
+		enabled.Spec.AllocationPolicy = "Enabled"
+		if err := operator.Update(ctx, enabled); err != nil {
+			t.Fatalf("admitted enable: %v", err)
+		}
+		final := current(capacity)
+		if final.Spec.AllocationPolicy != "Enabled" || final.Spec.DeviceName() != device.Name || final.Spec.ReservedFor == nil || *final.Spec.ReservedFor != reserved || final.Spec.LocationRef.Name != "us-central-1" || final.Spec.ExpectedMachineProfileRef.Name != "general-purpose-24c-128g" {
+			t.Fatalf("the slot after attach and enable: %+v", final.Spec)
+		}
+	})
+
 	t.Run("two attaches of one capacity persist once", func(t *testing.T) {
 		api.claim("slot-race")
 		capacity := api.planned("slot-race")
@@ -218,4 +277,38 @@ func TestPlannedCapacityThroughTheWebhook(t *testing.T) {
 			t.Fatalf("a second attach on the attached capacity: %v", err)
 		}
 	})
+}
+
+// TestDeviceClaimDeletionInADeletingNamespace checks the guard's one teardown
+// exemption against a real API server: a claim that capacity names is kept
+// while its namespace lives and deleted once the namespace is being deleted.
+func TestDeviceClaimDeletionInADeletingNamespace(t *testing.T) {
+	api := startAPI(t)
+	ctx := context.Background()
+	// Registration admits capacity only in the default namespace, so the
+	// capacity in another namespace is written before the webhook exists.
+	namespace := api.namespace("teardown")
+	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: "slot-teardown", Namespace: namespace.Name}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation,
+		ExpectedIdentity: inventory.ExpectedIdentity{Model: "test"}, Placement: inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-example"}}}}
+	if err := api.admin.Create(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	capacity := api.planned(claim.Name)
+	capacity.Namespace = namespace.Name
+	if err := api.admin.Create(ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	api.installWebhook()
+	operator := api.actor("operator", "system:masters")
+	requireDenied(t, operator.Delete(ctx, claim), "capacity slot-teardown names the DeviceClaim")
+	// No namespace controller runs here, so the namespace stays Terminating.
+	if err := api.admin.Delete(ctx, namespace); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.Delete(ctx, claim); err != nil {
+		t.Fatalf("deleting a claim in a deleting namespace: %v", err)
+	}
+	if api.exists(claim) {
+		t.Fatal("the claim survived")
+	}
 }

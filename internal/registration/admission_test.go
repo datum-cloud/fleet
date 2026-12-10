@@ -42,7 +42,8 @@ func fixture(t *testing.T) (*Handler, *inventory.Device) {
 	// for a slot can expect.
 	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: "slot-a01", Namespace: "default"}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation, ExpectedIdentity: inventory.ExpectedIdentity{Model: "test"}}}
 	profile := &metal.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}}
-	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device, claim, profile).Build()
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device, claim, profile, namespace).Build()
 	return &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "provider", UID: "project-1"}, Client: api}, nil
 	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, authorizationv1.ResourceAttributes) error {

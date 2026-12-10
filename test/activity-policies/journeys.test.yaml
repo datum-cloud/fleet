@@ -5,7 +5,7 @@
 # Every input is a synthetic Milo audit event. "Full" inputs carry request and
 # response bodies, as Milo records them at the RequestResponse audit level;
 # "metadata-level" inputs carry none, as Milo records Fleet's groups today.
-# A registered server's sale settings are named device-<Device UID>.
+# A registered server's sale settings are named for its DeviceClaim, the slot.
 policy_files:
   - ../../config/milo/activity/policies
 

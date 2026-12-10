@@ -212,6 +212,8 @@ function plannedState(capacity: CapacityStateInput, view: (finding: Finding) => 
   if (delivered?.state === 'False' && delivered.reason === 'AwaitingDelivery') return view({ key: 'awaiting-delivery', reason: 'No server is recorded at its slot yet.' });
   if (delivered?.state === 'False' && delivered.reason === 'Arrived') return view({ key: 'arrived', reason: 'A server of the planned model is recorded at its slot.', next: 'Attach server' });
   if (delivered?.state === 'False' && delivered.reason === 'Mismatch') return view({ key: 'mismatch', reason: delivered.message || 'The server at its slot is not what was planned.' });
+  // Its slot record is gone: it can never be attached, only deleted.
+  if (delivered?.state === 'Unknown' && delivered.reason === 'DeviceClaimMissing') return view({ key: 'unknown', label: 'Slot missing', tone: 'fault', reason: delivered.message || 'Its slot record does not exist.' });
   return view({ key: 'unknown', reason: delivered?.message || 'Fleet has not reported whether its server arrived.' });
 }
 

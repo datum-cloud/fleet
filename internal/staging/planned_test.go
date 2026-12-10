@@ -218,11 +218,40 @@ func TestClearingAPlannedReservationWithdrawsAccessAndKeepsTheMachine(t *testing
 	if _, listed := catalogOf(t, s.public).classes[dedicatedClass]; listed {
 		t.Fatal("clearing the last reservation did not withdraw the offering")
 	}
-	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
 	got := s.get(claim)
 	assertCondition(t, got, "Accepted", metav1.ConditionFalse, "AccessNotGranted")
 	assertCondition(t, got, "Bound", metav1.ConditionFalse, "AccessNotGranted")
 	if !got.DeletionTimestamp.IsZero() {
 		t.Fatal("the waiting Machine was deleted")
+	}
+}
+
+// TestNamingAnUngrantedOfferingRevealsNothing has a project that was never
+// granted the reserved-only offering create a Machine naming a class of
+// that name. The class is not in its catalog, so the Machine reports the
+// class pending, on every pass, exactly as for a name no provider offering
+// has: it cannot learn that the offering exists.
+func TestNamingAnUngrantedOfferingRevealsNothing(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	s.plannedSlot("slot-example-01", consumerProject.RouteName)
+	other := s.consumer(otherConsumer)
+	s.publish(other, otherConsumer)
+	if _, listed := catalogOf(t, other).classes[dedicatedClass]; listed {
+		t.Fatal("the offering was published to a project with no grant")
+	}
+	handler := s.handlerFor(other, otherConsumer)
+	for _, class := range []string{dedicatedClass, "no-such-offering"} {
+		probe := dedicatedClaim("probe-" + class)
+		probe.Spec.MachineClassRef.Name = class
+		s.createIn(other, probe)
+		drive(t, s.ctx, handler, otherConsumer, probe, 3)
+		got := s.getIn(other, probe)
+		assertCondition(t, got, "Bound", metav1.ConditionFalse, "MachineClassPending")
+		assertCondition(t, got, "Ready", metav1.ConditionFalse, "MachineClassPending")
+		if accepted := apiMeta.FindStatusCondition(got.Status.Conditions, "Accepted"); accepted == nil || accepted.Status != metav1.ConditionTrue {
+			t.Fatalf("Machine naming %q: Accepted = %+v", class, accepted)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -430,15 +431,56 @@ func TestClaimDeletionGuard(t *testing.T) {
 			t.Fatalf("a named claim: %+v", response.Result)
 		}
 	})
+	t.Run("a claim in a namespace being deleted is deleted", func(t *testing.T) {
+		handler, device := fixture(t)
+		api := providerClient(t, handler)
+		ctx := context.Background()
+		teardown := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "teardown", Finalizers: []string{"kubernetes"}}}
+		if err := api.Create(ctx, teardown); err != nil {
+			t.Fatal(err)
+		}
+		capacity := planned(t, device)
+		capacity.Namespace = teardown.Name
+		if err := api.Create(ctx, &capacity); err != nil {
+			t.Fatal(err)
+		}
+		request := deletion(t, device)
+		request.Namespace = teardown.Name
+		if response := handler.guardClaimDeletion(ctx, request); response.Allowed {
+			t.Fatal("a named claim was deleted before its namespace was")
+		}
+		if err := api.Delete(ctx, teardown); err != nil {
+			t.Fatal(err)
+		}
+		if response := handler.guardClaimDeletion(ctx, request); !response.Allowed {
+			t.Fatalf("a claim in a deleting namespace: %+v", response.Result)
+		}
+		// The exemption is the namespace's, not the project's: a claim that
+		// capacity names in a live namespace is still kept.
+		if err := api.Create(ctx, func() *metal.MachineCapacity { c := planned(t, device); return &c }()); err != nil {
+			t.Fatal(err)
+		}
+		if response := handler.guardClaimDeletion(ctx, deletion(t, device)); response.Allowed {
+			t.Fatal("a named claim in a live namespace was deleted")
+		}
+	})
+	t.Run("an unreadable namespace refuses", func(t *testing.T) {
+		handler, device := fixture(t)
+		request := deletion(t, device)
+		request.Namespace = "absent"
+		if response := handler.guardClaimDeletion(context.Background(), request); response.Allowed || !strings.Contains(response.Result.Message, "namespace is unavailable") {
+			t.Fatalf("a claim whose namespace cannot be read: %+v", response.Result)
+		}
+	})
 	t.Run("an unreadable capacity list refuses", func(t *testing.T) {
 		handler, device := fixture(t)
 		project, _ := handler.Resolve(context.Background(), "provider")
 		handler.Resolve = func(context.Context, string) (Project, error) {
-			return Project{Identity: project.Identity, Client: interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).Build(), interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return Project{Identity: project.Identity, Client: interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}).Build(), interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 				return errors.New("unavailable")
 			}})}, nil
 		}
-		if response := handler.guardClaimDeletion(context.Background(), deletion(t, device)); response.Allowed {
+		if response := handler.guardClaimDeletion(context.Background(), deletion(t, device)); response.Allowed || !strings.Contains(response.Result.Message, "capacities that may name") {
 			t.Fatal("a claim was deleted without reading the capacities")
 		}
 	})

@@ -194,6 +194,10 @@ describe('a planned capacity', () => {
     // Unknown, or a Delivered True that has not caught up with the spec, never reads as arrived.
     expect(state(PLANNED)).toMatchObject({ key: 'unknown', reason: 'Fleet has not reported whether its server arrived.' });
     expect(state({ ...PLANNED, delivered: T('Attached') }).key).toBe('unknown');
+    // A missing slot is its own unknown, with the condition's message.
+    const missing = state({ ...PLANNED, delivered: { state: 'Unknown', reason: 'DeviceClaimMissing', message: 'DeviceClaim slot-example does not exist.' } });
+    expect(missing).toMatchObject({ key: 'unknown', label: 'Slot missing', tone: 'fault', reason: 'DeviceClaim slot-example does not exist.' });
+    expect(state({ ...PLANNED, delivered: { state: 'Unknown', reason: 'InventoryUnreadable', message: 'The Devices recorded at the slot could not be read.' } })).toMatchObject({ key: 'unknown', label: 'Unknown' });
     // Even with every other condition claiming it is ready, it is not supply.
     const claimed = { ...PLANNED, ...READY, allocationPolicy: 'Enabled', available: T('Available'), delivered: F('AwaitingDelivery') };
     expect(state(claimed).key).toBe('awaiting-delivery');

@@ -18,6 +18,7 @@ import { Switch } from '@datum-cloud/datum-ui/switch';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { Form } from '@datum-cloud/datum-ui/form';
 import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
+import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -267,6 +268,9 @@ export function reservationPlan(
   if (mode === 'take-back') return now ? { mode, moved, blocked: 'Reserved now: edit the reservation instead.' } : { mode, moved };
   return { mode: now ? 'change' : 'reserve', moved };
 }
+
+/** Save's tooltip when it also creates the Machine of a planned server. */
+export const PLANNED_MACHINE = "Also creates the project's Machine now. It waits for delivery and uses the project's quota meanwhile.";
 
 /**
  * Reserves one server for a project, moves its reservation, or releases it.
@@ -573,9 +577,12 @@ export function ReserveCapacityDialog({
               <Form.Button type="quaternary" theme="outline" onClick={close} disableOnSubmit>
                 Cancel
               </Form.Button>
-              <Form.Submit type={takingBack || bindingUnread ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading || unchanged || missing || bindingPending || nothingToTakeBack} loading={writing}>
-                {live.isPending || offeringsReading || bindingPending ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : submitLabel(mode, buttonOutcome, moving)}
-              </Form.Submit>
+              {/* A planned server's Machine is created now and waits for delivery, holding the project's quota meanwhile. */}
+              <Tooltip message={PLANNED_MACHINE} hidden={!(createsMachine && server?.planned)}>
+                <Form.Submit type={takingBack || bindingUnread ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading || unchanged || missing || bindingPending || nothingToTakeBack} loading={writing}>
+                  {live.isPending || offeringsReading || bindingPending ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : submitLabel(mode, buttonOutcome, moving)}
+                </Form.Submit>
+              </Tooltip>
             </Dialog.Footer>
           </Form.Root>
         </Dialog.Content>

@@ -27,9 +27,23 @@ Devices, one capacity per slot through a DeviceClaim-derived name, a Device
 lifecycle (`Active`, `Decommissioning`, terminal `Retired`), an opt-in Device
 deletion protection component that admits deletes only for Retired Devices or
 a deleting namespace, and a session-fenced default-namespace Device picker. It admits only Disabled/Retain records with cleaning explicitly
-unconfigured, and governs only capacity that carries the registration marker;
-synthetic, hand-made and legacy capacity and all capacity status writes are not
-routed to it. Deployment trust inputs and live Milo acceptance remain required.
+unconfigured, and governs every capacity write, status writes included; roots
+that create capacity without registration do not install it. Deployment trust
+inputs and live Milo acceptance remain required. Capacity named for its Device
+by earlier releases is removed before upgrading and registered again after;
+see [Upgrading from Device-named capacity](inventory-capacity-registration.md#upgrading-from-device-named-capacity).
+
+[Planned capacity](../enhancements/planned-capacity/README.md) is
+**implemented**. Staff register capacity for a rack slot before its server
+arrives, with no Device and an expected machine profile, and reserve it for a
+project. The reserved-only offering is published to that project, whose
+Machines are accepted, claim quota and wait with reason `AwaitingDelivery`,
+unbound. The capacity projector reports the slot's `Delivered` condition from
+the Devices recorded at its DeviceClaim. Staff attach the Device once, through
+the registration webhook, and enable the capacity as before; a waiting Machine
+then binds it. A DeviceClaim that capacity names cannot be deleted. The
+[enhancement](../enhancements/planned-capacity/README.md#implementation-history)
+lists what is not yet done.
 
 [Device custody and operations](device-custody.md) is **implemented** through
 Increment C, the cutover. Every mode allocates, installs and releases on
@@ -138,8 +152,10 @@ The implemented alpha surface follows the current machine-allocation proposal:
 
 - consumer projects create `Machine` objects with required
   `machineClassRef`, `machineProfileRef`, and `locationRef` names;
-- provider projects publish `MachineCapacity` objects whose immutable
-  `deviceRef` names the separately owned physical inventory record;
+- provider projects publish `MachineCapacity` objects named for their
+  DeviceClaim, the rack slot, whose `deviceRef`, set at registration or once
+  by a later attach and then immutable, names the separately owned physical
+  inventory record;
 - Fleet owns `MachineAllocation` records in the provider project. Each is named
   `alloc-` and 16 hex characters of the SHA-256 of the consumer UID and
   the Machine UID, its spec is immutable, and `Released` is terminal; and
