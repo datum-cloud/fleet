@@ -89,6 +89,10 @@ type fakeEndpoint struct {
 	// connection reset after the request arrived does. applied counts the
 	// calls of each kind the endpoint applied.
 	away, lostAnswers, applied map[string]int
+	// onAway runs after each call the endpoint was away for, with how many
+	// of that kind it has now been away for. It runs with mu held.
+	onAway  func(call string, asked int)
+	awayFor map[string]int
 	// behindCloses is how many more reads of a closed window answer as a
 	// process that has not seen the close yet does.
 	behindCloses int
@@ -136,6 +140,13 @@ const (
 func (e *fakeEndpoint) isAway(call string) bool {
 	if e.away[call] > 0 {
 		e.away[call]--
+		if e.onAway != nil {
+			if e.awayFor == nil {
+				e.awayFor = map[string]int{}
+			}
+			e.awayFor[call]++
+			e.onAway(call, e.awayFor[call])
+		}
 		return true
 	}
 	return false

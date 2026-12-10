@@ -1027,9 +1027,11 @@ request and may be a moment behind another process's write.
   that adds the window after the delete does not bring it back, so a
   window that gave way at its open never holds a Device or a slot again.
 - A process serves a request from what it holds, and never refuses one
-  from it. Before a route answers 404 or 410, or refuses in any way other
-  than 503, it decides again from a read of every window that the process
-  started after the request arrived. That covers a process that holds no
+  from it. The one answer it does not give from what it holds is a config
+  served a second time, which waits for the same read. Before a route
+  answers 404 or 410, or refuses in any way other than 503, it decides
+  again from a read of every window that the process started after the
+  request arrived. That covers a process that holds no
   window for a key, a boot secret, a capability, a Device or a MAC, and one
   that holds the window in an older state: not yet pinned, its config not
   yet taken, its installer's last status or the disk boot not yet recorded.
@@ -1119,7 +1121,9 @@ request and may be a moment behind another process's write.
   or by a read made after the request arrived, never by a read made before
   either. It is spent once the installer or the burn-in image has posted a
   status. Until then the holder of the capability at the pinned address is
-  served it again.
+  served it again, and only on a read made after the request arrived: a
+  process that has not yet seen the first status must not hand the config
+  out again from what it holds.
 
 A window records the digests of the loader and of the boot image it was
 opened for. A process serves the window those files and no others: its
