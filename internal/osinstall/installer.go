@@ -18,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
@@ -61,6 +62,7 @@ type Installer struct {
 	written         writtenDisk
 	efiBefore       efiState
 	bootTouched     bool
+	windowImage     *http.Client
 }
 
 // writtenDisk is the target and image once the image is on the disk.
@@ -110,6 +112,13 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	config, err := in.fetchConfig(ctx, client, configURL)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
+	}
+	if location, err := url.Parse(config.Image.URL); err == nil {
+		if _, file, ok := httpsboot.ParseWindowPath(location.Path); ok && file == httpsboot.WindowOSImage {
+			if in.windowImage, err = WindowImageClient(in.BootRoot, in.Dial); err != nil {
+				return fmt.Errorf("%w: the baked boot root: %w", ErrNoStatus, err)
+			}
+		}
 	}
 	in.logf("operation %s: started", config.Operation)
 	if err := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}, shortRetry); err != nil {

@@ -472,7 +472,7 @@ type ImageDefinition struct {
 // names no installer: a site installs the image with the installer of its
 // own build.
 type HTTPSInstallArtifacts struct {
-	// OSReference is the https URL of the raw OS image, pinned by digest.
+	// OSReference is the https URL or gs:// location of the raw OS image, pinned by digest.
 	OSReference string `json:"osReference"`
 }
 type MachineImageStatus struct {

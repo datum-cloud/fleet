@@ -26,7 +26,7 @@ const InstallWindowClosedStep = "install-close"
 
 // ReasonServiceInstallInputs means a staff installation's inputs are not
 // the one shape a staff installation may take: no sealed payload, network
-// boot with no boot network, a UEFI image, one pinned https os download and
+// boot with no boot network, a UEFI image, one pinned https or gs os download and
 // one target disk named by serial.
 const ReasonServiceInstallInputs = "ServiceInstallInputs"
 

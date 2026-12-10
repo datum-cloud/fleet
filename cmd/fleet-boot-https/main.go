@@ -44,6 +44,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +85,7 @@ type config struct {
 	installerDirSet, burnInDirSet, previousDirSet                                           bool
 	maxWindows                                                                              int
 	windowsNamespace                                                                        string
+	imageBuckets                                                                            string
 	freshPerSecond, freshBurst, probePerSecond, probeBurst                                  int
 	workerPerSecond, workerBurst                                                            int
 	healthEvery, shutdownDelay, shutdownTimeout, apiTimeout                                 time.Duration
@@ -104,6 +106,7 @@ var envSettings = []struct{ flag, env string }{
 	{"installer-digest", "FLEET_BOOT_INSTALLER_DIGEST"},
 	{"burnin-digest", "FLEET_BOOT_BURNIN_DIGEST"},
 	{"windows-namespace", "FLEET_BOOT_WINDOWS_NAMESPACE"},
+	{"image-buckets", "FLEET_BOOT_IMAGE_BUCKETS"},
 	{"fresh-reads-per-second", "FLEET_BOOT_FRESH_READS_PER_SECOND"},
 	{"fresh-reads-burst", "FLEET_BOOT_FRESH_READS_BURST"},
 	{"probe-reads-per-second", "FLEET_BOOT_PROBE_READS_PER_SECOND"},
@@ -179,6 +182,7 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most windows, install and burn-in together, open at once")
 	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
 	fs.StringVar(&c.windowsNamespace, "windows-namespace", defaultWindowsNamespace, "the namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets and nothing else")
+	fs.StringVar(&c.imageBuckets, "image-buckets", "", "comma-separated Cloud Storage buckets the endpoint reads private OS images from, with the credentials of the GKE metadata server; empty refuses every window whose image is gs://")
 	fs.IntVar(&c.freshPerSecond, "fresh-reads-per-second", defaultFreshPerSecond, "the most reads of the API a second that a refusal to a window's own server may rest on: a request that names the window's boot secret or capability, or comes from the address the window is pinned to")
 	fs.IntVar(&c.freshBurst, "fresh-reads-burst", defaultFreshBurst, "the most such reads at once after a pause")
 	fs.IntVar(&c.probePerSecond, "probe-reads-per-second", defaultProbePerSecond, "the most reads of the API a second made for every other request to the boot port")
@@ -241,12 +245,29 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	if c.shutdownTimeout <= 0 || c.shutdownTimeout > maxShutdownTimeout {
 		return c, fmt.Errorf("%s must be positive and at most %s", c.setting("shutdown-timeout"), maxShutdownTimeout)
 	}
+	if _, err := c.buckets(); err != nil {
+		return c, err
+	}
 	for name, digest := range map[string]string{"loader-digest": c.digest, "installer-digest": c.installerDigest, "burnin-digest": c.burnInDigest} {
 		if digest != "" && !sha256Digest.MatchString(digest) {
 			return c, errors.New(c.setting(name) + " must be sha256:<64 lowercase hex>")
 		}
 	}
 	return c, nil
+}
+
+func (c config) buckets() ([]string, error) {
+	if c.imageBuckets == "" {
+		return nil, nil
+	}
+	var buckets []string
+	for bucket := range strings.SplitSeq(c.imageBuckets, ",") {
+		if _, _, ok := httpsboot.ParseStoreImage(httpsboot.ImageStoreScheme + bucket + "/image"); !ok || slices.Contains(buckets, bucket) {
+			return nil, errors.New(c.setting("image-buckets") + " must be distinct comma-separated bucket names of [a-z0-9._-], 3 to 63 characters each")
+		}
+		buckets = append(buckets, bucket)
+	}
+	return buckets, nil
 }
 
 func run(args []string, stdout io.Writer) error {
@@ -282,6 +303,17 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 	loader, loaderDigest, installer, burnIn := content.loader, content.loaderDigest, content.installer, content.burnIn
 	if installer == nil && c.maxWindows != httpsboot.DefaultMaxWindows {
 		return errors.New(c.setting("max-windows") + " needs an installer")
+	}
+	buckets, err := c.buckets()
+	if err != nil {
+		return err
+	}
+	if installer == nil && len(buckets) != 0 {
+		return errors.New(c.setting("image-buckets") + " needs an installer")
+	}
+	var images httpsboot.ImageStore
+	if len(buckets) != 0 {
+		images = httpsboot.NewGCSImages(buckets)
 	}
 	root, err := os.ReadFile(c.root)
 	if err != nil {
@@ -327,7 +359,7 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 			return err
 		}
 		options = append(options, httpsboot.WithInstalls(httpsboot.InstallOptions{BootAddress: address, RootPEM: root, Installer: installer, BurnIn: burnIn,
-			EarlierInstallers: content.earlierInstallers, EarlierBurnIns: content.earlierBurnIns, MaxWindows: c.maxWindows, Store: store, Event: event}))
+			EarlierInstallers: content.earlierInstallers, EarlierBurnIns: content.earlierBurnIns, MaxWindows: c.maxWindows, Store: store, Images: images, Event: event}))
 	}
 	options = append(options, httpsboot.WithEarlierLoaders(content.earlierLoaders...))
 	server, err := httpsboot.NewServer(loader, loaderDigest, nil, func(d httpsboot.Delivery) { encoder.Encode(d) }, options...)

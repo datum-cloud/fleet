@@ -11,6 +11,8 @@ carries a source address: [No source address lists](#no-source-address-lists)
 says what changed and why. The config and the installer status gained the
 fields cloud-init configuration needs, accepted and not yet used:
 [Fields for cloud-init configuration](#fields-for-cloud-init-configuration).
+An OS image may now be kept in a private bucket, which the endpoint serves
+to the window's server only: [Private OS images](#private-os-images).
 
 ## What changes for staff
 
@@ -108,7 +110,7 @@ A staff installation is refused, ending `Failed` with nothing sent, when:
 | Created with a fixed `metadata.name`, or with a fixed name beside `generateName` (the name is not `generateName` plus the API server's 5-character suffix) | `NameMismatch` |
 | Another operation is running | `OperationInProgress` |
 | The Device is `Decommissioning` | `DeviceNotActive` |
-| Bootstrap data; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
+| Bootstrap data; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
 | Discovery has not read the system with the Device's UUID; or discovery reports storage and no drive, more than one drive, or a RAID member with the serial | `TargetDisksUnknown` |
 | Every check an installation already has: delivery offered and qualified, boot interface with a MAC, current identity, unique BMC key | as before |
 
@@ -502,6 +504,94 @@ Redaction. `BootstrapConfig` prints and logs as `[redacted]` under every
 bytes either. JSON marshaling of the value itself carries the bytes, as the
 wire needs. The JSON-handler caveat below applies to wrappers.
 
+## Private OS images
+
+A Talos image carries Omni's join token, so anyone who can download it can
+join a machine to Omni. Such an image must not sit at a URL anyone can
+fetch. An installation may now name an image in a private Cloud Storage
+bucket, and the boot endpoint serves it to the server holding the install
+window, and to nothing else.
+
+```yaml
+downloads:
+  - name: os
+    reference: gs://<bucket>/<object>@sha256:<hex>
+```
+
+- **The reference.** `gs://<bucket>/<object>`: a bucket of 3 to 63
+  characters of `[a-z0-9._-]` that start and end with a letter or digit,
+  and an object of at most 1024 bytes of slash-separated `[A-Za-z0-9._-]`
+  segments, none of them `.` or `..`. Custody, the provider image's
+  `osReference` and the worker accept it beside `https://`.
+- **The worker's config names the location.** The worker puts
+  `gs://<bucket>/<object>` in the config's `image.url`. `ValidateRendered`
+  accepts it; `Validate`, which checks the config the installer is
+  served, does not.
+- **The endpoint serves it under the window's capability.** At the open,
+  the endpoint refuses with 400 a location in a bucket it was not
+  configured to read, and records the location in the window's
+  `spec.osImage`. `WithStatus` replaces the location with the window's
+  image URL, `https://<boot address>/boot/v1/w/<capability>/os.raw`. The
+  installer never learns the bucket.
+- **Only the window's server, and only while it installs.** The image
+  route answers only a `GET` that presents the window's capability from
+  the source the window is pinned to, after the config was taken, while
+  the report window is open and until the installer posts `written` or
+  `failed`. A window that is closed, ended, or finished answers 404, and so
+  does any other source or capability. The store is read only after
+  those checks pass. It stays open past the fetch window, because the
+  download may run for 30 minutes after it starts.
+- **The digest is still the installer's check.** The endpoint does not
+  check the image's bytes. It passes `Range` and `If-Range` through to the
+  store and passes back `Content-Length`, `Content-Range`, `ETag`,
+  `Last-Modified` and `Accept-Ranges`, so the installer resumes a cut
+  download as it does from a mirror. The installer stages the whole image
+  in RAM, compares its SHA-256 with the pinned digest, and refuses with
+  `image-digest-mismatch` before it writes any disk.
+- **The installer trusts the boot root for it.** An image URL that is a
+  window image path must be on the config's endpoint and capability, or
+  the config is refused before any status is posted. The installer
+  fetches it with a client that trusts only the boot root, not the system
+  CA bundle.
+- **A store failure is transient.** A store that does not answer, or
+  answers other than 200, 206 or 416, is answered 502 on a closed
+  connection, which the installer retries within its attempts.
+
+### Why the endpoint serves the image
+
+Two designs were weighed:
+
+| | The endpoint serves the image (chosen) | The worker mints a signed URL |
+|---|---|---|
+| Who can fetch | The window's pinned source, with its capability, while the install runs | Anyone holding the URL, from anywhere, until it expires |
+| What a leak costs | Nothing outside the window: the capability works only from the pinned source | The image, and so the join token, for the URL's lifetime |
+| Contract change | None to the config's shape: `image.url` is an https URL on the endpoint, a new file under the window's route | A query string in `image.url`, which every validator refuses (decision 16), and signing credentials at every site |
+| Ends with | The window: close, report expiry, `written` or `failed` | The URL's expiry only |
+| Cost | Endpoint bandwidth: each image passes through the endpoint once per install, plus resumes | None at the endpoint |
+
+The endpoint already decides who may fetch a window's files: the boot
+secret pins the window to one source, the capability names it, the
+config goes to one holder, and every file ends with the window. Serving
+the image the same way puts it behind those rules instead of beside them.
+A signed URL is a bearer secret: it would sit in the config, readable by
+anyone who reads the config, fetchable from any address, and it would
+outlive a window closed early. The bandwidth is bounded by the window
+limit, 4 installs at once by default.
+
+### Rollout
+
+- **Endpoint and CRD before worker.** An endpoint or a `BootWindow` CRD
+  from before this change refuses a `gs://` config (400) or drops
+  `spec.osImage`. Apply the CRD and roll the endpoint before any worker
+  opens a window for a private image.
+- **No earlier installer is served a private image.** The worker names
+  its own build's installer, and only a worker of this build or later
+  sends `gs://`, so the installer the window boots trusts the boot root
+  for the image.
+- **Public images are unchanged.** An `https://` image is served to the
+  installer as before, from its own host, and the endpoint serves no
+  `os.raw` for its window.
+
 ## The frozen interfaces
 
 `internal/httpsboot/install_contract.go` holds types, routes, limits and
@@ -518,7 +608,8 @@ without reading each other.
 | Installer status | installer → endpoint | `InstallerStatus`, `InstallerStarted`, `InstallerWritten`, `InstallerFailed`, `DecodeInstallerStatus` |
 | First-boot report | installed OS → endpoint → worker | `InstallReport`, `ReceivedReport`, `ReportPrefix`, `ReportURL`, `DecodeInstallReport`, `Received`, `Repeats`, `Report*` outcomes |
 | Worker's check | worker | `ReportExpectation`, `WindowStatus.VerifyReport` |
-| Spec fields | staff → custody, worker | `ParseTargetDisk`, `TargetDisk`, `ParseOSImage`, `OSDownloadName` |
+| Spec fields | staff → custody, worker | `ParseTargetDisk`, `TargetDisk`, `ParseOSImage`, `ParseStoreImage`, `ImageStoreScheme`, `OSDownloadName` |
+| Private OS image | endpoint → installer | `WindowOSImage`, `WindowImageURL`, `InstallConfig.WithStatus` |
 | Keys and secrets | all | `WindowKey`, `ValidWindowKey`, `NewSecret`, `ValidSecret`, `SecretSHA256`, `SecretMatches`, `CanonicalMAC`, `HexHypMAC` |
 
 `ReportConfig`, `InstallConfig`, `OpenRequest` and `InstallReport` print
@@ -615,7 +706,8 @@ The smallest safe option was taken each time.
 14. **The system UUID in `config.json` and reports is lowercase.** The worker
     lowercases the snapshot's UUID; custody compares ignoring case.
 15. **The image URL must be https with a path and no user, query or
-    fragment.** A mirror for the simulated mode is a different URL with the
+    fragment,** or, in the worker's config only, a private store location
+    (see [Private OS images](#private-os-images)). A mirror for the simulated mode is a different URL with the
     same digest and needs its own installation.
 16. **Every URL the contract checks is lowercase `https://`, printable
     ASCII, with no space, control character, `?` or `#` anywhere in the raw

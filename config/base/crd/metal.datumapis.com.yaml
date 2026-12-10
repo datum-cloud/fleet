@@ -795,7 +795,7 @@ spec:
                     type: object
                     required: [osReference]
                     properties:
-                      osReference: {type: string, maxLength: 512, pattern: '^https://.+@sha256:[0-9a-f]{64}$'}
+                      osReference: {type: string, maxLength: 512, pattern: '^(https|gs)://.+@sha256:[0-9a-f]{64}$'}
                   family: {type: string, minLength: 1, maxLength: 63}
                   version: {type: string, minLength: 1, maxLength: 63}
                   architecture: {type: string, minLength: 1, maxLength: 63}

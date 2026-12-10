@@ -22,6 +22,7 @@ the endpoint behaves around them.
 | `-installer-digest` | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion: `sha256:` and the SHA-256 of `SHA256SUMS`. The endpoint derives the digest from the file and refuses to start when this names another |
 | `-previous-dir` | `FLEET_BOOT_PREVIOUS_DIR` | `/boot/previous` | Holds the loaders, installers and burn-in images of earlier builds, each under the digest a window names it by: `loader/<hex>/ipxe.efi`, `installer/<hex>/` and `burnin/<hex>/` |
 | `-max-windows` | `FLEET_BOOT_MAX_WINDOWS` | 4 | Windows open at once, 1 to 64 |
+| `-image-buckets` | `FLEET_BOOT_IMAGE_BUCKETS` | empty | Cloud Storage buckets the endpoint reads private OS images from. A window whose image is `gs://` in another bucket is refused. See [private OS images](../../docs/development/https-install-contract.md#private-os-images) |
 
 Each variable is its flag's default: empty or unset changes nothing, and a
 flag on the command line wins.

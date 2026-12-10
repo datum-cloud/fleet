@@ -58,6 +58,14 @@ func ImageClient(caFile string, dial DialFunc) (*http.Client, error) {
 	return newImageClient(pool, dial, imageBudget, imageHeaderTimeout), nil
 }
 
+func WindowImageClient(rootPEM []byte, dial DialFunc) (*http.Client, error) {
+	pool, err := httpsboot.RootPool(rootPEM)
+	if err != nil {
+		return nil, err
+	}
+	return newImageClient(pool, dial, imageBudget, imageHeaderTimeout), nil
+}
+
 // imageHeaderTimeout bounds the wait for a mirror's response headers, so
 // a mirror that accepts the connection and never answers costs one
 // attempt, not the whole budget.
@@ -165,6 +173,13 @@ func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, confi
 	statusCapability, _, okStatus := httpsboot.ParseWindowPath(statusLocation.Path)
 	if !okConfig || !okStatus || configCapability != statusCapability || configLocation.Host != statusLocation.Host {
 		return httpsboot.InstallConfig{}, errors.New("the config's status URL is not this window's on this endpoint")
+	}
+	imageLocation, err := url.Parse(config.Image.URL)
+	if err != nil {
+		return httpsboot.InstallConfig{}, err
+	}
+	if imageCapability, file, ok := httpsboot.ParseWindowPath(imageLocation.Path); ok && file == httpsboot.WindowOSImage && (imageCapability != configCapability || imageLocation.Host != configLocation.Host) {
+		return httpsboot.InstallConfig{}, errors.New("the config's image URL is another window's or on another endpoint")
 	}
 	return config, nil
 }

@@ -564,6 +564,12 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 		"an http image": {func(s *ops.DeviceInstallationSpec) {
 			s.Image.Downloads[0].Reference = strings.Replace(osReference(), "https:", "http:", 1)
 		}, ReasonServiceInstallInputs},
+		"a private store image": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = "gs://fleet-images/talos/metal-amd64.raw@sha256:" + osDigestHex
+		}, ""},
+		"a private store image with a path out": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = "gs://fleet-images/../metal-amd64.raw@sha256:" + osDigestHex
+		}, ReasonServiceInstallInputs},
 		"an OCI image": {func(s *ops.DeviceInstallationSpec) {
 			s.Image.Downloads[0].Reference = "ghcr.io/example/os@sha256:" + osDigestHex
 		}, ReasonServiceInstallInputs},

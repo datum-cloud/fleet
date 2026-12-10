@@ -135,6 +135,8 @@ spec:
             # there; an environment that moves one moves the other.
             - name: FLEET_BOOT_WINDOWS_NAMESPACE
               value: fleet-boot-windows
+            - name: FLEET_BOOT_IMAGE_BUCKETS
+              value: ""
             # Three budgets of the reads of the API that a refusal may
             # rest on. -fresh-reads-per-second and -fresh-reads-burst: for
             # a window's own server, which names the window's boot secret

@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,5 +204,60 @@ func TestRevisionTellsAnUnfinishedOpen(t *testing.T) {
 	object.Status.SecretWritten = true
 	if back, err := fromObject(object); err != nil || back.Revision != "7" {
 		t.Fatalf("a finished open has revision %q: %v", back.Revision, err)
+	}
+}
+
+func TestOSImageRoundTripsAndFitsTheCRD(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "components", "boot-windows", "crd.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd struct {
+		Spec struct {
+			Versions []struct {
+				Schema struct {
+					OpenAPIV3Schema struct {
+						Properties struct {
+							Spec struct {
+								Properties struct {
+									OSImage struct {
+										Pattern   string `json:"pattern"`
+										MaxLength int    `json:"maxLength"`
+									} `json:"osImage"`
+								} `json:"properties"`
+							} `json:"spec"`
+						} `json:"properties"`
+					} `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &crd); err != nil {
+		t.Fatal(err)
+	}
+	field := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties.Spec.Properties.OSImage
+	pattern := regexp.MustCompile(field.Pattern)
+	for _, location := range []string{"gs://fleet-images/talos/metal-amd64.raw", "gs://abc/" + strings.Repeat("a", 1024)} {
+		if _, _, ok := httpsboot.ParseStoreImage(location); !ok || !pattern.MatchString(location) || len(location) > field.MaxLength {
+			t.Errorf("%s: the contract and the CRD disagree", location)
+		}
+		window := storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01")
+		window.OSImage = location
+		object, err := toObject("windows", window)
+		if err != nil || object.Spec.OSImage != location {
+			t.Fatalf("%+v %v", object, err)
+		}
+		if back, err := fromObject(object); err != nil || back.OSImage != location {
+			t.Fatalf("read back %q: %v", back.OSImage, err)
+		}
+	}
+	for _, location := range []string{"https://images.example/a.raw", "gs://Fleet/a", "gs://fleet-images/"} {
+		if pattern.MatchString(location) {
+			t.Errorf("the CRD admits %s", location)
+		}
+	}
+	object, err := toObject("windows", storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02"))
+	if err != nil || object.Spec.OSImage != "" {
+		t.Fatalf("a window with a public image: %+v %v", object.Spec, err)
 	}
 }

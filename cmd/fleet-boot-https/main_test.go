@@ -459,7 +459,7 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 	}
 	set := map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_MAX_WINDOWS": "1", "FLEET_BOOT_INSTALLER_DIR": "/srv/installer", "FLEET_BOOT_BURNIN_DIR": "/srv/burnin", "FLEET_BOOT_PREVIOUS_DIR": "/srv/previous",
 		"FLEET_BOOT_LOADER_DIGEST": digest("1"), "FLEET_BOOT_INSTALLER_DIGEST": digest("2"), "FLEET_BOOT_BURNIN_DIGEST": digest("3"),
-		"FLEET_BOOT_WINDOWS_NAMESPACE": "boot-windows", "FLEET_BOOT_FRESH_READS_PER_SECOND": "30", "FLEET_BOOT_FRESH_READS_BURST": "40", "FLEET_BOOT_PROBE_READS_PER_SECOND": "5", "FLEET_BOOT_PROBE_READS_BURST": "6",
+		"FLEET_BOOT_WINDOWS_NAMESPACE": "boot-windows", "FLEET_BOOT_IMAGE_BUCKETS": "fleet-images,other.images", "FLEET_BOOT_FRESH_READS_PER_SECOND": "30", "FLEET_BOOT_FRESH_READS_BURST": "40", "FLEET_BOOT_PROBE_READS_PER_SECOND": "5", "FLEET_BOOT_PROBE_READS_BURST": "6",
 		"FLEET_BOOT_WORKER_READS_PER_SECOND": "50", "FLEET_BOOT_WORKER_READS_BURST": "60", "FLEET_BOOT_API_TIMEOUT": "4s", "FLEET_BOOT_SHUTDOWN_DELAY": "90s", "FLEET_BOOT_SHUTDOWN_TIMEOUT": "3m"}
 	if len(set) != len(envSettings) {
 		t.Fatalf("this test sets %d variables and the endpoint reads %d", len(set), len(envSettings))
@@ -469,7 +469,7 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.address != "192.0.2.152" || c.maxWindows != 1 || c.installerDir != "/srv/installer" || c.burnInDir != "/srv/burnin" || c.previousDir != "/srv/previous" || c.digest != digest("1") || c.installerDigest != digest("2") || c.burnInDigest != digest("3") ||
-		c.windowsNamespace != "boot-windows" || c.freshPerSecond != 30 || c.freshBurst != 40 || c.probePerSecond != 5 || c.probeBurst != 6 ||
+		c.windowsNamespace != "boot-windows" || c.imageBuckets != "fleet-images,other.images" || c.freshPerSecond != 30 || c.freshBurst != 40 || c.probePerSecond != 5 || c.probeBurst != 6 ||
 		c.workerPerSecond != 50 || c.workerBurst != 60 || c.apiTimeout != 4*time.Second || c.shutdownDelay != 90*time.Second || c.shutdownTimeout != 3*time.Minute {
 		t.Errorf("the environment set %+v", c)
 	}
@@ -477,12 +477,12 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 		t.Error("a directory named by a variable may be absent")
 	}
 	c, err = parseFlags([]string{"-boot-address=192.0.2.9", "-max-windows=8", "-installer-dir=/flag/installer", "-burnin-dir=", "-previous-dir=/flag/previous", "-loader-digest=" + digest("a"), "-installer-digest=" + digest("b"), "-burnin-digest=",
-		"-windows-namespace=flag-windows", "-fresh-reads-per-second=7", "-fresh-reads-burst=8", "-probe-reads-per-second=1", "-probe-reads-burst=2",
+		"-windows-namespace=flag-windows", "-image-buckets=", "-fresh-reads-per-second=7", "-fresh-reads-burst=8", "-probe-reads-per-second=1", "-probe-reads-burst=2",
 		"-worker-reads-per-second=3", "-worker-reads-burst=4", "-api-timeout=2s", "-shutdown-delay=10s", "-shutdown-timeout=20s"}, env(set))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.windowsNamespace != "flag-windows" || c.freshPerSecond != 7 || c.freshBurst != 8 || c.probePerSecond != 1 || c.probeBurst != 2 ||
+	if c.windowsNamespace != "flag-windows" || c.imageBuckets != "" || c.freshPerSecond != 7 || c.freshBurst != 8 || c.probePerSecond != 1 || c.probeBurst != 2 ||
 		c.workerPerSecond != 3 || c.workerBurst != 4 || c.apiTimeout != 2*time.Second || c.shutdownDelay != 10*time.Second || c.shutdownTimeout != 20*time.Second {
 		t.Errorf("a flag did not win over its variable: %+v", c)
 	}
@@ -501,12 +501,12 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 		t.Errorf("empty variables differ from unset ones: %+v, %v", c, err)
 	}
 	if unset.maxWindows != httpsboot.DefaultMaxWindows || unset.installerDir != "/boot/installer" || unset.burnInDir != "/boot/burnin" || unset.previousDir != "/boot/previous" || unset.installerDirSet || unset.burnInDirSet || unset.previousDirSet || unset.digest != "" ||
-		unset.windowsNamespace != "fleet-boot-windows" || unset.freshPerSecond != 10 || unset.freshBurst != 20 || unset.probePerSecond != 2 || unset.probeBurst != 4 ||
+		unset.windowsNamespace != "fleet-boot-windows" || unset.imageBuckets != "" || unset.freshPerSecond != 10 || unset.freshBurst != 20 || unset.probePerSecond != 2 || unset.probeBurst != 4 ||
 		unset.workerPerSecond != 10 || unset.workerBurst != 20 || unset.apiTimeout != 3*time.Second {
 		t.Errorf("the defaults moved: %+v", unset)
 	}
 	for key, value := range map[string]string{"FLEET_BOOT_MAX_WINDOWS": "many", "FLEET_BOOT_LOADER_DIGEST": "sha256:short", "FLEET_BOOT_INSTALLER_DIGEST": "md5:" + strings.Repeat("0", 64), "FLEET_BOOT_BURNIN_DIGEST": strings.Repeat("0", 64),
-		"FLEET_BOOT_WINDOWS_NAMESPACE": "Boot_Windows", "FLEET_BOOT_FRESH_READS_PER_SECOND": "0", "FLEET_BOOT_FRESH_READS_BURST": "many", "FLEET_BOOT_PROBE_READS_PER_SECOND": "-1", "FLEET_BOOT_PROBE_READS_BURST": "1001",
+		"FLEET_BOOT_WINDOWS_NAMESPACE": "Boot_Windows", "FLEET_BOOT_IMAGE_BUCKETS": "fleet-images,Fleet_Images", "FLEET_BOOT_FRESH_READS_PER_SECOND": "0", "FLEET_BOOT_FRESH_READS_BURST": "many", "FLEET_BOOT_PROBE_READS_PER_SECOND": "-1", "FLEET_BOOT_PROBE_READS_BURST": "1001",
 		"FLEET_BOOT_WORKER_READS_PER_SECOND": "0", "FLEET_BOOT_WORKER_READS_BURST": "1001", "FLEET_BOOT_API_TIMEOUT": "0", "FLEET_BOOT_SHUTDOWN_DELAY": "soon", "FLEET_BOOT_SHUTDOWN_TIMEOUT": "21m"} {
 		if _, err := parseFlags(nil, env(map[string]string{key: value})); err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("%s=%s: %v", key, value, err)
@@ -531,6 +531,8 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 		"a named directory that is absent": {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": filepath.Join(dir, "absent")}, "FLEET_BOOT_INSTALLER_DIR names " + filepath.Join(dir, "absent") + ": httpsboot: the installer SHA256SUMS is unreadable"},
 		"a relative installer directory":   {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": "boot/installer"}, `FLEET_BOOT_INSTALLER_DIR must be an absolute directory, not "boot/installer"`},
 		"a relative burn-in directory":     {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": "", "FLEET_BOOT_BURNIN_DIR": "burnin"}, `FLEET_BOOT_BURNIN_DIR must be an absolute directory, not "burnin"`},
+		"buckets without an installer":     {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_INSTALLER_DIR": "", "FLEET_BOOT_BURNIN_DIR": "", "FLEET_BOOT_IMAGE_BUCKETS": "fleet-images"}, "FLEET_BOOT_IMAGE_BUCKETS needs an installer"},
+		"a bucket named twice":             {map[string]string{"FLEET_BOOT_ADDRESS": "192.0.2.152", "FLEET_BOOT_IMAGE_BUCKETS": "fleet-images,fleet-images"}, "FLEET_BOOT_IMAGE_BUCKETS must be distinct"},
 	} {
 		for _, setting := range envSettings {
 			t.Setenv(setting.env, scenario.env[setting.env])
@@ -584,7 +586,7 @@ func TestTheBundleStatesEverySettingAsAVariable(t *testing.T) {
 	}
 	want := map[string]string{"FLEET_BOOT_MAX_WINDOWS": strconv.Itoa(defaults.maxWindows), "FLEET_BOOT_INSTALLER_DIR": defaults.installerDir, "FLEET_BOOT_BURNIN_DIR": defaults.burnInDir, "FLEET_BOOT_PREVIOUS_DIR": defaults.previousDir,
 		"FLEET_BOOT_LOADER_DIGEST": "", "FLEET_BOOT_INSTALLER_DIGEST": "", "FLEET_BOOT_BURNIN_DIGEST": "",
-		"FLEET_BOOT_WINDOWS_NAMESPACE": defaults.windowsNamespace, "FLEET_BOOT_FRESH_READS_PER_SECOND": strconv.Itoa(defaults.freshPerSecond), "FLEET_BOOT_FRESH_READS_BURST": strconv.Itoa(defaults.freshBurst),
+		"FLEET_BOOT_WINDOWS_NAMESPACE": defaults.windowsNamespace, "FLEET_BOOT_IMAGE_BUCKETS": defaults.imageBuckets, "FLEET_BOOT_FRESH_READS_PER_SECOND": strconv.Itoa(defaults.freshPerSecond), "FLEET_BOOT_FRESH_READS_BURST": strconv.Itoa(defaults.freshBurst),
 		"FLEET_BOOT_PROBE_READS_PER_SECOND": strconv.Itoa(defaults.probePerSecond), "FLEET_BOOT_PROBE_READS_BURST": strconv.Itoa(defaults.probeBurst),
 		"FLEET_BOOT_WORKER_READS_PER_SECOND": strconv.Itoa(defaults.workerPerSecond), "FLEET_BOOT_WORKER_READS_BURST": strconv.Itoa(defaults.workerBurst),
 		"FLEET_BOOT_API_TIMEOUT": defaults.apiTimeout.String(), "FLEET_BOOT_SHUTDOWN_DELAY": defaults.shutdownDelay.String(), "FLEET_BOOT_SHUTDOWN_TIMEOUT": defaults.shutdownTimeout.String()}
