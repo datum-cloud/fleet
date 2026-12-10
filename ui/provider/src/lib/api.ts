@@ -107,7 +107,7 @@ export async function listAllPages<T>(project: string, path: string): Promise<T[
   const seen = new Set<string>();
   let token = '';
   do {
-    const page = await proxyFetch<List<T>>(project, `${path}?limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
+    const page = await proxyFetch<List<T>>(project, `${path}${path.includes('?') ? '&' : '?'}limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
     items.push(...(page.items ?? []));
     token = page.metadata?.continue ?? '';
     if (token && seen.has(token)) throw new ApiError(502, `Pagination repeated: ${path}`);

@@ -9,8 +9,9 @@ import { ServerHistory } from './server-history';
 // Synthetic fixture activity and notes; the API is a stub and nothing is written.
 const device = { metadata: { name: FIXTURE_NAMES.server, namespace: 'default', uid: `synthetic-${FIXTURE_NAMES.server}` }, spec: { displayName: 'Compute a01-01', claimRef: { name: 'p' }, identity: { model: 'X' } } } as unknown as Device;
 
-function stubApi({ notes }: { notes: 'absent' | unknown[] }) {
+function stubApi({ notes, noSelector = false, noCaller = false }: { notes: 'absent' | unknown[]; noSelector?: boolean; noCaller?: boolean }) {
   const posts: { url: string; body: Record<string, unknown> }[] = [];
+  const lists: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const reply = (status: number, payload: unknown) => ({ ok: status < 300, status, json: async () => payload });
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
@@ -20,15 +21,19 @@ function stubApi({ notes }: { notes: 'absent' | unknown[] }) {
       const found = fixtureActivityQuery(body.spec.filter, body.spec.continue);
       return reply(200, { data: { status: { results: found.items, ...(found.next && { continue: found.next }) } } });
     }
+    if (url.includes('/selfsubjectreviews') && noCaller) return reply(403, { error: 'selfsubjectreviews is forbidden' });
+    if (url.includes('/selfsubjectreviews')) return reply(201, { data: { status: { userInfo: { username: 'staff@example.com', uid: 'example-staff-uid' } } } });
     if (url.endsWith('/apis/fleet.datumapis.com/v1alpha1')) return reply(200, { data: { resources: notes === 'absent' ? [{ name: 'devicecustodies' }] : [{ name: 'devicecustodies' }, { name: 'assetnotes', verbs: ['create', 'get', 'list', 'watch'] }] } });
     if (url.includes('/assetnotes')) {
       if (notes === 'absent') return reply(404, { error: 'the server could not find the requested resource' });
-      if ((init.method ?? 'GET') === 'POST') { posts.push({ url, body }); return reply(201, { data: { ...body, metadata: { name: 'note-new', creationTimestamp: new Date().toISOString() }, status: { author: { username: 'staff@example.com' } } } }); }
+      if ((init.method ?? 'GET') === 'POST') { posts.push({ url, body }); return reply(201, { data: { ...body, metadata: { name: 'note-new', creationTimestamp: new Date().toISOString() } } }); }
+      lists.push(url);
+      if (noSelector && url.includes('fieldSelector')) return reply(400, { error: 'field label not supported: spec.targetRef.uid' });
       return reply(200, { data: { items: notes, metadata: {} } });
     }
     return reply(404, { error: 'not found' });
   }));
-  return posts;
+  return Object.assign(posts, { lists });
 }
 afterEach(() => vi.unstubAllGlobals());
 
@@ -74,25 +79,32 @@ describe('Server page › History', () => {
     expect(screen.queryByTestId('fleet-plugin-note-composer')).toBeNull();
   });
 
-  it('shows notes in the timeline and adds one with the kind, text and link; the API sets the author', async () => {
-    const posts = stubApi({ notes: [{ metadata: { name: 'note-psu', creationTimestamp: new Date().toISOString() }, spec: { targetRef: { apiGroup: 'fleet.datumapis.com', kind: 'Device', name: FIXTURE_NAMES.server, uid: `synthetic-${FIXTURE_NAMES.server}` }, kind: 'Warning', text: 'PSU 2 fan noisy; ticket 1234' }, status: { author: { username: 'tech@example.com' } } },
+  it('shows notes in the timeline and adds one with the type, text and link, as fleet#534\'s AssetNote takes them', async () => {
+    const posts = stubApi({ notes: [{ metadata: { name: 'note-psu', creationTimestamp: new Date().toISOString() }, spec: { author: { username: 'tech@example.com' }, targetRef: { apiGroup: 'fleet.datumapis.com', kind: 'Device', name: FIXTURE_NAMES.server, uid: `synthetic-${FIXTURE_NAMES.server}` }, type: 'Ticket', text: 'PSU 2 fan noisy', links: [{ url: 'https://example.com/t/OPS-1234', title: 'OPS-1234' }] } },
       // A note on an earlier Device of the same name is not this one's.
-      { metadata: { name: 'note-old', creationTimestamp: new Date().toISOString() }, spec: { targetRef: { apiGroup: 'fleet.datumapis.com', kind: 'Device', name: FIXTURE_NAMES.server, uid: 'synthetic-removed' }, kind: 'Info', text: 'Note on the removed server' } }] });
+      { metadata: { name: 'note-old', creationTimestamp: new Date().toISOString() }, spec: { author: { username: 'tech@example.com' }, targetRef: { apiGroup: 'fleet.datumapis.com', kind: 'Device', name: FIXTURE_NAMES.server, uid: 'synthetic-removed' }, type: 'Note', text: 'Note on the removed server' } }] });
     show();
     await screen.findByTestId('fleet-plugin-note-composer');
     await waitFor(() => expect(entry(/PSU 2 fan noisy/)).toHaveAttribute('data-category', 'note'));
     expect(entry(/PSU 2 fan noisy/)).toHaveTextContent('Added by tech@example.com');
+    expect(entry(/PSU 2 fan noisy/)).toHaveTextContent('Note · Ticket');
+    expect(within(entry(/PSU 2 fan noisy/)).getByRole('link', { name: 'OPS-1234' })).toHaveAttribute('href', 'https://example.com/t/OPS-1234');
     expect(screen.queryByText('Note on the removed server')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Warning' }));
+    // The list selects this Device's notes by UID, the field the kind declares selectable.
+    expect(posts.lists[0]).toContain(`fieldSelector=${encodeURIComponent(`spec.targetRef.uid=synthetic-${FIXTURE_NAMES.server}`)}`);
+    // The note's own "added a ticket" activity is not shown twice.
+    expect(screen.queryByText(/added a ticket to device/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Wipe record' }));
     fireEvent.change(screen.getByTestId('fleet-plugin-note-text'), { target: { value: 'Disk 3 replaced, ticket 1240' } });
     fireEvent.change(screen.getByTestId('fleet-plugin-note-link'), { target: { value: 'http://example.com' } });
     expect(screen.getByTestId('fleet-plugin-note-add')).toBeDisabled();
     fireEvent.change(screen.getByTestId('fleet-plugin-note-link'), { target: { value: 'https://example.com/t/1240' } });
     fireEvent.click(screen.getByTestId('fleet-plugin-note-add'));
     await waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0].body).toMatchObject({ kind: 'AssetNote', spec: { targetRef: { kind: 'Device', name: FIXTURE_NAMES.server, uid: `synthetic-${FIXTURE_NAMES.server}` }, kind: 'Warning', text: 'Disk 3 replaced, ticket 1240', links: [{ url: 'https://example.com/t/1240' }] } });
-    // Nobody can name the author: the request carries none.
-    expect(JSON.stringify(posts[0].body)).not.toMatch(/author/);
+    expect(posts[0].body).toMatchObject({ apiVersion: 'fleet.datumapis.com/v1alpha1', kind: 'AssetNote', metadata: { namespace: 'default' }, spec: { targetRef: { apiGroup: 'fleet.datumapis.com', kind: 'Device', name: FIXTURE_NAMES.server, uid: `synthetic-${FIXTURE_NAMES.server}` }, type: 'WipeRecord', text: 'Disk 3 replaced, ticket 1240', links: [{ url: 'https://example.com/t/1240' }] } });
+    // The client sends the caller from a SelfSubjectReview as the author; Milo's webhook replaces it with the same caller.
+    expect(posts[0].body).toMatchObject({ spec: { author: { username: 'staff@example.com', uid: 'example-staff-uid' } } });
+    expect((posts[0].body.metadata as Record<string, unknown>).name).toBeUndefined();
   });
 
   it('reads one 30-day window at a time, as Milo allows, and steps back a window for older entries', async () => {
@@ -108,5 +120,22 @@ describe('Server page › History', () => {
     await waitFor(() => expect(queries()).toHaveLength(2));
     // The older window joins the first exactly: the same anchor, no gap, no overlap.
     expect(days(queries()[1])).toEqual([start - 30 * 86_400_000, start]);
+  });
+
+  it('lists the namespace and keeps only this Device\'s notes when the API refuses the field selector', async () => {
+    const posts = stubApi({ notes: [{ metadata: { name: 'note-psu', creationTimestamp: new Date().toISOString() }, spec: { author: { username: 'tech@example.com' }, targetRef: { apiGroup: 'fleet.datumapis.com', kind: 'Device', name: FIXTURE_NAMES.server, uid: `synthetic-${FIXTURE_NAMES.server}` }, type: 'Ticket', text: 'PSU 2 fan noisy' } }], noSelector: true });
+    show();
+    await waitFor(() => expect(entry(/PSU 2 fan noisy/)).toHaveAttribute('data-category', 'note'));
+    expect(posts.lists.at(-1)).not.toContain('fieldSelector');
+  });
+
+  it('sends nothing and says why when the caller\'s username cannot be read', async () => {
+    const posts = stubApi({ notes: [], noCaller: true });
+    show();
+    await screen.findByTestId('fleet-plugin-note-composer');
+    fireEvent.change(screen.getByTestId('fleet-plugin-note-text'), { target: { value: 'Disk 3 replaced' } });
+    fireEvent.click(screen.getByTestId('fleet-plugin-note-add'));
+    expect(await screen.findByText(/Your username could not be read, so the note was not sent/)).toBeInTheDocument();
+    expect(posts).toHaveLength(0);
   });
 });

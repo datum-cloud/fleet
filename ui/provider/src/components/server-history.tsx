@@ -19,15 +19,15 @@ import { useId, useMemo, useState } from 'react';
 import type { Device } from '../../../shared/fleet-api';
 import { HISTORY_WORDS as W } from '../../../shared/wording';
 import { displayLabel } from '../lib/display-names';
-import { readFailure } from '../lib/failure';
+import { readFailure, writeFailure } from '../lib/failure';
 import { HISTORY_DAYS, historyEntry, useRequestHistory, useServerHistory, windowOf, type HistoryCategory, type HistoryEntry } from '../lib/history';
-import { NOTE_KINDS, useAddNote, useNotes, type AssetNote, type NoteKind } from '../lib/notes';
+import { NOTE_TEXT_MAX, NOTE_TYPES, NoCallerError, isNoteLink, useAddNote, useNotes, type AssetNote, type NoteType } from '../lib/notes';
 import { Panel, Pill, type Tone } from './fleet-ui';
 
 /** A timeline item: an activity entry, or a note in the same shape. */
 type Item = HistoryEntry & { note?: AssetNote };
 
-const NOTE_TONE: Record<NoteKind, Tone> = { Info: 'info', Success: 'ok', Warning: 'attention', Danger: 'fault' };
+const NOTE_TONE: Record<NoteType, Tone> = { Note: 'unknown', WipeRecord: 'info', Ticket: 'inUse' };
 const CATEGORY_TONE: Record<HistoryCategory, Tone> = { change: 'inUse', operation: 'info', note: 'unknown' };
 
 const noteItem = (note: AssetNote): Item => ({
@@ -35,7 +35,7 @@ const noteItem = (note: AssetNote): Item => ({
   ...(note.metadata.creationTimestamp && { time: note.metadata.creationTimestamp }),
   category: 'note',
   sentence: note.spec.text,
-  actor: { kind: 'person', label: note.status?.author?.username ?? '', ...(note.status?.author?.username && { name: note.status.author.username }) },
+  actor: { kind: 'person', label: note.spec.author.username, name: note.spec.author.username },
   note,
 });
 
@@ -59,7 +59,11 @@ export function ServerHistory({ device }: { device: Device }) {
   const label = { from: device.metadata.name, to: displayLabel(device) };
 
   const items = useMemo<Item[]>(() => {
-    const entries = (history.data?.pages ?? []).flatMap((page) => page.items.map((raw) => historyEntry(raw, label)));
+    const listed = new Set((notes.data?.notes ?? []).map((note) => note.metadata.name));
+    // A listed note shows once, as itself, not again as its "added a note" activity. Until the list settles, and for an
+    // activity whose note cannot be named, the note's activity waits or is left out rather than show a note twice.
+    const entries = (history.data?.pages ?? []).flatMap((page) => page.items.map((raw) => historyEntry(raw, label)))
+      .filter((entry) => entry.category !== 'note' || (notes.isSuccess && !!entry.notes?.length && !entry.notes.some((name) => listed.has(name))));
     const noted = (notes.data?.notes ?? []).map(noteItem);
     return [...entries, ...noted].sort((a, b) => (b.time ?? '').localeCompare(a.time ?? ''));
   }, [history.data, notes.data, label.from, label.to]);
@@ -112,22 +116,22 @@ export function ServerHistory({ device }: { device: Device }) {
 
 /** One entry: time, what it is, the sentence, then who, why and the bulk request it belongs to. */
 function HistoryRow({ item, onRequest }: { item: Item; onRequest: (request: { id: string; window: number }) => void }) {
-  const link = item.note?.spec.links?.[0]?.url;
+  const links = (item.note?.spec.links ?? []).filter((link) => isNoteLink(link.url));
   return (
     <li className="flex flex-col gap-0.5 px-3 py-2" data-testid="fleet-plugin-history-entry" data-category={item.category} data-actor={item.actor.kind}>
       <span className="flex flex-wrap items-center gap-2">
         <Text size="xs" textColor="muted" className="tabular-nums">{clock(item.time)}</Text>
-        {item.note ? <Pill tone={NOTE_TONE[item.note.spec.kind]}>{`${W.categories.note} · ${W.notes.kinds[item.note.spec.kind]}`}</Pill> : <Pill tone={CATEGORY_TONE[item.category]}>{W.categories[item.category]}</Pill>}
+        {item.note ? <Pill tone={NOTE_TONE[item.note.spec.type] ?? 'unknown'}>{item.note.spec.type === 'Note' ? W.categories.note : `${W.categories.note} · ${W.notes.types[item.note.spec.type] ?? item.note.spec.type}`}</Pill> : <Pill tone={CATEGORY_TONE[item.category]}>{W.categories[item.category]}</Pill>}
         <Text size="sm" weight="semibold" data-testid="fleet-plugin-history-sentence">{item.sentence}</Text>
       </span>
       <Text size="xs" textColor="muted" data-testid="fleet-plugin-history-meta">
         {item.note ? W.notes.by(item.actor.label) : item.actor.label}
         {item.reason && <> · {W.reason}: <span data-testid="fleet-plugin-history-reason">{item.reason}</span></>}
       </Text>
-      {(item.requestId || link) && (
+      {(item.requestId || links.length > 0) && (
         <span className="flex flex-wrap items-center gap-3">
           {item.requestId && <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={() => onRequest({ id: item.requestId!, window: windowOf(item.time) })} data-testid="fleet-plugin-history-request">{W.bulk(item.requestId)}</Button>}
-          {link && /^https:\/\//.test(link) && <a className="fleet-link text-xs" href={link} target="_blank" rel="noreferrer noopener">{W.notes.openLink}</a>}
+          {links.map((link, index) => <a key={`${index}-${link.url}`} className="fleet-link text-xs" href={link.url} target="_blank" rel="noreferrer noopener">{link.title || W.notes.openLink}</a>)}
         </span>
       )}
     </li>
@@ -165,29 +169,29 @@ function RequestDialog({ requestId, window, onClose }: { requestId?: string; win
   );
 }
 
-/** Add a note: kind, text and an optional link. The API sets the author; a note cannot be changed after. */
+/** Add a note: type, text and an optional link. The API records the caller as the author; a note cannot be changed after. */
 function NoteComposer({ device }: { device: { name: string; uid: string } }) {
   const add = useAddNote(device);
-  const [kind, setKind] = useState<NoteKind>('Info');
+  const [type, setType] = useState<NoteType>('Note');
   const [text, setText] = useState('');
   const [link, setLink] = useState('');
   const [done, setDone] = useState(false);
   const ids = { text: useId(), link: useId() };
-  const linkBad = !!link.trim() && !/^https:\/\//.test(link.trim());
-  const submit = () => add.mutate({ kind, text, ...(link.trim() && { link }) }, { onSuccess: () => { setText(''); setLink(''); setDone(true); } });
+  const linkBad = !!link.trim() && !isNoteLink(link.trim());
+  const submit = () => add.mutate({ type, text, ...(link.trim() && { link }) }, { onSuccess: () => { setText(''); setLink(''); setDone(true); } });
   return (
     <Panel title={W.notes.title} testId="fleet-plugin-note-composer">
       <div className="flex flex-col gap-2">
-        <ButtonGroup aria-label={W.notes.kind}>
-          {NOTE_KINDS.map((value) => <Button key={value} type={kind === value ? 'primary' : 'secondary'} theme={kind === value ? 'light' : 'outline'} size="small" htmlType="button" aria-pressed={kind === value} onClick={() => setKind(value)}>{W.notes.kinds[value]}</Button>)}
+        <ButtonGroup aria-label={W.notes.type}>
+          {NOTE_TYPES.map((value) => <Button key={value} type={type === value ? 'primary' : 'secondary'} theme={type === value ? 'light' : 'outline'} size="small" htmlType="button" aria-pressed={type === value} onClick={() => setType(value)}>{W.notes.types[value]}</Button>)}
         </ButtonGroup>
         <Label htmlFor={ids.text}>{W.notes.text}</Label>
-        <Textarea id={ids.text} value={text} onChange={(event) => { setText(event.target.value); setDone(false); }} rows={2} aria-describedby={`${ids.text}-hint`} data-testid="fleet-plugin-note-text" />
-        <Text as="p" id={`${ids.text}-hint`} size="xs" textColor="muted">{W.notes.textHint}</Text>
+        <Textarea id={ids.text} value={text} onChange={(event) => { setText(event.target.value); setDone(false); }} rows={2} maxLength={NOTE_TEXT_MAX} aria-describedby={`${ids.text}-hint`} data-testid="fleet-plugin-note-text" />
+        <Text as="p" id={`${ids.text}-hint`} size="xs" textColor={text.length >= NOTE_TEXT_MAX ? 'warning' : 'muted'}>{W.notes.textHint}{text.length > NOTE_TEXT_MAX * 0.9 && <> {W.notes.textCount(text.length, NOTE_TEXT_MAX)}</>}</Text>
         <Label htmlFor={ids.link}>{W.notes.link}</Label>
         <Input id={ids.link} value={link} onChange={(event) => setLink(event.target.value)} autoComplete="off" inputMode="url" data-testid="fleet-plugin-note-link" />
         {linkBad && <Text as="p" size="xs" textColor="warning">{W.notes.linkInvalid}</Text>}
-        {add.isError && <Alert variant="destructive"><AlertDescription>{W.notes.failed(readFailure(add.error).reason)}</AlertDescription></Alert>}
+        {add.isError && <Alert variant="destructive"><AlertDescription>{add.error instanceof NoCallerError ? W.notes.noCaller(readFailure(add.error.cause).reason) : W.notes.failed(writeFailure(add.error).reason)}</AlertDescription></Alert>}
         <span className="flex items-center gap-2">
           <Button type="primary" size="small" htmlType="button" disabled={!text.trim() || linkBad || add.isPending} loading={add.isPending} onClick={submit} data-testid="fleet-plugin-note-add">{add.isPending ? W.notes.adding : W.notes.add}</Button>
           {done && <Text size="xs" textColor="muted" role="status">{W.notes.added}</Text>}

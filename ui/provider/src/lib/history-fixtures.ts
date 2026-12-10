@@ -31,6 +31,8 @@ function entriesFor(server: string): RawActivity[] {
   return [
     person(`act-${server}-offsale`, 95, 'MachineCapacity', `device-synthetic-${server}`, `${STAFF} took server ${server} off sale: PDU swap in rack A01, change CHG-0077 (request ${FIXTURE_TAKE_OFF_REQUEST})`),
     ...(server === FIXTURE_NAMES.server ? [
+      // The note's own activity; the tab shows the listed note instead (notes-fixtures.ts).
+      { ...person(`act-${server}-noted`, 120, 'AssetNote', '', `tech@example.com added a ticket to device ${server}`), spec: { summary: `tech@example.com added a ticket to device ${server}`, changeSource: 'human', actor: { type: 'user', name: 'tech@example.com' }, resource: { apiGroup: 'fleet.datumapis.com', kind: 'AssetNote', name: '' }, links: [{ marker: 'a ticket', resource: { kind: 'AssetNote', name: 'note-psu' } }] } },
       person(`act-${server}-cycle`, 24 * 60 + 40, 'DevicePowerOperation', `${server}-power-c1`, `${STAFF} asked to power-cycle server ${server}: customer reported a hang, support 5521 (request ${FIXTURE_POWER_REQUEST})`),
       fleet(`act-${server}-cycled`, 24 * 60 + 39, 'DevicePowerOperation', `${server}-power-c1`, `Power cycle of server ${server} succeeded`),
     ] : []),
@@ -38,16 +40,23 @@ function entriesFor(server: string): RawActivity[] {
   ];
 }
 
-const ALL = [...new Set([...BULK_SERVERS, FIXTURE_NAMES.registrableServer])].flatMap(entriesFor);
+// Every fixture entry links its server's Device by UID, as the policies' Device links do (spec.relatedUIDs).
+const ALL = [...new Set([...BULK_SERVERS, FIXTURE_NAMES.registrableServer])]
+  .flatMap((server) => entriesFor(server).map((entry) => ({ ...entry, spec: { ...entry.spec, relatedUIDs: [`synthetic-${server}`] } })));
 
 /** The fixture answer to an ActivityQuery: a server's entries, or one request's across servers, newest first, in pages of 50. */
 export function fixtureActivityQuery(filter: string, cursor?: string): { items: RawActivity[]; next?: string } {
   // Every fixture entry is within the newest 30 days: an older window is empty.
   if (cursor === 'end') return { items: [] };
   const request = /\(request (r-[0-9a-f]{8})\)/.exec(filter)?.[1];
-  const server = /spec\.resource\.name == '([^']+)'\)/.exec(filter)?.[1];
+  // Evaluate serverFilter's clauses: the UID in relatedUIDs, or the Device or its sale settings as the resource.
+  const uid = /^'([^']+)' in spec\.relatedUIDs/.exec(filter)?.[1];
+  const device = /spec\.resource\.kind == 'Device' && spec\.resource\.name == '([^']+)'/.exec(filter)?.[1];
+  const forServer = (entry: RawActivity) => (!!uid && !!entry.spec.relatedUIDs?.includes(uid))
+    || (entry.spec.resource?.kind === 'Device' && entry.spec.resource.name === device)
+    || (!!uid && entry.spec.resource?.kind === 'MachineCapacity' && entry.spec.resource.name === `device-${uid}`);
   const matching = ALL
-    .filter((entry) => request ? entry.spec.summary.includes(`(request ${request})`) : !!server && entry.spec.summary.includes(` ${server}`))
+    .filter((entry) => request ? entry.spec.summary.includes(`(request ${request})`) : forServer(entry))
     .sort((a, b) => (b.metadata.creationTimestamp ?? '').localeCompare(a.metadata.creationTimestamp ?? ''));
   const start = cursor ? Number(cursor) : 0;
   const page = matching.slice(start, start + 50);

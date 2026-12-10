@@ -34,6 +34,13 @@ describe('a History entry', () => {
     expect(entry).toMatchObject({ sentence: 'staff@example.com took server Rack A01: slot 2 off sale', reason: 'PDU swap' });
   });
 
+  it('files a note\'s activity under notes, with the notes it names, so the tab can show a listed note once', () => {
+    const raw = activity('tech@example.com added a ticket to device example-srv-01', { type: 'user', name: 'tech@example.com' }, 'AssetNote');
+    raw.spec.resource = { kind: 'AssetNote', name: '' };
+    raw.spec.links = [{ marker: 'a ticket', resource: { kind: 'AssetNote', name: 'note-psu' } }, { marker: 'example-srv-01', resource: { kind: 'Device', name: 'example-srv-01' } }];
+    expect(historyEntry(raw)).toMatchObject({ category: 'note', notes: ['note-psu'] });
+  });
+
   it('never counts an importer or a service account as a person', () => {
     expect(actorOf({ type: 'user', name: 'system:netbox-provider@netbox.miloapis.com' }, 'human')).toEqual({ kind: 'other', label: 'netbox-provider@netbox.miloapis.com', name: 'system:netbox-provider@netbox.miloapis.com' });
     expect(actorOf({ type: 'user', name: 'importer@example-project.iam.miloapis.com' }, 'human').kind).toBe('other');
