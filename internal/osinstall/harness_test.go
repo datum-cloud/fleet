@@ -519,7 +519,9 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		if status, err := httpsboot.DecodeInstallerStatus(bytes.NewReader(body)); err == nil && status.State == httpsboot.InstallerWritten {
 			f.hungPosts.Add(1)
 			<-r.Context().Done()
-			return
+			// Returning here would answer 200, and a client that is
+			// hanging up can still read it and take the post as accepted.
+			panic(http.ErrAbortHandler)
 		}
 	}
 	f.mu.Lock()
