@@ -347,8 +347,7 @@ gh variable set BOOT_HTTPS_RELEASE_ADDRESS --body 203.0.113.20
 BOOT_HTTPS_ADDRESS=203.0.113.10 BOOT_HTTPS_RELEASE_ADDRESS=203.0.113.20 ./hack/boot-https/publish-inputs refs/tags/v1.2.3
 ```
 
-The addresses above are documentation addresses. Until the release root is
-committed and the variable is set, a release tag publishes no bundle. Every
+The addresses above are documentation addresses. Every
 environment that follows one line gets that line's root and address, so two
 environments with different boot CAs or boot addresses cannot both follow
 release tags.
@@ -361,6 +360,14 @@ exported without its key:
 |---|---|
 | Valid | 2026-12-03 22:30:28 UTC to 2036-11-30 22:30:28 UTC |
 | SHA-256 of DER | `ec5ca52f056ae090c822b0ba245c28a80c400d9ea9fe7c2a1265b8ea04f06117` |
+
+The root of the release line is the `ca.crt` of the same Secret in the
+control plane of the environment that follows release tags:
+
+| Field | Value |
+|---|---|
+| Valid | 2026-12-10 16:36:36 UTC to 2036-12-07 16:36:36 UTC |
+| SHA-256 of DER | `c1ce64ee4d061b1813d80a6851d234617d10677d63977c1997195c8beb0a1efb` |
 
 `hack/boot-https/check-root-fingerprints` fails unless every committed root
 has a `SHA-256 of DER` row in this section and every row has a root.
