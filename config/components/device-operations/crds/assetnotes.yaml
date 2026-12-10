@@ -1,0 +1,141 @@
+# AssetNote: a note a person or tool writes about one physical record, such as
+# a disk swap, a wipe record or a ticket. Its spec is immutable and admission
+# sets its author; only a note admin may delete one. See
+# docs/development/asset-notes.md.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: assetnotes.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: AssetNote
+    listKind: AssetNoteList
+    plural: assetnotes
+    singular: assetnote
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    additionalPrinterColumns:
+    - name: Type
+      type: string
+      jsonPath: .spec.type
+    - name: Target Kind
+      type: string
+      jsonPath: .spec.targetRef.kind
+    - name: Target
+      type: string
+      jsonPath: .spec.targetRef.name
+    - name: Author
+      type: string
+      jsonPath: .spec.author.username
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    # List a record's notes with, for example,
+    # --field-selector spec.targetRef.uid=<the record's UID>.
+    selectableFields:
+    - jsonPath: .spec.targetRef.apiGroup
+    - jsonPath: .spec.targetRef.kind
+    - jsonPath: .spec.targetRef.name
+    - jsonPath: .spec.targetRef.uid
+    - jsonPath: .spec.type
+    schema:
+      openAPIV3Schema:
+        type: object
+        description: A note a person or tool writes about one physical record. Its spec is immutable; a correction is a new note.
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            required:
+            - author
+            - targetRef
+            - type
+            - text
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: the spec is immutable after create; write a new note instead
+            properties:
+              author:
+                type: object
+                description: The authenticated caller who wrote the note. Admission sets it on create; a client cannot choose it.
+                required:
+                - username
+                properties:
+                  username:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+              targetRef:
+                type: object
+                description: The record the note is about, in the note's namespace. The UID keeps the note with that record and not with a later record of the same name.
+                required:
+                - apiGroup
+                - kind
+                - name
+                - uid
+                x-kubernetes-validations:
+                - rule: "(self.apiGroup == 'fleet.datumapis.com' && self.kind in ['Device', 'DeviceClaim', 'Site', 'Facility', 'Rack', 'PowerPanel', 'PowerFeed', 'Cable', 'Manufacturer', 'DeviceType']) || (self.apiGroup == 'metal.datumapis.com' && self.kind == 'MachineCapacity')"
+                  message: a note is about a physical inventory record or a server's sale settings
+                properties:
+                  apiGroup:
+                    type: string
+                    maxLength: 253
+                  kind:
+                    type: string
+                    maxLength: 63
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+              type:
+                type: string
+                description: What the note records.
+                enum:
+                - Note
+                - WipeRecord
+                - Ticket
+              text:
+                type: string
+                description: The note, as plain text.
+                minLength: 1
+                maxLength: 8192
+                pattern: \S
+              links:
+                type: array
+                description: Addresses the note refers to, such as a ticket, a photo or an as-built document.
+                maxItems: 16
+                x-kubernetes-list-type: atomic
+                items:
+                  type: object
+                  required:
+                  - url
+                  properties:
+                    url:
+                      type: string
+                      maxLength: 2048
+                      pattern: ^https://[^\s]+$
+                    title:
+                      type: string
+                      minLength: 1
+                      maxLength: 200

@@ -1,0 +1,148 @@
+# Asset notes
+
+[Documentation overview](../README.md) · [Implementation status](README.md)
+
+An `AssetNote` is a note a person or tool writes about one physical record: a
+disk swap, a wipe done by hand, a ticket, an as-built link. It replaces
+NetBox's journal for Fleet's records. It is the API half of slice N6 in the
+asset-clarity proposal, decided as D10 option A and taken out of the parked
+NetBox scope by D18. The UI composer and History tab are separate work, and
+`bm wipe-record` writing notes stays parked.
+
+Status: **implemented**. Verified by unit tests, by tests against a real API
+server with the packaged webhooks and the standalone policy, and by the
+activity sentence tests. No portal writes notes yet.
+
+## The record
+
+```yaml
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: AssetNote
+metadata:
+  generateName: note-
+  namespace: default
+spec:
+  author:                 # set by admission; see below
+    username: alice@example.com
+    uid: 6c1f3d2e-0000-4000-8000-000000000001
+  targetRef:              # the record the note is about, in the same namespace
+    apiGroup: fleet.datumapis.com
+    kind: Device
+    name: srv2-rk01-dfw3
+    uid: 00000000-0000-4000-8000-000000000001
+  type: Note              # Note, WipeRecord or Ticket
+  text: Swapped disk 2 after SMART errors.
+  links:
+    - url: https://tickets.example.com/OPS-1234
+      title: OPS-1234
+```
+
+- **Kind and project.** `AssetNote` is in `fleet.datumapis.com`, namespaced,
+  with no status, and lives only in provider projects, beside the records it
+  describes. The CRD is
+  `config/components/device-operations/crds/assetnotes.yaml`; the Go types are
+  in `internal/api/operations/v1alpha1/notes.go`.
+- **Target.** `targetRef` names one record by API group, kind, name and UID. A
+  note may name `Device`, `DeviceClaim`, `Site`, `Facility`, `Rack`,
+  `PowerPanel`, `PowerFeed`, `Cable`, `Manufacturer` or `DeviceType` in
+  `fleet.datumapis.com`, or `MachineCapacity` in `metal.datumapis.com`. The UID
+  is required: a record later created under the same name is a different asset
+  and does not inherit the notes. Admission does not read the target, so it
+  does not check that the record exists or that the UID is current; the writer
+  copies both from the record it shows.
+- **Type.** `Note` is a free note. `WipeRecord` records a wipe done outside
+  Fleet's own `DeviceWipe`, such as one by hand or by another tool. `Ticket`
+  links the record to a ticket.
+- **Text and links.** `text` is plain text, 1 to 8192 characters, and not
+  blank. `links` holds up to 16 HTTPS addresses, each with an optional title of
+  up to 200 characters. Photos and documents stay where they are (a drive, an
+  issue); Fleet stores only the address.
+
+## Who wrote it
+
+`spec.author` is the authenticated caller who created the note, and nobody can
+write a note in another person's name.
+
+- In Milo, `config/components/device-operations/asset-note-webhook.yaml`
+  routes note creates to two webhooks that `fleet-registration` serves
+  (`internal/assetnote`). The mutating webhook writes the caller's username, and
+  UID when the credential has one, into `spec.author`, replacing anything the
+  client sent. The validating webhook, which runs after it, refuses a create
+  whose author is not the caller and any update that changes the spec. Both
+  refuse a caller outside the configured provider projects, as the operation
+  creator webhook does. Both are fail-closed.
+- On a plain cluster, `config/standalone/asset-note-author.yaml` is a
+  ValidatingAdmissionPolicy. A plain cluster has no mutating webhook, so it
+  refuses a create whose author is not the caller instead of correcting it.
+- `config/milo-synthetic` installs no webhooks, as for every other kind in the
+  component, so there the stored author is whatever the client sent.
+
+A client should send its own identity as the author. Production replaces it
+anyway, and the synthetic and standalone roots need it.
+
+## Immutable, and who may delete
+
+The spec cannot change after create: the CRD rule `self == oldSelf` refuses it,
+and the validating webhook refuses it again. A correction is a new note.
+
+Only the note admin role may delete a note. A note author cannot delete their
+own note, so a note cannot be quietly withdrawn after others have read it. The
+admin removes notes written on the wrong record or holding something that must
+not stay, such as a password. Activity records that the note was deleted and
+by whom, and never copied its text.
+
+No role grants `update` or `patch` on notes, so labels and annotations are not
+editable either.
+
+| Role | Grants |
+| --- | --- |
+| `fleet.datumapis.com-device-operations-viewer` | `get`, `list` and `watch` on notes, with custody and operations |
+| `fleet.datumapis.com-asset-note-author` | `create`; inherits the viewer |
+| `fleet.datumapis.com-asset-note-admin` | `create` and `delete`; inherits the viewer |
+
+## Listing a record's notes
+
+The CRD declares `spec.targetRef.apiGroup`, `spec.targetRef.kind`,
+`spec.targetRef.name`, `spec.targetRef.uid` and `spec.type` as selectable
+fields, so a record's notes list with a field selector and no labels to keep in
+step:
+
+```sh
+kubectl get assetnotes --field-selector spec.targetRef.uid=<record UID>
+kubectl get assetnotes --field-selector spec.targetRef.kind=Rack,spec.type=Ticket
+```
+
+Select on the UID to get one record's notes; the name also matches notes about
+an earlier record of the same name.
+
+## Activity
+
+`config/milo/activity/policies/assetnote-policy.yaml` describes a new note as
+`alice@example.com added a note to device srv2-rk01-dfw3`, with the note and the
+record linked, and the record's link carrying its UID so the History tab finds
+it. See [Activity policies](activity-policies.md#how-the-history-tab-finds-a-servers-changes).
+A deletion reads `admin@example.com deleted note note-x7k2p`. The sentence
+never includes the note's text, so deleting a note removes the text everywhere.
+
+## Where it ships
+
+The component `config/components/device-operations` holds the CRD, the
+ProtectedResource, the roles and the webhooks. `config/milo` installs all of
+it; `config/milo-synthetic` installs the kind, ProtectedResource and roles
+without webhooks; `config/standalone` installs the CRD and its author policy.
+
+## Tests
+
+```sh
+go test ./internal/assetnote/ ./internal/api/operations/v1alpha1/
+./hack/validate-activity-policies.sh
+```
+
+`internal/assetnote` tests the handlers alone, then against a real API server
+(needs `KUBEBUILDER_ASSETS`; see [Build, test, and run](README.md#build-test-and-run)):
+the stored author is the caller whatever the client sent, the spec does not
+change, a caller outside the provider projects is refused, the schema refuses
+bad targets, types, text and links, field selectors list a record's notes, and
+the standalone policy refuses a forged author.
+`internal/api/operations/v1alpha1` pins the CRD contract, the target kinds and
+selectable fields against the Go types, and the roles.

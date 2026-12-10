@@ -8,18 +8,19 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"go.datum.net/fleet/internal/assetnote"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody/creatorwebhook"
 	"go.datum.net/fleet/internal/machineadmission"
 	"go.datum.net/fleet/internal/powerwebhook"
 )
 
-// Transport serves the validating webhooks and a transport probe. All sit
+// Transport serves the admission webhooks and a transport probe. All sit
 // behind the same mutually authenticated TLS listener. The operation creator
-// webhook shares this server: it has the same caller, the same transport
-// and the same provider scope, and it keeps no state. The Machine power
-// webhook shares it for the same reasons, across every consuming project, and
-// so does the Machine protection webhook.
+// webhook and the asset note author webhooks share this server: they have the
+// same caller, the same transport and the same provider scope, and keep no
+// state. The Machine power webhook shares it for the same reasons, across every
+// consuming project, and so does the Machine protection webhook.
 func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerwebhook.Handler, protection *machineadmission.Protector) http.Handler {
 	base := handler.Log
 	if base.GetSink() == nil {
@@ -43,6 +44,8 @@ func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerw
 	serve(machineadmission.MutatePath, machineadmission.Mutator{})
 	serve(machineadmission.ValidatePath, machineadmission.Validator{})
 	serve(cleaning.WebhookPath, cleaning.Webhook{})
+	serve(assetnote.MutatePath, assetnote.Mutator{Projects: handler.Projects})
+	serve(assetnote.ValidatePath, assetnote.Validator{Projects: handler.Projects})
 	mux.HandleFunc("/transportz", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusNoContent)
 	})

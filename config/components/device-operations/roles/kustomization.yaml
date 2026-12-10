@@ -18,3 +18,5 @@ resources:
   - session-requester.yaml
   - discovery-refresh-reader.yaml
   - discovery-power-refresh-reader.yaml
+  - asset-note-author.yaml
+  - asset-note-admin.yaml

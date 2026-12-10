@@ -659,6 +659,9 @@ func addKnown(s *runtime.Scheme) error {
 	if err := addServerStatus(s); err != nil {
 		return err
 	}
+	if err := addNotes(s); err != nil {
+		return err
+	}
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return addCommissioning(s)
 }

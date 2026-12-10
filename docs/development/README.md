@@ -67,6 +67,11 @@ lifecycle stages, health with reasons, the next step and who holds the server.
 It is not yet verified in a live Milo environment, and the staff UI does not
 read it yet.
 
+[Asset notes](asset-notes.md) are **implemented**: an immutable `AssetNote`
+about one physical record, whose author admission sets from the caller, listed
+by field selector on its target and described in activity. Only the note admin
+role deletes one. No portal writes notes yet.
+
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the
