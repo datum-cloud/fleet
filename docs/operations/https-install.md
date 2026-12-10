@@ -138,7 +138,8 @@ refuses the preparation.
 **A setting that did not apply is not tried again until the BIOS settings
 change.** When the 10 minutes end without the setting applied, or applied
 with no HTTP boot option listed, the site records a digest of the BIOS
-settings the last read showed: every current attribute and every pending
+settings it reads once the failure's undo is done, with the server off as
+the next operation finds it: every current attribute and every pending
 change. A later install or burn-in that finds the same setting still needed
 and the same digest refuses with nothing sent, and its message says Fleet
 powers the server on for the setting again only once the BIOS settings
@@ -153,7 +154,7 @@ again:
 
 A preparation that succeeds removes the record. The site keeps it in its
 store, in memory, so a site restart or rollout forgets it and allows one more
-try. A wait that could not read the BIOS settings at all records nothing.
+try. When that read fails, nothing is recorded.
 A wait for boot certificates alone, with the option listed, is not held.
 
 The worker finds the setting by what the BMC's BIOS attribute registry says

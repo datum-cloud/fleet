@@ -94,7 +94,8 @@ type fakeFirmware struct {
 	// writeHook runs, under the lock, after a BIOS PATCH the BMC took.
 	writeHook func()
 	// onSystem runs, under the lock, on each System document served.
-	onSystem func(doc, boot map[string]any)
+	onSystem    func(doc, boot map[string]any)
+	liveWhileOn bool
 }
 
 func readFixture(t *testing.T, name string) []byte {
@@ -281,8 +282,14 @@ func (f *fakeFirmware) serve(d *diagBMC, w http.ResponseWriter, r *http.Request)
 		options.Members = append(options.Members, map[string]any{"@odata.id": systemPath + "/BootOptions/0005", "BootOptionEnabled": true, "BootOptionReference": "Boot0005",
 			"DisplayName": "UEFI: HTTP IPv4 Intel(R) Ethernet Network Adapter E810-XXV-2", "UefiDevicePath": fwHTTPOption})
 	}
+	current := clone(f.current)
+	d.lab.mu.Lock()
+	if f.liveWhileOn && d.power == "On" {
+		current["NWSK010"] = json.RawMessage(`"NWSK010Live"`)
+	}
+	d.lab.mu.Unlock()
 	docs := map[string]any{
-		systemPath + "/Bios": map[string]any{"@odata.id": systemPath + "/Bios", "@odata.etag": `"` + strconv.Itoa(f.biosETag) + `"`, "AttributeRegistry": fwRegistry, "Attributes": clone(f.current),
+		systemPath + "/Bios": map[string]any{"@odata.id": systemPath + "/Bios", "@odata.etag": `"` + strconv.Itoa(f.biosETag) + `"`, "AttributeRegistry": fwRegistry, "Attributes": current,
 			"@Redfish.Settings": map[string]any{"SettingsObject": map[string]string{"@odata.id": systemPath + "/Bios/SD"}}},
 		systemPath + "/Bios/SD":  map[string]any{"@odata.id": systemPath + "/Bios/SD", "@odata.etag": `"` + strconv.Itoa(f.etag) + `"`, "AttributeRegistry": fwRegistry, "Attributes": pending},
 		"/redfish/v1/Registries": map[string]any{"Members": []any{map[string]string{"@odata.id": "/redfish/v1/Registries/" + fwRegistry}}},
@@ -551,7 +558,8 @@ func TestHTTPSInstallFirmwareNotReady(t *testing.T) {
 
 // A setting the firmware did not apply after one power on is not tried
 // again, by an install or a burn-in, until the server's BIOS settings
-// change.
+// change, even when the BMC reports an unrelated attribute only while the
+// server is on.
 func TestHTTPSInstallHoldsASettingThatDidNotApply(t *testing.T) {
 	const held = "Fleet powers the server on for it again only once the server's BIOS settings change"
 	for name, change := range map[string]func(*fakeFirmware){
@@ -563,6 +571,7 @@ func TestHTTPSInstallHoldsASettingThatDidNotApply(t *testing.T) {
 			r, fw := newFirmwareRun(t)
 			r.worker.FirmwareApply = 300 * time.Millisecond
 			change(fw)
+			fw.liveWhileOn = true
 			if result, _ := r.run(t); result.Phase != ops.PhaseFailed {
 				t.Fatalf("%+v", result)
 			}

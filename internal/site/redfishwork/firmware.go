@@ -358,11 +358,14 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 	steps := flow.firmware
 	// sent is a power on this worker sent. With a power on journaled done,
 	// it is what lets the undo power the server off.
-	var sent bool
+	var sent, unapplied bool
 	defer func() {
 		if err != nil && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
 			entry, begun, _ := journalEntry(work, steps.applyOn)
 			err = k.firmwareUndo(ctx, work, firmware, err, sent || (begun && entry.State == site.StepDone))
+		}
+		if unapplied {
+			k.holdSetting(ctx, work, firmware)
 		}
 	}()
 	if firmware.Enroll {
@@ -417,6 +420,8 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 		return err
 	}
 	if err := k.awaitFirmware(ctx, work, firmware, poweredOn); err != nil {
+		var refusal *custody.Refusal
+		unapplied = firmware.Attribute != "" && errors.As(err, &refusal)
 		return err
 	}
 	_ = work.Store().DeleteRecord(work.Device, firmwareHolds, firmwareHold)
@@ -525,7 +530,6 @@ type applyWatch struct {
 	pending            bool
 	applied, option    bool
 	taken, certsUnread bool
-	settings           string
 }
 
 func (w *applyWatch) bios(firmware firmwarePlan, bios redfish.Bios) {
@@ -535,7 +539,7 @@ func (w *applyWatch) bios(firmware firmwarePlan, bios redfish.Bios) {
 	} else if bios.CurrentETag != w.etag || !redfish.SameValue(value, w.value) {
 		w.reported = true
 	}
-	w.value, w.settings = value, biosDigest(bios)
+	w.value = value
 	staged, ok := bios.Pending[firmware.Attribute]
 	w.pending = ok && !redfish.SameValue(staged, value)
 	w.applied = redfish.SameValue(value, firmware.To) && !w.pending
@@ -589,9 +593,6 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 			return nil
 		}
 		if !k.now().Before(end) {
-			if firmware.Attribute != "" && watch.settings != "" {
-				_ = work.Store().PutRecord(work.Device, work.Fence, firmwareHolds, firmwareHold, heldSetting{Attribute: firmware.Attribute, Bios: watch.settings})
-			}
 			return refuse(ReasonUnsupportedTarget, k.applyObserved(firmware, watch)+watch.unreachable())
 		}
 		if err := sleep(ctx, k.poll()); err != nil {
@@ -700,6 +701,15 @@ func (k HTTPSInstall) firmwareUndo(ctx context.Context, work *site.Work, firmwar
 		return appendCauseOf(noun, ctx, cause, "the server was powered off again")
 	}
 	return appendCauseOf(noun, ctx, cause, "the server could not be shown powered off and may still be on")
+}
+
+func (k HTTPSInstall) holdSetting(ctx context.Context, work *site.Work, firmware firmwarePlan) {
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), site.BMCRequestTimeout)
+	defer cancel()
+	connection := conn(work)
+	if bios, err := connection.BMC.Bios(read, connection.System); err == nil {
+		_ = work.Store().PutRecord(work.Device, work.Fence, firmwareHolds, firmwareHold, heldSetting{Attribute: firmware.Attribute, Bios: biosDigest(bios)})
+	}
 }
 
 // unsentWrites are the writes to the server a run knows the BMC did not
