@@ -180,7 +180,21 @@ The cell has no worker that wipes physical drives, so no server can show a
 verified wipe. `--physical-unverified-handoff` binds a server without one and
 admits its installations; without the flag such a bind is refused. For the same
 reason the release of an installed server stops at its cleaning gate and the
-server stays held until staff resolve it.
+server stays held until staff resolve it. Only a listed lab root may turn the
+flag on, and a render check fails any other root that does; see
+[unverified handoff](../../config/README.md#unverified-handoff).
+
+An allocation bound without the flag records the wipe that cleaned its server
+and the fence that wipe was admitted at. The allocator checks that record when
+it binds, and custody does not take its word for it: before it admits an
+installation, and again before it sends one to the site, the coordinator reads
+the wipe the allocation names. The installation is refused unless that wipe
+exists, succeeded for this Device incarnation at the recorded fence, has not
+changed since it was admitted, ran under the allocation's cleaning policy with
+the plan for the server's current drives, and left evidence for every one of
+them. It is also refused when a later wipe of the same Device was admitted,
+because someone held the server after the wipe the allocation names. While the
+wipes cannot be read the installation waits and is not admitted.
 
 For a single-server customer trial, the offering selector need not identify
 one server: use a **reserved-only** offering and reserve only the intended

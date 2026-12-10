@@ -84,6 +84,7 @@ tasks:
       - kustomize build config/milo >/dev/null
       - kustomize build config/overlays/management-plane >/dev/null
       - ./hack/validate-overlay-isolation.sh
+      - ./hack/validate-unverified-handoff.sh
 
   activity:test:
     desc: Check the ActivityPolicies match their generator, then validate and test them in the pinned activitytool image.

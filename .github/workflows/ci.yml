@@ -133,6 +133,8 @@ jobs:
     - run: ./hack/test-overlay-isolation.sh
     - run: ./hack/validate-bmc-credential-namespace.sh
     - run: ./hack/test-bmc-credential-namespace.sh
+    - run: ./hack/validate-unverified-handoff.sh
+    - run: ./hack/test-unverified-handoff.sh
     - run: ./hack/validate-standalone-render.sh
     - run: ./hack/validate-hardware-site-render.sh
     - run: ./hack/validate-boot-https-render.sh
