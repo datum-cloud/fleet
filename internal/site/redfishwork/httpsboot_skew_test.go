@@ -101,6 +101,66 @@ func TestHTTPSInstallBuildSkewIsRefusedBeforeAnyWriteAndClears(t *testing.T) {
 	}
 }
 
+// The endpoint's image carries the boot files of the build before its own.
+// A site that has not rolled yet names its own loader and installer, the
+// endpoint holds both, and the install runs: the two need not run one build.
+func TestHTTPSInstallRunsWhileTheEndpointIsAGenerationAhead(t *testing.T) {
+	laterLoader, laterInstaller := "sha256:"+strings.Repeat("5", 64), "sha256:"+strings.Repeat("6", 64)
+	t.Run("the endpoint carries the site's generation", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.endpoint.loader, r.endpoint.installer = laterLoader, laterInstaller
+		r.endpoint.earlierLoaders, r.endpoint.earlierInstallers = []string{diagLoader}, []string{installInstaller}
+		if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%+v", result)
+		}
+		if request := r.endpoint.requests[r.bmc.key]; request.LoaderDigest != diagLoader || request.InstallerDigest != installInstaller {
+			t.Fatalf("the window names the loader %q and the installer %q, not the site's own", request.LoaderDigest, request.InstallerDigest)
+		}
+	})
+	// During the rollout the worker's loader read first reaches a process
+	// that does not hold the site's loader. It asks again and is answered
+	// by one that does.
+	t.Run("the loader read reaches a process without the loader first", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.worker.EndpointWait, r.worker.EndpointRetry = 5*time.Second, time.Millisecond
+		r.endpoint.otherLoaderReads = 3
+		if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%+v", result)
+		}
+		if r.endpoint.otherLoaderReads != 0 {
+			t.Fatalf("%d answers of a process without the loader were never asked for", r.endpoint.otherLoaderReads)
+		}
+	})
+	// The endpoint carries the site's installer and not its loader: the
+	// site's generation is not held, and nothing is sent to the server.
+	t.Run("the endpoint carries only part of the site's generation", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.endpoint.loader, r.endpoint.installer = laterLoader, laterInstaller
+		r.endpoint.earlierInstallers = []string{installInstaller}
+		result, _ := r.run(t)
+		if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, "the boot endpoint serves another loader than this site's build expects") {
+			t.Fatalf("%+v", result)
+		}
+		if opens, _ := r.endpoint.counts(); opens != 0 {
+			t.Fatalf("%d window opens", opens)
+		}
+	})
+}
+
+// A burn-in window names the site's loader and the image its plan pins, and
+// an endpoint that moved on and carries both serves it.
+func TestHTTPSBurnInRunsWhileTheEndpointIsAGenerationAhead(t *testing.T) {
+	r := newBurnInTest(t)
+	r.endpoint.loader, r.endpoint.earlierLoaders = "sha256:"+strings.Repeat("5", 64), []string{diagLoader}
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningPassed {
+		t.Fatalf("%+v", result)
+	}
+	if request := r.endpoint.requests[r.bmc.key]; request.LoaderDigest != diagLoader || request.ImageDigest != burnInImage {
+		t.Fatalf("the window names the loader %q and the image %q", request.LoaderDigest, request.ImageDigest)
+	}
+}
+
 // An image names no installer, so one installation's inputs install on a
 // site whatever installer that site's build runs.
 func TestHTTPSInstallDoesNotDependOnTheSitesInstaller(t *testing.T) {

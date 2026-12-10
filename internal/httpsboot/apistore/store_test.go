@@ -361,7 +361,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		want := bootv1.BootWindowSpec{
 			Purpose:   bootv1.PurposeInstall,
 			DeviceRef: bootv1.DeviceReference{APIGroup: "fleet.datumapis.com", Kind: "Device", Namespace: "provider-example", Name: "server-example-001"},
-			Operation: "a", Fence: 1, MACs: []string{"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02"}, ImageDigest: window.ImageDigest,
+			Operation: "a", Fence: 1, MACs: []string{"aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02"}, LoaderDigest: window.LoaderDigest, ImageDigest: window.ImageDigest,
 			OpenedAt: metav1.NewTime(window.Opened), FetchExpires: metav1.NewTime(window.FetchExpires), ReportExpires: metav1.NewTime(window.ReportExpires),
 			RequireDiskBoot: true, RequestDigest: "sha256:" + hex.EncodeToString(window.Request[:]),
 			BootSecretSHA256: window.BootSHA256, CapabilitySHA256: window.CapabilitySHA256, ReportTokenSHA256: window.TokenSHA256,
@@ -915,7 +915,7 @@ var (
 func (i *installer) request(operation, device, mac string) httpsboot.OpenRequest {
 	now := time.Now()
 	windowKey := httpsboot.WindowKey(operation)
-	return httpsboot.OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: []string{mac}, InstallerDigest: i.digest, RequireDiskBoot: true,
+	return httpsboot.OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: []string{mac}, LoaderDigest: "sha256:" + sum(loaderBytes), InstallerDigest: i.digest, RequireDiskBoot: true,
 		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(time.Hour),
 		Config: httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: windowKey, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
 			TargetDisk: httpsboot.TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: httpsboot.DefaultMinDiskBytes},

@@ -49,7 +49,7 @@ spec:
             # that ends less than a second after the open.
             - {rule: 'self.openedAt <= self.fetchExpires && self.fetchExpires <= self.reportExpires', message: a window's fetch ends no earlier than it opens and no later than its report}
             - {rule: "self.purpose != 'BurnIn' || !has(self.requireDiskBoot) || !self.requireDiskBoot", message: a burn-in window does not boot the installed disk}
-            required: [purpose, deviceRef, operation, fence, macs, imageDigest, openedAt, fetchExpires, reportExpires, requestDigest, bootSecretSHA256, capabilitySHA256, reportTokenSHA256]
+            required: [purpose, deviceRef, operation, fence, macs, loaderDigest, imageDigest, openedAt, fetchExpires, reportExpires, requestDigest, bootSecretSHA256, capabilitySHA256, reportTokenSHA256]
             properties:
               purpose: {type: string, enum: [Install, BurnIn]}
               # The Device in the provider project the site worker reads it
@@ -71,6 +71,10 @@ spec:
                 maxItems: 8
                 x-kubernetes-list-type: set
                 items: {type: string, pattern: '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'}
+              # The loader and the boot image the window was opened for. An
+              # endpoint process serves the window exactly these, from
+              # whichever generation of boot files in its image holds them.
+              loaderDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
               imageDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
               openedAt: {type: string, format: date-time}
               fetchExpires: {type: string, format: date-time}

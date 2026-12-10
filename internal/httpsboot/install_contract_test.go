@@ -61,7 +61,7 @@ func renderedConfig(t *testing.T) InstallConfig {
 func openRequest(t *testing.T) OpenRequest {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	return OpenRequest{Device: "default/server-example", Operation: contractOp, Fence: 7, MACs: []string{"02:00:00:00:00:01", "02:00:00:00:00:02"},
-		InstallerDigest: contractDigest, FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour), Config: renderedConfig(t)}
+		LoaderDigest: loaderDigest, InstallerDigest: contractDigest, FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour), Config: renderedConfig(t)}
 }
 
 func TestWindowKeyMatchesTheSiteKey(t *testing.T) {
@@ -292,6 +292,8 @@ func TestOpenRequestValidate(t *testing.T) {
 		"a device without namespace": func(r *OpenRequest) { r.Device = "server-example" },
 		"fetch after report":         func(r *OpenRequest) { r.FetchExpires = r.ReportExpires.Add(time.Second) },
 		"an unpinned installer":      func(r *OpenRequest) { r.InstallerDigest = "latest" },
+		"no loader digest":           func(r *OpenRequest) { r.LoaderDigest = "" },
+		"an unpinned loader":         func(r *OpenRequest) { r.LoaderDigest = "latest" },
 		"a config for another key": func(r *OpenRequest) {
 			r.Config.Operation = "0000000000000000"
 		},

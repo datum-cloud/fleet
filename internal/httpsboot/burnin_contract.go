@@ -85,13 +85,19 @@ const (
 	RefusalNoBurnInImage    = "no-burnin-image"
 	RefusalOtherBurnInImage = "other-burnin-image"
 	RefusalOtherInstaller   = "other-installer"
+	RefusalOtherLoader      = "other-loader"
 )
 
+// ErrLoaderImage is HTTP 503 with RefusalOtherLoader: the endpoint process
+// that answered holds no loader with the digest the request names. It is
+// also ErrEndpointUnavailable, as ErrInstallerImage is.
+var ErrLoaderImage = errors.New("httpsboot: the endpoint holds no such loader")
+
 // ErrInstallerImage is HTTP 503 with RefusalOtherInstaller: the endpoint
-// process that answered serves another installer than the one the request
-// names. Another process may serve it, so the error is also
+// process that answered holds no installer with the digest the request
+// names. Another process may hold it, so the error is also
 // ErrEndpointUnavailable and the open is sent again; when every answer for
-// as long as the worker asks is this one, no process serves the installer.
+// as long as the worker asks is this one, no process holds the installer.
 var ErrInstallerImage = errors.New("httpsboot: the endpoint serves another installer")
 
 // Errors a WindowAPI returns for a burn-in open the endpoint refused before
@@ -101,7 +107,7 @@ var (
 	// serves no burn-in image.
 	ErrBurnInOff = errors.New("httpsboot: the endpoint serves no burn-in image")
 	// ErrBurnInImage is HTTP 503 with RefusalOtherBurnInImage: the endpoint
-	// process that answered serves another burn-in image than the one the
+	// process that answered holds no burn-in image with the digest the
 	// request names. It is also ErrEndpointUnavailable, as ErrInstallerImage
 	// is.
 	ErrBurnInImage = errors.New("httpsboot: the endpoint serves another burn-in image")

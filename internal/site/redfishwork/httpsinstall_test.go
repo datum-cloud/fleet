@@ -76,6 +76,12 @@ type fakeEndpoint struct {
 	// otherImageOpens is how many more opens, after those, are answered by a
 	// process that serves another installer than the request names.
 	otherImageOpens int
+	// earlierLoaders and earlierInstallers are the digests of the earlier
+	// generations the endpoint holds next to loader and installer.
+	// otherLoaderReads is how many loader reads are first answered by a
+	// process that holds no such loader.
+	earlierLoaders, earlierInstallers []string
+	otherLoaderReads                  int
 	// away is how many more calls of each kind answer
 	// httpsboot.ErrEndpointUnavailable before the endpoint looks at them:
 	// awayLoader, awayConfirm, awayClose and awayOwnedClose. lostAnswers is
@@ -143,6 +149,9 @@ func (e *fakeEndpoint) answered(call string) error {
 // process with another installer answered.
 var fakeOtherImage = fmt.Errorf("%w: %w", httpsboot.ErrEndpointUnavailable, httpsboot.ErrInstallerImage)
 
+// fakeOtherLoader is the answer of a process that holds no such loader.
+var fakeOtherLoader = fmt.Errorf("%w: %w", httpsboot.ErrEndpointUnavailable, httpsboot.ErrLoaderImage)
+
 func newFakeEndpoint() *fakeEndpoint {
 	return &fakeEndpoint{away: map[string]int{}, lostAnswers: map[string]int{}, applied: map[string]int{}, loader: diagLoader, installer: installInstaller, windows: map[string]*httpsboot.WindowStatus{}, requests: map[string]httpsboot.OpenRequest{}, secrets: map[string]string{}}
 }
@@ -171,16 +180,28 @@ func (e *fakeEndpoint) fetchLoader(uri string, from netip.Addr) bool {
 	return false
 }
 
-func (e *fakeEndpoint) LoaderDigest(context.Context) (string, error) {
+// HoldsLoader answers for the loaders the fake holds: loader, and
+// earlierLoaders for the generations before it. otherLoaderReads tries are
+// first answered by a process that holds neither.
+func (e *fakeEndpoint) HoldsLoader(_ context.Context, digest string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.unreachable {
-		return "", errors.New("unreachable")
+		return errors.New("unreachable")
 	}
 	if e.isAway(awayLoader) {
-		return "", httpsboot.ErrEndpointUnavailable
+		return httpsboot.ErrEndpointUnavailable
 	}
-	return e.loader, e.answered(awayLoader)
+	if e.otherLoaderReads > 0 {
+		e.otherLoaderReads--
+		return fakeOtherLoader
+	}
+	if digest != e.loader && !slices.Contains(e.earlierLoaders, digest) {
+		// No process holds it: the answer the worker is left with once it
+		// stops asking.
+		return httpsboot.ErrLoaderImage
+	}
+	return e.answered(awayLoader)
 }
 
 func (e *fakeEndpoint) OpenWindow(ctx context.Context, key string, request httpsboot.OpenRequest) (httpsboot.OpenedWindow, error) {
@@ -215,7 +236,9 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 		return httpsboot.OpenedWindow{}, false, httpsboot.ErrBurnInOff
 	case burnIn && request.ImageDigest != e.burnIn:
 		return httpsboot.OpenedWindow{}, false, httpsboot.ErrBurnInImage
-	case !burnIn && request.InstallerDigest != e.installer:
+	case request.LoaderDigest != e.loader && !slices.Contains(e.earlierLoaders, request.LoaderDigest):
+		return httpsboot.OpenedWindow{}, false, httpsboot.ErrLoaderImage
+	case !burnIn && request.InstallerDigest != e.installer && !slices.Contains(e.earlierInstallers, request.InstallerDigest):
 		return httpsboot.OpenedWindow{}, false, httpsboot.ErrInstallerImage
 	}
 	token := func(r httpsboot.OpenRequest) string {

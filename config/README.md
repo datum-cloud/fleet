@@ -136,6 +136,7 @@ the variable:
 | `FLEET_BOOT_MAX_WINDOWS` | `4` | Installs and burn-ins open at once, 1 to 64 |
 | `FLEET_BOOT_INSTALLER_DIR` | `/boot/installer` | Where the image holds the installer |
 | `FLEET_BOOT_BURNIN_DIR` | `/boot/burnin` | Where the image holds the burn-in image |
+| `FLEET_BOOT_PREVIOUS_DIR` | `/boot/previous` | Where the image holds the boot files of earlier builds, which the endpoint serves to windows opened under them |
 | `FLEET_BOOT_LOADER_DIGEST` | empty | Optional assertion of the loader's digest, `sha256:<hex>` |
 | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion of the installer's digest |
 | `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion of the burn-in image's digest |

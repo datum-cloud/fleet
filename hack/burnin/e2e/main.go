@@ -301,7 +301,7 @@ func run() error {
 	operation := "burnin-e2e." + suffix[:12]
 	key := httpsboot.WindowKey(operation)
 	now := time.Now()
-	request := httpsboot.OpenRequest{Device: device, Operation: operation, Fence: 1, MACs: []string{bootMAC}, Kind: httpsboot.WindowKindBurnIn, ImageDigest: burnInDigest,
+	request := httpsboot.OpenRequest{Device: device, Operation: operation, Fence: 1, MACs: []string{bootMAC}, Kind: httpsboot.WindowKindBurnIn, LoaderDigest: "sha256:" + sum(loader), ImageDigest: burnInDigest,
 		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(httpsboot.MaxReportWindow),
 		BurnIn: &httpsboot.BurnInConfig{Version: httpsboot.BurnInConfigVersion, Operation: key, SystemUUID: systemUUID, DurationSeconds: *seconds,
 			Report: httpsboot.ReportConfig{URL: httpsboot.ReportURL(netip.MustParseAddr(bootAddress), key), Token: reportToken}, TrustPEM: string(rootPEM)}}

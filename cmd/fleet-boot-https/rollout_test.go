@@ -73,6 +73,7 @@ type site struct {
 	loader, token      string
 	installer, another string
 	installerDigest    string
+	loaderDigest       string
 	next               atomic.Int32
 }
 
@@ -131,6 +132,7 @@ func startSite(t *testing.T) *site {
 			t.Fatal(err)
 		}
 	}
+	s.loaderDigest = "sha256:" + hexSum("synthetic loader")
 	s.installer, s.installerDigest = s.image(t, "installer")
 	s.another, _ = s.image(t, "another")
 	return s
@@ -359,7 +361,7 @@ func (s *site) request(operation, mac string) httpsboot.OpenRequest {
 	now := time.Now()
 	key := httpsboot.WindowKey(operation)
 	root, _ := os.ReadFile(s.root)
-	return httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{mac}, InstallerDigest: s.installerDigest, RequireDiskBoot: true,
+	return httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{mac}, LoaderDigest: s.loaderDigest, InstallerDigest: s.installerDigest, RequireDiskBoot: true,
 		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(time.Hour),
 		Config: httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: key, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
 			TargetDisk: httpsboot.TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: httpsboot.DefaultMinDiskBytes},
@@ -479,6 +481,7 @@ func TestRollout(t *testing.T) {
 	t.Run("the opening replica stops after the loader fetch", func(t *testing.T) { rolledInstall(t, s, true) })
 	t.Run("the opening replica stops before the loader fetch", func(t *testing.T) { rolledInstall(t, s, false) })
 	t.Run("an open during a rollout to another image", func(t *testing.T) { openAcrossImages(t, s) })
+	t.Run("a rollout to the next generation of boot files", func(t *testing.T) { rolledAcrossGenerations(t, s) })
 	t.Run("a stopping replica serves while it is unready", func(t *testing.T) { stoppingServes(t, s) })
 	t.Run("a download cut by a stopping replica is fetched again", func(t *testing.T) { cutDownload(t, s) })
 

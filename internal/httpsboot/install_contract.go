@@ -221,12 +221,15 @@ type OpenRequest struct {
 	// WindowKindBurnIn. An install window carries InstallerDigest and
 	// Config; a burn-in window carries ImageDigest and BurnIn instead.
 	Kind string `json:"kind,omitempty"`
-	// InstallerDigest is sha256:<hex> of the installer's SHA256SUMS. The
-	// endpoint refuses a window whose digest is not the one it serves.
+	// LoaderDigest is sha256:<hex> of the loader the window's boot secret
+	// URL serves. InstallerDigest is sha256:<hex> of the installer's
+	// SHA256SUMS. An endpoint process opens a window only for a loader and
+	// an installer it holds, its own or an earlier generation's, and the
+	// window is served exactly those.
+	LoaderDigest    string `json:"loaderDigest"`
 	InstallerDigest string `json:"installerDigest,omitempty"`
-	// ImageDigest is sha256:<hex> of the burn-in image's SHA256SUMS. The
-	// endpoint refuses a burn-in window whose digest is not the one it
-	// serves.
+	// ImageDigest is sha256:<hex> of the burn-in image's SHA256SUMS, under
+	// the same rule.
 	ImageDigest string `json:"imageDigest,omitempty"`
 	// FetchExpires ends fetches from the window, and ReportExpires the
 	// first-boot report. FetchExpires is not after ReportExpires.
@@ -980,6 +983,8 @@ func (r OpenRequest) Validate(key string) error {
 		return fmt.Errorf("httpsboot: a window serves 1 to %d MACs", MaxWindowMACs)
 	case r.FetchExpires.IsZero() || r.ReportExpires.IsZero() || r.FetchExpires.After(r.ReportExpires):
 		return errors.New("httpsboot: the window's fetch must end no later than its report window")
+	case !validDigest(r.LoaderDigest):
+		return errors.New("httpsboot: the window loader digest is not sha256:<hex>")
 	}
 	seen := map[string]bool{}
 	for _, mac := range r.MACs {

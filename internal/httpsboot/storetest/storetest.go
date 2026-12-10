@@ -36,6 +36,7 @@ func Key(name string) string { return httpsboot.WindowKey(name) }
 // Window is a window called name that is live for an hour from Now.
 func Window(name, device string, macs ...string) httpsboot.Window {
 	return httpsboot.Window{Key: Key(name), Device: device, Operation: name, Fence: 1, Kind: httpsboot.WindowKindInstall, MACs: macs, Opened: Now,
+		LoaderDigest: "sha256:" + httpsboot.SecretSHA256("loader"),
 		ImageDigest:  "sha256:" + httpsboot.SecretSHA256("image"),
 		FetchExpires: Now.Add(15 * time.Minute), ReportExpires: Now.Add(time.Hour),
 		BootSHA256: httpsboot.SecretSHA256("boot-" + name), CapabilitySHA256: httpsboot.SecretSHA256("capability-" + name), TokenSHA256: httpsboot.SecretSHA256("token-" + name)}
@@ -388,7 +389,7 @@ func same(t *testing.T, what string, got, want httpsboot.Window) {
 }
 
 func describe(w httpsboot.Window) string {
-	text := strconv.Quote(w.Key) + " " + strconv.Quote(w.Device) + " " + strconv.Quote(w.Operation) + " " + strconv.FormatInt(w.Fence, 10) + " " + w.Kind + " " + strconv.Quote(w.ImageDigest)
+	text := strconv.Quote(w.Key) + " " + strconv.Quote(w.Device) + " " + strconv.Quote(w.Operation) + " " + strconv.FormatInt(w.Fence, 10) + " " + w.Kind + " " + strconv.Quote(w.LoaderDigest) + " " + strconv.Quote(w.ImageDigest)
 	for _, mac := range w.MACs {
 		text += " " + mac
 	}

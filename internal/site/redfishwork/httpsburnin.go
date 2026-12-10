@@ -451,7 +451,7 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 			DurationSeconds: int(plan.duration / time.Second),
 			Report:          httpsboot.ReportConfig{URL: httpsboot.ReportURL(core.BootURL.Addr, plan.boot.key), Token: token}, TrustPEM: core.RootPEM}
 		return httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs, Kind: httpsboot.WindowKindBurnIn,
-			ImageDigest: plan.digest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(httpsboot.MaxReportWindow), work.Deadline), BurnIn: &config}
+			LoaderDigest: core.LoaderDigest, ImageDigest: plan.digest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(httpsboot.MaxReportWindow), work.Deadline), BurnIn: &config}
 	}
 	refused := func(err error) string {
 		switch {
@@ -459,6 +459,9 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 			return "the site's boot endpoint serves no burn-in image; deploy it with a burn-in image and its digest, then commission again"
 		case errors.Is(err, httpsboot.ErrBurnInImage):
 			return "the site's boot endpoint serves another burn-in image than the plan pins; replace the plan with one that pins the image the endpoint serves, or deploy the plan's image"
+		case errors.Is(err, httpsboot.ErrLoaderImage):
+			return "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, " +
+				"and nothing was sent to the server. Commission again once both run the same build"
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the burn-in window: another window holds the key, the Device or one of its boot MACs, or it has no room"
 		case errors.Is(err, httpsboot.ErrWindowDenied):

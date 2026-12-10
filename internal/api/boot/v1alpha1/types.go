@@ -73,6 +73,9 @@ type BootWindowSpec struct {
 	Fence     int64  `json:"fence"`
 	// MACs are the boot NIC MACs in lowercase colon form.
 	MACs []string `json:"macs"`
+	// LoaderDigest is sha256:<hex> of the loader the window's boot secret
+	// URL serves.
+	LoaderDigest string `json:"loaderDigest"`
 	// ImageDigest is sha256:<hex> of the SHA256SUMS of the boot image the
 	// window serves: the installer's for an install window and the burn-in
 	// image's for a burn-in window.

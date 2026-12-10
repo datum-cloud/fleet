@@ -60,6 +60,9 @@ type Window struct {
 	// Kind is WindowKindInstall or WindowKindBurnIn.
 	Kind string
 	MACs []string
+	// LoaderDigest is sha256:<hex> of the loader the window was opened for:
+	// the one its boot secret URL serves.
+	LoaderDigest string
 	// ImageDigest is sha256:<hex> of the boot image the window was opened
 	// for: the installer's for an install window and the burn-in image's for
 	// a burn-in window.

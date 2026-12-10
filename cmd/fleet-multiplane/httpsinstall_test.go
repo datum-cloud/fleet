@@ -34,7 +34,7 @@ import (
 // windowClient stands in for the boot endpoint's window client.
 type windowClient struct{}
 
-func (windowClient) LoaderDigest(context.Context) (string, error) { return "", nil }
+func (windowClient) HoldsLoader(context.Context, string) error { return nil }
 func (windowClient) OpenWindow(context.Context, string, httpsboot.OpenRequest) (httpsboot.OpenedWindow, error) {
 	return httpsboot.OpenedWindow{}, nil
 }

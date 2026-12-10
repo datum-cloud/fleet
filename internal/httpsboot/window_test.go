@@ -177,7 +177,7 @@ func (f *installFixture) request(operation, device string, macs ...string) OpenR
 	f.t.Helper()
 	key := WindowKey(operation)
 	now := f.clock.Now()
-	return OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: macs, InstallerDigest: f.digest,
+	return OpenRequest{Device: device, Operation: operation, Fence: 7, MACs: macs, LoaderDigest: loaderDigest, InstallerDigest: f.digest,
 		FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour),
 		Config: InstallConfig{Version: InstallConfigVersion, Operation: key, SystemUUID: "f4ae43d8-9887-01df-d311-debf4ad6466b",
 			TargetDisk: TargetDiskConfig{Serial: "S5XXNA0R123456", MinBytes: DefaultMinDiskBytes},

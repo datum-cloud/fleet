@@ -20,6 +20,7 @@ the endpoint behaves around them.
 |---|---|---|---|
 | `-installer-dir` | `FLEET_BOOT_INSTALLER_DIR` | `/boot/installer` | Holds `vmlinuz`, `installer.cpio.gz` and `SHA256SUMS` |
 | `-installer-digest` | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion: `sha256:` and the SHA-256 of `SHA256SUMS`. The endpoint derives the digest from the file and refuses to start when this names another |
+| `-previous-dir` | `FLEET_BOOT_PREVIOUS_DIR` | `/boot/previous` | Holds the loaders, installers and burn-in images of earlier builds, each under the digest a window names it by: `loader/<hex>/ipxe.efi`, `installer/<hex>/` and `burnin/<hex>/` |
 | `-max-windows` | `FLEET_BOOT_MAX_WINDOWS` | 4 | Windows open at once, 1 to 64 |
 
 Each variable is its flag's default: empty or unset changes nothing, and a
@@ -33,6 +34,13 @@ flag is empty. Otherwise the endpoint refuses to start unless:
   `sha256sum` format;
 - each file is a regular file that hashes to its listed value;
 - `vmlinuz` is at most 64 MiB and `installer.cpio.gz` at most 512 MiB.
+
+The same checks run for every image under `-previous-dir`, and each must
+also have the digest it is filed under, as each earlier loader must. The
+endpoint refuses to start on any mismatch. None are held when the default
+directory is absent, or when the flag is empty. A window names its loader
+and its image by digest and is served exactly those, the build's own or an
+earlier build's; a process that does not hold one answers 503.
 
 The files stay open and are served from the handles that were hashed. A
 file swapped in by name is never served. A file changed in place, detected

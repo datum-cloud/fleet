@@ -56,7 +56,7 @@ func newBurnInFixture(t *testing.T, options ...func(*InstallOptions)) *burnInFix
 func (f *burnInFixture) burnInRequest(operation, device string, macs ...string) OpenRequest {
 	key := WindowKey(operation)
 	now := f.clock.Now()
-	return OpenRequest{Device: device, Operation: operation, Fence: 3, MACs: macs, Kind: WindowKindBurnIn, ImageDigest: f.image,
+	return OpenRequest{Device: device, Operation: operation, Fence: 3, MACs: macs, Kind: WindowKindBurnIn, LoaderDigest: loaderDigest, ImageDigest: f.image,
 		FetchExpires: now.Add(InstallFetchWindow), ReportExpires: now.Add(time.Hour),
 		BurnIn: &BurnInConfig{Version: BurnInConfigVersion, Operation: key, SystemUUID: burnInUUID, DurationSeconds: 600,
 			Report: ReportConfig{URL: ReportURL(installBoot, key), Token: reportToken(operation)}, TrustPEM: f.root}}
@@ -145,6 +145,8 @@ func TestBurnInOpenRefusals(t *testing.T) {
 	refused("another image digest", http.StatusServiceUnavailable, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = contractDigest })
 	refused("the installer's digest", http.StatusServiceUnavailable, RefusalOtherBurnInImage, func(r *OpenRequest) { r.ImageDigest = f.digest })
 	refused("no image digest", http.StatusBadRequest, "", func(r *OpenRequest) { r.ImageDigest = "" })
+	refused("no loader digest", http.StatusBadRequest, "", func(r *OpenRequest) { r.LoaderDigest = "" })
+	refused("a loader the endpoint does not hold", http.StatusServiceUnavailable, RefusalOtherLoader, func(r *OpenRequest) { r.LoaderDigest = contractDigest })
 	refused("a duration under a minute", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.DurationSeconds = MinBurnInSeconds - 1 })
 	refused("a duration over thirty minutes", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.DurationSeconds = MaxBurnInSeconds + 1 })
 	refused("no duration", http.StatusBadRequest, "", func(r *OpenRequest) { r.BurnIn.DurationSeconds = 0 })
@@ -960,7 +962,7 @@ func TestInstallRequestsEncodeAsBefore(t *testing.T) {
 	for name := range fields {
 		names = append(names, name)
 	}
-	if len(fields) != 8 || fields["kind"] != nil || fields["imageDigest"] != nil || fields["burnIn"] != nil || fields["config"] == nil || fields["installerDigest"] == nil {
+	if len(fields) != 9 || fields["loaderDigest"] == nil || fields["kind"] != nil || fields["imageDigest"] != nil || fields["burnIn"] != nil || fields["config"] == nil || fields["installerDigest"] == nil {
 		t.Fatalf("an install request encodes the fields %v", names)
 	}
 	explicit := request

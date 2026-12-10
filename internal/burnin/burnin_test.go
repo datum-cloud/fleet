@@ -293,7 +293,7 @@ func newHarness(t *testing.T, durationSeconds int) *harness {
 
 	h.key = httpsboot.WindowKey(operation)
 	now := h.clock.Now()
-	request := httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{bootMAC}, Kind: httpsboot.WindowKindBurnIn, ImageDigest: burnInDigest,
+	request := httpsboot.OpenRequest{Device: "default/server-example", Operation: operation, Fence: 7, MACs: []string{bootMAC}, Kind: httpsboot.WindowKindBurnIn, LoaderDigest: "sha256:" + sum([]byte("loader")), ImageDigest: burnInDigest,
 		FetchExpires: now.Add(httpsboot.InstallFetchWindow), ReportExpires: now.Add(httpsboot.MaxReportWindow),
 		BurnIn: &httpsboot.BurnInConfig{Version: httpsboot.BurnInConfigVersion, Operation: h.key, SystemUUID: testUUID, DurationSeconds: durationSeconds,
 			Report: httpsboot.ReportConfig{URL: httpsboot.ReportURL(netip.MustParseAddr(endpointIP), h.key), Token: strings.Repeat("7", 64)}, TrustPEM: string(rootPEM)}}

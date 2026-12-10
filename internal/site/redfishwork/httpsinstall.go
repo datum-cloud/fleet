@@ -23,11 +23,13 @@ import (
 )
 
 // InstallEndpoint is the central HTTPS boot endpoint as the install worker
-// uses it: the install windows on its evidence port and the digest of the
-// loader it serves.
+// uses it: the install windows on its evidence port and whether it holds a
+// loader. HoldsLoader answers httpsboot.ErrLoaderImage, which is also
+// httpsboot.ErrEndpointUnavailable, when the process that answered does not
+// hold the loader with the digest.
 type InstallEndpoint interface {
 	httpsboot.WindowAPI
-	LoaderDigest(context.Context) (string, error)
+	HoldsLoader(ctx context.Context, digest string) error
 }
 
 // HTTPSInstall is the physical DeviceInstallation worker of a hardware site. It
@@ -40,8 +42,10 @@ type HTTPSInstall struct {
 	// BootURL.WindowURL of the window's boot secret, never with this URL.
 	BootURL httpsboot.BootURL
 	// LoaderDigest and InstallerDigest are the sha256:<hex> digests of the
-	// loader and of the installer's SHA256SUMS the endpoint must serve. They
-	// are the site build's own: an installation's image names neither.
+	// loader and of the installer's SHA256SUMS a window is opened for. They
+	// are the site build's own: an installation's image names neither. The
+	// endpoint must hold both, as its own or as an earlier generation's, so
+	// a site one version behind or ahead of the endpoint still installs.
 	LoaderDigest    string
 	InstallerDigest string
 	// RootPEM is the boot root. The worker enrolls it in Boot.Certificates
@@ -1012,13 +1016,12 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	if err != nil {
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read")
 	}
-	digest, err := k.endpoint().LoaderDigest(ctx)
-	if err != nil {
-		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint is unreachable or failed TLS verification")
-	}
-	if digest != k.LoaderDigest {
+	switch err := k.endpoint().HoldsLoader(ctx, k.LoaderDigest); {
+	case errors.Is(err, httpsboot.ErrLoaderImage):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, "+
 			"and nothing was sent to the server. Create "+k.as().purpose+" again once both run the same build")
+	case err != nil:
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "the boot endpoint is unreachable or failed TLS verification")
 	}
 	var macs []string
 	if plan.bootMAC != "" {
@@ -1255,12 +1258,15 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}
 		return httpsboot.OpenRequest{RequireDiskBoot: plan.pinnedBootMAC, Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs,
-			InstallerDigest: k.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}
+			LoaderDigest: k.LoaderDigest, InstallerDigest: k.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(custody.ServiceInstallationDeadline), work.Deadline), Config: config}
 	}
 	refused := func(err error) string {
 		switch {
 		case errors.Is(err, httpsboot.ErrInstallerImage):
 			return "the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, " +
+				"and nothing was sent to the server. Create the installation again once both run the same build"
+		case errors.Is(err, httpsboot.ErrLoaderImage):
+			return "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, " +
 				"and nothing was sent to the server. Create the installation again once both run the same build"
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the install window: another window holds the key, the Device or one of its boot MACs, it serves another installer, or it has no room"
@@ -1399,7 +1405,7 @@ var _ InstallEndpoint = patientEndpoint{}
 func (k HTTPSInstall) endpoint() patientEndpoint { return patientEndpoint{k} }
 
 func otherImage(err error) bool {
-	return errors.Is(err, httpsboot.ErrInstallerImage) || errors.Is(err, httpsboot.ErrBurnInImage)
+	return errors.Is(err, httpsboot.ErrInstallerImage) || errors.Is(err, httpsboot.ErrBurnInImage) || errors.Is(err, httpsboot.ErrLoaderImage)
 }
 
 // OpenWindow sends the same open until the endpoint answers it. A process
@@ -1445,12 +1451,11 @@ func (p patientEndpoint) CloseOwnedWindow(ctx context.Context, key string, owner
 	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.CloseOwnedWindow(ctx, key, owner) })
 }
 
-func (p patientEndpoint) LoaderDigest(ctx context.Context) (digest string, err error) {
-	err = p.k.whileUnavailable(ctx, func() (err error) {
-		digest, err = p.k.Endpoint.LoaderDigest(ctx)
-		return err
-	})
-	return digest, err
+// HoldsLoader asks until a process answers that it holds the loader. During
+// a rollout the process that answers may be the older one, which does not
+// hold a newer site's loader; the next try reaches one that does.
+func (p patientEndpoint) HoldsLoader(ctx context.Context, digest string) error {
+	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.HoldsLoader(ctx, digest) })
 }
 
 // whileUnavailable calls the endpoint until it answers something other than

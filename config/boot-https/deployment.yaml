@@ -115,6 +115,11 @@ spec:
               value: /boot/installer
             - name: FLEET_BOOT_BURNIN_DIR
               value: /boot/burnin
+            # -previous-dir: the boot files of the generations before the
+            # image's own, which a published image carries so that a window
+            # opened by the version before a rollout is still served.
+            - name: FLEET_BOOT_PREVIOUS_DIR
+              value: /boot/previous
             # -loader-digest, -installer-digest and -burnin-digest:
             # optional assertions, each sha256:<hex>. The endpoint derives
             # the digests from what it serves and refuses to start when an
