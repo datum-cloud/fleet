@@ -161,16 +161,26 @@ func openAcrossImages(t *testing.T, s *site) {
 
 // stoppingServes tells a replica to stop. Until its shutdown delay has
 // passed it reads as unready, still accepts connections and still answers
-// for a window, as whatever routes to it may still send it requests.
+// for a window, as whatever routes to it may still send it requests. A
+// download that is in flight when the delay ends is sent to its end.
+//
+// The test follows the order of what happens: the replica says it is
+// stopping, then serves, then stops accepting, then ends the download, then
+// exits. No step has to finish inside a measured time. The requests do have
+// to begin inside the delay, which is the thing under test, so the delay is
+// long, and the only time checked is that the replica kept accepting for at
+// least that long.
 func stoppingServes(t *testing.T, s *site) {
 	ctx := context.Background()
 	namespace := s.namespace(t)
-	const delay = 3 * time.Second
-	r := s.start(t, "stopping", namespace, s.installer, nil, "-shutdown-delay="+delay.String())
+	const delay = 20 * time.Second
+	image, digest, kernel := s.largeImage(t, fmt.Sprintf("large-%d", s.next.Add(1)))
+	r := s.start(t, "stopping", namespace, image, nil, "-shutdown-delay="+delay.String(), "-shutdown-timeout=2m")
 	wait(t, "the replica to be ready", r.ready)
 	const operation = "deviceinstallation.server-example-install-uvwxy.7"
-	key := httpsboot.WindowKey(operation)
-	opened, err := r.worker.OpenWindow(ctx, key, s.request(operation, rolloutMAC))
+	key, request := httpsboot.WindowKey(operation), s.request(operation, rolloutMAC)
+	request.InstallerDigest = digest
+	opened, err := r.worker.OpenWindow(ctx, key, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +189,9 @@ func stoppingServes(t *testing.T, s *site) {
 	r.stopped = true
 	r.cancel()
 	wait(t, "the stopping replica to read as unready", func() bool { return !r.ready() })
+	if !strings.Contains(r.out.String(), `"event":"stopping"`) {
+		t.Fatalf("the replica reads as unready and did not say it is stopping:\n%s", r.out.String())
+	}
 	if !r.live() {
 		t.Fatal("the stopping replica reads as not live, which would have it killed")
 	}
@@ -187,29 +200,87 @@ func stoppingServes(t *testing.T, s *site) {
 		t.Fatalf("the loader's bytes: %q", got)
 	}
 	script := r.settled("the next script from a stopping replica", http.MethodGet, httpsboot.NextPath(rolloutMAC), nil, http.StatusOK)
-	if scriptCapability.FindSubmatch(script) == nil {
+	match := scriptCapability.FindSubmatch(script)
+	if match == nil {
 		t.Fatalf("the next script names no capability: %q", script)
 	}
 	fresh, err := httpsboot.NewEvidenceClient("https://"+r.evidence, netip.MustParseAddr(rolloutAddress), mustRead(t, s.root), s.token, 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	status := retried(t, "the worker's read at a stopping replica", func() (httpsboot.WindowStatus, error) {
-		status, found, err := fresh.Window(ctx, key)
-		if err == nil && !found {
-			err = errors.New("the stopping replica answered that there is no window")
-		}
-		return status, err
+	// The replica records a file as served after it has sent the last byte,
+	// and the script is too long to wait in the connection's buffer for that,
+	// so the server has the script a moment before the window says so. The
+	// worker reads the window until it does, as it does at any replica.
+	var status httpsboot.WindowStatus
+	wait(t, "the window to say a stopping replica served the loader and the script", func() bool {
+		status = retried(t, "the worker's read at a stopping replica", func() (httpsboot.WindowStatus, error) {
+			status, found, err := fresh.Window(ctx, key)
+			if err == nil && !found {
+				err = errors.New("the stopping replica answered that there is no window")
+			}
+			return status, err
+		})
+		return status.Served.Loader && status.Served.Script
 	})
-	if !status.Served.Loader || !status.Served.Script {
-		t.Fatalf("the window a stopping replica served: %+v", status)
+	if status.Served.Vmlinuz {
+		t.Fatalf("the window says the kernel was served before it was asked for: %+v", status)
 	}
+
+	// The kernel's first megabyte arrives and the rest waits, so the download
+	// is in flight when the delay ends.
+	download := &http.Client{Timeout: 2 * time.Minute, Transport: r.server.Transport}
+	response, err := download.Get("https://" + r.boot + httpsboot.WindowPath(string(match[1]), httpsboot.WindowKernel))
+	if err != nil {
+		t.Fatalf("the kernel from a stopping replica: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("the kernel from a stopping replica was answered %d", response.StatusCode)
+	}
+	head := make([]byte, 1<<20)
+	if _, err := io.ReadFull(response.Body, head); err != nil {
+		t.Fatalf("the kernel's first megabyte: %v", err)
+	}
+	// All of that was served by a replica that was stopping and had not yet
+	// stopped accepting.
 	if r.ready() {
 		t.Fatal("the stopping replica turned ready again")
 	}
-	if served := time.Since(told); served >= delay {
-		t.Fatalf("the requests took %s, so they do not show the replica served inside its %s delay", served, delay)
+	select {
+	case err := <-r.done:
+		t.Fatalf("the replica stopped while a download was in flight: %v\n%s", err, r.out.String())
+	default:
 	}
+	if connection, err := net.DialTimeout("tcp", r.boot, time.Second); err != nil {
+		t.Fatalf("the stopping replica accepts no connection inside its delay: %v", err)
+	} else {
+		connection.Close()
+	}
+
+	// The delay ends: the replica accepts nothing more, and still runs for
+	// the download.
+	wait(t, "the stopping replica to accept no more connections", func() bool {
+		connection, err := net.DialTimeout("tcp", r.boot, time.Second)
+		if err != nil {
+			return true
+		}
+		connection.Close()
+		return false
+	})
+	if closed := time.Since(told); closed < delay {
+		t.Fatalf("the replica stopped accepting %s after it was told to stop, before its %s delay", closed, delay)
+	}
+	select {
+	case err := <-r.done:
+		t.Fatalf("the replica stopped before the download in flight ended: %v\n%s", err, r.out.String())
+	default:
+	}
+	rest, err := io.ReadAll(response.Body)
+	if err != nil || !bytes.Equal(append(head, rest...), kernel) {
+		t.Fatalf("the download in flight ended with %d of %d bytes: %v\n%s", len(head)+len(rest), len(kernel), err, r.out.String())
+	}
+
 	select {
 	case err := <-r.done:
 		if err != nil {
@@ -218,15 +289,12 @@ func stoppingServes(t *testing.T, s *site) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the replica did not stop\n%s", r.out.String())
 	}
-	if stopped := time.Since(told); stopped < delay {
-		t.Fatalf("the replica stopped %s after it was told to, before its %s delay", stopped, delay)
-	}
-	if connection, err := net.DialTimeout("tcp", r.boot, time.Second); err == nil {
-		connection.Close()
-		t.Fatal("the stopped replica still listens")
-	}
 	if strings.Contains(r.out.String(), `"event":"requests-cut"`) {
 		t.Fatalf("the replica cut a request:\n%s", r.out.String())
+	}
+	// The replica recorded the download it ended on its way out.
+	if served := s.window(t, namespace, key).Status.Served; !served.Loader || !served.Script || !served.Vmlinuz {
+		t.Fatalf("the window after the replica stopped: %+v", served)
 	}
 }
 
