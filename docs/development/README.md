@@ -844,7 +844,9 @@ link check needs ripgrep and fails without it.
 A pull request also builds every published image without pushing it. Images
 and the Kustomize bundle are published only from `main` and from release tags;
 the [published artifacts](../../config/README.md#published-artifacts) section
-lists their tags.
+lists their tags. A release tag publishes only when its commit is on `main`:
+the publish workflows check this first and fail without publishing anything
+otherwise.
 
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
