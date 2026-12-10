@@ -166,6 +166,9 @@ jobs:
     - run: ./hack/boot-https/test-lint-diag-script.sh
     - run: ./hack/boot-https/test-image-build-guards.sh
     - run: ./hack/boot-https/test-published-digests.sh
+    - run: ./hack/boot-https/test-publish-inputs.sh
+    - run: shellcheck -S warning hack/validate-workflows.sh hack/test-validate-workflows.sh
+    - run: ./hack/test-validate-workflows.sh
     - run: ./hack/boot-https/check-root-fingerprints
   # Builds the whole HTTPS boot image for both platforms, twice and without
   # cache, against a throwaway root whose key is deleted at once, and fails

@@ -6,8 +6,7 @@ name: pnpm policy
 on:
   pull_request:
   push:
-    branches:
-      - main
+    branches: [main]
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
