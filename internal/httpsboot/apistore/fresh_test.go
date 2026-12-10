@@ -229,6 +229,24 @@ func freshTests(t *testing.T, c *cluster) {
 		if window, _ := p.stores[1].windows.inCache(p.key); window.Status.ConfigTaken {
 			t.Fatal("the cache that was held back shows the config taken")
 		}
+
+		// The second process holds the window with its config taken and the
+		// Secret with its config, and has not heard of the first status. Its
+		// cache says the config may be served again, and it is not served
+		// on the cache's word.
+		p = newPair(t, c, Options{})
+		p.open()
+		capability = p.capability()
+		p.want("the config", p.file(0, capability, httpsboot.WindowConfig), http.StatusOK)
+		p.caughtUp()
+		p.freeze(true)
+		p.want("the installer's first status", p.installerStatus(0, capability, "started"), http.StatusNoContent)
+		p.want("the config asked of the other process", p.file(1, capability, httpsboot.WindowConfig), http.StatusGone)
+		window, _ := p.stores[1].windows.inCache(p.key)
+		kept, _ := p.stores[1].secrets.inCache(SecretNamePrefix + p.key)
+		if !window.Status.ConfigTaken || window.Status.Installer != nil || kept.Data[secretConfig] == nil {
+			t.Fatal("the cache that was held back does not show a config that may be served again")
+		}
 	})
 
 	t.Run("the disk boot is confirmed after another process took the installer's last status", func(t *testing.T) {

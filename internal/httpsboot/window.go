@@ -1226,6 +1226,11 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 		// the snapshot the write was made against, or from a read made after
 		// the request arrived, never from one made before, which may be
 		// stale: the answer is then 410, not 404.
+		//
+		// Serving it again writes nothing, so no compare-and-swap shows that
+		// the snapshot was the newest: another process may have taken the
+		// installer's first status since. It is served again only on a read
+		// made after the request arrived.
 		var open, spent, taken, again bool
 		decide := func(w *Window) bool {
 			open = w.BootSHA256 == found.BootSHA256 && w.FetchOpen(now)
@@ -1237,7 +1242,7 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 			}
 			return taken
 		}
-		_, err := i.settle(ctx, arrived, found.Key, decide, func() bool { return !taken && !again })
+		_, err := i.settle(ctx, arrived, found.Key, decide, func() bool { return !taken })
 		if err != nil && !errors.Is(err, ErrStoreNotFound) && ctx.Err() == nil {
 			// The write that takes the config may have landed with its answer
 			// lost. A read made now shows whether it did: a config that is
