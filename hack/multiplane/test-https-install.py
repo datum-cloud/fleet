@@ -104,6 +104,24 @@ for key in SENT_NOTHING:
 check('neg-secure-boot rejects a message that names a change to the server',
       steps.cause_problem('neg-secure-boot', dict(secure, message=secure['message'] + '; the worker powered the server off before failing, and that is not undone')) is not None)
 check('neg-secure-boot rejects another refusal', steps.cause_problem('neg-secure-boot', dict(secure, message='another boot override or HTTP boot URI is pending')) is not None)
+trust = dict(good('neg-firmware-trust'), enrollments=[])
+returned = dict(trust, resets=['On', 'ForceOff'], message=trust['message'] + '; ' + steps.POWER_RETURN)
+check('neg-firmware-trust takes the power-off after an empty fetch window', steps.power_problem('neg-firmware-trust', returned, True) is None)
+check('neg-firmware-trust takes a clause after the worker\'s note',
+      steps.power_problem('neg-firmware-trust', dict(returned, message=returned['message'] + ': the fetch window ended'), True) is None)
+check('the worker\'s power-return note is the one the Go worker writes',
+      '"%s"' % steps.POWER_RETURN in (root / 'internal/site/redfishwork/httpsinstall.go').read_text())
+for name, bad in (('a power-off before the power-on', dict(returned, resets=['ForceOff', 'On', 'ForceOff'])),
+                  ('an enrollment', dict(returned, enrollments=['added:owner-guid'])),
+                  ('no power-off after the power-on', dict(returned, resets=['On'])),
+                  ('a power-off without the worker\'s note', dict(returned, message=trust['message'])),
+                  ('a second power-on', dict(returned, resets=['On', 'ForceOff', 'On']))):
+    check('neg-firmware-trust rejects ' + name, steps.power_problem('neg-firmware-trust', bad, True) is not None)
+uuid = dict(good('neg-wrong-uuid'), enrollments=[], resets=['On'])
+check('neg-wrong-uuid takes one power-on', steps.power_problem('neg-wrong-uuid', uuid, False) is None)
+check('neg-wrong-uuid rejects a power-off after the power-on', steps.power_problem('neg-wrong-uuid', dict(uuid, resets=['On', 'ForceOff']), False) is not None)
+check('neg-wrong-uuid rejects the worker\'s power-return note',
+      steps.power_problem('neg-wrong-uuid', dict(uuid, message=uuid['message'] + '; ' + steps.POWER_RETURN), False) is not None)
 check('window events count opens and what stays open',
       steps.window_events(['x', '{"event":"window-opened","window":"a"}', '{"event":"window-opened","window":"b"}', '{"event":"window-closed","window":"a"}', '{"route":"loader","at":"y"}']) == (2, 1))
 check('window events on a quiet log', steps.window_events(['boot: listening']) == (0, 0))
