@@ -3,6 +3,7 @@ package httpsboot
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -211,6 +212,9 @@ type InstallOptions struct {
 	BurnIn *Installer
 	// MaxWindows bounds the open windows of both kinds together.
 	MaxWindows int
+	// Store keeps the windows. Without one they are kept in the process's
+	// memory.
+	Store WindowStore
 	// Event receives window lifecycle events, never while a lock is held.
 	// They never carry a capability, a token or a config.
 	Event func(map[string]string)
@@ -235,80 +239,47 @@ func WithInstalls(options InstallOptions) Option {
 		if options.MaxWindows < 1 || options.MaxWindows > MaxWindowsLimit {
 			return fmt.Errorf("httpsboot: max windows is 1 to %d", MaxWindowsLimit)
 		}
+		if options.Store == nil {
+			options.Store = NewMemoryWindowStore()
+		}
 		if options.Event == nil {
 			options.Event = func(map[string]string) {}
 		}
-		s.installs = &installs{options: options, root: fingerprint, server: s, windows: map[string]*window{}, byCapability: map[string]*window{}, byBoot: map[string]*window{}}
+		s.installs = &installs{options: options, root: fingerprint, server: s, store: options.Store}
 		return nil
 	}
 }
 
+// installs holds the rules of the window routes: when a window is open, what
+// is final, and who may reach it. It keeps no window itself. Every handler
+// reads snapshots from the store, decides from them, and writes a change back
+// with change, so the rules are the same over any store.
 type installs struct {
 	options InstallOptions
 	root    string
 	server  *Server
+	store   WindowStore
 
-	mu           sync.Mutex
-	windows      map[string]*window
-	byCapability map[string]*window
-	// byBoot holds each window whose boot secret still opens it, under the
-	// secret's SHA-256.
-	byBoot map[string]*window
+	// mu serialises this process's opens with the start of its drain.
+	mu sync.Mutex
 	// draining is set once the endpoint is stopping: it opens no new window.
 	draining bool
 }
 
-type window struct {
-	key       string
-	device    string
-	operation string
-	fence     int64
-	// source is the one address the window serves and takes reports from.
-	// It is unset until the first GET of the window's loader URL, which
-	// carries the boot secret, pins it. Nothing else sets it.
-	source        netip.Addr
-	macs          []string
-	fetchExpires  time.Time
-	reportExpires time.Time
-	request       [sha256.Size]byte
-	tokenSHA256   string
-	opened        time.Time
-
-	// boot is the boot secret, dropped when the window's fetch ends.
-	// bootSHA256 outlives it so the worker can still read it.
-	boot       string
-	bootSHA256 string
-
-	capability     string
-	capabilityHash string
-	config         []byte
-	configTaken    bool
-
-	closed      bool
-	closedAt    time.Time
-	reportPhase string
-	served      Served
-	installer   InstallerStatus
-	report      *ReceivedReport
-	duplicates  int
-	rejected    int
-
-	// kind is WindowKindInstall or WindowKindBurnIn, and image the boot
-	// image the window serves. burnIn is set for a burn-in window only.
-	kind   string
-	image  *Installer
-	burnIn *BurnInStatus
-}
-
-func (w *window) initrdFile() string {
-	if w.kind == WindowKindBurnIn {
+func initrdFile(kind string) string {
+	if kind == WindowKindBurnIn {
 		return WindowBurnInInitrd
 	}
 	return WindowInitrd
 }
 
-func (w *window) reported() bool {
-	return w.report != nil || (w.burnIn != nil && w.burnIn.Report != nil)
+// image is the boot image a window of the kind serves, nil if the endpoint
+// has none.
+func (i *installs) image(kind string) *Installer {
+	if kind == WindowKindBurnIn {
+		return i.options.BurnIn
+	}
+	return i.options.Installer
 }
 
 func stamp(at time.Time) *time.Time {
@@ -316,13 +287,7 @@ func stamp(at time.Time) *time.Time {
 	return &at
 }
 
-func (w *window) fetchOpen(now time.Time) bool  { return !w.closed && now.Before(w.fetchExpires) }
-func (w *window) reportOpen(now time.Time) bool { return !w.closed && now.Before(w.reportExpires) }
-
-// live windows hold their Device, their MACs and a slot.
-func (w *window) live(now time.Time) bool { return w.reportOpen(now) }
-
-// events collects events under the lock and emits them after it.
+// pendingEvents collects events while a handler decides and emits them after.
 type pendingEvents []map[string]string
 
 func (e *pendingEvents) add(event map[string]string) { *e = append(*e, event) }
@@ -333,62 +298,80 @@ func (i *installs) emit(e *pendingEvents) {
 	}
 }
 
-func (i *installs) status(w *window, now time.Time) WindowStatus {
-	var report *ReceivedReport
-	if w.report != nil {
-		copied := *w.report
-		report = &copied
-	}
-	var source string
-	if w.source.IsValid() {
-		source = w.source.String()
-	}
-	status := WindowStatus{Instance: i.server.instance, Operation: w.operation, Fence: w.fence, BootSecretSHA256: w.bootSHA256, Source: source, FetchOpen: w.fetchOpen(now), ReportOpen: w.reportOpen(now),
-		Closed: w.closed, ReportPhase: w.reportPhase, Served: w.served, Installer: w.installer, Report: report, Duplicates: w.duplicates, Rejected: w.rejected}
-	if w.burnIn != nil {
-		burnIn := *w.burnIn
-		if burnIn.Report != nil {
-			verdict := *burnIn.Report
-			burnIn.Report = &verdict
+// change applies decide to the newest snapshot of a window and writes the
+// result back with a compare-and-swap. decide returns false to write
+// nothing, and must then leave the snapshot as it was. When the write loses
+// to another writer, change reads the window again and decides again, so
+// decide may run several times and must reset whatever it reports. change
+// returns the snapshot decide last saw, as stored if it was written, or
+// ErrStoreNotFound if the window is gone.
+func (i *installs) change(ctx context.Context, key string, decide func(*Window) bool) (Window, error) {
+	for {
+		found, err := i.store.Get(ctx, key)
+		if err != nil {
+			return Window{}, err
 		}
-		status.Kind, status.BurnIn = WindowKindBurnIn, &burnIn
+		if !decide(&found) {
+			return found, nil
+		}
+		stored, err := i.store.Update(ctx, found)
+		if errors.Is(err, ErrStoreConflict) {
+			continue
+		}
+		return stored, err
+	}
+}
+
+// storeFailed answers a request the store could not serve. It says nothing
+// about the window, so the caller must not read it as one that is gone.
+func storeFailed(w http.ResponseWriter) {
+	w.Header().Set("Connection", "close")
+	http.Error(w, "the window store did not answer", http.StatusServiceUnavailable)
+}
+
+// bootStoreFailed is storeFailed for a boot route.
+func bootStoreFailed(w http.ResponseWriter, from netip.Addr) (Delivery, bool) {
+	storeFailed(w)
+	return Delivery{Route: RouteOther, Source: from.String()}, true
+}
+
+func (i *installs) status(w Window, now time.Time) WindowStatus {
+	var source string
+	if w.Source.IsValid() {
+		source = w.Source.String()
+	}
+	status := WindowStatus{Instance: i.server.instance, Operation: w.Operation, Fence: w.Fence, BootSecretSHA256: w.BootSHA256, Source: source, FetchOpen: w.FetchOpen(now), ReportOpen: w.ReportOpen(now),
+		Closed: w.Closed, ReportPhase: w.ReportPhase, Served: w.Served, Installer: w.Installer, Report: w.Report, Duplicates: w.Duplicates, Rejected: w.Rejected}
+	if w.BurnIn != nil {
+		status.Kind, status.BurnIn = WindowKindBurnIn, w.BurnIn
 	}
 	return status
 }
 
-// opened is the answer to an open: the status and the boot secret.
-func (i *installs) opened(w *window, now time.Time) OpenedWindow {
-	return OpenedWindow{WindowStatus: i.status(w, now), BootSecret: w.boot}
-}
-
-// retireBoot drops a window's boot secret, so it opens nothing again.
-func (i *installs) retireBoot(w *window) {
-	if w.boot != "" {
-		delete(i.byBoot, w.bootSHA256)
-		w.boot = ""
-	}
-}
-
-// retire drops a window's boot secret, capability and config.
-func (i *installs) retire(w *window) {
-	i.retireBoot(w)
-	delete(i.byCapability, w.capabilityHash)
-	w.capability, w.capabilityHash, w.config = "", "", nil
-}
-
 // sweep drops the config, which carries the report token, and the boot
 // secret once a window's fetch has ended, and the capability once it no
-// longer holds a slot. The caller holds mu.
-func (i *installs) sweep(now time.Time) {
-	for _, w := range i.windows {
-		if !w.fetchOpen(now) {
-			w.config = nil
-			i.retireBoot(w)
+// longer holds a slot.
+func (i *installs) sweep(ctx context.Context, now time.Time) error {
+	windows, err := i.store.List(ctx, WindowSelector{})
+	if err != nil {
+		return err
+	}
+	for _, w := range windows {
+		var drop SecretParts
+		if !w.FetchOpen(now) {
+			drop |= SecretBoot | SecretConfig
 		}
-		if !w.live(now) && w.capabilityHash != "" {
-			i.retire(w)
+		if !w.Live(now) {
+			drop |= SecretAll
+		}
+		if drop == 0 {
+			continue
+		}
+		if err := i.store.DropSecrets(ctx, w.Key, drop); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 func reply(w http.ResponseWriter, code int, value any) {
@@ -405,6 +388,7 @@ func reply(w http.ResponseWriter, code int, value any) {
 
 // serveEvidence serves the worker's window routes behind the bearer token.
 func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	if path, closing := strings.CutSuffix(r.URL.Path, closeOwnedSuffix); closing && r.Method == http.MethodPost {
 		if key, nested, ok := ParseEvidenceWindowPath(path); ok && !nested {
 			var owner DiskBootConfirmation
@@ -412,7 +396,7 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "invalid window owner", http.StatusBadRequest)
 				return
 			}
-			i.close(w, key, &owner)
+			i.close(ctx, w, key, &owner)
 			return
 		}
 	}
@@ -427,27 +411,33 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		http.NotFound(w, r)
 	case closing && r.Method == http.MethodPost:
-		i.close(w, key, nil)
+		i.close(ctx, w, key, nil)
 	case !closing && r.Method == http.MethodPut:
 		i.open(w, r, key)
 	case !closing && r.Method == http.MethodGet:
 		now := i.server.now()
-		i.mu.Lock()
-		i.sweep(now)
-		found := i.windows[key]
-		var status WindowStatus
-		if found != nil {
-			status = i.status(found, now)
-		}
-		i.mu.Unlock()
-		if found == nil {
-			http.NotFound(w, r)
+		if err := i.sweep(ctx, now); err != nil {
+			storeFailed(w)
 			return
 		}
-		reply(w, http.StatusOK, status)
+		found, err := i.store.Get(ctx, key)
+		switch {
+		case errors.Is(err, ErrStoreNotFound):
+			http.NotFound(w, r)
+		case err != nil:
+			storeFailed(w)
+		default:
+			reply(w, http.StatusOK, i.status(found, now))
+		}
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// owns reports whether a confirmation names this endpoint instance and the
+// window.
+func (i *installs) owns(confirm DiskBootConfirmation, w Window) bool {
+	return confirm.Instance == i.server.instance && confirm.Operation == w.Operation && confirm.Fence == w.Fence && confirm.BootSecretSHA256 == w.BootSHA256
 }
 
 func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, key string) {
@@ -456,15 +446,24 @@ func (i *installs) confirmDiskBoot(w http.ResponseWriter, r *http.Request, key s
 		http.Error(w, "invalid disk boot confirmation", http.StatusBadRequest)
 		return
 	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	found := i.windows[key]
-	if found == nil || !found.reportOpen(i.server.now()) || found.reportPhase == "" || found.installer.State != InstallerWritten || confirm.Instance != i.server.instance || confirm.Operation != found.operation || confirm.Fence != found.fence || confirm.BootSecretSHA256 != found.bootSHA256 {
+	now := i.server.now()
+	var confirmed bool
+	_, err := i.change(r.Context(), key, func(found *Window) bool {
+		confirmed = found.ReportOpen(now) && found.ReportPhase != "" && found.Installer.State == InstallerWritten && i.owns(confirm, *found)
+		if !confirmed || found.ReportPhase == ReportPhaseDiskBoot {
+			return false
+		}
+		found.ReportPhase = ReportPhaseDiskBoot
+		return true
+	})
+	switch {
+	case err != nil && !errors.Is(err, ErrStoreNotFound):
+		storeFailed(w)
+	case err != nil || !confirmed:
 		http.Error(w, "disk boot confirmation does not match a live written window", http.StatusConflict)
-		return
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
-	found.reportPhase = ReportPhaseDiskBoot
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // lifetime refuses expiries outside what one staff installation needs, so
@@ -547,122 +546,156 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, key string) {
 	}
 	digest := sha256.Sum256(canonical)
 	now := i.server.now()
+	ctx := r.Context()
+
+	opening := Window{Key: key, Device: request.Device, Operation: request.Operation, Fence: request.Fence, Kind: kind, MACs: slices.Clone(request.MACs),
+		FetchExpires: request.FetchExpires, ReportExpires: request.ReportExpires, Request: digest, Opened: now,
+		BootSHA256: SecretSHA256(boot), CapabilitySHA256: SecretSHA256(capability), TokenSHA256: SecretSHA256(request.reportToken())}
+	if kind == WindowKindBurnIn {
+		opening.BurnIn = &BurnInStatus{}
+	}
+	if request.RequireDiskBoot {
+		opening.ReportPhase = ReportPhasePending
+	}
 
 	var emitted pendingEvents
 	defer i.emit(&emitted)
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.sweep(now)
-	if existing := i.windows[key]; existing != nil {
-		if existing.live(now) && subtle.ConstantTimeCompare(existing.request[:], digest[:]) == 1 {
-			reply(w, http.StatusOK, i.opened(existing, now))
+	if err := i.sweep(ctx, now); err != nil {
+		storeFailed(w)
+		return
+	}
+	for {
+		existing, err := i.store.Get(ctx, key)
+		if err == nil {
+			if !existing.Live(now) || subtle.ConstantTimeCompare(existing.Request[:], digest[:]) != 1 {
+				http.Error(w, "the window key is taken", http.StatusConflict)
+				return
+			}
+			kept, err := i.store.Secrets(ctx, key)
+			if errors.Is(err, ErrStoreNotFound) {
+				continue
+			}
+			if err != nil {
+				storeFailed(w)
+				return
+			}
+			reply(w, http.StatusOK, OpenedWindow{WindowStatus: i.status(existing, now), BootSecret: kept.Boot})
 			return
 		}
-		http.Error(w, "the window key is taken", http.StatusConflict)
-		return
-	}
-	// A stopping endpoint opens nothing new: the process that replaces it
-	// would not hold the window. The repeat of a live window's open, above,
-	// is still answered, because that window is served until it ends.
-	if i.draining {
-		w.Header().Set(RefusalHeader, RefusalDraining)
-		http.Error(w, "the endpoint is stopping and opens no new window", http.StatusServiceUnavailable)
-		return
-	}
-	if err := lifetime(request, now); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	live := 0
-	for _, other := range i.windows {
-		if !other.live(now) {
-			continue
+		if !errors.Is(err, ErrStoreNotFound) {
+			storeFailed(w)
+			return
 		}
-		live++
-		if other.device == request.Device || slices.ContainsFunc(request.MACs, func(mac string) bool { return slices.Contains(other.macs, mac) }) {
+		// A stopping endpoint opens nothing new: the process that replaces it
+		// would not hold the window. The repeat of a live window's open, above,
+		// is still answered, because that window is served until it ends.
+		if i.draining {
+			w.Header().Set(RefusalHeader, RefusalDraining)
+			http.Error(w, "the endpoint is stopping and opens no new window", http.StatusServiceUnavailable)
+			return
+		}
+		if err := lifetime(request, now); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		opened, err := i.store.Create(ctx, opening, WindowSecrets{Boot: boot, Capability: capability, Config: config}, Admission{Now: now, MaxLive: i.options.MaxWindows})
+		switch {
+		case errors.Is(err, ErrStoreExists):
+			// Another open took the key first: answer from its window.
+			continue
+		case errors.Is(err, ErrStoreHeld):
 			http.Error(w, "another window holds the Device or one of the MACs", http.StatusConflict)
 			return
+		case errors.Is(err, ErrStoreFull):
+			http.Error(w, "the endpoint has no room for another window", http.StatusConflict)
+			return
+		case err != nil:
+			storeFailed(w)
+			return
 		}
-	}
-	if live >= i.options.MaxWindows {
-		http.Error(w, "the endpoint has no room for another window", http.StatusConflict)
+		// The window is open whether or not older ones could be dropped.
+		_ = i.evict(ctx, now)
+		event := map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10),
+			"fetchExpires": request.FetchExpires.UTC().Format(time.RFC3339), "reportExpires": request.ReportExpires.UTC().Format(time.RFC3339)}
+		if kind == WindowKindBurnIn {
+			event["kind"] = kind
+		}
+		emitted.add(event)
+		reply(w, http.StatusOK, OpenedWindow{WindowStatus: i.status(opened, now), BootSecret: boot})
 		return
 	}
-	opened := &window{key: key, device: request.Device, operation: request.Operation, fence: request.Fence, macs: slices.Clone(request.MACs),
-		fetchExpires: request.FetchExpires, reportExpires: request.ReportExpires, request: digest, tokenSHA256: SecretSHA256(request.reportToken()), opened: now,
-		boot: boot, bootSHA256: SecretSHA256(boot), capability: capability, capabilityHash: SecretSHA256(capability), config: config, kind: kind, image: image}
-	if kind == WindowKindBurnIn {
-		opened.burnIn = &BurnInStatus{}
-	}
-	i.windows[key] = opened
-	if request.RequireDiskBoot {
-		opened.reportPhase = ReportPhasePending
-	}
-	i.byCapability[opened.capabilityHash] = opened
-	i.byBoot[opened.bootSHA256] = opened
-	i.evict(now)
-	event := map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10),
-		"fetchExpires": request.FetchExpires.UTC().Format(time.RFC3339), "reportExpires": request.ReportExpires.UTC().Format(time.RFC3339)}
-	if kind == WindowKindBurnIn {
-		event["kind"] = kind
-	}
-	emitted.add(event)
-	reply(w, http.StatusOK, i.opened(opened, now))
 }
 
 // evict drops the oldest windows that no longer hold a slot once more than
-// retainedWindows of them are kept. The caller holds mu.
-func (i *installs) evict(now time.Time) {
-	var ended []*window
-	for _, w := range i.windows {
-		if !w.live(now) {
-			ended = append(ended, w)
+// retainedWindows of them are kept.
+func (i *installs) evict(ctx context.Context, now time.Time) error {
+	windows, err := i.store.List(ctx, WindowSelector{})
+	if err != nil {
+		return err
+	}
+	ended := slices.DeleteFunc(windows, func(w Window) bool { return w.Live(now) })
+	if len(ended) <= retainedWindows {
+		return nil
+	}
+	slices.SortFunc(ended, func(a, b Window) int { return a.Opened.Compare(b.Opened) })
+	for _, w := range ended[:len(ended)-retainedWindows] {
+		if err := i.store.Delete(ctx, w.Key); err != nil {
+			return err
 		}
 	}
-	if len(ended) <= retainedWindows {
-		return
-	}
-	slices.SortFunc(ended, func(a, b *window) int { return a.opened.Compare(b.opened) })
-	for _, w := range ended[:len(ended)-retainedWindows] {
-		i.retire(w)
-		delete(i.windows, w.key)
-	}
+	return nil
 }
 
-func (i *installs) close(w http.ResponseWriter, key string, owner *DiskBootConfirmation) {
-	var emitted pendingEvents
-	i.mu.Lock()
-	found := i.windows[key]
-	if (owner == nil && found != nil && found.reportPhase != "") || (owner != nil && (found == nil || owner.Instance != i.server.instance || owner.Operation != found.operation || owner.Fence != found.fence || owner.BootSecretSHA256 != found.bootSHA256)) {
-		i.mu.Unlock()
+func (i *installs) close(ctx context.Context, w http.ResponseWriter, key string, owner *DiskBootConfirmation) {
+	var mismatch, closed bool
+	found, err := i.change(ctx, key, func(found *Window) bool {
+		mismatch = (owner == nil && found.ReportPhase != "") || (owner != nil && !i.owns(*owner, *found))
+		closed = !mismatch && !found.Closed
+		if closed {
+			found.Closed, found.ClosedAt = true, i.server.now()
+		}
+		return closed
+	})
+	switch {
+	case errors.Is(err, ErrStoreNotFound):
+		// A window that is gone has no owner to match, and nothing to close.
+		mismatch, closed = owner != nil, false
+	case err != nil:
+		storeFailed(w)
+		return
+	}
+	if mismatch {
 		http.Error(w, "window ownership mismatch", http.StatusConflict)
 		return
 	}
-	if found != nil && !found.closed {
-		found.closed, found.closedAt = true, i.server.now()
-		i.retire(found)
-		emitted.add(map[string]string{"event": "window-closed", "window": key, "device": found.device})
+	if closed {
+		if err := i.store.DropSecrets(ctx, key, SecretAll); err != nil {
+			storeFailed(w)
+			return
+		}
+		i.options.Event(map[string]string{"event": "window-closed", "window": key, "device": found.Device})
 	}
-	i.mu.Unlock()
-	i.emit(&emitted)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // serveBoot answers the install routes on the boot port. It writes nothing and returns false when no window
 // answers, so the caller answers 404 exactly as it does for an unknown path.
 func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.Addr) (Delivery, bool) {
+	ctx := r.Context()
 	if secret, ok := ParseBootSecretPath(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		return i.loader(w, from, secret, r.Method == http.MethodHead)
+		return i.loader(ctx, w, from, secret, r.Method == http.MethodHead)
 	}
 	if mac, ok := ParseNextPath(r.URL.Path); ok && r.Method == http.MethodGet {
-		return i.next(w, from, mac)
+		return i.next(ctx, w, from, mac)
 	}
 	if capability, file, ok := ParseWindowPath(r.URL.Path); ok {
 		switch {
 		case file == WindowStatusFile && r.Method == http.MethodPost:
 			return i.installerStatus(w, r, from, capability)
 		case file != WindowStatusFile && r.Method == http.MethodGet:
-			return i.file(w, from, capability, file)
+			return i.file(ctx, w, from, capability, file)
 		}
 		return Delivery{}, false
 	}
@@ -672,32 +705,83 @@ func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.
 	return Delivery{}, false
 }
 
+// one returns the single window a selector matches, and false if none does.
+func (i *installs) one(ctx context.Context, selector WindowSelector) (Window, bool, error) {
+	windows, err := i.store.List(ctx, selector)
+	if err != nil || len(windows) != 1 {
+		return Window{}, false, err
+	}
+	return windows[0], true, nil
+}
+
+// delivered records that a file of the window found was written out
+// completely. The request is already answered, so a record that cannot be
+// written leaves the file unrecorded, which claims nothing.
+func (i *installs) delivered(ctx context.Context, found Window, mark func(*Served)) {
+	i.change(context.WithoutCancel(ctx), found.Key, func(w *Window) bool {
+		before := w.Served
+		if w.BootSHA256 == found.BootSHA256 {
+			mark(&w.Served)
+		}
+		return w.Served != before
+	})
+}
+
 // loader serves the loader from a window's boot secret URL, the URL the
 // worker armed the server's BMC with. A GET is the only request that pins a
-// window: it binds an unpinned window whose fetch is open to from, under mu,
-// so of two sources presenting the same secret at once exactly one is pinned
-// and the other is answered as an unknown path. A window already pinned to
-// from is served again, for firmware that retries. A HEAD, which firmware
-// may send for the size first, is answered for the same sources and pins
-// nothing. An unknown secret and a window pinned to another source return
-// false with nothing written; so does a window that closed or whose fetch
-// ended, because close and sweep retire its secret.
-func (i *installs) loader(w http.ResponseWriter, from netip.Addr, secret string, head bool) (Delivery, bool) {
+// window: it binds an unpinned window whose fetch is open to from with a
+// compare-and-swap, so of two sources presenting the same secret at once
+// exactly one is pinned and the other is answered as an unknown path. A
+// window already pinned to from is served again, for firmware that retries.
+// A HEAD, which firmware may send for the size first, is answered for the
+// same sources and pins nothing. An unknown secret and a window pinned to
+// another source return false with nothing written; so does a window that
+// closed or whose fetch ended, whose secret close and sweep also drop.
+func (i *installs) loader(ctx context.Context, w http.ResponseWriter, from netip.Addr, secret string, head bool) (Delivery, bool) {
 	now := i.server.now()
-	var emitted pendingEvents
-	i.mu.Lock()
-	i.sweep(now)
-	found := i.byBoot[SecretSHA256(secret)]
-	if found == nil || subtle.ConstantTimeCompare([]byte(found.boot), []byte(secret)) != 1 || (found.source.IsValid() && found.source != from) {
-		i.mu.Unlock()
+	if err := i.sweep(ctx, now); err != nil {
+		return bootStoreFailed(w, from)
+	}
+	hash := SecretSHA256(secret)
+	found, ok, err := i.one(ctx, WindowSelector{BootSHA256: hash})
+	if err != nil {
+		return bootStoreFailed(w, from)
+	}
+	if !ok {
 		return Delivery{}, false
 	}
-	if !head && !found.source.IsValid() {
-		found.source = from
-		emitted.add(map[string]string{"event": "window-pinned", "window": found.key, "device": found.device, "source": from.String()})
+	kept, err := i.store.Secrets(ctx, found.Key)
+	if err != nil && !errors.Is(err, ErrStoreNotFound) {
+		return bootStoreFailed(w, from)
 	}
-	i.mu.Unlock()
-	i.emit(&emitted)
+	// opens reports whether the secret still opens the window for from.
+	opens := func(w *Window) bool {
+		return w.BootSHA256 == hash && w.FetchOpen(now) && (!w.Source.IsValid() || w.Source == from)
+	}
+	if err != nil || subtle.ConstantTimeCompare([]byte(kept.Boot), []byte(secret)) != 1 || !opens(&found) {
+		return Delivery{}, false
+	}
+	if !head && !found.Source.IsValid() {
+		var pinned bool
+		found, err = i.change(ctx, found.Key, func(w *Window) bool {
+			pinned = opens(w) && !w.Source.IsValid()
+			if pinned {
+				w.Source = from
+			}
+			return pinned
+		})
+		switch {
+		case errors.Is(err, ErrStoreNotFound):
+			return Delivery{}, false
+		case err != nil:
+			return bootStoreFailed(w, from)
+		case !opens(&found):
+			// Another source was pinned first, or the window ended.
+			return Delivery{}, false
+		case pinned:
+			i.options.Event(map[string]string{"event": "window-pinned", "window": found.Key, "device": found.Device, "source": from.String()})
+		}
+	}
 	loader := i.server.loader
 	w.Header().Set("Content-Type", "application/efi")
 	w.Header().Set("Content-Length", strconv.Itoa(len(loader)))
@@ -708,109 +792,136 @@ func (i *installs) loader(w http.ResponseWriter, from netip.Addr, secret string,
 	n, err := w.Write(loader)
 	complete := err == nil && n == len(loader)
 	if complete {
-		i.mu.Lock()
-		found.served.Loader = true
-		i.mu.Unlock()
+		i.delivered(ctx, found, func(served *Served) { served.Loader = true })
 	}
 	return Delivery{Route: RouteWindowLoader, Source: from.String(), Bytes: int64(n), Complete: complete}, true
 }
-
-// pinnedTo reports whether a window is pinned to from. An unpinned window is
-// pinned to nobody. The caller holds mu.
-func (w *window) pinnedTo(from netip.Addr) bool { return w.source.IsValid() && w.source == from }
 
 // next answers the loader's chain request with the window's script. It
 // never pins: it matches only a window already pinned to from whose MACs
 // hold mac, so a caller that only knows or guesses a MAC learns nothing and
 // changes nothing.
-func (i *installs) next(w http.ResponseWriter, from netip.Addr, mac string) (Delivery, bool) {
+func (i *installs) next(ctx context.Context, w http.ResponseWriter, from netip.Addr, mac string) (Delivery, bool) {
 	now := i.server.now()
-	i.mu.Lock()
-	i.sweep(now)
-	var found *window
-	for _, candidate := range i.windows {
-		if candidate.fetchOpen(now) && candidate.pinnedTo(from) && slices.Contains(candidate.macs, mac) {
-			found = candidate
-			break
-		}
+	if err := i.sweep(ctx, now); err != nil {
+		return bootStoreFailed(w, from)
 	}
-	if found == nil {
-		i.mu.Unlock()
+	windows, err := i.store.List(ctx, WindowSelector{MAC: mac})
+	if err != nil {
+		return bootStoreFailed(w, from)
+	}
+	at := slices.IndexFunc(windows, func(candidate Window) bool { return candidate.FetchOpen(now) && candidate.PinnedTo(from) })
+	if at < 0 {
 		return Delivery{}, false
 	}
-	script := NextScript(i.options.BootAddress, found.capability, mac)
-	if found.kind == WindowKindBurnIn {
-		script = BurnInNextScript(i.options.BootAddress, found.capability, mac)
+	found := windows[at]
+	kept, err := i.store.Secrets(ctx, found.Key)
+	switch {
+	case err != nil && !errors.Is(err, ErrStoreNotFound):
+		return bootStoreFailed(w, from)
+	case err != nil || kept.Capability == "":
+		return Delivery{}, false
 	}
-	i.mu.Unlock()
+	script := NextScript(i.options.BootAddress, kept.Capability, mac)
+	if found.Kind == WindowKindBurnIn {
+		script = BurnInNextScript(i.options.BootAddress, kept.Capability, mac)
+	}
 	w.Header().Set("Content-Type", "text/plain")
 	w.Header().Set("Content-Length", strconv.Itoa(len(script)))
 	n, err := w.Write(script)
 	complete := err == nil && n == len(script)
 	if complete {
-		i.mu.Lock()
-		found.served.Script = true
-		i.mu.Unlock()
+		i.delivered(ctx, found, func(served *Served) { served.Script = true })
 	}
 	return Delivery{Route: RouteNext, Source: from.String(), MAC: mac, Bytes: int64(n), Complete: complete}, true
 }
 
 // byCapabilityFrom returns the window a capability opens for the source the
-// window is pinned to. It never pins. The caller holds mu.
-func (i *installs) byCapabilityFrom(capability string, from netip.Addr) *window {
-	found := i.byCapability[SecretSHA256(capability)]
-	if found == nil || subtle.ConstantTimeCompare([]byte(found.capability), []byte(capability)) != 1 || !found.pinnedTo(from) {
-		return nil
+// window is pinned to, and the plaintext it still keeps. It never pins.
+func (i *installs) byCapabilityFrom(ctx context.Context, capability string, from netip.Addr) (Window, WindowSecrets, bool, error) {
+	found, ok, err := i.one(ctx, WindowSelector{CapabilitySHA256: SecretSHA256(capability)})
+	if err != nil || !ok {
+		return Window{}, WindowSecrets{}, false, err
 	}
-	return found
+	kept, err := i.store.Secrets(ctx, found.Key)
+	switch {
+	case errors.Is(err, ErrStoreNotFound):
+		return Window{}, WindowSecrets{}, false, nil
+	case err != nil:
+		return Window{}, WindowSecrets{}, false, err
+	case subtle.ConstantTimeCompare([]byte(kept.Capability), []byte(capability)) != 1 || !found.PinnedTo(from):
+		return Window{}, WindowSecrets{}, false, nil
+	}
+	return found, kept, true, nil
 }
 
 // file serves a window file. served.config means the config was written to
 // the socket, not that the installer received it: a transfer that fails
 // partway still uses the config up, the installer then has no status URL,
 // and the worker fails the install when the fetch window ends.
-func (i *installs) file(w http.ResponseWriter, from netip.Addr, capability, file string) (Delivery, bool) {
+func (i *installs) file(ctx context.Context, w http.ResponseWriter, from netip.Addr, capability, file string) (Delivery, bool) {
 	now := i.server.now()
-	var emitted pendingEvents
-	i.mu.Lock()
-	i.sweep(now)
-	found := i.byCapabilityFrom(capability, from)
-	if found == nil || !found.fetchOpen(now) {
-		i.mu.Unlock()
+	if err := i.sweep(ctx, now); err != nil {
+		return bootStoreFailed(w, from)
+	}
+	found, kept, ok, err := i.byCapabilityFrom(ctx, capability, from)
+	if err != nil {
+		return bootStoreFailed(w, from)
+	}
+	image := i.image(found.Kind)
+	if !ok || !found.FetchOpen(now) || image == nil {
 		return Delivery{}, false
 	}
 	var config []byte
 	var installer *InstallerFile
 	var route, contentType string
 	routes := [3]string{RouteInstallKernel, RouteInstallInitrd, RouteInstallConfig}
-	if found.kind == WindowKindBurnIn {
+	if found.Kind == WindowKindBurnIn {
 		routes = [3]string{RouteBurnInKernel, RouteBurnInInitrd, RouteBurnInConfig}
 	}
-	initrd := found.initrdFile()
+	initrd := initrdFile(found.Kind)
 	switch file {
 	default:
-		i.mu.Unlock()
 		return Delivery{}, false
 	case WindowKernel:
-		installer, route, contentType = found.image.Kernel, routes[0], "application/octet-stream"
+		installer, route, contentType = image.Kernel, routes[0], "application/octet-stream"
 	case initrd:
-		installer, route, contentType = found.image.Initrd, routes[1], "application/octet-stream"
+		installer, route, contentType = image.Initrd, routes[1], "application/octet-stream"
 	case WindowConfig:
 		route, contentType = routes[2], "application/json"
-		if found.configTaken {
-			i.mu.Unlock()
+		if !found.ConfigTaken && len(kept.Config) == 0 {
+			// Another request's later clock already dropped the config.
+			return Delivery{}, false
+		}
+		// The config is single use: the compare-and-swap that marks it taken
+		// has one winner, and only the winner serves it.
+		var open, taken bool
+		_, err := i.change(ctx, found.Key, func(w *Window) bool {
+			open = w.BootSHA256 == found.BootSHA256 && w.FetchOpen(now)
+			taken = open && !w.ConfigTaken
+			if taken {
+				w.ConfigTaken = true
+			}
+			return taken
+		})
+		switch {
+		case errors.Is(err, ErrStoreNotFound) || (err == nil && !open):
+			return Delivery{}, false
+		case err != nil:
+			return bootStoreFailed(w, from)
+		case !taken:
 			w.Header().Set("Connection", "close")
 			w.WriteHeader(http.StatusGone)
 			return Delivery{Route: route, Source: from.String()}, true
 		}
-		config, found.config, found.configTaken = found.config, nil, true
-		emitted.add(map[string]string{"event": "config-served", "window": found.key})
+		config = kept.Config
+		// The window is marked, so the config is spent even if this fails;
+		// sweep drops it at the latest when the fetch ends.
+		_ = i.store.DropSecrets(ctx, found.Key, SecretConfig)
+		i.options.Event(map[string]string{"event": "config-served", "window": found.Key})
 	}
-	i.mu.Unlock()
-	i.emit(&emitted)
 
 	var n int64
-	var err error
 	var size int64
 	if installer != nil {
 		body, readErr := installer.reader()
@@ -837,21 +948,29 @@ func (i *installs) file(w http.ResponseWriter, from netip.Addr, capability, file
 	}
 	complete := err == nil && n == size
 	if complete {
-		i.mu.Lock()
-		switch file {
-		case WindowKernel:
-			found.served.Vmlinuz = true
-		case initrd:
-			found.served.Initrd = true
-		case WindowConfig:
-			found.served.Config = true
-		}
-		i.mu.Unlock()
+		i.delivered(ctx, found, func(served *Served) {
+			switch file {
+			case WindowKernel:
+				served.Vmlinuz = true
+			case initrd:
+				served.Initrd = true
+			case WindowConfig:
+				served.Config = true
+			}
+		})
 	}
 	return Delivery{Route: route, Source: from.String(), Bytes: n, Complete: complete}, true
 }
 
 func terminal(state string) bool { return state == InstallerWritten || state == InstallerFailed }
+
+// statusAnswer is the answer to one posted status: 204 when it was taken,
+// or a refusal and its message.
+type statusAnswer struct {
+	code    int
+	message string
+	event   map[string]string
+}
 
 // installerStatus takes the installer's state while the report window is
 // open: writing the image can outlast the fetch window, and the capability
@@ -859,45 +978,69 @@ func terminal(state string) bool { return state == InstallerWritten || state == 
 // final: an identical repeat is accepted, any other post is 409, and so is
 // every post once the installed OS has reported.
 func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, from netip.Addr, capability string) (Delivery, bool) {
+	ctx := r.Context()
 	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxInstallerStatusBytes+1))
 	now := i.server.now()
-	var emitted pendingEvents
-	defer i.emit(&emitted)
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	i.sweep(now)
-	found := i.byCapabilityFrom(capability, from)
-	if found == nil || !found.reportOpen(now) {
+	if err := i.sweep(ctx, now); err != nil {
+		return bootStoreFailed(w, from)
+	}
+	found, _, ok, err := i.byCapabilityFrom(ctx, capability, from)
+	if err != nil {
+		return bootStoreFailed(w, from)
+	}
+	if !ok || !found.ReportOpen(now) {
 		return Delivery{}, false
 	}
-	if found.kind == WindowKindBurnIn {
-		status, decodeErr := DecodeBurnInStatus(bytes.NewReader(body))
-		return i.burnInStatus(w, found, from, status, errors.Join(readErr, decodeErr), now, &emitted), true
+	route, decide := RouteInstallStatus, decideInstallerStatus
+	if found.Kind == WindowKindBurnIn {
+		route, decide = RouteBurnInStatus, decideBurnInStatus
 	}
+	var open bool
+	var answer statusAnswer
+	_, err = i.change(ctx, found.Key, func(w *Window) bool {
+		var write bool
+		if open = w.BootSHA256 == found.BootSHA256 && w.ReportOpen(now); open {
+			answer, write = decide(w, body, readErr, now)
+		}
+		return write
+	})
+	switch {
+	case errors.Is(err, ErrStoreNotFound) || (err == nil && !open):
+		return Delivery{}, false
+	case err != nil:
+		return bootStoreFailed(w, from)
+	}
+	if answer.event != nil {
+		i.options.Event(answer.event)
+	}
+	if answer.code != http.StatusNoContent {
+		http.Error(w, answer.message, answer.code)
+		return Delivery{Route: route, Source: from.String()}, true
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return Delivery{Route: route, Source: from.String(), Complete: true}, true
+}
+
+// decideInstallerStatus answers an installer's status against a window and
+// records it in the window when it reports true.
+func decideInstallerStatus(found *Window, body []byte, readErr error, _ time.Time) (statusAnswer, bool) {
 	status, decodeErr := DecodeInstallerStatus(bytes.NewReader(body))
-	refused := Delivery{Route: RouteInstallStatus, Source: from.String()}
 	switch {
 	case readErr != nil || decodeErr != nil:
-		http.Error(w, "the status does not validate", http.StatusBadRequest)
-		return refused, true
-	case found.report != nil:
-		http.Error(w, "the installed OS has already reported", http.StatusConflict)
-		return refused, true
-	case terminal(found.installer.State) && status == found.installer:
-		w.WriteHeader(http.StatusNoContent)
-		return Delivery{Route: RouteInstallStatus, Source: from.String(), Complete: true}, true
-	case terminal(found.installer.State):
-		http.Error(w, "the installer's state is final", http.StatusConflict)
-		return refused, true
+		return statusAnswer{code: http.StatusBadRequest, message: "the status does not validate"}, false
+	case found.Report != nil:
+		return statusAnswer{code: http.StatusConflict, message: "the installed OS has already reported"}, false
+	case terminal(found.Installer.State) && status == found.Installer:
+		return statusAnswer{code: http.StatusNoContent}, false
+	case terminal(found.Installer.State):
+		return statusAnswer{code: http.StatusConflict, message: "the installer's state is final"}, false
 	}
-	found.installer = status
-	event := map[string]string{"event": "installer-status", "window": found.key, "state": status.State}
+	found.Installer = status
+	event := map[string]string{"event": "installer-status", "window": found.Key, "state": status.State}
 	if status.Code != "" {
 		event["code"] = status.Code
 	}
-	emitted.add(event)
-	w.WriteHeader(http.StatusNoContent)
-	return Delivery{Route: RouteInstallStatus, Source: from.String(), Complete: true}, true
+	return statusAnswer{code: http.StatusNoContent, event: event}, true
 }
 
 // sameInstall reports whether a report describes the accepted install.
@@ -918,115 +1061,123 @@ func sameInstall(report InstallReport, accepted ReceivedReport) bool {
 // are counted and emitted up to MaxRejectedReports; later ones get the same
 // answer and are not counted.
 func (i *installs) report(w http.ResponseWriter, r *http.Request, from netip.Addr, key string) (Delivery, bool) {
-	i.mu.Lock()
-	atStart := i.windows[key]
-	eligible := atStart != nil && atStart.reportPhase != ReportPhasePending
-	i.mu.Unlock()
+	ctx := r.Context()
+	atStart, err := i.store.Get(ctx, key)
+	if err != nil && !errors.Is(err, ErrStoreNotFound) {
+		return bootStoreFailed(w, from)
+	}
+	eligible := err == nil && atStart.ReportPhase != ReportPhasePending
 	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, max(MaxInstallReportBytes, MaxBurnInReportBytes)+1))
 	now := i.server.now()
-	var emitted pendingEvents
-	defer i.emit(&emitted)
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	i.sweep(now)
-	found := i.windows[key]
-	if found == nil || !found.pinnedTo(from) {
-		return Delivery{}, false
+	if err := i.sweep(ctx, now); err != nil {
+		return bootStoreFailed(w, from)
 	}
-	// token is the report's token, repeats whether it says what the accepted
-	// report said, and accept records it as the accepted one.
-	var token string
-	var repeats bool
-	var accept func()
-	route, name := RouteReport, "install-report"
-	if found.kind == WindowKindBurnIn {
-		route, name = RouteBurnInReport, "burnin-report"
-		report, err := DecodeBurnInReport(bytes.NewReader(body))
-		readErr = errors.Join(readErr, err)
-		token, repeats = report.Token, found.burnIn.Report != nil && report.Verdict() == *found.burnIn.Report
-		accept = func() {
-			verdict := report.Verdict()
-			found.burnIn.Report, found.burnIn.ReportReceivedAt, found.burnIn.From = &verdict, stamp(now), from.String()
+	var pinned, counted bool
+	var route, name, outcome string
+	var code int
+	_, err = i.change(ctx, key, func(found *Window) bool {
+		if pinned = found.PinnedTo(from); !pinned {
+			return false
 		}
-	} else {
-		report, err := DecodeInstallReport(bytes.NewReader(body))
-		readErr = errors.Join(readErr, err)
-		token, repeats = report.Token, found.report != nil && sameInstall(report, *found.report)
-		accept = func() {
-			received := report.Received(from, now)
-			found.report = &received
+		// token is the report's token, repeats whether it says what the accepted
+		// report said, and accept records it as the accepted one.
+		var token string
+		var repeats bool
+		var accept func()
+		invalid := readErr
+		route, name = RouteReport, "install-report"
+		if found.Kind == WindowKindBurnIn {
+			route, name = RouteBurnInReport, "burnin-report"
+			report, err := DecodeBurnInReport(bytes.NewReader(body))
+			invalid = errors.Join(invalid, err)
+			token, repeats = report.Token, found.BurnIn.Report != nil && report.Verdict() == *found.BurnIn.Report
+			accept = func() {
+				verdict := report.Verdict()
+				found.BurnIn.Report, found.BurnIn.ReportReceivedAt, found.BurnIn.From = &verdict, stamp(now), from.String()
+			}
+		} else {
+			report, err := DecodeInstallReport(bytes.NewReader(body))
+			invalid = errors.Join(invalid, err)
+			token, repeats = report.Token, found.Report != nil && sameInstall(report, *found.Report)
+			accept = func() {
+				received := report.Received(from, now)
+				found.Report = &received
+			}
 		}
-	}
-	outcome, code, counted := ReportAccepted, http.StatusOK, true
-	reject := func() {
-		if counted = found.rejected < MaxRejectedReports; counted {
-			found.rejected++
+		outcome, code, counted = ReportAccepted, http.StatusOK, true
+		write := true
+		reject := func() {
+			if counted = found.Rejected < MaxRejectedReports; counted {
+				found.Rejected++
+			}
+			write = counted
 		}
-	}
+		switch {
+		case invalid != nil || subtle.ConstantTimeCompare([]byte(SecretSHA256(token)), []byte(found.TokenSHA256)) != 1:
+			outcome, code = ReportRejectedToken, http.StatusForbidden
+			reject()
+		case !found.ReportOpen(now):
+			outcome, code = ReportRejectedWindow, http.StatusForbidden
+			reject()
+		case found.BootSHA256 != atStart.BootSHA256 || !eligible:
+			outcome, code, counted, write = ReportPhasePending, http.StatusTooEarly, false, false
+		case found.Kind == WindowKindBurnIn && found.BurnIn.State == InstallerFailed:
+			outcome, code = ReportDuplicate, http.StatusConflict
+			found.Duplicates++
+		case repeats:
+			outcome, write = ReportRepeated, false
+		case found.Reported():
+			outcome, code = ReportDuplicate, http.StatusConflict
+			found.Duplicates++
+		default:
+			accept()
+		}
+		return write
+	})
 	switch {
-	case readErr != nil || subtle.ConstantTimeCompare([]byte(SecretSHA256(token)), []byte(found.tokenSHA256)) != 1:
-		outcome, code = ReportRejectedToken, http.StatusForbidden
-		reject()
-	case !found.reportOpen(now):
-		outcome, code = ReportRejectedWindow, http.StatusForbidden
-		reject()
-	case found != atStart || !eligible:
-		outcome, code, counted = ReportPhasePending, http.StatusTooEarly, false
-	case found.kind == WindowKindBurnIn && found.burnIn.State == InstallerFailed:
-		outcome, code = ReportDuplicate, http.StatusConflict
-		found.duplicates++
-	case repeats:
-		outcome = ReportRepeated
-	case found.reported():
-		outcome, code = ReportDuplicate, http.StatusConflict
-		found.duplicates++
-	default:
-		accept()
+	case errors.Is(err, ErrStoreNotFound) || (err == nil && !pinned):
+		return Delivery{}, false
+	case err != nil:
+		return bootStoreFailed(w, from)
 	}
 	if counted {
-		emitted.add(map[string]string{"event": name, "window": key, "outcome": outcome, "source": from.String()})
+		i.options.Event(map[string]string{"event": name, "window": key, "outcome": outcome, "source": from.String()})
 	}
 	reply(w, code, map[string]string{"report": outcome})
 	return Delivery{Route: route, Source: from.String(), Complete: code == http.StatusOK}, true
 }
 
-// burnInStatus takes the burn-in image's state and stamps it with the
-// endpoint's clock. started and running are accepted in that order and
-// running repeats as the heartbeat; failed is final, as an installer's is,
-// and every post after the verdict is 409. The caller holds mu.
-func (i *installs) burnInStatus(w http.ResponseWriter, found *window, from netip.Addr, status InstallerStatus, decodeErr error, now time.Time, emitted *pendingEvents) Delivery {
-	refused := Delivery{Route: RouteBurnInStatus, Source: from.String()}
-	accepted := Delivery{Route: RouteBurnInStatus, Source: from.String(), Complete: true}
-	burnIn := found.burnIn
+// decideBurnInStatus answers a burn-in image's status against a window and
+// records it, stamped with the endpoint's clock, when it reports true.
+// started and running are accepted in that order and running repeats as the
+// heartbeat; failed is final, as an installer's is, and every post after the
+// verdict is 409.
+func decideBurnInStatus(found *Window, body []byte, readErr error, now time.Time) (statusAnswer, bool) {
+	status, decodeErr := DecodeBurnInStatus(bytes.NewReader(body))
+	burnIn := found.BurnIn
 	last := InstallerStatus{State: burnIn.State, Code: burnIn.Code}
 	switch {
-	case decodeErr != nil:
-		http.Error(w, "the status does not validate", http.StatusBadRequest)
-		return refused
+	case readErr != nil || decodeErr != nil:
+		return statusAnswer{code: http.StatusBadRequest, message: "the status does not validate"}, false
 	case burnIn.Report != nil:
-		http.Error(w, "the burn-in has already reported", http.StatusConflict)
-		return refused
+		return statusAnswer{code: http.StatusConflict, message: "the burn-in has already reported"}, false
 	case last.State == InstallerFailed && status == last:
-		w.WriteHeader(http.StatusNoContent)
-		return accepted
+		return statusAnswer{code: http.StatusNoContent}, false
 	case last.State == InstallerFailed:
-		http.Error(w, "the burn-in's state is final", http.StatusConflict)
-		return refused
+		return statusAnswer{code: http.StatusConflict, message: "the burn-in's state is final"}, false
 	case last.State == BurnInRunning && status.State == InstallerStarted:
-		http.Error(w, "the burn-in is already running", http.StatusConflict)
-		return refused
+		return statusAnswer{code: http.StatusConflict, message: "the burn-in is already running"}, false
 	}
 	burnIn.State, burnIn.Code, burnIn.LastStatusAt = status.State, status.Code, stamp(now)
 	if status.State == BurnInRunning && burnIn.RunStartedAt == nil {
 		burnIn.RunStartedAt = stamp(now)
 	}
+	answer := statusAnswer{code: http.StatusNoContent}
 	if status != last {
-		event := map[string]string{"event": "burnin-status", "window": found.key, "state": status.State}
+		answer.event = map[string]string{"event": "burnin-status", "window": found.Key, "state": status.State}
 		if status.Code != "" {
-			event["code"] = status.Code
+			answer.event["code"] = status.Code
 		}
-		emitted.add(event)
 	}
-	w.WriteHeader(http.StatusNoContent)
-	return accepted
+	return answer, true
 }
