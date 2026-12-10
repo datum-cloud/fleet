@@ -46,8 +46,11 @@ posts, so the worker verifies it the same way.
 `cmd/fleet-talos-report`, packaged by `build/talos-extension.Dockerfile`
 as the extension service `fleet-first-boot-report`:
 
-1. Finds every partition whose `PARTNAME` is `EFI`, and mounts each in
-   turn, using the first that holds `fleet/report.json`.
+1. Finds every partition named `EFI` in its disk's GPT, and mounts each in
+   turn, using the first that holds `fleet/report.json`. It reads the name
+   from the GPT on `/dev`, because Talos re-adds the partitions it keeps
+   after its first boot deletes the others, and sysfs then lists them with
+   no `PARTNAME`. A disk whose GPT cannot be read falls back to `PARTNAME`.
 2. Looks again every 15 seconds for 30 minutes while no ESP is visible or
    one does not mount, so a disk that enumerates late still reports. No
    ESP by then is a clean exit. An ESP that never mounts fails the
@@ -119,10 +122,10 @@ that sends `Content-Length`, and name it with its digest in the
 | --- | --- |
 | `readLayout` on Image Factory `metal-amd64.raw`, Talos v1.14.6, schematic `376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba` | ESP partition 1, BOOT partition 3, read as Talos |
 | Installer unit tests: layout, seed on the ESP, bootstrap refusal, missing loader, disarm | Pass, with `-race` |
-| Reporter unit tests: one report, retries, the 30-minute limit, no ESP, an ESP that appears late or never mounts, two ESPs, no config, a config that does not decode | Pass, with `-race` |
+| Reporter unit tests: one report, retries, the 30-minute limit, no ESP, an ESP that appears late or never mounts, two ESPs, an ESP named only in the GPT, no config, a config that does not decode | Pass, with `-race` |
 | Extension image build | Built by hand with Docker; holds `manifest.yaml`, the service spec and the static binary where Talos reads them. No CI job builds it yet |
-| An install on real hardware | Not run |
-| The extension on a Talos node | Not run |
+| An install on real hardware, srv1.rk01.dfw3, 10 Dec 2026 | The installer wrote the image, and Talos v1.14.6 booted in UEFI mode and joined Omni |
+| The extension on a Talos node, the same install | Talos started it, and it never found the ESP: sysfs listed the ESP with no `PARTNAME`, so no report was sent and the install missed its deadline. Fixed by reading the GPT |
 
 ## Test plan
 

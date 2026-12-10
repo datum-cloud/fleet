@@ -2,9 +2,11 @@ package talosreport
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"hash/crc32"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+	"unicode/utf16"
 
 	"go.datum.net/fleet/internal/httpsboot"
 )
@@ -46,18 +49,20 @@ func (m *fakeMounter) Sync()                { m.synced++ }
 
 func talosSys() fstest.MapFS {
 	return fstest.MapFS{
-		"sys/class/dmi/id/product_uuid":            {Data: []byte(strings.ToUpper(testUUID) + "\n")},
-		"sys/firmware/efi/efivars":                 {Mode: 0o755 | fs.ModeDir},
-		"proc/sys/kernel/random/boot_id":           {Data: []byte(testBootID + "\n")},
-		"sys/class/block/nvme0n1/uevent":           {Data: []byte("MAJOR=259\nMINOR=0\nDEVNAME=nvme0n1\nDEVTYPE=disk\n")},
-		"sys/class/block/nvme0n1/device/serial":    {Data: []byte(testSerial + "        \n")},
-		"sys/class/block/nvme0n1/nvme0n1p1/dev":    {Data: []byte("259:1\n")},
-		"sys/class/block/nvme0n1p1/uevent":         {Data: []byte("MAJOR=259\nMINOR=1\nDEVNAME=nvme0n1p1\nDEVTYPE=partition\nPARTN=1\nPARTNAME=EFI\n")},
-		"sys/class/block/nvme0n1p4/uevent":         {Data: []byte("MAJOR=259\nMINOR=4\nDEVNAME=nvme0n1p4\nDEVTYPE=partition\nPARTN=4\nPARTNAME=META\n")},
-		"sys/class/block/nvme1n1/uevent":           {Data: []byte("MAJOR=259\nMINOR=2\nDEVNAME=nvme1n1\nDEVTYPE=disk\n")},
-		"sys/class/block/nvme1n1/device/serial":    {Data: []byte("OTHER\n")},
-		"sys/class/block/nvme0n1/nvme0n1p4/dev":    {Data: []byte("259:4\n")},
-		"sys/class/block/nvme1n1/queue/rotational": {Data: []byte("0\n")},
+		"sys/class/dmi/id/product_uuid":               {Data: []byte(strings.ToUpper(testUUID) + "\n")},
+		"sys/firmware/efi/efivars":                    {Mode: 0o755 | fs.ModeDir},
+		"proc/sys/kernel/random/boot_id":              {Data: []byte(testBootID + "\n")},
+		"sys/class/block/nvme0n1/uevent":              {Data: []byte("MAJOR=259\nMINOR=0\nDEVNAME=nvme0n1\nDEVTYPE=disk\n")},
+		"sys/class/block/nvme0n1/device/serial":       {Data: []byte(testSerial + "        \n")},
+		"sys/class/block/nvme0n1/nvme0n1p1/dev":       {Data: []byte("259:1\n")},
+		"sys/class/block/nvme0n1/nvme0n1p1/partition": {Data: []byte("1\n")},
+		"sys/class/block/nvme0n1p1/uevent":            {Data: []byte("MAJOR=259\nMINOR=1\nDEVNAME=nvme0n1p1\nDEVTYPE=partition\nPARTN=1\nPARTNAME=EFI\n")},
+		"sys/class/block/nvme0n1p4/uevent":            {Data: []byte("MAJOR=259\nMINOR=4\nDEVNAME=nvme0n1p4\nDEVTYPE=partition\nPARTN=4\nPARTNAME=META\n")},
+		"sys/class/block/nvme1n1/uevent":              {Data: []byte("MAJOR=259\nMINOR=2\nDEVNAME=nvme1n1\nDEVTYPE=disk\n")},
+		"sys/class/block/nvme1n1/device/serial":       {Data: []byte("OTHER\n")},
+		"sys/class/block/nvme0n1/nvme0n1p4/dev":       {Data: []byte("259:4\n")},
+		"sys/class/block/nvme0n1/nvme0n1p4/partition": {Data: []byte("4\n")},
+		"sys/class/block/nvme1n1/queue/rotational":    {Data: []byte("0\n")},
 	}
 }
 
@@ -199,6 +204,56 @@ func TestNoConfigPostsNothing(t *testing.T) {
 	}
 }
 
+func gptImage(t *testing.T, names map[int]string) []byte {
+	t.Helper()
+	const count, entrySize = 128, 128
+	image := make([]byte, 34*gptSector)
+	array := image[2*gptSector : 2*gptSector+count*entrySize]
+	for number, name := range names {
+		e := array[(number-1)*entrySize : number*entrySize]
+		copy(e[0:16], []byte("partition type!!"))
+		for i, u := range utf16.Encode([]rune(name)) {
+			binary.LittleEndian.PutUint16(e[56+2*i:], u)
+		}
+	}
+	header := image[gptSector : gptSector+92]
+	copy(header[0:8], "EFI PART")
+	binary.LittleEndian.PutUint32(header[12:16], 92)
+	binary.LittleEndian.PutUint64(header[72:80], 2)
+	binary.LittleEndian.PutUint32(header[80:84], count)
+	binary.LittleEndian.PutUint32(header[84:88], entrySize)
+	binary.LittleEndian.PutUint32(header[88:92], crc32.ChecksumIEEE(array))
+	binary.LittleEndian.PutUint32(header[16:20], crc32.ChecksumIEEE(header))
+	return image
+}
+
+func TestFindsTheESPByItsGPTNameWhenSysfsOmitsIt(t *testing.T) {
+	sys := talosSys()
+	sys["sys/class/block/nvme0n1p1/uevent"] = &fstest.MapFile{Data: []byte("MAJOR=259\nMINOR=1\nDEVNAME=nvme0n1p1\nDEVTYPE=partition\nPARTN=1\n")}
+	sys["dev/nvme0n1"] = &fstest.MapFile{Data: gptImage(t, map[int]string{1: "EFI", 4: "META"})}
+	e := newEndpoint(t)
+	r, mounter, log := newReporter(t, sys, e)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("run: %v\n%s", err, log)
+	}
+	if len(e.reports) != 1 || len(mounter.mounted) != 1 || mounter.mounted[0] != "/dev/nvme0n1p1 "+r.Dir {
+		t.Fatalf("%d reports, mounts %v", len(e.reports), mounter.mounted)
+	}
+}
+
+func TestTheGPTNameWinsOverTheSysfsName(t *testing.T) {
+	sys := talosSys()
+	sys["dev/nvme0n1"] = &fstest.MapFile{Data: gptImage(t, map[int]string{1: "BOOT", 4: "META"})}
+	r, mounter, _ := newReporter(t, sys, nil)
+	fakeClock(r)
+	if err := r.Run(context.Background()); !errors.Is(err, ErrNoESP) {
+		t.Fatalf("run returned %v; want %v", err, ErrNoESP)
+	}
+	if len(mounter.mounted) != 0 {
+		t.Fatalf("mounted %v", mounter.mounted)
+	}
+}
+
 func fakeClock(r *Reporter) *int {
 	clock := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	looks := 0
@@ -263,6 +318,7 @@ func TestReportsFromTheESPThatHoldsTheConfig(t *testing.T) {
 	two := talosSys()
 	two["sys/class/block/nvme1n1p1/uevent"] = &fstest.MapFile{Data: []byte("DEVTYPE=partition\nPARTNAME=EFI\n")}
 	two["sys/class/block/nvme1n1/nvme1n1p1/dev"] = &fstest.MapFile{Data: []byte("259:3\n")}
+	two["sys/class/block/nvme1n1/nvme1n1p1/partition"] = &fstest.MapFile{Data: []byte("1\n")}
 	e := newEndpoint(t)
 	r, mounter, log := newReporter(t, two, e)
 	mounter.refuse = map[string]bool{"/dev/nvme0n1p1": true}
