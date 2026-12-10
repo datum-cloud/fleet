@@ -32,9 +32,7 @@ func observe(handler http.Handler, method, target string, from netip.Addr, body 
 // internalCapability reads a window's capability from the endpoint's state:
 // no caller can learn it before the window is pinned.
 func (f *installFixture) internalCapability(key string) string {
-	f.server.installs.mu.Lock()
-	defer f.server.installs.mu.Unlock()
-	return f.server.installs.windows[key].capability
+	return f.kept(key).Capability
 }
 
 // Only a GET of the window's loader URL pins it. A caller that knows the
@@ -184,7 +182,7 @@ func TestOnlyTheBootSecretPinsAWindow(t *testing.T) {
 }
 
 func TestAnUnpinnedWindowIsPinnedToNobody(t *testing.T) {
-	if (&window{}).pinnedTo(netip.Addr{}) {
+	if (Window{}).PinnedTo(netip.Addr{}) {
 		t.Fatal("an unpinned window is pinned to a request with no source")
 	}
 }
