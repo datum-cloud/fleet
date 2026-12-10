@@ -35,7 +35,7 @@ func main() {
 	var configFile, providers, powerWriter, cert, key, clientCA, clients, projectors string
 	flag.StringVar(&configFile, "config", "", "Fleet manager discovery configuration")
 	flag.StringVar(&providers, "provider-projects", "", "complete comma-separated provider scope searched for duplicate hardware identity")
-	flag.StringVar(&powerWriter, "machine-power-writer", "", "username of the manager's Milo identity, the only writer of Machine status.power; empty refuses every power change")
+	flag.StringVar(&powerWriter, "machine-power-writer", "", "username of the manager's Milo identity, the only writer of Machine status.power, which is also refused every change to registered capacity; empty refuses every power change")
 	flag.StringVar(&cert, "tls-cert", "/etc/fleet/registration/tls.crt", "serving certificate")
 	flag.StringVar(&key, "tls-key", "/etc/fleet/registration/tls.key", "serving key")
 	flag.StringVar(&clientCA, "client-ca", "/etc/fleet/registration/client-ca.crt", "CA dedicated to trusted API-server webhook clients")
@@ -80,6 +80,9 @@ func run(ctx context.Context, configFile, providers, powerWriter, cert, key, cli
 	}
 	handler := registration.NewHandler(config.AuthorityID, projects, root, template, scheme)
 	handler.Projectors = projectors
+	if powerWriter != "" {
+		handler.Managers = []string{powerWriter}
+	}
 	tlsConfig, err := webhookTLS(clientCA, clients)
 	if err != nil {
 		return err

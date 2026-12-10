@@ -297,6 +297,15 @@ function evidenceProblem(capacity: CapacityStateInput, discovery?: DiscoveryCaus
  * Nothing unreported reads as available.
  */
 export function capacityState(capacity: CapacityStateInput, context: CapacityStateContext = {}): CapacityStateView {
+  const state = stateOf(capacity, context);
+  // A second server recorded at an attached server's slot: the state stands, with a warning mark and Fleet's message.
+  if (!capacity.planned && capacity.delivered?.reason === 'SlotContested') {
+    return { ...state, reason: [state.reason, capacity.delivered.message].filter(Boolean).join(' '), warning: true };
+  }
+  return state;
+}
+
+function stateOf(capacity: CapacityStateInput, context: CapacityStateContext): CapacityStateView {
   const raw = rawConditions(capacity);
   const project = (name: string) => context.projectLabel?.(name) ?? name;
   const view = (finding: Finding): CapacityStateView => ({

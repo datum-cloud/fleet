@@ -534,8 +534,9 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	var uncovered error
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
-		// Planned capacity, with no Device attached, is never a candidate.
-		if tried[capacity.Name] || !capacity.Spec.HasDevice() || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
+		// Planned capacity, with no Device attached, is never a candidate, and
+		// neither is capacity that predates the slot model.
+		if tried[capacity.Name] || !capacity.Spec.HasSlot() || !capacity.Spec.HasDevice() || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
 			continue
 		}
 		if !inLocation(capacity, request.Location) {

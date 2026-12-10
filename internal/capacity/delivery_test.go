@@ -97,7 +97,7 @@ func TestDeliveredFollowsTheSlot(t *testing.T) {
 
 // TestDeliveredIsUnknownWhenUnread: a claim or Device read that fails is
 // written Unknown, replacing an earlier Arrived, and the error is returned.
-// Attached capacity reads nothing.
+// Attached capacity reads the Devices at its slot too.
 func TestDeliveredIsUnknownWhenUnread(t *testing.T) {
 	claim, capacity := slot()
 	capacity.Status.Conditions = []metav1.Condition{{Type: metal.ConditionDelivered, Status: metav1.ConditionFalse, Reason: metal.ReasonArrived, LastTransitionTime: metav1.Now()}}
@@ -142,8 +142,8 @@ func TestDeliveredIsUnknownWhenUnread(t *testing.T) {
 		},
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error { return failure },
 	}).Build()
-	if got, err := (&Projector{Reader: unreadable}).Delivery(context.Background(), attached); err != nil || got.Status != metav1.ConditionTrue || got.Reason != metal.ReasonAttached {
-		t.Fatalf("attached Delivered = %+v, %v", got, err)
+	if got, err := (&Projector{Reader: unreadable}).Delivery(context.Background(), attached); !errors.Is(err, failure) || got.Status != metav1.ConditionUnknown || got.Reason != metal.ReasonInventoryUnreadable {
+		t.Fatalf("attached Delivered = %+v, %v; an unreadable inventory is never Attached", got, err)
 	}
 }
 

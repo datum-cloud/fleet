@@ -15,9 +15,11 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -27,7 +29,18 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
+
+// capacitiesWithoutSlot counts the stored MachineCapacities that predate the
+// slot model, as of the last projection pass. Fleet never sells them.
+var capacitiesWithoutSlot = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "fleet_machinecapacity_without_slot",
+	Help: "MachineCapacity objects that name no DeviceClaim, as of the last projection pass.",
+})
+
+func init() { metrics.Registry.MustRegister(capacitiesWithoutSlot) }
 
 // RegisteredDeviceUID is the annotation in which registration records the
 // Device incarnation a registered capacity was created for. Registration
@@ -77,6 +90,8 @@ func Fixed(digests map[string]string) CleaningResolver {
 
 // Projector derives and writes capacity status.
 type Projector struct {
+	// slotless is the capacity without a slot that the last pass logged.
+	slotless string
 	// Reader reads the provider project. It must read the stored state.
 	Reader client.Reader
 	// Writer writes capacity status with the projector's identity. Evaluate
@@ -119,6 +134,12 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 		in.Cleaning = custody.CleaningUnresolved
 	} else {
 		in.Cleaning = custody.CleaningUnknown
+	}
+	if !capacity.Spec.HasSlot() {
+		// Capacity that predates the slot model is never supply, whatever
+		// device it still names.
+		in.NoDevice = true
+		return in, nil
 	}
 	if !capacity.Spec.HasDevice() {
 		// Planned capacity is not a real machine: no Device is read.
@@ -261,6 +282,12 @@ func (p *Projector) Project(ctx context.Context, capacity *metal.MachineCapacity
 		return false, unread
 	}
 	if err := p.Writer.Status().Update(ctx, next); err != nil {
+		if !capacity.Spec.HasSlot() && apierrors.IsInvalid(err) {
+			// The stored object no longer satisfies the schema, so the API
+			// server refuses any write to it. It is logged and counted, not
+			// retried as a failure.
+			return false, unread
+		}
 		return false, errors.Join(err, unread)
 	}
 	return true, unread
@@ -275,6 +302,20 @@ func (p *Projector) ProjectAll(ctx context.Context) error {
 	}
 	pass := p.Snapshot()
 	var failed error
+	var slotless []string
+	for index := range capacities.Items {
+		if !capacities.Items[index].Spec.HasSlot() {
+			slotless = append(slotless, capacities.Items[index].Name)
+		}
+	}
+	capacitiesWithoutSlot.Set(float64(len(slotless)))
+	// Logged when the set changes, not on every pass.
+	if joined := strings.Join(slotless, ","); joined != p.slotless {
+		p.slotless = joined
+		if len(slotless) > 0 {
+			log.FromContext(ctx).Error(nil, "MachineCapacity predates the slot model and is never sold; delete it and register the server again", "namespace", p.Namespace, "capacities", slotless)
+		}
+	}
 	for index := range capacities.Items {
 		if _, err := pass.Project(ctx, &capacities.Items[index]); err != nil && !apierrors.IsConflict(err) {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", capacities.Items[index].Name, err))

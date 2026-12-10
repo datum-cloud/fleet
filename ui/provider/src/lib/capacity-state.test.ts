@@ -136,6 +136,13 @@ describe('capacityState', () => {
     expect(state({ ...READY, available: { state: 'Unknown' } })).toMatchObject({ key: 'unknown' });
   });
 
+  it('keeps an attached server\'s state and marks a contested slot with Fleet\'s message', () => {
+    const message = 'Device server-2 is also recorded at the slot.';
+    const free = { ...READY, available: T('Available') };
+    expect(state({ ...free, delivered: T('Attached') })).not.toHaveProperty('warning');
+    expect(state({ ...free, delivered: { state: 'True', reason: 'SlotContested', message } })).toMatchObject({ key: 'available', reason: `Free for any project with an offering for its pool. ${message}`, warning: true });
+  });
+
   it('reads Available True on Disabled capacity as disabled', () => {
     expect(state({ ...READY, allocationPolicy: 'Disabled', available: T('Available') })).toMatchObject({ key: 'disabled' });
   });
