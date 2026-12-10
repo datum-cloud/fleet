@@ -255,6 +255,53 @@ func freshTests(t *testing.T, c *cluster) {
 		}
 	})
 
+	t.Run("the report is taken after another process pinned the window", func(t *testing.T) {
+		// The window waits for no disk boot, so nothing about it but the
+		// missing pin stands between the second process and the report.
+		p := newPair(t, c, Options{})
+		p.request.RequireDiskBoot = false
+		p.open()
+		p.caughtUp()
+		p.freeze(true)
+		p.want("the loader", p.loader(0), http.StatusOK)
+		p.want("the report", p.report(1), http.StatusOK)
+		if window, _ := p.stores[1].windows.inCache(p.key); window.Status.Source != "" {
+			t.Fatal("the cache that was held back shows the pin")
+		}
+		if report := c.object(t, p.namespace, p.key).Status.Report; report == nil {
+			t.Fatal("the report that was answered 200 is not kept")
+		}
+	})
+
+	t.Run("a window is closed after another process opened it under a key this process emptied", func(t *testing.T) {
+		// What the second process learned stays its answer for long enough
+		// that the test cannot outlast it.
+		p := newPair(t, c, Options{Reuse: time.Minute})
+		p.request.RequireDiskBoot = false
+		p.open()
+		first := p.opened
+		p.caughtUp()
+		p.freeze(true)
+		// The second process drops the window, and the first opens the next
+		// one under the key. The second has not heard of that one: all it
+		// knows is that it emptied the key.
+		if err := p.stores[1].Delete(ctx, p.key, first.BootSecretSHA256); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the first process to see the window dropped", func() bool {
+			_, cached := p.stores[0].windows.inCache(p.key)
+			return !cached
+		})
+		p.open()
+		if p.opened.BootSecret == first.BootSecret {
+			t.Fatal("the open was answered with the window that was dropped")
+		}
+		p.want("the close", p.e[1].ask(true, http.MethodPost, httpsboot.EvidenceWindowClosePath(p.key), workerSource, nil), http.StatusNoContent)
+		if !c.object(t, p.namespace, p.key).Status.Closed {
+			t.Fatal("the close was answered 204 and the window is still open")
+		}
+	})
+
 	t.Run("a refusal that cannot be read for is answered 503", func(t *testing.T) {
 		p := newPair(t, c, Options{})
 		p.open()
