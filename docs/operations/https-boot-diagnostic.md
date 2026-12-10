@@ -273,22 +273,60 @@ after the ECDHE suites; the evidence listener accepts ECDHE only.
 ## Image
 
 `publish.yml` builds `ghcr.io/datum-cloud/fleet-boot-https` from
-`build/boot-https.Dockerfile` with the staging root's public certificate,
-committed at `build/boot-https/roots/staging.pem`. Without that file the job
-is skipped, and nothing builds against a placeholder. The image is published
-from pushes to `main` only; a pull request builds it against a throwaway
-root and pushes nothing.
-`hack/boot-https/root-present` refuses a file holding a key or more than one
-certificate.
+`build/boot-https.Dockerfile`. The loader embeds one public root and one
+boot address, and the installer and burn-in image carry the same root, so
+one image serves one environment. Each publish line therefore has its own
+root and address, and neither names an environment:
 
-The staging root is the `ca.crt` of the `fleet-boot-https-ca` Secret in the
-staging control plane, exported without its key:
+| Published from | Root | Address, a repository variable |
+|---|---|---|
+| A push to `main` | `build/boot-https/roots/main.pem` | `BOOT_HTTPS_ADDRESS` |
+| A release tag (`v*`) | `build/boot-https/roots/release.pem` | `BOOT_HTTPS_RELEASE_ADDRESS` |
+
+A root is the public certificate of the boot CA of the environment that
+follows that line, committed without its key. No address is committed.
+`hack/boot-https/publish-inputs <git ref>` picks the pair and is the first
+boot step of a publish run. It fails, naming the file to commit or the
+variable to set, when the line's root is not committed, holds a key or more
+than one certificate, or when its address is not an IPv4 address. It also
+fails when both lines have the same root or the same address, so a release
+never trusts or calls the environment that follows `main`. A run that fails
+there publishes no boot image, no site image and no bundle. It still pushes
+the manager, portal plugin and telemetry images, which do not wait for the
+boot check; no bundle names them, so no deployment takes them. Nothing builds
+against a placeholder, and a pull request builds the image against a
+throwaway root and pushes nothing.
+
+To publish releases for an environment, commit its boot CA's certificate as
+`build/boot-https/roots/release.pem`, record its fingerprint below, and set
+`BOOT_HTTPS_RELEASE_ADDRESS`:
+
+```sh
+openssl x509 -in build/boot-https/roots/release.pem -noout -subject -dates
+openssl x509 -in build/boot-https/roots/release.pem -outform DER | shasum -a 256
+gh variable set BOOT_HTTPS_RELEASE_ADDRESS --body 203.0.113.20
+./hack/boot-https/check-root-fingerprints
+BOOT_HTTPS_ADDRESS=203.0.113.10 BOOT_HTTPS_RELEASE_ADDRESS=203.0.113.20 ./hack/boot-https/publish-inputs refs/tags/v1.2.3
+```
+
+The addresses above are documentation addresses. Until the release root is
+committed and the variable is set, a release tag publishes no bundle. Every
+environment that follows one line gets that line's root and address, so two
+environments with different boot CAs or boot addresses cannot both follow
+release tags.
+
+The root of the `main` line is the `ca.crt` of the `fleet-boot-https-ca`
+Secret in the control plane of the environment that follows `main`,
+exported without its key:
 
 | Field | Value |
 |---|---|
 | Subject | `O=Datum Fleet staging boot, CN=fleet-boot-https-staging-ca` |
 | Valid | 2026-12-03 22:30:28 UTC to 2036-11-30 22:30:28 UTC |
 | SHA-256 of DER | `ec5ca52f056ae090c822b0ba245c28a80c400d9ea9fe7c2a1265b8ea04f06117` |
+
+`hack/boot-https/check-root-fingerprints` fails unless every committed root
+has a `SHA-256 of DER` row in this section and every row has a root.
 
 Changing this file changes the loader, the image and the firmware
 enrollment.
@@ -308,12 +346,9 @@ runs it on every change against a throwaway root from
 is never a boot root and its loader is never served. CI builds it for the
 documentation address `203.0.113.10`.
 
-The published image takes its boot address from the repository variable
-`BOOT_HTTPS_ADDRESS`, so no environment's address is committed. Publishing
-fails, naming the variable, when the root is committed and the variable is
-not an IPv4 address. The address is embedded in the loader's script, so the
-loader digest changes with it: a local `build-loader` run must use the same
-address as the variable to reproduce the published loader.
+The address is embedded in the loader's script, so the loader digest
+changes with it: a local `build-loader` run must use the same address as
+the line's variable to reproduce the published loader.
 
 A hardware site no longer pins this digest by hand: its image carries the
 digest of the loader its own publish run built; see

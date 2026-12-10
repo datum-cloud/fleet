@@ -5,7 +5,8 @@
 # The root is the committed public certificate build/boot-https/roots/
 # <BOOT_ROOT>.pem, or the build context named bootroot that
 # hack/boot-https/build-loader passes. It is never a placeholder and never
-# a key.
+# a key. A published image takes BOOT_ROOT and BOOT_ADDRESS from
+# hack/boot-https/publish-inputs, which gives each publish line its own.
 # The loader stage always runs as linux/amd64 with the snapshot's native gcc,
 # whatever the build host or target platform, so every builder compiles the
 # same source with the same compiler build and every image carries the same

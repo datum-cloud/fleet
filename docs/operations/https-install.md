@@ -603,8 +603,8 @@ Two more keys are optional and belong in no published deployment:
 | `FLEET_HTTPS_BOOT_LOADER_DIGEST` | `sha256:<loader>` |
 | `FLEET_HTTPS_INSTALL_INSTALLER_DIGEST` | `sha256:<installer SHA256SUMS>` |
 
-A site image built without digests, as a release build, a local build and
-the simulated acceptance's are, takes both from these keys. Without them it
+A site image built without digests, as a local build and the simulated
+acceptance's are, takes both from these keys. Without them it
 still starts and runs power operations, and refuses every install and
 burn-in before it reads a credential, with `this site's image carries no
 boot digests and FLEET_HTTPS_BOOT_LOADER_DIGEST and
@@ -892,13 +892,11 @@ forbid every eviction, which blocks node drains for good and knows nothing
 of open windows. An eviction already gets the same drain as a rollout,
 through the grace period.
 
-The boot image is published from pushes to `main` only, so this path is
-supported only from a bundle a push to `main` published. A bundle published
-for a release tag, or while the boot root is not committed, names a boot
-image tag that was never published: the
-Pod stays in `ImagePullBackOff` and nothing is served. That bundle's site
-image carries no digests, so a site running it refuses every install and
-burn-in as described under [Configuring a site](#configuring-a-site).
+Every published bundle names a boot image its own publish run built. That
+image trusts the boot root and calls the boot address of one publish line,
+`main` or release tags, so apply this path only in the environment that
+line was built for. A release tag publishes no boot image, no site image
+and no bundle until its own root and address exist; see [the image](https-boot-diagnostic.md#image).
 
 ## Following a build
 
@@ -908,6 +906,7 @@ site image with them, and publishes one bundle that names both images:
 
 | Step of the publish run | Result |
 | --- | --- |
+| `hack/boot-https/publish-inputs` | Picks the boot root and boot address of the publish line, `main` or release tags, and fails the run when either is missing |
 | Build and push the boot image | The loader, the installer and the burn-in image, each with its `SHA256SUMS` |
 | `hack/boot-https/published-digests` | Resolves the pushed tag to the image's digest once, reads every platform by that digest, checks each file against its `SHA256SUMS`, and prints the three digests. Platforms that differ fail the run |
 | Build and push the site image | The three digests are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
