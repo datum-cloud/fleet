@@ -232,6 +232,16 @@ public, and the worker counts only the records from its own
 this boot's records out of the 512. A restart loses them too. Either way
 the worker reports the evidence lost rather than absent.
 
+The delivery records are the one thing the endpoint still keeps in a
+process's memory. Install and burn-in windows are in the cluster's API and
+every replica serves them; the records are not. The packaged Deployment
+runs two replicas, and a diagnostic whose baseline, loader, marker and later
+reads are not all answered by the same replica ends with `the boot service
+lost its delivery records; the delivery is unknown`. It never passes on
+records it cannot tie together. To run a diagnostic, scale the Deployment to
+one replica for its length and back afterwards. That is safe while installs
+and burn-ins are in flight: the remaining replica serves their windows.
+
 The diagnostic arms the public loader URL, which says nothing about any
 install window. An [HTTPS install](https-install.md#the-boot-endpoint) arms
 a per-window loader URL that carries a boot secret instead, and only a

@@ -104,10 +104,19 @@ with the same two command line keys the installer reads:
 
 ```
 #!ipxe
-kernel --timeout 120000 https://<boot address>/boot/v1/w/<capability>/vmlinuz initrd=burnin.cpio.gz fleet.config=https://<boot address>/boot/v1/w/<capability>/config.json fleet.mac=<mac> console=tty0 quiet loglevel=3
-initrd --timeout 900000 https://<boot address>/boot/v1/w/<capability>/burnin.cpio.gz
+kernel --timeout 120000 https://<boot address>/boot/v1/w/<capability>/vmlinuz initrd=burnin.cpio.gz fleet.config=https://<boot address>/boot/v1/w/<capability>/config.json fleet.mac=<mac> console=tty0 quiet loglevel=3 && goto kernel_loaded ||
+exit 1
+:kernel_loaded
+initrd --timeout 900000 https://<boot address>/boot/v1/w/<capability>/burnin.cpio.gz && goto initrd_loaded ||
+exit 1
+:initrd_loaded
 boot
 ```
+
+Each fetch line is written out six times with a pause of 2, 4, 8, 8 and 8
+seconds between them, left out above. A fetch that fails is tried again, so
+a boot survives an endpoint process that answers `503` or is being
+replaced, and the script ends with an error after the last attempt.
 
 | Route | Method | Answer |
 |---|---|---|
@@ -216,7 +225,6 @@ neither, so it reads as it did before.
 
 ```json
 {
-  "instance": "<changes on every endpoint start>",
   "operation": "<custody operation key>",
   "fence": 3,
   "bootSecretSHA256": "<64 hex characters>",
@@ -296,8 +304,8 @@ did. Otherwise it checks: one report and `duplicates` is 0; `from` equals
 `source`; `report.systemUUID` is the admitted one; `runStartedAt` is set;
 `reportReceivedAt` − `runStartedAt` is at least the duration; and, for a
 pass, `cpus` and `testedBytes` reach the floors. The worker also requires
-`instance` to be the one the window was opened on and `lastStatusAt` to be
-fresh.
+`bootSecretSHA256` to be that of the window it opened and `lastStatusAt` to
+be fresh.
 
 A run that hangs sends no heartbeat and no report. That is an unknown
 outcome, never a failed one and never a pass. So is a worker thread that

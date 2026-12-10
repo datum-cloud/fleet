@@ -51,10 +51,10 @@ worker enroll the root or power the server off.
 | # | Step | Effect |
 | --- | --- | --- |
 | 1 | `install-record` | Reads only. Records the boot settings to restore and the MACs the window will serve, after checking power, the boot override, Secure Boot, `Boot.Certificates` and the endpoint's loader |
-| 2 | `install-window` | Builds and validates the window request, then opens the install window at the boot endpoint with a fresh report token, and keeps the endpoint instance that answered in the window record. Nothing has been sent to the server yet |
+| 2 | `install-window` | Builds and validates the window request, then opens the install window at the boot endpoint with a fresh report token, and keeps the digest of the boot secret the endpoint minted for it in the window record. Nothing has been sent to the server yet |
 | | `install-enroll-root` | The first write to the server, and only when `Boot.Certificates` does not hold the boot root. One POST adds it, then the collection is read for up to 10 seconds until it shows the root's fingerprint. Nothing is deleted or replaced |
 | | `install-power-off` | Only when the server is powered on. `GracefulShutdown` with a 2-minute wait if the BMC offers it, then `ForceOff`, read back for up to 30 seconds |
-| 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL. Its journal entry pins the endpoint instance |
+| 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL. Its journal entry pins the window by the digest of its boot secret |
 | 4 | `install-power-on` | `Reset On`, read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
 | 5 | `install-restore` | One ETag-guarded PATCH clearing the override and the URI, then reads it cleared twice over a minute |
 | 6 | `disk-power-on` | `Reset On`. The firmware boots the boot entry the installer wrote. A resumed worker counts it sent only if the server is on |
@@ -258,8 +258,11 @@ Nothing else here has been observed on real hardware: not the power off, the
 arm, the boot, the delayed listing the read back allows for, or an install.
 
 Before the arm and before each power on, the worker reads the window again.
-It sends nothing if the window is gone, closed, on another endpoint instance
-than the one the arm journaled, or already holds a first-boot report.
+It sends nothing if the window is gone, closed, another window than the one
+the arm journaled, or already holds a first-boot report. A window is told
+apart by the digest of its boot secret, which is new for every open. When
+the endpoint answers 503 or cannot be reached, the worker asks again for up
+to 45 seconds; it never takes that for a missing window.
 
 ### Refused before anything is sent
 
@@ -439,8 +442,8 @@ The worker fails when:
   records requests, not TLS handshakes, so it cannot tell those two apart;
 - the endpoint takes a first-boot report before the disk boot;
 - the window closes;
-- the endpoint loses the window: it crashed, or it was redeployed and its
-  [drain](#redeploying-the-endpoint) ran out;
+- the endpoint no longer holds the window the operation opened: the window
+  was deleted, or another one was opened under its key;
 - the server stays off without `written`;
 - the report does not match;
 - the deadline passes, 60 minutes for a staff install.
@@ -683,9 +686,12 @@ are removed, and it refuses to start with either.
 | `-tls-cert`, `-tls-key` | | The serving pair, which must chain to the root and name the boot address |
 | `-listen`, `-evidence-listen` | | The public boot listener and the evidence listener |
 | `-evidence-token-file` | | The evidence bearer token |
-| `-health-file`, `-health-interval` | | The serving certificate's health, for the readiness probe |
-| `-drain-timeout` | | The longest a stopping endpoint waits for its live windows to end, 30 minutes by default. See [redeploying the endpoint](#redeploying-the-endpoint) |
-| `-drain-settle` | | How long a stopping endpoint keeps answering after its last window ended, 30 seconds by default |
+| `-windows-namespace` | `FLEET_BOOT_WINDOWS_NAMESPACE` | The namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets: `fleet-boot-windows` by default |
+| `-fresh-reads-per-second`, `-fresh-reads-burst` | `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | The budget of API reads that a refusal about a window this process holds may rest on: 10 a second and 20 at once by default |
+| `-probe-reads-per-second`, `-probe-reads-burst` | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | The smaller budget of API reads made for a key, a secret or a MAC that matches no window this process holds: 2 a second and 4 at once by default. See [what a 503 means](#what-a-503-means) |
+| `-health-file`, `-health-interval` | | The endpoint's health, for the readiness and liveness probes |
+| `-shutdown-delay` | | How long a stopping endpoint keeps accepting connections after it turned unready, 5 seconds by default |
+| `-shutdown-timeout` | | How long the requests in flight then get to finish, 30 seconds by default. The Pod's termination grace period must cover both |
 
 Each variable is the default of its flag. An unset or empty variable leaves
 the flag's own default, and a flag on the command line wins over its
@@ -701,7 +707,7 @@ of the installer and of the burn-in image, checks every file against the
 event:
 
 ```json
-{"bootAddress":"203.0.113.10","burnInSHA256SUMS":"sha256:<hex>","event":"serving","installerSHA256SUMS":"sha256:<hex>","instance":"<id>","loaderSHA256":"sha256:<hex>","maxWindows":"4","notAfter":"2027-03-01T00:00:00Z","rootSHA256":"<hex>"}
+{"bootAddress":"203.0.113.10","burnInSHA256SUMS":"sha256:<hex>","event":"serving","installerSHA256SUMS":"sha256:<hex>","instance":"<id>","loaderSHA256":"sha256:<hex>","maxWindows":"4","notAfter":"2027-03-01T00:00:00Z","rootSHA256":"<hex>","windowsNamespace":"fleet-boot-windows"}
 ```
 
 A directory that is named, or whose digest is asserted, must hold its
@@ -769,39 +775,45 @@ before anything is sent to a BMC.
 
 ### Boot windows in the API
 
-The endpoint keeps each window in memory, so an install in progress fails
-when the endpoint restarts. The plan in
-[#506](https://github.com/datum-cloud/fleet/issues/506) is to keep each
-window as an object in the API of the cluster the endpoint runs in. This
-section separates what exists from what is planned.
-
-Implemented and tested against an API server, and not used by the endpoint:
+The endpoint keeps each window as an object in the API of the cluster it
+runs in ([#506](https://github.com/datum-cloud/fleet/issues/506)). A window
+outlives the process that opened it, and every endpoint process serves every
+open window.
 
 - The `BootWindow` kind in `boot.fleet.datumapis.com/v1alpha1`. A window is
   namespaced and is named by the window key.
-- A window store backed by the API (`internal/httpsboot/apistore`). It keeps
-  each window as one `BootWindow` and the window's plaintext values in one
-  Secret beside it. It passes the same suite as the in-memory store, and an
-  install has run through the endpoint's routes over two stores sharing one
-  namespace, each request answered by the other process.
-- The opt-in component `config/components/boot-windows`: the CRD, the
-  `fleet-boot-https` ServiceAccount, a Role and RoleBinding in the window
-  namespace, and an admission policy that refuses a create or an update of
-  a window, or of its status, from any other username, and refuses every
-  update of a window that is not an update of its status.
+- The window store (`internal/httpsboot/apistore`) keeps each window as one
+  `BootWindow` and the window's plaintext values in one Secret beside it.
+  Each process follows both kinds with a watch and decides from what it has
+  loaded. It writes a change only if the window has not changed since it
+  read it, so two processes never both take a config or both accept a
+  first report.
+- The component `config/components/boot-windows`, which `config/boot-https`
+  includes: the CRD, the window namespace, the `fleet-boot-https`
+  ServiceAccount, a Role and RoleBinding in the window namespace, and an
+  admission policy that refuses a create or an update of a window, or of
+  its status, from any other username, and refuses every update of a window
+  that is not an update of its status.
 
-Not implemented: the endpoint does not use the store. It still keeps its
-windows in memory, still mounts no API credential, still runs as one
-process that waits for its windows before it stops, and
-`config/boot-https` does not include the component. Applying the component
-changes nothing the endpoint does.
+The endpoint has no other store. Its unit tests and the worker's use a store
+in memory with the same rules; the binary does not.
+
+Tested: the store against an API server, with the suite the in-memory store
+passes, and an install driven through two running endpoint processes with
+their real listeners, where the process that opened the window stops before
+or after the loader fetch and the other serves the rest. Not run: the lab
+acceptance suites since this change, and a rollout on real hardware.
 
 #### Namespaces and access
 
 Windows and their Secrets live in one namespace kept for them,
-`fleet-boot-windows` in the component. It is not the namespace that holds
-the endpoint's serving certificate and tokens. The store is told the
-namespace when it is built; nothing reads it from the environment yet.
+`fleet-boot-windows` in the component, which also creates it. It is not the
+namespace that holds the endpoint's serving certificate and tokens, and it
+must hold nothing else: the endpoint's Role grants every verb it lists on
+every Secret in that namespace, because RBAC cannot limit a create or a list
+by name. The endpoint is told the namespace by `-windows-namespace`. An
+environment that moves it patches the variable, the Namespace, the Role and
+the RoleBinding together.
 
 The ServiceAccount stays in the endpoint's namespace. Its Role and
 RoleBinding are in the window namespace and nowhere else, so the endpoint's
@@ -1016,17 +1028,16 @@ request and may be a moment behind another process's write.
   made before either.
 
 A window records the digest of the boot image it was opened for. A process
-configured with another image must not serve it, and the check that
-answers 503 in that case exists and is tested. It is not applied yet: one
-process serves only windows it opened itself.
+that serves another image answers 503 for that window's next script,
+kernel, initrd and config, so a server never boots an installer its window
+does not name. It still serves the window's loader and takes its statuses
+and its report, which do not depend on the image. See
+[a rollout to another image](#a-rollout-to-another-image).
 
-The kind records no endpoint instance. Today each endpoint process reports
-an instance ID in a window's status, and the worker compares it when it
-confirms a disk boot or closes a window. A stored window outlives the
-process that opened it, so that comparison is planned to be removed from
-the worker when the endpoint switches to the stored windows. It is not
-removed yet: the endpoint and the worker still exchange and compare the
-instance ID.
+The kind records no endpoint instance, and the endpoint reports none in a
+window's status. The worker tells the window it opened from another by the
+digest of the window's boot secret, which it names when it confirms a disk
+boot or closes the window.
 
 ### Deploying the endpoint
 
@@ -1063,105 +1074,159 @@ environment supplies the rest:
 
 | The environment supplies | Content |
 | --- | --- |
-| Namespace `fleet-boot-https` | Created before the bundle path is applied |
+| Namespace `fleet-boot-https` | Created before the bundle path is applied. The bundle creates the window namespace, `fleet-boot-windows`, itself |
 | ConfigMap `fleet-boot-https`, key `boot-address` | The IPv4 address firmware is armed with |
 | Secret `fleet-boot-https-serving`, keys `tls.crt` and `tls.key` | A leaf for the boot address that chains to the boot root the image was built with |
 | Secret `fleet-boot-https-evidence-token`, key `token` | The bearer token site workers present |
 | A load balancer in front of port `boot` | It must keep the client address; see above |
-| A Service that keeps sending to the Pod while it terminates | See [redeploying the endpoint](#redeploying-the-endpoint) |
-| NetworkPolicy, the certificate's issuer, a PodDisruptionBudget, node placement | The environment's choices |
+| A Service that sends only to ready Pods | The default. See [redeploying the endpoint](#redeploying-the-endpoint) |
+| NetworkPolicy, the certificate's issuer, node placement | The environment's choices. A NetworkPolicy must let the endpoint reach the cluster's API server |
 | Patches to the replica count or to a `FLEET_BOOT_` variable such as `FLEET_BOOT_MAX_WINDOWS` | Only if the environment needs them |
 
 The Pod does not start until the ConfigMap and both Secrets exist. The
-endpoint keeps its windows in memory, so the Deployment runs one replica
-with the `Recreate` strategy: a second replica behind the same address
-would answer for windows it never opened.
+bundle also carries what the endpoint needs to keep its windows in the
+cluster's API: the `BootWindow` CRD, the window namespace, the
+`fleet-boot-https` ServiceAccount with its token mounted, its Role and
+RoleBinding in the window namespace, the writer policy, and a
+PodDisruptionBudget. The Deployment runs two replicas. Applying the bundle
+needs the right to create a CRD, a Namespace and an admission policy.
 `hack/validate-boot-https-render.sh` checks the render.
 
 ### Redeploying the endpoint
 
-The endpoint keeps its windows in memory, so a new process holds none of
-the old one's. A redeploy therefore waits for the installs and burn-ins in
-flight.
+A rollout of the endpoint does not interrupt an install or a burn-in. The
+windows are objects in the cluster's API, every replica serves every open
+window, and the Deployment replaces its replicas one at a time:
 
-The window routes read and write windows through a store, and the memory
-of one process is the only store the endpoint uses. The routes decide from
-a snapshot of a window and write a change back only if the window has not
-changed since, so the same rules run over a store that several endpoint
-processes share. That store exists and is described under
-[boot windows in the API](#boot-windows-in-the-api). Until the endpoint
-uses it, everything in this section holds as written:
-
-| When the endpoint is told to stop | What it does |
+| In the bundle | Why |
 | --- | --- |
-| A new window is requested | Refuses it. The worker fails that operation with "the boot endpoint is restarting and opens no new window until it is back; nothing was sent to the server". Nothing was done to the server, so create the installation or commission again once the new Pod is ready |
-| A window is already open | Serves it as before: the loader, the files, the statuses, the report, the worker's reads, the disk boot confirmation and the close |
-| The last window has closed or expired | Answers for 30 more seconds, so the worker can read the window it closed, then exits |
-| 30 minutes have passed | Exits with windows still live. Their operations fail as they do after a crash |
+| Two replicas, spread over nodes when the cluster has more than one | One serves while the other is replaced or its node is lost |
+| `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1` | A new replica is ready before an old one is told to stop |
+| A readiness probe that passes only once the replica has loaded every window | A replica takes no traffic before it can answer for the open windows |
+| `minReadySeconds: 10` | The Service has started sending to the new replica before the next old one goes |
+| A PodDisruptionBudget with `minAvailable: 1` | A node drain evicts one replica at a time |
+| `terminationGracePeriodSeconds: 60` | A stopping replica's 5 second delay and 30 seconds for requests in flight, with a margin |
 
-The endpoint logs `draining` with the number of live windows when it starts
-to stop, and then `drained` or `drain-timeout`:
+A replica that is told to stop waits for no window. It turns unready, keeps
+accepting connections for 5 seconds so that the Service stops sending to it
+first, lets the requests in flight finish for up to 30 seconds, and exits.
+It logs:
 
 ```json
-{"event":"draining","liveWindows":"1","timeout":"30m0s"}
-{"event":"drained"}
+{"event":"stopping","delay":"5s"}
 ```
 
-A rollout of the Deployment waits for the old Pod, so it can take up to 30
-minutes while an install is in flight, and no new install or burn-in starts
-in that time. The bundle sets `terminationGracePeriodSeconds` to 1920 to
-cover the drain. An environment that shortens it kills the endpoint with
-installs in flight. `-drain-timeout` has no variable: raising it needs the
-grace period raised with it. Nothing checks one against the other, and a
-grace period shorter than the drain kills the endpoint mid-drain.
+and `requests-cut` if a request was still in flight after the 30 seconds. A
+kernel or initrd download that is cut is fetched again by the loader, from
+the other replica. A replica logs `windows-loaded` when it has loaded the
+windows and turns ready.
 
-The 30 minutes cover an install. They do not cover every burn-in: a burn-in
-may run for 30 minutes on its own, and its window stays open longer than
-that. A redeploy during a long burn-in can still reach `drain-timeout`. The
-endpoint then exits with an error, the burn-in's outcome is unknown, and it
-stays failed.
+The liveness probe checks only that the process still writes its health
+file. It does not depend on the API server: when the API server is away the
+replica answers 503, and a restart would not help.
 
-The drain covers what gives the endpoint notice: a rollout, a node drain, an
-eviction. It does not cover a crash, a kill or a lost node. The windows are
-gone then, the operations in flight fail, and they stay failed: create the
-installation again or commission again.
+#### What a 503 means
 
-Three things in the bundle and around it make the drain work:
+A replica answers 503 when it cannot be sure of the answer. It never answers
+404 or 410, and never serves a window, from state it knows may be behind.
+The cases:
 
-- **One process at a time.** The Deployment keeps one replica and the
-  `Recreate` strategy. The new Pod starts only after the old one has
-  exited, so no request for an open window reaches a process that does not
-  hold it.
-- **The Pod stays ready while it drains.** A draining endpoint must still be
-  reached by the servers and the worker of the windows it holds, so its
-  readiness probe keeps passing. It needs no readiness change to turn new
-  work away: it refuses new windows itself, and the Pod that replaces it
-  does not exist yet.
-- **Traffic must still reach a terminating Pod.** A terminating Pod is no
-  longer a ready endpoint of its Service, whatever its probe says. It is
-  listed as serving and terminating. Recent Kubernetes versions send to
-  such a Pod when the Service has no ready one, which is the case here.
-  That is not enough for every Service. A load balancer that follows ready
-  endpoints alone drops the Pod, and so does one that health-checks nodes
-  under `externalTrafficPolicy: Local`. The bundle ships no Service, so
-  this is the environment's to settle, and no Service setting settles it
-  everywhere. `publishNotReadyAddresses: true` keeps the Pod listed for
-  proxies that follow the Service's endpoints. It does not help on a load
-  balancer that attaches Pods by network endpoint group: there the Pod is
-  detached about a minute after its termination starts, whatever the
-  Service says. On such a load balancer the drain cannot work. The servers
-  and the worker stop reaching the stopping endpoint, the installs in
-  flight fail after the full wait, and no new install starts until the
-  wait ends. Keeping the windows in the API, so that a new process can
-  serve them, is what removes the need to reach a terminating Pod; see
-  [boot windows in the API](#boot-windows-in-the-api). Check the behaviour
-  once per environment: restart the Deployment during an install and see
-  whether the install succeeds.
+- it has not loaded the windows yet, or the API server does not answer;
+- it would refuse the request, and the read of the API that a refusal must
+  rest on failed or was over its budget. A refusal about a window the
+  replica holds draws on one budget, and a request that names a key, a
+  secret or a MAC matching no window the replica holds draws on a smaller
+  one, so a source that guesses cannot use up the reads an install needs;
+- the window names another boot image than this replica serves.
 
-The bundle ships no PodDisruptionBudget. With one replica a budget can only
-forbid every eviction, which blocks node drains for good and knows nothing
-of open windows. An eviction already gets the same drain as a rollout,
-through the grace period.
+Everything that talks to the endpoint asks again after a 503 or a refused
+connection:
+
+| Caller | Retries |
+| --- | --- |
+| Firmware's loader, for the next script | Three tries, about 8 seconds |
+| The next script, for the kernel and the initrd | Six tries each, about 30 seconds |
+| The installer and the burn-in image, for their config and their statuses | Several tries with a pause, then the documented failure code |
+| The installed system's first-boot report | Until the report window ends. A report that arrives before the worker confirmed the disk boot is answered 425, or 503 when the replica is unsure, and both are retried |
+| The site worker | 45 seconds for each read, open and confirmation. It never takes a 503 for a missing window: after the wait the step fails as it does for an endpoint that cannot be reached |
+
+A 503 that lasts means the API server is away, the endpoint's access to the
+window namespace is missing, or no replica serves the window's image.
+
+#### A rollout to another image
+
+A build that changes the installer or the burn-in image changes its digest.
+During that rollout the new replicas answer 503 for the next script, kernel,
+initrd and config of a window opened for the old image, and the old replica
+serves them while it runs.
+
+Once no replica serves the old image:
+
+- an install or a burn-in that has already fetched its kernel, initrd and
+  config is not affected. Its statuses, its disk boot confirmation and its
+  report are taken by the new replicas;
+- one that has not fetched them yet cannot. Its server gets 503 until the
+  20 minute fetch window ends, and the operation fails with
+  `the fetch window ended with no installer running`. Nothing was written
+  to the disk. Create the installation or commission again; the new window
+  names the new image.
+
+The fetch takes about a minute after the server powers on, so the exposure
+is an operation admitted in the few minutes before such a rollout. Start one
+when no publish run of the followed branch is in progress, or accept the
+retry. Keeping one replica of the old image until its windows have ended
+would close this, and is not built: it needs a rollout that knows about
+windows, for a failure that is visible, writes nothing and is fixed by
+creating the operation again.
+
+#### Windows left behind
+
+Nothing has to be cleaned up by hand:
+
+- A window that has ended, closed or expired, stays as an object so the
+  worker can still read how it ended. It holds no slot. Its Secret is
+  emptied of every plaintext value at the next window request any replica
+  handles.
+- The endpoint keeps the 64 most recent ended windows and deletes
+  older ones when a new window is opened.
+- An open that died between writing its window and writing the window's
+  Secret leaves a window nothing can serve. Every replica deletes such a
+  window once it is 30 seconds old.
+- A window's Secret is owned by its window, so the cluster's garbage
+  collector removes it with the window.
+
+Deleting the objects in the window namespace by hand is safe when no
+operation is in flight.
+
+#### The boot diagnostic needs one replica
+
+The [HTTPS boot diagnostic](https-boot-diagnostic.md#boot-service) reads the
+delivery records one replica holds in memory. With two replicas it ends
+with the delivery unknown, never with a pass it cannot show. Scale the
+Deployment to one replica for the length of a diagnostic. Installs and
+burn-ins in flight are not affected by that.
+
+#### Moving from an endpoint that kept its windows in memory
+
+One step, once. The first rollout of this version replaces a process that
+kept its windows in memory, and those windows are not in the API: the new
+replicas do not know them, and an install or a burn-in in flight at that
+moment fails with the endpoint no longer holding its window. Do that one
+rollout while no install and no burn-in is in flight. Before it:
+
+1. Give whoever applies the bundle the right to create the CRD, the window
+   namespace and the admission policy.
+2. If a NetworkPolicy selects the endpoint, allow it to reach the API
+   server.
+3. Remove any patch of the Deployment's strategy, replica count, grace
+   period or `automountServiceAccountToken`, and any use of
+   `-drain-timeout` or `-drain-settle`: the endpoint refuses to start with
+   a flag it does not know.
+4. Remove `publishNotReadyAddresses` from the Service if it was set for the
+   old drain. A stopping replica must now leave the Service.
+
+Upgrade the site workers with the endpoint, as for any change to the window
+routes.
 
 Every published bundle names a boot image its own publish run built. That
 image trusts the boot root and calls the boot address of one publish line,
@@ -1262,26 +1327,27 @@ both halves, so the order of one rollout matters:
 
 Every build of the followed branch rolls the endpoint and every site that
 follows it, whether or not a digest moved: the bundle names a new image for
-each. Both Deployments use `Recreate`, the endpoint keeps its windows in
-memory and the site keeps its journal in memory.
+each. The endpoint keeps its windows in the cluster's API and replaces its
+replicas one at a time, so its roll does not end an operation; see
+[redeploying the endpoint](#redeploying-the-endpoint). The site Deployment
+uses `Recreate` and keeps its journal in memory.
 
-Both rolls wait for the operation. A stopping endpoint serves its open
-windows until they end, for at most 30 minutes, as
-[redeploying the endpoint](#redeploying-the-endpoint) describes. A stopping
-site waits for a running install or burn-in, for up to 30 minutes: see
+The site's roll waits for the operation. A stopping site waits for a running
+install or burn-in, for up to 30 minutes: see
 [rollouts and restarts](site-execution.md#rollouts-and-restarts). A build
-published during an operation can still end it once either wait runs out.
-Start one when no publish run of the followed branch is in progress.
+published during an operation can still end it once that wait runs out, or
+when the build changes the boot image before the server fetched it; see
+[a rollout to another image](#a-rollout-to-another-image). Start one when no
+publish run of the followed branch is in progress.
 
-How it ends depends on which side was lost when the site next looks. The
-endpoint's row now needs a crash, a kill, a lost node or a drain that
-reached its 30 minutes. Each ends `Failed`, and never as a pass or a failed
-burn-in:
+How it ends depends on what was lost when the site next looks. Each ends
+`Failed`, and never as a pass or a failed burn-in:
 
 | What rolled | An install ends | A burn-in ends |
 | --- | --- | --- |
-| The endpoint, with the site still running | `StepFailed`: `the boot endpoint restarted or lost the install window; the install's outcome is unknown`. The site clears its boot override and does not change power | `StepFailed`: `the boot endpoint restarted or lost the burn-in window; the burn-in's outcome is unknown; the boot override was cleared, the burn-in window was closed, the server was shown powered off` |
-| The site, with the endpoint still holding the window | `StepFailed`: `the boot endpoint already holds this operation's install window; the outcome is unknown`. The new site process closes the window, clears the override and does not change power | `StepFailed`: `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in`. The server is powered off, the override cleared and the window closed |
+| The endpoint's window: deleted, or replaced by another open under its key | `StepFailed`: `the boot endpoint no longer holds the install window this operation opened; the install's outcome is unknown`. The site clears its boot override and does not change power | `StepFailed`: `the boot endpoint no longer holds the burn-in window this operation opened; the burn-in's outcome is unknown`, followed by what the undo did: the boot override cleared, the server shown powered off |
+| The endpoint, to another boot image before the server fetched the old one | `StepFailed` when the fetch window ends: `the fetch window ended with no installer running`. The disk is not written | The same for the burn-in image |
+| The site, with the window still open | `StepFailed`: `the boot endpoint already holds this operation's install window; the outcome is unknown`. The new site process closes the window, clears the override and does not change power | `StepFailed`: `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in`. The server is powered off, the override cleared and the window closed |
 | Both, before the new site process looks | `StepFailed` with the outcome unknown, whatever the server shows: the site's begun record says an earlier process began the install. A boot override that is still pending is left in place. `DeadlineExceeded` after the deadline. Nothing is sent to the server | The same, never `Stale`. Nothing is sent, and the image powers the server off by itself no later than the plan's duration plus 15 minutes after it started |
 | Either or both, for an operation created during the roll that no site process began | It runs once the new site process is up, if its deadline leaves it the time | The same |
 
@@ -1401,7 +1467,7 @@ the site's BMC credentials, install settings and
 evidence token in the cell. The site holds nothing that describes target A: it
 takes the lab BMC's endpoint, System and key from the admitted snapshot, and
 the endpoint learns the address target A connects from. `FLEET_HTTPS_INSTALL_NEGATIVES` narrows the
-negatives; it defaults to all five. A failed phase writes the lab's logs to
+negatives; it defaults to all four. A failed phase writes the lab's logs to
 `evidence/https-install`, with long tokens masked in the printed tails.
 
 | Phase | Proves |
@@ -1411,14 +1477,14 @@ negatives; it defaults to all five. A failed phase writes the lab's logs to
 | `neg-secure-boot` | A refusal before the first write, end to end. Target A is powered on, holds no boot root and reports Secure Boot on: `Failed` for Secure Boot with no certificate POST, no reset, no boot PATCH and no window opened at the endpoint; the server is still on and the root still absent. The phase then enrolls the root again for the negatives that follow |
 | `neg-firmware-trust` | BMC lists the root but the firmware is not given it: the endpoint serves no loader, and the install fails when the 20-minute fetch window expires with its config not received; both disks unchanged |
 | `neg-wrong-uuid` | Guest SMBIOS UUID differs: `Failed` with the installer's `system-uuid-mismatch`; both disks unchanged |
-| `neg-endpoint-restart` | Endpoint restarted once the installer has posted `started`: `Failed` because the endpoint lost the window |
+| `endpoint-restart` | Not a negative. The endpoint is stopped and started once the installer has posted `started`. The new process loads the window from the cell's API, takes the `written` status and the first-boot report, and the install ends `Succeeded` with one arm, one window opened and none left open. Written with the stored windows and not run yet |
 | `neg-site-restart` | Site container restarted once the installer has posted `started`, its store empty: `Failed` with the outcome unknown, one arm. The lab stops the container alone, since its Pod also holds the target VM and the endpoint |
 
 The lab's one Device, `synthetic-device-central-01`, is a valid hostname, so the lab runs only the case where the seed names the host. A Device whose name has a label over 63 characters gets no `local-hostname`; the worker's and the installer's unit tests cover that case, and the offline checks in `hack/multiplane/test-https-install.py` prove the seed check would refuse a hostname written for such a Device.
 
 Before installation, preflight checks the runtime tools and runs the disk probe against two small synthetic ext4 filesystems: one with both report files present and one with both absent. This catches missing runtime dependencies and incompatible filesystem-tool output before booting a target. The HTTPS lab image includes Python for this probe.
 
-Each negative must fail for its own cause: the phase checks the worker's failure message, not only `Failed`, since about fifteen refusals share the `TargetUnsupported` reason. In the two restart negatives the installer keeps running after the site fails the install, so it writes the target, has `written` refused, disarms the disk and halts. The lab does not power the target off until it has settled on its own, then requires the target disk's digest to have changed and a Debian root to be readable on it. It reads that root with `debugfs` and requires both `/etc/fleet/report.json` and the first-boot report unit link to be absent. Only an explicit missing-path response proves absence; copy failures, read errors and ambiguous output fail the check. The decoy must be unchanged and the override cleared. The endpoint must log exactly one target request after the fault: the refused `written` status, logged as `other`. Any further request, including a refused report logged as `other`, fails the check. The restart negatives do not assert window closure from the site's store, because restarting the site empties that store.
+Each negative must fail for its own cause: the phase checks the worker's failure message, not only `Failed`, since about fifteen refusals share the `TargetUnsupported` reason. In the restart negative the installer keeps running after the site fails the install, so it writes the target, has `written` refused, disarms the disk and halts. The lab does not power the target off until it has settled on its own, then requires the target disk's digest to have changed and a Debian root to be readable on it. It reads that root with `debugfs` and requires both `/etc/fleet/report.json` and the first-boot report unit link to be absent. Only an explicit missing-path response proves absence; copy failures, read errors and ambiguous output fail the check. The decoy must be unchanged and the override cleared. The endpoint must log exactly one target request after the fault: the refused `written` status, logged as `other`. Any further request, including a refused report logged as `other`, fails the check. The restart negatives do not assert window closure from the site's store, because restarting the site empties that store.
 
 Before each negative, target A is powered off and its disk is emptied again, so every negative starts from the same blank target as the positive install. `neg-secure-boot` then removes the root, powers the target on and turns the lab's Secure Boot fault on, and undoes all three afterwards. For the others the root the positive install enrolled is still there, so a negative in which the worker enrolls a certificate or powers the server off fails. Otherwise firmware would boot the installed OS, which writes its own disk. A negative counts only the BMC requests made between its fault and the install's end.
 
@@ -1498,18 +1564,17 @@ failed with its own message:
 | --- | --- | --- |
 | `neg-wrong-uuid` | the installer failed before writing the disk: `system-uuid-mismatch` | unchanged |
 | `neg-firmware-trust` | the fetch window ended with no installer running: its config was not received | unchanged; no loader served; failed 20 to 25 minutes after admission |
-| `neg-endpoint-restart` | the boot endpoint restarted or lost the install window; the outcome is unknown | **written**, then disarmed |
 | `neg-site-restart` | the boot endpoint already holds this operation's install window; the outcome is unknown | **written**, then disarmed |
 
-In both restart negatives the installer keeps going after the site has failed the install:
+Those runs also had a `neg-endpoint-restart`, from when a restarted endpoint lost its windows. It failed with `the boot endpoint restarted or lost the install window`, and is now the positive `endpoint-restart` phase. In the restart negative the installer keeps going after the site has failed the install:
 
 1. It downloads the image and writes the target disk.
 2. It posts `written`, which the endpoint refuses because the window is gone.
 3. It removes the first-boot report's config and unit link from the installed root, then halts.
 
-The server stays powered on, halted, and nothing powers it off. The decoy is unchanged, the boot override is cleared, no further target request arrives after the refused `written` status. Window closure is not independently verified in these negatives. On real hardware, plan for a server left on with a written but disarmed disk after either restart. The lab does not check the firmware boot entries the installer removes.
+The server stays powered on, halted, and nothing powers it off. The decoy is unchanged, the boot override is cleared, no further target request arrives after the refused `written` status. Window closure is not independently verified in this negative. On real hardware, plan for a server left on with a written but disarmed disk after a site restart. The lab does not check the firmware boot entries the installer removes.
 
-The restart negatives fault about 60 seconds after admission. These runs predate the begun record. Then a site process that came back within 2 minutes of admission ran the install again and found the window, and one that came back later recovered it. Now the new process recovers the install whenever it comes back: it closes the window and clears the boot override without running anything. Both paths report the same message. Offline tests cover the recovery; the lab has not been run again since.
+The restart negative faults about 60 seconds after admission. These runs predate the begun record. Then a site process that came back within 2 minutes of admission ran the install again and found the window, and one that came back later recovered it. Now the new process recovers the install whenever it comes back: it closes the window and clears the boot override without running anything. Both paths report the same message. Offline tests cover the recovery; the lab has not been run again since.
 
 The positive install's phases, from the window opening, in three runs:
 

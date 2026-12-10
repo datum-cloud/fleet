@@ -43,8 +43,8 @@ must find the target disk by serial, and success requires the same checked
 first-boot report as a staff install. Custody remains with the allocation.
 For allocation installs the endpoint starts with first-boot reports disabled.
 A valid early report gets HTTP 425 and is not retained; the installed reporter
-retries. After observing power on from disk, the worker confirms the endpoint
-instance, operation, fence and boot-secret digest over the evidence listener.
+retries. After observing power on from disk, the worker confirms the
+operation, fence and boot-secret digest over the evidence listener.
 Only that window can then accept the report. The confirmation can be replayed
 without repeating a power action. A legacy verified or closed journal without
 that phase cannot prove a customer installation.
@@ -318,9 +318,9 @@ https://<boot address>/boot/v1/b/<boot secret>/ipxe.efi
   bytes to anyone and says nothing about any window. A server booted from
   it finds no next script.
 - **The secret ends with its window.** A close, or the end of the fetch
-  window, retires it. The endpoint holds windows in memory, so a restart
-  retires every secret: the armed server then gets 404, and the installation
-  fails as it does for any window the endpoint lost.
+  window, retires it. The endpoint keeps windows in the cluster's API, so a
+  restart retires nothing: the next process serves the same window under
+  the same secret.
 - **The secret is handled as the report token is.** It is never logged. The
   endpoint's events and delivery records name a route and a source, never a
   URL. The worker keeps it in the site store with the window record and

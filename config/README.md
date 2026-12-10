@@ -117,7 +117,7 @@ Two paths under them are roots for a cell cluster of physical servers:
 
 | Root | Destination | Contents |
 | --- | --- | --- |
-| `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment, with its image stamped by the publish run. It ships no Namespace, Service, NetworkPolicy, ConfigMap or Secret |
+| `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment of two replicas, with its image stamped by the publish run, its PodDisruptionBudget, and the `config/components/boot-windows` component: the `BootWindow` CRD, the `fleet-boot-windows` Namespace, the endpoint's ServiceAccount, its Role and RoleBinding in that namespace, and the window writer policy. It ships no Service, NetworkPolicy, ConfigMap or Secret, and not the endpoint's own namespace |
 
 The environment supplies the endpoint's namespace, boot address, serving
 certificate, evidence token and everything that exposes it. See
@@ -139,26 +139,41 @@ the variable:
 | `FLEET_BOOT_LOADER_DIGEST` | empty | Optional assertion of the loader's digest, `sha256:<hex>` |
 | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion of the installer's digest |
 | `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion of the burn-in image's digest |
+| `FLEET_BOOT_WINDOWS_NAMESPACE` | `fleet-boot-windows` | The namespace that holds the windows and their Secrets. Change it together with the Namespace, the Role and the RoleBinding |
+| `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | `10`, `20` | The budget of API reads a refusal about a window the replica holds may rest on |
+| `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | `2`, `4` | The smaller budget of API reads made for a key, secret or MAC that matches no window the replica holds |
 
 An empty value is the same as an unset variable. A malformed value stops the
 endpoint at start with the variable's name in the error. The endpoint
 derives all three digests from the files it serves, so no environment needs
 an assertion: one that names another digest stops the endpoint at start.
 
-The Deployment gives the endpoint a 32 minute termination grace period: a
-stopping endpoint serves its open install and burn-in windows until they
-end, for at most 30 minutes. See
-[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint).
+The endpoint keeps its windows as objects in the API of the cluster it runs
+in, so a rollout does not interrupt an install or a burn-in. The Deployment
+runs two replicas and replaces them one at a time, each ready only once it
+has loaded the windows, and a PodDisruptionBudget keeps one serving through
+a node drain. A stopping replica waits for no window: the grace period is 60
+seconds. A replica that is unsure of an answer gives 503, which every caller
+retries. See
+[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint),
+which also has the one step to take when moving from an endpoint that kept
+its windows in memory.
 
-`config/components/boot-windows` is a Kustomize component for the same
-cluster. It holds the `BootWindow` CRD, the `fleet-boot-https` ServiceAccount,
+`config/components/boot-windows` is the Kustomize component the root
+includes. It holds the `BootWindow` CRD, the `fleet-boot-windows` Namespace,
+the `fleet-boot-https` ServiceAccount,
 a Role and RoleBinding in the `fleet-boot-windows` namespace, and an admission
 policy that lets only that ServiceAccount's username create a window or
 update its status, and lets nobody update a window in any other way. The Role reaches the windows and the Secrets of that namespace, which
-holds nothing else, and no Secret in the endpoint's own namespace. The
-environment creates both namespaces. No root includes the component and the
-endpoint does not use it yet: the Deployment is unchanged and still mounts no
-token. See
+holds nothing else, and no Secret in the endpoint's own namespace. The Role
+grants its verbs on every Secret in the window namespace, because RBAC
+cannot limit a create or a list by name; that is accepted, and is why the
+namespace is kept for windows alone. The environment creates the endpoint's
+namespace, and whoever applies the root needs the right to create a CRD, a
+Namespace and an admission policy. The policy names the ServiceAccount
+`fleet-boot-https` in the namespace `fleet-boot-https`: an environment that
+runs the endpoint under another name or namespace must patch the policy and
+the RoleBinding with it. See
 [boot windows in the API](../docs/operations/https-install.md#boot-windows-in-the-api).
 
 Every published bundle names a boot image its own publish run built, and

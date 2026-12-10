@@ -84,11 +84,14 @@ no window.
 
 ## Restarts
 
-Windows live in memory and a restart loses them. `WindowStatus.Instance` is
-16 random bytes chosen at start. The worker must pin the instance its first
-open returned and treat any other instance as a lost window. An identical
-open sent to a restarted endpoint creates a new window that serves the same
-config, report token included, again.
+The routes read and write windows through a `WindowStore`. The endpoint
+binary uses the store in `apistore`, which keeps each window as an object in
+the cluster's API, so a window outlives the process that opened it and any
+process serves it. The store in memory is for tests. A window status names
+no process. The worker pins the digest of the boot secret its open returned
+and treats a window with another digest, or no window, as a lost window. An
+endpoint that cannot be sure answers 503, which the client returns as
+`ErrEndpointUnavailable`: never as a window that is not there.
 
 ## The config is used up on its first transfer
 

@@ -762,6 +762,25 @@ so each change reads as a sentence with actor and reason. No Milo applies them
 yet, and Milo records Fleet's API groups without request bodies, so until infra
 changes both only the shorter sentences appear.
 
+## Boot endpoint windows
+
+The HTTPS boot endpoint keeps each install and burn-in window as a
+`BootWindow` object in the API of the cluster it runs in, with the window's
+plaintext values in a Secret beside it. This is **implemented and tested
+against an API server**, and `config/boot-https` deploys it: two replicas
+replaced one at a time, each serving every open window, each answering 503
+when it cannot be sure. An install in flight survives a rollout of the
+endpoint. The tests run the endpoint binary's own listeners as two processes
+over one API server: the process that opened a window stops, before or after
+the loader fetch, and the other serves the rest of the install; a process
+started while the API server is away answers 503 and serves once it is back.
+
+Not established: the lab acceptance suites have not run since the change,
+including their new phase that restarts the endpoint mid-install, and no
+rollout has been observed on hardware. A rollout that changes the boot image
+still fails an operation whose server has not fetched the old image yet. See
+[redeploying the endpoint](../operations/https-install.md#redeploying-the-endpoint).
+
 ## Build, test, and run
 
 Run the implemented checks from the repository root:

@@ -164,7 +164,8 @@ Each statement was read in the named file at `2fed188e`.
 - **The installer's config is small and served once.**
   `internal/httpsboot/install_contract.go` bounds `config.json` at 8 KiB and
   the window open request at 16 KiB. `internal/httpsboot/window.go` serves
-  the config once and drops it; the endpoint holds windows in memory.
+  the config once and drops it; the endpoint keeps a window's plaintext
+  in a Secret in its cluster until then.
 - **Nothing is encrypted at rest yet.** `docs/development/machine-images.md`
   lists encryption at rest for `SealedPayload` and
   `MachineAllocationPayload`, and an audit policy that omits their bodies,
