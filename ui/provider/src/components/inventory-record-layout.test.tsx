@@ -22,7 +22,7 @@ describe('record identity', () => {
   it('closes the page with one Record section and keeps identity out of the header', () => {
     const { container } = show(record('Device', 'example-srv-a01-01'));
     expect(screen.queryByText('About this record')).not.toBeInTheDocument();
-    // A server's History tab is a placeholder until slice P5; a plain Device has none.
+    // A server's History tab is its timeline; a plain Device has none.
     expect(tabs().getByRole('tab', { name: 'History' })).toBeInTheDocument();
     const about = screen.getByRole('region', { name: 'Record' });
     expect(about.closest('.inventory-record-tabs')).toBeNull();

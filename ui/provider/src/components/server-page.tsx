@@ -35,6 +35,7 @@ import { useDeviceCapacity } from '../lib/device-capacity';
 import { useDeviceOperation } from '../lib/operations';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { OperationLine } from './operations';
+import { ServerHistory } from './server-history';
 import './capacity.css';
 import './server-page.css';
 
@@ -347,7 +348,7 @@ function Overview({ device }: { device: RawDevice }) {
   // Without a current summary, the sale record answers the same three questions.
   const sale = summary ? { forSale: summary.forSale, pool: summary.pool, location: summary.location } : records.sale;
   const hint = summary ? undefined : W.records.hint;
-  // Sale and Records side by side; the History tab carries the timeline's placeholder.
+  // Sale and Records side by side.
   return <Row gutter={[12, 12]}>
     <Col xs={24} lg={12}><Panel title={O.sale} aside={<Text size="xs" textColor="muted">{summary ? O.saleDescription : W.records.saleDescription}</Text>} testId="fleet-plugin-server-sale">
       <FactRows rows={[
@@ -396,7 +397,7 @@ export function serverDetail(device: RawDevice, helpers: DetailHelpers, base: De
       </div>,
     },
     ...(operations ? [{ ...operations, label: W.tabs.operations }] : []),
-    { id: 'history', label: W.tabs.history, content: <p className="inventory-muted" data-testid="fleet-plugin-server-history">{W.history.placeholder}</p> },
+    { id: 'history', label: W.tabs.history, content: <ServerHistory device={device} /> },
   ];
   return {
     summary: <><ServerBadges device={device} />{base.summary}</>,
