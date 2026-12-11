@@ -280,6 +280,8 @@ func TestIdentityComparison(t *testing.T) {
 		"serial differs":        {status: observe(with(func(s *inventory.ObservedSystem) { s.SerialNumber = "SYNTHETIC-0009" })), want: metav1.ConditionFalse, reason: ReasonSerialMismatch},
 		"model differs":         {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "Example 2U" })), want: metav1.ConditionFalse, reason: ReasonModelMismatch},
 		"model is not a word":   {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "Example 1UX" })), want: metav1.ConditionFalse, reason: ReasonModelMismatch},
+		"space inside model":    {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "EX -100-T" })), identity: inventory.DeviceIdentity{Model: "EX-100-T", Serial: "SYNTHETIC-0001"}, want: metav1.ConditionTrue, reason: ReasonMatched},
+		"spaced model differs":  {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "EX -100-U" })), identity: inventory.DeviceIdentity{Model: "EX-100-T", Serial: "SYNTHETIC-0001"}, want: metav1.ConditionFalse, reason: ReasonModelMismatch},
 		"picks by serial":       {status: observe(other, base), want: metav1.ConditionTrue, reason: ReasonMatched},
 		"uuid differs":          {status: observe(other), identity: inventory.DeviceIdentity{Model: "Example 1U", SystemUUID: base.UUID}, want: metav1.ConditionFalse, reason: ReasonSystemUUIDMismatch},
 		"uuid then serial":      {status: observe(with(func(s *inventory.ObservedSystem) { s.SerialNumber = "X" })), identity: inventory.DeviceIdentity{Model: "Example 1U", Serial: "SYNTHETIC-0001", SystemUUID: base.UUID}, want: metav1.ConditionFalse, reason: ReasonSerialMismatch},
