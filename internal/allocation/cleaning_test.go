@@ -2,7 +2,6 @@ package allocation
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -333,18 +332,6 @@ func TestADriveThatStaysMissingFailsTheWipeAndBlocksReuse(t *testing.T) {
 	if err := e.admin.Status().Update(e.ctx, pulled); err != nil {
 		t.Fatal(err)
 	}
-	e.until("every wipe step fails for the missing drive", func() bool {
-		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
-			t.Fatal(err)
-		}
-		done, err := e.allocator.Release(e.ctx, allocation, machine(1))
-		if done {
-			t.Fatal("release finished with a drive that was never cleaned")
-		}
-		return errors.Is(err, ErrWipeFailed)
-	})
-	state := e.custody(device.Name)
-	if state.Spec.Holder.Type != ops.HolderRelease || !slices.Contains(state.Spec.Holder.OpenGates, ops.GateCleaning) {
-		t.Fatalf("custody after the failed wipes: %+v", state.Spec)
-	}
+	e.releaseUntilWipeFails(allocation, machine(1), "release finished with a drive that was never cleaned")
+	e.requireReleaseStillOpen(device, allocation)
 }

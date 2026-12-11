@@ -310,11 +310,27 @@ func DeviceWipeKind() Kind {
 }
 
 // proveWipe accepts a wipe's success only when its evidence proves the
-// admitted plan: the pinned policy's digest, the steps, and each planned
-// drive by name.
+// admitted plan: the pinned policy's digest, at least one step, and each
+// planned drive by name, compared as sorted lists. A list of the right length
+// is not enough. The CRD already holds the plan to one drive or more and the
+// digest to a sha256 value, so a bare empty plan or digest is not checked
+// here. The clean handoff also refuses an empty plan.
 func proveWipe(operation ops.Operation, evidence *ops.WipeEvidence) error {
 	wipe := operation.(*ops.DeviceWipe)
-	return evidenceCoversPlan(wipe.Spec.Drives, wipe.Spec.Policy.Digest, *evidence)
+	if evidence.PolicyDigest != wipe.Spec.Policy.Digest || len(evidence.Steps) == 0 {
+		return errors.New("the wipe's evidence is missing or for another policy")
+	}
+	names := make([]string, 0, len(wipe.Spec.Drives))
+	for _, drive := range wipe.Spec.Drives {
+		names = append(names, drive.Name)
+	}
+	wiped := slices.Clone(evidence.WipedDisks)
+	slices.Sort(names)
+	slices.Sort(wiped)
+	if !slices.Equal(names, wiped) {
+		return errors.New("the wipe's evidence does not account for every drive")
+	}
+	return nil
 }
 
 // checkWipePlan admits a wipe only if its plan is exactly what the shared

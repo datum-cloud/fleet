@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -303,6 +304,48 @@ func (e *env) release(allocation *fleetv1.MachineAllocation, owner Machine) {
 		}
 		return released
 	})
+}
+
+// releaseUntilWipeFails repeats Release while the coordinator runs, until the
+// release stops at its last wipe step. A release that frees the server fails
+// the test with freed.
+func (e *env) releaseUntilWipeFails(allocation *fleetv1.MachineAllocation, owner Machine, freed string) {
+	e.t.Helper()
+	e.until("the release stops at the last wipe step", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
+			e.t.Fatal(err)
+		}
+		released, err := e.allocator.Release(e.ctx, allocation, owner)
+		if released {
+			e.t.Fatal(freed)
+		}
+		if err != nil && !errors.Is(err, ErrWipeFailed) {
+			e.t.Logf("release: %v", err)
+		}
+		return errors.Is(err, ErrWipeFailed)
+	})
+}
+
+// requireEveryWipeStepFailed checks that each wipe step up to the bound ended
+// Failed for reason.
+func (e *env) requireEveryWipeStepFailed(allocation *fleetv1.MachineAllocation, reason string) {
+	e.t.Helper()
+	for step := int32(1); step <= maxWipeSteps; step++ {
+		wipe := &ops.DeviceWipe{}
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(allocation.Name, step)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseFailed || wipe.Status.Reason != reason {
+			e.t.Fatalf("wipe step %d = %+v, %v", step, wipe.Status, err)
+		}
+	}
+}
+
+// requireReleaseStillOpen checks that the Device is in Release with the
+// Cleaning gate open and the allocation Releasing.
+func (e *env) requireReleaseStillOpen(device *inventory.Device, allocation *fleetv1.MachineAllocation) {
+	e.t.Helper()
+	state := e.custody(device.Name)
+	if state.Spec.Holder.Type != ops.HolderRelease || !slices.Contains(state.Spec.Holder.OpenGates, ops.GateCleaning) || allocation.Status.Phase != fleetv1.AllocationReleasing {
+		e.t.Fatalf("holder = %+v, allocation %s", state.Spec.Holder, allocation.Status.Phase)
+	}
 }
 
 // sweepingSite is the simulator site's API, also keeping payloads the way

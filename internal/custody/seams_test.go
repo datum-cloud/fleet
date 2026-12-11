@@ -187,23 +187,25 @@ func TestAWipeSucceedsOnlyWithProofForEachPlannedDrive(t *testing.T) {
 	}
 	wipe := &ops.DeviceWipe{Spec: ops.DeviceWipeSpec{Policy: ops.CleaningPolicyReference{Name: "policy", Generation: 1, Digest: "sha256:pinned"},
 		Drives: []ops.PlannedDrive{drive("disk-0"), drive("disk-1")}}}
-	steps := []ops.StepEvidence{{Name: "wipe", CompletedAt: metav1.Now()}}
+	// Each row changes one thing in evidence that proves the whole plan.
 	for _, tc := range []struct {
-		name     string
-		evidence ops.WipeEvidence
-		ok       bool
+		name   string
+		mutate func(*ops.WipeEvidence)
+		ok     bool
 	}{
-		{"each planned drive", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-1", "disk-0"}, PolicyDigest: "sha256:pinned"}, true},
-		{"one of two drives", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0"}, PolicyDigest: "sha256:pinned"}, false},
-		{"one drive twice", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0", "disk-0"}, PolicyDigest: "sha256:pinned"}, false},
-		{"a drive not planned", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0", "disk-9"}, PolicyDigest: "sha256:pinned"}, false},
-		{"no drive", ops.WipeEvidence{Steps: steps, PolicyDigest: "sha256:pinned"}, false},
-		{"another policy", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0", "disk-1"}, PolicyDigest: "sha256:other"}, false},
-		{"no policy", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0", "disk-1"}}, false},
-		{"no steps", ops.WipeEvidence{WipedDisks: []string{"disk-0", "disk-1"}, PolicyDigest: "sha256:pinned"}, false},
+		{"each planned drive", func(*ops.WipeEvidence) {}, true},
+		{"one of two drives", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0"} }, false},
+		{"one drive twice", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0", "disk-0"} }, false},
+		{"a drive not planned", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0", "disk-9"} }, false},
+		{"no drive", func(e *ops.WipeEvidence) { e.WipedDisks = nil }, false},
+		{"another policy", func(e *ops.WipeEvidence) { e.PolicyDigest = "sha256:other" }, false},
+		{"no policy", func(e *ops.WipeEvidence) { e.PolicyDigest = "" }, false},
+		{"no steps", func(e *ops.WipeEvidence) { e.Steps = nil }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			canonical, err := kind.Evidence(wipe, []byte(encode(t, tc.evidence)))
+			evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "wipe", CompletedAt: metav1.Now()}}, WipedDisks: []string{"disk-1", "disk-0"}, PolicyDigest: "sha256:pinned"}
+			tc.mutate(&evidence)
+			canonical, err := kind.Evidence(wipe, []byte(encode(t, evidence)))
 			if err != nil {
 				t.Fatal(err)
 			}
