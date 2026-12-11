@@ -49,21 +49,34 @@ func WipeProvesHandoff(device *inventory.Device, policy ops.PinnedCleaningPolicy
 	if err != nil || len(plan) == 0 || !equality.Semantic.DeepEqual(plan, wipe.Spec.Drives) {
 		return errors.New("the wipe does not cover the current drives")
 	}
-	names := make([]string, 0, len(plan))
 	for _, drive := range plan {
 		if drive.State == ops.DriveMissing || drive.State == ops.DriveUncovered {
 			return errors.New("the wipe does not cover the current drives")
 		}
-		names = append(names, drive.Name)
 	}
 	var recorded ops.WipeEvidence
-	if evidence == nil || json.Unmarshal(evidence.Raw, &recorded) != nil || recorded.PolicyDigest != policy.Digest || len(recorded.Steps) == 0 {
+	if evidence == nil || json.Unmarshal(evidence.Raw, &recorded) != nil {
 		return errors.New("the wipe's evidence is missing or for another policy")
 	}
-	wiped := slices.Clone(recorded.WipedDisks)
+	return evidenceCoversPlan(plan, policy.Digest, recorded)
+}
+
+// evidenceCoversPlan reports why a wipe's evidence does not prove its plan,
+// or nil when it does: the evidence names the policy digest and its steps,
+// and its drive names are the plan's names, compared as sorted lists. A list
+// of the right length is not enough: it must name each drive.
+func evidenceCoversPlan(plan []ops.PlannedDrive, policyDigest string, evidence ops.WipeEvidence) error {
+	if policyDigest == "" || evidence.PolicyDigest != policyDigest || len(evidence.Steps) == 0 {
+		return errors.New("the wipe's evidence is missing or for another policy")
+	}
+	names := make([]string, 0, len(plan))
+	for _, drive := range plan {
+		names = append(names, drive.Name)
+	}
+	wiped := slices.Clone(evidence.WipedDisks)
 	slices.Sort(names)
 	slices.Sort(wiped)
-	if !slices.Equal(names, wiped) {
+	if len(names) == 0 || !slices.Equal(names, wiped) {
 		return errors.New("the wipe's evidence does not account for every drive")
 	}
 	return nil

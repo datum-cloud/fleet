@@ -301,7 +301,20 @@ func DeviceWipeKind() Kind {
 			}
 			return validateSteps(evidence.Steps)
 		}),
+		// A wipe's success frees its server for the next holder, so it
+		// counts only with proof for each drive the wipe was admitted to
+		// clean.
+		EvidenceRequired: true,
+		ProvesSuccess:    TypedProof(proveWipe),
 	}
+}
+
+// proveWipe accepts a wipe's success only when its evidence proves the
+// admitted plan: the pinned policy's digest, the steps, and each planned
+// drive by name.
+func proveWipe(operation ops.Operation, evidence *ops.WipeEvidence) error {
+	wipe := operation.(*ops.DeviceWipe)
+	return evidenceCoversPlan(wipe.Spec.Drives, wipe.Spec.Policy.Digest, *evidence)
 }
 
 // checkWipePlan admits a wipe only if its plan is exactly what the shared

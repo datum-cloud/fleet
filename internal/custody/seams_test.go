@@ -173,6 +173,47 @@ func TestEvidenceIsTypedAndBounded(t *testing.T) {
 	}
 }
 
+// TestAWipeSucceedsOnlyWithProofForEachPlannedDrive accepts a wipe's success
+// only when its evidence names each planned drive, the pinned policy's
+// digest and its steps. A list of the right length that names one drive
+// twice is not proof for the other.
+func TestAWipeSucceedsOnlyWithProofForEachPlannedDrive(t *testing.T) {
+	kind := DeviceWipeKind()
+	if !kind.EvidenceRequired || kind.ProvesSuccess == nil {
+		t.Fatal("a wipe succeeds with no proof of what it wiped")
+	}
+	drive := func(name string) ops.PlannedDrive {
+		return ops.PlannedDrive{ManifestDrive: ops.ManifestDrive{Name: name, SerialNumber: "serial-" + name}}
+	}
+	wipe := &ops.DeviceWipe{Spec: ops.DeviceWipeSpec{Policy: ops.CleaningPolicyReference{Name: "policy", Generation: 1, Digest: "sha256:pinned"},
+		Drives: []ops.PlannedDrive{drive("disk-0"), drive("disk-1")}}}
+	steps := []ops.StepEvidence{{Name: "wipe", CompletedAt: metav1.Now()}}
+	for _, tc := range []struct {
+		name     string
+		evidence ops.WipeEvidence
+		ok       bool
+	}{
+		{"each planned drive", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-1", "disk-0"}, PolicyDigest: "sha256:pinned"}, true},
+		{"one of two drives", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0"}, PolicyDigest: "sha256:pinned"}, false},
+		{"one drive twice", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0", "disk-0"}, PolicyDigest: "sha256:pinned"}, false},
+		{"a drive not planned", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0", "disk-9"}, PolicyDigest: "sha256:pinned"}, false},
+		{"no drive", ops.WipeEvidence{Steps: steps, PolicyDigest: "sha256:pinned"}, false},
+		{"another policy", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0", "disk-1"}, PolicyDigest: "sha256:other"}, false},
+		{"no policy", ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0", "disk-1"}}, false},
+		{"no steps", ops.WipeEvidence{WipedDisks: []string{"disk-0", "disk-1"}, PolicyDigest: "sha256:pinned"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canonical, err := kind.Evidence(wipe, []byte(encode(t, tc.evidence)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := kind.ProvesSuccess(wipe, canonical); (err == nil) != tc.ok {
+				t.Fatalf("proof = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
 func TestCapacityProjection(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "plan", UID: "plan-uid", Generation: 1}}
