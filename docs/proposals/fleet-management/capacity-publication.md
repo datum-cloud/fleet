@@ -7,6 +7,9 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Publishing machine classes across projects
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see [provider offerings and consumer access](../../development/provider-offerings.md).
+
 Part of the [Fleet infrastructure management service](README.md) and its
 [machine allocation subsystem](bare-metal-hardware.md). Datum defines machine
 classes over provider-owned supply and registers references in eligible consumer
@@ -113,18 +116,16 @@ The operator defines the source class in the provider project:
 
 ```yaml
 # Project context: example-metal (provider). Project-scoped definition.
-apiVersion: metal.datumapis.com/v1alpha1
-kind: MachineClass
+# The implemented kind is the provider group's MachineOffering; the class below
+# is only the consumer's published view of it.
+apiVersion: provider.metal.datumapis.com/v1alpha1
+kind: MachineOffering
 metadata:
   name: example-metal-standard
 spec:
-  arch: amd64
-  capabilities: [baremetal]
   profilePolicy:
     allowedProfiles:
       - name: standard-metal
-  interfaces:
-    - {name: primary, type: Ethernet}
   access:
     consoleModes: [Graphical]
     powerControl: true
@@ -160,17 +161,14 @@ metadata:
   name: metal-standard
 spec:
   source:
-    project: example-metal
-    name: example-metal-standard
+    publisherRef: {apiGroup: resourcemanager.miloapis.com, kind: Project, name: example-metal}
+    machineOfferingRef: {name: example-metal-standard}
 status:
+  evaluatedRevision: offering-revision-example
   resolvedClass:
-    arch: amd64
-    capabilities: [baremetal]
     profilePolicy:
       allowedProfiles:
         - name: standard-metal
-    interfaces:
-      - {name: primary, type: Ethernet}
     access:
       consoleModes: [Graphical]
       powerControl: true

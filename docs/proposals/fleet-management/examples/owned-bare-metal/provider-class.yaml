@@ -1,18 +1,16 @@
 # OPERATOR INTENT in project example-metal.
-# MachineClass is project-scoped; its private supply selector names a namespace.
+# The provider's definition is a MachineOffering in the provider group. Consumers
+# see only a MachineClass that publication writes (catalog.yaml).
+# Its capacity selector names a namespace and is never published.
 # No consumer-project selection or publication policy belongs in this definition.
-apiVersion: metal.datumapis.com/v1alpha1
-kind: MachineClass
+apiVersion: provider.metal.datumapis.com/v1alpha1
+kind: MachineOffering
 metadata:
   name: example-metal-standard
 spec:
-  arch: amd64
-  capabilities: [baremetal]
   profilePolicy:
     allowedProfiles:
       - {name: standard-metal}
-  interfaces:
-    - {name: primary, type: Ethernet}
   access:
     consoleModes: [Graphical]
     powerControl: true

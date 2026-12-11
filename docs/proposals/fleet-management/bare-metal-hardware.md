@@ -7,6 +7,9 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Machine allocation and hardware providers
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see the [machine lifecycle enhancement](../../enhancements/machine-lifecycle/README.md).
+
 Part of the [Fleet infrastructure management service](README.md). This subsystem
 owns compute capacity and its exclusive allocation. Both standalone projects and Fleet's
 cluster controllers use it. Physical installation planning belongs to
@@ -89,8 +92,8 @@ metadata:
   name: metal-standard
 spec:
   source:
-    project: example-metal
-    name: example-metal-standard
+    publisherRef: {apiGroup: resourcemanager.miloapis.com, kind: Project, name: example-metal}
+    machineOfferingRef: {name: example-metal-standard}
 ```
 
 Definition and reference fields are mutually exclusive. The mode and source are
@@ -120,11 +123,13 @@ existing capacity.
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineCapacity
 metadata:
-  name: ex1-r12-srv01
+  name: ex1-r12-u20-server
   namespace: fleet-ops
   labels:
     fleet.datumapis.com/capacity-pool: general-metal
 spec:
+  deviceClaimRef:
+    name: ex1-r12-u20-server
   deviceRef:
     name: server-example-001
   allocationPolicy: Disabled
@@ -186,10 +191,12 @@ spec:
   locationRef:
     name: region-1
   powerState: "On"
-  networkAttachmentRefs:
-    - name: db-01-primary
-  initialInstallationRef:
-    name: db-01-os-01
+  # The proposal's networkAttachmentRefs and initialInstallationRef are not
+  # implemented. The Machine names project Networks, and the Installation is
+  # created after the Machine.
+  networkInterfaces:
+    - name: primary
+      network: {namespace: acme, name: acme-private}
 ```
 
 An operator-controlled managed Machine may additionally select a Site policy with

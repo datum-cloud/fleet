@@ -11,8 +11,8 @@ are provisional.
 
 The staff inventory UI draws power paths from records: PowerFeed ratings,
 Cable records and PDU internal mappings. Operators also want to see what is
-actually drawn: feed load against its rating, per-outlet current, PSU input
-power and PSU status. That is observed telemetry. It must not be confused
+actually drawn: feed load against its rating and per-outlet current. That is
+observed telemetry. It must not be confused
 with records, and it must not be stored where records live.
 
 ## Principles
@@ -20,8 +20,8 @@ with records, and it must not be stored where records live.
 - **Time series live in the platform metrics store**, the existing source the
   platform already scrapes and queries. There is no Fleet-specific store, and
   no series in CRD status.
-- **At most, slow-changing summaries may later go to status.** Examples: a
-  PSU reports Fault, or an outlet breaker tripped. Each would be a dated,
+- **At most, slow-changing summaries may later go to status.** For example,
+  an outlet breaker tripped. Each would be a dated,
   sourced condition written by one collector, and is a separate proposal.
 - **Telemetry never changes records.** It never creates, edits or deletes a
   Cable or PowerFeed, never fills in a missing Cable, and never sets a
@@ -34,6 +34,9 @@ with records, and it must not be stored where records live.
   the records. Nothing is changed automatically.
 - **One writer per metric family.** Each family below has exactly one
   collector kind that writes it.
+- **Server BMC data is separate.** [BMC hardware telemetry](../enhancements/hardware-telemetry/README.md)
+  publishes only server fan speed and temperature, with its own labels. It
+  collects no PSU or power readings, and this proposal does not add any.
 - **No secrets.** Labels and values carry inventory identities and numbers
   only: no endpoints, addresses, community strings, credentials or tokens.
 
@@ -47,13 +50,12 @@ Every series is keyed by inventory identity, never by an address or hostname:
 | `kind` | `PowerFeed` or `Device` | The record that owns the series |
 | `name` | Record name | For example `example-pdu-a01` |
 | `uid` | Record UID | Separates a recreated record from an old one |
-| `component` | Component or termination id | Absent for whole-record series; for example `outlet-6`, `psu-1` |
-| `collector` | `pdu` or `bmc` | The collector kind that wrote it |
+| `component` | Component or termination id | Absent for whole-record series; for example `outlet-6` |
+| `collector` | `pdu` | The collector kind that wrote it |
 | `collector_instance` | Opaque collector name | Never an endpoint |
 
 How a collector maps hardware to these identities (a PDU's outlet index to
-`outlet-6`, a Redfish `PowerSupplies` member to `psu-1`) is part of its own
-configuration, keyed by the Device record name and its DeviceType template
+`outlet-6`) is part of its own configuration, keyed by the Device record name and its DeviceType template
 ids. A collector that cannot map a reading leaves it unlabelled and does not
 publish it under a guessed component.
 
@@ -69,10 +71,6 @@ publish it under a guessed component.
 | `fleet_pdu_inlet_power_watts`, `..._apparent_power_voltamperes`, `..._current_amperes` | gauge | W, VA, A | PDU collector | `component` is the inlet id |
 | `fleet_power_feed_termination_current_amperes`, `..._power_watts`, `..._apparent_power_voltamperes` | gauge | A, W, VA | PDU collector | `kind="PowerFeed"`; only for a termination whose meter (a metered PDU inlet or metered whip) the collector is configured to read |
 | `fleet_power_feed_apparent_power_voltamperes` | recording rule | VA | platform metrics store | Sum of the feed's termination series; `partial="true"` when any termination has no series |
-| `fleet_psu_input_power_watts` | gauge | W | BMC collector | |
-| `fleet_psu_input_voltage_volts` | gauge | V | BMC collector | |
-| `fleet_psu_status` | gauge (state set) | 1 for the current state | BMC collector | `state` is `OK`, `Fault` or `Absent`; optional `reason` from a fixed list |
-| `fleet_device_input_power_watts` | gauge | W | BMC collector | Whole-device input from Redfish `PowerSubsystem`, when the BMC reports it |
 | `fleet_telemetry_stale_after_seconds` | gauge | s | each collector | The collector's own freshness window, per `collector_instance` |
 
 ## Collectors
@@ -83,21 +81,14 @@ MIBs) or Redfish (`PowerDistribution`, `Outlets`, `Mains`). It writes every
 configured to attribute to a PowerFeed termination. Expected scrape interval:
 **60 s**.
 
-**BMC collector.** Reads server BMCs over Redfish `PowerSubsystem`
-(`PowerSupplies` members: `InputPowerWatts`, `InputVoltage`, `Status`). It
-writes `fleet_psu_*` and `fleet_device_input_power_watts`. Expected scrape
-interval: **120 s**, because BMCs answer slowly and must not be polled hard.
-BMC credentials stay with the collector and never appear in labels or in
-Fleet records.
-
-Neither collector reads or writes inventory records. Collector deployment,
+The collector does not read or write inventory records. Collector deployment,
 discovery and credentials are out of scope here and belong with the platform
 metrics owners.
 
 ## Staleness
 
 - Each collector publishes `fleet_telemetry_stale_after_seconds`, set to
-  **five scrape intervals** (300 s for PDUs, 600 s for BMCs). The UI never
+  **five scrape intervals** (300 s for PDUs). The UI never
   picks a window; a value without one is invalid and shows as "Not reported".
 - A value is **stale** when `now − sample time > stale_after_seconds`. Stale
   values are shown greyed and labelled "Stale · 3 h ago", never green, and
@@ -147,7 +138,7 @@ are not whole-switch throughput. These are interface rates, not unique traffic f
   tiles, one "Updated N s ago" line per outlet group, and the values in the
   component card's Telemetry section. The collector, instance, observed time
   and freshness window are behind the card's More. See
-  [Power path and telemetry](staff-inventory-ui.md#power-path-and-telemetry-implemented-telemetry-mocked).
+  [Power path and telemetry](staff-inventory-ui.md#power-path-and-telemetry).
 - There is no metrics client. A real source would implement
   `TelemetrySource` by querying the platform metrics store through the
   portal's existing proxy, using the labels above, and would return nothing
@@ -160,5 +151,7 @@ are not whole-switch throughput. These are interface rates, not unique traffic f
   nothing from series labels.
 - Whether feed-level load should come only from the recording rule, or also
   from facility branch-circuit monitoring when a facility provides it.
-- Whether PSU Fault and breaker-tripped summaries should become Device status
-  conditions, and which collector would own that writer.
+- Whether breaker-tripped summaries should become Device status conditions,
+  and which collector would own that writer.
+- Whether PSU input power and status should be collected at all, and by which
+  collector. Today no collector reads them.

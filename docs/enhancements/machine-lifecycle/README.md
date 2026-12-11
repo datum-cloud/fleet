@@ -5,13 +5,10 @@ stage: alpha
 
 # Machine allocation and installation
 
-> Superseded for now: Fleet does not yet track unknown operation outcomes. An
-> operation that cannot be proven ends as failed, and the caller submits a
-> new one. The unknown-outcome behavior described below is the later design.
-
 [Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md)
 
 - [Summary](#summary)
+  - [Implementation status](#implementation-status)
 - [Motivation](#motivation)
 - [Proposal](#proposal)
   - [Managing allocated machines](#managing-allocated-machines)
@@ -44,20 +41,36 @@ stage: alpha
 
 Metal defines the common public contract; Fleet is an optional provider
 implementation. Consumers use `MachineClass`, `MachineProfile`, `Machine`, and
-`Installation`; providers expose supply through `MachineCapacity`. Fleet keeps immutable
-allocation and operation records in the provider project. These internal records retain
-ownership, execution authority, exact inputs, and cleanup obligations.
+`Installation`; providers expose supply through `MachineCapacity`, and publish
+it with `MachineOffering` and `MachineOfferingAssignment`. Fleet keeps one
+immutable `MachineAllocation` for each Machine in the provider project and
+records who holds each server in one `DeviceCustody` object. Device
+operations, such as an installation or a wipe, act on a server only through
+that custody. The [device custody and operations
+enhancement](../device-operations/README.md) owns that contract.
 
-The current implementation encodes the renamed allocation surface in Go types,
-CRDs, IAM resources, controller watches, the synthetic fixtures, and tests:
-customer `Machine`, provider `MachineCapacity`, protected `MachineAllocation`,
-and `Installation.machineRef`. API-authored references are names; exact object
-incarnations remain in service-owned records. The existing lifecycle library
-still stores its protected allocation and operation encoding in private Secrets,
-and the simulator's binding and epoch fields are private executor-fencing details,
-not fields in the proposed API contract. Fleet has no production allocation
-controller or real provider effects yet. The implemented subset and gaps are recorded in
-[`docs/development/README.md`](../../development/README.md).
+API-authored references are names. Exact object incarnations live in the
+allocation's name and labels, never in a spec. The allocator, the installation
+path and release are the same in every mode: synthetic staging, the standalone
+smoke run and the multi-plane runs. The implemented subset and its gaps are
+recorded in the [implementation status](../../development/README.md).
+
+### Implementation status
+
+| Area | State |
+| --- | --- |
+| The public kinds, exact CPU and memory matching, and the pinned requested-hardware snapshot | Implemented |
+| Offerings, assignments, and publication of classes and profiles into consumer projects | Implemented |
+| Allocation on custody, with one winner per server and recovery after a lost response | Implemented |
+| Installation of a managed image with an optional bootstrap payload, as one `DeviceInstallation` | Implemented |
+| Release through the access, network, address, operations, cleaning and quota gates | Implemented |
+| Machine `Ready`: bound, with the network ready | Implemented |
+| Milo quota claim | Implemented, and unused: no packaged mode configures a quota client |
+| `spec.initialInstallationRef` | Not implemented; a Machine that sets it is refused with `InitialInstallationUnsupported` |
+| `Releasing` condition and readiness that follows observed power or installation | Not implemented |
+| Cancelling an unfinished Installation when it is deleted | Not implemented; deletion does nothing |
+| Delegated PXE installation, customer-driven Redfish, and console access | Not implemented; see the [PXE installation enhancement](../pxe-installation/README.md) |
+| Caller-preserving production admission, the admission fence, and the provider-project retirement guard | Not implemented |
 
 ## Motivation
 
@@ -81,8 +94,9 @@ consumer.
 
 ### Non-goals
 
-This enhancement excludes procurement, full physical inventory, real BMC and
-console access, network implementation, OS policy composition, managed
+This enhancement excludes procurement, full physical inventory, console
+access, BMC execution (the [device custody and operations](../device-operations/README.md)
+enhancement owns it), network implementation, OS policy composition, managed
 clusters, `NodeClaim`, rollouts, and node services. The [OS images
 enhancement](../machine-images/README.md) proposes the image catalog.
 
@@ -109,8 +123,8 @@ their own projects.
 Consumers list Machines to see pending requests and allocated machines.
 Each Machine remains the management handle for its allocation and shows hardware,
 location, IP assignments, power, and readiness. Fleet reports why allocation is
-blocked, including unavailable capacity or missing permissions, entitlement, or
-quota. Consumers can attach interfaces to existing project networks through
+blocked, including unavailable capacity, an ungranted offering or profile, or a
+network that is not ready. Consumers can attach interfaces to existing project networks through
 Galactic VPC. Attachments follow network policy and do not automatically grant
 Internet access.
 
@@ -118,9 +132,9 @@ Installation is optional. Consumers choose between two handoffs:
 
 - **Allocate only:** Receive a prepared, powered-off machine and install an OS
   later. Fleet does not promise a bootable OS at handoff.
-- **Allocate and install:** Request an approved OS with optional bootstrap
-  configuration. Fleet reports the Machine ready after installation and the other
-  handoff requirements succeed.
+- **Allocate and install:** Create the Machine, then request an approved OS with
+  optional bootstrap configuration in an Installation. A Machine is ready once it is bound and its network is ready; an
+  installation is a separate request with its own status.
 
 A reinstall creates a new Installation and preserves the same Machine and capacity.
 Consumers follow progress on that request. Installation history records outcomes;
@@ -151,8 +165,9 @@ consumer project is deleted:
 
 ![Provider-project allocations and operations retain the consumer allocation](diagrams/private-records.svg)
 
-Provider retirement remains blocked while allocations, operations, or cleanup
-obligations remain. A retirement request does not authorize wiping active machines.
+Provider retirement should stay blocked while allocations, operations, or cleanup
+obligations remain, and a retirement request does not authorize wiping active
+machines. The retirement guard is not implemented.
 
 ### Notes, constraints, and caveats
 
@@ -168,13 +183,15 @@ support requires the [qualification work](#non-goals).
 - **Double allocation:** [Coordination guarantees](#durable-coordination) keep
   capacity exclusive until release completes.
 - **Lost cleanup obligations:** [Project lifecycle controls](#release-and-project-lifecycle)
-  preserve recovery through consumer deletion and block premature provider removal.
+  preserve recovery through consumer deletion. The guard against premature
+  provider removal is not implemented.
 - **Repeated destructive work:** [Execution recovery](#provider-execution-and-recovery)
-  resolves uncertain outcomes before retrying.
+  never retries an operation; one that cannot be proven ends `Failed`.
 
 Fleet, Milo, provider, and consumer API maintainers must review authorization,
 lifecycle, recovery, and cleanup before implementation. Review assignments remain
 open.
+
 
 ## Design details
 
@@ -197,211 +214,64 @@ Immutable Installation names guard replacement of an allocation's installation
 state. Fleet retains the resolved predecessor incarnation privately; customers do
 not copy an opaque revision, UID, or epoch between requests.
 
+
 #### MachineClass
 
-Provider operators own `MachineOffering` in `provider.metal.datumapis.com`;
-MachineClass is a publisher-owned one-hop consumer view, never a provider policy
-definition. MachineOfferingAssignment controls acquisition access. These proposed
-contracts replace earlier draft shapes without migration or compatibility rules;
-they do not describe the current alpha CRD implementation.
+Provider operators own `MachineOffering` and `MachineOfferingAssignment` in
+`provider.metal.datumapis.com`, in the provider project only. A `MachineClass`
+in `metal.datumapis.com` is the publisher-owned consumer view of one offering,
+never a provider policy definition. Consumer roles hold no permission on the
+provider group. The [complete examples](api-examples.md#provider-machineoffering)
+show each kind in full.
 
-```yaml
-apiVersion: provider.metal.datumapis.com/v1alpha1
-kind: MachineOffering
-metadata:
-  name: standard-metal
-spec:
-  profilePolicy:
-    allowedProfiles:
-      - name: accelerated-16c-64g
-    customProfiles:
-      enabled: false
-  capabilities:
-    installation:
-      sourceModes: [ManagedImage, DelegatedPXE]
-      executionDrivers: [ProviderAutomatic, CustomerRedfish]
-      completionContracts:
-        - {mode: VerifiedImage, assurance: QualifiedImage}
-        - {mode: CustomerCallback, assurance: DelegatedContract}
-    management:
-      profiles: [ReadOnly, Provisioning]
-      provisioningSteps: [OneTimePXE, Reset, LocalDisk]
-      powerControl: true
-status:
-  evaluatedRevision: offering-revision-example
-  conditions:
-    - type: Accepted
-      status: "True"
-      observedGeneration: 1
-      lastTransitionTime: "2026-11-14T12:00:00Z"
-      reason: OfferingValid
-      message: "Profile and capability contracts accepted; no capacity reserved."
-```
+| Kind | Spec | Status |
+| --- | --- | --- |
+| `MachineOffering` | `profilePolicy` (allowed profile names and whether custom profiles are permitted); `access` (`consoleModes`, `powerControl`); `capacity.machineCapacities` (a namespace and label selector Fleet allocates from) and `capacity.reservedOnly` | `observedGeneration` and `reservations`, one entry per project a reserved-only offering reaches, with `published` and a reason |
+| `MachineOfferingAssignment` | `machineOfferingRef`, `audience` (every entitled project, or one named project), `profiles` (`AllSupported` or a `Selected` list) and `state` (`Active` or `Suspended`) | `observedGeneration`, delivery counts and conditions |
+| `MachineClass` | `source`: a typed `publisherRef` (a Milo Project or a standalone Namespace) and a `machineOfferingRef`. Immutable | `evaluatedRevision`, `resolvedClass` (the permitted `profilePolicy` and `access`) and a `SourceResolved` condition |
 
-The offering is a portable service promise. Fleet inventory selectors, executor
-configuration, and BMC enrollment belong to private provider implementation state,
-not MachineOffering. The permitted source/driver/completion combinations and
-management steps follow the [PXE contract](../pxe-installation/README.md).
+The offering is a portable service promise plus the selector Fleet allocates
+from. The selector, the executor configuration, and BMC enrollment stay in the
+provider project; the class carries none of them. An assignment's offering and
+audience are immutable. Grants are additive: a project's grant for an offering
+is the union of every Active assignment that reaches it, and a reservation
+grants a reserved-only offering to the project it names.
 
-An offering must allow named profiles, custom profiles, or both. Enabling custom
-profiles still requires provider validation of the complete configuration at the
-requested location.
+Resolution follows one hop from the class to its offering and rejects consumer-authored
+policy overrides. Fleet checks current offering policy and grants when it
+accepts a new Machine. An accepted Machine keeps the accepted class, offering
+and profile through later edits. Withdrawing an offering or assignment blocks
+new allocations; it never affects an existing allocation. See [provider offerings
+and consumer access](../../development/provider-offerings.md) for the
+publication and acquisition rules.
 
-Approval applies to a profile's lifetime. A missing or recreated profile blocks
-its entry. The provider must select a new name or remove and re-add the entry in
-separate accepted offering revisions to approve a replacement.
-
-Publication, quota, image, and network policy remain separate from the definition.
-The publication service creates the consumer reference:
-
-```yaml
-apiVersion: metal.datumapis.com/v1alpha1
-kind: MachineClass
-# Project-wide references give every namespace a local name for an offering.
-metadata:
-  name: standard
-# The immutable source keeps the provider definition authoritative.
-# Fleet resolves the provider project and definition internally; a reference
-# cannot become a definition or override its policy.
-spec:
-  source:
-    apiGroup: provider.metal.datumapis.com
-    kind: MachineOffering
-    project: provider
-    name: standard-metal
-
-# The projector exposes only the authorized public offering. Private source
-# mappings, selectors, provider configuration, and other consumers stay private.
-status:
-  # The revision identifies the evaluated offering independently of this
-  # reference object's generation. It does not grant source-use permission.
-  evaluatedRevision: offering-revision-example
-  resolvedOffering:
-    # Publication maps allowed provider profiles to protected local copies.
-    # These local names do not expose provider inventory or grant use.
-    profilePolicy:
-      allowedProfiles:
-        - name: accelerated-16c-64g
-      customProfiles:
-        enabled: false
-    capabilities:
-      installation:
-        sourceModes: [ManagedImage, DelegatedPXE]
-        executionDrivers: [ProviderAutomatic, CustomerRedfish]
-      management:
-        profiles: [ReadOnly, Provisioning]
-        powerControl: true
-  conditions:
-    - {type: SourceResolved, status: "True"}
-```
-
-Resolution follows one hop to MachineOffering and rejects cycles, chains, and
-consumer-authored policy overrides. Fleet checks current offering policy and authorization at Machine admission;
-accepted Machines retain the source identities, revision, and requirements through
-later edits. [Publication and access rules](#authorization-and-publication)
-control who receives and may use an offering.
+An offering must allow named profiles, custom profiles, or both. Approval
+applies to a profile's lifetime: the publisher copies a provider profile into a
+consumer project, and a Machine can use the copy only while its name and contents
+match the source. A recreated or edited source blocks the entry until the
+provider publishes a new name.
 
 #### MachineProfile
 
 Providers publish named profiles into consumer projects. Consumers can create
-custom profiles with the same schema; Fleet retains publication provenance
-internally to distinguish the two paths.
+custom profiles with the same schema where the offering permits them. A
+profile is immutable and cluster-scoped, and its `status.conditions` holds a
+`Published` condition only on a copy the publisher wrote.
 
-```yaml
-apiVersion: metal.datumapis.com/v1alpha1
-kind: MachineProfile
-metadata:
-  name: accelerated-16c-64g
-# Immutable requirements can serve several offerings without coupling hardware
-# choices to capacity ownership, price, location, or provisioning credentials.
-spec:
-  # CPU and memory are exact requests, not ranges. Cores count physical cores
-  # across sockets. Memory describes installed RAM, not memory left available
-  # after the OS starts.
-  cpu:
-    architecture: amd64
-    cores: 16
-  memory:
-    capacity: "64Gi"
+| Requirement | Shape |
+| --- | --- |
+| `cpu` | `architecture` and `cores`, both required. Cores is a positive integer of physical cores across sockets |
+| `memory` | `capacity`, required: a positive integer byte quantity with an optional binary (`Ki` to `Ei`) or decimal (`k`, `M` to `E`) suffix |
+| `gpus` | `count`, `vendor`, `models`, `memoryPerDevice` |
+| `disks` | Named groups with `count`, per-disk `capacity`, `media` and `interface` |
+| `interfaces` | Named physical ports with `type` and `speed` |
 
-  # GPU memory applies to each matching device, not their combined memory.
-  gpus:
-    count: {min: 1}
-    vendor: Example
-    models:
-      - example-gpu
-    memoryPerDevice: {min: "24Gi"}
-
-  # Each group requires distinct devices. Capacity is per disk; the group name
-  # describes a hardware role without prescribing RAID or filesystem layout.
-  disks:
-    - name: boot
-      count: {min: 2}
-      capacity: {min: "480Gi"}
-      media: SSD
-      interface: NVMe
-
-  # Interfaces describe physical ports. Network attachments and IP addresses
-  # remain separate inputs owned by the networking APIs.
-  interfaces:
-    - name: primary
-      type: Ethernet
-      speed: {min: "10G"}
-status:
-  conditions:
-    - {type: Accepted, status: "True"}
-```
-
-A profile requests **exact** CPU and memory (implemented). `cpu.architecture`,
-`cpu.cores`, and `memory.capacity` are required. Cores is a positive integer.
-Memory is a positive integer byte quantity with an optional binary (`Ki`
-through `Ei`) or decimal (`k`, `M` through `E`) suffix, such as `32Gi`.
-Minimums, maximums, ranges, and fractional, milli, signed, or exponent forms
-are rejected by CRD validation, and Fleet revalidates stored objects before
-use. The allocator matches only capacity whose observed cores and installed
-memory equal the request; quantities compare by value, so `128Gi` equals
-`131072Mi`. A larger machine is never silently substituted.
-
-This is a breaking `v1alpha1` change made without conversion, deprecated
-fields, or migration logic. A stored profile with the former
-`cores: {min: ...}` or `capacity: {min: ...}` shape no longer decodes and must
-be deleted and recreated with exact values before upgrading the manager.
-
-Private asset, claim custody, and Milo authority records embed the accepted
-requirements as the exact `MachineProfileSpec` (implemented). Fleet keeps no
-decoder for an earlier record shape. A private record whose requirements do
-not decode as the exact shape is undecodable. It never produces
-`requestedHardware`, `allocatedHardware`, or readiness, and it is never
-rewritten. It blocks only the claim it belongs to (implemented):
-
-- The coordinator attributes an undecodable record by its
-  `fleet.datumapis.com/claim-uid` label, never by its body. Scans across
-  claims skip a record labeled for another claim. A record with no claim label
-  could belong to any claim, so it fails every claim-scoped scan closed: one
-  hand-edited Secret with no label halts allocation, installation, and release
-  for every claim until it is removed.
-- A claim released while it only proposes an asset whose undecodable record
-  is labeled for another claim never held that asset, so it is released and
-  the record is left in place to keep fencing the asset.
-- Allocation, installation admission, network refresh, Milo authority recovery,
-  and release fail closed for the attributed claim. Synthetic staging reports
-  the Machine as `Bound=False` and `Ready=False`, reason
-  `UnreadablePrivateRecord`, without a retry loop. Release never removes the
-  finalizer through such a record.
-- Allocation never proposes an asset whose record, or whose previous claim's
-  custody record, cannot be decoded. Without the record there is no proof the
-  asset was released or of its epoch. A `Released` record kept for epoch
-  fencing that cannot be decoded therefore keeps its asset out of allocation
-  rather than restarting its epoch below a stale operation.
-- Each such record is logged and counted in
-  `fleet_private_lifecycle_record_undecodable_total`, labeled by record type.
-
-Fleet has no automated recovery. An operator disables allocation on the
-affected capacity, deletes the Machine, removes its finalizer by hand, then
-deletes that claim's private record Secrets. Where admission guards the
-finalizer, removing it by hand means removing the guard first. The
-[implementation status](../../development/device-custody.md)
-lists the steps.
+CPU and memory are **exact** requests. Minimums, maximums, ranges, and
+fractional, milli, signed, or exponent forms are rejected by CRD validation, and
+Fleet revalidates stored objects before use. The allocator matches only
+capacity whose observed cores and installed memory equal the request; quantities
+compare by value, so `128Gi` equals `131072Mi`. A larger machine is never
+silently substituted.
 
 GPU, disk, and interface requirements keep numeric constraints with inclusive
 `min` and optional `max`, or `exact` alone. Counts are integers, capacities are
@@ -412,248 +282,85 @@ constraint imposes no requirement; GPU count `exact: 0` excludes GPUs.
 
 Counts apply to matching devices. Each interface entry requires one port; disk
 groups and interface entries cannot share a device. Missing observations cannot
-satisfy a requirement. The provider must validate the complete combination at
-the requested location. A profile does not resize an existing machine.
+satisfy a requirement. A profile does not resize an existing machine.
 
 Changing requirements requires a new profile, including for published copies.
 Deleting a profile blocks new admissions while preserving retained allocation
-and release contracts.
+and release contracts. A MachineAllocation records the accepted class, offering
+and profile with their generations and digests, and the exact CPU and memory it
+allocated against. A record that does not decode in the current shape is not
+read.
 
 #### MachineCapacity
 
 Provider operators own MachineCapacity policy. The location backend owns BMC
-enrollment, credentials, and adapter routing as private state.
+enrollment, credentials, and adapter routing. A capacity is namespaced in the
+provider project, belongs to one rack slot, and is named for the slot's
+DeviceClaim.
 
-```yaml
-apiVersion: metal.datumapis.com/v1alpha1
-kind: MachineCapacity
-# MachineCapacity identity is independent of consumer allocations. Replacement hardware
-# gets a new resource lifetime; labels only group capacity for selection.
-metadata:
-  name: lab-server-01
-  namespace: fleet-ops
-  labels:
-    fleet.datumapis.com/capacity-pool: general-metal
-spec:
-  # Qualified owned hardware has one immutable physical inventory identity.
-  deviceRef: {name: server-example-001}
+| Field | Meaning |
+| --- | --- |
+| `deviceClaimRef` | Required and immutable: the DeviceClaim for the slot. The capacity takes its name, so a slot has at most one capacity |
+| `deviceRef` | The Device attached to the slot. Optional: a capacity without one is planned, is never available supply, and stays `Disabled`. Set once, then never changed or cleared |
+| `expectedMachineProfileRef`, `expectedDelivery` | What a planned slot is expected to hold; required while no Device is attached |
+| `allocationPolicy` | `Enabled` or `Disabled`. Registration creates `Disabled` capacity so importing a record cannot expose occupied hardware |
+| `cleaningPolicyRef`, `reclaimPolicy` | The cleaning policy each allocation pins, and `Retain`, the only reclaim policy |
+| `locationRef`, `reservedFor`, `reservationReleasePolicy` | Placement and an optional reservation for one project |
+| `httpsInstall` | The boot interface and target disk of a server Fleet installs |
 
-  # Disabled is the default so registration cannot expose occupied capacity.
-  # Eligible still depends on preparation, health, readiness, and placement.
-  allocationPolicy: Disabled
+The capacity projector derives `status.hardware` and the `Prepared`, `Healthy`
+and `Available` conditions from commissioning and discovery evidence and from
+custody. Operators cannot make capacity available by editing status, and the
+allocator reads live inputs rather than these conditions. `Prepared` is `True`
+with reason `Commissioned` after a passing commissioning under the current plan.
+`Healthy` is `True` with reason `EvidenceCurrent` while discovery is current and
+the Device's identity matches what commissioning recorded; discovery that is
+missing or old gives `Healthy=False` with reason `DiscoveryNotCurrent`.
+`Available` also requires custody holder `None`, an enabled policy and a
+resolvable cleaning policy.
 
-  # Each allocation pins this required cleanup policy, preserving its
-  # release obligations even if the operator later weakens the policy.
-  cleaningPolicyRef: {name: tenant-reuse-v1}
-  # Retain separates consumer release from asset disposal; it is the only
-  # supported value in the first implementation.
-  reclaimPolicy: Retain
-
-# The projector derives these observations from executor evidence and private
-# allocations. Operators cannot make capacity available by editing status.
-status:
-  # Fleet normalizes discovery observations and checks their evidence internally.
-  # Logical device names keep serial numbers and management IDs private.
-  hardware:
-    cpu:
-      architecture: amd64
-      model: example-cpu
-      sockets: 2
-      cores: 24
-      threads: 48
-    memory:
-      capacity: "128Gi"
-    gpus:
-      - name: accelerator-0
-        vendor: Example
-        model: example-gpu
-        memory: "32Gi"
-    disks:
-      - name: disk-0
-        capacity: "960Gi"
-        media: SSD
-        interface: NVMe
-      - name: disk-1
-        capacity: "960Gi"
-        media: SSD
-        interface: NVMe
-    interfaces:
-      - name: primary
-        type: Ethernet
-        speed: "25G"
-  conditions:
-    - {type: Prepared, status: "True"}
-    - {type: Healthy, status: "True"}
-    - {type: Available, status: "False"}
-```
-
-References resolve within the provider project and namespace. Enrollment enforces
-one canonical asset identity across all MachineCapacity resources and provider projects. Importing
-records grants no provisioning authority or allocation eligibility.
-
-Discovery owns hardware observations. Fleet retains their sources, revisions,
-and verification results internally, distinguishing simulation from qualified
-hardware verification. Unknown values remain absent; an unknown device list is
-different from a verified empty list. Hardware changes require new evidence and
-compatibility evaluation without weakening an active Machine's requirements.
-
-Allocations determine occupancy. MachineCapacity deletion must settle enrollment,
-allocation, and operation obligations through the [release
+References resolve within the provider project and namespace. Enrollment
+enforces one canonical asset identity across all MachineCapacity resources.
+Importing records grants no provisioning authority or allocation eligibility.
+Allocations determine occupancy. MachineCapacity deletion must settle
+allocation and operation obligations through the [release
 protocol](#release-and-project-lifecycle).
 
 #### Machine
 
 The consumer creates and lists Machines in its own project. The Machine remains the
 management handle after allocation; its status describes the allocated machine.
+The [complete example](api-examples.md#machine) shows every field.
 
-```yaml
-apiVersion: metal.datumapis.com/v1alpha1
-kind: Machine
-# Machine identity belongs to the consumer project, separately from MachineCapacity.
-# A new name creates a distinct request rather than retrying an existing one.
-metadata:
-  name: example
-  namespace: default
-# Only powerState can change after creation, preserving the placement contract.
-# The local class, profile, and permitted location are required. Fleet retains
-# their identities and exact contracts for allocation and recovery.
-spec:
-  machineClassRef: {name: standard}
-  machineProfileRef: {name: accelerated-16c-64g}
-  locationRef: {name: lab}
+| Field | Meaning |
+| --- | --- |
+| `spec.machineClassRef`, `machineProfileRef`, `locationRef` | Required, immutable local names for the class, the profile and the permitted location |
+| `spec.networkInterfaces` | Optional, immutable. Each entry names a profile interface slot and a project Network, with `ipFamilies` (IPv6 by default), extra `addresses` by class and a `reclaimPolicy` (`Delete` or `Retain`) |
+| `spec.powerState` | `On` or `Off`. Unset leaves power unmanaged; it is the only field that changes after creation |
+| `spec.creator` | The authenticated caller, recorded by the admission webhooks and immutable |
+| `spec.initialInstallationRef` | Not implemented. A Machine that sets it is refused with `Accepted=False`, reason `InitialInstallationUnsupported`. Create the Machine, then create an Installation that names it |
+| `status.requestedHardware`, `acceptedProfileRef` | The pinned request and the accepted profile |
+| `status.allocatedHardware`, `placement` | The hardware snapshot and location captured at allocation |
+| `status.network` | Per-interface assignments and conditions from the network owner |
+| `status.power` | Observed power, `On`, `Off` or `Unknown`, independent of `spec.powerState` |
+| `status.currentInstallationRef` | The Installation that last succeeded. Absent before the first success. A failed installation leaves it naming the previous Installation |
+| `status.phase`, `conditions` | `Ready` or `Pending`, and the conditions in the [status contract](#status-contract) |
 
-  # This optional gate delays activation until the initial installation succeeds.
-  # A reciprocal Machine reference in the same project and namespace ties the
-  # Installation to this allocation.
-  initialInstallationRef: {name: example-os-1}
-
-  # Immutable entries connect profile slots to project Networks. Omission
-  # requests no attachment; a Network namespace defaults to the Machine namespace.
-  networkInterfaces:
-    - name: primary
-      network:
-        namespace: default
-        name: production
-      # IPv6 is the default; the first family is primary. Every requested family
-      # must be supported. The current Network API admits new networks as IPv6-only.
-      ipFamilies:
-        - IPv6
-      # Extra addresses select NSO classes; every requested class must be satisfied.
-      # Omission requests none. Delete is the default and requires verified release.
-      addresses: []
-      reclaimPolicy: Delete
-  # Unset leaves power unmanaged, so creating a Machine requests no power change.
-  # On expresses intent; authorization and activation gates still control effects.
-  powerState: "On"
-
-# The projector reports allocation progress without exposing the provider
-# Machine identity. These fields describe the allocation; they cannot authorize it.
-status:
-  # Admission retains the selected local profile through source deletion.
-  acceptedProfileRef:
-    name: accelerated-16c-64g
-  # The exact request resolved from the profile, pinned when first resolved.
-  # It needs no allocation and never changes after acceptance.
-  requestedHardware:
-    cpu:
-      architecture: amd64
-      cores: 16
-    memory:
-      capacity: "64Gi"
-    source:
-      machineGeneration: 1
-      profileRef: {name: accelerated-16c-64g}
-      profileGeneration: 1
-      profileDigest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-  # Allocation captures this hardware snapshot and its observation time.
-  # Later observations can change readiness without rewriting the snapshot.
-  allocatedHardware:
-    observedAt: "2026-10-27T12:00:00Z"
-    # Selected fields from the same hardware shape shown on Machine.
-    # The complete response includes GPUs, disks, and interfaces.
-    hardware:
-      cpu:
-        architecture: amd64
-        cores: 24
-      memory:
-        capacity: "128Gi"
-  # A successor Installation names this request as its expected predecessor.
-  # Fleet resolves and pins the exact local incarnation privately.
-  currentInstallationRef:
-    name: example-os-1
-  placement:
-    locationRef: {name: lab}
-  # Networking supplies the assignment view and interface conditions.
-  # The revision identifies exact configuration inputs; it does not prove guest setup.
-  network:
-    revision: network-revision-example
-    interfaces:
-      - name: primary
-        # Status shows the accepted Network by name. Fleet pins its lifetime
-        # internally; name reuse cannot redirect this allocation.
-        network:
-          apiGroup: networking.datumapis.com
-          kind: Network
-          namespace: default
-          name: production
-        macAddress: "02:00:00:00:00:10"
-        mtu: 1440
-        # Addresses retain networking's CIDR and primary-address semantics.
-        # For external addresses, [] means verified none; absence means unknown.
-        addresses:
-          - family: IPv6
-            address: "2001:db8::10/64"
-            gateway: "2001:db8::1"
-            primary: true
-        externalAddresses: []
-        routes:
-          - destination: "::/0"
-            gateway: "2001:db8::1"
-        dns:
-          servers:
-            - "2001:db8::53"
-          searchDomains: []
-        # NSO separates address allocation, preparation, and programming.
-        # The Machine aggregates these facts without asserting guest health.
-        conditions:
-          - {type: Allocated, status: "True"}
-          - {type: Prepared, status: "True"}
-          - {type: Programmed, status: "True"}
-  # Observed power is On, Off, or Unknown, independently of spec.powerState intent.
-  # Fleet reports Unknown when it cannot verify the state from current evidence.
-  power:
-    state: "On"
-  conditions:
-    - {type: RequestResolved, status: "True", reason: Resolved}
-    - {type: Accepted, status: "True"}
-    - {type: Bound, status: "True"}
-    - {type: Ready, status: "True"}
-    - {type: NetworkReady, status: "True"}
-    - {type: Releasing, status: "False"}
-```
-
-The example requests 16 cores and 64Gi but shows a larger allocated snapshot to
-illustrate that the fields are distinct. With exact matching implemented, a
-bound Machine's allocated CPU and memory equal its request.
-
-Machine creation captures caller identity without reserving capacity. Missing
-dependencies leave the Machine pending. Superseded power intent generations cannot
-dispatch new work.
+Machine creation captures the caller without reserving capacity. Missing
+dependencies leave the Machine pending with a reason such as
+`MachineClassPending`. A new Machine is checked against the catalog and the
+project's current grants before anything is reserved; an unmet grant gives
+`AccessNotGranted`.
 
 A named profile must be the provider-approved profile or its protected published
 copy. Matching names or requirements do not establish that relationship. Other
-profiles take the custom path, including profiles from another provider. The
-offering must permit custom profiles, the adapter must accept the complete
-configuration, and published sources still require use permission.
+profiles take the custom path, which the offering must permit.
 
-A MachineAllocation retains the accepted offering identity and contract, immutable
-profile requirements, installation/management capabilities, and hardware snapshot
-through source changes or deletion. Offering/assignment withdrawal blocks new
-allocations, not retained runtime rights; reinstall still checks current action,
-image, secret and endpoint permissions and explicit safety/suspension controls.
-Cleanup remains authorized by retained obligations, even after withdrawal. Later observations can change readiness, but a bound Machine
-never moves to another Machine. Owner references cannot replace Fleet's release
-protocol.
+A MachineAllocation retains the accepted offering and profile, the hardware
+snapshot, and the cleaning policy through source changes or deletion. Offering
+or assignment withdrawal blocks new allocations, not an existing one. Later
+observations can change readiness, but a bound Machine never moves to another
+server. Owner references cannot replace Fleet's release protocol.
 
 ##### Requested hardware
 
@@ -710,9 +417,8 @@ assigned and stays absent until allocation.
   similarly named CPU and memory pairs in the default listing. MachineProfile
   listings show `Architecture`, `CPU`, and `Memory`.
 
-An allocation-only Machine can accept a later first Installation without changing
-its initial handoff gate. [Allocation ordering](#allocation-and-quota-integration)
-keeps network preparation and installation from waiting on each other's results.
+[Allocation ordering](#allocation-and-quota-integration) keeps network
+preparation and installation from waiting on each other's results.
 
 ##### Network interfaces
 
@@ -730,113 +436,83 @@ generation and follow the [status contract](#status-contract). Networking owns
 assignments, attachment, and release; the [Galactic integration
 contract](#galactic-vpc-api-integration) defines how Fleet uses those results.
 
+
+
 #### Installation
 
 Consumers change an OS by creating a new Installation against the same Machine.
-The first request uses the following precondition:
+An Installation shares its Machine's project and namespace. The whole spec is
+immutable, so recovery uses the same authorized inputs. The [complete
+examples](api-examples.md#installation) show a first install, a reinstall and a
+failure.
 
-```yaml
-apiVersion: metal.datumapis.com/v1alpha1
-kind: Installation
-# Installation shares its Machine's project and namespace. The Machine's
-# initialInstallationRef identifies the request that satisfies its initial gate.
-metadata:
-  name: example-os-1
-  namespace: default
-# The entire spec is immutable so recovery uses the same authorized inputs.
-spec:
-  machineRef: {name: example}
-  # This required precondition prevents competing installs from replacing
-  # an unexpected OS. None identifies a blank allocation with no admitted install.
-  expectedPredecessor:
-    type: None
-  source:
-    managedImage:
-      imageRef: {name: qualified-linux}
-      bootstrapConfigRef: {name: example-bootstrap}
-  execution:
-    driver: ProviderAutomatic
-  completion:
-    mode: VerifiedImage
-    requiredAssurance: QualifiedImage
-    postCompletionBoot: LocalDisk
+| Field | Meaning |
+| --- | --- |
+| `spec.machineRef` | The Machine to install |
+| `spec.expectedPredecessor` | Required. `type: None` for a Machine with no current installation, or `type: Installation` with the name of the Machine's `status.currentInstallationRef` |
+| `spec.imageRef` | A `MachineImage` in the consumer project. Fleet resolves it through its publication record, checks it against the server's architecture and firmware mode, and retains its digest |
+| `spec.bootstrapConfigRef` | Optional bootstrap data, read under the creator's authority and sealed for the operation |
+| `spec.creator` | The authenticated caller, recorded by the admission webhooks |
+| `status.phase` | `Pending`, `Installing`, `Ready` or `Failed` |
+| `status.resolvedImage`, `completedAt` | The admitted image and digest, and when the operation ended |
+| `status.conditions` | `Accepted` and `Ready` |
 
-# The projector reports the retained installation outcome, not guest health.
-status:
-  sourceMode: ManagedImage
-  completionMode: VerifiedImage
-  assurance: QualifiedImage
-  completedAt: "2026-10-27T12:00:00Z"
-  conditions:
-    - {type: Accepted, status: "True"}
-    - {type: Executing, status: "False"}
-    - {type: Ready, status: "True"}
-```
+Fleet creates one `DeviceInstallation` operation for an Installation on the
+server its Machine's allocation holds. The operation is named from the
+allocation and the Installation, so a retry after a lost response finds the same
+operation and never creates a second. `Ready=True` with reason `FirstBootVerified`
+means the installed OS reported its first boot from the target disk. It does not
+describe guest health, and a completed Installation grants Fleet no continuing
+authority over the OS.
 
-Exactly one non-null `source.managedImage` or `source.delegatedPXE` is required;
-both, neither, and mixed member fields are invalid. The entire spec, including
-predecessor, driver, and explicit completion mode/required assurance, is immutable.
-The [delegated example](api-examples.md#delegated-pxe-installation) uses the same
-allocation and predecessor rules. ManagedImage requires VerifiedImage /
-QualifiedImage; delegated PXE initially supports CustomerCallback /
-DelegatedContract only, with LocalDisk completion for both. Pending or unknown
-work has no achieved assurance. Ready describes completion of this explicit
-contract, not guest health. Managed consumers must require QualifiedImage at
-admission and activation/join (including initial-installation gates); delegated
-Ready cannot satisfy them.
+A phase of `Ready` or `Failed` is final. An Installation that Fleet will not
+perform is `Failed` with `Accepted=False` and a reason: `MachineConflict`,
+`PredecessorMismatch`, `InstallationConflict`, `AllocationOnly`,
+`UnsupportedInstallation`, or an image refusal. An Installation whose Machine is
+missing or not yet bound stays `Pending` with `Accepted=Unknown` and the reason
+`MachineNotFound` or `MachineNotBound`, and a Machine event wakes it.
 
-A provisioning-profile management session must bind an already admitted
-Installation and its exact operation. ProviderAutomatic and CustomerRedfish are
-mutually exclusive drivers, not independent boot authorities. CustomerRedfish is
-initially permitted only for delegated PXE. Sessions, automatic PXE, runtime power,
-and release share per-allocation serialization and provider fencing. Session
-closure and callbacks do not prove a running installer stopped. Independent
-executor fencing, PXE/network revocation, and local boot evidence are mandatory;
-unknown work holds the allocation. See the [shared BMC execution contract](../pxe-installation/README.md#shared-bmc-and-installation-execution).
+##### Predecessor rule
 
-A reinstall names the Machine's current `status.currentInstallationRef` in
-`spec.expectedPredecessor`:
+The precondition prevents competing installs from replacing an unexpected OS.
+Fleet reads the Machine's `status.currentInstallationRef` when it admits an
+Installation:
 
-```yaml
-# Fleet resolves the readable predecessor name to the exact local incarnation.
-# The name is a precondition, not bearer authority.
-expectedPredecessor:
-  type: Installation
-  name: example-os-1
-```
+- With no current installation, only `None` is admitted.
+- With a current installation, only `Installation` naming exactly that
+  installation is admitted.
+- Any other request is refused with `PredecessorMismatch` and causes no effects.
 
-The required precondition is `None` with no additional fields, or `Installation`
-with one nonempty name. `None` is valid only for a verified blank allocation that
-has never admitted an installation. Fleet resolves the named predecessor in the
-same project and namespace and privately pins its exact incarnation and allocation;
-name reuse cannot replace it. A predecessor reference does not replace install or
-the current permissions required by the selected installation source.
+Fleet sets `status.currentInstallationRef` only when an Installation succeeds.
+The write comes before the Installation reports `Ready`, so a retry after either
+write failed repeats both. Several code paths write it, one for each way an
+Installation can run: the managed handler, the standalone runner, and the
+multi-plane runner and its media path. They do not share one writer.
 
-Admission atomically consumes the precondition and retains the operation before
-effects. Only one request can win. A retry of that request recovers its retained
-operation; another request with a stale, foreign, or consumed predecessor reports
-`Accepted=False` with `InstallationPredecessorConflict` and causes no effects.
-Retained records decide admission even when public status lags.
+An installation that fails, including one that ends with its effect on the disk
+unproven, leaves the reference naming the previous Installation. A later
+Installation that names that previous Installation is admitted. The check
+compares names only; it does not ask whether the failed work changed the disk.
 
-Disruptive work makes the Machine unready while preserving its allocation. Active
-or uncertain work withholds a usable predecessor. Verified success atomically
-records the current installation and initial-gate completion when applicable.
-The completed Installation retains its historical result; only the Machine reports
-the current Installation. An Installation grants
-Fleet no continuing authority over a standalone OS.
+**Known gap, not implemented.** The design rule is that uncertain work
+withholds a usable predecessor: after an unproven failure the next Installation
+should name no predecessor. Fleet does not apply it. Until it does, an operator
+who sees an unproven failure must treat the Machine's disk as unknown whatever
+`currentInstallationRef` says.
 
-After a failure or cancellation, Fleet can admit another successor only after
-fencing the operation and verifying that no effects occurred and the prior state
-is intact. Partial or uncertain effects require recovery of the retained operation
-or release, and an unknown incarnation has no current Installation reference.
+The predecessor check is not atomic with operation creation. Custody admits one
+operation at a time on a server and queues a `DeviceInstallation` behind a
+running one: the later operation stays `Pending` with the reason
+`OperationInProgress` until the first ends. Two Installations created together
+that name the same predecessor can therefore both be admitted, and the second
+runs after the first ends.
 
-When a Machine requires an initial installation, only that retained request can run
-until the gate succeeds. An allocation-only Machine has no initial installation
-gate. Later installations leave this choice unchanged.
+##### Deletion
 
-Deleting an unfinished request asks Fleet to cancel at a safe boundary. Deleting
-a completed request leaves the OS, allocation, and initial gate intact. Provider
-records preserve identities and revision history through deletion and name reuse.
+Deleting an Installation does nothing to a running operation: cancelling an
+unfinished Installation at a safe boundary is not implemented. Deleting a
+completed Installation leaves the OS and the allocation in place. The operation
+and its fence history remain in the provider project.
 
 #### Status contract
 
@@ -845,90 +521,90 @@ Every condition uses this structure; resource examples abbreviate it:
 ```yaml
 conditions:
   - type: Ready
-    status: "Unknown"
+    status: "False"
     # Generation ties the observation to desired state; transition time records
     # a change in value. Neither proves that external evidence remains fresh.
     observedGeneration: 1
     lastTransitionTime: "2026-10-27T12:00:00Z"
-    reason: OutcomeUnknown
-    message: "Fleet cannot yet verify the operation outcome."
+    reason: NetworkPending
+    message: "The network owner has not programmed every interface."
 ```
 
 Conditions report `True`, `False`, or `Unknown`. Empty status or an absent
 condition means `Unknown`; reconciliation must not infer success from absence.
+Conditions report Fleet's last assessment. If a projector stops, public
+conditions can remain stale, so a client cannot infer freshness from a
+transition time or matching generation. Fleet decides allocation, installation
+and release from custody and the retained records, never from a public
+condition.
 
-Conditions report Fleet's last assessment. For facts that require current
-evidence, Fleet retains observation times and freshness limits internally and
-schedules reevaluation when evidence expires, even if the spec does not change.
-Missing, stale, or unverifiable evidence yields `Unknown`; stale evidence uses
-reason `EvidenceStale`. A known blocking fact still yields `False`.
-
-If the projector stops, public conditions can remain stale. Clients cannot infer
-freshness from a transition time or matching generation. Fleet independently
-checks the required internal evidence before allocation, installation, power
-changes, and release.
+Fleet has no `Unknown` operation phase. An operation whose result Fleet cannot
+prove, such as one whose deadline passed, whose evidence is missing, or whose
+site cannot say what the server did, ends `Failed` and is marked unproven. The
+requester creates a new operation. See [operations that do not prove their
+result](../device-operations/README.md#operations-that-do-not-prove-their-result).
 
 Each resource defines its conditions:
 
-- **MachineProfile:** `Accepted` validates structure without promising class
-  compatibility, authorization, or supply.
-- **MachineOffering:** `Accepted` validates provider profile and capability policy;
-  it neither reserves capacity nor grants acquisition access.
-- **MachineClass:** `SourceResolved` requires an authorized, resolved one-hop
-  offering. It promises neither capacity nor source-use permission to every reader.
-- **Machine:** `Prepared` requires preparation evidence; `Healthy` requires health
-  evidence. `Available` also requires eligible policy and no live allocation or
-  cleanup obligation.
-- **Machine:** `RequestResolved` reports only whether the exact requested CPU
-  and memory were resolved and pinned (see [requested hardware](#requested-hardware)).
-- **Machine:** `Accepted` requires retained identity and validated inputs;
-  `Bound` requires a committed allocation. `Ready` requires network and power
-  handoff, plus verified installation when required. An allocation-only Machine
-  can become ready powered off without promising a bootable OS. `Releasing`
-  remains true until cleanup and quota release finish.
-- **Installation:** `Accepted` requires an admitted operation with exact inputs.
-  `Executing=False` alone cannot establish success. `Ready=True` and `completedAt`
-  require the explicit completion contract, achieved assurance, executor fencing,
-  and platform handoff, not guest health. Managed consumers require QualifiedImage
-  even when a delegated Installation is Ready. Verified
-  failure or cancellation yields `Ready=False`; an uncertain outcome yields
-  `Unknown`.
+- **MachineProfile:** `Published` is `True` with reason `SourceCopied` on a copy
+  the publisher wrote. A custom profile has no status.
+- **MachineOffering:** no conditions. Its status lists reservation grants.
+- **MachineClass:** `SourceResolved` is `True` when the publisher resolved the
+  exact provider offering and this project's grants. It promises neither capacity
+  nor use permission to every reader.
+- **MachineCapacity:** `Prepared`, `Healthy` and `Available`, derived from
+  commissioning, discovery and custody as the [MachineCapacity](#machinecapacity)
+  section describes. When discovery is not current, `Healthy` is `False` with
+  reason `DiscoveryNotCurrent`, and `Available` follows it to `False`. No
+  `EvidenceStale` reason exists, and no separate projector check guards
+  allocation against a stopped projector: the allocator evaluates live inputs
+  itself.
+- **Machine:**
+  - `RequestResolved` reports only whether the exact requested CPU and memory
+    were resolved and pinned (see [requested hardware](#requested-hardware)).
+  - `Accepted` is `True` with reason `Admitted`, or `False` with the reason a
+    request was refused, such as `InitialInstallationUnsupported`,
+    `AccessNotGranted` or `RequestedHardwareConflict`.
+  - `Bound` is `True` with reason `MachineAllocationActive` while custody names
+    the Machine's allocation. While it waits it is `False` with a reason such as
+    `InsufficientCapacity`, `AwaitingDelivery`, `MachineClassPending`,
+    `PublicationPending` or `CustodyLost`.
+  - `NetworkReady` requires every requested interface to be allocated, prepared
+    and programmed. An empty interface list gives `True` with
+    `NoAttachmentsRequired`. A known block gives `False` with a reason such as
+    `NetworkPending`, `NetworkNotReady` or `NetworkUseNotAuthorized`, and an
+    unreadable network owner gives `Unknown`.
+  - `Ready` is `True` once the Machine is bound and its network is ready. Observed
+    power and the outcome of an installation do not affect it. A server bound
+    without an install target is `Ready=False` with reason `AllocationOnly`. A
+    server whose release cannot be proven stays bound with `Ready=False` and
+    reason `ReleaseUnproven`.
+  - No `Releasing` condition is written. A Machine being released is deleting.
+- **Installation:** `Accepted` is `True` once Fleet created the operation, and
+  `Ready` follows the operation's result as the [Installation](#installation)
+  section describes.
 
 Status omits unresolved results: a Machine has no requested-hardware snapshot
-before profile resolution, no placement or allocated-hardware snapshot before
-allocation, no accepted profile before admission, and no current Installation
-before verified success. The Machine omits `currentInstallationRef` before its
-first successful installation or while work or recovery makes the current result
-unknown.
-
-Power intent cannot establish observed power state. Missing or stale power
-evidence yields `Unknown` and blocks readiness when required. Network status
-appears after the resolver evaluates the allocation; unassigned addresses remain
-absent. Stale required network evidence yields `NetworkReady=Unknown` unless a
-known block establishes `False`. Retained addresses do not prove current
-assignment. An empty interface list yields `NetworkReady=True` with
-`NoAttachmentsRequired`, without implying guest connectivity.
-
-Allocation and completed installation results remain durable while runtime
-health, power, and Machine readiness change. Later work cannot rewrite a completed
-Installation's result.
-
-The projector publishes `DependenciesPending`, `AuthorizationUnavailable`,
-`SourceUnavailable`, `ProfileUnsupported`, `ProviderUnavailable`, `QuotaPending`,
-`QuotaDenied`, `InsufficientCapacity`, `InstallationPredecessorConflict`,
-`OutcomeUnknown`, `EvidenceStale`, `NetworkPending`,
-`NetworkConfigurationChanged`, or `CleanupBlocked` where applicable.
-A status write, absent condition, or stale `Ready=True` cannot authorize effects
-or free capacity. Recovery reads private records, never a reconstructed public
-allocation. Consumer-visible status excludes allocation and operation IDs, inventory
-mappings, BMC endpoints, credentials, bootstrap bytes, and bearer capabilities.
+before profile resolution, no placement or allocated hardware before allocation,
+no accepted profile before admission, and no current installation before a
+successful installation. Power intent cannot establish observed power. Network status
+appears after the network owner is read; unassigned addresses remain absent.
+Consumer-visible status excludes allocation and operation identifiers,
+inventory mappings, BMC endpoints, credentials, bootstrap bytes, and bearer
+capabilities.
 
 ### Milo project integration
+
+This section and the next two state requirements. The manager routes by the
+authenticated project and keeps per-project caches, and the creator webhooks
+record the caller, but production source-use checks, entitlement checks and the
+admission fence are not implemented. The [implementation
+status](../../development/README.md) lists what exists.
 
 Fleet accepts project context only through Milo's authenticated API-server path.
 It rejects missing, conflicting, or organization-only context and exposes no
 unscoped global list. Client headers, annotations, and request fields cannot
-select a tenant. The [source review](source-review.md#milo-integration-evidence)
+select a tenant. The [source review](../../proposals/fleet-management/machine-lifecycle-source-review.md#milo-integration-evidence)
 records the routing fields.
 
 The project name selects a route; the root ResourceManager Project UID identifies
@@ -1031,134 +707,126 @@ publication pending. Same-project use skips publication but still requires
 authorization. The [Machine rules](#machine) determine whether a resolved
 profile follows the named or custom path.
 
+
 ### Durable coordination
 
 The provider project owns allocation and operation records, retained inputs, and
-release evidence. Private records are service-controlled and excluded from the
-consumer API. Storage and internal encoding remain implementation decisions.
-Records must survive consumer deletion and Machine garbage collection; unsettled
-obligations cannot depend on cross-project owner references or cascading deletion.
-The [retirement guard](#provider-project-retirement) protects their provider.
+release evidence. They are service-controlled and excluded from the consumer API.
+Records survive consumer deletion and Machine garbage collection; unsettled
+obligations do not depend on cross-project owner references or cascading
+deletion. Fleet stores them as Kubernetes objects and orders writes with
+conditional updates; it keeps no separate ledger. The [device custody
+guide](../../development/device-custody.md) describes the write order and crash
+recovery.
 
-Map public resource lifetimes to these records for recovery and diagnostics.
-Missing records block effects and quarantine uncertain capacity. Recovery uses
-retained authority and inputs rather than reconstructing them from public status.
+Missing records block effects. Recovery uses retained authority and inputs
+rather than reconstructing them from public status.
 
 #### MachineAllocation record
 
-Retain the following information:
+A `MachineAllocation` is immutable except for its status. It is named from the
+Machine's project and Machine incarnations, so a retry finds the same allocation
+and a same-name Machine never inherits it. It retains:
 
-- **Identity:** immutable `metadata.name`, state, consumer and provider project
-  context, customer Machine and provider MachineCapacity names, their private
-  object-incarnation evidence, request digest, and canonical asset identity.
-- **Accepted contract:** offering identity, accepted contract revision and
-  installation/management capabilities, class publication provenance, and
-  local/source profile names with private incarnation evidence and digests, exact
-  requirements, dependency identities/content, provider configuration/catalog
-  revision, hardware snapshot, and logical-to-physical device mapping.
-- **Authority:** authenticated principal, authorization decision,
-  entitlement/admission evidence, quota hold, and release authority.
-- **Lifecycle:** current incarnation, predecessor Installation, initial gate,
-  active operation name, network object names with private incarnation evidence, interface and
-  assignment identities, network revision, cleaning policy, remaining obligations,
-  evidence, and retired identities.
+- **Identity:** the consumer (a typed Milo Project or standalone Namespace), the
+  Machine, the MachineCapacity and the Device.
+- **Accepted contract:** the class, offering and profile, each with its name,
+  generation and digest, plus the exact CPU and memory and the hardware snapshot.
+- **Authority:** the authenticated principal and the admission decision.
+- **Quota:** the Milo quota claim, when one was reserved.
+- **Cleaning:** the pinned cleaning policy and the drives it covers.
+- **Install target:** the boot interface and target disks, or the allocation-only
+  marker for a server Fleet does no work on.
+- **Status:** the phase (`Pending`, `Active`, `Releasing`, `Released`), the current
+  wipe step, the boot address claims to release, and network claims.
 
-The backend must enforce one live allocation per customer Machine, one live
-allocation per MachineCapacity, and one
-allocatable enrollment per canonical asset. Commit occupancy, Machine uniqueness,
-and dispatch intent atomically; lists and process-local locks cannot enforce
-this across workers. Every effect and callback is bound to the immutable
-MachineAllocation name and a private executor fencing token; a released allocation
-is terminal and reuse creates a newly named MachineAllocation.
+The backend enforces one live allocation per Machine and one holder per server.
+Custody is the single conditional update that decides which Machine wins a
+Device; capacity conditions only pick candidates. A released allocation is
+terminal, and reuse creates a newly named allocation.
 
 #### Operation record
 
-Retain authority, inputs, and dispatch intent before effects. Add progress and
-verified results as execution proceeds:
-
-- **Authority:** immutable operation resource name/idempotency key,
-  MachineAllocation name, Installation name plus private incarnation evidence or
-  power generation, predecessor identity,
-  permitted effects and targets, cancellation boundary, and executor/fencing token.
-- **Inputs:** exact image, bootstrap, disk/interface, and network inputs,
-  including the resolved image digest and network configuration revision.
-- **Recovery:** dispatch correlation, outcome evidence, resulting Installation
-  name, and remaining obligations.
-
-Retries and recovery use the retained inputs. Later source changes cannot
-rewrite an admitted plan.
+Device operations (`DeviceInstallation`, `DeviceWipe`, `DevicePowerOperation`)
+retain authority, inputs and dispatch intent before effects. An operation names
+its allocation, the exact image digest and bootstrap reference, the boot
+network and the delivery method, and the fence that a worker's results must
+match. Retries use the retained inputs, and a changed plan under the same name
+conflicts. See [device custody and operations](../device-operations/README.md).
 
 ### Allocation and quota integration
 
-Resolve dependencies and the class/profile/location combination before requesting
-quota. Initial installation requirements and network feasibility must resolve
-before hardware selection. After allocation, materialize machine-specific inputs
-from assigned addresses and prepared network configuration. Attachment completion
-gates handoff, so installation can perform work needed to establish attachment.
+Resolve the class, profile and location, and check network feasibility, before
+selecting hardware. The allocator then writes in a fixed order: the quota claim,
+then the MachineAllocation, then the custody claim. A retry after a lost response
+finds each by name.
 
-![Allocation sequence from validation through durable allocation and operation dispatch](diagrams/allocation-sequence.svg)
+![Allocation sequence from validation through allocation and operation dispatch](diagrams/allocation-sequence.svg)
 
-Preparation records use the customer Machine name plus private incarnation evidence
-for recovery and authorize no effects. Resolve
-the provider from the accepted class and establish its retirement guard before
-recording preparation or acquiring quota. Preparation, allocation, and operation
-admission must participate in the [retirement ordering](#provider-project-retirement).
+The allocator acquires quota before it selects capacity and holds it while the
+Machine waits. A Machine that finds no eligible supply stays pending with
+`InsufficientCapacity`, or `AwaitingDelivery` when its project's reserved server
+has not arrived, and keeps its claim. Planned capacity relies on this. The claim
+is named from the Machine, so deleting the Machine releases it even though no
+allocation exists. A losing allocation contender selects again or stays pending.
 
-Recover the same hold after a lost quota response. No eligible supply reports
-`InsufficientCapacity`; settle the hold before another attempt. `Aborted` requires
-confirmed release or proof that no hold exists. A losing allocation contender
-retries selection or remains pending.
+An allocation that never held its Device is withdrawn when another holder took
+it, and the allocator selects again. An `Active` allocation that lost custody is
+not repaired: the Machine reports `CustodyLost` until an operator resolves it.
+After allocation, the machine-specific inputs are materialized from assigned
+addresses and prepared network configuration. Attachment completion does not
+gate installation.
 
 #### Quota custody
 
-Milo owns quota. Initially request one unit of machine-count quota per allocation.
-Its [ResourceClaim][milo-quota-claim] and [references][milo-quota-refs] identify
-consumers and resources by name. Fleet must also retain ProjectKey and the exact
-quota claim incarnation as private evidence to distinguish lifetimes.
+Milo owns quota. Fleet requests one unit of machine-count quota for each Machine
+through a Milo `ResourceClaim` named from the consumer project and Machine. Only a
+granted claim reserves quota; a pending claim makes the allocator retry. Fleet
+holds each claim with its own finalizer so that deleting the claim or its
+namespace cannot free the quota early. Release deletes the claim and removes the
+finalizer, and reports the quota free only when the claim is gone.
 
-The adapter needs a service-owned anchor or protected transfer that preserves the
-hold through consumer garbage collection. Define its claiming resource,
-authorization, and release acknowledgment; the existing schema supplies no custody
-guarantee. Lost or revoked quota blocks new work even if cached status says
-`Granted=True`.
+The quota path is implemented and verified by unit tests, but it is inert: Fleet
+claims quota only where a Milo quota client is configured, and no packaged mode
+configures one. The allocator then reserves nothing and the quota gate of a
+release has nothing to do. Milo supplies neither a protected custody anchor nor a
+release acknowledgment, so Fleet's finalizer stands in for both and anyone who can
+update the claim can remove it.
 
 #### Admission ordering
 
-An authorization check followed by a database commit cannot order concurrent
-revocation. Define an admission fence covering IAM, entitlement, project/namespace
-lifecycle, quota, class/profile policy, eligibility, and provider retirement.
+An authorization check followed by a commit cannot order concurrent revocation.
+The design calls for an admission fence covering IAM, entitlement,
+project and namespace lifecycle, quota, class and profile policy, eligibility,
+and provider retirement. If invalidation wins, the Machine cannot bind; if
+allocation wins, later changes follow the active-allocation contract.
 
-If invalidation wins, the Machine cannot bind. If allocation wins, subsequent changes
-follow the active-allocation contract. Participating authorities may acknowledge
-invalidation only when older admission authority can no longer commit. Separate
-API resource versions and cached reads cannot establish this order.
-
-This requires a new Milo integration protocol. Owners must specify and test its
-participants and ordering; simulator-only policy tests are insufficient.
+This fence is not implemented. It needs a Milo integration protocol that Milo
+does not provide, and separate API resource versions and cached reads cannot
+establish the order. Production cross-project allocation fails closed until it
+exists.
 
 ### Provider configuration resolution
 
-The adapter resolves a class, profile, and location into a supported configuration
-as a whole. Independent hardware minimum checks cannot establish that combination.
-It reports:
+The allocator resolves a class, a profile and a location into a candidate server
+as a whole, from live inputs: capacity that is enabled, in the offering's
+selector and namespace, in the requested location, not reserved for another
+project, and whose commissioning, discovery and cleaning policy qualify it. The
+[capacity projector](#machinecapacity) supplies the evaluation; the allocator
+never reads capacity conditions. Hardware requirements match against the
+discovered hardware: exact CPU and memory, and the GPU, disk and interface
+constraints of the profile.
 
-- `Accepted=False` with `ProfileUnsupported` for an incompatible requirement,
-  without disclosing private catalog details.
-- `Accepted=Unknown` with `ProviderUnavailable` when compatibility is unverified.
-- Accepted inputs when supported; absent supply leaves the Machine unbound with
-  `InsufficientCapacity`.
+A request that no capacity satisfies stays unbound with `InsufficientCapacity`.
+A capacity with no usable cleaning policy, or without the physical inputs its
+install needs, is skipped, and the Machine reports why if none remains. The
+selected configuration and a hardware snapshot are retained on the
+[MachineAllocation](#machineallocation-record). Admitted work uses its retained
+inputs; Fleet does not substitute a configuration.
 
-Persist the selected configuration, catalog revision, observations, and device
-mapping in the [allocation](#machineallocation-record). Catalog changes require
-revalidation before allocation. Admitted work uses its retained inputs; an adapter
-that cannot honor them must stop or recover rather than substitute a configuration.
-
-The installation resolver supplies RAID, partition, and filesystem layout.
-If a backend combines hardware selection and OS deployment in one request, Fleet
-must retain separate allocation and installation authority before sending it.
-The initial adapter matches existing simulated supply without purchasing. Release
-retains the asset and does not cancel supplier subscriptions. The [provider
-comparison](source-review.md#provider-comparison) informs adapter qualification.
+The installation resolver supplies the image and its bootstrap data; Fleet does
+not compose partition or filesystem layout. Release retains the asset and
+cancels no supplier subscription.
 
 ### Galactic VPC API integration
 
@@ -1179,10 +847,13 @@ addresses, provisioning networks, and credentials remain private.
 ![Network preparation supports optional installation; verified programming gates handoff](diagrams/network-sequence.svg)
 
 The diagram shows dependencies, not mandatory execution order: Galactic
-programming may finish before installation. Missing location
-support reports `NetworkNotAvailableInLocation`; unsupported families report
-`AddressFamilyNotCarried`. Assignment drift reports `NetworkConfigurationChanged`
-and cannot rewrite admitted installation inputs.
+programming may finish before installation. The `NetworkReady` condition
+reports `NetworkAttachmentUnsupported` where the location has no physical
+attachment, `NetworkNotReady` for a Network that is missing, not ready or does
+not carry a requested address family, `NetworkUseNotAuthorized` for a caller
+who may not use a Network, and `AttachmentPointUnknown` where inventory does not
+say where an interface is cabled. Assignment drift reports
+`NetworkConfigurationChanged` and cannot rewrite admitted installation inputs.
 
 Release preserves the shared Network and VPC. `Delete` returns assignments after
 verified release; `Retain` preserves interfaces and addresses after verified
@@ -1190,56 +861,98 @@ detachment. Future adoption requires exact identity and current permission;
 Machine-name reuse grants neither. This contract exposes no `networkInterfaceName`
 adoption selector.
 
-NSO's current attachment modes cover containers and hypervisors. Fleet must map
-profile slots to OS interfaces in installation inputs. Physical attachment
-mechanics remain outside this enhancement; persistent fixtures exercise the API
-contract first.
+NSO's current attachment modes cover containers and hypervisors. Physical
+attachment mechanics remain outside this enhancement, and the [implementation
+status](../../development/README.md#network-lifecycle-adapter) records what the
+adapter does today.
+
+
 
 ### Provider execution and recovery
 
 Typed resolvers supply image inputs, network evidence, and provider access;
 missing required evidence blocks dispatch. The [published image
 catalog](../machine-images/README.md) supplies image inputs and bootstrap
-behavior without accepting arbitrary URLs. Private fixtures resolve provider
-and cleaning records without adding public provider APIs.
+behavior without accepting arbitrary URLs.
 
-Persist dispatch intent before sending commands. Retries reuse the operation ID
-and exact plan; a changed plan with the same key conflicts. After a lost response,
-query the backend using the retained operation identity before retrying.
+Fleet persists dispatch intent before sending commands. Retries reuse the
+operation's name and exact plan; a changed plan under the same name conflicts.
+After a lost response, Fleet finds the operation by name rather than creating a
+second.
 
-Operations move through `Admitted`, `Dispatched`, and `Verifying` to `Succeeded`
-or a verified `Failed`/`Cancelled` boundary. `OutcomeUnknown` remains nonterminal;
-command acceptance cannot establish completion.
+An operation moves through `Pending`, `Admitted`, `Dispatched` and `Verifying`
+to `Succeeded`, `Failed` or `Cancelled`. There is no `Unknown` phase, and no
+nonterminal state for an outcome Fleet cannot prove. An operation that cannot be
+proven ends `Failed`, is marked unproven, and its worker's fence is raised so
+the site stops the old worker and refuses its late result. Command acceptance
+never establishes completion. Nothing retries an operation; the requester
+creates a new one, and admission treats it like any other.
 
-Permit one active effectful operation per allocation. Providers must reject stale
-executor fencing tokens and callbacks, including after restart. A Kubernetes
+An unproven failure holds what it touched:
+
+- A failed installation leaves the Machine's current installation naming the
+  previous Installation, even when its effect on the disk is not proven. This is
+  a known gap (see the [predecessor rule](#predecessor-rule)).
+- A failed wipe leaves the release's cleaning gate open, so the server stays held
+  and is not offered again.
+- A boot address reservation that an unproven operation made stays claimed until
+  a later operation on the server succeeds.
+- A server whose last commissioning failed stays out of the offered pool.
+
+Fleet permits one active effectful operation per server. Sites reject stale
+fencing tokens and late results, including after a restart. A Kubernetes
 controller lease cannot by itself fence a remote worker.
 
 ### Release and project lifecycle
 
-Failed activation retains its allocation. Release uses retained credential, network,
-address, and cleaning obligations even after public inputs disappear. Keep
-cleanup access available until the gates complete:
+Release uses retained credential, network, address, and cleaning obligations
+even after public inputs disappear. It proceeds through custody gates in a fixed
+order, and each gate closes only with evidence:
 
-![Release gates with quarantine on any unverified obligation](diagrams/release-gates.svg)
+1. **Access:** nothing to release in any mode today.
+2. **Network and address:** the network owner detaches each interface and returns
+   or retains its addresses; absence of the interface claim closes both gates.
+3. **Operations:** an unfinished installation ends first.
+4. **Cleaning:** the wipe runs under the pinned cleaning policy and verifies each
+   drive.
+5. **Quota:** the Milo claim is released last, and reported free only once it is
+   gone.
 
-Unknown outcomes quarantine capacity and retain unsettled quota custody. Adapters
-must account for every issued capability; the simulator issues no real console
-sessions. Lifecycle integration must handle these triggers:
+Then custody returns the server to `None` and the allocation becomes `Released`.
 
-- **Machine or namespace deletion:** Atomically capture caller provenance and add
-  a protected finalizer at Machine creation. Deletion closes admission; finalization
-  waits for release.
-- **Consumer project termination:** Close admission for its Project UID and
-  release every allocation, continuing cleanup after forced consumer API loss.
-- **Provider retirement:** Apply the [retirement guard](#provider-project-retirement).
-- **Project or entitlement suspension:** Deny new allocations, installations, and
-  consumer power actions. Bring committed work to a safe boundary and allow
-  authorized release without automatically wiping active machines.
-- **Offering/assignment/profile withdrawal or capacity disablement:** Block future
-  allocations, preserve active contracts and retained runtime capabilities, and
-  admit reclaim separately. Runtime safety/suspension is an explicit control, not
-  an inference from catalog withdrawal; cleanup remains authorized.
+![Release gates; an unproven obligation keeps the server held](diagrams/release-gates.svg)
+
+An unproven effect keeps the server and its quota held:
+
+- A server whose release cannot be shown to have found it untouched is refused
+  before anything changes. A Machine bound to a server Fleet does no work on
+  stays allocated with `Ready=False` and reason `ReleaseUnproven` until staff
+  resolve it, and keeps its finalizer.
+- A wipe that fails, or a drive discovery no longer reports, leaves the
+  cleaning gate open. The server stays held and the quota stays claimed; a brief
+  gap in discovery spends no wipe step. After the last wipe step fails, the
+  gate stays open until staff act.
+- A server whose custody was lost while its allocation was `Active` cannot be shown
+  cleaned, and its release reports that instead of completing.
+
+Fleet reports no capacity free until every gate has closed with evidence. The
+simulator issues no real console sessions. Lifecycle triggers:
+
+- **Machine or namespace deletion:** The Machine carries a protected finalizer
+  from its first reconcile. Deletion closes admission; finalization waits for
+  release. A Machine removed without release is released afterwards from its
+  retained allocation.
+- **Consumer project termination:** The same release continues after the
+  consumer API is gone, because the allocation lives in the provider project.
+- **Provider retirement:** The [retirement guard](#provider-project-retirement)
+  is not implemented.
+- **Project or entitlement suspension:** Not implemented as a distinct control.
+- **Offering, assignment, or profile withdrawal, or capacity disablement:** Block
+  future allocations and preserve existing allocations. Cleanup remains
+  authorized.
+- **Provider reclaim:** Removing a project's reservation of capacity whose
+  reservation release policy is `Reclaim` releases its server through the same
+  gates. The Machine reports `ReclaimedByProvider` and is not bound again.
 
 Milo's [project controller][milo-cleanup] waits for cleanup before reclaiming the
 control plane, while [suspension admission][milo-suspension] permits deletes and
@@ -1247,6 +960,9 @@ updates to terminating objects. Fleet must participate in purge and enforce
 these effect rules even when its service principal bypasses ordinary admission.
 
 #### Provider-project retirement
+
+This guard is a requirement and is not implemented. No Milo hook or Fleet
+control blocks provider-project deletion today.
 
 Establish the guard before the provider holds preparation, quota, allocations,
 or admitted operations. Retirement closes new admission for that exact Project
@@ -1256,7 +972,7 @@ Already admitted work must reach a safe boundary; recovery and cleanup remain
 available. Public Machine or Machine listings cannot establish that obligations
 are settled.
 
-![Provider-project retirement retains the project until all obligations settle](diagrams/provider-retirement.svg)
+![Proposed provider-project retirement retains the project until all obligations settle](diagrams/provider-retirement.svg)
 
 Milo must consult the guard before purging provider resources, deleting required
 namespaces, revoking cleanup access, or removing the project control plane.
@@ -1270,7 +986,7 @@ allocation completes release, and every executor is settled or fenced with its
 permitted effects verified or cleaned up. Retire enrollment and execution
 authority and satisfy history and replay retention before allowing purge.
 Retirement itself grants no destructive authority; active allocations still
-require authorized release. Unknown outcomes, quarantine, and unavailable
+require authorized release. Unproven operations, held servers, and unavailable
 evidence keep deletion blocked. Report blockers to authorized provider operators.
 These gates also apply when provider and consumer are the same project.
 
@@ -1278,46 +994,53 @@ Forced destruction of the provider API or storage bypasses the contract and is
 not a release path. Backups and recovery must restore records and authority under
 the same Project UID. Missing records cannot establish free capacity. Before
 replaying work, reconcile executor fences, predecessor admission, and quota state.
-Unresolved divergence blocks effects; restored status cannot make an obsolete
-predecessor current again. Retain records while operations, cleanup,
+Unresolved divergence blocks effects. Retain records while operations, cleanup,
 predecessor checks, or replay risks still need them.
+
+
 
 ### Implementation decisions
 
-Before this enhancement becomes implementable, Fleet and integration owners must
-record these decisions in the repository:
+The repository records these decisions:
 
-- **Coordination backend:** Choose storage and commit primitives for caller
-  capture, uniqueness, lifecycle guards, and dispatch persistence. An orphaned
-  public request must gain no authority.
+- **Coordination backend:** Kubernetes objects with conditional updates. Custody,
+  allocations and operations are ordinary objects in the provider project; there
+  is no separate ledger.
+- **Quota adapter:** A Milo `ResourceClaim` named from the Machine, held by a Fleet
+  finalizer, as [quota custody](#quota-custody) describes.
+- **Unproven outcomes:** An operation that cannot be proven ends `Failed`; there is
+  no `Unknown` phase and no automatic retry.
+
+These decisions remain open:
+
 - **Milo admission:** Specify the [ordering protocol](#admission-ordering) and
   current-principal reevaluation, including failure recovery.
-- **Quota adapter:** Choose the [custody anchor](#quota-custody), UID correlation,
-  and grant/release recovery protocol.
-- **Project lifecycle:** Define and verify routing, status/finalizer protection,
+- **Project lifecycle:** Define and verify routing, status and finalizer protection,
   and the provider purge hook, including protected service access and races with
-  preparation, allocation, and operation admission. Existing Milo cleanup does not
-  establish the required purge ordering.
+  allocation and operation admission. Existing Milo cleanup does not establish
+  the required purge ordering.
+- **Quota custody:** A protected anchor and release acknowledgment from Milo.
 
-Packaging and internal encoding remain open. The contracts must also support a
-future managed-node consumer.
+The contracts must also support a future managed-node consumer.
 
 ### Acceptance tests
 
-Run the [acceptance inventory](acceptance-tests.md) through real Milo tenancy,
-IAM, entitlement, and quota integrations with a persistent simulator. It covers
-competing consumers, restart and response loss, delayed workers, revocation,
-network handoff, and cleanup before reuse. These tests are required and have not
-been implemented.
+The [acceptance inventory](acceptance-tests.md) lists each required scenario and
+the existing test that covers it, or says there is none. Envtest, the standalone
+smoke run and both multi-plane runs cover allocation, installation, release and
+failure recovery on a persistent simulator. Real Milo tenancy, IAM, entitlement
+and quota integrations are not covered; the [Milo acceptance
+harness](../../development/README.md#milo-acceptance-harness) stops at a blocked
+result.
 
-The [source review](source-review.md) records pinned integration evidence and
-provider comparisons; it does not establish deployed versions or qualified Fleet
-behavior.
+The [source review](../../proposals/fleet-management/machine-lifecycle-source-review.md)
+records pinned integration evidence and provider comparisons; it does not
+establish deployed versions or qualified Fleet behavior.
 
 ## Production readiness review questionnaire
 
-These controls and tests are proposed, not implemented or qualified. Reviewers
-must approve this questionnaire before the enhancement becomes implementable.
+The answers below are targets, not qualified results. Reviewers must approve
+this questionnaire before the enhancement moves past alpha.
 
 ### Feature enablement and rollback
 
@@ -1360,7 +1083,7 @@ pause must not power off active machines.
 
 Pause admission on any duplicate allocation, unauthorized effect, or accepted stale
 worker.
-Investigate rising unknown outcomes, cleanup age, quota mismatches, and
+Investigate rising unproven failures, cleanup age, quota mismatches, and
 reconciliation failures before choosing rollback.
 
 #### Have upgrade, rollback, and upgrade-downgrade-upgrade tests passed?
@@ -1376,8 +1099,8 @@ No. This enhancement introduces a new service contract.
 
 #### How can an operator determine whether workloads use the feature?
 
-Count live allocations, active operations, quota holds, and quarantined machines
-from private records. Public object counts omit obligations retained after
+Count live allocations, active operations, quota holds, and held servers
+from the provider project's records. Public object counts omit obligations retained after
 deletion.
 
 #### How can a consumer tell whether the feature works for its instance?
@@ -1392,8 +1115,8 @@ correctness requirements with no error-budget allowance.
 
 #### Which service-level indicators show service health?
 
-Measure admission and operation completion latency, reconciliation success, unknown
-outcomes, cleanup age, quota failures, and dependency availability. Separate capacity
+Measure admission and operation completion latency, reconciliation success, unproven
+failures, cleanup age, quota failures, and dependency availability. Separate capacity
 waits from controller failures. Define metric names and aggregation without object
 UID labels.
 
@@ -1414,8 +1137,8 @@ cleaning timings require hardware qualification.
 - **Provider records and artifact storage:** Authority and exact inputs. Outages
   block new effects; admitted executors follow retained plans and cancellation
   boundaries.
-- **Executors:** Execution and verification. Unavailability leaves outcomes
-  unknown; query the same operation after recovery.
+- **Executors:** Execution and verification. An unavailable executor lets an
+  operation pass its deadline and end `Failed`; the requester creates a new one.
 - **Location, image, and network resolvers:** Placement and execution inputs.
   Missing evidence delays work without substituting defaults. Initial image
   and network fixtures model these interfaces.
@@ -1470,12 +1193,17 @@ boundaries](#dependencies) also govern effects.
 
 #### What other failure modes should operators investigate?
 
-- **Unknown outcome:** Check `OutcomeUnknown` and operation age; query the
-  backend operation and fence the old worker before takeover.
-- **Incomplete cleanup:** Check `CleanupBlocked` and quarantine; restore access
-  or evidence before resuming release.
-- **Quota divergence:** Recover the exact hold and acknowledgment; keep capacity
-  unavailable.
+- **Unproven failure:** Check the operation's `Failed` reason and the Machine's
+  `currentInstallationRef`. A failed installation leaves that reference
+  naming the previous Installation, so a successor that names it is admitted even
+  when the disk is unproven (a known gap). Fleet does not retry.
+- **Incomplete cleanup:** Check the allocation's `Cleaning` condition and the
+  latest wipe; restore access or evidence. The server and its quota stay held
+  until a wipe passes.
+- **Unproven release:** A Machine with `Ready=False` and reason `ReleaseUnproven`
+  keeps its server until staff resolve it.
+- **Quota divergence:** Find the claim by the Machine's name; keep capacity
+  unavailable until it is gone.
 - **Restore conflicts:** Reconcile executor fencing tokens before resuming
   effects.
 
@@ -1489,6 +1217,8 @@ Find the blocked phase and dependency in conditions and metrics. Follow the
 Machine or Installation identity to provider records and operation audit logs.
 Check quota and executor state before retrying; pause admission on suspected
 correctness violations.
+
+
 
 ## Implementation history
 
@@ -1504,32 +1234,21 @@ correctness violations.
 - 2026-11-17: Made MachineProfile CPU and memory exact requests and added the
   pinned `Machine.status.requestedHardware` snapshot, the `RequestResolved`
   condition, its resolver, and requested-hardware printer columns.
-- 2026-11-18: Retained private records written before exact CPU and memory
-  decode again for release only. Live Machines report `LegacyCustodyRecord`
-  instead of looping, and deletion releases them through verified cleanup.
-- 2026-11-23: Removed the decoder and release path for private records written
-  before exact CPU and memory, the `LegacyCustodyRecord` reason, and the
-  installation-record v1 upgrader. Records in older shapes or schema versions
-  are invalid.
-- 2026-11-23: An undecodable private record blocks only the claim its
-  `claim-uid` label names, plus the asset it fences, instead of every claim on
-  the coordinator. It is reported as `UnreadablePrivateRecord` and counted in
-  `fleet_private_lifecycle_record_undecodable_total`.
-- 2026-11-24: Release from a selection skips an undecodable proposed asset
-  record labeled for another claim. Every lifecycle decode reports through one
-  decoder.
 - 2026-12-04: Added the provider offering and access APIs as alpha. A
   MachineOffering is the provider's only class definition; a MachineClass is
   only the published consumer view. Assignments grant an offering, or some of
   its profiles, to every entitled consumer or to one named project, and can be
-  suspended. Synthetic staging publishes each consumer's catalog from the
-  assignments and checks current access before a new allocation; withdrawing
-  access never affects an existing allocation. This differs from the proposal
-  in three ways. The offering carries the capacity selector Fleet allocates
-  from, which the proposal keeps in private provider state; it is never
-  published. Assignments name no service. Installation and management
-  capability policy is not on the offering yet, and the access check is the
-  synthetic service's own decision, not caller-preserving admission.
+  suspended. Publication builds each consumer's catalog from the assignments
+  and checks current access before a new allocation; withdrawing access never
+  affects an existing allocation. The offering carries the capacity selector
+  Fleet allocates from, and never publishes it. Installation capability policy
+  is not on the offering, and the access check is the service's own decision,
+  not caller-preserving admission.
+- 2026-12-10: Rewrote the contract to the implemented model: allocation and
+  installation on device custody, no `Unknown` operation phase, Machine `Ready`
+  as bound with the network ready, and the predecessor rule after an unproven
+  failure. Initial installation, the `Releasing` condition and Installation
+  cancellation are recorded as not implemented.
 
 ## Drawbacks
 
@@ -1563,7 +1282,7 @@ for an extended period when evidence or management access fails.
 ## Infrastructure needed
 
 The integration environment needs one provider project, two consumer projects,
-Milo IAM, service catalog, quota, durable provider-project storage,
+Milo IAM, service catalog, quota, provider-project storage,
 protected artifact storage, and an independently restartable simulator. Test
 tooling must inject lost responses, stale workers, API outages, and restore events.
 

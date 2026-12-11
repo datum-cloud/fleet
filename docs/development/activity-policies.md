@@ -9,7 +9,7 @@ of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 2,142 sentence tests that cover every rule. No Milo
+every policy and runs sentence tests that cover every rule. No Milo
 applies the policies yet, and until Milo records request and response bodies
 for Fleet's API groups, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).

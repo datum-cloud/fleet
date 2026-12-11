@@ -134,8 +134,8 @@ datumctl metal profiles get general-purpose --project example-project
 Class details show eligible locations, allowed profiles, whether custom profiles
 are permitted, and advertised power/console capabilities. Profile details show
 CPU architecture, exact cores and memory, disk requirements, and interface slots.
-Machine listings show the requested CPU and memory pinned in
-`status.requestedHardware` (implemented printer columns). Allocated hardware
+Machine listings show the CPU and memory the Machine requested, as the
+resource's existing list columns do. Allocated hardware
 appears only in wide output and details, so a request is never presented as
 assigned hardware.
 
@@ -287,7 +287,7 @@ datumctl metal machines power off worker-02 --project example-project --namespac
 datumctl metal machines power on worker-02 --project example-project --namespace default
 ```
 
-Power commands set persistent `spec.powerState` intent, then optionally wait for
+Power commands set a persistent power intent on the Machine, then optionally wait for
 matching observed power. Repeating identical intent does not create a new reboot.
 Power-off warns about interruption and does not promise a graceful guest shutdown.
 Power-on still passes activation, authorization, and installation gates. The CLI

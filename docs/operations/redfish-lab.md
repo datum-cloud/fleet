@@ -108,7 +108,7 @@ upstream emulator and a fake `virsh`, in the `bmc-self-test` phase.
  libvirt (privileged)                  bmc (unprivileged, all caps dropped)
    libvirtd + QEMU      <-- libvirt socket -- DMTF emulator 1.2.2 + lab adapter
    lab-target-a  lab-target-b                 ^  Redfish over TLS (pinned key), Basic auth
-   (scratch disks, serial capture)            |  Service 10.96.0.81:8443
+   (scratch disks, serial capture)            |  Service, fixed ClusterIP, port 8443
         | firmware DHCP/iPXE (static)         |
         v                                     |
  site: boot service, per-MAC chain, artifacts, and the Redfish workers
@@ -119,7 +119,7 @@ upstream emulator and a fake `virsh`, in the `bmc-self-test` phase.
 | Component | Owner | Holds |
 | --- | --- | --- |
 | `libvirt` container | Flux `fleet-site-services` (Redfish overlay) | libvirtd and QEMU; creates the two 2 GiB target disks in a scratch volume (`lab-disks`) and the console capture directory (`lab-console`) |
-| `bmc` container and `fleet-site-bmc` Service (fixed ClusterIP `10.96.0.81`, port 8443) | Flux `fleet-site-services` | The emulator and adapter; the libvirt socket, NVRAM and audit (`bmc-state`), the credential Secret and the TLS Secret. No API token |
+| `bmc` container and `fleet-site-bmc` Service (fixed ClusterIP, set by the harness through `FLEET_BMC_SERVICE_IP`, port 8443) | Flux `fleet-site-services` | The emulator and adapter; the libvirt socket, NVRAM and audit (`bmc-state`), the credential Secret and the TLS Secret. No API token |
 | `fleet-site-bmc-credentials` and `fleet-site-bmc-tls` Secrets | Created by the harness in the `redfish-enroll` phase; in no source revision or Flux inventory | A synthetic username, a random 256-bit password and a TLS key and certificate generated per run |
 | One credential Secret per Device in the `fleet-site-credentials` namespace, named `bmc-` and 20 hex digits of the Device's SHA-256, labelled `fleet.datumapis.com/bmc-credential` | The harness, in `redfish-enroll` | The same username and password, and `tlsPublicKeySHA256`, the digest of the run's BMC key: each Device's approved pin. This follows the [BMC discovery](bmc-discovery.md) contract. The site process gets the Secret of the Device an assignment names |
 | `site` container | Flux `fleet-site-services` | The site process: the Redfish workers and the boot service. **No libvirt socket**, no lab disks |
@@ -152,7 +152,7 @@ worker checks the enrollment against the admitted snapshot.
 ## Redfish worker contract
 
 The Redfish workers (`internal/site/redfishwork`) run on the [site framework for
-Device custody](../development/device-custody.md#site-execution-increment-b).
+Device custody](../development/device-custody.md#site-execution).
 The framework owns the per-Device fence, the journal, the credential lookup, the
 TLS pin and identity checks, the deadline and result delivery. A worker has no
 libvirt client or lab dependency. A Redfish site refuses a libvirt URI and a

@@ -7,6 +7,9 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Fleet infrastructure management service
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see the [architecture guide](../../architecture/README.md) and the [implementation status](../../development/README.md).
+
 [Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md)
 
 > Provisional design. See the [migration record](MIGRATION.md) for the

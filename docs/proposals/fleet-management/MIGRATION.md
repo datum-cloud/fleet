@@ -9,13 +9,25 @@ deploying repository, not here.
 
 ## Post-import amendments
 
+- 2026-12-10: The provider-side `MachineClass` in these pages is
+  `MachineOffering` in `provider.metal.datumapis.com` in the implementation, with
+  `MachineOfferingAssignment` granting access. A consumer `MachineClass` is only
+  the published view, with `spec.source` of `publisherRef` and
+  `machineOfferingRef`. The proposal text keeps its original wording, and the
+  example YAML uses the implemented kinds. The `omni.fleet.datumapis.com` group
+  in the cluster examples is illustrative, and the cluster, pool, node-claim,
+  rollout and node-service kinds have no CRDs. Provider names in the examples are
+  invented. See the [machine lifecycle
+  enhancement](../../enhancements/machine-lifecycle/README.md) and the
+  [source review](machine-lifecycle-source-review.md).
+
 - 2026-11-21: Removed record provenance from the physical inventory API. Records
   no longer carry `spec.provenance`, Device `identity.sourceIdentity`, component
   `sourceRef`, or an import method on reported placement, and the offline import
   tooling was deleted. Who changed a record comes from resource audit logs and
   when it was created from `metadata.creationTimestamp`; writers that need to
   remember where facts came from keep that on their own labels and annotations.
-  See [physical inventory](../../operations/physical-inventory.md#compatibility).
+  See [physical inventory](../../operations/physical-inventory.md).
 
 - 2026-11-20: Added the limited [observational physical inventory implementation](../../operations/physical-inventory.md).
   Six record kinds, typed components, partial placement and read-only staff

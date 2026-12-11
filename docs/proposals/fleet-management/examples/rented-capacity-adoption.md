@@ -1,6 +1,9 @@
 <!-- omit from toc -->
 # Example: region-1 and region-1-cluster-a
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see the [machine lifecycle enhancement](../../../enhancements/machine-lifecycle/README.md); rented-capacity adoption is not implemented.
+
 This example applies the [Fleet subsystem model](../README.md) to the rented
 infrastructure and managed clusters in the original proposal. For a complete
 owned-server installation and customer claim, see the
@@ -62,6 +65,7 @@ metadata:
   labels:
     fleet.datumapis.com/allocation-group: region-1
 spec:
+  displayName: fac-b1
   locationRef:
     name: region-1
 ---
@@ -73,6 +77,7 @@ metadata:
   labels:
     fleet.datumapis.com/allocation-group: region-1
 spec:
+  displayName: fac-a4
   locationRef:
     name: region-1
 ---
@@ -84,6 +89,7 @@ metadata:
   labels:
     fleet.datumapis.com/allocation-group: region-1
 spec:
+  displayName: fac-a1
   locationRef:
     name: region-1
 ---
@@ -93,12 +99,15 @@ metadata:
   name: region-1
   namespace: fleet-ops
 spec:
-  locationRef:
-    name: region-1
-  allocation:
-    facilitySelector:
-      matchLabels:
-        fleet.datumapis.com/allocation-group: region-1
+  displayName: Region 1
+  code: region-1
+  facilityRefs:
+    - {name: fac-b1}
+    - {name: fac-a4}
+    - {name: fac-a1}
+  # The proposal also gives a Site a location reference and a label selector
+  # over Facilities (allocation.facilitySelector). The current kind lists its
+  # Facilities explicitly instead.
 ```
 Vendor mappings live with the provider adapter. For example, Provider B region
 `100` maps to Facility `fac-b1`; legacy ISO identifier `9000` is an adoption input,
@@ -142,9 +151,10 @@ metadata:
   name: provider-a-compute-2u
 spec:
   source:
-    project: example-provider
-    name: datum-provider-a-compute-2u
+    publisherRef: {apiGroup: resourcemanager.miloapis.com, kind: Project, name: example-provider}
+    machineOfferingRef: {name: datum-provider-a-compute-2u}
 ---
+# PROPOSED KIND: there is no MachineImage CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: MachineImage
 metadata:
@@ -168,6 +178,7 @@ contracts used for cross-project consumption. The same namespace name in
 another project is a different scope.
 
 ```yaml
+# PROPOSED KIND: there is no Cluster CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: Cluster
 metadata:
@@ -194,6 +205,7 @@ spec:
   updatePolicy:
     admission: Staged
 ---
+# PROPOSED KIND: there is no Cluster CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: Cluster
 metadata:
@@ -229,6 +241,7 @@ machine, two edge machines, and one compute machine. Each is an independent
 capacity requirement. A representative pool is:
 
 ```yaml
+# PROPOSED KIND: there is no MachinePool CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: MachinePool
 metadata:
@@ -283,16 +296,16 @@ metadata:
   name: fac-a4-000000000001-adoption
   namespace: fleet-ops
 spec:
-  role: Server
+  lifecycle: Installation
   expectedIdentity:
-    hardwareUUID: 00000000-0000-4000-8000-000000000001
+    model: provider-a-compute-2u
   placement:
+    scope: Facility
     facilityRef:
       name: fac-a4
-  verification:
-    requiredChecks:
-      - Identity
-      - FacilityPlacement
+  # The proposal also records the expected hardware UUID and the checks Identity
+  # and FacilityPlacement. The current kind has neither: the UUID is recorded on
+  # the Device, and checks are not declared on the claim.
 ```
 This claim has no rack/cabling assertions. Admission must reject it for an offering
 that requires those assertions; the absence of a requirement is not evidence that
@@ -312,17 +325,18 @@ metadata:
   name: fac-a4-000000000001
   namespace: fleet-ops
 spec:
+  deviceClaimRef:
+    name: fac-a4-000000000001-adoption
   deviceRef:
     name: server-000000000001
-  providerRef:
-    apiGroup: provider-a.fleet.datumapis.com
-    kind: ProviderAMachine
-    name: fac-a4-000000000001
+  # The proposed providerRef to a provider extension object is not a field of the
+  # current kind; the location's adapter keeps that mapping privately.
   allocationPolicy: Disabled
   cleaningPolicyRef:
     name: rented-server-reuse-v1
   reclaimPolicy: Retain
 ---
+# PROPOSED KIND: there is no ProviderAMachine CRD in this repository.
 apiVersion: provider-a.fleet.datumapis.com/v1alpha1
 kind: ProviderAMachine
 metadata:
@@ -358,6 +372,7 @@ are retained immutable inputs; their storage contract is specified by the
 [OS subsystem](../os-configuration.md), without requiring a new public recipe kind.
 
 ```yaml
+# PROPOSED KIND: there is no NodeClaim CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: NodeClaim
 metadata:
@@ -382,17 +397,19 @@ metadata:
   name: mc-4k2p9
   namespace: fleet-ops
 spec:
-  siteRef:
-    name: region-1
   machineClassRef:
     name: provider-a-compute-2u
   machineProfileRef:
     name: compute-2u
+  locationRef:
+    name: region-1
   powerState: 'On'
-  networkAttachmentRefs:
-    - name: cluster-a-compute-0-uplink
-  initialInstallationRef:
-    name: cluster-a-compute-0-os-01
+  # The proposal's siteRef, networkAttachmentRefs and initialInstallationRef are
+  # not implemented. A Machine names project Networks, and its Installation is
+  # created after it.
+  networkInterfaces:
+    - name: uplink
+      network: {namespace: fleet-ops, name: cluster-a-compute-0-uplink}
 ---
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Installation
@@ -429,6 +446,7 @@ one. Deleting an Installation alone does not release capacity or erase disks.
 After successful activation, an abbreviated controller observation is:
 
 ```yaml
+# PROPOSED KIND: there is no NodeClaim CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: NodeClaim
 metadata:
@@ -464,6 +482,7 @@ selected OS executor applies it. Standalone customer operating systems do not
 acquire continuous Fleet configuration management by matching these labels.
 
 ```yaml
+# PROPOSED KIND: there is no OSConfigPolicy CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: OSConfigPolicy
 metadata:
@@ -482,6 +501,7 @@ spec:
     kernelModules:
       - vrf
 ---
+# PROPOSED KIND: there is no OSConfigPolicy CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: OSConfigPolicy
 metadata:
@@ -514,6 +534,7 @@ spec:
       - vrf
       - mpls_router
 ---
+# PROPOSED KIND: there is no OSConfigPolicy CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: OSConfigPolicy
 metadata:

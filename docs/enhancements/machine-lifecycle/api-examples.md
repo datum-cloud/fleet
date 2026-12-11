@@ -1,24 +1,29 @@
 # Complete API examples
 
-These proposed responses accompany the [machine lifecycle enhancement](README.md#api-design).
+These responses accompany the [machine lifecycle enhancement](README.md#api-design).
 They show different lifecycle points, not one simultaneous observation. Names,
-identifiers, and timestamps are synthetic. They define no implemented APIs or
-production timing requirements. The enhancement owns field semantics and lifecycle rules.
+identifiers, and timestamps are synthetic. Each example matches the shipped
+CRDs; the enhancement owns field semantics and lifecycle rules.
 
 - [Provider MachineOffering](#provider-machineoffering)
+- [MachineOfferingAssignment](#machineofferingassignment)
 - [Consumer MachineClass](#consumer-machineclass)
 - [MachineProfile](#machineprofile)
 - [MachineCapacity](#machinecapacity)
 - [Machine](#machine)
 - [Installation](#installation)
-- [Delegated PXE Installation](#delegated-pxe-installation)
 - [Reinstallation predecessor](#reinstallation-predecessor)
+- [Failed Installation](#failed-installation)
 
-The exact MachineProfile CPU and memory shape, `Machine.status.requestedHardware`,
-and the `RequestResolved` condition are implemented; the rest of these responses
-remain proposed.
+Delegated PXE installation, customer-driven Redfish, and completion contracts are
+proposals in the [PXE installation enhancement](../pxe-installation/README.md).
+The Installation kind has no such fields.
 
 ## Provider MachineOffering
+
+The offering is cluster-scoped and exists only in the provider project. Its
+status lists the projects a reserved-only offering reaches through
+reservations; it carries no conditions.
 
 ```yaml
 apiVersion: provider.metal.datumapis.com/v1alpha1
@@ -31,91 +36,104 @@ spec:
       - name: accelerated-16c-64g
     customProfiles:
       enabled: false
-  capabilities:
-    installation:
-      sourceModes: [ManagedImage, DelegatedPXE]
-      executionDrivers: [ProviderAutomatic, CustomerRedfish]
-      completionContracts:
-        - {mode: VerifiedImage, assurance: QualifiedImage}
-        - {mode: CustomerCallback, assurance: DelegatedContract}
-    management:
-      profiles: [ReadOnly, Provisioning]
-      provisioningSteps: [OneTimePXE, Reset, LocalDisk]
-      powerControl: true
+  # Console modes and power control describe management access consumers get.
+  access:
+    consoleModes: []
+    powerControl: true
+  # The capacity selector is never published to consumers.
+  capacity:
+    machineCapacities:
+      namespace: fleet-ops
+      selector:
+        matchLabels:
+          fleet.datumapis.com/capacity-pool: general-metal
+    reservedOnly: false
 status:
-  evaluatedRevision: offering-revision-example
-  conditions:
-    - type: Accepted
-      status: "True"
-      observedGeneration: 1
-      lastTransitionTime: "2026-11-14T12:00:00Z"
-      reason: OfferingValid
-      message: "Profile and capability contracts accepted; no capacity reserved."
+  observedGeneration: 1
+  reservations: []
+```
+
+## MachineOfferingAssignment
+
+An assignment grants one offering, or some of its profiles, to an audience. The
+offering and audience are immutable.
+
+```yaml
+apiVersion: provider.metal.datumapis.com/v1alpha1
+kind: MachineOfferingAssignment
+metadata:
+  name: standard-metal-entitled
+spec:
+  machineOfferingRef:
+    name: standard-metal
+  profiles:
+    mode: AllSupported
+  audience:
+    entitledProjects:
+      enabled: true
+  state: Active
+status:
+  observedGeneration: 1
+  delivery:
+    eligibleProjects: 2
+    publishedProjects: 2
 ```
 
 ## Consumer MachineClass
 
+The publisher writes the class into each consumer project. A class is only a
+view of an offering; it cannot carry or override provider policy.
+
 ```yaml
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineClass
-# Project-wide references give every namespace a local name for an offering.
 metadata:
-  generation: 1
-  name: standard
-# The immutable source keeps the provider definition authoritative.
-# Fleet resolves the provider project and definition internally; a reference
-# cannot become a definition or override its policy.
+  name: standard-metal
 spec:
+  # The source is immutable. The publisher is a Milo Project or a standalone
+  # Namespace, named by a typed reference.
   source:
-    apiGroup: provider.metal.datumapis.com
-    kind: MachineOffering
-    project: provider
-    name: standard-metal
-
-# The projector exposes only the authorized public offering. Private source
-# mappings, selectors, provider configuration, and other consumers stay private.
+    publisherRef:
+      apiGroup: resourcemanager.miloapis.com
+      kind: Project
+      name: provider-project
+    machineOfferingRef:
+      name: standard-metal
 status:
-  # The revision identifies the evaluated offering independently of this
-  # reference object's generation. It does not grant source-use permission.
+  # The revision identifies the evaluated offering and this project's grants.
   evaluatedRevision: offering-revision-example
-  resolvedOffering:
-    # Publication maps allowed provider profiles to protected local copies.
-    # These local names do not expose provider inventory or grant use.
+  # The permitted summary: granted profiles by local name and management
+  # access. Capacity selection is never published.
+  resolvedClass:
     profilePolicy:
       allowedProfiles:
         - name: accelerated-16c-64g
       customProfiles:
         enabled: false
-    capabilities:
-      installation:
-        sourceModes: [ManagedImage, DelegatedPXE]
-        executionDrivers: [ProviderAutomatic, CustomerRedfish]
-      management:
-        profiles: [ReadOnly, Provisioning]
-        powerControl: true
+    access:
+      consoleModes: []
+      powerControl: true
   conditions:
     - type: SourceResolved
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
       reason: AuthorizedSource
-      message: "The source offering resolved under current authorization."
+      message: "The publisher resolved the exact provider offering lifetime and this project's grants."
 ```
 
 ## MachineProfile
+
+A profile is cluster-scoped and immutable. CPU cores and memory capacity are
+exact values; a larger machine never satisfies them.
 
 ```yaml
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineProfile
 metadata:
   name: accelerated-16c-64g
-  generation: 1
-# Immutable requirements can serve several offerings without coupling hardware
-# choices to capacity ownership, price, location, or provisioning credentials.
 spec:
-  # CPU and memory are exact requests (implemented); ranges are rejected.
-  # Cores count physical cores across sockets. Memory describes installed RAM,
-  # not memory left available after the OS starts.
+  # Cores count physical cores across sockets. Memory is installed RAM.
   cpu:
     architecture: amd64
     cores: 16
@@ -132,8 +150,7 @@ spec:
     memoryPerDevice:
       min: "24Gi"
 
-  # Each group requires distinct devices. Capacity is per disk; the group name
-  # describes a hardware role without prescribing RAID or filesystem layout.
+  # Each group requires distinct devices. Capacity is per disk.
   disks:
     - name: boot
       count:
@@ -143,58 +160,54 @@ spec:
       media: SSD
       interface: NVMe
 
-  # Interfaces describe physical ports. Network attachments and IP addresses
-  # remain separate inputs owned by the networking APIs.
+  # Interfaces describe physical ports. Attachments and addresses are separate
+  # inputs on the Machine.
   interfaces:
     - name: primary
       type: Ethernet
       speed:
         min: "10G"
+# Only a profile the publisher copied into a consumer project carries a
+# condition. A custom profile has no status.
 status:
   conditions:
-    - type: Accepted
+    - type: Published
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: ProfileValid
-      message: "Hardware requirements are well formed."
+      reason: SourceCopied
+      message: "Requirements are an exact publisher-owned copy of the provider profile."
 ```
 
 ## MachineCapacity
 
+Capacity is namespaced in the provider project. `deviceClaimRef` names the
+rack-slot DeviceClaim and the capacity takes its name; `deviceRef` names the
+Device once one is attached to the slot.
+
 ```yaml
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineCapacity
-# MachineCapacity identity is independent of consumer allocations. Replacement hardware
-# gets a new resource lifetime; labels only group capacity for selection.
 metadata:
-  generation: 1
-  name: lab-server-01
+  name: ex1-r12-u20-server
   namespace: fleet-ops
   labels:
     fleet.datumapis.com/capacity-pool: general-metal
 spec:
-  # Qualified owned hardware has one immutable physical inventory identity.
+  deviceClaimRef:
+    name: ex1-r12-u20-server
   deviceRef:
     name: server-example-001
-
   # Disabled is the default so registration cannot expose occupied capacity.
-  # Eligible still depends on preparation, health, readiness, and placement.
   allocationPolicy: Disabled
-
-  # Each allocation pins this required cleanup policy, preserving its
-  # release obligations even if the operator later weakens the policy.
+  # Each allocation pins this cleaning policy.
   cleaningPolicyRef:
     name: tenant-reuse-v1
-  # Retain separates consumer release from asset disposal; it is the only
-  # supported value in the first implementation.
+  # Retain is the only supported value.
   reclaimPolicy: Retain
-
-# The projector derives these observations from executor evidence and private
-# allocations. Operators cannot make capacity available by editing status.
+# The capacity projector derives these observations from commissioning and
+# discovery evidence. Editing status cannot make capacity available.
 status:
-  # Fleet normalizes discovery observations and checks their evidence internally.
-  # Logical device names keep serial numbers and management IDs private.
   hardware:
     cpu:
       architecture: amd64
@@ -227,50 +240,42 @@ status:
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: PreparationVerified
-      message: "The simulator verified preparation for this asset."
+      reason: Commissioned
+      message: "the server passed commissioning under the current plan"
     - type: Healthy
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: HealthVerified
-      message: "The simulator reported healthy capacity."
+      reason: EvidenceCurrent
+      message: "commissioning and discovery evidence are current"
     - type: Available
       status: "False"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
       reason: AllocationDisabled
-      message: "Operator policy excludes this MachineCapacity from new allocations."
+      message: "the allocation policy is not enabled"
 ```
 
 ## Machine
 
+The Machine is the consumer's handle. A Machine that names `initialInstallationRef`
+is refused with `InitialInstallationUnsupported`; install by creating an
+Installation after the Machine exists.
+
 ```yaml
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Machine
-# Machine identity belongs to the consumer project, separately from MachineCapacity.
-# A new name creates a distinct request rather than retrying an existing one.
 metadata:
-  generation: 1
   name: example
   namespace: default
-# Only powerState can change after creation, preserving the placement contract.
-# The local class, profile, and permitted location are required. Fleet retains
-# their identities and exact contracts for allocation and recovery.
+# Only powerState can change after creation.
 spec:
   machineClassRef:
-    name: standard
+    name: standard-metal
   machineProfileRef:
     name: accelerated-16c-64g
   locationRef:
     name: lab
-
-  # This optional gate delays activation until the initial installation succeeds.
-  # A reciprocal Machine reference in the same project and namespace ties the
-  # Installation to this allocation.
-  initialInstallationRef:
-    name: example-os-1
-
   # Immutable entries connect profile slots to project Networks. Omission
   # requests no attachment; a Network namespace defaults to the Machine namespace.
   networkInterfaces:
@@ -278,26 +283,17 @@ spec:
       network:
         namespace: default
         name: production
-      # IPv6 is the default; the first family is primary. Every requested family
-      # must be supported. The current Network API admits new networks as IPv6-only.
       ipFamilies:
         - IPv6
-      # Extra addresses select NSO classes; every requested class must be satisfied.
-      # Omission requests none. Delete is the default and requires verified release.
       addresses: []
       reclaimPolicy: Delete
-  # Unset leaves power unmanaged, so creating a Machine requests no power change.
-  # On expresses intent; authorization and activation gates still control effects.
+  # Unset leaves power unmanaged.
   powerState: "On"
-
-# The projector reports allocation progress without exposing the provider
-# Machine identity. These fields describe the allocation; they cannot authorize it.
 status:
-  # Admission retains the selected local profile through source deletion.
+  phase: Ready
   acceptedProfileRef:
     name: accelerated-16c-64g
-  # Implemented: the exact request pinned from the profile when first resolved.
-  # It is present before allocation and never rewritten afterwards.
+  # The exact request pinned from the profile when first resolved.
   requestedHardware:
     cpu:
       architecture: amd64
@@ -311,7 +307,6 @@ status:
       profileGeneration: 1
       profileDigest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
   # Allocation captures this hardware snapshot and its observation time.
-  # Later observations can change readiness without rewriting the snapshot.
   allocatedHardware:
     observedAt: "2026-10-27T12:00:00Z"
     hardware:
@@ -319,15 +314,10 @@ status:
         architecture: amd64
         model: example-cpu
         sockets: 2
-        cores: 24
-        threads: 48
+        cores: 16
+        threads: 32
       memory:
-        capacity: "128Gi"
-      gpus:
-        - name: accelerator-0
-          vendor: Example
-          model: example-gpu
-          memory: "32Gi"
+        capacity: "64Gi"
       disks:
         - name: disk-0
           capacity: "960Gi"
@@ -341,21 +331,16 @@ status:
         - name: primary
           type: Ethernet
           speed: "25G"
-  # A successor Installation names this request as its expected predecessor.
-  # Fleet resolves and pins the exact local incarnation privately.
+  # Set only after an Installation succeeds.
   currentInstallationRef:
     name: example-os-1
   placement:
     locationRef:
       name: lab
-  # Networking supplies the assignment view and interface conditions.
-  # The revision identifies exact configuration inputs; it does not prove guest setup.
   network:
     revision: network-revision-example
     interfaces:
       - name: primary
-        # Status shows the accepted Network by name. Fleet pins its lifetime
-        # internally; name reuse cannot redirect this allocation.
         network:
           apiGroup: networking.datumapis.com
           kind: Network
@@ -363,8 +348,6 @@ status:
           name: production
         macAddress: "02:00:00:00:00:10"
         mtu: 1440
-        # Addresses retain networking's CIDR and primary-address semantics.
-        # For external addresses, [] means verified none; absence means unknown.
         addresses:
           - family: IPv6
             address: "2001:db8::10/64"
@@ -378,29 +361,26 @@ status:
           servers:
             - "2001:db8::53"
           searchDomains: []
-        # NSO separates address allocation, preparation, and programming.
-        # The Machine aggregates these facts without asserting guest health.
         conditions:
           - type: Allocated
             status: "True"
             observedGeneration: 1
             lastTransitionTime: "2026-10-27T12:00:00Z"
             reason: AddressesAllocated
-            message: "NSO holds every requested address family and class."
+            message: "The network owner holds every requested address family and class."
           - type: Prepared
             status: "True"
             observedGeneration: 1
             lastTransitionTime: "2026-10-27T12:00:00Z"
             reason: ConfigurationPrepared
-            message: "NSO supplied the configuration needed for installation."
+            message: "The network owner supplied the configuration for the interface."
           - type: Programmed
             status: "True"
             observedGeneration: 1
             lastTransitionTime: "2026-10-27T12:00:00Z"
             reason: AttachmentVerified
-            message: "Networking verified this interface on the selected network."
-  # Observed power is On, Off, or Unknown, independently of spec.powerState intent.
-  # Fleet reports Unknown when it cannot verify the state from current evidence.
+            message: "The network owner programmed this interface on the selected network."
+  # Observed power is On, Off, or Unknown, independently of spec.powerState.
   power:
     state: "On"
   conditions:
@@ -414,118 +394,76 @@ status:
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: InputsAccepted
-      message: "Supported class/profile inputs and request identity are retained."
+      reason: Admitted
+      message: "Fleet admitted this Machine's request."
     - type: Bound
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: AllocationCommitted
-      message: "The private allocation holds exclusive capacity."
-    - type: Ready
-      status: "True"
-      observedGeneration: 1
-      lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: PlatformHandoffComplete
-      message: "Initial installation and required handoff checks passed."
+      reason: MachineAllocationActive
+      message: "Device custody names this Machine's allocation."
     - type: NetworkReady
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: AttachmentsVerified
-      message: "Networking verified the required assignments and attachments."
-    - type: Releasing
-      status: "False"
+      reason: Programmed
+      message: "Every interface is allocated, prepared and programmed."
+    - type: Ready
+      status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: AllocationActive
-      message: "The allocation has no release request."
+      reason: ServerHandedOver
+      message: "The server is bound to this Machine and handed over."
 ```
 
 ## Installation
 
+An Installation shares its Machine's project and namespace. The whole spec is
+immutable. The first Installation for a Machine names predecessor `None`.
+
 ```yaml
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Installation
-# Installation shares its Machine's project and namespace. The Machine's
-# initialInstallationRef identifies the request that satisfies its initial gate.
 metadata:
-  generation: 1
   name: example-os-1
   namespace: default
-# The entire spec is immutable so recovery uses the same authorized inputs.
 spec:
   machineRef:
     name: example
-  # This required precondition prevents competing installs from replacing
-  # an unexpected OS. None identifies a blank allocation with no admitted install.
   expectedPredecessor:
     type: None
-  source:
-    managedImage:
-      imageRef: {name: qualified-linux}
-      bootstrapConfigRef: {name: example-bootstrap}
-  execution:
-    driver: ProviderAutomatic
-  completion:
-    mode: VerifiedImage
-    requiredAssurance: QualifiedImage
-    postCompletionBoot: LocalDisk
-
-# The projector reports the retained installation outcome, not guest health.
+  imageRef:
+    name: qualified-linux
+  bootstrapConfigRef:
+    name: example-bootstrap
+# The projector reports the installation's result, not guest health.
 status:
-  sourceMode: ManagedImage
-  completionMode: VerifiedImage
-  assurance: QualifiedImage
+  phase: Ready
+  resolvedImage:
+    name: qualified-linux-1
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
   completedAt: "2026-10-27T12:00:00Z"
   conditions:
     - type: Accepted
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: OperationAdmitted
-      message: "The immutable plan and operation authority are retained."
-    - type: Executing
-      status: "False"
-      observedGeneration: 1
-      lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: OperationComplete
-      message: "The executor has no remaining work for this installation."
+      reason: InstallationAdmitted
+      message: "Fleet created the installation for the Machine's server."
     - type: Ready
       status: "True"
       observedGeneration: 1
       lastTransitionTime: "2026-10-27T12:00:00Z"
-      reason: PlatformHandoffComplete
-      message: "The installation and platform handoff completed with verified evidence."
+      reason: FirstBootVerified
+      message: "The installed OS reported its first boot from the target disk."
 ```
 
 ## Reinstallation predecessor
 
-This fragment belongs to a new Installation named `example-os-2`, in the same
-project and namespace as the Machine. Its `spec.machineRef.name` remains `example`;
-its image and bootstrap references describe the new installation inputs. The
-Machine's `initialInstallationRef` stays `example-os-1`. The predecessor comes
-from `Machine.status.currentInstallationRef`. Fleet resolves its exact local
-incarnation when admitting the replacement; it does not modify the earlier
-Installation. See the [predecessor contract](README.md#installation) for
-conflicts, retries, and recovery.
-
-```yaml
-# Fleet resolves the readable predecessor name to the exact local incarnation.
-# The name is a precondition, not bearer authority.
-expectedPredecessor:
-  type: Installation
-  name: example-os-1
-```
-
-## Delegated PXE Installation
-
-This alternative successor uses the same retained allocation and consumes its
-predecessor atomically. It cannot run concurrently with another installation.
-The source union, execution driver, and completion contract are immutable. A
-provisioning session may attach only after this request is admitted; it cannot
-change its endpoint or create another boot operation. Required assurance is not
-achieved assurance: pending/unknown status must not claim DelegatedContract.
+A reinstall is a new Installation named `example-os-2` for the same Machine. Its
+predecessor is the Machine's `status.currentInstallationRef`. The earlier
+Installation is not modified. See the [predecessor
+rule](README.md#installation) for refusals and failures.
 
 ```yaml
 apiVersion: metal.datumapis.com/v1alpha1
@@ -534,25 +472,55 @@ metadata:
   name: example-os-2
   namespace: default
 spec:
-  machineRef: {name: example}
-  expectedPredecessor: {type: Installation, name: example-os-1}
-  source:
-    delegatedPXE:
-      endpoint:
-        url: https://pxe.customer.example/boot.ipxe
-        trustBundleRef: {name: customer-pxe-ca}
-        authorizationRef: {name: customer-pxe-credentials}
-  execution:
-    driver: CustomerRedfish
-  completion:
-    mode: CustomerCallback
-    requiredAssurance: DelegatedContract
-    postCompletionBoot: LocalDisk
+  machineRef:
+    name: example
+  expectedPredecessor:
+    type: Installation
+    name: example-os-1
+  imageRef:
+    name: qualified-linux
 ```
 
-After independently verified executor shutdown, PXE/network revocation, local
-boot, and management validation of the reflected result, status may report
-`sourceMode: DelegatedPXE`, `completionMode: CustomerCallback`,
-`assurance: DelegatedContract`, and `Ready=True`. Neither the callback nor session
-closure proves shutdown. Managed consumers requiring QualifiedImage reject this
-contract and cannot use its Ready condition to open their activation/join gate.
+## Failed Installation
+
+An installation that ends `Failed` is final; the caller creates a new
+Installation. The condition reason is the operation's reason. The Machine's
+`currentInstallationRef` keeps naming the previous Installation, so a successor
+that names it is admitted, even when the effect on the disk is not proven. That
+is a known gap, not implemented: the design withholds a usable predecessor after
+uncertain work.
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Installation
+metadata:
+  name: example-os-2
+  namespace: default
+spec:
+  machineRef:
+    name: example
+  expectedPredecessor:
+    type: Installation
+    name: example-os-1
+  imageRef:
+    name: qualified-linux
+status:
+  phase: Failed
+  resolvedImage:
+    name: qualified-linux-1
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  completedAt: "2026-10-27T12:30:00Z"
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 1
+      lastTransitionTime: "2026-10-27T12:00:00Z"
+      reason: InstallationAdmitted
+      message: "Fleet created the installation for the Machine's server."
+    - type: Ready
+      status: "False"
+      observedGeneration: 1
+      lastTransitionTime: "2026-10-27T12:30:00Z"
+      reason: DeadlineExceeded
+      message: "The installation ended Failed."
+```

@@ -6,6 +6,9 @@ latest-milestone: "v0.1"
 
 # Fleet inventory reference appendix
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see [physical inventory](../../operations/physical-inventory.md).
+
 Technical detail supporting the [Fleet inventory product proposal](inventory.md).
 Start there for operator needs, the proposed experience and open decisions.
 This appendix keeps field definitions, synthetic examples,
@@ -195,6 +198,8 @@ Facilities as operational policy without moving their assets. Location remains
 the geographic reference; neither Site nor Facility is a provider identifier.
 
 ```yaml
+# PROPOSED SHAPE: the shipped Rack, DeviceClaim, Cable, Device and PowerFeed kinds differ.
+# See physical-inventory.md for the implemented fields; this block is not a manifest.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: Facility
 metadata:
@@ -253,6 +258,8 @@ must exist and be verified. These four Cable plans describe the server's
 required connections before the server Device exists:
 
 ```yaml
+# PROPOSED SHAPE: the shipped Rack, DeviceClaim, Cable, Device and PowerFeed kinds differ.
+# See physical-inventory.md for the implemented fields; this block is not a manifest.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: Cable
 metadata:
@@ -412,6 +419,8 @@ Registration does not require all physical verification to have succeeded. A
 Device can exist in commissioning with a placement or wiring discrepancy:
 
 ```yaml
+# PROPOSED SHAPE: the shipped Rack, DeviceClaim, Cable, Device and PowerFeed kinds differ.
+# See physical-inventory.md for the implemented fields; this block is not a manifest.
 # Registrar-created snapshot, not an operator-authored apply input.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: Device
@@ -515,6 +524,8 @@ have different validity rules. Relevant topology or hardware changes invalidate
 the applicable result; an old `Ready=True` is not blanket authorization.
 
 ```yaml
+# PROPOSED SHAPE: the shipped Rack, DeviceClaim, Cable, Device and PowerFeed kinds differ.
+# See physical-inventory.md for the implemented fields; this block is not a manifest.
 # Abbreviated controller-written verification snapshot after successful checks.
 # Routine condition timestamps/messages are omitted for readability.
 apiVersion: fleet.datumapis.com/v1alpha1
@@ -607,6 +618,8 @@ Inventory owns the approved dependency graph; qualified measurements and
 technician attestations verify it without overwriting the plan.
 
 ```yaml
+# PROPOSED SHAPE: the shipped Rack, DeviceClaim, Cable, Device and PowerFeed kinds differ.
+# See physical-inventory.md for the implemented fields; this block is not a manifest.
 # Synthetic proposed supply example, not a verified electrical design.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: PowerFeed

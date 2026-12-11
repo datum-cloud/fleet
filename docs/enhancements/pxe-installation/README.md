@@ -30,6 +30,17 @@ stage: alpha
 
 ## Summary
 
+This is the wider design for the two installation modes. The managed golden
+image path is implemented through the HTTPS install and the shared custody and
+boot-delivery contracts; the delegated customer PXE path and the customer
+Redfish gateway are proposed and not implemented. How a boot image reaches a
+server is defined in [boot delivery methods](../boot-delivery/README.md), which
+is current and wins where the two differ, and the reservation path network boot
+uses is in [boot network reservations](../boot-network/README.md); see the
+[boot network operations guide](../../operations/boot-network.md) and the
+[HTTPS install guide](../../operations/https-install.md) for the implemented
+behavior.
+
 Metal defines the common public installation contract; Fleet is an optional
 provider implementation, not a prerequisite for publishing or consuming it.
 This proposal describes two ways to install an allocated bare-metal machine. Fleet can
@@ -38,19 +49,15 @@ chain the machine to a customer-supplied PXE service. Both paths use the same
 immutable `Installation`, allocation, federation handoff, power, boot fencing,
 and release contracts.
 
-All behavior below is proposed, not implemented or hardware-qualified. These are
-target contracts, with no compatibility or migration requirement for earlier
-draft shapes. The [canonical lifecycle design](../machine-lifecycle/README.md)
+The [canonical lifecycle design](../machine-lifecycle/README.md)
 and [examples](../machine-lifecycle/api-examples.md) use the same source union.
 
-The companion proposals are
-[BMC #41](https://github.com/datum-cloud/fleet/pull/41),
-[control planes #51](https://github.com/datum-cloud/fleet/pull/51), and
-[offerings #58](https://github.com/datum-cloud/fleet/pull/58). The decisions here replace those drafts'
+The companion designs are the BMC, control plane and offerings enhancements.
+The decisions here replace those drafts'
 provider MachineClass policy, direct cell-to-hub status writing, and independent
-provisioning-session boot authority where they differ. Companion branches must
-converge on these contracts; this PR does not edit their branches or rewrite the
-[pinned source provenance](../../proposals/fleet-management/MIGRATION.md).
+provisioning-session boot authority where they differ. Companion designs must
+converge on these contracts. The [pinned source
+provenance](../../proposals/fleet-management/MIGRATION.md) is unchanged.
 
 The Fleet management control plane admits the exact operation before any effect.
 The Federation Control Plane delivers that operation to one selected location

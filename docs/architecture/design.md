@@ -40,21 +40,23 @@ and coordinated changes above that shared service.
 
 The names below come from the source proposals. Those the
 [API boundaries](README.md#api-boundaries) table lists as CRDs are implemented
-alpha schemas; the rest describe proposed resources.
+alpha schemas; the rest describe proposed resources. `Site` names two things:
+the inventory kind and the cluster lifecycle proposal's placement kind.
 
 | Subsystem | Responsibilities and principal resources |
 | --- | --- |
-| Inventory | `Facility`, `Rack`, `DeviceClaim`, `Device`, `Cable`, and `PowerFeed`: approved installation plans, actual assets, physical reservations, and verification evidence. |
+| Inventory | Ten implemented kinds: `Manufacturer`, `DeviceType`, `Site`, `Facility`, `Rack`, `PowerPanel`, `PowerFeed`, `Cable`, `DeviceClaim` and `Device`: approved installation plans, actual assets, physical reservations, and verification evidence. |
 | Capacity publication | Provider `MachineOffering` definitions, `MachineOfferingAssignment` access grants, and consumer-local `MachineClass` views; discovery and safe summaries through service enablement and IAM. Publication does not reserve capacity or grant source-use permission. A reserved-only offering sells only servers reserved for the requesting project, and a reservation alone grants it to that project. |
 | Machine allocation | Provider `MachineCapacity`, customer `Machine`, and private `MachineAllocation`: exclusive reservation, admission of consumer operations, activation, and release across provider and consumer projects. A reservation's release policy decides whether removing it takes back a server bound through a reserved-only offering; the customer's Machine is kept and reports the reclaim. |
 | Bare-metal provisioning | Typed provider resources and adapters: execute admitted preparation, installation, power, console, and cleanup operations against exact assets. Backend workflows remain private. |
 | OS configuration | `MachineImage`, `InterfaceClass`, `Installation`, and `OSConfigPolicy`: approved artifacts, immutable installation requests, configuration composition, and one selected executor per incarnation. |
-| Cluster lifecycle | `Site`, `Cluster`, `MachinePool`, `NodeClaim`, and `Rollout`: placement policy, capacity, membership, logical node continuity, and admission of bounded configuration changes. |
+| Cluster lifecycle | `Site` (a proposed placement-policy kind; the implemented inventory `Site` is a different, observational kind, see [Site and Facility](../development/site-facility-relationship.md)), `Cluster`, `MachinePool`, `NodeClaim`, and `Rollout`: placement policy, capacity, membership, logical node continuity, and admission of bounded configuration changes. |
 | Node services | `NodeService`: per-region service intent, stable slots on managed NodeClaims, placement, rolling updates, and readiness reporting. |
 
 The Bare Metal service uses `metal.datumapis.com` for allocation and installation.
-Physical inventory uses `fleet.datumapis.com`; the intended internal location
-handoff uses `coordination.fleet.datumapis.com`. The [API architecture](README.md)
+Physical inventory uses `fleet.datumapis.com`; the internal location
+handoff uses `coordination.fleet.datumapis.com`. Its CRDs are alpha and opt-in,
+and the multi-plane acceptance exercises them. The [API architecture](README.md)
 records implemented resources, proposed contracts, control-plane placement, and
 writer ownership. A separate public resource or catalog service is not required
 for every internal record.
@@ -89,11 +91,15 @@ credentials. Partitions or uncertain results never imply readiness or settlement
 Hardware telemetry follows a separate
 [ownership boundary](../enhancements/hardware-telemetry/README.md#telemetry-ownership-boundary):
 Fleet supplies trusted static target, owner-label, and sensor assignments to the
-[qualified exporter](../enhancements/hardware-telemetry/trusted-assignment.md).
+[qualified exporter](../enhancements/hardware-telemetry/exporter.md#trusted-assignments).
 The exporter validates physical readings and sample freshness, without inventory
 polling or assignment expiry. The control plane owns stale ownership and target
-removal; its registration/removal controller is subsequent, unimplemented work.
-The standalone publisher library retains its separate inventory-read contract;
+removal; the manager's optional telemetry reconciler renders the exporter
+configuration from registered Devices. It polls on a timer rather than
+watching, which is a recorded gap. A separate, optional
+[device hardware publisher](../enhancements/hardware-telemetry/publisher.md)
+re-exposes stored qualified readings to the owning Project. It and the
+Collector both write the same two families, and the project has not chosen one.
 
 resource-metrics generates control-plane metadata from
 [Fleet-owned policies](../enhancements/hardware-telemetry/resource-metadata.md);

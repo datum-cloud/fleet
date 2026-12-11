@@ -380,8 +380,8 @@ synchronizer holding the site's token, at most once per instance name every
 recorded after the operation's admission was published. It also waits at least
 45 seconds after that, so the rate limit cannot hide a replica that is still
 polling. Stopping an instance before removing it is therefore enforced for any
-instance whose synchronizer still runs: its operations stay unknown until it
-stops, and later operations pass.
+instance whose synchronizer still runs: its operations do not complete until it
+stops: they wait for withdrawal and end `Failed` at their deadline, and later operations pass.
 
 **Known limit:** the feed cannot see Pods, so a replica whose synchronizer
 stopped while its Kea keeps serving is not detected. Making sure Kea no longer
@@ -391,16 +391,16 @@ These gates do not depend on where Kea runs. The feed comes only from the
 site's admitted operations at the Device's stored fence, and every report
 names its instance and the exact feed it applied. A WAN outage between the
 site and the central cluster makes the instances silent: an operation waiting
-to power on does not, and one waiting for withdrawal stays unknown until every
-expected instance reports it withdrawn, or the set shrinks.
+to power on does not, and one waiting for withdrawal does not complete until every
+expected instance reports it withdrawn, or the set shrinks, and ends `Failed` at its deadline.
 An instance that cannot reach the feed keeps its last applied configuration,
 which its last report shows.
 
 ## Feed and reports
 
-The site's `dhcp-feed` role (`fleet-multiplane dhcp-feed -sync-token-file …
--tls-cert … -tls-key …`) listens with TLS on `:8081`, never on the
-firmware-facing boot listener. It reads the
+The site process serves the feed (`fleet-multiplane site --sync-token-file …
+--tls-cert … --tls-key …`) when all three flags are set. It listens with TLS
+on `:8081`, never on the firmware-facing boot listener. It reads the
 site store read-only and writes only `dhcp-applied.log` in the boot-evidence
 directory. It reads the expected set from the site's synced enrollment, and
 refuses to start without one. Every request needs `Authorization: Bearer
@@ -587,7 +587,7 @@ requirements.
 The synced Redfish acceptance (`run.sh --redfish --synced-dhcp`) goes further.
 Its boot addresses come from the real IPAM service (`milo-os/ipam` v0.6.0),
 which runs with its own PostgreSQL and with quota off, and which the provider
-project's Milo API aggregates. A lab pool hands out only 192.168.77.100–199.
+project's Milo API aggregates. A lab pool hands out only 192.0.2.100–199.
 The acceptance asserts that every address Kea leased was allocated by IPAM to
 that operation's own claim during its boot, and that no claim or allocation
 remains afterwards. It does not prove quota, Milo's production IAM, or pool
@@ -604,13 +604,11 @@ exhaustion through IPAM. See [IPAM in the lab](redfish-lab.md#ipam-in-the-lab).
 | Reservation feed, authenticated applied reports, served and withdrawn gates over every reservation of the Device | Implemented; unit tested with a fake BMC and synchronizer |
 | Reports bound to feeds the feed served, and refreshed reports of an unchanged feed | Implemented; unit tested, including a forged issue time, another instance's feed, a feed restart and an instance that never fetched the reservation |
 | Expected DHCP instance set in the enrollment: the feed refuses other instances, withdrawal needs every expected instance's report of a feed issued after the admission, and retirement only by shrinking the set | Implemented; unit tested, including an instance that never reported and one that stopped after fetching the reservation. Restarting the workers and the feed after a change is an operator step |
-| Refused contacts recorded and blocking withdrawal, so a removed instance whose synchronizer still polls keeps its operations unknown | Implemented; unit tested, including the rate limit, an unauthenticated request and a log that cannot be written. A removed replica whose synchronizer stopped while Kea serves is not detected |
+| Refused contacts recorded and blocking withdrawal, so a removed instance whose synchronizer still polls keeps its operations from completing | Implemented; unit tested, including the rate limit, an unauthenticated request and a log that cannot be written. A removed replica whose synchronizer stopped while Kea serves is not detected |
 | Kea synchronizer: containing-subnet placement, restart re-apply, report only after Kea accepted | Implemented; unit tested against a fake Kea control socket |
 | Feed over TLS beside the boot service; Kea and the synchronizer as a central component, several instances behind one UDP 67 load balancer | Implemented; render checked in CI, and reservation-gated answers proved by the boot network lab with real Kea. Not deployed, and relayed requests across a WAN are not exercised |
-| Boot service and boot files in the central cluster, serving a UEFI HTTP boot loader | Proposed for installation. The [HTTPS boot diagnostic](https-boot-diagnostic.md) serves a non-installing loader over HTTPS from a separate service |
-| Relay, provisioning VLAN, isolation and LACP fallback at a site | Network operations; see the [server networking enhancement][server-networking] |
-| Telling firmware what to boot in synced mode (Redfish `HttpBootUri` for UEFI HTTP boot, or the DHCP boot-file option above) | Proposed for installation; the Redfish worker still arms `Pxe`. The [HTTPS boot diagnostic](https-boot-diagnostic.md) arms `UefiHttp` with `HttpBootUri` once, and the base configuration's HTTP boot class names a loader the boot service does not serve yet |
+| Boot service and boot files in the central cluster, serving a UEFI HTTP boot loader | Implemented as `fleet-boot-https`, which serves the install and burn-in loader, kernel, initrd and config (see the [boot endpoint guide](boot-endpoint.md)). It serves only the HTTPS install and burn-in paths. Synced DHCP is a separate path that serves `/pxe/boot.ipxe` |
+| Relay, provisioning VLAN, isolation and LACP fallback at a site | Network operations; see the [host networking enhancement](../enhancements/host-network/README.md) |
+| Telling firmware what to boot | Two disjoint paths. Synced DHCP arms `Pxe` and the DHCP boot-file option names `/pxe/boot.ipxe`. HTTPS install arms `UefiHttp` with Redfish `HttpBootUri` and refuses a `bootNetwork`, so it never uses synced DHCP |
 | DHCPv6 reservations | Proposed; the feed accepts IPv6, the Kea DHCPv4 synchronizer and the claim reject it |
 | Lab acceptance in synced mode | Implemented as `run.sh --redfish --synced-dhcp`, with IPAM v0.6.0 (its own PostgreSQL, quota off) aggregated by the provider Milo API; not yet run. See [IPAM in the lab](redfish-lab.md#ipam-in-the-lab) |
-
-[server-networking]: https://github.com/datum-cloud/fleet/pull/186

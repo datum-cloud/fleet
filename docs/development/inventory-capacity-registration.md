@@ -7,20 +7,12 @@ registered capacity be enabled, removed when orphaned, and written only by
 the capacity projector, as the [commissioning
 proposal](https://github.com/datum-cloud/fleet/pull/185) describes. Sections
 below that describe stage 1 say where stage 2 changed them. Registration is
-not hardware enrollment, preparation, allocation or verification. It supersedes the blocker-only UI
-guardrail in PR140. The synthetic
-name-derived Device reference, invented cleaning default, allocation checkbox,
-and unrestricted frontend create helper remain removed. Existing capacity
-listing and legacy values remain visible; no existing object is migrated.
+not hardware enrollment, preparation, allocation or verification.
 
 ## Decision: no registration ledger
 
-An earlier revision kept a private ledger in host-cluster Secrets. Its job was
-to remember Device identities after a Device was deleted, and it grew into
-tombstones, incarnation fences, permanent alias retention, `Unknown` outcomes,
-a mutable tail with sealed segments, signed expansion and activation, epochs
-and growth limits. The user decided this was overengineering and replaced it
-with the following:
+Registration keeps no private ledger of Device identities. It relies on three
+rules instead:
 
 1. **In-service Devices are not deleted.** A reusable ValidatingAdmissionPolicy
    component denies a Device `DELETE` unless the Device is `Retired`, its
@@ -29,18 +21,16 @@ with the following:
    deploying repositories opt in. See
    [Device lifecycle](#device-lifecycle) and
    [Device deletion protection](#device-deletion-protection).
-2. **No signed activation.** The bootstrap/activation gate, `/activationz`,
-   `/status`, the operator control key and ConfigMap,
-   `cmd/fleet-registration-control` and signed controls are gone. The
-   registration webhook is an ordinary fail-closed webhook (`failurePolicy:
-   Fail`) with mutual TLS, scoped credentials and least privilege.
+2. **No signed activation.** The registration webhook is an ordinary
+   fail-closed webhook (`failurePolicy: Fail`) with mutual TLS, scoped
+   credentials and least privilege.
 3. **Registration checks live objects.** The webhook keeps no state. It
    checks the live Device and capacities through the API server on every
    request.
 
 Rationale: when in-service Devices are never deleted, the live Device list
-already holds every identity the ledger used to remember, so a second store
-adds failure modes without adding information. A Device leaves the list only
+already holds every identity a ledger would remember, so a second store adds
+failure modes without adding information. A Device leaves the list only
 after someone has retired it on purpose, deleted its namespace, or deleted its
 project through a configured cleanup identity. Environments
 that do not include the component, such as test and synthetic environments, do
@@ -67,9 +57,11 @@ spec:
   allocationPolicy: Disabled
   reclaimPolicy: Retain
   cleaningPolicyRef: {name: ""}
+  locationRef: {name: <Location name>}
 ```
 
-`spec.deviceClaimRef` names the slot, the selected Device's own
+The staff form always sends `spec.locationRef`, and admission allows it at create
+and at every later update. `spec.deviceClaimRef` names the slot, the selected Device's own
 `spec.claimRef`; it is required and immutable. `spec.deviceRef` is a
 name-only reference, optional and set once: capacity with no Device is
 planned, must stay `Disabled`, and is never a candidate, supply, `Prepared`,
@@ -154,7 +146,9 @@ the provider scope.
 ## Scope: every capacity
 
 The webhook governs **every** MachineCapacity write, whatever the capacity's
-name. The packaged webhook has one rule and no match condition or selector:
+name. The packaged MachineCapacity webhook has one rule and no match condition or
+selector. A second webhook in the same configuration handles `DELETE` of
+DeviceClaims (see [removing orphaned capacity](#removing-orphaned-capacity)):
 
 ```yaml
 rules:
@@ -174,12 +168,8 @@ status; remove it before the upgrade, as
 [Upgrading from Device-named capacity](#upgrading-from-device-named-capacity)
 describes. Status writes are admitted only from the capacity projector.
 
-An earlier revision routed only *inventory-backed* capacity: a create under
-the derived name, or a request whose object carried a
-`fleet.datumapis.com/registration-` annotation. Capacity without that marker
-was governed by RBAC alone. That left a hole: capacity created under any other
-name escaped every registration rule. The marker is gone; the registration
-annotations remain as request preconditions and traceability.
+The registration annotations are request preconditions and traceability, not a
+routing marker: no capacity escapes the webhook by omitting them.
 
 There is no bypass for synthetic or hand-made capacity. Roots that create
 capacity without registration do not install the webhook:
@@ -424,7 +414,7 @@ evaluation error also denies.
   CRD in Milo, and records live in provider projects. Management-cluster host
   overlays have no Device CRD. Like the registration webhook, the policy relies
   on Milo running its root admission policies for project-routed requests
-  (pinned Milo `v0.36.9` enables the `ValidatingAdmissionPolicy` plugin).
+  (the Milo version `go.mod` pins enables the `ValidatingAdmissionPolicy` plugin, as read from its source).
   Confirm this on the deployed Milo before relying on it.
 - **Validation.** `hack/validate-overlay-isolation.sh` renders the component
   on its own and fails unless it is exactly this policy: the same name,
@@ -459,7 +449,7 @@ evaluation error also denies.
   identities leave the duplicate check. The policy reads the namespace from the
   API server's namespace cache, which observes the deletion mark shortly after
   it is set.
-- **Project deletion.** In pinned Milo `v0.36.9`, project purge
+- **Project deletion.** In the Milo version `go.mod` pins, project purge
   (`internal/controllers/projectpurge`) first issues a collection delete for
   every namespaced resource in every namespace, `default` included, and only
   then deletes the namespaces. It never deletes `default`, which it drains in
@@ -563,7 +553,7 @@ Consequences to plan for:
   identity, and restrict impersonation of it, and writes to the ConfigMap and
   the binding, as tightly as the controller itself.
 - **Where the ConfigMap lives in Milo.** The admission plugin reads the
-  ConfigMap through its informers. In pinned Milo `v0.36.9` those informers
+  ConfigMap through its informers. In the Milo version `go.mod` pins those informers
   run against the root control plane, not a project, so the ConfigMap belongs
   in the root. This is inferred from the Milo source, as is the policy's use of
   Milo's root admission for project-routed requests. Confirm on the deployed
@@ -667,8 +657,8 @@ webhook was installed.
 - The synthetic staging overlay excludes the registration workload; pair it
   with `config/milo-synthetic`, which installs neither the webhook nor the
   deletion policy. Never use synthetic roots in production.
-- The handler trusts parent context from Milo's admission extras. In pinned
-  Milo `v0.36.9`, `ProjectRouterWithRequestInfo` establishes the project from
+- The handler trusts parent context from Milo's admission extras. In the
+  Milo version `go.mod` pins, `ProjectRouterWithRequestInfo` establishes the project from
   the routed path and `ProjectContextAuthorizationDecorator` overwrites the
   parent extras before authorization and admission. The pinned filter
   regression verifies that conflicting caller extras are overwritten while
@@ -808,8 +798,10 @@ DeviceClaim changes, the projector logs one error line, `MachineCapacity
 predates the slot model and is never sold; delete it and register the server
 again`, with the namespace and the capacity names. The manager also keeps the
 gauge `fleet_machinecapacity_without_slot`, the number of such objects as of
-the last projection pass. The packaged manager serves no metrics endpoint, so
-the log line is the signal unless a deployment exposes one.
+the last projection pass. The manager serves controller-runtime's default metrics endpoint
+on `:8080`, but the packaged Deployment declares no metrics port, Service or
+scrape configuration, so the log line is the signal unless a deployment exposes
+and scrapes the endpoint.
 
 Such capacity is never sold: it is never allocated from, never counted as
 available supply, and a reservation on it grants no offering, even while it
