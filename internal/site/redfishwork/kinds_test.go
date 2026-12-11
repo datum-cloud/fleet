@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -475,6 +476,12 @@ func TestWipeChecksTheEnrolledDisk(t *testing.T) {
 	}
 	if result.Phase != ops.PhaseSucceeded || l.onCount() != 1 {
 		t.Fatalf("result = %+v, %d power-ons", result, l.onCount())
+	}
+	// The evidence names the planned drive it wiped and the policy it ran
+	// under, so custody can check it against the admitted plan.
+	var evidence ops.WipeEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil || !slices.Equal(evidence.WipedDisks, []string{"disk-0"}) || evidence.PolicyDigest != spec.Policy.Digest || len(evidence.Steps) == 0 {
+		t.Fatalf("evidence = %s", result.Evidence)
 	}
 	// A disk the site does not enroll is refused before anything is sent.
 	m := newLab(t)
