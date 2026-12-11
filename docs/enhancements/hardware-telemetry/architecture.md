@@ -1,11 +1,11 @@
 ---
-status: provisional
+status: implementable
 stage: alpha
 ---
 
 # Device BMC telemetry architecture
 
-[Documentation overview](../../README.md) · [Architecture guide](../../architecture/README.md)
+[BMC hardware telemetry](README.md) · [Hardware exporter](exporter.md) · [Architecture guide](../../architecture/README.md)
 
 - [Summary](#summary)
 - [Motivation](#motivation)
@@ -14,12 +14,15 @@ stage: alpha
   - [Architectural overview](#architectural-overview)
 - [Design details](#design-details)
   - [Responsibilities and ownership](#responsibilities-and-ownership)
-  - [Platform Telemetry Service integration](#platform-telemetry-service-integration)
-  - [Attribution and delivery are separate](#attribution-and-delivery-are-separate)
+  - [Platform Telemetry integration](#platform-telemetry-integration)
+  - [Attribution](#attribution)
   - [Device and configuration lifecycle](#device-and-configuration-lifecycle)
-  - [Stable sensor identity, not an ownership ledger](#stable-sensor-identity-not-an-ownership-ledger)
+  - [Reconciliation](#reconciliation)
+  - [Stable sensor identity](#stable-sensor-identity)
+  - [Collection routes and credentials](#collection-routes-and-credentials)
+  - [Desired outputs](#desired-outputs)
   - [Metrics and presentation](#metrics-and-presentation)
-  - [Implementation decisions](#implementation-decisions)
+  - [Historical visibility](#historical-visibility)
   - [Acceptance tests](#acceptance-tests)
 - [Production readiness review questionnaire](#production-readiness-review-questionnaire)
 - [Implementation history](#implementation-history)
@@ -29,78 +32,70 @@ stage: alpha
 
 ## Summary
 
-Fleet supplies device-aware configuration to the existing hardware exporter and
-OpenTelemetry Collector pipeline. It does not create a new exporter/Collector
-Deployment for every Device or implement another metrics transport service.
-The Collector performs metric attribution using Fleet-supplied identity mappings;
-Fleet does not add a separate attribution service or per-Device delivery layer.
-The Collector exports attributed metrics to the Platform Telemetry Service's
-supported metrics ingestion endpoint. Platform Telemetry owns downstream storage,
-Project-scoped access, retention, and customer exports. Fleet is a telemetry
-producer, not a telemetry distribution service.
+Fleet configures one shared hardware exporter and OpenTelemetry Collector per
+site from its registered Devices. The Collector attributes each sample to the
+Device's inventory-owning Project and sends it to the Platform Telemetry Service
+over Prometheus Remote Write. Platform Telemetry owns storage, Project-scoped
+queries, retention, and customer exports. Fleet produces telemetry; it does not
+distribute it.
 
-This is the agreed architectural direction as of December 1, 2026. Dynamic
-configuration belongs in the existing Fleet manager as optional reconciliation,
-not a separate telemetry controller. Fleet supplies desired configuration; the
-deployment owner applies it and restarts workloads. Discovery and compiler tests
-do not establish a deployed dynamic pipeline or customer-query delivery.
-
-This proposal covers telemetry for the inventory-owning Project, independent of
-Metal allocation. It does not activate the separate allocation-scoped consumer
-service described in the [original enhancement](README.md).
+The Fleet manager does the reconciliation when it is given a hardware telemetry
+configuration. It writes desired configuration; the deployment owner applies it
+and restarts the shared workloads.
 
 ## Motivation
 
-The single-device proof requires manual target and scrape configuration. Extending
-it to registered Fleet Devices should automate those inputs without duplicating
-the platform's metrics delivery and authorization mechanisms. Device lifecycle
-belongs to Fleet; telemetry storage and consumption belong to Platform Telemetry.
+Registering a Device should be enough to collect its hardware readings, without
+hand-editing scrape jobs and without a second metrics delivery or authorization
+system. Device lifecycle belongs to Fleet; telemetry storage and access belong
+to Platform Telemetry.
 
 ### Goals
 
-- Collect supported BMC metrics for eligible Devices within authorized inventory scope.
-- Use the existing shared exporter and Collector, with Collector-applied attribution.
-- Deliver metrics through Platform Telemetry's supported ingestion contract.
-- Preserve stable sensor identities, timestamps, missingness, and verified TLS.
-- Reconcile registration, updates, and removal without per-Device federation edits.
+- Collect fan speed and temperature for eligible Devices in an authorized
+  inventory scope.
+- Use one shared exporter and Collector per site, with attribution in the
+  Collector.
+- Deliver through Platform Telemetry's supported ingestion path.
+- Keep sensor identities stable, keep source timestamps, keep missing readings
+  missing, and verify BMC TLS.
+- Follow Device registration, updates, and removal without per-Device edits.
 
 ### Non-goals
 
-New metrics storage, customer query APIs, an export-policy controller, per-Device
-workloads, BMC account provisioning, host power operations, and allocation-scoped
-consumer activation are outside this enhancement. It does not add OTLP metrics
-support to Telemetry's logs gateway or introduce data-plane ownership leases.
+New metrics storage, customer query APIs, an export-policy controller,
+per-Device workloads, BMC account provisioning, host power operations, and
+allocation-scoped consumer metrics. This proposal does not add OTLP metrics to
+Platform Telemetry's logs gateway.
 
 ## Proposal
 
-Fleet reconciles inventory and protected site inputs into exporter targets and
-Collector scrape configuration. The Collector sends attributed hardware metrics
-to Platform Telemetry using Prometheus Remote Write for the initial integration.
-Endpoint selection and access must be agreed with the telemetry deployment owner;
-this document does not establish a new public ingestion API.
+The Fleet manager turns inventory and protected site inputs into exporter
+targets and Collector scrape configuration. The Collector sends attributed
+samples to Platform Telemetry with Prometheus Remote Write. The telemetry
+deployment owner supplies the ingestion endpoint and its access requirements.
 
 ### User stories
 
-- An operator registers a supported Device with approved credentials and trust;
-  its Project receives hardware metrics without hand-editing scrape jobs.
-- A Project user queries and exports hardware metrics through existing Platform
-  Telemetry interfaces, alongside other Project metrics.
-- An operator retires a Device; Fleet removes its collection configuration without
-  deleting historical metrics or disrupting unrelated configuration ownership.
-- An operator uses hostname, Project name, and rack selectors without learning
-  opaque inventory IDs.
+- An operator registers a supported Device with approved credentials and trust.
+  Its Project receives hardware metrics without hand-edited scrape jobs.
+- A Project user queries and exports hardware metrics through Platform
+  Telemetry, alongside their other metrics.
+- An operator retires a Device. Fleet removes its collection configuration
+  without deleting history or touching unrelated configuration.
+- An operator filters dashboards by hostname, Project name, and rack, without
+  learning inventory UIDs.
 
 ### Architectural overview
 
 ![Fleet configures the existing shared exporter and OpenTelemetry Collector; BMC samples flow through shared ingestion and Project queries](diagrams/shared-pipeline.svg)
 
-The arrows in the data plane show sample flow. The exporter initiates bounded
-read-only BMC requests; the Collector initiates scrapes of the exporter. Neither
-customers nor Grafana need access to the BMC network or BMC credentials.
+Arrows in the data plane show sample flow. The exporter makes bounded,
+read-only BMC requests; the Collector scrapes the exporter. Customers and
+dashboards never reach the BMC network or BMC credentials.
 
-The unit of deployment is the existing site pipeline, with multiple configured
-targets. Capacity or network boundaries may eventually justify additional shared
-instances; a Device registration does not by itself create a workload.
+The unit of deployment is the site pipeline. A Device registration never
+creates a workload.
 
 ## Design details
 
@@ -108,345 +103,291 @@ instances; a Device registration does not by itself create a workload.
 
 | Component | Responsibility |
 | --- | --- |
-| Fleet inventory | Device identity, lifecycle, BMC endpoint, and owning Project; remains the authority for registration and removal. |
-| Credential and trust owner | Provide dedicated read-only BMC credentials and verified TLS trust through protected references, outside Git. Registration alone does not create either. |
-| Fleet manager (optional telemetry reconciliation) | Observe authorized inventory, discover supported sensors, maintain stable component IDs, and produce matching exporter targets and Collector attribution configuration. |
-| Existing hardware exporter | Read Redfish, validate physical/sensor identity, and expose timestamped qualified observations. It does not decide Project ownership. |
-| Existing OpenTelemetry Collector | Schedule scrapes, apply Project/Device/component attribution from Fleet-generated configuration, normalize metrics, and forward them using the existing transport. |
-| Platform Telemetry Service | Own metrics ingestion, storage, any internal federation, Project-scoped queries, retention, and customer exports through ExportPolicy. Consume already attributed metrics rather than determine Device ownership. |
-| Flux / deployment owner | Install and operate the shared workloads, certificates, network policy, and configuration-delivery mechanism; apply desired configuration and restart workloads where required. |
+| Fleet inventory | Device identity, lifecycle, BMC endpoint, and owning Project. |
+| Credential and trust owner | Dedicated read-only BMC credentials and verified key pins, delivered as protected inputs outside Git. Registration creates neither. |
+| Fleet manager | Read authorized inventory on a timer, discover supported sensors through the exporter, keep stable component numbers, and write matching exporter and Collector configuration. |
+| [Hardware exporter](exporter.md) | Read Redfish, check physical and sensor identity, gate every BMC request through durable admission, and expose timestamped readings. It does not decide ownership. |
+| OpenTelemetry Collector | Scrape the exporter, apply Project, Device, and component attribution from Fleet's configuration, filter, and remote-write. |
+| Platform Telemetry | Ingestion, storage, Project-scoped queries, retention, and customer exports. |
+| Deployment owner | Install and run the shared workloads, certificates, network policy, and configuration delivery; apply desired configuration and restart workloads. |
 
-Each generated configuration surface must have one writer. The reconciler must
-not compete with Flux over Collector configuration or write ESO-managed Secrets.
-Desired configuration and workload application have separate owners: Fleet does
-not adopt or patch Deployments, restart workloads, or run a custom rollout state
-machine. Fleet supplies authoritative identity mappings to the Collector; it does
-not take over downstream delivery or query authorization.
+Each configuration surface has one writer. The manager never patches
+Deployments, restarts workloads, or writes Secrets another controller manages.
 
-### Platform Telemetry Service integration
+### Platform Telemetry integration
 
-Repository research on December 1, 2026 used `milo-os/telemetry` commit
-`bae2a1901a5dec61e8a01eb4cf28fd7c962b4a30`. These are checked-in capabilities,
-not confirmation of any running deployment:
+These capabilities come from the `milo-os/telemetry` repository at commit
+`bae2a1901a5dec61e8a01eb4cf28fd7c962b4a30`. They describe checked-in
+configuration, not a running deployment.
 
-| Capability | Current repository contract | Fleet implication |
+| Capability | Repository contract | Fleet implication |
 | --- | --- | --- |
-| Metrics storage | Metrics use VictoriaMetrics, separate from the NATS/ClickHouse logs pipeline. | Send to the platform metrics ingestion path, not the logs pipeline. |
-| Collector export | Shared node-collector configuration declares a Prometheus Remote Write exporter to a platform vmagent endpoint. | Reuse this protocol pattern; verify the correct site endpoint and access rather than copy a cluster-local address. |
-| OTLP gateway | The checked-in gateway has an OTLP/gRPC receiver but only a logs pipeline. | Do not assume that endpoint accepts metrics. OTLP metrics gateway support would be a separate Telemetry change. |
-| Project queries | The query layer constrains VictoriaMetrics requests using the Project-name label and backend-enforced extra_label. | Preserve the expected label; UID and authority are additional identity labels, not substitutes for query authorization. |
-| Customer exports | ExportPolicy selects a Project's metrics from VictoriaMetrics and exports them using Prometheus Remote Write. | Fleet must not create a second customer export mechanism. |
+| Metrics storage | VictoriaMetrics, separate from the logs pipeline. | Send to the metrics ingestion path. |
+| Collector export | Node collectors use a Prometheus Remote Write exporter to vmagent. | Reuse the protocol; confirm the site endpoint and access. |
+| OTLP gateway | Accepts OTLP/gRPC but runs only a logs pipeline. | Do not send metrics to it. |
+| Project queries | Queries are constrained by the Project-name label. | Keep that label. UID and authority labels add identity, not authorization. |
+| Customer exports | ExportPolicy exports a Project's metrics with Prometheus Remote Write. | Fleet adds no second export mechanism. |
 
 Sources: [Telemetry architecture][telemetry-architecture],
 [shared Collector configuration][telemetry-collector],
 [OTLP gateway configuration][telemetry-gateway],
 [query isolation][telemetry-query], and [ExportPolicy][telemetry-export].
 
-The initial boundary is Collector → Prometheus Remote Write → Platform Telemetry.
-Telemetry may use vmagent, VictoriaMetrics, or federation internally; those are
-service implementation details, not Fleet-owned per-Device resources. Confirm
-that ingestion reaches the store used for Project queries and ExportPolicy.
-Writing to an arbitrary site-local store does not establish that delivery.
+The Project-routing label is `resourcemanager_datumapis_com_project_name`. The
+Collector configuration keeps it and the other product labels through
+remote-write translation. Before rollout, the telemetry owner supplies the
+ingestion endpoint, network route, sender authentication, and accepted labels,
+and confirms that the store remote write feeds is the store Project queries and
+ExportPolicy read.
 
-Check that the metrics store which central remote write feeds is the store the
-query API and ExportPolicy read. Where they differ, accepted writes are
-invisible to Project queries until a platform-owned replacement or direct
-ingress exists, so do not remove an interim bridge only because remote write
-succeeds.
+### Attribution
 
-The required Project-routing label is
-`resourcemanager_datumapis_com_project_name`. The generated Collector configuration
-must preserve it and the remaining business labels across remote-write exporter
-translation. Reusing an existing PRW exporter preserves its sender authentication,
-TLS settings, and extension references; it does not borrow the BMC credential or
-scraper certificate as an ingestion identity.
+The manager decides which Device a target represents and which Project owns it.
+The Collector applies that decision through generated relabel rules: Project
+name, UID and authority, Device name and UID, sensor component, and visibility.
+Labels the BMC or exporter supply never decide ownership. A Project label names
+the intended owner; it does not authorize a query.
 
-Before rollout, the telemetry owner must supply the supported ingestion endpoint,
-network route, sender authentication/TLS requirements, and accepted label contract.
-Validate label preservation and Project-scoped queries end to end. No endpoint,
-credential, live configuration, or delivery guarantee is inferred from the
-repository's example manifests.
+The generated Collector pipeline:
 
-### Attribution and delivery are separate
-
-Fleet determines which Device a target represents and which Project owns it.
-The Collector applies that mapping through generated scrape/relabel configuration:
-Project name, Project UID and authority, Device name and UID, sensor component,
-and inventory-owner visibility. Attribution is part of the collection pipeline,
-not a second service. Neither BMC-provided labels nor dashboard display names
-decide ownership.
-
-The resulting samples use the existing shared telemetry delivery path. A Project
-label identifies the intended attribution; it does not authorize a query. The
-telemetry platform remains responsible for authenticated Project-scoped access.
-
-The fixed-device proof uses a federation rule selecting the
-exact Device and Project. That is a delivery mechanism for the proof, not a
-requirement for an additional attribution step or a permanent federation rule
-per Device. The target architecture does not have Fleet create those rules on
-registration. Replace this proof-specific arrangement with Platform Telemetry's
-supported metrics ingestion path. Any federation still required behind that
-boundary belongs to the telemetry platform. Preserve Project isolation; the
-delivery integration remains to be validated against the actual deployment.
+1. Drops any incoming component label, then matches each exact sensor tuple
+   (family, ID, name, units, context) to its component number.
+2. Keeps only matched sensors, renames the two families, and sets the six
+   identity labels from the assignment.
+3. Keeps only the metric name and the seven product labels.
+4. Drops anything that is not one of the two families, negative fan speeds,
+   and non-finite values, and clears resource and scope attributes.
+5. Remote-writes without target info, scope info, suffixes, or extra labels.
 
 ### Device and configuration lifecycle
 
 ![The Fleet manager supplies desired configuration after Device changes; the deployment owner applies it to the shared pipeline](diagrams/shared-target-lifecycle.svg)
 
-1. **Register.** Observe Devices within an explicitly authorized inventory scope.
-   Select eligible lifecycle states and resolve the site, BMC route, credentials,
-   and trust. Missing prerequisites leave a Device pending with an actionable
-   reason, not a fabricated healthy metric. Inventory observation must recover
-   through initial lists and relists; a failed list is not an empty inventory.
-2. **Discover.** Perform bounded read-only Redfish discovery, verify the system
-   UUID and chassis association, and identify supported sensors. Initial support
-   is legacy Thermal fan and temperature data on single-system BMCs. Unsupported
-   hardware is reported explicitly rather than silently treated as supported.
-3. **Configure.** Generate the target Assignment and its Collector scrape/relabel
-   configuration from the same inventory and sensor snapshot. Compose all eligible
-   targets into the existing site's pipeline without replacing unrelated jobs.
-   Apply the owning Project and Device identity in the Collector configuration;
-   do not generate a separate per-Device federation rule.
-4. **Apply (deployment owner).** Apply matching protected exporter and Collector
-   configuration and restart where required. Fleet output alone is not proof of
-   application, workload convergence, or successful delivery.
-5. **Update or remove.** Reconcile identity, ownership, credential, trust, and
-   sensor changes. Retirement or deletion removes the exporter target and its
-   Collector scrape job. Do not enable both the old fixed-device configuration and its dynamic
-   replacement. The deployment owner verifies application of the updated inputs.
+1. **Register.** A Device in a configured Project namespace is eligible when it
+   is Active, has a canonical system UUID and an HTTPS BMC endpoint, and has
+   exactly one matching protected credential.
+2. **Discover.** The manager sends bounded, read-only Redfish requests through
+   the exporter's executor listener. It checks the system UUID and Chassis
+   association and maps legacy Thermal fans and temperatures on single-system
+   BMCs. Unsupported hardware fails discovery; it is not silently included.
+3. **Configure.** The manager compiles the target assignment and its Collector
+   scrape job from the same discovery result and composes every eligible target
+   into the site's baseline configuration, keeping unrelated targets and jobs.
+4. **Apply.** The deployment owner applies the matching exporter and Collector
+   configuration and restarts them. Fleet's output alone does not prove
+   application or delivery.
+5. **Update or remove.** Identity, ownership, credential, route, or sensor
+   changes withdraw the old target first. Retiring or deleting a Device removes
+   its target and Collector job.
 
-The current exporter reads immutable inputs at startup and requires a restart
-when they change; this proposal does not assume hot reload. Deployment-owner
-updates may briefly interrupt collection for other targets.
-Preserve existing raw target configuration and account for that interruption.
-Hot reload can follow if operational evidence warrants it, rather than motivating
-an immediate per-device workload manager.
+The exporter reads its inputs at startup, so every applied change restarts it
+and briefly interrupts other targets on the site.
 
-### Stable sensor identity, not an ownership ledger
+### Reconciliation
 
-The sensor mapping is a small durable record connecting BMC-reported sensor
-identity to the `component` label. It prevents response ordering or a restart
-from renaming time series, and prevents reusing a removed component ID for a
-different sensor within the mapping's Device lifetime. It is not a lease, an
-ownership history, or a second inventory database. Persist mappings before using
-new IDs in generated configuration; the current discovery implementation does
-not transfer mappings across Project identities.
+The manager reconciles hardware telemetry only when it is started with a
+hardware telemetry configuration. It runs under the manager's leader election
+as one work item: every input change converges the whole site configuration.
 
-Assignments follow the [trusted assignment contract](trusted-assignment.md).
-The data plane trusts control-plane ownership and target configuration: no
-assignment expiry, per-scrape inventory calls, management API credentials, or
-active-generation markers. Sample freshness is separate: the current 120-second
-limit applies to observations, not ownership. Removal is eventually reconciled;
-queued and historical samples keep their original labels and timestamps. This
-design does not promise an atomic ownership-transfer fence or historical purge.
+- **Periodic passes.** After each successful pass the reconciler requeues itself
+  after `reconcileIntervalSeconds` (1 to 3600). Each pass lists Devices in every
+  configured Project namespace and reads the Project, credentials, state
+  records, and baseline directly. It does not watch any of them, so a change
+  takes effect on the next pass, up to one interval later.
+- **Rediscovery.** BMC sensor layouts have no event source. A pass skips
+  rediscovery for a target whose inputs are unchanged and whose last discovery
+  is younger than `refreshIntervalSeconds` (1 to 86400). Rediscovery therefore
+  happens on the first pass after that age, so its effective period is the
+  refresh interval rounded up to the reconcile interval.
+- **Retries.** A failed pass returns an error, and the controller-runtime
+  default exponential backoff applies. `reconcileIntervalSeconds` does not cap
+  it.
+- **Known gap.** Fleet services otherwise use watches and reconcilers rather
+  than list loops. Moving this reconciler to metadata watches on Devices, Secrets,
+  and state records, with timed requeue only for rediscovery, is not done.
+
+Inventory scope is explicit configuration and is independent of Metal
+engagement. A failed inventory read is never treated as an empty inventory.
+
+### Stable sensor identity
+
+The manager keeps a small durable record per Device that maps each BMC sensor to
+its component number. A restart or a different response order never renames a
+series, and a removed component number is never reused for a different sensor
+within that Device's lifetime. It is not a lease, an ownership history, or a
+second inventory. Mappings are saved before configuration uses them, and they
+are not carried across Project identities.
+
+### Collection routes and credentials
+
+Each Device's protected credential carries the BMC username, password, key pin,
+and the inventory endpoint it applies to, which must equal the Device's BMC
+endpoint. It can also carry an approved collection route, an HTTPS origin used
+instead of the inventory endpoint, for example through a site gateway. Only the
+credential owner supplies a route; it is never derived from Device labels. A
+malformed route rejects the credential rather than falling back.
+
+Duplicate endpoints, system UUIDs, or effective collection origins across
+Devices reject the affected Devices before any BMC contact. Changing the route
+or credential withdraws the old target before a new discovery. Durable state
+records hold no credentials.
+
+### Desired outputs
+
+The manager writes two Secrets that it owns, distinct from its inputs:
+
+- the exporter output: exporter configuration, assignment files, and the
+  baseline's auxiliary files;
+- the Collector output: only the Collector configuration. BMC credentials and
+  exporter files never enter it.
+
+Both carry the same revision digest and the list of state records they depend
+on. The deployment owner rejects a mixed pair; two Secret writes are not atomic.
+If TLS inputs are missing or incomplete, the manager publishes the baseline
+without generated targets. Removing configuration neither revokes a BMC password
+nor proves a process reloaded it.
+
+The deployment owner keeps the exporter and Collector mounts separate, denies
+the Collector access to exporter Secrets, disables service-account tokens, and
+applies the intended network and TLS policy.
 
 ### Metrics and presentation
 
-Start with the two implemented fan and temperature metric families. Preserve
-source timestamps, finite values, genuine zeroes, and missingness: absent or null
-readings do not become zero or healthy readings. Keep the existing seven business
-labels and exact Project/Device identity attribution. TLS verification, mTLS
-scraper authentication, bounded collection, and request/session budgets remain
-part of collection; simplifying orchestration does not remove them.
+The inventory-owning Project receives these families for its Devices,
+regardless of allocation or custody state:
 
-Use the separate [resource metadata feed](resource-metadata.md) to present readable
-hostnames such as `server-1.example`, Project names, and rack selectors in Grafana.
-UIDs remain stable identity keys, not the preferred display text. Discover and
-verify the available metadata/join keys before replacing the current dashboard's
-fixed aliases. Missing display metadata must not prevent sensor collection or
-change attribution. Do not add mutable display labels to every sensor series
-merely to populate selectors.
+| Exporter family | Published family | Unit |
+| --- | --- | --- |
+| `idrac_sensors_fan_speed` | `datum_fleet_device_hardware_fan_speed_rpm` | RPM |
+| `idrac_sensors_temperature` | `datum_fleet_device_hardware_temperature_celsius` | Celsius |
 
-### Implementation decisions
+The Collector's rename path is the writer this architecture configures. The
+[publisher](publisher.md) also emits these families, which is a known
+[gap](publisher.md#known-gap-two-writers): one writer is intended, and which
+stays is undecided. Each sample carries exactly
+seven labels:
 
-The [minimum sole-executor implementation](sole-executor.md) moves all manager
-discovery BMC requests into the existing exporter over authenticated mTLS. The
-manager retains traversal, parsing, mappings and desired configuration. Raw and
-qualified collection share the exporter's durable per-device admission state;
-denial or uncertainty is not cleared by restart. This supersedes direct BMC
-execution in the manager, not the independent inventory poller. Activation and
-rollout remain disabled; production hardening is deferred.
+| Label | Meaning |
+| --- | --- |
+| `resourcemanager_datumapis_com_project_name` | Project routing name |
+| `project_uid` | Project lifetime UID |
+| `project_authority` | Authority of the Project identity |
+| `device` | Device name, as the owner sees it |
+| `device_uid` | Device incarnation UID |
+| `component` | Stable sensor number, 0 to 4095, per Device and family |
+| `visibility` | Always `inventory_owner` |
 
-Retain the existing discovery and configuration compiler contracts. Optional
-reconciliation in the Fleet manager composes current eligible Assignments with
-operator-supplied shared configuration, preserving unrelated targets and jobs.
-Enable it with `fleet-manager --hardware-telemetry-config=<strict JSON file>`;
-omitting the flag disables it. Reconciliation uses the existing manager queue and
-leader election, with `reconcileIntervalSeconds` controlling refresh. Authorized
-inventory scope is independent of Metal engagement; discovering Devices within
-configured Projects/namespaces does not discover all Projects.
+No address, serial, raw sensor name, site, allocation, or transport label is
+published. Samples keep the exporter's observation timestamp. Missing and
+non-finite readings and negative fan speeds are absent; zero and negative
+temperatures are valid. Samples older than the configured maximum age, between
+1 and 600 seconds, are dropped at the exporter. Power, health, inventory, and
+diagnostic families are not published to Projects.
 
-The implemented dedicated credential Secret supports an optional
-`data.collectionEndpoint` key (base64-encoded, as with the other Secret data).
-Its existing `endpoint` key must still exactly equal `Device.spec.bmc.endpoint`,
-and the protected credential selection must match Project name/UID and Device
-namespace/name/UID. The optional key approves a collection route; it does not
-change inventory identity or permit deriving routes from Device labels. Only the
-protected credential owner supplies it. Omission uses the inventory endpoint;
-a present empty or malformed value rejects the credential, without fallback.
+The separate [resource metadata feed](resource-metadata.md) supplies readable
+hostnames, Project names, and rack selectors for dashboards. UIDs stay the
+identity keys. Missing display metadata never blocks collection or changes
+attribution.
 
-`collectionEndpoint` must be an HTTPS origin with a valid DNS host or IP literal
-and optional port 1–65535, without userinfo, path (including `/`), query, fragment,
-escaping, or IPv6 zone. Discovery contacts this route using the existing SPKI
-pin check before HTTP authentication, expected inventory system UUID, and bounded
-GET-only protocol. The exporter Assignment carries the collection endpoint;
-retained Device state keeps the original inventory endpoint. The renderer is
-unchanged. Duplicate inventory endpoints or UUIDs remain rejected, and duplicate
-effective collection origins across Devices are rejected before BMC contact,
-including explicit routes colliding with default routes. Origin comparison
-normalizes DNS case/trailing dots, IP spelling, and the default HTTPS port; it
-does not resolve DNS aliases or prove distinct physical destinations.
+### Historical visibility
 
-Both inventory identity/endpoint and the approved route participate in input
-invalidation. Route rotation, removal, or invalidation during incomplete inventory
-withdraws the old desired target without discovering or activating a replacement.
-Removing the optional key permits the inventory endpoint again only after a
-complete inventory read and successful discovery. Durable ConfigMaps contain no
-credentials. This is desired-configuration withdrawal, not proof that an exporter
-has stopped using previously delivered configuration.
+This is current-sample attribution, with no backfill. Stored samples keep their
+original Project and Device labels. A replaced Device has a new UID, and a
+recreated Project has a new UID, so neither relabels old samples. Already queued
+samples are delivered with their original labels.
 
-Synthetic controller, TLS discovery, and integration tests cover these bindings.
-Management-to-edge reachability, gateway route provisioning, protected Secret
-delivery, and application/restarts of desired outputs remain external deployment
-responsibilities. The route binding establishes no live readiness or downstream
-Project delivery claim.
-
-This bounded telemetry refresh is separate from event-driven machine lifecycle
-reconciliation; it does not introduce polling into allocation or installation.
-Unknown credential or TLS reads suspend generated desired targets without
-discarding durable sensor mappings. Failed reads or output writes remain errors,
-not evidence that collection stopped; successful reads allow reconciliation to
-recover.
-
-`desiredSourceSecret` and `desiredCollectorSecret` are distinct mutable owned
-outputs, also distinct from baseline and TLS inputs. Source output contains
-`config.json`, assignment files, and baseline auxiliaries. Collector output contains
-only `collector.json`: BMC passwords and source files must never enter its output
-or mount. Collector authentication/TLS auxiliary files remain separate
-deployment-owner inputs. Both outputs carry `telemetry-revision` (a common digest)
-and `telemetry-ledger-keys` annotations. The deployment owner rejects mixed
-revisions and coordinates safe delivery; two Secret writes are not atomic, and
-successful writes do not establish application or readiness.
-
-There is no credential cache or per-generation output. Minimal per-Device
-ledger/assignment/hash/time state retains no credentials. Updating or deleting
-configuration neither revokes a BMC password nor proves a process reloaded it.
-
-The deployment owner must verify separate mounts and access, no Collector access
-to source Secrets, disabled service-account token automount, restrictive security
-contexts, and the intended network/TLS policy. Fleet does not adopt workloads or
-patch Operator-generated children; removing rollout orchestration does not waive
-hardening. Legacy `credential-cache`, `generation`, or `worker` role records, or
-site/quarantine state, block reconciliation pending explicit migration. Fleet does
-not blindly delete them or read Pods to infer safety. Their owners must handle
-old shared credential mounts, retained Secrets, and credential rotation.
-
-A separate reviewed deployment change must establish protected inputs, configuration
-application/restarts, and the supported ingress and Project-query path. Verify
-that path before retiring fixed-device collection or its proof federation bridge,
-without gaps or duplicate delivery. Synthetic tests do not verify this rollout.
+Queries and exports are authorized by Project name. If a Project name is reused,
+the new Project can read history from the earlier Project of that name. The UID
+labels record provenance but do not enforce isolation. UID-scoped query and
+export controls are deferred.
 
 ### Acceptance tests
 
-Acceptance requires evidence from a test environment that registering another supported,
-credentialed Device adds both metric families without hand-editing scrape jobs;
-retiring/removing it stops new collection and active delivery; updates and process
-restarts converge without duplicate targets or changed component IDs; and Collector
-attribution, Project-scoped delivery/access, and readable dashboard selectors work
-for multiple Devices without per-Device federation edits. Check raw
-target preservation, shared-update interruption, and combined discovery/scrape
-load on the BMCs. Synthetic tests and a rendered configuration alone do not prove
-these outcomes.
+Acceptance needs evidence from a test environment that:
 
-Also verify that hardware samples ingested by Platform Telemetry are queryable
-through its Project API and eligible for an owning Project's ExportPolicy.
-Other-Project negatives require owner-positive samples and appropriately scoped
-test identities. Confirm that no per-Device delivery resources are needed and
-that the old fixed-device federation configuration is not duplicating delivery.
+- registering another supported, credentialed Device adds both families without
+  editing scrape jobs;
+- retiring it stops new collection;
+- updates and restarts converge without duplicate targets or changed component
+  numbers;
+- attribution, Project-scoped queries, ExportPolicy, and dashboard selectors work
+  for several Devices, with denial for other Projects;
+- combined discovery and scrape load stays within each BMC's session budget.
+
+Synthetic tests and rendered configuration do not prove these outcomes.
 
 ## Production readiness review questionnaire
 
 ### Feature enablement and rollback
 
-**How is it enabled?** Through a separately reviewed test-environment configuration after
-inventory scope, BMC credentials/trust, and the platform ingestion contract are
-verified. The manager flag alone is not approval to activate workload delivery.
+**How is it enabled?** The manager is started with `--hardware-telemetry-config` after inventory scope, credentials, pins, and the ingestion
+contract are verified. The flag alone does not deliver anything until the
+deployment owner applies the outputs.
 
-**How is it disabled?** Withdraw dynamically managed targets/jobs through their
-designated configuration owner while preserving unrelated raw collection. An
-explicitly restored fixed-device path must not overlap dynamic delivery. Stored
-and queued samples are not purged by rollback.
+**How is it disabled?** Remove the configuration and restart the manager, then
+apply the baseline configuration without generated targets. Stored and queued
+samples are not purged.
 
 ### Rollout, upgrade and rollback planning
 
-**What can fail?** Shared restarts can interrupt other targets; partial config
-application can cause revision mismatch; an incorrect destination can accept
-writes without making metrics available to Project queries. Migration must check
-positive delivery before treating the old proof path as safely replaced.
+**What can fail?** A shared restart interrupts other targets. A partial apply
+produces mismatched revisions. A wrong destination can accept writes that never
+reach Project queries.
 
-**What has been verified?** The fixed-device proof and component-level
-synthetic tests do not establish dynamic shared-pipeline rollout, upgrade, or
-rollback. Those acceptance checks remain outstanding.
+**What has been verified?** Synthetic controller, discovery, rendering, and
+exporter tests. Rollout, upgrade, and rollback in a live pipeline are not yet
+verified.
 
 ### Monitoring requirements
 
-**What indicates success?** Target reconciliation converges, scrapes succeed,
-Collector exports succeed, and fresh samples appear in the owning Project.
-Exporter process health or accepted writes alone are insufficient.
+**What indicates success?** Reconciles converge, scrapes and exports succeed,
+and fresh samples appear in the owning Project.
 
-**What indicates failure?** Pending prerequisites, repeated discovery failures,
-scrape/export failures, missing or stale expected readings, duplicate delivery,
-or incorrect attribution. Missing sensor readings must not be synthesized.
-No production SLO is established; 120 seconds is the current sample-age bound.
+**What indicates failure?** Repeated discovery failures, blocked servers in the
+exporter's admission store, scrape or export failures, stale or missing
+readings, duplicate delivery, or wrong attribution. No production SLO exists
+yet.
 
 ### Dependencies and security
 
-**Which dependencies are required?** Authorized Fleet inventory access, reachable
-BMCs, protected read-only credentials and trust, the shared exporter/Collector,
-and a verified Platform Telemetry ingestion and query path.
+**Which dependencies are required?** Inventory read access in the configured
+Project namespaces, reachable BMCs, protected read-only credentials and pins,
+the shared exporter and Collector, and a verified Platform Telemetry ingestion
+and query path.
 
-**Who enforces access?** Fleet controls collection inputs and supplies authoritative
-attribution. Platform Telemetry enforces query/export access. Sender-supplied
-Project labels do not themselves grant permission. No new public ingestion
-authorization model is defined here.
+**Who enforces access?** Fleet controls collection inputs and attribution.
+Platform Telemetry enforces query and export access.
 
 ## Implementation history
 
-- A fixed-device proof demonstrated fan and temperature delivery using
-  explicit assignment, Collector configuration, and proof-specific federation.
-- PR #293 added discovery and a per-Device worker prototype; that deployment
-  approach is superseded, not a prerequisite for this shared-pipeline design.
-- December 1, 2026: adopted shared exporter/Collector configuration, Collector
-  attribution, and the Platform Telemetry producer boundary after inspecting the
-  pinned Telemetry sources above. No dynamic rollout is claimed.
+- 2026-11-29: Gated exporter collection and fixed-device proof.
+- 2026-12-01: Shared exporter and Collector, with attribution in the Collector
+  and the Platform Telemetry producer boundary.
+- 2026-12-02: Discovery routed through the exporter's durable admission.
+- 2026-12-10: Documentation corrected: the manager's reconciler polls on a
+  timer rather than watching.
 
 ## Drawbacks
 
-Shared configuration updates can interrupt multiple targets. Credential/site
-binding still needs an explicit owner, and the platform ingestion contract must
-be verified across sites. These trade-offs are preferable to immediately adding
-a per-Device workload lifecycle and a second metrics distribution system.
+A shared configuration update interrupts every target on the site. The platform
+ingestion contract must be verified at each site. Both are cheaper than
+per-Device workloads and a second distribution system.
 
 ## Alternatives
 
-- **Per-Device exporter/Collector workers:** isolate updates but introduce workload
-  and replacement orchestration; superseded for this integration.
-- **Fleet-managed per-Device federation:** matches the proof, but unnecessarily
-  couples inventory lifecycle to downstream telemetry distribution.
-- **Send metrics to the existing OTLP logs gateway:** not supported by its current
-  checked-in pipelines. Consider only after a separate Telemetry metrics-ingestion
-  enhancement, not as an assumed Fleet dependency.
-- **Keep static configuration:** useful for the proof, but does not automate
-  registration, updates, or removal.
+- **Per-Device exporter and Collector workers.** Isolates updates but adds
+  workload orchestration.
+- **Fleet-managed per-Device federation.** Couples inventory lifecycle to
+  downstream distribution.
+- **Send metrics to the OTLP logs gateway.** Its pipelines do not accept metrics.
+- **Static configuration.** Does not follow registration or removal.
 
 ## Infrastructure needed
 
-Reuse the site exporter and Collector, protected credential delivery, v2 scraper
-PKI, and existing management-network reachability. Add authorized inventory
-reconciliation and an exclusively owned configuration-delivery interface.
-Platform Telemetry supplies the supported metrics endpoint and its access/network
-requirements. This proposal adds no new metrics database, per-Device Deployment,
-customer query service, or customer export operator.
+Each site needs the exporter and Collector, protected credential delivery, the
+scraper and executor PKI, management-network reachability, and durable storage
+for the exporter's admission store. Platform Telemetry supplies the metrics
+endpoint and its access requirements.
 
 [telemetry-architecture]: https://github.com/milo-os/telemetry/blob/bae2a1901a5dec61e8a01eb4cf28fd7c962b4a30/docs/architecture/README.md
 [telemetry-collector]: https://github.com/milo-os/telemetry/blob/bae2a1901a5dec61e8a01eb4cf28fd7c962b4a30/config/node-collector/collector.yaml

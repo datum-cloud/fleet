@@ -35,12 +35,19 @@ No action can make a machine allocatable. A machine is allocatable only when
 evidence says it is prepared, healthy, free, and cleaned. Actions can only
 remove a machine from supply or allow evidence to count.
 
-This enhancement is a proposal. It tracks [issue #120][issue]. Where it
-mentions behavior that exists, that behavior is in open pull requests
-([#200][pr-status] and [#201][pr-enable]), not in a released build. The release
-gates, the pinned cleaning policy, and commissioning that the states rely on
-come from the open proposals [#183][pr-cleaning] and [#185][pr-commissioning].
-Those states are proposed until those land.
+This enhancement tracks [issue #120][issue]. Part of it is implemented, and the
+rest is proposed.
+
+**Implemented:** the capacity projector derives `Prepared`, `Healthy`,
+`Available` and `Delivered` from commissioning, discovery, custody and the
+pinned cleaning policy. Registration admits enabling and disabling capacity
+(offer and withdraw) and removing orphaned capacity, and only the projector
+writes capacity status. The release gates, the pinned cleaning policy and
+commissioning that the states rely on are implemented.
+
+**Proposed:** the supply state view and its reasons, the per-site and pool
+`CapacitySummary`, and the supply hold with its `openChecks`. None of these
+exists yet.
 
 ## Motivation
 
@@ -72,8 +79,7 @@ Four parts, each using records Fleet already has or proposes:
 
 1. **Supply state.** The capacity projector classifies each registered machine
    into exactly one state with a reason and the checks that remain. The
-   projector proposed in [#200][pr-status] writes the capacity conditions from
-   evidence.
+   projector writes the capacity conditions from evidence.
 2. **Actions.** Offer and withdraw change the capacity's allocation policy.
    A supply hold adds a block with required checks to the capacity.
 3. **Summary.** The projector also writes a small count per site and pool.
@@ -106,7 +112,6 @@ this order counts each machine once.
 | State | Meaning | Evidence | Returns to service when |
 | --- | --- | --- | --- |
 | `Retired` | The Device is `Retired`, or custody is `Retired`. | Inventory lifecycle, custody holder | Never. Register a new Device. |
-| `Recovery` | An operation outcome is unknown, or custody is `Unverified`. | Recovery hold, custody state | A recovery decision settles the hold, or an operator resolves custody. |
 | `Allocated` | A customer Machine holds the server. | Custody holder `Allocation` | The customer releases it. |
 | `Cleaning` | The allocation ended and release gates are open. | Custody holder `Release`, open gates | Every gate has evidence, including a wipe that meets the pinned cleaning policy. |
 | `Held` | Staff blocked the capacity from supply. | Supply hold block on the capacity | Every check on the block has evidence. |
@@ -115,16 +120,16 @@ this order counts each machine once.
 | `Unknown` | Evidence is missing, such as an unreachable cleaning policy owner. | The capacity's `Available` condition | The evidence returns. |
 | `Available` | The capacity's `Available` condition is true. | Capacity conditions | Not applicable. |
 
-A machine in the automatic quarantine that [machine lifecycle][lifecycle]
-applies to an unknown outcome shows `Recovery` first, whether or not it also
-carries a supply hold. An `Allocated` or `Cleaning` machine that an operator
-also withdrew or held keeps its current state. The reason lists the pending
+An operation that Fleet cannot prove ends `Failed` and holds no state of its
+own, so a machine shows the state its custody and evidence support. An
+`Allocated` or `Cleaning` machine that an operator also withdrew or held keeps
+its current state. The reason lists the pending
 block or withdrawal, so the operator sees that the machine will not return to
 supply on release.
 
 Every state has a reason code drawn from the existing capacity condition
 reasons (for example `NotCommissioned`, `PlanChanged`, `EvidenceExpired`,
-`DeviceReplaced`, `RecoveryHold`), plus the open release gates and supply hold
+`DeviceReplaced`, `CommissioningFailed`), plus the open release gates and supply hold
 checks. The state never contains customer identity.
 
 ### Actions
@@ -136,11 +141,9 @@ evidence. It can be recorded at any time, and it never changes custody.
 #### Offer
 
 Offer sets the capacity's allocation policy to `Enabled`. Registered capacity
-starts `Disabled`, and the registration rules proposed in [#201][registration]
-require an `Active` Device, a pool label, and a resolving cleaning policy before
-the update is admitted. On main, stage 1 still denies every update of
-inventory-backed capacity, so offer and withdraw depend on that proposal.
-Offering does not require commissioning.
+starts `Disabled`, and the registration rules require an `Active` Device, a pool
+label, and a resolving cleaning policy before the update is admitted. Offering
+does not require commissioning.
 
 Offer changes intent only. The machine is `Available` only after the projector
 finds it `Prepared`, `Healthy`, free, and not held. An offered
@@ -165,25 +168,23 @@ current holder, its fence, and its admission rules, so a supply hold adds no
 holder, no transition, and no change to the [device operations
 contract][device-ops].
 
-A supply hold is not the quarantine in [machine lifecycle][lifecycle]. That
-quarantine is automatic: Fleet applies it when an operation outcome is unknown,
-and recovery clears it. A supply hold is a staff decision about supply. The two
-do not depend on each other and can apply to one machine. Such a machine shows
-`Recovery` first, and it returns to supply only when neither applies.
+A supply hold is a staff decision about supply. It does not depend on the
+outcome of any operation, and it returns the machine to supply only when its
+checks have evidence.
 
-A staff recovery operator records the block on the capacity, with a reason code
+A staff supply hold operator records the block on the capacity, with a reason code
 and a set of required checks. The capacity operator may not set it. There is no
 separate request kind: the block is part of the capacity record, and each part
 has one writer.
 
 ```yaml
-# Capacity spec, written by a staff recovery operator (provisional)
+# Capacity spec, written by a staff supply hold operator (provisional)
 supplyHold:
   reason: SuspectedHardwareFault     # provisional reason codes
   setBy: ops-example@provider.example
   setAt: "2026-11-27T10:00:00Z"
   checks: [Recommissioned, IdentityReverified, PersonReview]
-  reviewedBy: null                   # a different staff recovery operator, for PersonReview
+  reviewedBy: null                   # a different staff supply hold operator, for PersonReview
   removedChecks: []                  # each entry: check, removedBy, reason, approvedBy
 ```
 
@@ -234,7 +235,7 @@ after `setAt`.
 | `WipeVerified` | The verified wipe of the release that ends the current allocation, including one already in progress, or a later wipe the contract admits, which is a settling wipe for a held operation. The wipe meets the cleaning policy pinned for the server and finishes after `setAt`. A failed release wipe, or one whose outcome is unknown, does not close the check and does not count as finished: the check stays open until a later wipe the contract admits succeeds with verified evidence. If the server is retired instead, the hold ends with the capacity record. | The holder is `None` or `Service`, or the release wipe has already finished with success, because the contract admits no wipe from those holders and a finished wipe cannot count. A block set while the machine is allocated or being released is accepted. |
 | `Recommissioned` | A `DeviceCommissioning` that succeeds under the current plan. It is admitted from holder `None`, after the release finishes. | The Device is Retired, because the contract admits no commissioning there. |
 | `IdentityReverified` | Discovery matches the Device's serial, system UUID, and BMC key. | Never. |
-| `PersonReview` | A staff recovery operator other than `setBy` records `reviewedBy`. | Never. |
+| `PersonReview` | A staff supply hold operator other than `setBy` records `reviewedBy`. | Never. |
 
 The allocator reads the block on the capacity itself and refuses any capacity
 that carries one. It stops refusing only when one of two things holds: it has
@@ -256,7 +257,7 @@ retired. The person who may clear a supply hold may then remove that check. The
 removal is recorded in `removedChecks` with who removed it, why, and the second
 person who approved it, under the same rule as `PersonReview`. A block on
 capacity whose Device is Retired or removed ends with the capacity record,
-because capacity of a Retired Device is removed ([#201][capacity-retired]).
+because capacity of a Retired Device is removed.
 
 If the machine is allocated, the customer is undisturbed. The release runs as
 normal, including its wipe, and custody finishes at `None` as it does today.
@@ -266,9 +267,8 @@ with verified evidence after the block is recorded, so a wipe already running
 at that moment counts. A wipe that fails, or whose outcome is unknown, leaves
 the check open, and under the contract it holds the release, so the server
 cannot return to `None` until a later wipe the contract admits succeeds.
-Commissioning, wipe, and recovery then run under the admission rules the
-contract already has: staff commission from `None`, and
-recovery settles any hold. If the release wipe finished before the block was
+Commissioning and wipe then run under the admission rules the
+contract already has: staff commission from `None`. If the release wipe finished before the block was
 recorded, or the holder is `None` or `Service`, `WipeVerified` is refused at
 admission, and the block uses the other checks.
 
@@ -295,10 +295,10 @@ are provisional.
 
 | Action | Record changed | Role | Notes |
 | --- | --- | --- | --- |
-| Offer | Capacity allocation policy | Capacity operator | Update permission on capacity, proposed in #201. Subject to the registration checks. |
+| Offer | Capacity allocation policy | Capacity operator | Update permission on capacity. Subject to the registration checks. |
 | Withdraw | Capacity allocation policy | Capacity operator | Same permission. Always allowed. |
-| Supply hold | Capacity supply hold block (spec) | Staff recovery operator | Separate supply hold permission, enforced by admission, which rejects any add, change, or removal of the part from a caller without it. IAM can grant it without offer. The capacity operator does not have it unless IAM grants it. A server that has a customer or a recovery hold is still accepted. Registration checks do not apply. |
-| Review a supply hold | Capacity supply hold `reviewedBy` | Staff recovery operator other than `setBy` | Satisfies `PersonReview`. |
+| Supply hold | Capacity supply hold block (spec) | Staff supply hold operator | Separate supply hold permission, enforced by admission, which rejects any add, change, or removal of the part from a caller without it. IAM can grant it without offer. The capacity operator does not have it unless IAM grants it. A server that has a customer is still accepted. Registration checks do not apply. |
+| Review a supply hold | Capacity supply hold `reviewedBy` | Staff supply hold operator other than `setBy` | Satisfies `PersonReview`. |
 | Close a supply hold check | Capacity status `openChecks` | Projector, from evidence | Staff cannot write it. |
 | Remove a finished supply hold | Capacity supply hold block (spec) | Same permission as supply hold | Allowed once `openChecks` is empty. Admission refuses removal while any check is open. Removing a check that can no longer be met needs a second person. |
 | Read the supply view | None | Staff roles that read capacity | Customer identity needs the separate role that reads MachineAllocations. |
@@ -308,7 +308,7 @@ offer. Reducing supply is the safe direction.
 
 ### Where the view is computed and stored
 
-The capacity projector proposed in [#200][pr-status] computes capacity
+The capacity projector computes capacity
 conditions from evidence and is the only writer of registered capacity status.
 Custody is not written by anything in this proposal. This proposal extends the
 projector rather than adding a second computing component.
@@ -316,7 +316,7 @@ projector rather than adding a second computing component.
 | Surface | Kind | Writer | Readers |
 | --- | --- | --- | --- |
 | Allocation policy, pool label | Capacity spec | Capacity operator, who cannot touch the supply hold part | Projector, allocator |
-| Supply hold block | Capacity spec, supply hold part | Staff recovery operator, enforced by admission | Projector, allocator |
+| Supply hold block | Capacity spec, supply hold part | Staff supply hold operator, enforced by admission | Projector, allocator |
 | Per-machine supply state, reason, `openChecks` | Capacity status | Projector | Staff, summary |
 | Per-site and pool counts | `CapacitySummary` status (provisional) | Projector | Staff |
 
@@ -336,12 +336,11 @@ status:
   site: site-example-a
   pool: standard
   observedAt: "2026-11-27T10:05:00Z"
-  total: 40
+  total: 39
   counts:
     Available: 22
     Allocated: 11
     Cleaning: 2
-    Recovery: 1
     Commissioning: 2
     Held: 1
     Withdrawn: 1
@@ -444,7 +443,7 @@ These tests are required and not implemented:
 - Rented-provider integrations and procurement policy.
 - Power and feed planning ([#117][power-issue]).
 - Customer-facing availability. Capacity publication owns it.
-- Changing how commissioning, cleaning, or recovery decide success.
+- Changing how commissioning or cleaning decide success.
 
 ## Open questions
 
@@ -462,7 +461,7 @@ These need a person's decision.
 3. **Withdrawn versus never offered.** Should the view separate machines that
    were withdrawn from machines never offered? The policy value cannot tell
    them apart without recording history.
-4. **Who may place a supply hold?** Drafted as the staff recovery operator only.
+4. **Who may place a supply hold?** Drafted as the staff supply hold operator only.
    Should the capacity operator role also be able to?
 5. **Summary freshness limit.** What age makes counts stale in the view?
 6. **Class view.** Should the view list classes at all, given overlap, or only
@@ -473,6 +472,9 @@ These need a person's decision.
 ## Implementation history
 
 - 2026-11-27: Proposed.
+- The capacity projector, offer and withdraw through registration, and removal
+  of orphaned capacity were implemented. The supply state view, the summary and
+  the supply hold remain proposed.
 
 ## Drawbacks
 
@@ -497,12 +499,5 @@ These need a person's decision.
   machine allocatable.
 
 [issue]: https://github.com/datum-cloud/fleet/issues/120
-[pr-status]: https://github.com/datum-cloud/fleet/pull/200
-[pr-enable]: https://github.com/datum-cloud/fleet/pull/201
-[pr-cleaning]: https://github.com/datum-cloud/fleet/pull/183
-[pr-commissioning]: https://github.com/datum-cloud/fleet/pull/185
 [power-issue]: https://github.com/datum-cloud/fleet/issues/117
-[registration]: https://github.com/datum-cloud/fleet/pull/201
 [device-ops]: ../device-operations/README.md
-[lifecycle]: ../machine-lifecycle/README.md
-[capacity-retired]: https://github.com/datum-cloud/fleet/pull/201

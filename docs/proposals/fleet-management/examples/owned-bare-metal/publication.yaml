@@ -1,7 +1,9 @@
 # PLATFORM SERVICE CONFIGURATION EXCERPT, not a complete installable resource.
 # Existing service enablement/provisioning registers these candidate references.
 # Fleet integration must enforce source-use IAM and project eligibility separately.
-# The Fleet service registration and controller integration are proposed.
+# The Fleet service registration and controller integration are proposed, and
+# ServiceConfiguration is a PROPOSED KIND with no CRD in this repository. In the
+# implementation the publisher writes the class from MachineOfferingAssignments.
 apiVersion: services.miloapis.com/v1alpha1
 kind: ServiceConfiguration
 metadata:
@@ -17,5 +19,5 @@ spec:
               name: metal-standard
             spec:
               source:
-                project: example-metal
-                name: example-metal-standard
+                publisherRef: {apiGroup: resourcemanager.miloapis.com, kind: Project, name: example-metal}
+                machineOfferingRef: {name: example-metal-standard}

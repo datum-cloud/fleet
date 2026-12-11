@@ -3,86 +3,103 @@
 [Product overview](../README.md) · [Functionality](../functionality/README.md) ·
 [Architecture](../architecture/README.md) · [Troubleshooting](../troubleshooting/README.md)
 
-Use these guides to develop, test, and prepare deployments. They are not
-production runbooks. The production manager rejects work that depends on missing
-integrations. Real provider support and live Milo acceptance tests are incomplete.
+These guides help you develop, test, deploy and diagnose Fleet. What is safe to
+run in production is stated once, in the
+[implementation status](../development/README.md#production-readiness). Follow
+each guide's prerequisites and commands.
 
-## Choose the right environment
+## Local and lab
 
-| Task | Guide | What it establishes |
-| --- | --- | --- |
-| Build and test locally or run the simulator | [Implementation commands](../development/README.md#build-test-and-run) | Behavior of the implemented code and synthetic provider |
-| Exercise allocation, install recovery, release with a wipe, and reuse | [Standalone smoke environment](standalone-smoke.md) | Same-cluster lifecycle on Device custody, with a simulator site and namespaces as project stand-ins |
-| Understand the local VM site that the multi-plane run drives | [Local VM site](local-vm.md) | The workers that install a real OS over firmware PXE into a disposable libvirt domain, boot it from disk, and wipe it; the single-plane harness is retired; not KVM or hardware qualification |
-| Exercise Milo, Karmada and cell-local PXE end to end with one command | [Multi-plane acceptance](multiplane.md) (`task multiplane:acceptance`) | Native project routing, the custody coordinator, federation delivery/reflection, partition, [site execution](site-execution.md) (one Flux-owned site process, no volume claim), delivery and reflection faults, wrong location, release with a wipe and reuse; every service [installed by per-cluster Flux](gitops.md) from a source built from the checkout; production authority unqualified |
-| Drive the same pipeline through Redfish instead of libvirt | [Redfish-mode acceptance](redfish-lab.md) (`task multiplane:redfish-acceptance`) | Redfish site workers: per-Device credentials over a pinned TLS key, one-time PXE/disk boot overrides, power, lost-response recovery and a booted wipe, against the unmodified DMTF Redfish Interface Emulator with a lab-only libvirt adapter and two persistent lab VMs; synthetic credentials and networking; the run on custody passes every phase; not physical BMC or hardware qualification |
-| Publish DHCP reservations for network boot | [Boot network](boot-network.md) | Boot addresses claimed from IPAM per installation and wipe, boot NICs from Device inventory, a reservation feed read from the site store that exists only while a boot is admitted, served and withdrawn evidence from the Kea synchronizer; tested against a real API server and unit tested, not exercised at a site |
-| Prove one Device can UEFI HTTP boot a verified Fleet loader without installing | [HTTPS boot diagnostic](https-boot-diagnostic.md) | Five journaled Redfish steps with snapshot and restore, a pinned iPXE loader trusting one root, delivery evidence from the boot service; unit tested and rehearsed in QEMU with OVMF, not run on hardware |
-| Burn a physical server in for staff and make its capacity Prepared | [HTTPS burn-in commissioning](https-burnin.md) | A staff `DeviceCommissioning` under an `HTTPSBootBurnIn` plan boots the server once over UEFI HTTPS into the plan's burn-in image on the install's site settings, records the image's verdict and leaves the server off; a hang or restart ends with no verdict; unit tested with a fake BMC and endpoint; not run on hardware |
-| Install an OS on a physical server for staff, proven by its first boot | [HTTPS OS install](https-install.md) | Eight journaled Redfish steps on a hardware site, and up to two more that enroll the boot root and power the server off, that arm a one-time UEFI HTTPS boot into an install window, restore the boot settings and boot the disk; Succeeded only from the installed OS's verified first-boot report; unit tested with a fake BMC and endpoint; the simulated acceptance is written but has not run; it waits for a hardware-mode cell site overlay, the UEFI lab BMC in the topology and the runtime's firmware |
-| Attach a Machine's interfaces to customer networks | [Network attachment](network-attachment.md) | NSO interface claims per Machine interface with attachment points from inventory, Machine network status, and release gated on claim absence; tested against a real API server with a stand-in realizer; NSO has no physical attachment mode, so it is refused everywhere |
-| Plan a rack slot and register the server bound to it | [Planning and registering physical devices](physical-inventory.md) | Operator-written `DeviceClaim` and `Device` records in the provider project in Milo, with immutable identity and binding, shown read-only in the staff portal; no capacity or hardware effect; unit tested |
-| Record what each Device's BMC reports | [BMC discovery](bmc-discovery.md) | Read-only Redfish discovery into Device status, with TLS public-key pinning approved per BMC and identity compared with spec; unit and TLS end-to-end tested, not qualified on vendor hardware |
-| Render deployment bundles and supply environment inputs | [Deployment manifests](../../config/README.md) | Packaging and security boundaries, not runtime readiness |
-| Run the manager across consuming projects | [Project discovery](../../config/README.md#project-discovery) | Discovery, per-project isolation, departure, role bindings, and readiness |
-| Exercise Milo-routed synthetic staging | [Synthetic staging configuration](../../config/README.md#environment-owned-inputs) | Restricted synthetic publication and lifecycle behavior, not production authority |
-| Plan an installation and register the server bound to it | [Planning and registering physical devices](physical-inventory.md) | Operator-written inventory records in the provider project in Milo, with immutable identity and binding; no capacity or hardware effect; unit tested |
-| Investigate an import quarantine offline | [Snapshot diagnostic and restricted evidence checklist](import-diagnostic.md) | Record differences and observed blockers, not physical verification or permission to act |
-| Validate Milo acceptance packaging and evidence | [Milo acceptance harness](../../test/acceptance/milo/README.md) | Fail-closed preflight and sanitized evidence; live acceptance remains blocked |
-| Configure protected acceptance workflow access | [GitHub execution boundary](../../test/acceptance/milo/github-environment.md) | Required environment and runner-group controls |
+| Task | Guide |
+| --- | --- |
+| Build, test and run the simulator | [Build, test and run](../development/README.md#build-test-and-run) |
+| Allocate, install, release with a wipe and reuse on a kind cluster | [Standalone smoke](standalone-smoke.md) |
+| Run the local VM site that the multi-plane run drives | [Local VM site](local-vm.md) |
+| Review proposed adversarial checks for the local VM site | [Local VM adversarial validation](local-vm-adversarial-validation.md) |
+| Run Milo, Karmada, the custody coordinator and a cell end to end | [Multi-plane acceptance](multiplane.md) (`task multiplane:acceptance`) |
+| See how Flux installs each local cluster | [Flux-reconciled local environment](gitops.md) |
+| Drive the same pipeline through Redfish | [Redfish lab](redfish-lab.md) (`task multiplane:redfish-acceptance`) |
+| Run a cell's site process | [Site execution](site-execution.md) |
+| Validate Milo acceptance packaging and evidence | [Milo acceptance harness](../../test/acceptance/milo/README.md), [GitHub execution boundary](../../test/acceptance/milo/github-environment.md) |
 
-Follow each linked guide's prerequisites and commands. In particular, the
-standalone smoke scenario requires a fresh dedicated kind cluster and must not
-share a cluster with another Fleet controller or retained lifecycle state.
+## Hardware
 
-## Deployment ownership
+| Task | Guide |
+| --- | --- |
+| Plan a rack slot and register the server bound to it | [Planning and registering physical devices](physical-inventory.md) |
+| Record what each BMC reports | [BMC discovery](bmc-discovery.md) |
+| Run the HTTPS boot endpoint | [Boot endpoint](boot-endpoint.md) |
+| Prove one Device can UEFI HTTP boot a verified loader | [HTTPS boot diagnostic](https-boot-diagnostic.md) |
+| Burn a server in and make its capacity Prepared | [HTTPS burn-in](https-burnin.md) |
+| Install an OS on a physical server | [HTTPS OS install](https-install.md) |
+| Publish DHCP reservations for network boot | [Boot network](boot-network.md) |
+| Attach a Machine's interfaces to customer networks | [Network attachment](network-attachment.md) |
+| Compare an import snapshot with inventory offline | [Import diagnostic](import-diagnostic.md) |
+| Build the installer image | [Installer build](../../hack/installer/README.md) |
+| Prove DHCP isolation | [Isolated DHCP proof](../../hack/dhcp/isolated-proof.md), [isolated site overlay](../../config/site/dhcp/isolated/README.md) |
+| Deploy hardware telemetry | [Telemetry deployment](../../config/hardware-telemetry/README.md), [telemetry network](../../config/hardware-telemetry/network/README.md) |
+
+## Deploy
+
+| Task | Guide |
+| --- | --- |
+| Choose a manifest root and supply environment inputs | [Deployment manifests](../../config/README.md) |
+| Run the manager across consuming projects | [Project discovery](../../config/README.md#project-discovery), [the manager](../development/manager.md) |
+| Run synthetic or physical staging | [Environment-owned inputs](../../config/README.md#environment-owned-inputs), [unverified handoff](../../config/README.md#unverified-handoff) |
+| Route a provider's physical Devices through a hub | [Routing a provider's physical devices](site-execution.md#routing-a-providers-physical-devices) |
+| Install the portal plugins | [Staff plugin](../../ui/provider/README.md), [customer plugin](../../ui/consumer/README.md) |
 
 Fleet publishes separate manifest roots for the Milo root control plane and the
-Fleet management cluster. Environment-specific configuration, credentials, and
-immutable image selection belong to the deploying repository. See the
-[manifest guide](../../config/README.md) for exact destinations and required inputs.
+management cluster, and the two must be reconciled independently. Environment
+configuration, credentials and image selection belong to the deploying
+repository. Never commit credentials, kubeconfigs or provider tokens; share the
+acceptance tool's sanitized results, not raw logs.
 
-Keep standalone and synthetic-staging fixtures separate from production. Do not
-promote the synthetic overlay or treat published images, rendered manifests, or
-a successful local smoke run as proof that the production service is ready.
+## Diagnose
 
-## Running the manager across projects
-
-`fleet-manager` serves every project that consumes the `metal` service; see
-[project discovery](../../config/README.md#project-discovery). In production it
-has no provider and no synthetic integration, so its lifecycle handlers stay
-blocked: no allocation, installation, provider call, or custody write. The
-production Milo root registers the Device custody kinds and their roles, but
-nothing runs the custody coordinator there. The only
-effect is pinning `status.requestedHardware` and `RequestResolved` on Machines.
-`/readyz` reports discovery and cache health, not provider readiness, and
-passing it enables nothing. Fleet ships the code, Milo roles, and manifests;
-The deploying repository supplies the configuration, kubeconfigs, role bindings,
-and image pin.
-See the [environment inputs](../../config/README.md#environment-owned-inputs).
+Start with the [troubleshooting guide](../troubleshooting/README.md), which maps
+symptoms to runbooks.
 
 To diagnose an unready manager, compare the projects with an Active `metal`
 ServiceConsumer against the `consumer_provider_engaged_clusters` metric and the
-`/readyz` message, which names the first project that is not engaged or not
-synced. A project that does not serve every API the manager watches never
-engages. A Machine with `RequestResolved=False` reports its profile problem
-(`ProfileNotFound`, `ProfileDeleting`, or `ProfileInvalid`); a Machine with no
-condition at all is in a project the manager has not engaged.
+`/readyz` message. It names the first project that is not engaged or not
+synced, and a project that does not serve every API the manager watches never
+engages. A Machine with `RequestResolved=False` reports `ProfileNotFound`,
+`ProfileDeleting` or `ProfileInvalid`. A Machine with no condition is in a
+project the manager has not engaged. A project that leaves the consumer set is
+no longer reconciled and keeps its custody; engaging it again resumes.
 
-A project that leaves the consumer set is no longer reconciled, even with
-active custody; nothing is released or rewritten. Re-engaging it resumes.
-Production releases for a departed project require it to be engaged again.
+Before turning on provider effects, read the
+[implementation gaps](../development/README.md#explicit-gaps), the
+[readiness boundary](../../config/README.md#current-readiness-boundary), the
+[roadmap](../development/roadmap.md), the
+[acceptance requirements](../enhancements/machine-lifecycle/acceptance-tests.md)
+and the [coverage inventory](../../test/acceptance/coverage.md).
 
-## Before enabling provider changes
+## Binaries
 
-Review [implementation gaps](../development/README.md#explicit-gaps), the
-[deployment readiness boundary](../../config/README.md#current-readiness-boundary),
-and the [roadmap](../development/roadmap.md). Use the
-[acceptance requirements](../enhancements/machine-lifecycle/acceptance-tests.md) and
-[coverage inventory](../../test/acceptance/coverage.md) to distinguish required
-evidence from checks already implemented.
+Every binary is a `cmd/` directory, and images are built from `build/`. Tags
+are listed under [published artifacts](../../config/README.md#published-artifacts).
 
-Never commit credentials, kubeconfigs, provider tokens, or generated configuration
-that contains secrets. Share the acceptance tool's sanitized results, not raw
-logs or object dumps. For blocked runs, see
-[troubleshooting](../troubleshooting/README.md).
+| Binary | What it does | Runs on | Image | Runbook |
+| --- | --- | --- | --- | --- |
+| `fleet-manager` | Project discovery, lifecycle handlers, custody coordinator, telemetry reconciler | Management plane | `fleet` | [Manager](../development/manager.md), [config](../../config/README.md) |
+| `fleet-registration` | Admission webhooks for capacity, operations, power and Machine protection | Management plane | `fleet` | [Capacity registration](../development/inventory-capacity-registration.md) |
+| `fleet-bmc-discovery` | Read-only Redfish discovery into Device status | A cluster that reaches the BMC network | `fleet` | [BMC discovery](bmc-discovery.md) |
+| `fleet-device-hardware-publisher` | Optional service that re-exposes stored qualified fan and temperature readings to the owning Project; not deployed | Beside the operator metrics store | `fleet-device-hardware-publisher` | [Publisher](../enhancements/hardware-telemetry/publisher.md), [code](../../internal/devicehardwarepublisher/README.md) |
+| `fleet-dhcp-sync` | Applies a site's reservation feed to Kea and reports what it applied | Beside Kea at a site | `fleet` | [Boot network](boot-network.md) |
+| `fleet-simulator` | Test site with synthetic servers | Management cluster in synthetic staging, or local | `fleet` | [Test harnesses](../development/test-harnesses.md#simulator-site) |
+| `fleet-multiplane` | A cell's site process; the multi-plane acceptance runner | Cell | `fleet-site-runtime` | [Site execution](site-execution.md), [multi-plane](multiplane.md) |
+| `fleet-boot-https` | Serves the loader, installer and burn-in image over HTTPS and holds boot windows | Beside a cell site | `fleet-boot-https` | [Boot endpoint](boot-endpoint.md) |
+| `fleet-install` | The installer inside the booted installer image | The target server, from memory | In the `fleet-boot-https` image | [HTTPS install](https-install.md) |
+| `fleet-burnin` | The burn-in workload inside the burn-in image | The target server, from memory | In the `fleet-boot-https` image | [HTTPS burn-in](https-burnin.md) |
+| `fleet-talos-report` | Sends the first-boot report from a Talos node | The installed Talos node | Talos extension, built by hand | [Talos installs](../enhancements/install-talos/README.md) |
+| `fleet-publish-image` | Publishes an approved provider MachineImage to a consumer project | An operator's machine | None | [Machine images](../development/machine-images.md) |
+| `fleet-uuid-preflight` | Prints the observed UUID a serial-only Device could be completed with | An operator's machine | None | [Imported Device UUID](../development/imported-device-uuid.md) |
+| `fleet-standalone-smoke` | The smoke's phases and coordinator | A kind cluster | Built by the smoke script | [Standalone smoke](standalone-smoke.md) |
+
+The `fleet-hardware-telemetry` image is the upstream exporter with Fleet's
+overlay, built from `build/hardware-telemetry.Dockerfile`; see
+[hardware telemetry deployment](../../config/hardware-telemetry/README.md). The
+UI plugins are built from `build/ui-plugin.Dockerfile` as
+`fleet-provider-ui-plugin` and `fleet-consumer-ui-plugin`.

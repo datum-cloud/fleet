@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="660" viewBox="0 0 960 660" role="img" aria-labelledby="title description">
-<title id="title">One Device operation from request to outcome</title><desc id="description">A requester creates an operation, and the admission webhook records its creator. The operation waits in Pending until the Fleet coordinator checks the holder, creator, and authority, then claims the custody slot with one conditional update that raises the fence. A conflict means another writer changed custody first. The coordinator delivers the operation and its sealed inputs to the site. The site raises its stored fence, stops older workers, and refuses any step below its fence. It returns a result with the operation's fence. The coordinator records the result on custody, releasing the slot or setting a recovery hold, and copies it to operation status.</desc>
+<title id="title">One Device operation from request to outcome</title><desc id="description">A requester creates an operation, and the admission webhook records its creator. The operation waits in Pending until the Fleet coordinator checks the holder, creator, and authority, then claims the custody slot with one conditional update that raises the fence. A conflict means another writer changed custody first. The coordinator delivers the operation and its sealed inputs to the site. The site raises its stored fence, stops older workers, and refuses any step below its fence. It returns a result with the operation's fence. The coordinator records the result on custody, releasing the slot, and copies it to operation status.</desc>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>
 <style>text { font-family: Arial, Helvetica, sans-serif; fill: #172b4d; } .heading { font-size: 21px; font-weight: 700; } .label { font-size: 18px; } .detail { font-size: 17px; fill: #475569; } .line { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); }</style>
 <rect width="960" height="660" fill="white"/>
@@ -31,7 +31,7 @@
 <text x="600.0" y="458" class="label" text-anchor="middle">Result with the operation's fence</text>
 <path d="M 840 470 L 360 470" class="line" stroke-dasharray="5 4"/>
 <text x="480.0" y="510" class="label" text-anchor="middle">Record result;</text>
-<text x="480.0" y="533" class="label" text-anchor="middle">release slot, or hold</text>
+<text x="480.0" y="533" class="label" text-anchor="middle">release the slot</text>
 <path d="M 360 545 L 600 545" class="line"/>
 <text x="240.0" y="590" class="label" text-anchor="middle">Status copied</text>
 <text x="240.0" y="613" class="label" text-anchor="middle">from custody</text>

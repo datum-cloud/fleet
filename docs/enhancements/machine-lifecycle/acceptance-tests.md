@@ -1,165 +1,117 @@
 # Acceptance tests
 
-Required validation for the [machine lifecycle contract](README.md).
+Required validation for the [machine lifecycle contract](README.md). Each row
+names the scenario, the tests that cover it today, and what remains. Tests named
+without a path are Go tests in `internal/`. The envtest suites run against a real
+API server, and the standalone and multi-plane runs add end-to-end phases; see
+the [implementation status](../../development/README.md#build-test-and-run) and
+[acceptance coverage](../../../test/acceptance/coverage.md).
 
-The proposed PXE/Redfish extension additionally requires the concrete
-[cross-system acceptance scenarios](../pxe-installation/README.md#acceptance-tests):
-competing boot/power/release operations, session closure with a live installer,
-offering withdrawal followed by reinstall, hub/cell partitions and stale reflected
-results, and managed-consumer assurance enforcement. These scenarios are not
-implemented or executed by this documentation change.
-
-Implement the following tests through Milo tenancy, IAM, entitlement, and quota.
-No implementation tests exist yet.
+The proposed PXE and Redfish extension has its own [cross-system acceptance
+scenarios](../pxe-installation/README.md#acceptance-tests). They are not
+implemented.
 
 The end-to-end scenario uses two consumer projects competing for one provider
-machine. One Machine binds while the other remains pending. The winner installs,
+machine. One Machine binds while the other stays pending. The winner installs,
 reinstalls, and releases; the waiting consumer acquires the machine only after
-cleanup. The simulator persists state independently of Fleet. Tests restart each
-component, lose responses, and delay old workers to verify recovery.
+cleanup. The simulator persists state independently of Fleet. The multi-plane
+runs restart components, lose responses, and delay old workers to verify
+recovery. They run through native Milo project APIs, but not through Milo's IAM,
+entitlement, or quota services.
 
-- **Projects reuse object names in `default`; clients forge context or recreate
-  projects/namespaces:** Isolate CRUD, list/watch, caches, and status; reject
-  forged context and stale UID work.
-- **Consumer admin lacks source use; two local principals have different
-  grants:** Deny unauthorized effects and source disclosure, including cached
-  summaries and watches.
-- **One profile serves multiple classes or projects:** Retain each local and
-  canonical identity; keep capacity and authorization scoped to the offering.
-- **Public references use names:** Accept scoped names without client-supplied
-  UIDs; expose names in status references. Retain resolved UIDs privately and
-  reject attempts to supply UIDs in Fleet reference fields.
-- **Consumer copies a named profile or reuses its name:** Require the custom
-  path or protected publication provenance; reject lifetime substitution.
-- **Provider recreates an allowed profile under the same name:** Block use until
-  the provider removes and re-adds the entry in separate accepted offering revisions,
-  or selects a new name. An unrelated class edit cannot renew approval.
-- **Custom profiles are disabled, unsupported, or temporarily unverifiable:**
-  Report the specific admission result without reserving capacity or purchasing.
-- **Profiles require physical cores, per-device GPU memory, or multiple disks:**
-  Reject aggregate-only matches, double-counted devices, and missing or stale
-  observations. Distinguish supported configurations from available supply.
-- **Profile deletion, catalog changes, or hardware drift:** Order pending
-  admission against invalidation; retain active requirements, assigned hardware,
-  exact execution inputs, and cleanup targets.
-- **Inactive entitlement or suspension:** Block new work while preserving
-  authorized cleanup.
-- **Two projects, overlapping classes, or duplicate enrollment target one
-  asset:** Commit one allocation; reject duplicate supply.
-- **Replicas reconcile one Machine after lost quota/allocation responses:** Recover
-  one hold and one machine; repair status from private state.
-- **Revocation, deletion, suspension, quota loss, or policy withdrawal races
-  allocation:** Enforce the defined admission order through real integrations.
-- **Quota denial or interrupted preparation:** Produce no effects; settle the
-  same hold before aborting.
-- **Existing project networks, namespace reuse, or a forged foreign reference:**
-  Check network-use permission in the referenced namespace, pin exact lifetimes,
-  and reject substitution or cross-project access.
-- **Multiple interfaces or an unsupported address family:** Report results per
-  interface; withhold network readiness until every requested requirement passes.
-- **Provider IP without Galactic membership, or preparation without programming:**
-  Do not report the interface attached merely because an address or backing
-  object exists.
-- **Lost network responses:** Recover the same assignments without allocating twice.
-- **Evidence expires without a spec change:** Reevaluate from internal freshness
-  limits. Report affected machine and network conditions as `Unknown` with
-  `EvidenceStale`, and power state as `Unknown`; preserve known blocking results
-  as `False`. Withhold readiness that depends on the missing evidence. Keep the
-  allocation, completed installation results, and dated hardware snapshot intact.
-- **The status projector stops while conditions remain successful:** Block any
-  allocation, installation, power change, or release whose required internal
-  evidence is stale or unavailable. Condition timestamps and generations cannot
-  substitute for these checks. Refresh conditions when projection resumes.
-- **Assignment drift or stale network evidence during installation:** Block
-  affected effects and readiness; never replace retained execution inputs.
-- **Reinstall, network deletion, or release with a reserved address:** Preserve
-  valid assignments through reinstall; verify old-allocation detachment and address
-  obligations before reuse. Machine release must preserve the shared Network.
-- **Consumer lists requested and allocated machines:** Return its Machines with
-  pending or bound state and sanitized allocation details, without requiring
-  access to provider MachineCapacity resources.
-- **Machine omits the initial Installation:** Allow prepared, powered-off handoff
-  once the other gates pass; omit current installation status. Admit a later
-  first Installation against the same Machine with predecessor `None`.
-- **Consumer reinstalls an allocated machine:** Create a new Installation with
-  the same Machine name and its current Installation as predecessor. Preserve the
-  allocation and `initialInstallationRef`; report disruptive work through Machine
-  readiness and the new request's status. Reject edits to an existing
-  Installation's spec.
-- **Initial Installation or network input arrives after the Machine:** Resolve
-  dependencies without deadlock or premature activation. Admit only the retained
-  initial request while its gate remains unsatisfied.
-- **Two first installs use `None`, or two reinstalls name the same predecessor:**
-  Admit one operation. Consume the precondition and retain exact inputs atomically
-  before dispatch; reject the loser with `InstallationPredecessorConflict` even
-  when public status has not caught up.
-- **Reinstall names a stale or foreign predecessor, or a Machine name is recreated:**
-  Reject the precondition with no effects. Internal Machine and allocation identity
-  prevent a predecessor from moving to another lifetime. Name possession does
-  not bypass permissions.
-- **Admission succeeds but its response is lost:** Recover the same operation
-  for the same retained request identity without consuming another predecessor.
-  Recreating its name cannot inherit that operation.
-- **Installation succeeds:** Publish the resulting Installation name as the
-  Machine's current installation; subsequent work changes only that reference.
-- **Cancellation or failure proves the prior state is unchanged:** Admit another
-  successor only after fencing work and verifying no effects. Keep the initial
-  handoff gate; do not reset an allocated machine to predecessor `None`.
-- **Inputs change or dependency names recur after resolution:** Execute only
-  retained identities and content; public names cannot retarget admitted work.
-- **Executor response disappears or a retired worker returns after reuse:**
-  Recover the existing operation; reject stale effects and callbacks.
-- **Installation fails after partial effects:** Retain a dirty/unknown
-  incarnation and withhold a usable predecessor; resume recovery or release.
-- **Consumer Machine, namespace, class, or project disappears during work:**
-  Preserve allocations, operations, and required inputs in the provider project;
-  complete cleanup or quarantine without reconstructing authority from status.
-- **Provider retirement races preparation, quota acquisition, allocation, or operation
-  admission:** Order the transition. Either reject new work or retain its
-  obligations before retirement can proceed.
-- **Provider project or namespace deletion, record deletion, or finalizer removal
-  is requested while obligations remain:** Reject bypass attempts by ordinary
-  provider administrators. Keep records, artifacts, credentials, quota anchors,
-  cleanup permissions, and the project API available; do not wipe active machines
-  merely because retirement was requested.
-- **Provider retirement encounters unknown operations, quarantine, or unsettled
-  quota:** Keep the deletion guard closed. After authorized release and verified
-  cleanup, retire enrollment and execution authority, satisfy history retention,
-  and allow purge in the defined order. Exercise the same-project consumer case.
-- **Provider API outage or forced storage loss:** Never treat absence as release.
-  Restore exact identities and retained state, reconcile external executor and
-  quota evidence, and reject stale work before resuming. Unresolved recovery
-  blocks effects and deletion.
-- **Cleanup or quota-release acknowledgment remains unknown:** Keep the machine
-  unavailable.
-- **Consumer deletes a completed Installation:** Preserve the OS, allocation,
-  initial gate, and predecessor history. Reusing its name cannot replace the
-  retained predecessor identity or authorize another operation.
-- **Fleet, project API, simulator, or backing store restarts/restores:** Recover
-  the same identities and predecessor admission; verify fences before resuming
-  effects. Restoring an old public object cannot make it usable again.
+"No test yet" means the scenario is required and nothing covers it. Scenarios
+that depend on Milo IAM, entitlement, or quota ordering stay blocked until those
+services take part in a live run.
+
+## Tenancy and access
+
+| Scenario | Covered by | State |
+| --- | --- | --- |
+| Projects reuse object names, or recreate projects and namespaces: isolate CRUD, caches, and status; reject stale-lifetime work | `TestTwoProjectsRemainIsolated`, `TestNothingIsReleasedThroughARecreatedProject`, `TestRouteRejectsRecreatedDependencyLifetime`, `TestAMachineRecreatedUnderTheNameDoesNotKeepTheEarlierOnesServer` | Covered. Forged project context through real Milo: no test yet |
+| A consumer lacks source use, or two principals hold different grants: deny effects and disclosure | `TestAcquisitionFollowsEachProjectsGrants`, `TestNamingAnUngrantedOfferingRevealsNothing`, `TestSuspendingAccessBlocksOnlyNewAllocations` | Covered for assignments and reservations. Milo IAM source use: no test yet |
+| One profile serves several classes or projects | `TestPublisherGivesEachConsumerOnlyWhatItsAssignmentsGrant`, `TestPublisherSelectedVersusAllSupported` | Covered |
+| References are names; no spec holds an object UID | `TestTheAllocationAuthorityNamesNoIncarnation`, `TestNoPublicationSpecHoldsAUID` | Covered |
+| A consumer copies a named profile or reuses its name | `TestAPublishedProfileUnderAnotherNameIsNotAcquired`, `TestPublisherDoesNotAdoptConflictingConsumerObjects`, `TestForgedPublicationProvenanceGrantsNothing` | Covered |
+| A provider recreates an allowed profile under the same name | `TestARecreatedOfferingReplacesThePublishersOwnClass`, `TestStagingPreservesPinnedRequestAndRejectsConflictingProfile` | Partly: the recreated offering and the pinned request are covered, not an edited profile entry |
+| Custom profiles are disabled or unsupported | `TestAcquisitionFollowsEachProjectsGrants` | Covered for grants. An unverifiable provider configuration has no model |
+| Inactive entitlement or suspension blocks new work and keeps cleanup | `TestMetalEntitlementFailsClosed`, `TestSuspendingAccessBlocksOnlyNewAllocations` | Partly: the unpackaged preflight check and assignment suspension. Project suspension: no test yet |
+
+## Requests, supply and allocation
+
+| Scenario | Covered by | State |
+| --- | --- | --- |
+| Profiles require exact cores and memory | `TestMachineProfileAcceptsOnlyExactCPUAndMemory` | Covered for CPU and memory |
+| Profiles require per-device GPU memory or several disks: reject aggregate-only matches and missing observations | none | No test yet |
+| Profile deletion, hardware drift, or catalog changes after admission | `TestStagingPreservesPinnedRequestAndRejectsConflictingProfile`, `TestPinnedRequestedHardwareSurvivesRestart`, `TestABoundAllocationKeepsItsServerWhenTheCapacityMoves` | Covered |
+| Two projects, overlapping classes, or duplicate enrollment target one asset: commit one allocation | `TestConcurrentAllocatorsOneWinner`, `TestConcurrency` (custody), `TestADuplicateDeviceWithdrawsTheOffer`, `TestADuplicateInAnotherNamespaceCounts` | Covered |
+| Replicas reconcile one Machine after a lost response: one allocation, one server | `TestConcurrency`, `TestAnAllocationThatLostItsDeviceIsReplaced`, `TestTheRecordIsWrittenBeforeTheClaim` | Covered |
+| Revocation, deletion, or policy withdrawal races allocation | `TestAReservationMadeAfterSelectionWithdrawsTheAllocation`, `TestAnAllocationOnDisabledCapacityIsWithdrawn`, `TestDisablingAfterTheLastCheckDoesNotStopTheClaim` | Partly: capacity and reservation races. IAM, entitlement, and quota ordering through real Milo: no test yet |
+| Quota is held while a Machine waits and released when it goes | `TestAMachineDeletedWhileWaitingReleasesItsQuota`, `TestAWaitingMachinesQuotaIsReleasedWhenItGoes`, `TestTheQuotaClaimIsNamedFromTheMachineAndGrantedOnce` | Covered for the claim. No packaged mode configures quota, so no end-to-end run exists |
+| A denied quota claim produces no effects and settles the same hold | none | No test yet |
+| Evidence goes stale without a spec change: `Healthy=False` with `DiscoveryNotCurrent`, and the server is not offered | `TestOnlyEvidenceOffersCapacity`, `TestAServerWithoutAHardwareIDIsNeverOffered` | Partly: the offer follows live evidence. The `DiscoveryNotCurrent` condition has no test; no projector-staleness safeguard exists |
+| A stopped capacity projector cannot make a server allocatable | `TestOnlyEvidenceOffersCapacity` | Covered: the allocator reads evidence, not conditions |
+
+## Networking
+
+| Scenario | Covered by | State |
+| --- | --- | --- |
+| Existing project networks, namespace reuse, or a foreign reference: check use in the named namespace | `TestCheckRefusesAnotherTenantsNetworkAndFailsClosed`, `TestMachineInterfacesAttachThroughNSO` | Covered |
+| Several interfaces, or an unsupported address family: report per interface | `TestNSOHasNoPhysicalAttachmentMode`, `TestInterfacesWithoutANetworkOwnerReserveNothing` | Partly: no multi-interface per-family test yet |
+| An address without programming is not attached | none | No test yet |
+| Lost network responses recover the same assignments | `TestAttachKeepsProvenUIDsWhenALaterInterfaceFails` | Covered |
+| Assignment drift or stale network evidence blocks effects | none | No test yet |
+| Reinstall, network deletion, or release with a reserved address | `TestAllocateInstallReleaseReuse`, `TestAnNSOReleaseIsVerifiedAfterTheClaimIsGone` | Covered |
+| A consumer lists its Machines without access to MachineCapacity | none | No test yet |
+
+## Installation
+
+| Scenario | Covered by | State |
+| --- | --- | --- |
+| A Machine with no installation is ready once bound and its network is ready; a later first Installation names `None` | `TestOneMachineAllocatesExclusivelyThenReusesAfterRelease`, `TestInstallationCreatesOneOperationAndReportsItsResult` | Covered |
+| `spec.initialInstallationRef` is refused | `TestHandlerServesPowerWhereTheSiteDoes` | Covered, as a refusal with `InitialInstallationUnsupported` |
+| A reinstall names the current Installation and keeps the allocation | `TestInstallationCreatesOneOperationAndReportsItsResult` | Covered by the first Installation's result; no test of the successor's admission |
+| Two first installs name `None`, or two reinstalls name one predecessor: one runs | none | No test yet |
+| A stale or foreign predecessor is refused with `PredecessorMismatch` and causes no effects | `TestInstallationRefusalsAreFinalAndCreateNoOperation` | Covered for refusals in general; no test names a stale predecessor |
+| Admission succeeds but its response is lost: the same operation is found | `TestInstallationCreatesOneOperationAndReportsItsResult`, `TestAnInstallationNameHeldByAnotherOperationIsAConflict` | Covered |
+| Installation success names the Installation as current | `TestInstallationCreatesOneOperationAndReportsItsResult`, `TestHandlerStatusWritesPreserveCurrentInstallationRef` | Covered. Several code paths write the field |
+| An installation that fails without proof withholds a usable predecessor; only `None` follows | none | Not implemented: the failure leaves the previous Installation current and a successor naming it is admitted |
+| Cancellation or failure that proves nothing ran leaves the predecessor in place | none | Behaviour holds, since every failure leaves it in place; no test |
+| Inputs change or names recur after resolution: execute the retained inputs | `TestAnInstallationNameHeldByAnotherOperationIsAConflict`, `TestBootstrapReachesTheServerAndEveryCopyIsDeleted` | Covered |
+| An executor response disappears, or a retired worker returns: reject stale effects | `TestANewerFenceStopsTheOlderWorker`, `TestAHigherFenceStopsTheOlderWorker`, `TestAStaleAssignmentIsRefusedAndStoresNothing`; the `delivery-faults` phase | Covered |
+| A deadline passes: the operation ends `Failed` and the fence is raised | `TestAWorkerStoppedAtItsDeadlineClosesItsAdmission`; the `deadline-failed` phase | Covered |
+| Deleting an unfinished Installation | none | Not implemented: deletion does nothing |
+| Deleting a completed Installation keeps the OS and allocation | none | No test yet |
+
+## Release and recovery
+
+| Scenario | Covered by | State |
+| --- | --- | --- |
+| A Machine, namespace, or project disappears during work: release continues from the provider records | `TestAStartingManagerReleasesAnOrphanedAllocation`, `TestARestartedManagerFinishesAnOrphansRelease`, `TestAMachineDeletedWithoutItsFinalizerReleasesItsServer`, `TestNothingIsReleasedUnlessALiveReadShowsTheMachineGone` | Covered |
+| A wipe fails or a drive cannot be cleaned: the server and quota stay held | `TestAFailingWipeGetsNewStepsThenStops`, `TestADriveThatStaysMissingFailsTheWipeAndBlocksReuse`, `TestReleaseWaitsWhileADriveCannotBeCleaned` | Covered |
+| Release that cannot show nothing ran is refused with `ReleaseUnproven` | `TestARefusedReclaimLeavesTheServerHeldAndSaysWhy`, `TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy`, `TestAnAllocationOnlyReleaseIsRefusedOnceAnOperationWasAdmitted` | Covered |
+| Quota is released last, and reported free only once the claim is gone | `TestReleaseIsObservedNotAssumed`, `TestTheClaimIsHeldUntilFleetReleasesIt` | Covered |
+| Custody is lost under an active or releasing allocation | `TestCustodyLostUnderAnActiveAllocationStaysHeld`, `TestCustodyLostUnderAReleasingAllocationKeepsTheCleaningGate`, `TestLostCustodyKeepsTheMachinePendingWithItsOwnReason` | Covered |
+| Fleet, the API server, or the site restarts: recover the same identities | `TestARestartedManagerFinishesAnOrphansRelease`, `TestARestartedSiteAdoptsTheResultItAlreadyReported`; the multi-plane restart phases | Covered |
+| Provider retirement races allocation, quota, or operation admission | none | Not implemented: no retirement guard |
+| Provider project or namespace deletion is requested while obligations remain | none | Not implemented |
+| Provider retirement with unproven operations, held servers, or unsettled quota | none | Not implemented |
+| Provider API outage or forced storage loss: absence is never release | `TestCustodyFollowsARecreatedDevice`, `TestAReleaseGoesOnAfterCustodyWasLost` | Partly: custody recovery. Backup restoration: no test yet |
 
 ## Lifecycle reference
 
 The tests cover these allocation transitions, including later installation and
-reinstallation on an active allocation, as well as the required
-[release gates](README.md#release-and-project-lifecycle).
+reinstallation on an active allocation, and the [release
+gates](README.md#release-and-project-lifecycle). A MachineAllocation's phase is
+`Pending`, `Active`, `Releasing` or `Released`; the gates below live on its
+server's custody.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Preparing
-    Preparing --> Aborted: preparation and quota settled
-    Preparing --> Bound: exclusive commit
-    Bound --> Activating: installation and handoff
-    Activating --> Active: verified handoff
-    Bound --> Active: blank powered-off handoff
-    Active --> Activating: admitted install or reinstall
-    Bound --> Releasing: release request
-    Activating --> Releasing: safe boundary
-    Active --> Releasing: release request
-    Releasing --> Quarantined: unresolved obligations
-    Quarantined --> Releasing: verified recovery
-    Releasing --> CleanupVerified: external obligations complete
-    CleanupVerified --> Released: quota release confirmed
+    [*] --> Pending
+    Pending --> Active: custody claimed
+    Pending --> [*]: withdrawn before custody
+    Active --> Releasing: Machine deleted or reclaimed
+    Releasing --> Releasing: gates close with evidence
+    Releasing --> Released: custody returned to None
     Released --> [*]
 ```

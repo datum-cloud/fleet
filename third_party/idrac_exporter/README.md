@@ -8,8 +8,8 @@ upstream source files, or run the unrestricted upstream HTTP entrypoint.
 Upstream's MIT license is retained in the runtime image.
 
 The [proposal](../../docs/enhancements/hardware-telemetry/README.md) selects
-upstream, and the [exporter gaps](../../docs/enhancements/hardware-telemetry/exporter-gaps.md)
-cover false zeros, incomplete coverage and unsafe tenant labels. The additive
+upstream, and the [exporter design](../../docs/enhancements/hardware-telemetry/exporter.md#upstream-base-and-local-changes)
+lists the upstream behavior this overlay changes. The additive
 entrypoint avoids upstream session creation/deletion, HEAD probes, raw debug
 payload logs, partial-success behavior and cached collection. Missing readings
 use pointer fields over the upstream models, without changing upstream APIs.
@@ -17,8 +17,9 @@ These changes are local, not upstream contributions or a production qualificatio
 
 ## Build and synthetic validation
 
-Run from the repository root, with Go 1.27.4, Git and a C toolchain for the race
-detector. The helper exports exactly the pinned revision, ignores working-copy
+Run from the repository root, with the Go version that
+[`build/hardware-telemetry.Dockerfile`](../../build/hardware-telemetry.Dockerfile)
+pins, Git and a C toolchain for the race detector. The helper exports exactly the pinned revision, ignores working-copy
 modifications, overlays the reviewed sources, checks formatting, runs synthetic
 tests with the race detector, and builds the binary:
 
@@ -36,21 +37,23 @@ upstream's internal packages; the helper and Dockerfile materialize ordinary
 `.go` sources inside the upstream module. To format changes, run `gofmt -w` on
 the changed `.go.txt` files. No Fleet module dependency changes are needed.
 
-Both builds also stage the canonical standard-library-only
-[`internal/hardwarequalification`](../../internal/hardwarequalification/validation.go)
-sources and tests, without rewriting their imports. Build-time dependency checks
-reject nonstandard dependencies in that package. Fleet's existing publisher uses
-the same exact-GET reader; its projection retains product naming/labels over the
-same validator. The upstream overlay never imports Fleet's module. Run the Fleet
-side regression checks with:
+Both builds also stage the standard-library-only
+[`internal/hardwarequalification`](../../internal/hardwarequalification/assignment.go)
+sources and tests, without rewriting their imports. The package holds the
+trusted assignment schema, the protected-input guard, and the authority reader
+and validator that the Fleet manager, the discovery package and the
+[device hardware publisher](../../internal/devicehardwarepublisher/README.md)
+also use. Build-time dependency checks reject nonstandard dependencies in it.
+The upstream overlay never imports Fleet's module. Run the Fleet side
+regression checks with:
 
 ```sh
-go test -race ./internal/hardwarequalification ./internal/devicehardwaremetrics ./internal/devicehardwarepublisher
+go test -race ./internal/hardwarequalification ./internal/hardwareotelconfig ./internal/devicehardwaremetrics ./internal/devicehardwarepublisher
 ```
 
 ## Runtime contract
 
-The [minimum sole-executor implementation](../../docs/enhancements/hardware-telemetry/sole-executor.md)
+The [admission contract](../../docs/enhancements/hardware-telemetry/exporter.md#admission-and-durable-blocks)
 requires an explicitly initialized durable admission store and `physical_uuid`
 on every target. Raw and qualified scrapes share this gate with the optional
 manager-only mTLS request executor. Missing admission configuration is a startup
@@ -79,7 +82,10 @@ scraper timeout above it. There is no background polling or automatic discovery.
   This route is served only by the separate mTLS HTTPS listener when `qualified`
   and `qualified_listener` are configured together, never by raw HTTP. Its digest
   is not a credential; the validated scraper certificate and exact URI SAN
-  authorize access. See the [listener contract](../../docs/enhancements/hardware-telemetry/qualified-https.md).
+  authorize access. See the [listeners](../../docs/enhancements/hardware-telemetry/exporter.md#listeners).
+- Opt-in `POST /execute`: one bounded Redfish GET for the Fleet manager's sensor
+  discovery, through the same admission gate. Served only by the separate mTLS
+  executor listener when `executor_listener` is configured.
 - No `/metrics`, reload endpoint, discovery output, session writes, management
   operations or default/fallback target.
 
@@ -110,6 +116,66 @@ credentials. This synthetic shape is not an approved live target:
 }
 ```
 
+Both HTTPS listeners take the same settings. Use a different client CA or URI
+SAN for the manager than for the Collector. The
+[packaged template](../../config/hardware-telemetry/README.md) does not yet
+expose these listeners or mount these files; an operator adds them. Example
+paths:
+
+```json
+{
+  "qualified_listener": {
+    "listen": "0.0.0.0:9349",
+    "certificate_file": "/run/telemetry-server/tls.crt",
+    "key_file": "/run/telemetry-server/tls.key",
+    "client_ca_file": "/run/telemetry-server/ca.crt",
+    "client_uri_san": "spiffe://telemetry.example/collector"
+  },
+  "executor_listener": {
+    "listen": "0.0.0.0:9350",
+    "certificate_file": "/run/telemetry-executor/tls.crt",
+    "key_file": "/run/telemetry-executor/tls.key",
+    "client_ca_file": "/run/telemetry-executor/ca.crt",
+    "client_uri_san": "spiffe://fleet.example.invalid/manager"
+  }
+}
+```
+
+The Fleet manager writes `qualified`, `qualified_listener`, and generated
+targets. The operator's baseline supplies `admission`, `executor_listener`, and
+at least one raw target.
+
+### Admission store
+
+Create a private `0700` directory on durable storage, then initialize it once
+offline from a restricted enrollment file:
+
+```sh
+/fleet-hardware-telemetry --initialize-admission=/private/enrollment.json
+```
+
+```json
+{
+  "directory": "/var/lib/fleet-telemetry/admission",
+  "store_id": "synthetic-site",
+  "enrollments": [{
+    "scope_id": "11111111-1111-4111-8111-111111111111",
+    "physical_uuid": "11111111-1111-4111-8111-111111111111",
+    "bmc_origin": "https://bmc.example.invalid:10443",
+    "spki_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "state": "Unknown"
+  }]
+}
+```
+
+Initialization does not start listeners or contact BMCs, and refuses an
+existing store. The scope ID equals the physical UUID. Origins have a lowercase
+host, an explicit port, and no path. Mark a server `Allowed` only after explicit
+operator approval; preserve every `Denied` and `Unknown` record. There is no
+reset or incremental enrollment command, and the store format has no automatic
+migration. Never delete the store to clear a block. One exporter owns the
+directory; an exclusive lock enforces this on one host only.
+
 `read_only_qualified` MUST be true to start. It is an explicit attestation by
 the operator-owned renderer after a dedicated read-only account is qualified,
 not a BMC role check or account-operation authority. This program does not
@@ -127,9 +193,12 @@ There is no unverified TLS option and no environment proxy inheritance.
 
 Configuration is immutable until restart. Stop/restart the old instance when
 removing targets or rotating credentials/pins; no reload silently retains old
-targets. An HTTP 401 or 403 permanently blocks that target in this process,
-until operator remediation and restart. There are no automatic authentication
-retries, session creation, password logs, target URL logs or raw-body logs.
+targets. An HTTP 401 or 403 is recorded as `Denied` in the durable admission
+store, and a transport failure or incomplete body as `Unknown`. Either blocks
+every later scrape and discovery request for that physical UUID. The record
+survives restarts and configuration changes, so restarting does not clear it;
+only an operator can change it. There are no automatic authentication retries,
+session creation, password logs, target URL logs or raw-body logs.
 
 The configured system and chassis paths are explicit physical selection inputs;
 both must occur in their current advertised Redfish collections. No first-member
@@ -195,14 +264,11 @@ acceptance work, not established by these unit tests.
 
 The qualified path trusts control-plane supplied targets, owner labels, and sensor
 mappings. It performs no inventory API reads and has no qualification expiry.
-Stale ownership is a control-plane configuration issue. The control plane must
-register, update, and remove targets; that controller is subsequent work and is
-not implemented here. See the [current assignment contract](../../docs/enhancements/hardware-telemetry/trusted-assignment.md).
-The older [source-boundary proposal](../../docs/enhancements/hardware-telemetry/otel-source-boundary.md)
-is superseded for this path. The standalone publisher remains a separate library.
+The Fleet manager registers, updates, and removes targets and keeps ownership
+current. See [trusted assignments](../../docs/enhancements/hardware-telemetry/exporter.md#trusted-assignments).
 
 Configure these fields alongside `targets` and the
-[authenticated HTTPS listener](../../docs/enhancements/hardware-telemetry/qualified-https.md):
+[authenticated HTTPS listener](../../docs/enhancements/hardware-telemetry/exporter.md#listeners):
 
 ```json
 {

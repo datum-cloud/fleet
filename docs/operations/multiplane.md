@@ -625,8 +625,8 @@ labelled with the cell and a role. An assignment handoff carries one assignment
 (`spec.device` and `spec.assignmentJSON`). A report handoff has no assignment and
 asks for a Device's fence report. The assignment is stored as a JSON string so
 API-server normalization cannot reorder it and change its digest. `spec` is
-immutable through CRD CEL. The name derives from the Device, the operation UID and
-the fence, so a changed assignment under the same name conflicts.
+immutable through CRD CEL. The name derives from the Device and the assignment's key (the operation kind,
+name and fence), so a changed assignment under the same name conflicts.
 
 `internal/coordination.SiteReconciler` runs in the site process
 (`fleet-multiplane site`), a controller manager that watches this cell's
@@ -676,7 +676,9 @@ create a Lease, get and update only its own leader Lease, and record Events.
 Its token is mounted only in the site container.
 
 The coordinator's hub Role grants handoff create, get, list, watch and patch (to
-label a result answered, while the spec stays immutable), but no status writes. Karmada uses a separate member
+label a result answered, while the spec stays immutable), but no status writes.
+It also grants get, list, create and delete on `machineallocationpayloads`,
+the kind that carries an installation's bootstrap payload to the cell. Karmada uses a separate member
 ServiceAccount with namespace-scoped intent writes. It also has cluster-wide
 read/watch for handoffs, because its member informer lists that resource across
 namespaces, and it can read nodes/pods/namespaces and discovery/health endpoints.

@@ -1,5 +1,5 @@
 // Package v1alpha1 holds BootWindow in boot.fleet.datumapis.com: one window
-// of the HTTPS boot endpoint, as proposed in datum-cloud/fleet#506.
+// of the HTTPS boot endpoint.
 //
 // A BootWindow lives in the cluster the boot endpoint runs in, in a
 // namespace kept for windows and their Secrets, and is named by the window
@@ -11,8 +11,8 @@
 // config, which carries the report token, are plaintext the endpoint keeps
 // in a Secret beside the window; the window holds only their SHA-256.
 //
-// The store in internal/httpsboot/apistore reads and writes this kind. The
-// endpoint does not use that store yet.
+// The store in internal/httpsboot/apistore reads and writes this kind, and
+// the endpoint uses it, so a window outlives the process that opened it.
 package v1alpha1
 
 import (

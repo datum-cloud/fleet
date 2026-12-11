@@ -5,14 +5,10 @@
 Status: **proposed**. This page lists checks to apply to the [local VM
 site](local-vm.md). None has been run as written.
 
-Earlier reviews examined the prototype that the cutover to Device custody
-deleted: its Secret-backed coordinator, executor client, simulator store and
-single-plane executor. Their findings were fixed in that code and are not
-retained, because the code is gone. The site that replaced it keeps per-Device
-fences, a journal, and results keyed by operation and fence, so several checks
-below now map to the site framework's tests, such as
-`TestStoreRefusesOlderFences` and
-`TestAResumedBootIsObservedNotRepeated`. They do not replace a live run.
+The site keeps per-Device fences, a journal, and results keyed by operation and
+fence, so several checks below map to the site framework's tests, such as
+`TestStoreRefusesOlderFences` and `TestAResumedBootIsObservedNotRepeated`. They
+do not replace a live run.
 
 ## Checks
 

@@ -32,19 +32,38 @@ Key principles to carry into the detailed design:
 | Design question | Reference |
 | --- | --- |
 | Which API groups own which resources? | [API boundaries](#api-boundaries) |
+| What runs where? | [Planes and components](#planes-and-components) |
 | Where do controllers run and who writes each surface? | [Control-plane placement and writers](#control-plane-placement-and-writers) |
-| How is Bare Metal registered and renamed safely? | [Service registration and rollout](#service-registration-and-rollout) |
+| How is Bare Metal registered? | [Service registration](#service-registration-and-rollout) |
+| What do the terms mean? | [Glossary](../glossary.md) |
+| How do custody, operations and fences work? | [Device custody and operations](../development/device-custody.md) |
+| How does a provider publish offerings and grant access? | [Provider offerings](../development/provider-offerings.md) |
+| How does an install reach a server? | [Boot endpoint](../operations/boot-endpoint.md), [HTTPS install contract](../development/https-install-contract.md), [site execution](../operations/site-execution.md) |
+| How does a Machine attach to a customer network? | [Network attachment](../operations/network-attachment.md) |
 | What are the machine resources and project boundaries? | [Machine lifecycle API design](../enhancements/machine-lifecycle/README.md#api-design) |
-| How are reservations and concurrent operations coordinated? | [Durable coordination](../enhancements/machine-lifecycle/README.md#durable-coordination) |
-| How are provider effects recovered safely? | [Provider execution and recovery](../enhancements/machine-lifecycle/README.md#provider-execution-and-recovery) |
 | What happens on release or project deletion? | [Release and project lifecycle](../enhancements/machine-lifecycle/README.md#release-and-project-lifecycle) |
-| Which internal interfaces and guarantees exist? | [Implementation status](../development/README.md) |
-| Which milestones must precede rollout? | [Implementation roadmap](../development/roadmap.md) |
+| What is built, and what is missing? | [Implementation status](../development/README.md) |
+| Which designs exist for each feature? | [Enhancements](../enhancements/README.md) |
 | Where did the design originate? | [Pinned source proposals](design.md#source-proposals), [migration record](../proposals/fleet-management/MIGRATION.md) |
 
 For subsystem-specific contracts, use the [functionality map](../functionality/README.md).
 For manifests and environment responsibilities rather than proposed topology,
 use the [operations guide](../operations/README.md).
+
+## Planes and components
+
+Fleet runs across several control planes. The **Milo root** serves project
+APIs and holds customer and provider records: Machines, MachineCapacity,
+inventory and device operations. The **management plane** runs `fleet-manager`
+(project discovery, lifecycle handlers, the custody coordinator when a provider
+is configured), `fleet-registration` (admission webhooks) and the optional
+BMC discovery and hardware telemetry workloads. The **federation hub** carries
+admitted handoffs to **cells**. A **cell site** is the process in one cell that
+runs workers for its Devices: the simulator, local VM, Redfish and HTTPS
+install workers. The **boot endpoint** runs beside a cell's site and serves
+loaders and installers to server firmware during an open window. The
+[binaries table](../operations/README.md#binaries) lists each process and its
+image. Terms are in the [glossary](../glossary.md).
 
 ## Service and API model
 
@@ -67,16 +86,15 @@ them. `config.fleet.datumapis.com/v1alpha1` is not a served API: it is the
 | `metal.datumapis.com` | Eight kinds in `config/base/crd/metal.datumapis.com.yaml`. Cluster-scoped: `MachineClass`, the publisher-managed consumer view of a provider offering, and `MachineProfile`, hardware requirements. Namespaced: `MachineCapacity`, provider supply for one Device; `Machine`, customer allocation and runtime intent; `MachineAllocation`, protected allocation identity; `Installation`, an immutable OS installation or reinstall request; `MachineImage`, one digest-pinned OS image release; and `MachineImagePublication`, the protected record that a consumer image was published from a provider image. | Eight alpha CRDs, installed by `config/milo`, `config/milo-synthetic`, `config/standalone` and the management-plane overlay. See [OS images and bootstrap data](../development/machine-images.md) for the image kinds. Production admission and real providers remain incomplete. |
 | `provider.metal.datumapis.com` | Two cluster-scoped kinds in `config/base/crd/provider.metal.datumapis.com.yaml`. `MachineOffering` owns the provider's class definition; `MachineOfferingAssignment` controls acquisition access, and for a reserved-only offering a capacity reservation also grants it. MachineClass is only a one-hop published consumer view; MachineProfile remains immutable requirements in Metal. | Two alpha CRDs, read by the staging publisher and by synthetic staging's acquisition check; see [Provider offerings and consumer access](../development/provider-offerings.md). Installation and management capability policy on the offering remains proposed. |
 | `fleet.datumapis.com` (physical inventory) | Ten namespaced kinds in `config/components/inventory/crds/fleet.datumapis.com.yaml`: `Manufacturer` and `DeviceType` (hardware models), `Site`, `Facility`, `Rack`, `PowerPanel`, `PowerFeed`, `Cable`, `DeviceClaim` (a planned installation) and `Device` (one piece of hardware). Physical preparation and provider execution remain operator responsibilities. | Operator-written records in the provider project. `config/milo` registers the CRDs, ProtectedResources and inventory roles in Milo through `config/components/inventory`; see [physical inventory](../operations/physical-inventory.md). `config/inventory` and `config/standalone` install the CRDs only. Device status has one writer, read-only [BMC discovery](../operations/bmc-discovery.md); every other kind's status has no writer. Registering a Device causes no hardware effect; [inventory-backed capacity registration](../development/inventory-capacity-registration.md) reads Devices. |
-| `fleet.datumapis.com` (device operations) | Nine namespaced kinds in `config/components/device-operations/crds/`: `DeviceCustody`, who holds a Device and the one operation running on it; the operations `DevicePowerOperation`, `DeviceInstallation`, `DeviceWipe` and `DeviceCommissioning`; `DeviceCommissioningPlan` and `DeviceCommissioningPlanApproval`; `CleaningPolicy`; and `SealedPayload`, one operation's bootstrap data. Served only in provider project control planes. | Implemented; the custody coordinator is the only writer of custody and of operation status. `config/milo` installs the component with its creator webhook, `config/milo-synthetic` without the webhook, and `config/standalone` installs the CRDs only. Commissioning is implemented and inert, and nothing creates power operations yet; see [Device custody and operations](../development/device-custody.md#status). |
-| `coordination.fleet.datumapis.com` | Management-to-location execution handoff, retaining exact allocation identity, location, admitted inputs, release intent, and execution evidence. Two namespaced kinds in `config/multiplane/coordination/crd.yaml`: `MachineAllocationHandoff`, one admitted operation for one cell, and `MachineAllocationPayload`, its bootstrap payload, a dedicated kind so RBAC never needs Secrets. | Alpha CRDs installed in the `fleet-coordination` namespace on the Karmada API and every participating cell, never in Milo project control planes. The coordinator creates handoffs, and the cell's [site process](../operations/site-execution.md) writes their status. Exercised by the opt-in [multi-plane acceptance harness](../operations/multiplane.md); no production overlay installs it. Replaces the earlier prototype name `internal.fleet.datumapis.com`. |
-| `boot.fleet.datumapis.com` | One namespaced kind in `config/components/boot-windows/crd.yaml`: `BootWindow`, one window of the HTTPS boot endpoint. It lives in the cluster the endpoint runs in, in a namespace kept for windows and their Secrets, and is named by the window key. Spec is written once when the window opens; status holds what changes afterwards. It holds no secret, only the SHA-256 of the window's boot secret, capability and report token; their plaintext is in a Secret the window owns. | Alpha CRD, installed by `config/boot-https` through the component. The endpoint keeps its windows in it through a window store (`internal/httpsboot/apistore`), so every replica serves every open window and a rollout does not end an install. A window names its loader and its boot image by digest, and each replica serves them from its own build's files or from the earlier builds' files its image carries. Tested against an API server with two running endpoint processes; the lab acceptance has not run since, and nothing has run on hardware. See [boot windows in the API](../operations/https-install.md#boot-windows-in-the-api). |
+| `fleet.datumapis.com` (device operations) | Nine namespaced kinds in `config/components/device-operations/crds/`: `DeviceCustody`, who holds a Device and the one operation running on it; the operations `DevicePowerOperation`, `DeviceInstallation`, `DeviceWipe` and `DeviceCommissioning`; `DeviceCommissioningPlan` and `DeviceCommissioningPlanApproval`; `CleaningPolicy`; and `SealedPayload`, one operation's bootstrap data. Served only in provider project control planes. | Implemented; the custody coordinator is the only writer of custody and of operation status. `config/milo` installs the component with its creator webhook, `config/milo-synthetic` without the webhook, and `config/standalone` installs the CRDs only. Commissioning and power are implemented: allocation creates power operations from `Machine.spec.powerState` under the manager's physical lifecycle flag, and the simulator, local VM and Redfish sites run commissioning workers; no production site registers one. See [Device custody and operations](../development/device-custody.md#status). |
+| `coordination.fleet.datumapis.com` | Management-to-location execution handoff, retaining exact allocation identity, location, admitted inputs, release intent, and execution evidence. Two namespaced kinds in `config/multiplane/coordination/crd.yaml`: `MachineAllocationHandoff`, one admitted operation for one cell, and `MachineAllocationPayload`, its bootstrap payload, a dedicated kind so RBAC never needs Secrets. | Alpha CRDs installed in the `fleet-coordination` namespace on the Karmada API and every participating cell, never in Milo project control planes. The coordinator creates handoffs, and the cell's [site process](../operations/site-execution.md) writes their status. Exercised by the opt-in [multi-plane acceptance harness](../operations/multiplane.md); no production overlay installs it. |
+| `boot.fleet.datumapis.com` | One namespaced kind in `config/components/boot-windows/crd.yaml`: `BootWindow`, one window of the HTTPS boot endpoint. It lives in the cluster the endpoint runs in, in a namespace kept for windows and their Secrets, and is named by the window key. Spec is written once when the window opens; status holds what changes afterwards. It holds no secret, only the SHA-256 of the window's boot secret, capability and report token; their plaintext is in a Secret the window owns. | Alpha CRD, installed by `config/boot-https` through the component. The endpoint keeps its windows in it through a window store (`internal/httpsboot/apistore`), so every replica serves every open window and a rollout does not end an install. A window names its loader and its boot image by digest, and each replica serves them from its own build's files or from the earlier builds' files its image carries. Tested against an API server with two running endpoint processes. See [boot windows in the API](../operations/boot-endpoint.md#boot-windows-in-the-api). |
 
 MachineCapacity and MachineAllocation belong to the Metal allocation contract
 but remain provider- or service-owned. Membership in the customer service's API
 group does not make every resource customer-accessible. Protected allocation
 custody lives on `DeviceCustody`, one per Device, and an allocation's private
-facts live on its MachineAllocation. The earlier Secret-backed custody records
-are deleted; see
+facts live on its MachineAllocation. See
 [Device custody and operations](../development/device-custody.md).
 
 Device identifies hardware, MachineCapacity offers its capacity, Machine is the
@@ -157,14 +175,9 @@ readiness gates pass. Entitlement and location-availability readers use the same
 ServiceConfiguration, or customer entitlement. The [deployment guide](../../config/README.md)
 describes bundle installation and environment-owned configuration.
 
-This is a breaking alpha rename, not a Kubernetes storage migration. Old CRs,
-IAM grants, service enablement, quota registrations, and location availability
-do not automatically move to the new names. The physical Device group also
-participates in canonical asset keys. Keep the old stack responsible for active
-allocations until verified release and cleanup; do not recreate occupied supply
-under new identities or delete old authority records to bypass cleanup.
-Environment-owned overlays must update service references and publication rules
-before enabling the renamed service. No live environment is changed by this PR.
+Environment-owned overlays reference `metal` in service references,
+publication rules, entitlements and location availability. The physical Device
+group participates in canonical asset keys.
 
 Repository, Go module, binaries, and release finalizers retain Fleet names. They are implementation identities.
 The [design context](design.md) and [source proposals](../proposals/fleet-management/README.md)

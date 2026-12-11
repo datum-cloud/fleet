@@ -1,10 +1,10 @@
 # Staff physical inventory UI
 
-## Inventory navigation (implemented)
+## Inventory navigation
 
 List pages follow staff-portal's list style (its Customers page): one toolbar
 row directly on top of a compact sortable table, then the "rows per page ·
-1–N of M" footer. This replaces the earlier two rows of group and kind tabs.
+1–N of M" footer.
 
 | Page | Navigation | Categories |
 | --- | --- | --- |
@@ -12,10 +12,7 @@ row directly on top of a compact sortable table, then the "rows per page ·
 
 Manufacturers and Device types are reference descriptions and templates, not
 installed equipment or capacity; they are grouped apart as **Hardware models**
-but live on the same Inventory page. Record links are absolute. The old Catalog
-page (`/catalog`) is no longer a rail item: its path stays mounted and
-redirects to `/inventory`, keeping a given `kind`, record and filters and
-opening Manufacturers when no kind is given, so old bookmarks keep working.
+but live on the same Inventory page. Record links are absolute.
 
 - The navigation renders outside the session boundary and is laid over the left
   end of the toolbar row by the page frame (`.inventory-list-frame`); the row
@@ -46,7 +43,7 @@ opening Manufacturers when no kind is given, so old bookmarks keep working.
   `title`, set on each row by `InventoryListTable`).
 - Same-principal presentation navigation reuses loaded collections and keeps the
   page on screen while the host loads; see
-  [Session boundary](#session-boundary-a-change-of-signed-in-user-implemented).
+  [Session boundary](#session-boundary-a-change-of-signed-in-user).
 
 ## Page design rules
 
@@ -73,8 +70,8 @@ field or view.
    | --- | --- |
    | Device | The device picture, then the dense component table (see [Device page](#device-page-picture-and-component-table)) |
    | Cable | A one-lane Cable is one line, "Compute a01-01 · eth0 ⟷ Leaf a01 · swp1". More lanes are a table, one line per lane, with an end device (and port) every lane shares named once in its column head. An end another Cable also names is red, naming and linking that Cable, with the reason as tooltip and accessible text. A breakout lane reads "lane 2" after the port; distinct lanes of one port are not a conflict |
-   | PowerFeed | The power path: upstream, feed rating and capacity, outlet tiles for the feed and each PDU, then device PSUs (see [Power path](#power-path-and-telemetry-implemented-telemetry-mocked)) |
-   | Facility | None: Racks, Without a rack, Power feeds and Cables tabs (see [Locations and hardware model pages](#locations-and-hardware-model-pages-implemented)) |
+   | PowerFeed | The power path: upstream, feed rating and capacity, outlet tiles for the feed and each PDU, then device PSUs (see [Power path](#power-path-and-telemetry)) |
+   | Facility | None: Racks, Without a rack, Power feeds and Cables tabs (see [Locations and hardware model pages](#locations-and-hardware-model-pages)) |
    | Rack | Its elevation |
    | Site | None: Facilities (unless the header names its one facility), Racks, Devices and Planned slots tabs |
    | DeviceType | The faceplate drawn from the model's layout, then a dense component table |
@@ -165,7 +162,7 @@ The building blocks are in `ui/provider/src/components/inventory-record-layout.t
 banners, hidden empty fields, list columns, and the Device page's header
 strip, picture, table, one count line and tab contents.
 
-## Form controls (implemented)
+## Form controls
 
 Every control in the staff and consumer plugins comes from datum-ui:
 Select, Input, Button, Table and the `picker` DateTimePicker. Neither plugin
@@ -251,13 +248,12 @@ access-dependent navigation descriptions in the historical phase notes below.
   disabled button's tooltip and accessible description, not a sentence.
   Explanations for unavailable references, expired sessions, and uncertain
   saves remain visible. Long failure explanations
-  may wrap rather than being clipped. The composition follow-up below replaces
-  expanding forms with focused dialogs and child task pages.
+  may wrap rather than being clipped. Creation uses focused dialogs and child
+  task pages (see [Platform composition](#platform-composition)).
 - Existing immutable edit baselines, submit-time authorization, read/write
-  generation guards and principal/logout fences are retained. Hidden/pagehide
-  fences were removed on 2026-11-24 (see
-  [Session boundary](#session-boundary-a-change-of-signed-in-user-implemented)).
-  Visible window blur/focus remains a complete no-op, including draft, DOM,
+  generation guards and principal/logout fences apply. Hiding the tab is not a
+  fence (see [Session boundary](#session-boundary-a-change-of-signed-in-user)).
+  Visible window blur/focus is a complete no-op, including draft, DOM,
   request, loader, and operation-authority behavior.
 
 This is a frontend scope restriction, not a new security boundary. Backend
@@ -273,34 +269,23 @@ mutation guards. DOM/CSS structure checks do not prove pixel geometry in the
 authenticated staff portal. No browser login manipulation, live writes, deployment,
 or authenticated visual acceptance was performed for this update.
 
-### Platform composition follow-up (implemented)
+### Platform composition
 
-This follow-up changes presentation and navigation, not domain APIs or authority.
-
-The platform audit confirms that the mismatch is page/form composition, not a
-missing Datum primitive library. Source exemplars reviewed from the supplied audit
-archives (these are source observations, not authenticated visual acceptance):
-
-| Source and supplied pin | Concrete pattern | Fleet follow-up |
-| --- | --- | --- |
-| [Compute page chrome](https://github.com/datum-cloud/compute/blob/9521a49e10c55e13b42d652533caaa5c7fe09494/ui/consumer/src/components/workload-page-chrome.tsx) and [plugin tabs](https://github.com/datum-cloud/compute/blob/9521a49e10c55e13b42d652533caaa5c7fe09494/ui/consumer/src/components/plugin-tabs.tsx) | Breadcrumb, PageTitle actions, and line-style route tabs; disabled action while authority is pending | Standardize directory/detail breadcrumb and title/action/table chrome without copying provisioning behavior or introducing a global sidebar |
-| [Cloud portal domain form](https://github.com/datum-cloud/cloud-portal/blob/7456e469a8589d03afe13623b15992e712563d0f/app/features/edge/domain/domain-form-dialog.tsx) | Focused controlled `Form.Dialog`, closing after an acknowledged successful mutation | Separate focused display-name and reported-location dialogs; compact Facility/Rack create dialogs |
+This changes presentation and navigation, not domain APIs or authority.
 
 - Details and task pages use a local composition of Datum Breadcrumb and
   PageTitle, with explicit accessible headings and stable action/status slots.
   Directories use the category switcher and the toolbar instead.
-  The plugin's own tab row is gone: its pages are proposed items nested
-  under Infrastructure in staff-portal's Operations rail (see [Infrastructure navigation](#infrastructure-navigation-in-the-operations-rail-plugin-side-implemented-host-side-proposed)).
-  The grouped-navigation follow-up organizes the nine inventory categories
-  without changing their contracts. No
-  new global navigation or unsupported Activity/audit surface is added.
+  The plugin draws no tab row: its pages are the `items` of one
+  Infrastructure entry (see [Plugin pages](#plugin-pages-servers-machines-and-offerings)).
+  No global navigation or unsupported Activity/audit surface is added.
 - Facility/Rack creation and portal-owned Facility/Rack/Device/Cable display-name
   edits use controlled Datum Dialog. Reported-location correction is a separate
   dialog: correcting an observation never means a physical move or reservation.
-  These surfaces no longer expand the directory or detail page.
-- Device, Cable, and installation-plan creation use
+  These surfaces do not expand the directory or detail page.
+- Device, Cable, and planned-slot creation use
   `inventory/create/device`, `inventory/create/cable`, and
-  `inventory/create/installation-plan`. The manifest and federation exposure
+  `inventory/create/planned-slot`. The manifest and federation exposure
   register the child routes. There is no per-claim route. Unsupported
   task kinds and foreign namespace URLs fail closed before reads or writes.
 - `q`, `location`, and `model` directory filters are URL-backed. Task/back links
@@ -346,69 +331,11 @@ archives (these are source observations, not authenticated visual acceptance):
   inert visible blur/focus remain. Session boundaries still discard private drafts;
   the router guard does not intercept explicit logout routes. Verification Unknown remains visible.
 
-The inspected [staff-portal federation host](https://github.com/datum-cloud/staff-portal/blob/a0c4cd3e4bd9e0343ffe3310caaa25b160073b41/app/modules/plugins/client/federation-host.ts)
-shares only Datum badge, button, card, icons, and skeleton, alongside React,
-React DOM, router, and query singletons. Dialog, Breadcrumb, PageTitle, and the
-existing field primitives are bundled from Fleet's installed Datum UI; no new
-dependency or shared-module declaration is added. Controlled Dialog wraps the
-existing guarded form handlers instead of adopting a new submission owner.
-Portal `Table.Client` and `useTableUrlAdapter` remain application-local and are
-not imported. The host's nested plugin Routes accept the additive task exposure.
-
-Validation: provider and consumer suites/typechecks/builds, inventory Go race tests
-with local disposable Kubernetes 1.37.0 envtest assets,
-documentation links, and whitespace. Regression coverage includes all five create
-kinds, all four supported label edits, separate location correction, native field
-validation/focus, dirty dismissal, pending/unknown results, child routes/history,
-default-only crafted URLs, StrictMode task activation, permission changes, and session transitions. Existing
-real-handler tests continue to cover exact write bodies and operation fencing.
-Local Chromium checks use only a temporary synthetic fetch harness: desktop and
-390px mobile layout, dialog focus/dirty Escape/restoration, task routing, no page
-overflow, and a scrollable location dialog capped at 90dvh. The harness is not
-shipped. These are synthetic UI/accessibility checks, **not authenticated staff
-portal acceptance**. No login manipulation, live mutation, deployment, or IAM
-change occurred. Full authenticated/federated acceptance, catalog editing,
-backend namespace restriction, and operational provisioning remain outside scope.
-
-## Historical implementation phases
-
-The additive [Site–Facility directory](site-facility-relationship.md) extends this
-baseline with operational Site reads and provider-qualified premises identifiers.
-Its identity/membership fields are managed by direct API, not new UI forms.
-
-This phase does not publish,
-deploy, change IAM membership, or change inventory ownership.
-The [provider plugin](../../ui/provider/README.md) remains the existing staff-portal
-Module Federation remote. The implemented inventory API, not the broader
-[inventory proposal](../proposals/fleet-management/inventory.md), bounds the UI.
-
-## Native Pencil comparison
-
-Read and rendered the `asset-inventory.pen` design file with Pencil's
-native Get, TakeScreenshot and Export tools. No design mutations were made.
-Source SHA-256:
-`1c20996c68b29206597c69ad2bd6b7833854b906427b2ec30d63b6afd0c40590`.
-
-Inspected Physical Devices (`IqwfB`), Locations (`IReVL`), Site Detail (`fbmDU`),
-Rack Detail (`Kick4`), Rack Elevation (`i8lb9P`), Cable Plant (`qLV4T`), device
-create/edit (`owtU7`, `txtZw`), site registration (`lj6gc`), add-device panel
-(`vSVae`), non-racked equipment (`GcX1u`), and cable creation (`zFUzi`). Native
-exports of Devices, Rack Detail and Cable Plant are retained locally under
-`/tmp/fleet-pencil-reference/`; they are not runtime assets.
-
-| Design pattern | Before this phase | Local implementation |
-| --- | --- | --- |
-| Compact heading, search/filter, dense bordered rows | Duplicate Bare Metal and inventory headings; six large kind tiles | Host navigation, compact category navigation and one section heading; real model/facility/medium filters |
-| Location drill-down | Generic record/relationship directory | Facility racks and facility-only equipment; descriptive facility → rack → equipment links |
-| Front/rear elevation beside equipment | Placement text only | Recorded plan geometry beside equipment; separate unpositioned and non-unit mounts |
-| Device identity and components | Read-only generic details | Hardware registration with typed components; immutable identity preserved in details |
-| Cable plant and endpoints | Generic records | Endpoint columns, medium filter, lane details and typed endpoint creation |
-| Restrained physical forms | Facility/Rack only | Facility, Rack, planned slot, Device and Cable creation with permission checks |
-
-The result follows the actual design's information layout, not its invented
-operational facts. The host sidebar is not duplicated. Phone layouts stack
-sections and keep wide tables internally scrollable. This is not a claim of
-pixel identity or completed authenticated staging acceptance.
+The staff-portal federation host shares only Datum badge, button, card, icons
+and skeleton, alongside React, React DOM, router and query singletons. Dialog,
+Breadcrumb, PageTitle and the field primitives are bundled from Fleet's
+installed Datum UI. Controlled Dialog wraps the existing guarded form
+handlers instead of adopting a new submission owner.
 
 ## Supported workflows
 
@@ -434,13 +361,13 @@ pixel identity or completed authenticated staging acceptance.
   same face are coloured red and labelled "records disagree" in the tooltip
   and accessible name; they are never blocked. The logic is in `ui/provider/src/lib/rack-faces.ts` and
   `device-depth.ts`.
-  The Rack page layout is described under [Rack page](#rack-page-implemented).
-- Create Facility/Rack facts; rack height is optional. Create an Installation
-  plan at a known Facility or Rack (grouped Facilities / Racks) with unknown
+  The Rack page layout is described under [Rack page](#rack-page).
+- Create Facility/Rack facts; rack height is optional. Create a planned slot
+  at a known Facility or Rack (grouped Facilities / Racks) with unknown
   unit position, then separately register a Device with a real serial or
   system UUID and typed components. The Device form starts with the
-  planned slot; a plan that already has a device reads "· has device" in
-  amber. Selecting a plan or a catalog model never fills observed identity or
+  planned slot; a slot that already has a device reads "· has device" in
+  amber. Selecting a slot or a catalog model never fills observed identity or
   components. Components are one dense table row each (ID, Name, Type,
   Connector, Positions).
   The form does not offer the `identity.unidentified` marker; record such a
@@ -465,7 +392,7 @@ pixel identity or completed authenticated staging acceptance.
 
 ## Authorization, ownership and concurrency
 
-Device-reported locations and labelled claim fallback now share a placement
+Device-reported locations and labelled claim fallback share a placement
 projection. See [Device-reported placement](device-reported-placement.md) for the
 additive contract and ordinary authorized corrections, including first reports
 on existing Devices. Immutable identity and claim binding remain intact.
@@ -502,41 +429,24 @@ held (not retired) while the host re-runs its loaders or confirms the user on a
 tab return, and a fresh cache even for a React-batched A→B→A principal change. Already-dispatched uncertain
 outcomes stay unknown rather than becoming cancelled-success.
 
-### Session boundary: a change of signed-in user (implemented)
+### Session boundary: a change of signed-in user
 
 The inventory treats a change of signed-in user, as the host observes it, as
 the only session boundary. Nothing else discards loaded inventory or open forms,
 and nothing is shown while the user is being confirmed.
 
-**Decision (2026-11-24).** The earlier design treated hiding the tab
-(`visibilitychange` to hidden, `pagehide`) and every host loader revalidation as
-session boundaries. On each one the page masked the inventory behind "Checking
-inventory access…", re-ran the host loaders, discarded the private query cache
-and read all nine collections again. In use this flashed on every return to the
-tab and on host events such as a theme change, and it cancelled in-flight saves.
-That masking and re-reading was removed.
+Hiding the tab, `pagehide` and host loader revalidations are not session
+boundaries, so the page never masks the inventory behind a "Checking…"
+state, re-runs the host loaders or rereads the collections on them, and
+in-flight saves are not cancelled.
 
-**Decision (2026-11-25): re-check the user when a tab returns.** Removing the
-hidden/pagehide handling also removed the only re-check of the signed-in user
-after a tab had been in the background or in the back-forward cache. If another
-user signed in elsewhere meanwhile, the old user's inventory stayed on screen
-and a save went out under the new session. The host does not cover this:
-
-- The principal reaches the plugin only through the `layouts/milo.layout`
-  loader data, read by `HostedInventory` (`useRouteLoaderData`) and the router
-  subscription in `SessionQueries`. That loader calls `requireStaffUser`
-  ([milo.layout.tsx L16-L18](https://github.com/datum-cloud/staff-portal/blob/ba00ea6322933632f87ca37a175a386163d1bf02/app/layouts/milo.layout.tsx#L16-L18)) and runs
-  only on navigations and explicit revalidations.
-- Staff-portal has no `focus`, `visibilitychange` or `pageshow` handling under
-  `app/` (searched at staff-portal `ba00ea6`). Its only automatic
-  `revalidate()` is the colour-scheme client hint
-  ([client-hints.tsx L28-L29](https://github.com/datum-cloud/staff-portal/blob/ba00ea6322933632f87ca37a175a386163d1bf02/app/components/misc/client-hints.tsx#L28-L29)),
-  and the root loader opts out of ordinary revalidation
-  ([root.tsx L73-L85](https://github.com/datum-cloud/staff-portal/blob/ba00ea6322933632f87ca37a175a386163d1bf02/app/root.tsx#L73-L85)).
-- The host's shared QueryClient
-  ([query.ts L41-L47](https://github.com/datum-cloud/staff-portal/blob/ba00ea6322933632f87ca37a175a386163d1bf02/app/modules/tanstack/query.ts#L41-L47)) keeps
-  TanStack's default refetch on window focus, but that refreshes host queries,
-  not the Milo loader, so it never delivers a new principal to the plugin.
+The host does not cover a user who changed while the tab was in the
+background or in the back-forward cache. The principal reaches the plugin only
+through the `layouts/milo.layout` loader data (read by `HostedInventory` with
+`useRouteLoaderData` and by the router subscription in `SessionQueries`),
+which runs only on navigations and explicit revalidations. The host has no
+`focus`, `visibilitychange` or `pageshow` handling, and its shared
+QueryClient's refetch on window focus refreshes host queries, not the loader.
 
 So `SessionQueries` re-checks the user itself (`useReturnCheck` in
 `ui/provider/src/components/inventory-session-boundary.tsx`), invisibly:
@@ -559,8 +469,6 @@ So `SessionQueries` re-checks the user itself (`useReturnCheck` in
 
 No "Checking…" text, placeholder or re-render is shown for any of this, and a
 same-user return makes no request except the host loader.
-
-What happens now:
 
 | Event | Inventory on screen | Private cache | Open forms and in-flight saves |
 | --- | --- | --- | --- |
@@ -614,57 +522,14 @@ Tests (`ui/provider/src/components/`):
 - `inventory-navigation-safety.test.tsx`: a same-user host revalidation holds a
   pending save, then lets it finish with one write.
 
-### Regression evidence and acceptance limits
+### Access, read failures and the session fixture
 
-The evidence below predates the 2026-11-24 session-boundary change. Statements
-about hidden/pagehide masking describe removed behaviour. The background-return
-check was restored on 2026-11-25 without masking (see
-[Session boundary](#session-boundary-a-change-of-signed-in-user-implemented)),
-and its generation, after-pagehide, failed-check and logout/failure tests were
-restored in that form.
-
-The inventory contract has no provenance,
-Device source identity, component source references, reported-placement method
-or snapshot digest, and no built-in NetBox importer/planner. The portal does not
-restore those fields as compatibility inputs or infer writer ownership from them.
+The inventory contract has no provenance, Device source identity, component
+source references, reported-placement method or snapshot digest. The portal
+infers writer ownership from none of them.
 Display-name edits retain managed-field ownership checks; both label and location
 patches retain exact UID/resourceVersion guards. Creation metadata is display
 history only, never evidence of a current Device or verified placement.
-The visible-focus no-op and actual host/background authority fences are unchanged.
-
-The actual-component stable-controls matrix covers all five create kinds,
-display-name and location editing, collapsed/expanded access, and StrictMode.
-Repeated visible blur/focus preserves exact markup, DOM nodes, enabled controls,
-drafts, disclosures and captured operation authority with no added requests.
-Hosted pending-save tests cover delayed permission, baseline reads and dispatch;
-saves continue across visible focus with the original UID/resourceVersion tests.
-The same hosted cases revoke pending work across true hidden/visible and principal
-changes; already-dispatched results never publish success into the new view.
-Inventory-page tests also drive the query focus manager and assert no added
-requests. Previous blur-revocation cases now use real hidden/pagehide or explicit
-host boundaries, retaining delayed-operation, A→B→A, denied-read and unknown-write
-coverage. These tests are local regression evidence, not independent signoff.
-
-Earlier synthetic browser geometry/keyboard checks
-exercised the now-superseded disabled-view behavior; they are not acceptance
-evidence for this revision. Authenticated Safari URL-bar acceptance remains
-unverified.
-Independent review, CI and authenticated staging/Safari acceptance remain release
-gates; this work does not change inventory, IAM or imported data.
-
-Temporarily restoring the management form's blur invalidation fails 29 of 56
-focused stable-controls/pending-save tests; the mutation was removed before the
-full passing run. This is sensitivity evidence, not independent review.
-
-Revised synthetic browser checks at 390px retain identical markup, form/control
-nodes, bounding rectangles and request counters across visible blur/focus for
-all five create kinds with collapsed/expanded access, plus display-name and
-location editors. Native Tab advances to an enabled form input; subsequent
-synthetic blur/focus retains that focus and markup without requests. Pagehide
-removes forms, held pageshow verification keeps them absent, and release restores
-fresh data without old drafts. No writes occurred. These are synthetic Chromium
-DOM/geometry/event checks, not real browser-chrome or Safari acceptance. The owned
-tab and fixture server were closed after checking.
 
 For an optional synthetic browser check, run from `ui/provider`:
 
@@ -688,7 +553,7 @@ preserve readable sections and do not offer inaccessible references as choices.
 input, blocks retries and explains the change. Restricted cached records are
 removed on an observed denial/session boundary. Reads are manually refreshed;
 this is not instantaneous notification of a server-side grant change during an
-idle session. Detail pages now offer the same explicit Refresh inventory action.
+idle session. Detail pages offer the same explicit Refresh inventory action.
 
 A failed submit-time reference read is distinct from a denied write. It carries
 the reference kind and namespace, removes that kind's cached records and form
@@ -699,23 +564,7 @@ Reopening inventory starts a fresh access evaluation; refreshing an existing vie
 does not clear its recorded read failures. Search indexes explicit visible fields
 and readable endpoint identities, not raw records or redacted references.
 
-### Retained host source evidence
-
-The prior implementation inspected staff-portal source at
-`b1489125fe5b77ea6fc379ad378c8e1951174de5`: `app/server/routes/internal.ts`
-accepts methods under `/api/internal/*`; `app/server/lib/proxy.ts` forwards body,
-Content-Type and the caller's token, supporting SSAR POST, inventory POST and
-JSON Patch. Authentication and same-origin middleware still apply. Successful
-responses use an HTTP 200 `data` envelope; failures retain actual HTTP status
-and an `error` string. No new proxy method is assumed by the added forms.
-
-The protected `layouts/milo.layout` loader supplies the IAM User metadata
-UID/name. The host QueryClient is a singleton and must not be reused for private
-inventory across principals. The existing plugin boundary provides the isolated
-cache and synchronous router invalidation. Source support does not prove the
-deployed revision, upstream SSAR permission, or authenticated runtime behavior.
-
-## Device connection view (implemented)
+## Device connection view
 
 Device detail's primary view is the device picture and the component table
 under it (see [Device page](#device-page-picture-and-component-table)). It
@@ -883,7 +732,7 @@ any recorded size. **Correct location** (or **Add reported location**) sits
 on the Placement row and stays behind its permission check, with the reason
 as its tooltip. Its dialog is two columns: Facility | Rack, Position |
 Height, Face | Depth, then Mount, then Observed at | Evidence and the
-reason. Observed at is a date-time picker (see [Form controls](#form-controls-implemented)). Choosing a rack sets its facility; changing the facility clears a
+reason. Observed at is a date-time picker (see [Form controls](#form-controls)). Choosing a rack sets its facility; changing the facility clears a
 rack outside it. Hardware & management groups its
 facts into the installed hardware and physical drives sections described above,
 **Device identity & network interfaces** (the reported
@@ -913,7 +762,7 @@ plain: there is no green. Every reason is a tooltip and accessible text.
   System, a Field | Expected | Observed table replaces the reported model
   and system UUID facts: Serial, Model, Manufacturer, System UUID and SKU.
   The observed power state is in the header strip (see
-  [Device page: power](#device-page-power-implemented-in-the-ui)). Expected is `spec.identity`
+  [Device page: power](#device-page-power)). Expected is `spec.identity`
   and is blank where spec does not record the field. The compared System is
   the one reporting the spec system UUID, else the spec serial (as serial
   number or SKU), else the only System; with several candidates the table is
@@ -974,7 +823,7 @@ Cables. `inventory-record-layout.test.tsx` covers the drawn and tiled
 pictures on the fixture pages, the header strip and the Edit button's
 description.
 
-### Device page: power (implemented in the UI)
+### Device page: power
 
 Staff power a Device on or off, or reset it, from the Device page by creating a
 staff `DevicePowerOperation`. The UI is tested against synthetic data, not live
@@ -1049,7 +898,7 @@ a history covering each result, and a01-02 is allocated. `device-power.test.tsx`
 destructive confirmation, the exact request body, the hidden and each disabled
 state, each phase and result, and the unknown create outcome.
 
-### Device page: capacity (implemented in the UI)
+### Device page: capacity
 
 A server's page says whether it is sellable and who uses it, in one strip under
 the identity facts. Its reads are the Capacity and Offerings tabs' own
@@ -1104,7 +953,7 @@ and No sale record; it is kept in the URL as `capacity=` like the other
 filters. While capacity cannot be read the filter is disabled with the reason
 beside it and hides no rows, and a reason shared by every listed Device is
 worked out from the whole list, not the filtered one. The
-**Power feed** column (formerly "Power") shows the feeds the PSUs reach; a PSU
+**Power feed** column shows the feeds the PSUs reach; a PSU
 whose feed is not recorded is a muted dash with each PSU's reason as the
 tooltip, not a `?`. A row's amber edge is kept only for a reason the row does
 not share with every listed Device: a reason common to all of them (such as
@@ -1155,38 +1004,21 @@ annotation through `displayLabel()`, which the offering form sets, with its
 resource name as the tooltip. MachineProfiles, capacity pools and Machines have no
 display name; their resource names are chosen by people and shown as they are.
 
-### Port tiles
+### Port tiles and faceplate
 
-The tiles are the picture when the Device's model records no layout.
-They carry a "Layout not recorded" caption: they are
-grouped, not placed. `portLayout()` lays the tiles out
-as a faceplate: by chassis face (Front, Rear, or Face unknown), then one
-cluster per type, ordered by the first component of that type, which follows
-the DeviceType's template order. Each face's title states its derived rack
-face once ("Rear · rack rear"); when no port has a recorded face, one caption
-reads "Component faces not recorded". `portLayout()` decides grouping for the
-tiles; recorded positions are decided only by `faceplate-layout.ts`. A
-cluster that is entirely device type only
-is hidden behind a "Show … device type only" button.
+Drawings show only what is recorded. They never invent a position, a state or
+a connector.
 
-The faceplate is the shared `PortFaceplate` component in
-`ui/provider/src/components/device-faceplate.tsx`, which the rack side panel
-uses too. Its pieces are exported for layout rendering: `PortTileButton`
-(state, accessible name, optional short label, optional connector shape and
-lane states), `PortTooltip` and `PortCard`.
-
-Each tile is one component. In a cluster of 12 or fewer
-(`TEXT_TILE_LIMIT`), a tile shows a short label (`PSU 1`, `eth0`, `BMC`) that
-`shortLabels()` keeps unique within its cluster, starting from the shared
-`condensedName()` abbreviations. A larger cluster draws port-shaped squares
-with no text, like a switch faceplate, and prints faint port numbers at the
-first port, every eighth port (`NUMBER_EVERY`), each bank edge where the
-connector changes, and the last port, so port 37 is easy to find. A
-multi-position component
+**Tiles** are the picture when the Device's model records no layout, under a
+"Layout not recorded" caption. `portLayout()` groups them by chassis face
+(Front, Rear, or Face unknown), then one cluster per type in template order.
+A cluster with no recorded component hides behind "Show … device type only".
+In a cluster of 12 or fewer (`TEXT_TILE_LIMIT`) a tile shows a short label
+(`shortLabels()`, unique within the cluster); a larger cluster draws unlabeled
+port-shaped squares with faint numbers at the first and last port, every
+eighth port and wherever the connector changes. A multi-position component
 draws one lane bar per position, and the tile takes its most urgent lane
-state. The outline follows the recorded connector only when the free text
-clearly names a family (RJ45, SFP, QSFP, LC, IEC C13/C14/C19/C20/C22); anything else is
-a generic tile. State never relies on colour:
+state. State never relies on colour:
 
 | State | Tile |
 | --- | --- |
@@ -1196,199 +1028,89 @@ a generic tile. State never relies on colour:
 | Peer unavailable | `?` and a dashed outline |
 | Device type only | Faint dashed outline |
 
-The label stays in the foreground colour on disagreeing tiles, because the
-destructive token measures 3.4:1 (dark) to 3.9:1 (light) against the card,
-which is under the 4.5:1 that 11 px text needs. Measured in both themes, tile
-labels are at least 6.2:1 and outlines at least 3.4:1.
+Labels stay in the foreground colour, because the destructive token is under
+4.5:1 against the card for 11 px text.
 
-The tile grid is one tab stop. Arrow keys move between tiles by their drawn
-rows (left and right, up and down, Home and End). Each tile's accessible name
-gives the port, state and every peer and Cable, so nothing hidden visually is
-lost. Hover or keyboard focus shows a one-line tooltip ("swp37 · no cable
-recorded"), hidden from assistive technology because it repeats the
-accessible name. A click, tap, Enter or Space opens the port's card, a
-non-modal dialog named "swp37 details". The card leads with the answer: each
-position's record state, then "→ peer · port" with "via Cable" on its own
-muted line, using display names and the Cable's medium as its tooltip (a
-breakout names its shared Cable once, then one line per lane). A reason
-every link shares, such as "2 Cable lanes name this position.", is said
-once under the links; other reasons and any opposite-face check follow
-their link. Power tiles (PSUs and outlets) then get a **Telemetry** section
-with the values, their ages and a sparkline, and a load tint and words in
-their accessible name when a source reports values; the collector, observed
-time and freshness window are the section's tooltip. See
-[Power path and telemetry](#power-path-and-telemetry-implemented-telemetry-mocked).
-A **Health** section appears only when a telemetry source observes health;
-with none there is no section, so unknown never reads as OK. The card ends
-with the facts that are recorded, inline: **Connector** (and positions),
-**Identity** (serial and asset tag), **Internal path** and the onward
-**Path**. There is no More: record names, match basis and "recorded on"
-wording are not shown. A denied peer's name and record name appear
-nowhere. On screens 600 px
-wide or less, the card is a bottom sheet. Touch shows no tooltip. Escape or
-Close closes the card and returns focus to the tile.
+**Interaction.** The tile grid or drawing is one tab stop; arrow keys move
+between ports by drawn row, Home and End jump. A tile's accessible name gives
+the port, its state and every peer and Cable. A one-line tooltip repeats it
+and is hidden from assistive technology. Click, tap, Enter or Space opens the
+port's card, a non-modal dialog named "<port> details" (a bottom sheet at 600
+px or less). Escape or Close returns focus to the tile.
 
-On the Device page, the table's header row holds the port counts ("60 ports ·
-7 recorded · 51 unknown · 2 disagree"). It does not repeat the Device's
-name, which the page heading already shows.
+**The card** leads with the answer: each position's record state, then
+"→ peer · port" with "via Cable" on a muted line; a reason every link shares
+is said once. Power tiles add a **Telemetry** section when a source reports
+values (see [Power path and telemetry](#power-path-and-telemetry)); a
+**Health** section appears only when a source observes health, so unknown
+never reads as OK. The card ends with the facts that are recorded: connector,
+identity, internal path and onward path. A denied peer's name and record name
+appear nowhere.
+
+The faceplate is the shared `PortFaceplate` in
+`ui/provider/src/components/device-faceplate.tsx`, which the rack side panel
+uses too.
 
 ### Faceplate drawing
 
-**Implemented.** When the Device's DeviceType records a
+When the Device's DeviceType records a
 [faceplate layout](hardware-catalog.md#faceplate-layout-implemented), Device
 detail's picture is the drawing, and the rack side panel shows the same one.
-`faceplate-drawing.tsx` draws each recorded face from one pure geometry
-function, `faceGeometry()` in `lib/faceplate-layout.ts`, in millimetres at
-1.9 px/mm. The drawing never invents a position:
+`faceGeometry()` in `lib/faceplate-layout.ts` is the one geometry function,
+in millimetres.
 
-- **Banks.** Each bank is a grid of cells. Banks with offsets sit at
-  offset × face width; banks without offsets flow left to right with even
-  gaps. A layout wider or taller than the face is scaled down and says so.
-  CEL cannot check physical fit.
-- **Ports.** Ports are the shared `PortTileButton` in their cells, with the
-  shared tooltip and `PortCard` through `usePortGrid()`. They are not a
-  second tile or card. A cell's outline comes from the connector kind (see
-  below).
-- **Module cells.** Drive bays, fans and accessory ports (`Module`,
-  `InventoryItem`, `DeviceBay`) are drawn with no Cable state. They read
-  "Component recorded" (■) or "Device type only" (◇, hatched), and they are not
-  focusable.
-- **The dense rule.** `TEXT_TILE_LIMIT` (12) is one constant, in
-  `lib/faceplate-layout.ts`. It is shared by the tile clusters and the drawn
-  banks. Above it, ports carry no text: faint printed-style numbers sit at
-  the bank's first and last columns, above the top row and below the bottom
-  row. Hover or focus shows the one-line tooltip, and click, tap or Enter
-  opens the card. Smaller banks print short labels above the top row or
-  below the bottom row. Module cells carry their label inside. Accessible
-  names always give the port, its state and every peer.
-- **Not on the faceplate.** Templates without a layout, layout that
-  disagrees (an overlap, a bank on the other face, outside the grid), and
-  Device components with no matching template are listed in this tray with
-  the reason. They are never placed. Disagreeing layout also shows a
-  "Records disagree" warning on the face.
-- **Template join.** `joinTemplates()` in `lib/faceplate-layout.ts` decides
-  which component a template cell draws. The id join comes first. A
+- **Banks** are grids of cells. Banks with offsets sit at offset times the
+  face width; banks without flow left to right. A layout larger than the face
+  is scaled down and says so.
+- **Ports** are the shared `PortTileButton`, tooltip and `PortCard`, not a
+  second tile. Above `TEXT_TILE_LIMIT` ports carry no text; faint numbers sit
+  at the bank's first and last columns.
+- **Module cells** (`Module`, `InventoryItem`, `DeviceBay`) show no Cable
+  state: "Component recorded" or "Device type only", and are not focusable.
+- **Not on the faceplate.** Components with no matching template, templates
+  with no layout, and layouts that disagree (overlap, wrong face, outside the
+  grid) are listed in a tray with the reason and never placed.
+- **Template join.** `joinTemplates()` joins by component id first. A
   component with no template of the same id falls back to an exact match on
-  name and type, with names trimmed and runs of whitespace collapsed (case
-  is kept). The fallback is used only when exactly one template matches,
-  that template is not joined by id to another component, and no other
-  component falls back to the same template. Otherwise the component stays
-  in the tray. Imported records need this: their component ids are importer
-  instance ids (`interfaces-3362`) and their template ids are template ids
-  (`interface-templates-34`), so no ids match. A
-  name match only positions the component on the drawing. Record state,
-  Cable joins, chassis faces (and so opposite-face checks), the grouped
-  tiles and the table still join by id, so a name-matched template still
-  appears there as device type only. The long-term fix is for the importer to
-  record each component's template id (gap P7). Changing component ids is
-  not the fix, because Cables reference component ids.
+  trimmed, whitespace-collapsed name and type, used only when exactly one
+  template matches and no other component falls back to it. The fallback
+  only positions the drawing. Record state, Cable joins, chassis faces and
+  the table still join by id, because Cables reference component ids.
 - **Honest labels.** Unknown width is drawn full width and says "Width not
-  recorded". A zero-U model is drawn as a one-unit strip and says its
-  length is not recorded. A model with no `heightUnits` gets tiles.
-- **Keyboard.** The drawing is one tab stop. Ports are in row-major order
-  per bank, so Left and Right move along a drawn row, and Up and Down move
-  to the nearest port in the next drawn row. Escape closes the card and
-  returns focus to the port.
-- **Phones.** The chassis keeps its drawn width and scrolls sideways inside
-  its own frame. The page itself never overflows at 390 px.
+  recorded"; a zero-U model is a one-unit strip that says its length is not
+  recorded; a model with no `heightUnits` gets tiles.
+- **Phones.** The chassis keeps its drawn width and scrolls inside its own
+  frame; the page never overflows at 390 px.
 
 **Connector kinds** are derived, never stored. `connectorKind()` in
-`lib/connector-kind.ts` holds the one fixed table. It matches whole tokens,
-case-insensitively, and the first row wins:
+`lib/connector-kind.ts` holds the one fixed table: it matches whole tokens of
+the free-text connector case-insensitively, first row wins, and gives a
+nominal cell size and outline (QSFP-DD, OSFP, QSFP56, QSFP28, SFP28, SFP,
+RJ45, LC, IEC C13 to C22, USB, DB9, VGA). NetBox interface types match on
+their last token (`800gbase-x-osfp` is OSFP), copper types name no form
+factor and come after every cage row, and anything else, including plain
+`QSFP`, is a generic tile.
 
-| Kind | Matches (examples) | Nominal cell (mm) |
-| --- | --- | --- |
-| QSFP-DD | `QSFP-DD`, `qsfpdd`, `400gbase-x-qsfpdd` | 18.4 × 10.8 |
-| OSFP | `OSFP`, `800gbase-x-osfp` | 22.6 × 13 |
-| QSFP56 | `QSFP56`, `200gbase-x-qsfp56` | 18.4 × 9.4 |
-| QSFP28 | `QSFP28`, `100gbase-x-qsfp28` | 18.4 × 9.4 |
-| SFP28 | `SFP28`, `25gbase-x-sfp28` | 13.7 × 9.2 |
-| SFP | `SFP`, `SFP+`, `sfpp`, `10gbase-x-sfpp`, `1000base-x-sfp` | 13.7 × 9.2 |
-| RJ45 | `RJ45`, `rj-45 keystone`, `8P8C`, and any `<rate>base-t` or `<rate>base-tx`: `1000base-t`, `100base-tx`, `10gbase-t`, `2.5gbase-t`, `5gbase-t` | 13.2 × 11.6 |
-| LC (duplex fiber) | `LC`, `lc`, `LC duplex`, `lc-upc`, `LC/APC` | 13 × 10 |
-| C13, C14, C19, C20, C22 | `IEC C13`, `iec-60320-c14`, `iec-60320-c22` | 24 × 16.4; 22 × 17 |
-| USB | `USB`, `USB-A`, `usb-c` | 13.2 × 6 |
-| DB9 (serial) | `DB9`, `DE-9` | 31 × 12.5 |
-| VGA | `VGA`, `DE-15` | 31 × 12.5 |
-| Other | anything else, including `QSFP`, `QSFP+`, `40gbase-x-qsfpp`, `SFP56`, `MPO`, `100base-t1`, and blank or absent text | 14 × 12 |
+**Elevation slots show names only.** `RackSlotDevice` draws the device's name
+and, for equipment taller than one unit, its range and height. Each unit is
+18 px and the only control is the face: **Front + rear** (default), **Front**
+or **Rear**. A slot that needs checking is tinted with a 3 px left edge: red
+when records disagree, amber when a connection reaches a missing or
+unreadable record, with the reason as tooltip and accessible name. Every unit
+is one grid row; a unit with no recorded placement shows "—" (unverified),
+and blank is never free.
 
-NetBox interface types read `<rate>base-<media>-<form factor>`, so the cage
-rows match the last token (`800gbase-x-osfp` is OSFP, `10gbase-x-sfpp` is
-SFP). Copper types name no form factor and come after every cage row, so a
-copper module in an SFP cage stays SFP. Single-pair types (`*base-t1`) are
-not 8P8C jacks and stay Other.
-
-QSFP56 is its own kind, not a QSFP28 alias: it has the same cage and nominal
-size, so it is drawn with the QSFP outline, but the card does not
-call a 200G port QSFP28. Plain `QSFP` and `QSFP+` stay Other. `QSFP` names no
-generation, and adding `QSFP+` would mean a new kind for a family the
-imported data does not use; the table keeps only families operators name.
-
-The tile outline (`connectorShape()`) derives from the same table. LC is
-drawn as a duplex connector: one body with a latch notch for each fiber.
-
-**Elevation slots show names only.** `RackSlotDevice` draws the device's
-name ("rear of" on the far face of a full-depth device) and, for equipment
-taller than one unit, its range and height; no faceplate drawing sits inside
-the slot. The selected device's faceplate is in the side panel. Each unit is
-18 px, and the only view control is the face: **Front + rear** (the
-default), **Front** or **Rear**. The slot is one link. A slot that needs
-checking is colour coded rather than marked: red when records disagree
-(overlapping placements, or ports more than one Cable names) and amber when
-a connection reaches a missing or unreadable record, as a tinted fill and a
-3 px left edge. The reason is the tooltip and the link's accessible name
-("2 ports disagree"). The elevation has no legend or caption text: the
-face switch is its only control.
-
-**Every unit is drawn.** The elevation has no collapsed rows: each unit is
-one grid row (row = height − unit + 1), so no placement's row ever moves and
-Front + rear columns always line up. A unit with no recorded placement
-shows "—" (occupancy unverified); blank is never free. The rack page's
-arrow keys, Home and End move between equipment links in drawn order, top
-to bottom.
-
-**Not implemented:**
-
-- health marks; a card has a Health section only when health is observed;
-- decorative marks;
-- photos or hotspots;
-- cards for module cells;
-
-`pnpm screenshots` captures these pages:
-
-- `faceplate-server`, `faceplate-storage` and `faceplate-switch`;
-- `faceplate-switch-card`;
-- `faceplate-patch-pdu` and `faceplate-pdu`;
-- `faceplate-fallback`;
-- `faceplate-imported` and `faceplate-imported-phone`: a synthetic imported switch whose component
-  ids match no template id, drawn by name and type, with its two same-name
-  PSUs in the tray;
-- `rack-panel-faceplate`, which includes a 390 px phone.
-
-### Screenshots and chassis faces
-
-`pnpm screenshots` captures the tiles (`ports-server`, `ports-leaf`), open
-cards (`ports-leaf-card`, `ports-server-conflict-card`,
-`ports-denied-peer-card`), and the same faceplate in the rack panel
-(`rack-leaf-faceplate`, `rack-leaf-card`) at desktop light, desktop dark and
-the opt-in `phone-dark` viewport. `device-table` captures the default page
-through the retired `?view=table`, and `server-detail` and
-`device-detail-no-layout` capture a whole Device page with and without a
-recorded layout.
-
-A port's chassis face comes from the DeviceType template with the same id
-and is unknown without a readable catalog. When the Device's mounted face is
-known, the face label adds the derived rack face only when it differs
-("Front · rack rear" on a reversed switch). A Cable whose two ends land on
-opposite rack faces gets a soft "Check" note in the table row and in the
-port's card. The note does not change the record state.
+**Chassis faces.** A port's chassis face comes from the DeviceType template
+with the same id, and is unknown without a readable catalog. When the Device's
+mounted face is known, the label adds the derived rack face only when it
+differs ("Front · rack rear"). A Cable whose ends land on opposite rack faces
+gets a soft "Check" note that does not change the record state.
 
 Not shown, because the model does not record them: link speed, Cable label,
-colour or length, x/y port positions and port layout, live or observed link
-state, health, and any verified state. Shared-failure or redundancy analysis
-is not attempted.
+x/y port positions, live link state and health. Shared-failure or redundancy
+analysis is not attempted.
 
-## Rack page (implemented)
+## Rack page
 
 The Rack page centres the elevation and moves everything else into tabs, so
 the page answers "what is in this rack" without scrolling past related
@@ -1448,7 +1170,7 @@ it.
 - **Power tab.** One redundancy view: the rack's feeds side by side, and
   each device once with its PSUs under the feed their recorded path reaches
   (see
-  [Power path and telemetry](#power-path-and-telemetry-implemented-telemetry-mocked)).
+  [Power path and telemetry](#power-path-and-telemetry)).
   Each feed column carries a compact capacity bar ("706 VA · 14%", the
   rating, continuous limit and age in the tooltip) and the feed's
   terminations as outlet tiles (peer and Cable in each tile's name, tooltip
@@ -1474,7 +1196,7 @@ toggle; no 3D view exists. `condensedName()` in `lib/display-names.ts`
 shortens component names for tiles (Ethernet 0 → eth0, Outlet 3 → O3); the
 full name stays in the tile's accessible name and card.
 
-## Power path and telemetry (implemented, telemetry mocked)
+## Power path and telemetry
 
 **PowerFeed page.** The primary view is the recorded power path, read left
 to right and stacked at phone width: **Upstream** (up to three source ids,
@@ -1576,32 +1298,17 @@ and fails if any mock-only string appears in it. The real source is a
 whose PSUs both reach Feed A through one PDU: "Single feed (recorded)").
 `rack-elevation` shows every unit.
 
-## Infrastructure navigation in the Operations rail (plugin side implemented, host side proposed)
+## Plugin pages: Servers, Machines and Offerings
 
-> [!IMPORTANT]
-> The nested entries are proposed staff-portal behaviour, not implemented. The
-> plugin ships its side first. A host without `items` support strips the
-> field, shows only the one **Infrastructure** entry (which opens Servers),
-> and leaves the other pages reachable only by URL.
-
-The plugin's `portal.nav/platform` entry is one item, **Infrastructure**, in
-the Operations menu and the Operations rail. There is no separate plugin rail:
-an earlier draft swapped the whole rail on the plugin's pages, which hid the
-other Operations entries. The entry declares flat `items` that staff-portal is
-to nest under Infrastructure as one level of children, making it a
-collapsible parent that is active and expanded on every plugin page, with
-four children in lifecycle order: **Inventory**, **Servers** (the plugin
-root), **Offerings** and **Machines**. Catalog moved into Inventory as the
-Hardware models group, and Profiles into Offerings as the Hardware profiles
-tab; their old paths stay mounted and redirect. The breadcrumb reads
-`Operations / Infrastructure / <item>`. The contract (item fields, no `children`, host icon
-names, the longest matching path wins, and the root item is active only when
-no other item matches) is in the
-[plugin README](../../ui/provider/README.md#plugin-sub-navigation-proposed-host-behaviour);
-`plugin-exposes.test.ts` checks the manifest against it. Every page keeps its
-own route, so links and deep links (`/offerings?offering=…`,
-`/inventory?kind=Device&record=…`) open it directly, and no page reads
-another page's lists for the navigation.
+The plugin's `portal.nav/platform` entry is one item, **Infrastructure**. Its
+flat `items` list four pages in lifecycle order: **Inventory**, **Servers**
+(the plugin root), **Offerings** and **Machines**. Hardware models
+(Manufacturers and Device types) are a category group on Inventory, and
+Hardware profiles are a tab on Offerings. Every page keeps its own route, so
+links and deep links open it directly, and no page reads another page's lists
+for the navigation. Nesting the items under Infrastructure is
+[proposed host behaviour](infrastructure-navigation-proposal.md); without it
+only Infrastructure shows, and it opens Servers.
 
 The plugin draws no tab row or More menu. `fleet-page.tsx` is the shared page
 frame: padding like the host's pages (`p-6`) and, for a page that passes a
@@ -1643,9 +1350,7 @@ identifiers keep their names.
   its frame and the page does not; the leading columns are the ones operators
   scan for. While columns are off screen to the right the frame is marked
   (`data-scroll-more`, `scroll-fade.tsx`) and its right edge fades into
-  `--card`; nothing is drawn when nothing scrolls. The earlier always-on
-  background gradient on the table container drew a dark block in the host's
-  dark theme and is gone.
+  `--card`; nothing is drawn when nothing scrolls.
 - **Phone columns.** At 480px and below the Servers table and every
   Machines table, the Machines tab's, a project's and the Taken back table
   (`.fleet-phone-columns`), keep every column and scroll sideways inside
@@ -1660,9 +1365,7 @@ identifiers keep their names.
   Machine, State, Server on a project's table. The rest stay one line each
   and are a swipe away; the edge fade says so, and clears at the end of the
   scroll. The name column stays pinned on the left on `--card`, so a row
-  stays identifiable while scrolled. An earlier rule hid every column after
-  the third instead, which left a phone no way to reach Machine, Pool, CPU,
-  Memory or Age. Each frame is a `ScrollFrame`, which watches its own
+  stays identifiable while scrolled. Each frame is a `ScrollFrame`, which watches its own
   element: a fade hook in the component above the DataTable attached before
   the table's frame existed and never saw its scroll, so the fade stayed on
   at the end. Row menus, state marks, select options and the project-page
@@ -1730,7 +1433,7 @@ make sure a reserved-only offering sells the server, then write
 An offering of that name that already exists counts as created only when it
 is reserved-only and selects the server. A server with no pool, unread
 hardware, or no fitting hardware profile cannot be reserved; the last case links to
-Hardware profiles. The dialog says in one sentence what it does ("Only Alpha can use
+Hardware profiles. The dialog states what it does in a few words ("Only Alpha can use
 this server, and gets a Machine on it."), naming no class or offering, and
 Reserve stays off until a project (and a Location, when the project has
 several) is chosen. When the offering is written and the reservation is not,
@@ -1738,12 +1441,12 @@ the dialog stays open, says so in one line, and Save retries the reservation
 alone. A version conflict keeps the changed-since-opened behaviour. Release
 writes only the reservation and creates and deletes no Machines.
 
-**What happens to the Machine when the reservation ends.** Each dialog is
-built around one sentence that is true for what is chosen and for the live
-binding; there are no stacked caveats and no row facts repeated. Reserve,
+**What happens to the Machine when the reservation ends.** A dialog states the
+action's effect in a few words that are true for what is chosen and for the
+live binding. It has no stacked caveats and repeats no row facts. Reserve,
 Edit, Release and Take back read, top to bottom: the title, the Project
 select (Reserve and Edit), a Location select only when the project has
-several, the choice or switch where one applies, the one sentence, and the
+several, the choice or switch where one applies, the effect text, and the
 footer. The row's state badge and a "Reserved for <project>" line are not
 repeated: the row and the Project select already say them, and a holder
 that changed since the row was read is said by the changed-since-opened
@@ -1781,7 +1484,7 @@ warning.
   `resourceVersion`, so Fleet never reads the reservation gone under a stale
   choice. A new reservation starts with the switch off; Edit starts from the
   stored value.
-- Edit (formerly Change) is offered on every reserved server, also while a
+- Edit is offered on every reserved server, also while a
   Machine runs on it. It pre-fills the holder; with the holder kept it writes
   the choice alone, and Save stays off until something changed.
 - Fleet's rule is level-based: with `Reclaim` after the write, an Active
@@ -1931,9 +1634,9 @@ Server | Age on a project's table: offering and profile are plumbing to a
 support engineer, and the offering's internal name (such as a pool's
 `-reserved` offering) is no primary fact anywhere.
 
-A project's view lists its Machines and servers in one table, since a
-reservation now creates the Machine and separate Servers and Machines tables
-showed the same pair twice. That table is the page: no Offerings table sits
+A project's view lists its Machines and servers in one table, because a
+reservation creates the Machine and separate tables would show the same pair
+twice. That table is the page: no Offerings table sits
 above it, on the Machines tab's project view or the customer project page. A Machine and the server it is bound to are one
 row with the Machine's state; a server reserved for the project with no
 Machine is a row with its Capacity state and the Machine side empty; a
@@ -1950,8 +1653,7 @@ holder; its tooltip says what it writes. When no write would help, a "Not
 usable" popover gives the reason instead.
 
 The Offerings page has three tabs held in `?tab=`: **Offerings** (default),
-**Access grants** (`grants`) and **Hardware profiles** (`profiles`, where the
-old `/profiles` page redirects).
+**Access grants** (`grants`) and **Hardware profiles** (`profiles`).
 
 **Offerings** columns are Name | Capacity | Hardware profiles | Access. A reserved-only
 offering, the kind Reserve creates as `<pool>-reserved`, carries a
@@ -1996,7 +1698,7 @@ opens a popover with the condition's message:
 | Unknown | `Published` is Unknown or absent |
 
 Grant access, Hardware profiles and Suspend or Resume open dialogs; the Suspend and Resume
-dialog states its effect in one sentence. A failed write stays in the dialog
+dialog states its effect in a few words. A failed write stays in the dialog
 with its error, and a finished one says what it did in one line above the
 tables. A new assignment is named
 `<offering>.all-consumers` or `<offering>.project.<project>`, and the picker
@@ -2013,23 +1715,28 @@ offering of the same name grants no old audience; its confirmation shows how
 many go with it. The first failed assignment delete stops it, keeps the
 offering, and keeps the dialog open with the error.
 
-### Server test and Device role (proposed)
+### Server test and Device role
 
-`Device.spec.role` (server, network, power or passive; see
-[Device role](../operations/physical-inventory.md#device-role)) is now in the
-API. The UI still decides "is this a server" from evidence, in three places,
-and does not read the role yet. Each should switch as follows in a later
-slice:
+The plugin has two server tests, and only one reads the Device role.
 
-| Place | Today | With role |
-| --- | --- | --- |
-| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device | `role == server`. A Device with no role keeps today's test. A Device with another role is never a server, even with a BMC |
-| `sameModelAsServer` in `provider/src/lib/device-capacity.ts`, used by `deviceUsage` | A Device of the same model as a listed server, with no BMC, is a server that needs one | Only for Devices with no role. A `server` Device without a BMC gets the same "Record its BMC endpoint" step directly |
-| `deviceUsage` in `device-capacity.ts`: the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | `role == server`, or no role and the tests above |
+- `server-list.ts` (the Servers page's planned-slot rows) reads
+  `Device.spec.role === 'server'` directly, together with `isServer()` and
+  `sameModelAsServer()`.
+- `isServer()` in `provider/src/lib/capacity-registration.ts` does not read
+  the role. The registration picker, the empty-picker message, `deviceUsage`
+  (the Devices list Capacity column and filter and the Device page capacity
+  strip) and `sameModelAsServer` use the older heuristic:
 
-A Device a MachineCapacity names still shows its capacity whatever its role,
-so a mistaken role cannot hide a server that is sold. The Servers list itself
-reads MachineCapacities and does not change.
+  1. A Device that a MachineCapacity names is a server.
+  2. Otherwise a Device is a server when it records a BMC endpoint.
+  3. A Device with no BMC endpoint that is the same model as a listed server
+     is a server that needs one.
+
+So a Device with a `network`, `power` or `passive` role and a BMC endpoint is
+still offered as a server in the registration picker and counted by the
+Devices list. The role is documented in
+[Device role](../operations/physical-inventory.md#device-role). Adopting it
+everywhere is not done.
 
 ## Deliberate gaps and decisions
 
@@ -2040,13 +1747,13 @@ reads MachineCapacities and does not change.
 | PowerFeed creation; component or endpoint edits | API kinds exist, but these forms are not implemented. Existing records remain browsable; no dead action buttons |
 | Online/active/connected badges, occupancy/free units | No verified evidence projection; never infer health/readiness from inventory |
 | Power utilization | Views accept observed telemetry through `TelemetrySource`; only `none` (every build) and a fixture-only mock exist. The real source is [proposed](inventory-telemetry.md) |
-| Device role in the UI; primary IP, cages/maps/address, cable length/color | The role is in the API but not shown or used yet ([above](#server-test-and-device-role-proposed)); the rest have no matching authoritative fields in the present contract |
+| Primary IP, cages/maps/address | No matching authoritative fields in the present contract |
 | Hosted infrastructure, circuit/service CRUD, provisioning | Out of scope; networking, IPAM, routing and billing remain with their owners |
 | Cross-object consistency and endpoint exclusivity | Prerequisite re-reads are not backend transactions/reservations; operators must review duplicates and changed references |
 | Allocation-only servers in synthetic mode | The UI cannot see allocation-only servers in synthetic mode, so it may show them as free |
-| Authenticated host acceptance | Still unverified. Supplied host pin `b1489125fe5b77ea6fc379ad378c8e1951174de5` uses Router `^8.3.1`; local harness uses Router 8.5.3. No live login was manipulated |
+| Authenticated host acceptance | Unverified. The host uses Router `^8.3.1`; the local harness uses Router 8.5.3 |
 
-## Validation and review
+## Validation
 
 Run from the repository:
 
@@ -2058,53 +1765,15 @@ go test ./internal/api/inventory/...
 git diff --check
 ```
 
-Prior UI phase results: the UI tests, TypeScript check, production build and the
-Go inventory package tests pass. Build warnings concern the existing
-transitive undici share and Zod annotation handling; they do not fail the build.
-Documentation relative links and whitespace were checked. At that phase, the 68
-independent tests remained byte-for-byte identical to the supplied review suite.
+Browser checks use the standalone harness with synthetic fixtures (see the
+[plugin README](../../ui/provider/README.md#preview-locally)): desktop and
+390 px phone layouts, keyboard search and Tab navigation, dialog focus,
+partial and no-read states, session expiry and removal of stale identities
+after an observed denial. They do not replace screen-reader testing, and
+authenticated host integration, including principal changes and proxy
+enforcement, is a release acceptance check.
 
-The independent suite from an earlier review was
-originally copied unchanged into `exact-head-independent.test.tsx` (68 cases), alongside
-the original adversarial regressions. New tests cover geometry, unknown height,
-non-unit mounts, real filters, hardware payloads, typed references, permission
-denial, input retention, unavailable prerequisites, and unmount during delayed
-endpoint validation. These are regression evidence, not a new independent review.
-
-Local browser checks use the existing standalone harness with synthetic fixtures
-or intercepted `/api/internal` envelopes only. Desktop and 390×844 phone checks
-cover compact lists, rack faces/equipment, location and cable links, device and
-cable forms, reader/manager controls, denial after submit, partial/no-read states,
-session expiry, backend failure, and removed stale identities after observed
-denial. Synthetic successful submissions are not live inventory mutations.
-Screenshots are local browser artifacts; the original Pencil exports are separate.
-
-### Local visual evidence
-
-Screenshots below were kept in a local browser-artifacts directory
-(synthetic data only, not committed application assets):
-
-| Check | Screenshot file |
-| --- | --- |
-| Before: generic directory | `browser-screenshot-localhost-mwpst023-01d6f601.png` |
-| After: compact desktop devices | `browser-screenshot-localhost-mwptcps2-5bac903c.png` |
-| After: desktop rack and equipment | `browser-screenshot-127-0-0-1-mwpvdwjl-dfeb7d93.png` |
-| After: mobile devices | `browser-screenshot-127-0-0-1-mwpv9qeo-18b6794c.png` |
-| After: mobile device form | `browser-screenshot-127-0-0-1-mwpvb96u-707e61d0.png` |
-| After: mobile rack faces | `browser-screenshot-127-0-0-1-mwpvcnqw-6a677229.png` |
-| Detail read revocation, desktop | `browser-screenshot-127-0-0-1-mwpvf3ib-0af0ac53.png` |
-| Detail read revocation, mobile | `browser-screenshot-127-0-0-1-mwpvfer9-fdda9c70.png` |
-
-Keyboard search and Tab navigation, Enter on the rear-face control, facility →
-rack and cable → device links were checked. Explicit detail refresh after a
-synthetic 403 removed the restricted device name while retaining other categories.
-Mobile lists, forms and rack views had no page-wide horizontal overflow. These
-checks do not replace screen-reader testing or authenticated host acceptance.
-
-Authenticated host integration, including principal changes and proxy
-enforcement, remains a release acceptance check.
-
-## Locations and hardware model pages (implemented)
+## Locations and hardware model pages
 
 Site, Facility, Manufacturer and DeviceType pages carry no caveat sentences or
 issue banners: counts on tabs show unknown (`?`) and incomplete (amber `N+`)
