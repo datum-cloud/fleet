@@ -125,3 +125,8 @@ tasks:
       FLEET_MILO_ACCEPTANCE_OUTPUT: '{{.MILO_ACCEPTANCE_OUTPUT}}'
     cmds:
       - go run ./test/acceptance/milo/cmd live --config "$FLEET_MILO_ACCEPTANCE_CONFIG" --output "$FLEET_MILO_ACCEPTANCE_OUTPUT"
+
+  notice:
+    desc: Regenerate NOTICE from the Go modules, the pinned idrac_exporter and the portal plugins' pnpm lockfiles. Pass --check to fail on drift instead.
+    cmds:
+      - ./hack/notice.sh {{.CLI_ARGS}}

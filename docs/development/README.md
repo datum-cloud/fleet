@@ -853,6 +853,25 @@ lists their tags. A release tag publishes only when its commit is on `main`:
 the publish workflows check this first and fail without publishing anything
 otherwise.
 
+`NOTICE` lists the licenses of the third-party Go modules in Fleet's binaries,
+of the pinned idrac_exporter and its Go modules, and of the npm packages in the
+portal plugins. It does not yet cover the boot image's iPXE and Debian
+components ([#557](https://github.com/datum-cloud/fleet/issues/557)). A
+change to `go.mod`, a portal plugin's lockfile or the pinned idrac_exporter
+revision needs `task notice`, which runs `hack/notice.sh` with Go, jq and the
+plugins' pinned pnpm. CI fails a pull request whose `NOTICE`
+differs from a fresh generation, and a release tag with a stale `NOTICE`
+publishes nothing.
+
+Run it with a standard Go install. go-licenses fails to classify the standard
+library when `GOROOT` sits inside the module cache, which is where a toolchain
+Go downloads by itself lives.
+
+An npm package that ships no license file fails the script. Add its upstream
+license text, with the copyright line, as
+`hack/notice-licenses/<name>@<version>`, with `/` in the name written as `%`.
+The script also fails when a file there names no installed package version.
+
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
 
