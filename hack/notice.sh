@@ -8,6 +8,7 @@ IDRAC_EXPORTER_REPOSITORY=https://github.com/mrlhansen/idrac_exporter.git
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+VENDORED_LICENSES="$root/hack/notice-licenses"
 
 check=0
 case "${1-}" in
@@ -44,7 +45,11 @@ go_report "$root" "$(go list -m)"
 
 revision=$(cat third_party/idrac_exporter/REVISION)
 git init --quiet "$work/idrac_exporter"
-git -C "$work/idrac_exporter" fetch --quiet --depth=1 "$IDRAC_EXPORTER_REPOSITORY" "$revision"
+for attempt in 1 2 3; do
+  git -C "$work/idrac_exporter" fetch --quiet --depth=1 "$IDRAC_EXPORTER_REPOSITORY" "$revision" && break
+  [ "$attempt" -lt 3 ] || { echo "error: could not fetch idrac_exporter $revision" >&2; exit 1; }
+  sleep $((attempt * 10))
+done
 git -C "$work/idrac_exporter" checkout --quiet FETCH_HEAD
 [ "$(git -C "$work/idrac_exporter" rev-parse HEAD)" = "$revision" ]
 go_report "$work/idrac_exporter"
@@ -69,18 +74,17 @@ for plugin in $UI_PLUGINS; do
     "$work/$plugin.json" > "$work/$plugin.tsv"
   [ -s "$work/$plugin.tsv" ] || { echo "error: pnpm reported no packages for ui/$plugin" >&2; exit 1; }
   while IFS="$(printf '\t')" read -r name license path; do
-    jq -e 'has("os") or has("cpu") or has("libc")' "$path/package.json" > /dev/null || printf '%s\t%s\t%s\n' "$name" "$license" "$path"
+    jq -e 'has("os") or has("cpu") or has("libc")' "$path/package.json" > /dev/null ||
+      printf '%s\t%s\t%s\t%s\n' "$name" "$license" "$path" "$(jq -r .version "$path/package.json")"
   done < "$work/$plugin.tsv" >> "$work/npm.tsv"
 done
-sort -t "$(printf '\t')" -k1,1 -k3,3 "$work/npm.tsv" | awk -F'\t' '!seen[$1]++' > "$work/npm-sections.tsv"
+awk -F'\t' '$2 == "" || $2 == "Unknown" || $2 == "UNLICENSED" { print "error: no license declared for npm package " $1 "@" $4; bad = 1 } END { exit bad }' "$work/npm.tsv" >&2
+sort -t "$(printf '\t')" -k1,1 -k2,2 -k3,3 "$work/npm.tsv" | awk -F'\t' '!seen[$1 FS $2]++' > "$work/npm-sections.tsv"
 
 section() {
   local name=$1 license=$2
   shift 2
   printf '## %s\n\n* Name: %s\n* License: %s\n\n```\n' "$name" "$name" "$license"
-  if [ "$#" -eq 0 ]; then
-    printf 'No license file is distributed with this package.\n'
-  fi
   local file first=1
   for file in "$@"; do
     [ "$first" = 1 ] || printf '\n'
@@ -94,14 +98,29 @@ section() {
   while IFS="$(printf '\t')" read -r name license path; do
     section "$name" "$license" "$path"
   done < "$work/go-sections.tsv"
-  while IFS="$(printf '\t')" read -r name license path; do
+  while IFS="$(printf '\t')" read -r name license path version; do
+    vendored="$VENDORED_LICENSES/$(printf '%s' "$name" | tr / %)@$version"
     files=()
-    while IFS= read -r file; do
-      files+=("$file")
-    done < <(find "$path" -maxdepth 1 -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' \) | sort)
-    section "$name" "$license" ${files[@]+"${files[@]}"}
+    if [ -f "$vendored" ]; then
+      files=("$vendored")
+      printf '%s\n' "$vendored" >> "$work/vendored-used"
+    else
+      while IFS= read -r file; do
+        files+=("$file")
+      done < <(find "$path" -maxdepth 1 -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' \) | sort)
+    fi
+    [ "${#files[@]}" -gt 0 ] || {
+      echo "error: npm package $name@$version ships no license file; add its upstream license text as $vendored" >&2
+      exit 1
+    }
+    section "$name" "$license" "${files[@]}"
   done < "$work/npm-sections.tsv"
 } > "$work/NOTICE"
+
+: >> "$work/vendored-used"
+for file in "$VENDORED_LICENSES"/*; do
+  grep -qxF "$file" "$work/vendored-used" || { echo "error: $file names no npm package version the plugins install; remove or rename it" >&2; exit 1; }
+done
 
 if [ "$check" = 1 ]; then
   if ! diff -u NOTICE "$work/NOTICE" > "$work/NOTICE.diff"; then
