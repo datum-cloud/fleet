@@ -71,6 +71,61 @@ CUSTODY_KINDS = ('devicecustodies.fleet.datumapis.com', 'deviceinstallations.fle
                  'devicecommissioningplanapprovals.fleet.datumapis.com', 'machineallocations.metal.datumapis.com')
 
 
+# libvirt appends one block to a domain's QEMU log for each start of the domain.
+QEMU_START = re.compile(r'^\S+ \S+: starting up ', re.M)
+# What a lab target boots, by the QEMU driver of the device it boots first. The
+# drivers come from hack/redfish-lab/fleet_lab_adapter.py: domain_xml gives the
+# e1000 NIC and the raw nvme disk, and libvirt gives ide-cd to media on bus
+# 'ide'. A change in the lab breaks this table. A driver it does not list is
+# unknown, so a start from a device the lab does not have fails its check.
+START_KIND_BY_DRIVER = {'e1000': 'network', 'ide-cd': 'cdrom', 'nvme': 'disk'}
+# A -device with a boot index, as (driver, boot index). libvirt logs its devices
+# as JSON, -device '{"driver":"e1000",...,"bootindex":1}'. The lab's disk is
+# raw, -device nvme,...,bootindex=2, because libvirt has no NVMe disk bus.
+BOOT_INDEXED_DEVICE = re.compile(r'''\s-device '?(?:{"driver":")?([\w-]+)\S*bootindex"?[:=](\d+)''')
+
+
+def start_blocks(log):
+    """The block of each start in a domain's QEMU log."""
+    return QEMU_START.split(log)[1:]
+
+
+def start_devices(start):
+    """One start's devices with a boot index that the pattern reads, as
+    (driver, boot index), and the count of boot indexes it does not read."""
+    devices = BOOT_INDEXED_DEVICE.findall(start)
+    return devices, start.count('bootindex') - len(devices)
+
+
+def start_kind(start):
+    """network, cdrom, disk or unknown: the device one start boots first, the
+    one with the lowest boot index."""
+    devices, unread = start_devices(start)
+    # A boot index in another form may be the lowest, so the devices that the
+    # pattern reads cannot decide the start.
+    if not devices or unread:
+        return 'unknown'
+    driver, _ = min(devices, key=lambda d: int(d[1]))
+    return START_KIND_BY_DRIVER.get(driver, 'unknown')
+
+
+def boot_kinds(log):
+    """The kind of each start in a domain's QEMU log, in order."""
+    return [start_kind(start) for start in start_blocks(log)]
+
+
+def boot_devices(log):
+    """Each start's devices with a boot index, as driver=index, and unread=N
+    for the boot indexes the pattern does not read, which make the start
+    unknown. For a failure message: the log stays private, and drivers and
+    numbers hold no MAC."""
+    shown = []
+    for devices, unread in map(start_devices, start_blocks(log)):
+        words = ['%s=%s' % device for device in devices]
+        shown.append(' '.join((words + ['unread=%d' % unread]) if unread else words))
+    return shown
+
+
 def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
