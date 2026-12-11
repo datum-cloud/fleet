@@ -781,11 +781,12 @@ func TestAResultIsWrittenOnce(t *testing.T) {
 }
 
 // TestAResultAnotherWriterTookIsWrittenAgain: a reconcile whose cache is
-// behind writes a result again that another writer cleared or changed.
+// behind writes a result again that another writer cleared, or replaced with
+// a result of another fence. Only a result of this assignment's fence stands.
 func TestAResultAnotherWriterTookIsWrittenAgain(t *testing.T) {
 	for name, take := range map[string]func(*CellStatus){
-		"cleared": func(status *CellStatus) { status.Observation = nil },
-		"changed": func(status *CellStatus) { status.Observation.Result.Phase = ops.PhaseFailed },
+		"cleared":  func(status *CellStatus) { status.Observation = nil },
+		"replaced": func(status *CellStatus) { status.Observation.Result.Fence-- },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
