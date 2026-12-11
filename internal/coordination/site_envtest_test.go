@@ -958,3 +958,33 @@ func TestTheFirstResultOnAHandoffStands(t *testing.T) {
 	// the race has ended.
 	noReconcileError(t, failed)
 }
+
+// TestAFailedWriteRecordsWhatTheAPIServerHolds: while the API server refuses
+// every result write, the site's record of the handoff is the observation
+// that the API server holds. A record of a write that never landed would
+// make the site take the handoff for changed by another writer, and read the
+// API server on each later reconcile. Once the API server takes the write,
+// the result is published.
+func TestAFailedWriteRecordsWhatTheAPIServerHolds(t *testing.T) {
+	var refusing atomic.Bool
+	var refused atomic.Int32
+	refusing.Store(true)
+	s := startSite(t, nil, func(s *managedSite) {
+		s.reconciler.Client = onStatusWrite(s.reconciler.Client, func(handoff *MachineAllocationHandoff, write func() error) error {
+			if carriesResult(handoff) && refusing.Load() {
+				refused.Add(1)
+				return errors.New("the API server did not answer")
+			}
+			return write()
+		})
+	})
+	name := s.deliverAssignment(s.wipe(3, "00000000-0000-4000-8000-000000000217"))
+	eventually(t, "the result write is refused", func() bool { return refused.Load() > 0 })
+	eventually(t, "the site's record is the observation that the API server holds", func() bool {
+		return !s.reconciler.overwritten(s.handoff(name))
+	})
+	refusing.Store(false)
+	if result := s.result(name); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("result = %+v", result)
+	}
+}

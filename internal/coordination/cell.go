@@ -147,8 +147,9 @@ type SiteReconciler struct {
 	// retryAt is when a worker that stopped without a result may start
 	// again.
 	retryAt map[string]time.Time
-	// published is the observation the site last wrote to each handoff. A
-	// status that no longer carries it was changed by another writer.
+	// published is the observation the site last wrote to each handoff, or
+	// the one the API server held when a write failed. A status that no
+	// longer carries it was changed by another writer.
 	published map[string]Observation
 	// began holds the begun record this process confirmed for each handoff,
 	// and wrote the one it sent and could not confirm. A record found later
@@ -719,12 +720,42 @@ func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocation
 // records the observation as published before the write, so it knows the
 // write's own event.
 func (r *SiteReconciler) writeStatus(ctx context.Context, handoff *MachineAllocationHandoff, observation Observation) error {
+	mine := *observation.deepCopy()
 	r.mu.Lock()
-	r.published[handoff.Name] = *observation.deepCopy()
+	r.published[handoff.Name] = mine
 	r.mu.Unlock()
 	updated := handoff.DeepCopy()
 	updated.Status.Observation = &observation
-	return r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{}))
+	err := r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		r.unpublish(ctx, handoff, mine)
+	}
+	return err
+}
+
+// unpublish replaces the record of a failed write with the observation that
+// the API server holds. A record of a write that never landed makes the
+// cache look stale, so each later reconcile would read the API server. A
+// record from before the write can also be wrong when two writes overlap.
+// When the read fails or finds no observation, the site keeps no record.
+// Its next reconcile then reads the API server only when the cache shows an
+// observation. A write that landed with a lost answer is in what the read
+// finds. The begun record and a reconcile's observation can be written at
+// the same time. So a record of a later write stays: that write records what
+// it finds when it ends.
+func (r *SiteReconciler) unpublish(ctx context.Context, handoff *MachineAllocationHandoff, mine Observation) {
+	live := &MachineAllocationHandoff{}
+	err := r.Reader.Get(ctx, client.ObjectKeyFromObject(handoff), live)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if current, ok := r.published[handoff.Name]; !ok || !sameJSON(current, mine) {
+		return
+	}
+	if err != nil || live.Status.Observation == nil {
+		delete(r.published, handoff.Name)
+		return
+	}
+	r.published[handoff.Name] = *live.Status.Observation.deepCopy()
 }
 
 // sameObservation compares two observations apart from when they were made.
