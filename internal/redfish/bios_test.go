@@ -516,3 +516,18 @@ func TestGuardAllowsOnlyRegistryFilesOutsideRedfish(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardRefusesRegistryPathsOutsideARegistryFetch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request reached the BMC: %s", r.URL.Path)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, "operator", "synthetic-secret", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _ := http.NewRequest(http.MethodGet, server.URL+"/registries/BiosAttributeRegistry.1.0.0.json", nil)
+	if _, err := client.config.HTTPClient.Do(request); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("a registry path outside a registry fetch reads %v", err)
+	}
+}

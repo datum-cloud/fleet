@@ -174,7 +174,8 @@ type guard struct {
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	u := r.URL
-	anonymous := r.Method == http.MethodGet && u.RawQuery == "" && anonymousRegistryPath(u.Path)
+	allowed, _ := r.Context().Value(registryFetch{}).(bool)
+	anonymous := allowed && r.Method == http.MethodGet && u.RawQuery == "" && anonymousRegistryPath(u.Path)
 	if _, err := cleanPath(u.Path); (err != nil && !anonymous) || u.Scheme != g.scheme || u.Host != g.host || u.User != nil || u.Fragment != "" || (u.RawQuery != "" && r.Method != http.MethodGet) {
 		if r.Body != nil {
 			r.Body.Close()
@@ -207,6 +208,12 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // bodyLimit raises the response bound for the requests of one context.
 type bodyLimit struct{}
+
+type registryFetch struct{}
+
+func withRegistryFetch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, registryFetch{}, true)
+}
 
 func withBodyLimit(ctx context.Context, limit int64) context.Context {
 	return context.WithValue(ctx, bodyLimit{}, limit)

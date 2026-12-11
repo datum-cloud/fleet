@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/stmcginnis/gofish"
@@ -401,7 +402,7 @@ func (c *Client) BiosRegistry(ctx context.Context, name string) (BiosRegistry, e
 	if name == "" || len(name) > 128 || strings.ContainsAny(name, "/?#%") {
 		return BiosRegistry{}, errors.New("redfish: a BIOS attribute registry name is 1 to 128 characters with no path separators")
 	}
-	api, err := c.connect(withBodyLimit(ctx, maxRegistryBody))
+	api, err := c.connect(withRegistryFetch(withBodyLimit(ctx, maxRegistryBody)))
 	if err != nil {
 		return BiosRegistry{}, err
 	}
@@ -443,7 +444,15 @@ func (c *Client) BiosRegistry(ctx context.Context, name string) (BiosRegistry, e
 	if len(candidates) == 0 {
 		candidates = loose
 	}
-	if len(candidates) > 1 {
+	sameLocations := func(files []registryFile) bool {
+		for _, file := range files[1:] {
+			if !slices.Equal(file.Location, files[0].Location) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(candidates) > 1 && !sameLocations(candidates) {
 		return BiosRegistry{}, fmt.Errorf("%w: several registries match the BIOS attribute registry %s", ErrUnsupported, name)
 	}
 	for _, file := range candidates {
