@@ -418,21 +418,35 @@ func (c *Client) BiosRegistry(ctx context.Context, name string) (BiosRegistry, e
 	if err != nil {
 		return BiosRegistry{}, err
 	}
+	type registryFile struct {
+		ID       string `json:"Id"`
+		Registry string `json:"Registry"`
+		Location []struct {
+			Language string `json:"Language"`
+			URI      string `json:"Uri"`
+		} `json:"Location"`
+	}
+	var exact, loose []registryFile
 	for _, path := range paths {
-		var file struct {
-			ID       string `json:"Id"`
-			Registry string `json:"Registry"`
-			Location []struct {
-				Language string `json:"Language"`
-				URI      string `json:"Uri"`
-			} `json:"Location"`
-		}
+		var file registryFile
 		if err := getJSON(api, path, &file); err != nil {
 			return BiosRegistry{}, err
 		}
-		if file.ID != name && file.Registry != name {
-			continue
+		switch {
+		case file.ID == name || file.Registry == name:
+			exact = append(exact, file)
+		case sameRegistryVersion(file.ID, name) || sameRegistryVersion(file.Registry, name):
+			loose = append(loose, file)
 		}
+	}
+	candidates := exact
+	if len(candidates) == 0 {
+		candidates = loose
+	}
+	if len(candidates) > 1 {
+		return BiosRegistry{}, fmt.Errorf("%w: several registries match the BIOS attribute registry %s", ErrUnsupported, name)
+	}
+	for _, file := range candidates {
 		location := ""
 		for _, l := range file.Location {
 			if l.URI != "" && (location == "" || strings.HasPrefix(strings.ToLower(l.Language), "en")) {
@@ -446,6 +460,9 @@ func (c *Client) BiosRegistry(ctx context.Context, name string) (BiosRegistry, e
 			return BiosRegistry{}, fmt.Errorf("%w: the BIOS attribute registry is not served by the BMC", ErrUnsupported)
 		}
 		clean, err := cleanPath(location)
+		if err != nil && anonymousRegistryPath(location) {
+			clean, err = location, nil
+		}
 		if err != nil {
 			return BiosRegistry{}, err
 		}
@@ -530,4 +547,28 @@ func carriesMessage(v any, key string, depth int) bool {
 		}
 	}
 	return false
+}
+
+func registryVersionKey(name string) (string, bool) {
+	prefix, version, ok := strings.Cut(strings.ToLower(name), ".")
+	if !ok || prefix == "" {
+		return "", false
+	}
+	version = strings.TrimPrefix(strings.ReplaceAll(version, "_", "."), "v")
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return "", false
+	}
+	for _, part := range parts {
+		if part == "" || strings.Trim(part, "0123456789") != "" {
+			return "", false
+		}
+	}
+	return prefix + "." + version, true
+}
+
+func sameRegistryVersion(a, b string) bool {
+	ka, okA := registryVersionKey(a)
+	kb, okB := registryVersionKey(b)
+	return okA && okB && ka == kb
 }

@@ -142,6 +142,19 @@ func (c *Client) SetUserAgent(userAgent string) error {
 	return nil
 }
 
+func anonymousRegistryPath(p string) bool {
+	name, ok := strings.CutPrefix(p, "/registries/")
+	if !ok || !strings.HasSuffix(name, ".json") || strings.Contains(name, "..") || len(name) > 128 {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func cleanPath(p string) (string, error) {
 	if (p != "/redfish/v1" && !strings.HasPrefix(p, "/redfish/v1/")) || strings.Contains(p, "..") || strings.ContainsAny(p, "?#\\ ") {
 		return "", fmt.Errorf("%w: unexpected resource path", ErrIdentity)
@@ -161,13 +174,18 @@ type guard struct {
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	u := r.URL
-	if _, err := cleanPath(u.Path); err != nil || u.Scheme != g.scheme || u.Host != g.host || u.User != nil || u.Fragment != "" || (u.RawQuery != "" && r.Method != http.MethodGet) {
+	anonymous := r.Method == http.MethodGet && u.RawQuery == "" && anonymousRegistryPath(u.Path)
+	if _, err := cleanPath(u.Path); (err != nil && !anonymous) || u.Scheme != g.scheme || u.Host != g.host || u.User != nil || u.Fragment != "" || (u.RawQuery != "" && r.Method != http.MethodGet) {
 		if r.Body != nil {
 			r.Body.Close()
 		}
 		return nil, fmt.Errorf("%w: unexpected resource path", ErrIdentity)
 	}
 	r = r.Clone(r.Context())
+	if anonymous {
+		r.Header.Del("Authorization")
+		r.Header.Del("X-Auth-Token")
+	}
 	if g.authenticateRoot != nil && r.Method == http.MethodGet && strings.TrimSuffix(u.Path, "/") == "/redfish/v1" && r.Header.Get("Authorization") == "" {
 		g.authenticateRoot(r)
 	}
