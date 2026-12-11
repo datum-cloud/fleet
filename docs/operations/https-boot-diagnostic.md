@@ -80,13 +80,9 @@ Secure Boot before and after. A host that was `Off` before the cycle ends
 `On`, booted from its disk.
 
 Some boards refuse `HttpBootUri: null`. Fleet clears with an empty string on
-the MSI `CX171-S4056`, whose BMC names its manufacturer `MSI` or
-`Micro-Star International Co., Ltd.`, and on any board whose original URI
-was already an empty string. When the BMC refuses a clear with HTTP 400,
-Fleet reads the settings again and, if they are still the operation's own,
-sends the clear once more in the other form. A board whose manufacturer name
-changes in a firmware update, and that refuses `null` with 400, is still
-restored. If the second read no longer shows the operation's settings, for
+a board whose original URI was already an empty string. When the BMC refuses
+a clear with HTTP 400, Fleet reads the settings again and, if they are still
+the operation's own, sends the clear once more in the other form. If the second read no longer shows the operation's settings, for
 example because the BMC applied part of the refused clear, Fleet sends
 nothing more and reports the restore as refused, so the override may still
 be armed. The evidence states both forms.
@@ -142,13 +138,13 @@ and passes. The request helper and admission enforce this:
 ```
 
 `httpBootURI` is `Empty`, `Null` or `Absent`. `httpBootAttribute` is
-`NWSK006` on MSI boards. `bootOrder` and `bootNext` are what the After checks
+the BIOS attribute that enables IPv4 HTTP boot. `bootOrder` and `bootNext` are what the After checks
 compare against.
 
 | Check | Before | After |
 |---|---|---|
 | Secure Boot | Off. The worker also refuses `Enabled` itself. | Unchanged |
-| BIOS attribute `NWSK006` (IPv4 HTTP boot on MSI) | `Enabled` | Unchanged |
+| The IPv4 HTTP boot BIOS attribute | `Enabled` | Unchanged |
 | Pending BIOS settings | Empty | Empty |
 | BMC clock and host clock | Within a minute of UTC. A reset clock looks exactly like a refused certificate. | |
 | Boot override, `HttpBootUri`, `BootOrder`, `BootNext` | Override `Disabled`, no URI set; `BootOrder` and `BootNext` recorded | Equal to the preflight record, URI form as stated in the evidence |
@@ -214,7 +210,7 @@ For this diagnostic, enrolling the root is a person's step. The
 | Boot service | At start and every 10 seconds | At start and every 10 seconds | At start, on every handshake and every 10 seconds |
 | iPXE loader | Yes, rehearsed | Yes, rehearsed | Yes, rehearsed, using the host clock |
 | OVMF firmware (rehearsal) | Yes | Yes | **No.** It accepted an expired leaf |
-| AMI firmware on the test server | Unknown | Unknown | Unknown |
+| The test server's own firmware | Unknown | Unknown | Unknown |
 
 The boot service's expiry check does not make firmware reject an expired
 certificate. Anyone holding the CA key, or the key of any leaf it ever
@@ -245,7 +241,10 @@ root and the boot address, whatever host it dials.
 `fleet-boot-https` refuses to start unless the loader matches its digest and
 the serving certificate chains to the built-in root with an IP SAN for the
 boot address and is within its validity. It serves `HEAD` and `GET` of the
-loader and the marker to any source, answers everything else 404, and keeps
+loader and the marker to any source. The same binary also serves the
+install and burn-in window routes on the boot listener and the evidence
+routes on the evidence listener; the [boot endpoint guide](boot-endpoint.md)
+covers those. Any other path answers 404. It keeps
 the last 512 delivery records in memory. It has no source address list:
 `-allow` is removed and the service refuses to start with it. The loader is
 public, and the worker counts only the records from its own
@@ -271,7 +270,7 @@ its length and back afterwards. That is safe while installs and burn-ins
 are in flight: the remaining replica serves their windows.
 
 The diagnostic arms the public loader URL, which says nothing about any
-install window. An [HTTPS install](https-install.md#the-boot-endpoint) arms
+install window. An [HTTPS install](boot-endpoint.md) arms
 a per-window loader URL that carries a boot secret instead, and only a
 fetch of that URL binds a window to a source address. That binding, like
 `FLEET_HTTPS_BOOT_SOURCE` here, needs the endpoint to see each server's
@@ -395,9 +394,9 @@ documentation address `203.0.113.10`.
 An image holds the boot files of its own build and of the builds published
 before it on the same line, so an endpoint on a newer build still serves a
 window opened under an older one. How the endpoint uses them is in
-[a rollout to another image](https-install.md#a-rollout-to-another-image),
+[a rollout to another image](boot-endpoint.md#a-rollout-to-another-image),
 and the layout is in
-[the boot files of earlier builds](https-install.md#the-boot-files-of-earlier-builds).
+[the boot files of earlier builds](boot-endpoint.md#the-boot-files-of-earlier-builds).
 
 | Build argument | Default | Content |
 |---|---|---|
@@ -545,7 +544,7 @@ loader, as long as the boot root and boot address are the same. It
 answers 503 only to a window whose installer or burn-in digest is not the
 new image's own, and only once the replicas of the earlier image are
 gone; that window must be opened again. See
-[what can still fail an install](https-install.md#what-can-still-fail-an-install).
+[what can still fail an install](boot-endpoint.md#what-can-still-fail-an-install).
 
 A line recovers from a missing record in one of two ways. When the run
 that published the image failed after the push, run its failed jobs again:

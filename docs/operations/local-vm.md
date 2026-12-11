@@ -4,32 +4,23 @@
 
 The local VM site installs a real operating system into a disposable libvirt
 domain over firmware PXE. It is one of the sites that run
-[Device custody](../development/device-custody.md#cutover-increment-c) work. It
+[Device custody](../development/device-custody.md#allocation-and-release) work. It
 is a disposable acceptance executor, not production hardware control, and it is
 not KVM or hardware qualification.
 
 Status: **implemented**. The standalone smoke does not use it. The
 [multi-plane acceptance](multiplane.md) (`task multiplane:acceptance`) runs it,
-and that run passes every phase after the cutover.
+and that run passes every phase.
 
-## The single-plane harness is retired
+## Where it runs
 
-Before the cutover, `hack/local-vm/run.sh` (also `task local-vm:acceptance`)
-ran the local VM executor against a disposable kind cluster on its own. The
-cutover deleted that harness, its `cmd/fleet-local-vm` command, and the old
-executor and its journal. The multi-plane local VM mode runs the same workers,
-so no separate harness remains.
-
-This is a decision for a person. If a single-plane run is still needed, it must
-be rebuilt on the site framework.
-
-The earlier execution records, which describe the retired executor, are not
-kept. The guest installer and the site image build are still in `hack/local-vm`.
+The multi-plane local VM mode is the only run that uses these workers. The guest
+installer and the site image build are in `hack/local-vm`.
 
 ## What the site does
 
 The workers are in `internal/site/vmwork`. They run on the
-[site framework](../development/device-custody.md#site-execution-increment-b),
+[site framework](../development/device-custody.md#site-execution),
 so each Device has its own fence and journal, and a newer fence stops an older
 worker. The site reaches a Device through enrollment, with no BMC. The
 enrollment is checked against the admission snapshot before anything is sent.
@@ -106,5 +97,5 @@ installer.
   sandbox for untrusted users or guest images.
 - NSO, Milo IAM and quota are synthetic. The guest has no managed network.
 
-Validation of earlier prototypes is described in the [adversarial validation
-notes](local-vm-adversarial-validation.md).
+The [adversarial validation checks](local-vm-adversarial-validation.md) list
+further checks to apply to the site.

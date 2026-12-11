@@ -16,8 +16,9 @@ target different API servers and must be reconciled independently.
 | --- | --- | --- |
 | `config/milo` | Milo root control plane | Fleet CRDs (including the `fleet.datumapis.com` inventory kinds), IAM protected resources and roles, service/quota registration, the Device custody and operation kinds with their roles and creator webhook, and the mandatory capacity-registration webhook. Devices can be deleted. |
 | `config/milo-synthetic` | A separate non-production Milo control plane | The same kinds, ProtectedResources and roles, with the Device custody kinds but without the creator webhook and the capacity-registration webhook |
-| `config/overlays/management-plane` | Fleet management cluster | Fleet CRDs, manager and inert-registration workloads and RBAC, and admission fences. It holds no private records: the Secret-backed records and their namespace are removed. |
+| `config/overlays/management-plane` | Fleet management cluster | Fleet CRDs, manager and registration workloads and RBAC, and admission fences. It holds no private records. |
 | `config/overlays/synthetic-staging` | Fleet management cluster (non-production only) | Management-plane resources plus an explicit synthetic allocator/provider integration |
+| `config/overlays/physical-catalog-staging` | Fleet management cluster (non-production only) | The synthetic-staging overlay with the physical flags: it publishes a physical provider's catalog, serves customer Machines and Installations on its servers, and carries bootstrap payloads, through a hub handoff to a cell site. It is the one root `hack/validate-unverified-handoff.sh` lets set `--physical-unverified-handoff` |
 
 `config/milo/activity/policies` holds Fleet's ActivityPolicies, which turn
 audited changes to Fleet's records into Activity sentences. It is a separate root
@@ -35,7 +36,7 @@ repository includes it, and `hack/validate-overlay-isolation.sh` fails if one
 does or if the component's policy is weakened. See
 [Device deletion protection](../docs/development/inventory-capacity-registration.md#device-deletion-protection).
 
-The synthetic staging overlay excludes the inert-registration service. Pair it
+The synthetic staging overlay excludes the registration service. Pair it
 with `config/milo-synthetic` in a **separate non-production Milo control
 plane**, not production `config/milo`. That root preserves the
 pre-registration synthetic API contract. There is no request field, actor
@@ -44,7 +45,7 @@ exemption, or runtime switch that bypasses production registration admission.
 The one `fleet-manager` Deployment serves every Milo project that consumes the
 `metal` service; see [project discovery](#project-discovery).
 
-The separate `fleet-registration` Deployment serves inert inventory-backed
+The separate `fleet-registration` Deployment serves inventory-backed
 capacity admission, the operation creator webhook, the Machine power webhook,
 and the Machine protection webhook. `config/components/machine-power-admission` admits a change to a
 Machine's `status.power` only from the identity named by `fleet-registration`'s
@@ -94,7 +95,7 @@ ProtectedResources and roles without the webhook, because it installs no
 registration webhook. `config/standalone` includes only the CRDs and enforces the
 creator rule with a ValidatingAdmissionPolicy. Including the kinds installs no
 coordinator: the production manager has no provider, so nothing creates
-custody operations there. See [device custody](../docs/development/device-custody.md#cutover-increment-c).
+custody operations there. See [device custody](../docs/development/device-custody.md#allocation-and-release).
 
 `config/base/bmc-discovery` runs read-only BMC discovery for one Milo project
 in a cluster that can reach the BMC network: one replica, no leader election,
@@ -128,7 +129,7 @@ Two paths under them are roots for a cell cluster of physical servers:
 
 The environment supplies the endpoint's namespace, boot address, serving
 certificate, evidence token and everything that exposes it. See
-[deploying the endpoint](../docs/operations/https-install.md#deploying-the-endpoint);
+[deploying the endpoint](../docs/operations/boot-endpoint.md#deploying-the-endpoint);
 `hack/validate-boot-https-render.sh` checks the render.
 
 The Deployment passes the endpoint no argument. Every setting an
@@ -148,7 +149,7 @@ the variable:
 | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion of the installer's digest |
 | `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion of the burn-in image's digest |
 | `FLEET_BOOT_WINDOWS_NAMESPACE` | `fleet-boot-windows` | The namespace that holds the windows and their Secrets. Change it together with the Namespace, the Role and the RoleBinding |
-| `FLEET_BOOT_IMAGE_BUCKETS` | empty | Comma-separated Cloud Storage buckets the endpoint reads private OS images from. Empty refuses every window whose image is `gs://`. See [private OS images](../docs/operations/https-install.md#private-os-images) |
+| `FLEET_BOOT_IMAGE_BUCKETS` | empty | Comma-separated Cloud Storage buckets the endpoint reads private OS images from. Empty refuses every window whose image is `gs://`. See [private OS images](../docs/operations/boot-endpoint.md#private-os-images) |
 | `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | `10`, `20` | The budget of API reads for requests on the boot port that present a window's boot secret or capability, or name a MAC from the address the window is pinned to |
 | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | `2`, `4` | The smaller budget of API reads for every other request on the boot port |
 | `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | `10`, `20` | The budget of API reads for requests that carry the evidence bearer token |
@@ -172,11 +173,11 @@ answer gives 503, which every caller retries. Each image carries the boot
 files of the builds before it, so a rollout that changes the loader, the
 installer or the burn-in image serves the windows opened before it; the
 few cases that can still fail an operation are listed under
-[what can still fail an install](../docs/operations/https-install.md#what-can-still-fail-an-install).
+[what can still fail an install](../docs/operations/boot-endpoint.md#what-can-still-fail-an-install).
 A startup probe gives a replica five minutes to read its boot files from a
 cold disk before the liveness probe counts. See
-[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint)
-and [what the environment changes with this version](../docs/operations/https-install.md#what-the-environment-changes-with-this-version).
+[redeploying the endpoint](../docs/operations/boot-endpoint.md#redeploying-the-endpoint)
+and [what the environment provides](../docs/operations/boot-endpoint.md#what-the-environment-provides).
 
 `config/components/boot-windows` is the Kustomize component the root
 includes. It holds the `BootWindow` CRD, the `fleet-boot-windows` Namespace,
@@ -196,7 +197,7 @@ needs the right to create a CRD, a Namespace and an admission policy. Both
 policies name the ServiceAccount `fleet-boot-https` in the namespace
 `fleet-boot-https`: an environment that runs the endpoint under another
 name or namespace must patch both policies and the RoleBinding with it. See
-[boot windows in the API](../docs/operations/https-install.md#boot-windows-in-the-api).
+[boot windows in the API](../docs/operations/boot-endpoint.md#boot-windows-in-the-api).
 
 Every published bundle names a boot image its own publish run built, and
 its site image carries that image's digests. That image also holds the boot
@@ -443,6 +444,7 @@ kustomize build config/milo >/dev/null
 kustomize build config/milo-synthetic >/dev/null
 kustomize build config/overlays/management-plane >/dev/null
 kustomize build config/overlays/synthetic-staging >/dev/null
+kustomize build config/overlays/physical-catalog-staging >/dev/null
 ```
 
 ## Unverified handoff
@@ -763,16 +765,13 @@ consuming project, or one that does not serve every watched API (Fleet, NSO
 networks, quota, entitlements, locations), keeps every replica unready. That
 blocks rollouts but not work in other projects.
 
-Readiness does not enable lifecycle effects. Without a provider or production
-handlers, which is the production configuration today, every project's
-lifecycle handlers stay blocked: no allocation, installation, provider call, or
-custody write, and Machines get no Bound, Ready, or phase status. Uncertain
-state stays unknown. Only the requested-hardware projector writes, pinning
-`status.requestedHardware` and `RequestResolved` in every engaged project.
-Production lifecycle handlers remain uncomposed until caller-preserving
-admission, durable Milo event adapters, and production providers exist. The
-deployment is therefore a functional requested-hardware service and a
-fail-closed lifecycle scaffold, not an allocation service.
+Readiness does not enable lifecycle effects. In the default packaged
+deployment the lifecycle handlers stay blocked: no allocation, installation,
+provider call or custody write, and Machines get no Bound, Ready or phase
+status. Only the requested-hardware projector writes, pinning
+`status.requestedHardware` and `RequestResolved` in every engaged project. The
+manager flags that install real handlers, and the roots that set them, are
+described in the [implementation status](../docs/development/README.md#production-readiness).
 
 Provider inventory, MachineOfferings, MachineOfferingAssignments,
 MachineProfiles, project-specific role bindings, quota grants, and service

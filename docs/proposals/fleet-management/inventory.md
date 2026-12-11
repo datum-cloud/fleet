@@ -7,6 +7,9 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Fleet inventory
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see [physical inventory](../../operations/physical-inventory.md).
+
 Part of the [Fleet infrastructure management service](README.md). Fleet inventory
 should give infrastructure operators a reliable answer to four questions: what
 equipment do we have, where is it, how is it connected, and is it ready for use?

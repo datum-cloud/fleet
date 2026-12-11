@@ -1,5 +1,5 @@
 ---
-status: provisional
+status: implementable
 stage: alpha
 ---
 
@@ -7,51 +7,18 @@ stage: alpha
 
 [Documentation overview](../../README.md) · [Architecture guide](../../architecture/README.md)
 
-For the current inventory-owner collection direction, start with the
-[Device BMC telemetry architecture](architecture.md): Fleet configures the existing
-hardware exporter and OpenTelemetry Collector from registered Devices, using
-optional reconciliation in the existing Fleet manager. The deployment owner
-applies configuration and restarts the shared workloads; Fleet does not manage
-their rollout. That overview supersedes both per-Device workers and a standalone
-telemetry controller. The broader consumer service proposal below remains separate.
-
-The architecture in this document is proposed, not deployed or qualified.
-Metric names, labels, intervals, and timings are provisional.
-[Known exporter gaps](exporter-gaps.md) lists behavior to fix or qualify before
-tenant release.
-
-The implementation now includes a [pinned collector overlay](../../../third_party/idrac_exporter/README.md),
-a [consumer projection library](consumer-integration.md), and
-[disabled packaging](../../../config/hardware-telemetry/README.md).
-Synthetic tests cover these components; they are not an end-to-end consumer
-service. Qualified read-only credentials, verified handoff activation, a fenced
-authority adapter, and tenant query/export isolation remain deployment gates.
-
-A separate [inventory-owner Device projection](device-owner-integration.md)
-implements qualified fan and temperature projection to the inventory-owning
-Project irrespective of allocation or custody state. The [independent publisher](device-owner-publisher.md)
-adds a tested runtime adapter; neither component is a deployed customer path.
-They do not change the Metal allocation or activation contract.
-
 - [Summary](#summary)
 - [Motivation](#motivation)
 - [Proposal](#proposal)
   - [User stories](#user-stories)
-  - [What tenants get](#what-tenants-get)
-  - [Relationship to other proposals](#relationship-to-other-proposals)
-  - [Risks and mitigations](#risks-and-mitigations)
+  - [What Projects get](#what-projects-get)
+  - [Status](#status)
+  - [Documents](#documents)
 - [Design details](#design-details)
   - [Telemetry ownership boundary](#telemetry-ownership-boundary)
-  - [Architecture and data flow](#architecture-and-data-flow)
-  - [Target and credential lifecycle](#target-and-credential-lifecycle)
-  - [Telemetry account operation](#telemetry-account-operation)
-  - [Tenant attribution](#tenant-attribution)
-  - [Power data](#power-data)
-  - [Failure behavior](#failure-behavior)
   - [Security](#security)
-  - [Upstream work](#upstream-work)
-  - [Implementation phases](#implementation-phases)
-  - [Open questions](#open-questions)
+  - [Failure behavior](#failure-behavior)
+  - [Proposed: allocation-scoped consumer view](#proposed-allocation-scoped-consumer-view)
 - [Production readiness review questionnaire](#production-readiness-review-questionnaire)
 - [Implementation history](#implementation-history)
 - [Drawbacks](#drawbacks)
@@ -59,446 +26,198 @@ They do not change the Metal allocation or activation contract.
 
 ## Summary
 
-Fleet will collect hardware health and power data from each server's
-management controller (BMC). Operators see it for every server at every site.
-Tenants see it in their project's metrics for the servers they hold.
+Fleet collects fan speed and temperature from each server's management
+controller (BMC) and publishes them to the Project that owns the server in
+inventory. Collection runs through one shared exporter and OpenTelemetry
+Collector per site. The Fleet manager keeps their configuration in step with
+registered Devices, and the Platform Telemetry Service stores and serves the
+data.
 
 ## Motivation
 
-Tenants on dedicated servers cannot see their hardware's health. They cannot
-size a workload against real power draw, report on power use for
-sustainability, or catch a failing fan or power supply before it causes an
-outage. The management network that reports this data is private by design, so
-they cannot reach it themselves.
-
-Operators have the same gap. Without a fleet-wide view, they log in to
-individual servers to find a hardware fault, and they learn about a failing
-part from the tenant's outage.
+Server owners cannot see their hardware's health, and the management network
+that reports it is private by design. Operators learn about a failing fan from
+an outage instead of a reading. Both need hardware readings in the metrics
+system they already use, without access to BMCs or BMC credentials.
 
 ### Goals
 
-- Deliver the [user stories](#user-stories) at every site.
-- Reading the data never changes a server or any Fleet record, and never makes
-  a device available. Setup adds a read-only credential only while a server is
-  idle and unallocated.
-- Tenants use the platform's existing metrics store, query API, and export
-  policy.
+- Publish hardware readings for every registered, credentialed Device to its
+  inventory-owning Project.
+- Never change a server, a Fleet record, or a Device's availability by reading
+  it.
+- Use the platform's existing metrics store, query API, and export policy.
 
 ### Non-goals
 
-- Data from inside the tenant's operating system.
-- Prebuilt dashboards and alert rules beyond collection failures.
+- Data from inside a server's operating system.
+- Creating or rotating BMC accounts. Read-only credentials come from the
+  credential owner.
+- Power, PSU, inventory, and firmware data, until each is qualified.
+- Prebuilt dashboards and alert rules.
 
 ## Proposal
 
 ### User stories
 
-- **Tenant sees hardware health.** A tenant with `server-a` in `<project>`
-  charts its hardware health and power use in their project's metrics.
-- **Tenant alerts on a failing part.** A tenant sets an alert on a power supply
-  fault on `server-a` and is notified before the server fails.
-- **Tenant exports metrics.** A tenant sends their hardware metrics to their own
+- **Owner sees hardware health.** A Project that owns `server-a` charts its fan
+  speeds and temperatures alongside its other metrics.
+- **Owner exports metrics.** The Project sends those metrics to its own
   monitoring stack with the platform's export policy.
-- **Tenant releases a server.** After a tenant releases `server-a`, neither
-  they nor the next tenant of `server-a` sees the other's data.
-- **Operator sees health across sites.** An operator opens one view of hardware
-  health for every server at every site, allocated or not.
-- **Operator learns collection stopped.** When Fleet cannot read a server or a
-  whole site, the operator gets an alert and the tenant sees a gap.
+- **Operator adds a server.** Registering a supported Device with approved
+  credentials starts collection without editing scrape jobs.
+- **Operator retires a server.** Collection stops; history stays.
+- **Gaps are gaps.** When a reading is unavailable, the series is missing, never
+  zero or a cached value.
 
-### What tenants get
+### What Projects get
 
-For each server they hold:
+Two families, `datum_fleet_device_hardware_fan_speed_rpm` and
+`datum_fleet_device_hardware_temperature_celsius`, with seven labels: the
+Project routing name, Project UID and authority, Device name and UID, a stable
+sensor component number, and `visibility="inventory_owner"`. Readings keep
+their source timestamps. No address, serial, or raw BMC label is published.
+The [architecture](architecture.md#metrics-and-presentation) defines the
+contract.
 
-- **Metrics:** temperatures, fan speeds, power supply status, power use, memory
-  and storage health, overall system health, and firmware versions. The final
-  list is an [open question](#open-questions).
-- **Only theirs.** Data is scoped to their project while they hold the server.
-  Each server is shown by its stable name only, with no address, serial number,
-  or MAC.
-- **Timing.** Data starts a few minutes after handover and stops a few minutes
-  after release begins. Readings are a few minutes old.
-- **Gaps are gaps.** An unavailable reading is missing, never a zero or a cached
-  value.
-- **Retention.** A short period, still an [open question](#open-questions).
+### Status
 
-### Relationship to other proposals
+| Component | Status |
+| --- | --- |
+| Hardware exporter: a local Fleet overlay on the upstream `idrac_exporter`, built from a pinned upstream commit | Implemented; synthetic tests; image published |
+| Durable BMC admission in the exporter | Implemented; synthetic tests |
+| Fleet manager reconciliation: periodic inventory reads, sensor discovery, exporter and Collector configuration | Implemented; synthetic tests; off unless configured; polls instead of watching, see [known gaps](#known-gaps) |
+| [Device hardware publisher](publisher.md): re-exposes stored qualified readings | Implemented; synthetic tests; image published; not deployed; overlaps the Collector's writes, see [known gaps](#known-gaps) |
+| Collector attribution and filtering | Implemented as generated configuration; checked against the stock Collector locally |
+| Exporter deployment template | Packaged with zero replicas; lacks the admission store, qualified and executor listeners, and TLS Secrets the current exporter needs |
+| Resource metadata policies for dashboards | Packaged as an optional component |
+| Delivery to Platform Telemetry and Project queries | Not verified live |
+| Allocation-scoped consumer view | [Proposed](#proposed-allocation-scoped-consumer-view); projection library only |
 
-- **[Device operations](../device-operations/README.md).** Telemetry account
-  changes are a device operation, coordinated with every other change to a
-  server's management controller.
-- **[Machine allocation and installation](../machine-lifecycle/README.md).**
-  Handover and the start of release decide when a tenant's data starts and
-  stops.
-- **Server discovery and per-site management access.** Telemetry builds on
-  them. They are proposed separately and are not yet in this repository.
+### Documents
 
-### Risks and mitigations
-
-- **Data is only as precise as the hardware reports.** Mitigated by the
-  [coverage check](#coverage-check) and a later [power](#power-data)
-  cross-check.
-- **Data could reach the wrong tenant.** Mitigated by
-  [tenant attribution](#tenant-attribution), which shows nothing when ownership
-  is unknown.
-- **Collection could disturb a server.** Mitigated by a separate
-  [telemetry account](#telemetry-account-operation) and by
-  [session limits](#target-and-credential-lifecycle).
+| Document | Covers |
+| --- | --- |
+| [Architecture](architecture.md) | Shared pipeline, ownership, reconciliation, metrics contract |
+| [Hardware exporter](exporter.md) | Overlay changes, listeners, trusted assignments, admission, BMC trust |
+| [Device hardware publisher](publisher.md) | The optional service that re-exposes stored readings; the dual-writer gap |
+| [Resource metadata](resource-metadata.md) | Device metadata policies for dashboards |
+| [Consumer projection](consumer-integration.md) | Proposed allocation-scoped consumer view |
 
 ## Design details
 
 ### Telemetry ownership boundary
 
-The inventory rollout uses two complementary, independently qualified feeds.
-This ownership decision does not establish that either customer-facing feed is
-deployed or that its authorization has been verified.
+- **Fleet** owns read-only collection, physical-to-Device binding,
+  inventory-owner attribution, stable sensor identity, and the two published
+  families. The [architecture](architecture.md) describes how.
+- **Resource metadata** is a separate, optional feed: Fleet-owned policies that
+  `resource-metrics` evaluates against Device objects. It supplies display
+  labels, not readings, and neither feed depends on the other. See
+  [resource metadata](resource-metadata.md).
+- **Platform Telemetry** owns ingestion, storage, and customer query and export
+  authorization. A Project label names the owner; it never grants access.
 
-- **Fleet sensor publication:** Fleet owns read-only collection and qualification,
-  physical-to-Device binding, inventory-owner attribution, source freshness, safe
-  labels, and the approved fan and temperature samples. The
-  [qualified exporter](trusted-assignment.md) trusts static control-plane targets,
-  owner labels, and sensor maps without inventory polling or assignment expiry.
-  Stale ownership and target removal are control-plane responsibilities; the
-  registration/removal controller is subsequent work, not implemented here.
-  The standalone publisher library retains its separate direct-inventory contract. Inventory ownership applies regardless of allocation or
-  custody; Metal consumer publication has a separate activation/release contract.
-- **Control-plane resource metadata:** The optional
-  [metadata policy bundle](resource-metadata.md) contains Fleet-owned `ResourceMetricsPolicy`
-  definitions; `milo-os/resource-metrics` evaluates them against resource objects.
-  This feed describes supported identity and resource-state facts, not sensor
-  readings. Empty Device status does not establish proposed lifecycle conditions.
-  Do not add sensor samples to Kubernetes status or extend resource-metrics into
-  an external Prometheus query engine.
-- **Shared telemetry:** Existing infrastructure owns ingestion, storage,
-  federation, and customer query/export authorization. Resource metadata is not
-  an authorization source for the sensor publisher, and neither feed grants
-  access merely by attaching a Project label.
-
-The metadata feed is not a synchronous prerequisite for sensor delivery. A metrics join is not needed to authorize trusted assignments. Qualify actual emitted
-identity attributes and downstream label transforms; do not assume automatic
-Project UID attachment from design documentation. Independently prove inventory
-read authorization for each integration rather than relying on reader-role
-aggregation alone.
-
-The initial sensor rollout retains existing name-based customer query grants.
-UID-pinned query grants, Project-recreation isolation, and a broad IAM redesign
-are explicitly deferred. This does not relax the publisher's least-privilege
-identity, certificate, or cross-Project isolation requirements. Finish and prove
-the sensor path first; metadata policies can be validated and deployed separately.
-
-### Architecture and data flow
-
-The diagrams and allocation-based recording-rule flow below describe the broader
-Metal consumer proposal, not the initial inventory-owner runtime. For that
-runtime, the [Device publisher](device-owner-publisher.md) is the authoritative
-safe sensor projection; resource metadata is a separate feed under the ownership
-boundary above, not a new join dependency.
-
-Fleet uses the open-source `idrac_exporter` and contributes the changes it
-needs [upstream](#upstream-work). Each metric family has one writer: the
-exporter for BMC data, Fleet for the allocation info series, and the recording
-rule for tenant series. Time series live only in the platform metrics store,
-never in resource status. Labels never carry serial numbers or MAC addresses.
-The BMC address appears only in the exporter's instance label,
-which tenants never see.
-
-The first diagram shows the systems involved, grouped by owner and trust
-boundary. The second shows how data flows through them.
-
-![Systems involved in BMC hardware telemetry, grouped by owner and trust boundary, marked as existing, new, or later](diagrams/components.svg)
-
-![BMC hardware telemetry from server BMCs to the operator view and the tenant view](diagrams/architecture.svg)
-
-1. **Source.** Each BMC exposes health and power data over Redfish (HTTPS). BMCs
-   are reachable only on the site's out-of-band network.
-2. **Access.** The per-site BMC gateway holds a VPN tunnel into that network,
-   where Fleet's Redfish discovery already runs. The exporter runs in the
-   gateway and reuses the tunnel, so no new network path is opened.
-3. **Collector.** The exporter reads one BMC per scrape, live, when the scraper
-   asks. A scrape takes several seconds per BMC, so intervals are minutes.
-4. **Targets.** The renderer turns Fleet inventory into the exporter's
-   configuration and the scraper's labeled target list. See
-   [target and credential lifecycle](#target-and-credential-lifecycle).
-5. **Operator view.** The scraper, in the site's cell cluster, attaches
-   physical identity (device and site) and remote-writes to the platform
-   metrics store.
-6. **Tenant view.** The recording rule joins hardware series to the allocation
-   info series and adds the tenant's project label. An allowlist federation
-   copies only those series into the platform's tenant-facing metrics store.
-   Tenants reach it through the query API, which enforces project scoping.
-
-#### What Fleet adds
-
-| Piece | Owner |
-| --- | --- |
-| Renderer and scraper target list | Fleet |
-| Telemetry account provisioning, as a custody operation | Fleet |
-| Network policy for the exporter and target list | Fleet, with the site deployment |
-| Allocation info publisher | Fleet |
-| Recording rule, federation allowlist, tenant label allowlist | Platform configuration |
-| Tenant store, query API, export policy | Existing platform, unchanged |
-
-### Target and credential lifecycle
-
-Fleet inventory is the source of truth. A BMC becomes a target when its device
-has a BMC address and an active telemetry account.
-
-**Snapshot.** The renderer builds one snapshot from inventory and validates it.
-From that snapshot it writes the exporter's configuration, replacing the file
-atomically (write, then rename), and serves the scraper's target list with
-device labels. Because targets, credentials, and identity come from one
-snapshot, a series is labeled by device from its first scrape and needs no
-address join. The exporter must be set to reload on file change, which is off
-by default.
-
-| Event | Behavior |
-| --- | --- |
-| Add | The device gains an address and an active telemetry account. The next snapshot includes it, and it is scraped within about a minute. |
-| Rotate | Order-safe. Fleet creates the new account and verifies that it can log in. Only then does the renderer publish it. Fleet deletes the old account after a scrape succeeds with the new one, so a live scrape is never locked out. |
-| Remove | The device leaves the scraper's list at once. The exporter keeps the entry, and its credential in memory, until it restarts ([upstream item 1](#upstream-work)). The renderer restarts the exporter when removed devices' credentials are still held, at most once a day. Scrapes interrupted by a restart read as unknown. |
-
-**Session limits.** BMCs allow few concurrent sessions, and discovery uses them
-too. The exporter's concurrency is set explicitly to fit each BMC's session
-budget after discovery's share. Rotation stays disabled until
-[upstream item 4](#upstream-work) lands.
-
-### Telemetry account operation
-
-Reading telemetry is not a custody operation; only account changes are.
-
-Each BMC gets a dedicated read-only account. It cannot change power state or
-settings, and telemetry never reads data with the operations credential. Fleet
-creates the account through the BMC's account service, using the operations
-credential. Creating, rotating, and deleting it are writes to the BMC, so they
-are a new custody operation kind, `DeviceTelemetryAccount` (name provisional),
-following the [device operations](../device-operations/README.md#operations)
-model:
-
-| Kind | Creator | Authority | Required holder | Inputs |
-| --- | --- | --- | --- | --- |
-| `DeviceTelemetryAccount` | Fleet telemetry controller | `serviceRequest` | `None`, which becomes `Service` while it runs | Action (create, rotate, or delete), account name, sealed password reference and digest, expected system UUID |
-
-**Password.** Fleet generates it and stores it in the renderer's Secret, the
-one durable copy for the account's lifetime. The telemetry controller passes it
-to the operation through the sealed-store path that device operations defines
-for bootstrap payloads, as an opaque reference plus a digest. This proposal
-extends that path to the telemetry controller. The site deletes its copy when
-the operation ends, and the password never appears in the operation object.
-
-**When it runs.** Only from holder `None`: never on an allocated device or
-during release, so it needs no authority over a tenant's machine. A device
-returned to `None` by release cleaning qualifies. Scheduled rotation of an
-allocated device waits until it is idle again.
-
-**Hold.** While the `Service` hold lasts, the allocator is refused with
-`HolderMismatch` and retries. The operation is short, and that brief
-unavailability is accepted. The hold ends on any terminal result except
-`OutcomeUnknown`, which places a recovery hold. A later successful telemetry
-account operation, or a recovery operation that retries it, settles the hold.
-The controller runs at most one telemetry account operation per device per day,
-so a device cannot be starved of allocation.
-
-If custody refuses the request, the controller gets the shared reason
-(`CustodyUnverified`, `RecoveryHold`, `OperationInProgress`, or
-`HolderMismatch` for an allocated device) and retries later with back-off.
-
-**Compromised credential.** The response needs no BMC write. The renderer drops
-the device from the target list and the configuration immediately. Fleet
-deletes or rotates the account when the device is next idle, or through the
-existing operator recovery path.
-
-**Changes to device operations.** This proposal adds one kind, so that
-proposal's count of operation kinds changes from five to six when this lands.
-It extends the `Service` hold, which that proposal calls a staff hold, to a
-Fleet controller under the same admission rules, and adds a row for this kind
-to its recovery table.
-
-### Tenant attribution
-
-This section describes the Metal Machine consumer product. Fleet Device metrics
-always belong to the current inventory-owning Project, including while allocated;
-see the separate [Device contract](device-owner-integration.md). Its visibility
-is `inventory_owner`, and allocation activation/release gates do not apply to it.
-
-Fleet resolves a tenant from this chain of identities: Device (the physical
-asset), MachineCapacity (provider supply), MachineAllocation (the allocation),
-and the customer Machine in the tenant's project. The allocation info series
-maps a device to the tenant that the Machine's typed project reference names.
-It is a view of allocation records, not a second source of truth. Only Project
-tenants get series in this proposal.
-
-**Activation time.** This proposal adds a write-once activation time to the
-allocation record. Machine-lifecycle gives allocation records one writer, the
-coordinator, and public Machine status another, the projector. The coordinator
-alone writes the activation time when it hands the machine to the customer:
-for allocate and install, when the first initial installation succeeds and
-passes the activation gate; for allocate only, when it has verified network
-and power handoff for the prepared machine. It uses its own evidence, not
-projected Ready status, so a later reinstall or Ready drop never changes it.
-
-**When the info series exists.** The allocation publisher publishes it while
-the allocation has an activation time, the device's custody holder is that
-allocation, and the Machine's `Releasing` condition is not true. Other Machine
-conditions do not affect it.
-
-**Guard window.** The info series carries the activation time as its value.
-The recording rule starts tenant series one full scrape interval after that
-time and drops samples inside the window.
-
-**Fail closed.** If the info series is missing or stale, or two exist for one
-device, the join produces no tenant series. Unknown or conflicting ownership is
-never a default tenant.
-
-**Latency.** Series appear roughly two scrape intervals plus a minute after
-activation, about five minutes at a two-minute interval. When release begins,
-the info series is withdrawn within about a minute, or at worst after the
-metrics store's staleness window. Samples taken early in release can still be
-attributed to the outgoing tenant. That is acceptable: it is their own data,
-and the next tenant needs cleaning and a new activation first. The operator
-view is not delayed.
-
-### Power data
-
-These are assumptions the [coverage check](#coverage-check) confirms for each
-vendor and firmware family:
-
-- A chassis power reading can be absent or stale on some firmware.
-- PSU input readings are coarse, because the sensors have low resolution.
-- In-band readings are more accurate but are not available remotely.
-
-So Fleet does not rely on a single chassis reading. The primary remote signal
-is the sum of PSU input power, averaged over time. PDU readings, added later
-through a standard SNMP exporter with the PDU's REST API as a fallback, give an
-independent cross-check. When the BMC and PDU disagree, both are shown. Remote
-IPMI is not assumed to be available.
-
-#### Coverage check
-
-Before Fleet enables a BMC vendor or firmware family, operators confirm what
-the exporter covers on it and record the metric families supported. A family
-that is not recorded is not enabled.
-
-### Failure behavior
-
-Target behavior, which the exporter does not yet meet:
-
-| Condition | Result |
-| --- | --- |
-| BMC unreachable | The scrape fails and the device's series go stale. |
-| Field missing from a BMC response | The series is absent, not zero. |
-| Exporter or tunnel down | Targets at the site stop, series go stale, and an operator alert fires. |
-
-**Today's exporter.** Missing fields read as 0. Power output can fall back to a
-cached last value. A failure in one section of a BMC response still returns a
-successful scrape and only increments an error counter. Each of these would be
-a false value for a tenant. Unknown is never read as ready or healthy.
+Sensor readings never go into Kubernetes status. Allocation and custody do not
+change which Project receives a Device's readings.
 
 ### Security
 
-- **Secrets.** Credentials exist only in Secrets and in the exporter's
-  configuration, which is on memory-backed storage in the gateway, readable
-  only by the exporter, and never on durable storage. They never appear in
-  labels, records, metrics, logs, or Git.
-- **Tenant labels.** The tenant label allowlist passes only the project, the
-  device name described in [what tenants get](#what-tenants-get), and metric
-  labels such as sensor name. Only joined, allowlisted series reach the tenant
-  store, and tenants cannot read the operator store.
-- **Exporter surface.** A network policy admits only the scraper to the
-  exporter and to the target list, which carries BMC addresses. Management
-  endpoints are not admitted, and no default or fallback BMC is configured.
-- **TLS verification is skipped in phases 1 and 2.** This is an accepted risk.
-  Until [fleet#234][pin-issue] lands, a host that answers at a BMC's address
-  would receive the telemetry credential. Because the
-  [telemetry account](#telemetry-account-operation) is read-only, the damage is
-  limited to read access to that BMC's telemetry. The recorded key pin does
-  not gate scraping until it is enforced.
+- **Credentials.** BMC credentials exist only in protected Secrets and the
+  exporter's configuration. They never appear in labels, records, metrics,
+  logs, Git, or the Collector's configuration.
+- **BMC trust.** Every target requires a pinned key. The exporter checks the
+  pin before it sends credentials, and there is no option to skip verification.
+  [fleet#234][pin-issue] remains open to contribute the pin to the upstream
+  exporter. See [BMC trust](exporter.md#bmc-trust).
+- **Refused credentials.** A 401 or 403 from a BMC is recorded durably and
+  blocks all further requests to that server, across restarts, until an
+  operator acts. See [admission](exporter.md#admission-and-durable-blocks).
+- **Callers.** The Collector and the Fleet manager reach the exporter only over
+  mutual TLS with distinct client identities. Raw diagnostics stay on the
+  operator network.
 
-### Upstream work
+### Known gaps
 
-Fleet will contribute these changes to the exporter rather than fork it:
+- **Two writers.** The Collector's rename path and the
+  [publisher](publisher.md) both emit
+  `datum_fleet_device_hardware_{fan_speed_rpm,temperature_celsius}`. The design
+  wants one writer, and which stays is undecided.
+- **Polling reconciler.** The manager's telemetry reconciler requeues on a timer
+  and lists inventory each pass. It does not watch Devices, Secrets, or state
+  records, which departs from the project's controller-runtime direction.
+- **Deployment template.** The packaged template does not yet carry what the
+  current exporter needs. See the
+  [template README](../../../config/hardware-telemetry/README.md).
 
-1. Drop hosts removed from the configuration on reload.
-2. Report missing fields as absent rather than 0, and remove the stale-value
-   fallback for power.
-3. Report configuration reload success or failure as a metric, so a rejected
-   reload alerts instead of silently keeping the old configuration.
-4. Back off after failed authentication. Today it falls back to basic
-   authentication and retries on every scrape, which can lock out an account.
-5. Add a per-host public-key pin. A pin change must reset the BMC session.
-6. Allow optional per-host labels in the discovery output.
+### Failure behavior
 
-### Implementation phases
+| Condition | Result |
+| --- | --- |
+| BMC unreachable or a required read fails | No readings for that scrape; collection failure is reported to operators. |
+| Field missing from a BMC response | The series is absent, not zero. |
+| BMC refuses the credential | The server is blocked until an operator acts. |
+| Inventory read fails | The manager keeps the current configuration and retries on its next pass. A failed read is never an empty inventory. |
+| Exporter or Collector down | Series go stale for the site. |
 
-1. **Operator-only scraping.** Renderer, target list, telemetry accounts, and
-   exporter at one site. Series appear in the operator view only.
-2. **Tenant view.** Allocation info publisher, recording rule, label
-   allowlist, and federation. Requires upstream item 2.
-3. **Cross-check and pin enforcement.** PDU collection as an independent power
-   signal, and enforcement of the key pin once upstream item 5 lands.
+### Proposed: allocation-scoped consumer view
 
-Each phase is accepted only with verification.
+This section is a proposal. Nothing in it is deployed.
 
-### Open questions
-
-- Do metrics from a site's cell cluster reach the platform store through an
-  existing path, or do off-cluster sources need authenticated ingest? The
-  platform lacks the latter today.
-- Which metrics belong in the tenant allowlist, and which is the tenant-facing
-  power signal?
-- Can sites reach their PDUs for collection?
-- What retention should the tenant store use?
-- Should Namespace tenants get series, and how are they attributed?
-- How should metric family names and identity labels align with Fleet's
-  telemetry naming once it is defined? The exporter's metric prefix is
-  configurable.
+A Metal consumer that holds a server could also see that server's readings,
+under its own identity, only while it holds the server. That view would join
+hardware series to the active allocation, start after handover, stop when
+release begins, and publish nothing when ownership is unknown. It needs an
+authoritative activation time on the allocation record and a fenced reader,
+neither of which exists. A pure projection library and its contract are in the
+[consumer projection](consumer-integration.md) document; nothing calls it yet.
+The inventory-owner view above does not depend on it.
 
 ## Production readiness review questionnaire
 
 ### How do operators enable or disable the feature?
 
-Enable collection per site, and per hardware family once it passes the
-[coverage check](#coverage-check). Tenant visibility is enabled separately, in
-phase 2. To disable it, stop publishing allocation info; tenant series then
-stop because the join fails closed. To stop collection for one server, remove
-it from the target list (see Remove in the
-[lifecycle table](#target-and-credential-lifecycle)).
+Enable it per site by starting the Fleet manager with a hardware telemetry
+configuration and running the exporter and Collector with the outputs it
+writes. Disable it by removing that configuration and applying the baseline
+without generated targets.
 
 ### Does enabling the feature change any default behavior?
 
-No allocation or inventory behavior changes, apart from the short
-[allocator hold](#telemetry-account-operation) while a telemetry account
-changes.
+No. Allocation, custody, and inventory behavior are unchanged.
 
 ### What must operators monitor?
 
-Scrape failures and the exporter's error counter, collection loss per site,
-failed configuration reloads, authentication failures per server, servers with
-conflicting or missing allocation info, and telemetry account operations in
-recovery.
+Discovery failures, collection success and coverage per target, blocked
+servers in the exporter's admission store, Collector export failures, and stale
+readings.
 
 ### What does the feature depend on?
 
-Fleet inventory and allocation records, the
-[related proposals](#relationship-to-other-proposals), the platform's
-metrics store, query API, and export policy, and the upstream exporter.
+Fleet inventory, read-only BMC credentials and pins, the shared exporter and
+Collector, and Platform Telemetry's ingestion, query, and export paths.
 
 ### Does the feature add API types or calls?
 
-No new public API types. The additions are the
-[custody operation kind](#telemetry-account-operation) and the
-[activation time](#tenant-attribution) on the allocation record. Each server is
-read once per scrape interval.
+No API types. On each pass the manager lists Devices in its configured scope and
+reads and writes Secrets and ConfigMaps in one telemetry namespace.
 
 ## Implementation history
 
-- 2026-11-27: Proposed.
+- 2026-11-27: Proposed, with the upstream exporter selected.
+- 2026-11-29: Gated exporter collection.
+- 2026-12-01: Inventory-owner attribution in a shared Collector.
+- 2026-12-02: Durable BMC admission.
+- 2026-12-10: Documentation corrected to match the code: the reconciler polls,
+  and the publisher still exists beside the Collector path.
 
 ## Drawbacks
 
-- It depends on an upstream exporter that Fleet does not control. The
-  [changes it needs](#upstream-work) wait on upstream review.
-- Fleet must create, rotate, and delete an account on every BMC.
-- It [changes the device operations proposal](#telemetry-account-operation).
+- Fleet carries a local overlay on an exporter it does not control.
+- A configuration change restarts the shared exporter and interrupts every
+  target at the site.
+- Queries and exports are scoped by Project name, so a reused Project name can
+  read an earlier Project's history.
 
 ## Alternatives
 
@@ -508,7 +227,6 @@ read once per scrape interval.
 | Telegraf Redfish input | Covers only power and thermal, with a heavy dependency tree. |
 | `ipmi_exporter` | Needs remote IPMI, which is not assumed reachable. |
 | `redfish_exporter` | Unmaintained. |
-| Embed an exporter as a library | The chosen exporter is not importable, and it is not needed. |
-| Use the exporter's own discovery output | It has no device labels today, so series would be joined by address. Revisit if upstream item 6 lands. |
+| A separate publisher that re-exposes stored samples | It exists as an optional service, but writes the same families as the Collector, so only one may run. Which path stays is undecided. |
 
 [pin-issue]: https://github.com/datum-cloud/fleet/issues/234

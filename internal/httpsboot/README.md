@@ -2,11 +2,11 @@
 
 [HTTPS install contract](../../docs/development/https-install-contract.md)
 
-Status: implemented, unwired. Nothing opens a window until the site worker
-slice lands.
+Status: implemented and wired. The site workers open and close windows through
+the evidence listener, and `fleet-boot-https` serves them.
 
 The endpoint serves the HTTPS boot diagnostic, and when it holds an
-installer, install windows. The site worker opens a window for one operation. The
+installer or a burn-in image, windows. The site worker opens a window for one operation. The
 endpoint then serves one server, at the source address that fetched the
 window's secret-bearing loader URL, its install script,
 the installer and a config. It takes back the installer's status
@@ -22,6 +22,15 @@ the endpoint behaves around them.
 | `-installer-digest` | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion: `sha256:` and the SHA-256 of `SHA256SUMS`. The endpoint derives the digest from the file and refuses to start when this names another |
 | `-previous-dir` | `FLEET_BOOT_PREVIOUS_DIR` | `/boot/previous` | Holds the loaders, installers and burn-in images of earlier builds, each under the digest a window names it by: `loader/<hex>/ipxe.efi`, `installer/<hex>/` and `burnin/<hex>/` |
 | `-max-windows` | `FLEET_BOOT_MAX_WINDOWS` | 4 | Windows open at once, 1 to 64 |
+| `-burnin-dir` | `FLEET_BOOT_BURNIN_DIR` | `/boot/burnin` | Holds the burn-in image's `vmlinuz`, `burnin.cpio.gz` and `SHA256SUMS`. Burn-in windows are refused when the default is absent or the flag is empty |
+| `-burnin-digest` | `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion for the burn-in `SHA256SUMS`, as for `-installer-digest` |
+| `-windows-namespace` | `FLEET_BOOT_WINDOWS_NAMESPACE` | `fleet-boot-windows` | The namespace that holds the windows and their Secrets and nothing else |
+| `-fresh-reads-per-second`, `-fresh-reads-burst` | `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | 10, 20 | Budget of API reads a refusal to a window's own server may rest on: a request that names the window's boot secret or capability, or comes from its pinned address |
+| `-probe-reads-per-second`, `-probe-reads-burst` | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | 2, 4 | Budget of API reads for every other request to the boot port |
+| `-worker-reads-per-second`, `-worker-reads-burst` | `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | 10, 20 | Budget of API reads for requests that carry the evidence bearer token |
+| `-api-timeout` | `FLEET_BOOT_API_TIMEOUT` | 3s | How long one request to the API server may take before the endpoint answers 503 |
+| `-shutdown-delay` | `FLEET_BOOT_SHUTDOWN_DELAY` | 75s | How long a stopping endpoint, already unready, keeps serving so that whatever still routes to it is answered |
+| `-shutdown-timeout` | `FLEET_BOOT_SHUTDOWN_TIMEOUT` | 120s | How long requests in flight get to finish after that. The Pod's termination grace period must cover both |
 | `-image-buckets` | `FLEET_BOOT_IMAGE_BUCKETS` | empty | Cloud Storage buckets the endpoint reads private OS images from. A window whose image is `gs://` in another bucket is refused. See [private OS images](../../docs/development/https-install-contract.md#private-os-images) |
 
 Each variable is its flag's default: empty or unset changes nothing, and a
@@ -72,8 +81,9 @@ covers it.
 ## Windows
 
 A window is live from its open until it is closed or its report expiry
-passes. A live window holds a slot, its source address and its Device: a
-second window for either answers 409.
+passes. A live window holds a slot and its Device or MAC addresses: a
+second window for the same Device or one of the same MACs answers 409, as
+does a window when every slot is taken.
 
 The endpoint refuses (400) a window whose fetch has already ended, whose
 report ends before its fetch, whose fetch ends more than 22 minutes from now

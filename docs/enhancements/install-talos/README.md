@@ -16,13 +16,21 @@ stage: alpha
 
 ## Summary
 
-A staff `DeviceInstallation` can now put Talos Linux on a server. Before
-this change, the installer refused a Talos image at three points: it wants
-one ext4 root, it seeds cloud-init and a systemd report unit on that root,
-and only the Debian unit can send the first-boot report that makes an
-install `Succeeded`.
+A staff `DeviceInstallation` can put Talos Linux on a server. The installer
+handles a Talos image differently from a Debian one at three points: Talos has
+no single ext4 root, it takes no cloud-init seed and no systemd report unit,
+and its first-boot report comes from a Talos system extension instead of the
+Debian unit.
 
 Operators need this to join their own servers to Talos clusters.
+
+**Status.** Implemented: the installer's Talos layout handling, the seed on the
+ESP, the first-boot report extension, and private image serving, which keeps
+the image behind the install window (see the [HTTPS install
+contract](../../development/https-install-contract.md#private-os-images)). An
+install on a lab server booted Talos in UEFI mode and joined Omni. Not
+implemented: a CI job that builds the extension image, and any automation of
+the Omni record after a reinstall.
 
 ## What changes
 
@@ -42,8 +50,7 @@ posts, so the worker verifies it the same way.
 
 ## The first-boot report on Talos
 
-`cmd/fleet-talos-report`, packaged by `build/talos-extension.Dockerfile`
-as the extension service `fleet-first-boot-report`:
+The extension service `fleet-first-boot-report`:
 
 1. Finds every partition named `EFI` in its disk's GPT, and mounts each in
    turn, using the first that holds `fleet/report.json`. It reads the name
@@ -68,8 +75,7 @@ as the extension service `fleet-first-boot-report`:
    config, so the next boot tries again.
 
 Talos starts extension services in maintenance mode, before any machine
-config is applied (`extension_service.go` and the v1alpha1 sequencer at
-Talos v1.14.6). So the report goes out while the node waits for Omni, well
+config is applied. So the report goes out while the node waits for Omni, well
 inside the install's 60-minute deadline. A Talos `ExistingVolumeConfig` is
 not used: it needs a machine config and mounts only after one is applied.
 
@@ -79,7 +85,7 @@ keeps containerd's default masks, which hide `/sys/firmware`, and the
 report would then claim BIOS and fail verification. Talos v1.14.6's own
 spec parser reads the file with that list empty rather than unset, and
 validates it. Talos grants extension containers every capability and all
-devices. That is read from `extension.go` and has not run on a node yet.
+devices.
 
 ## Building the image
 
@@ -101,9 +107,11 @@ that sends `Content-Length`, and name it with its digest in the
 
 ## Hazards
 
-- **The image holds an Omni join token.** Anyone who can fetch the image
-  can join a machine to Omni. Serve it only to the boot network, or give
-  Fleet installs their own join token that can be revoked alone.
+- **The image holds an Omni join token.** Anyone who can fetch the image can
+  join a machine to Omni. Keep it in a private bucket and name it with a
+  `gs://` reference: the boot endpoint serves it only to the server holding the
+  install window, and only while that install runs. A join token of its own
+  that can be revoked alone is still the safer choice.
 - **UEFI only.** On its first boot Talos removes the partitions of the
   boot path it did not use. Booted through GRUB, it deletes the EFI
   partition and the report config with it. Fleet's HTTPS install already
@@ -126,15 +134,12 @@ that sends `Content-Length`, and name it with its digest in the
 
 ## What has run
 
-| Check | Result |
-| --- | --- |
-| `readLayout` on Image Factory `metal-amd64.raw`, Talos v1.14.6, schematic `376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba` | ESP partition 1, BOOT partition 3, read as Talos |
-| Installer unit tests: layout, seed on the ESP, bootstrap refusal, missing loader, disarm | Pass, with `-race` |
-| Reporter unit tests: one report, retries, the 30-minute limit, no ESP, an ESP that appears late or never mounts, two ESPs, an ESP named only in the GPT on 512 and 4096 byte sectors, a GPT that fails its CRC, no config, a config that does not decode | Pass, with `-race` |
-| Extension image build | Built by hand with Docker; holds `manifest.yaml`, the service spec and the static binary where Talos reads them. No CI job builds it yet |
-| An install on a lab server | The installer wrote the image, and Talos v1.14.6 booted in UEFI mode and joined Omni |
-| The extension on a Talos node, the same install | Talos started it, and it never found the ESP: sysfs listed the ESP with no `PARTNAME`, so no report was sent and the install missed its deadline. Fixed by reading the GPT |
-| A reinstall of the lab server with the GPT fix | `Succeeded` in 13 minutes. The report named UEFI, its system UUID, the target disk's serial and the image digest. Omni did not reconnect the machine until its link was deleted; see the hazards |
+The installer and reporter are covered by unit tests: the layout read, the
+seed on the ESP, the bootstrap refusal, a missing loader, the disarm, one
+report, retries, the 30-minute limit, an ESP that appears late or never
+mounts, a GPT that fails its checksum, and a config that does not decode. An
+install on a lab server wrote the image, booted Talos in UEFI mode, and
+reached `Succeeded` from the report. The extension image is built by hand.
 
 ## Test plan
 
@@ -149,7 +154,6 @@ that sends `Content-Length`, and name it with its digest in the
 
 ## Open questions
 
-- Where the image is served from, given the join token.
 - Who clears a reinstalled machine's record in Omni, and whether Fleet
   should refuse to reinstall a server Omni still holds.
 - Whether the `fleet-first-boot-report` extension image is published from

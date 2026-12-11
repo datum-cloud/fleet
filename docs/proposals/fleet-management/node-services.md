@@ -7,6 +7,9 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Node services
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see the [implementation roadmap](../../development/roadmap.md); node services are not implemented.
+
 Part of the [Fleet infrastructure management service](README.md). A node
 service is a platform service that runs once per managed node slot, such as
 the Private DNS resolvers, and follows that node through drain, reboot,
@@ -75,6 +78,7 @@ drain order, and replacement from outside Fleet.
 ### Node service resource
 
 ```yaml
+# PROPOSED KIND: there is no NodeService CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: NodeService
 metadata:
@@ -167,6 +171,7 @@ example two Galactic frontends that select one producer per node and slot.
 The node service controller reports each instance on its NodeClaim:
 
 ```yaml
+# PROPOSED KIND: there is no NodeClaim CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: NodeClaim
 metadata:

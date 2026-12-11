@@ -26,7 +26,7 @@ writes a Device's `spec`.
 | Surface | Writer | Content |
 | --- | --- | --- |
 | `Device.spec` | The inventory source (an operator or an importer) | Expected facts: identity, components, `bmc.endpoint`. |
-| `Device.status` | BMC discovery only, through the status subresource | What the BMC reported, and how it compares with spec. |
+| `Device.status` | BMC discovery, through the status subresource. In simulated sites, synthetic fixture discovery writes it the same way for Devices that have no BMC. | What the BMC reported, and how it compares with spec. |
 
 Observed values in status are evidence. `spec.identity` stays the
 authoritative, immutable record. A mismatch is reported as a condition and is
@@ -349,9 +349,10 @@ links no Storage collection has no `storage` at all, which means unknown, not a
 verified empty list. A capacity that is not a positive integer is omitted,
 which means unknown. The serial number is an identity claim to
 match, not proof, and `encryptionStatus` cannot tell always-on encryption from
-encryption a customer enabled. Nothing allocates on drives yet; the [cleaning
-proposal](https://github.com/datum-cloud/fleet/pull/183) uses them for the
-drive manifest.
+encryption a customer enabled. The allocator pins every drive in the
+allocation's drive manifest, an installation may target only drives named in it,
+and a release wipe plans one step per drive from it; see [drives and the wipe
+plan](../development/device-custody.md#drives-and-the-wipe-plan).
 
 ### Conditions
 
@@ -436,10 +437,11 @@ A separate condition, rather than a reason on `Discovered` or an event, keeps
 status after events expire. It is per Device, so the per-System field carries
 the signal. It changes only when a new inventory is recorded.
 
-Nothing reads these fields yet. Planned Device power operations will refuse
-an action with `ResetTypeNotOffered` when `resetTypesObserved` is true and
-`resetTypes` lacks it. When `resetTypesObserved` is omitted they will admit
-it, and the worker's live BMC check decides.
+Device power operations read these fields. Admission refuses an action with
+`ResetTypeNotOffered` when `resetTypesObserved` is true and `resetTypes` lacks
+it. When `resetTypesObserved` is omitted it admits the action, and the power
+worker's live BMC check decides. See [Device power
+operations](../development/device-custody.md#device-power-operations).
 
 Collections follow `Members@odata.nextLink` for up to 8 pages. Every member
 must sit under its collection. Documents are decoded leniently: only the

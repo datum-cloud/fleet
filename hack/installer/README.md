@@ -1,15 +1,18 @@
 # HTTPS OS installer
 
 The installer is what a server runs after it HTTPS-boots for a staff
-`DeviceInstallation`. It writes one pinned Debian 12 image to the one NVMe
-disk the install names, and the install succeeds only when that Debian
-reports its first boot. The contract it implements is
+`DeviceInstallation`. It writes one pinned raw OS image to the one NVMe
+disk the install names, and the install succeeds only when the installed OS
+reports its first boot. The image is a Debian 12 cloud image, a Talos image,
+or another raw image the installation pins by digest. It is fetched from a
+public `https://` mirror or, for a private `gs://` image, from the boot
+endpoint. The contract it implements is
 [docs/development/https-install-contract.md](../../docs/development/https-install-contract.md).
 
-## The pinned OS
+## The pinned Debian image
 
 [`build/installer/debian-image.pin`](../../build/installer/debian-image.pin)
-records the image an install names in its `os` download:
+records the Debian image an install names in its `os` download:
 
 | Field | Value |
 |---|---|
@@ -49,7 +52,7 @@ The installer digest a window and the endpoint name is
 `sha256:<sha256 of SHA256SUMS>`. A published image also carries the
 installers of the builds before it, each in the same three files under
 `/boot/previous/installer/<hex of that digest>/`; see
-[the boot files of earlier builds](../../docs/operations/https-install.md#the-boot-files-of-earlier-builds). Every file in the archive carries a fixed
+[the boot files of earlier builds](../../docs/operations/boot-endpoint.md#the-boot-files-of-earlier-builds). Every file in the archive carries a fixed
 time and the packages come from a fixed Debian snapshot, so a rebuild gives
 the same `SHA256SUMS`.
 
@@ -89,8 +92,11 @@ In order, and before anything is written:
    `minBytes`.
 6. Refuse unless the server has the image's size plus 512 MiB of available
    memory and the image fits the disk. Download the image into a tmpfs
-   sized for it, from the public mirror with the system CA bundle and no
-   transfer compression, and refuse unless its sha256 equals the digest.
+   sized for it, and refuse unless its sha256 equals the digest. A public
+   image comes from its mirror with the system CA bundle and no transfer
+   compression. A private image comes from the boot endpoint's window image
+   route, with a client that trusts only the boot root, and the config is
+   refused unless its image URL is on the config's endpoint and capability.
    An image host that is a name is refused with `image-dns-no-resolver`
    before any request when `/etc/resolv.conf` lists no nameserver. A
    transient failure of the first request, including a mirror that sends
@@ -183,6 +189,39 @@ one confirmed. Disarming fails closed: the server is reinstalled, and the
 endpoint never records a success it was not told about. No report can be
 accepted for that disk while the installer runs, since the token is only
 on that disk and the server is running the installer.
+
+## Failure codes
+
+Every refusal posts one code, `[a-z-]{1,32}`, with `failed`. The image
+download codes are in [installer failure
+codes](../../docs/operations/https-install.md#installer-failure-codes). The
+disk, seed and boot-entry codes:
+
+| Code | When | Before the write |
+|---|---|---|
+| `status-unreachable` | The endpoint did not take `started` | yes |
+| `trust-root-mismatch` | The config's `trustPEM` is not the baked boot root | yes |
+| `system-uuid-unreadable`, `system-uuid-mismatch` | DMI `product_uuid` cannot be read, or is not the admitted system UUID | yes |
+| `not-uefi`, `efi-vars-unavailable` | The server did not boot in UEFI mode, or `efibootmgr` cannot read NVRAM | yes |
+| `disk-probe-failed` | The disks could not be listed | yes |
+| `target-disk-absent`, `target-disk-ambiguous` | No NVMe namespace, or more than one, carries the serial | yes |
+| `target-disk-read-only`, `target-disk-sector-size` | The namespace is read-only, or does not have 512-byte logical blocks | yes |
+| `target-disk-in-use` | Something is mounted, swapped or stacked on the disk | yes |
+| `target-disk-member` | The disk or a partition is a member of something larger, or shares a filesystem UUID with another device | yes |
+| `target-signature-ambiguous`, `target-signature-unreadable` | The disk's signatures contradict each other, or could not be read | yes |
+| `target-disk-too-small`, `target-disk-changed` | The disk is under `minBytes`, or changed between selection and open | yes |
+| `image-layout` | The staged image has no layout the installer can seed and boot | yes |
+| `fs-uuid-collision`, `part-uuid-collision` | Another disk carries the image's filesystem or partition identifier | yes |
+| `bootstrap-digest-mismatch`, `bootstrap-undecodable` | The config's bootstrap data does not match its digest, or does not decode | yes |
+| `write-failed`, `readback-mismatch`, `partition-table-failed` | The image write, its read-back digest, or the partition table re-read failed | no |
+| `target-changed-after-write` | Sysfs shows another disk before a later step | no |
+| `seed-failed`, `unmount-failed` | The NoCloud seed or report could not be written, or the root could not be unmounted | no |
+| `boot-entry-failed` | The UEFI boot entry could not be created, or does not read back as first in `BootOrder` and in `BootNext` | no |
+| `bootstrap-no-cloud-init`, `bootstrap-readback-mismatch` | The image takes no cloud-init user data, or the bootstrap data read back from disk differs | no |
+| `internal` | An error that is not a refusal | no |
+
+`written-unreachable` and `written-conflict` are never posted; they appear
+only on the console.
 
 ## The first-boot report
 

@@ -38,10 +38,10 @@ where facts came from on its own labels and annotations.
 | Aspect | State |
 | --- | --- |
 | CRDs and Go types | Implemented in `config/components/inventory` and `internal/api/inventory/v1alpha1`. |
-| Home | Milo. `config/milo` registers ten CRDs, ten ProtectedResources and five IAM roles (viewer, editor, manager, importer and discoverer). Management and synthetic-staging overlays install none of them. |
-| Staff portal | Nine-kind hardware directory (every inventory kind except PowerPanel) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
+| Home | Milo. `config/milo` and the synthetic Milo root `config/milo-synthetic` each register ten CRDs, ten ProtectedResources and five IAM roles (viewer, editor, manager, importer and discoverer). The management-plane overlay installs none of them. |
+| Staff portal | Hardware directory of nine of the ten kinds (every inventory kind except PowerPanel) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing. It creates five kinds (Facility, Rack, Device, Cable and planned-slot DeviceClaim) and edits portal-owned display names and reported placement, and writes nothing else. See [implementation scope](../development/staff-inventory-ui.md). |
 | Tests | Unit tests run API-server schema, list-type and CEL validation offline for the inventory kinds, including pruning of retired fields. IAM tests check ProtectedResource and role shape and that no metal role grants inventory access. Plugin tests cover browse/detail, partial placement, reconciliation, restricted, pagination and empty states. |
-| Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
+| Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. In simulated sites, synthetic fixture discovery writes Device status the same way. Nothing reconciles inventory spec: no controller accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
 | Hardware qualification | None. Spec holds operator-entered facts. Device status holds what a BMC reported, compared with spec; BMC discovery is not qualified on vendor hardware. |
 
 ## What registration does and does not do
@@ -56,11 +56,12 @@ registrar saw this hardware at this planned installation. It does not:
 
 Detection is manual too. The registrar records what the BMC (for example
 Redfish) and the rack showed them. MachineCapacity is unchanged by this
-package. Its `spec.deviceRef` already names a Device by name, and the
-allocator forms the asset key
-`<capacity namespace>/fleet.datumapis.com/Device/<name>`. Devices live in the
+package. Its `spec.deviceRef` names a Device by name. Devices live in the
 provider project next to its MachineCapacities, so a `deviceRef` in the same
-namespace resolves by name. Nothing checks that reference yet.
+namespace resolves by name. The registration webhook checks the reference when
+capacity is created or changed: the Device must exist, name the capacity's
+claim, be `Active` and be identified. See [capacity
+registration](../development/inventory-capacity-registration.md).
 
 ## Where the records live
 
@@ -132,7 +133,8 @@ is registered; the kinds are provider-internal, not a catalog offering.
 Staff see the records in the staff portal's Bare Metal plugin, under
 **Inventory**. The plugin reads through the portal's Milo proxy with the staff
 member's own token, so a staff member needs `fleet.datumapis.com-inventory-viewer`
-in the provider project. The plugin never writes.
+in the provider project. The plugin writes only through the forms the [staff UI
+scope](../development/staff-inventory-ui.md) lists.
 
 ## Writers and validation
 
@@ -150,7 +152,7 @@ in the provider project. The plugin never writes.
 | The system UUID is in lowercase canonical form | Device | One spelling per identity. |
 | `bmc.endpoint` is `https://IPv4:port`, with no credentials, path, query, or fragment | Device | Every inventory viewer can read it, so nothing secret can live in it. BMC discovery contacts only this form, so a hostname, an IPv6 address or a missing port is refused here rather than accepted and never discovered. A record stored before this rule keeps its endpoint through other edits; changing the endpoint must meet the rule. |
 | `lifecycle` is `Active` (default), `Decommissioning` or `Retired`; `Active` and `Decommissioning` move between each other, only `Decommissioning` moves to `Retired`, and `Retired` is terminal | Device | Retirement is deliberate and one-way. Only an Active Device can be registered as capacity. See [Device lifecycle](../development/inventory-capacity-registration.md#device-lifecycle). |
-| `status` is a separate subresource | All | Device status holds BMC discovery's observations and conditions; see [BMC discovery](bmc-discovery.md#status). Observed identity there is evidence; `spec.identity` stays authoritative. Every other kind's status declares no fields and has no writer. |
+| `status` is a separate subresource | All | Device status holds BMC discovery's observations and conditions (or, in simulated sites, synthetic fixture discovery's); see [BMC discovery](bmc-discovery.md#status). Observed identity there is evidence; `spec.identity` stays authoritative. Every other kind's status declares no fields and has no writer. |
 
 The CRDs cannot check that `claimRef` names an existing DeviceClaim, because
 CEL cannot read other objects. Until a registrar enforces it, the operator
@@ -205,14 +207,14 @@ allocation could reach the wrong machine. Three things enforce this today:
   `ErrUnidentifiedDevice` for a marked Device and `ErrDeviceIdentityMissing`
   for one with no identity at all. Any resolver of `deviceRef` must call it
   and treat a non-nil result as ineligible.
-
 - The capacity projector and the allocator, the readers of `deviceRef`, both
   call it. Capacity behind such a Device is never `Prepared`, so it is never
   offered or allocated.
+- The registration webhook refuses to register or enable capacity behind such a
+  Device.
 
-Admission cannot check the reference, because MachineCapacity is a separate
-API group and CEL cannot read other objects, so such capacity can still be
-created. It stays ineligible; do not create it.
+CRD validation cannot check the reference, because MachineCapacity is a separate
+API group and CEL cannot read other objects.
 
 A marked Device still binds to a DeviceClaim through `claimRef`. Do not bind it
 to a claim whose `expectedIdentity.serial` is set; that claim expects
@@ -484,66 +486,3 @@ and missing UI visibility is not permission to delete. Keep `prune: false` and
 `deletionPolicy: Orphan` on inventory sources. Never delete and recreate an
 occupied Device, rewrite its identity or `claimRef`, or release capacity to make
 a rollback appear clean.
-
-## Compatibility
-
-Earlier `v1alpha1` schemas required `spec.provenance` (method, recorder,
-recording time, optional reference and import source) on every kind, required
-each spec change to advance `provenance.recordedAt`, and accepted Device
-`identity.sourceIdentity`, component `sourceRef`, and
-`reportedPlacement.method`/`snapshotDigest`. These fields are gone. The served
-and stored version remains `v1alpha1`; this is an alpha breaking change.
-
-Records that still validate without the removed fields need no migration. Each
-schema is structural and does not preserve unknown fields, so the API server
-prunes the removed fields from stored objects when it reads them and drops them
-from requests; they leave storage on the next write.
-
-Two kinds of stored record no longer validate once pruned:
-
-- A Device whose only identity was `identity.sourceIdentity` is left with no
-  serial or system UUID. Because `identity` is immutable, delete it and create
-  a new Device with a serial or system UUID. Where
-  [Device deletion protection](../development/inventory-capacity-registration.md#device-deletion-protection)
-  is installed, retire it (`Decommissioning`, then `Retired`) before deleting
-  it, or leave it in place and create the new Device alongside it.
-- A Device whose `reportedPlacement` lacks `reason` or `reference` must gain
-  both the next time its report changes.
-
-Until then, such a record can still be read and deleted, and it accepts
-metadata or status updates that leave the invalid fields unchanged, through
-CRD validation ratcheting. Ratcheting is always on from Kubernetes 1.33, and
-Milo builds on 1.37. Any other spec change is rejected until the record is
-valid.
-A client that still sends them is not rejected unless it asks for strict field
-validation: by default the server drops the fields and returns an unknown-field
-warning, while strict validation (the `kubectl` default) returns an error.
-Remove the fields from GitOps sources and other writers.
-
-Retirement happened in two steps so that GitOps-applied records could drop the
-fields first: provenance became optional and stopped gating edits, then the
-fields were removed.
-
-### Rack face and depth semantics
-
-The mounted-face meaning above is a clarification of the existing `face`
-field, not a new field or value. Stored values stay `front` and `rear` and are
-not rewritten. The meaning changes nothing for half-depth equipment, which sits
-on the rails of the face it is recorded on either way, or for occupancy of
-full-depth equipment, which covers both faces either way. The only new reading
-is the rack face of a component, which needs a component template face, and
-no stored template has one yet. Before adding template faces to a model,
-review the recorded `face` of each reversed full-depth device, usually a
-switch, of that model: if it was recorded as the face its rails are reached
-from, rather than the face its chassis front points toward, correct it with
-an ordinary report revision.
-
-`modelShape.fullDepth` is unchanged in the schema and still has no default,
-so no stored record is reinterpreted. Readers now also consult the Device's
-and the DeviceType's model shape when the report omits depth. Before this
-change the elevation used only `reportedPlacement.fullDepth` and drew any
-Device without it on its mounted face only, with a note that unknown depth
-did not establish clearance. It now draws unknown depth on both faces, labelled
-"depth unknown", and draws a Device whose model shape says half depth on its
-mounted face only. Set `fullDepth: false` on half-depth models so that two
-half-depth devices on opposite faces stop disagreeing.

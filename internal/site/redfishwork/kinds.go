@@ -1,12 +1,11 @@
-// Package redfishwork runs DeviceInstallation and DeviceWipe over Redfish
-// behind the site worker contract. It ports the phases of the Redfish
-// executor: power off, arm a one-time boot, power on once, then observe the
-// console receipt and, for a network boot, the boot server's delivery
-// evidence. Each effect is a journaled step; the framework owns the fence,
-// journal, credential, pin, identity and deadline.
-//
-// Increment B is inert: the old executor in internal/redfish keeps running
-// the existing lifecycle until the cutover in Increment C deletes it.
+// Package redfishwork holds the Redfish workers that run behind the site worker
+// contract: the network boot and virtual media DeviceInstallation and
+// DeviceWipe, the HTTPS boot install and burn-in, and DeviceCommissioning. The
+// network boot install and wipe follow these phases: power off, arm a one-time
+// boot, power on once, then observe the console receipt and, for a network
+// boot, the boot server's delivery evidence. Each effect is a journaled step,
+// and the framework owns the fence, journal, credential, pin, identity and
+// deadline.
 package redfishwork
 
 import (

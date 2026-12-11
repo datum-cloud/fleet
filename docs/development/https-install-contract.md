@@ -6,21 +6,24 @@ Custody and the physical HTTPS worker implement this contract. The interfaces
 between the endpoint, site worker, installer and installed OS are in
 `internal/httpsboot/install_contract.go`.
 
-The frozen contract has changed twice, on purpose. The window no longer
-carries a source address: [No source address lists](#no-source-address-lists)
-says what changed and why. The config and the installer status gained the
-fields cloud-init configuration needs, accepted and not yet used:
-[Fields for cloud-init configuration](#fields-for-cloud-init-configuration).
-An OS image may now be kept in a private bucket, which the endpoint serves
-to the window's server only: [Private OS images](#private-os-images).
+The contract has four parts, each described below:
+
+- The window carries no source address. The endpoint pins a window to the
+  address that first fetches its secret loader URL: [No source address
+  lists](#no-source-address-lists).
+- The config and the installer status carry the fields cloud-init
+  configuration needs: [Fields for cloud-init
+  configuration](#fields-for-cloud-init-configuration).
+- An OS image may be kept in a private bucket, which the endpoint serves to
+  the window's server only: [Private OS images](#private-os-images).
+- Evidence from the installed OS gates success: [What proves
+  success](#what-proves-success).
 
 ## What changes for staff
 
 A staff member creates one `DeviceInstallation` for a free physical server.
 It reaches `Succeeded` only when the freshly installed OS reports in from its
 first boot, from that server, off the chosen disk, running the admitted image.
-Before this change, custody refused every staff installation with
-`CreatorNotPermitted`.
 
 ### Allocation-authorized physical HTTPS installations
 
@@ -89,7 +92,7 @@ spec:
 
 ## Admission
 
-Custody's operations table gains one row:
+Custody's operations table has this row for staff installations:
 
 | Kind | Creator | Authority | From holder | Naming | Queues |
 |---|---|---|---|---|---|
@@ -110,9 +113,9 @@ A staff installation is refused, ending `Failed` with nothing sent, when:
 | Created with a fixed `metadata.name`, or with a fixed name beside `generateName` (the name is not `generateName` plus the API server's 5-character suffix) | `NameMismatch` |
 | Another operation is running | `OperationInProgress` |
 | The Device is `Decommissioning` | `DeviceNotActive` |
-| Bootstrap data; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
+| A sealed `bootstrap` payload; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
 | Discovery has not read the system with the Device's UUID; or discovery reports storage and no drive, more than one drive, or a RAID member with the serial | `TargetDisksUnknown` |
-| Every check an installation already has: delivery offered and qualified, boot interface with a MAC, current identity, unique BMC key | as before |
+| Every check any installation has: delivery offered and qualified, boot interface with a MAC, current identity, unique BMC key | the reason of that check |
 
 A read of the allocations that fails decides nothing: the installation stays
 `Pending` and is checked again until the staff expiry cancels it.
@@ -177,36 +180,20 @@ the operation's `status`, which a status writer could change. Evidence of
 `{}` fails for lack of `firstBoot`, and evidence of `null` is refused for
 every kind that records evidence.
 
-The evidence also keeps its existing bounds: at most 10 steps, no
-`installerVerifiedBootstrap`, 4 KiB in all, no unknown field. No CRD changes:
-the status `evidence` field already preserves unknown fields.
+The evidence is bounded: at most 10 steps, 4 KiB in all, no unknown field.
+`installerVerifiedBootstrap` is the digest of the bootstrap data the
+installer read back from the installed disk. An installation that names a
+`bootstrapSecretRef` succeeds only when that digest equals the digest custody
+admitted. An installation that names none carries no such digest. An
+allocation-authorized installation that names bootstrap data is refused with
+`BootstrapUnsupported`. The status `evidence` field preserves unknown fields.
 
 ## No source address lists
 
-This is a breaking change to the frozen window API. It removes every device
-and site address from configuration, so adding a server or a site needs no
-endpoint or enrollment edit.
-
-Before, the worker sent the server's address and the endpoint served the
-window to that address only:
-
-```json
-{
-  "device": "default/server-example",
-  "operation": "<operation key>",
-  "fence": 7,
-  "source": "203.0.113.22",
-  "macs": [
-    "02:00:00:00:00:01"
-  ],
-  "installerDigest": "sha256:<hex>",
-  "fetchExpires": "2026-12-05T12:15:00Z",
-  "reportExpires": "2026-12-05T13:00:00Z",
-  "config": {}
-}
-```
-
-Now `OpenRequest` has no `source`, and the endpoint learns it:
+The window API carries no device or site address, so adding a server or a
+site needs no endpoint or enrollment edit. The worker sends the Device, the
+operation, the fence, the MACs, the digests of the loader and the installer,
+the two expiries and the config:
 
 ```json
 {
@@ -229,10 +216,8 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   endpoint serves the window that loader and that installer, its own or
   ones its image carries from an earlier build. A request without it is
   refused with 400.
-- **A request that still names `source` is refused with 400.** The decoder
-  rejects unknown fields, and a worker that believes it chose the source must
-  not be answered as if it had. The site worker and the endpoint therefore
-  move together: an older worker cannot open a window on a newer endpoint.
+- **A request that names `source` is refused with 400.** The decoder
+  rejects unknown fields.
 - **A window opens with no source, and only its boot secret pins it.** The
   endpoint mints a boot secret at the open and returns it to the worker,
   which arms the BMC with the window's loader URL. A `GET` of that URL pins
@@ -241,28 +226,23 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
 - **A report never pins a window.** A report for a window that is not
   pinned, or from another source than its pin, is answered as an unknown
   path and is not counted.
-- **Two live windows never share a MAC.** The open is refused with 409 if
-  another live window holds the Device or any of the MACs. This replaces the
-  one-window-per-source rule, and it is what makes a MAC name one window.
-  Two servers behind one address may now install at once.
-- **`WindowStatus` gains `source`,** the pinned address, empty until the pin.
-  `VerifyReport` takes no source argument: it requires the window to be
-  pinned and the report's `from` to equal the pin. The result evidence's
-  `firstBoot.from` is unchanged, so it still records where the server
-  booted from. `WindowStatus` is decoded strictly, so an older worker also
-  cannot read a newer endpoint's status.
-- **The report outcome `rejected-source` is removed.** The endpoint no
-  longer tells a caller that a window exists and they are the wrong source.
-- **The endpoint's `-allow` and `-evidence-allow` flags are removed.** It
-  refuses to start with either. The loader was always public. The evidence
-  and window routes on the public port are admitted from any source and
+- **Two live windows never share a Device or a MAC.** The open is refused
+  with 409 if another live window holds the Device or any of the MACs.
+  Two servers behind one address can install at once.
+- **`WindowStatus` carries `source`,** the pinned address, empty until the
+  pin. `VerifyReport` requires the window to be pinned and the report's
+  `from` to equal the pin. The result evidence's `firstBoot.from` records
+  where the server booted from. `WindowStatus` is decoded strictly.
+- **The endpoint has no source allow lists.** It refuses to start with
+  `-allow` or `-evidence-allow`. The loader is public. The evidence and
+  window routes on the public port are admitted from any source and
   guarded by the bearer token alone; a request without it gets 401 before
   its path, method or body is read, so it cannot tell an open window from an
   unknown one and cannot open, read or close one.
-- **The enrollment's `httpsInstall` field and the per-Device opt-in are
-  removed.** A site configured for HTTPS install installs any Device it
-  enrolls once staff create the installation. An enrollment that still
-  carries `httpsInstall` stops the site at start.
+- **The enrollment has no `httpsInstall` field and no per-Device opt-in.** A
+  site configured for HTTPS install installs any Device it enrolls once
+  staff create the installation. An enrollment that carries `httpsInstall`
+  stops the site at start.
 
 ### The boot secret
 
@@ -286,13 +266,7 @@ The open answers with the window's status and the secret:
 ```
 
 The worker arms the BMC's one-time HTTP boot with the window's loader URL.
-Before, every server was armed with the same public URL:
-
-```text
-https://<boot address>/boot/v1/ipxe.efi
-```
-
-Now each window has its own:
+Each window has its own:
 
 ```text
 https://<boot address>/boot/v1/b/<boot secret>/ipxe.efi
@@ -394,11 +368,11 @@ What the binding rests on:
 
 ## Fields for cloud-init configuration
 
-The [cloud-init design](../enhancements/install-cloud-init/README.md) adds
+The [cloud-init design](../enhancements/install-cloud-init/README.md) uses
 four optional fields. Every strict decoder accepts them: the boot endpoint,
 the installer and the site worker.
 
-What uses them so far:
+How each is used:
 
 - **`hostname`.** The worker sends the Device's name when every
   dot-separated label of it is a valid hostname label, and sends none
@@ -406,15 +380,18 @@ What uses them so far:
   `local-hostname`, a quoted YAML string. Without it, `meta-data` holds
   `instance-id` only and the image's default hostname applies.
 - **`report.expires`.** The installer copies it into
-  `/etc/fleet/report.json` as `expires` when the config carries it. No
-  worker sends it yet.
+  `/etc/fleet/report.json` as `expires` when the config carries it. The
+  worker does not send it yet.
 - **`bootstrap` and the status `bootstrap`.** The endpoint checks the
   digest at window open. The installer checks it again before the
   download, decodes the payload's `userData`, writes it as the seed's
   `user-data`, reads it back from a read-only mount, and posts the digest
-  on `written`. No worker sends it yet.
+  on `written`. The worker sends it for a staff installation that names a
+  `bootstrapSecretRef`, when the manager and the site both run with
+  `--bootstrap-payloads`, and it keeps the disk boot until the installer's
+  written status carries the admitted digest.
 
-Every installation's seed changed with `hostname`:
+Every installation's seed holds:
 
 | File on the installed root | Mode | Content |
 |---|---|---|
@@ -424,18 +401,17 @@ Every installation's seed changed with `hostname`:
 | `/var/lib/cloud/seed/nocloud/network-config` | `0644` | DHCP on the boot NIC, matched by MAC |
 | `/etc/cloud/cloud.cfg.d/99-fleet-datasource.cfg` | `0644` | `datasource_list` naming `NoCloud` only. It sorts after Debian's `90_dpkg.cfg`, so its list wins |
 
-Two constraints bind the later steps:
+Two constraints apply:
 
-- **Rollout order.** An older decoder refuses an unknown field. The
-  endpoint and the installer must run this build before any worker sends a
-  new config field. The site worker must run it before any installer posts
-  a status carrying a bootstrap digest: an older worker's strict window
-  status decoder would refuse that status in the middle of an install.
+- **Every decoder refuses an unknown field.** The endpoint, the installer
+  and the site worker must all understand a config field before any worker
+  sends it, and the site worker must understand a status that carries a
+  bootstrap digest before any installer posts one.
 - **The site store must not hold the bytes.** The worker stores its window
   record, which holds the whole open request, as JSON in the site store.
   Redaction covers printing and logging, not that marshal. The step that
-  attaches bootstrap data to the open request must keep the data and the
-  salt out of the stored record, which holds the digest only.
+  attaches bootstrap data to the open request keeps the data and the salt
+  out of the stored record, which holds the digest only.
 
 ```json
 {
@@ -508,7 +484,7 @@ wire needs. The JSON-handler caveat below applies to wrappers.
 
 A Talos image carries Omni's join token, so anyone who can download it can
 join a machine to Omni. Such an image must not sit at a URL anyone can
-fetch. An installation may now name an image in a private Cloud Storage
+fetch. An installation may name an image in a private Cloud Storage
 bucket, and the boot endpoint serves it to the server holding the install
 window, and to nothing else.
 
@@ -584,21 +560,20 @@ anyone who reads the config, fetchable from any address, and it would
 outlive a window closed early. The bandwidth is bounded by the window
 limit, 4 installs at once by default.
 
-### Rollout
+### Deployment requirements
 
-- **Endpoint and CRD before worker.** An endpoint from before this change
-  refuses a `gs://` config with 400. A `BootWindow` CRD from before it
-  prunes `spec.osImage` without an error, so the endpoint compares the
+- **The endpoint and the `BootWindow` CRD must support `gs://`.** An
+  endpoint that does not refuses a `gs://` config with 400. A CRD that does
+  not prunes `spec.osImage` without an error, so the endpoint compares the
   window the store answered with the one it opened. When the location is
   missing it deletes the window and answers 500 with
   `OSImageDroppedMessage`, which names the CRD to apply. The open leaves
   nothing behind, and a public image still opens.
-- **No earlier installer is served a private image.** The worker names
-  its own build's installer, and only a worker of this build or later
-  sends `gs://`, so the installer the window boots trusts the boot root
-  for the image.
-- **Public images are unchanged.** An `https://` image is served to the
-  installer as before, from its own host, and the endpoint serves no
+- **The installer must be the worker's own build.** The worker names its
+  own build's installer, so the installer the window boots trusts the boot
+  root for the image.
+- **Public images are served from their own host.** An `https://` image is
+  fetched by the installer from its host, and the endpoint serves no
   `os.raw` for its window.
 
 ## The frozen interfaces
@@ -610,6 +585,7 @@ without reading each other.
 | Interface | Producer → consumer | Contract names |
 |---|---|---|
 | Window open, status, close | worker → endpoint evidence port | `WindowAPI`, `OpenRequest`, `WindowStatus`, `EvidenceWindowsPrefix`, `EvidenceWindowCloseSuffix`, `ErrWindowConflict`, `ErrWindowDenied`, `ErrWindowInvalid` |
+| Disk-boot confirmation and owned close | worker → endpoint evidence port | `POST /evidence/v1/windows/<key>/disk-boot` (`EvidenceDiskBootSuffix`), `OpenRequest.RequireDiskBoot`, `ConfirmDiskBoot`, `CloseOwnedWindow`, `DiskBootConfirmation`, `ReportPhasePending`, `ReportPhaseDiskBoot` |
 | Next script | endpoint → iPXE | `NextPrefix`, `NextPath`, `ParseNextPath`, `NextScript` |
 | Window files | endpoint → iPXE, installer | `WindowPrefix`, `WindowPath`, `ParseWindowPath`, `WindowKernel`, `WindowInitrd`, `WindowConfig`, `WindowStatusFile` |
 | Kernel command line | iPXE → installer | `CmdlineConfig`, `CmdlineMAC`, `ParseCmdline` |
@@ -752,8 +728,8 @@ The smallest safe option was taken each time.
     describes as IPv4 HTTP boot support, powers the server on once with no
     boot override for firmware to apply it, forces it off once the setting
     and the HTTP boot option read back, and leaves the setting on. A boot
-    into firmware setup applied nothing on the one CX171-S4056 it ran on,
-    so the OS on the disk may begin to boot before the power off. It needs
+    into firmware setup can apply nothing, so the power on is a normal
+    one, and the OS on the disk may begin to boot before the power off. It needs
     no API change: the `Succeeded` or `Failed` message names the setting and
     its old and new value, and the evidence's step list is unchanged. That
     takes up to 26 minutes at its bound, and the worker refuses
@@ -850,22 +826,6 @@ Three tests pin the contract and fail with a pointer to this section:
 Each compares what it recorded with a file in the repository. A change to
 either side changes a file, and the reviewer reads the change against the
 rule.
-
-## Existing site workers
-
-Until the worker slice lands, no site runs a staff installation. Each
-existing installation worker refuses the staff shape in its check, before
-anything is sent:
-
-- Redfish network boot refuses any pinned download, and its target check
-  accepts only the enrolled `disk-0`.
-- The local VM site installs only its own verified image, booted in BIOS
-  mode, so a UEFI-only image is refused.
-- The simulator refuses target disks other than its enrolled ones.
-
-The staging hardware site registers no installation worker and answers
-`UnsupportedKind`. The worker slice adds explicit refusals of a
-`serviceRequest` installation to these workers.
 
 ## Tests
 

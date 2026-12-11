@@ -31,6 +31,16 @@ stage: alpha
 
 ## Summary
 
+This is the design for the DHCP reservation path that network boot uses, and
+it is current for that path: the reservation feed, the applied reports, the
+evidence gates and the Kea synchronizer are implemented, and the [boot network
+operations guide](../../operations/boot-network.md) documents them. It is one
+of the two methods in [boot delivery methods](../boot-delivery/README.md),
+which defines the contract it meets, and [PXE
+installation](../pxe-installation/README.md) is the wider installation design
+that builds on it. HTTPS install is a separate path that needs no DHCP
+reservation: it arms `UefiHttp` and serves its files from the boot endpoint.
+
 A physical machine that network-boots needs an address before Fleet can serve it
 an installer. This proposal makes that address a short-lived, physical-side
 reservation. Fleet publishes a reservation for a machine's boot NIC only while
@@ -193,11 +203,11 @@ listener. It reads the journal read-only and writes only retained reports.
 1. **Before arming a network boot**, the worker waits, with no effect, for a
    report accepted after admission that serves the boot NIC at its exact
    provisioning address. A report from an earlier operation is not evidence. If
-   the boot window expires first, the operation stays Unknown and effect-free.
+   the boot window expires first, the operation ends `Failed` with nothing sent.
 2. **Before reporting success**, the worker requires that every instance which
    served the reservation during the operation has since reported a feed
-   without it. A silent instance may still be serving, so the outcome stays
-   Unknown and replay waits again.
+   without it. A silent instance may still be serving, so the operation waits and, at its
+   deadline, ends `Failed` without succeeding.
 
 Report and admission times come from different roles, so they must run on
 synchronized clocks.
@@ -215,27 +225,28 @@ closed.
 Instance names must survive restarts, for example StatefulSet pod names. A
 restarted instance then reports under the same name, which is its withdrawal
 evidence. Before scaling down, drain an instance until it reports an empty feed;
-a removed instance that served a reservation never reports again and keeps that
-operation Unknown.
+a removed instance that served a reservation never reports again, so the
+operation cannot complete.
 
 The first synchronizer targets Kea DHCPv4 through its control socket.
 
 ### What firmware boots
 
 A reservation supplies an address and gateway only. Firmware must also learn
-what to boot. The proposed path for UEFI hardware is UEFI HTTP Boot: before
-arming the one-time boot, the worker sets the System's `HttpBootUri` through
-Redfish to the boot service, scoped to the operation, and arms `UefiHttp`. DHCP
-then carries no boot URL. Firmware that cannot accept a Redfish boot URI needs
-a DHCP boot-file option, which would extend the reservation; that is deferred.
+what to boot. Two paths exist and they do not mix. With synchronized DHCP, the
+worker arms a one-time `Pxe` boot and DHCP names the boot file the boot service
+serves. HTTPS install needs no reservation: before arming the one-time boot,
+the worker sets the System's `HttpBootUri` through Redfish to the boot
+endpoint, scoped to the operation, and arms `UefiHttp`, and DHCP carries no
+boot URL. An HTTPS install refuses a boot network.
 
-Boot URLs and capabilities are never DHCP options in the proposed path.
+Boot URLs and capabilities are never DHCP options on the HTTPS path.
 
 ### Release and recovery
 
 Release "fences provisioning networking" by requiring withdrawal evidence for
 the cleanup operation, exactly as for installation. Missing, corrupt or
-conflicting evidence keeps the operation Unknown and the capacity occupied. An
+conflicting evidence keeps the operation from completing and the capacity occupied. An
 unreadable retained report is corruption, never evidence in either direction.
 Recovery replays the same operation, which resumes at its retained stage and
 waits for evidence again; it never repeats an effect that may have happened.
@@ -303,7 +314,7 @@ revision derivation, and stable instance names.
 
 - Every network boot depends on the network owner's DHCP and synchronizer being
   reachable and reporting, which adds latency and a failure mode to installation.
-- Withdrawal evidence can strand an operation as Unknown when an instance
+- Withdrawal evidence can keep an operation from completing when an instance
   disappears, by design, and operators must resolve it.
 - The location must expose an authenticated feed endpoint to the DHCP owner.
 

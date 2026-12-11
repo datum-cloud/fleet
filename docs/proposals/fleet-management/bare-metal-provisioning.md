@@ -7,6 +7,9 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Bare-metal provisioning
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see the [device custody and operations enhancement](../../enhancements/device-operations/README.md).
+
 Part of the [Fleet infrastructure management service](README.md). This companion
 defines the contract between Fleet's control plane and a pluggable bare-metal
 execution layer. [Physical inventory](inventory.md),

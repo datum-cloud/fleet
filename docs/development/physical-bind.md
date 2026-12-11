@@ -10,7 +10,7 @@ A separate, explicitly named namespaced confirmation CRD could use the existing 
 
 Run the adapter tests with `go test -race ./internal/registration -run TestReviewBindConfirmation`. They construct in-process request contexts; they do not verify deployed Milo routing, authentication, audit policy or endpoint support.
 
-`internal/physicalbind` retains evidence for one allocation intent. Neither the journal nor the verifier grants custody, starts an installer, or releases quota. No startup handler calls these paths, and no deployment root installs the journal policy or grants write access.
+`internal/physicalbind` retains evidence for one allocation intent. Neither the journal nor the verifier grants custody, starts an installer, or releases quota. No startup handler calls these paths, and no deployment root installs the journal policy or grants write access. This journal path is separate from `--physical-customer-lifecycle`, which binds Machines through the allocator and a conditional custody claim and never calls `internal/physicalbind`; the "do not invoke" gate below applies to this journal path only.
 
 ## What survives a restart
 

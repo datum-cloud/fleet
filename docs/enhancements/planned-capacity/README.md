@@ -108,8 +108,10 @@ checks. Once it is available, the project's waiting machine is assigned to it.
 - A server is attached to capacity only by a staff member, and only once.
 - If the delivered server is not what was planned, it is not attached until
   staff decide.
-- A waiting request counts against the project's machine quota from the moment
-  it is created, and stops counting when it is deleted.
+- Where Milo quota is wired into the allocator, a waiting request counts
+  against the project's machine quota from the moment it is created, and stops
+  counting when it is deleted. No packaged mode configures a quota client, so
+  waiting machines claim no quota there today.
 
 ### User stories
 
@@ -199,7 +201,13 @@ A capacity gains one condition, provisionally `Delivered`.
 | False, `Arrived` | Exactly one identified, non-retired device is recorded at the slot and matches the claim's expected model. It is not attached yet. |
 | False, `Mismatch` | The device at the slot is not the expected model, or more than one candidate device is recorded there. |
 | True, `Attached` | A device is attached. |
-| Unknown | The controller cannot read what it needs. Unknown is never shown as arrived. |
+| True, `SlotContested` | A device is attached, and other candidate devices are also recorded at the slot. The message names them. The other devices are never attached. |
+| Unknown, `SlotMissing` | The capacity names no device claim. |
+| Unknown, `DeviceClaimMissing` | The device claim the capacity names does not exist. |
+| Unknown, `InventoryUnreadable` | The devices or the claim could not be read. |
+
+Unknown is never shown as arrived. An attached capacity still reads the
+devices recorded at its slot, so a contested slot is visible to staff.
 
 The existing prepared, healthy, and available conditions are never true for a
 capacity with no device.
@@ -237,9 +245,9 @@ reservation already counts. The grant needs no second input.
 
 - The machine type appears in the project's catalog once a capacity in the
   offering's pool is reserved for the project, planned or not.
-- The project can create a machine of that type at that location. Quota is
-  claimed when the machine is created, as for any machine, and before any
-  server is chosen.
+- The project can create a machine of that type at that location. Where Milo
+  quota is wired into the allocator, quota is claimed when the machine is
+  created, as for any machine, and before any server is chosen.
 - The machine is accepted and stays unassigned. Its condition gives the reason
   `AwaitingDelivery` when the project holds a reservation for that machine
   type and location on a capacity that has no server attached, or has one that
@@ -249,13 +257,15 @@ reservation already counts. The grant needs no second input.
   Staff see the difference between requests and reservations in their view.
 - The reason is explanation only. A planned capacity is never a candidate.
 - The machine is never bound or ready before a real server is available.
-- Deleting a waiting machine releases its quota. This already holds for a
-  machine deleted before a server was chosen.
+- Deleting a waiting machine releases its quota claim, where one was made. This
+  already holds for a machine deleted before a server was chosen.
 - The expected delivery date is not shown to the customer.
 
-The quota consequence is deliberate and should be stated to customers: a
-project needs quota for its planned machines when it requests them, not when
-they arrive, and a waiting machine uses that quota while it waits.
+Where Milo quota is wired, the consequence is deliberate and should be stated
+to customers: a project needs quota for its planned machines when it requests
+them, not when they arrive, and a waiting machine uses that quota while it
+waits. No packaged mode configures a quota client, so no deployment claims
+quota for a waiting machine today.
 
 The customer portal offers one location today. It must offer the reserved
 location before customers can request a machine there themselves. Until then
@@ -332,9 +342,9 @@ on the customer's behalf.
   allocator.
 - A project with only a planned reservation is granted the reserved-only
   offering, and loses it when the reservation is cleared.
-- A machine created against a planned reservation is accepted, claims quota,
-  reports `AwaitingDelivery`, and is never bound or ready.
-- Deleting a waiting machine releases its quota claim.
+- A machine created against a planned reservation is accepted, claims quota
+  where quota is wired, reports `AwaitingDelivery`, and is never bound or ready.
+- Deleting a waiting machine releases its quota claim where one was made.
 - Recording an identified device at the slot reports `Arrived`; a different
   model, or a second candidate device, reports `Mismatch`.
 - A device cannot be attached to the capacity of another claim, to a capacity
@@ -400,8 +410,8 @@ device reference becomes optional.
 2. **The expected machine type is required while no server is attached.**
    Without it the customer cannot be told which requests are awaiting
    delivery.
-3. **A waiting machine holds quota.** There is one quota path for every
-   machine. The staff view warns when a project's machine quota is below its
+3. **A waiting machine holds quota where quota is wired.** There is one quota
+   path for every machine. The staff view warns when a project's machine quota is below its
    count of reservations.
 4. **Cancelling a reservation does not remove the customer's waiting
    machines.** Fleet does not delete customer objects; the reason changes and
@@ -455,7 +465,7 @@ device reference becomes optional.
 - The device reference loses its unconditional guarantee. Every reader must
   handle a capacity with no device, and a missed one is a defect.
 - Existing capacities must be registered again.
-- Customers can hold quota for machines that arrive late or never.
+- Where quota is wired, customers can hold quota for machines that arrive late or never.
 - Replacing a delivered server means re-entering its reservation.
 - It depends on the inventory source not recording a placeholder device for
   a planned slot.

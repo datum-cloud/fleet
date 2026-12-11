@@ -6,15 +6,16 @@
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineCapacity
 metadata:
-  name: ex1-r12-srv01
+  name: ex1-r12-u20-server
   namespace: fleet-ops
 status:
   conditions:
-    - {type: IdentityVerified, status: "True", reason: DeviceIdentityMatched}
-    - {type: PhysicalReady, status: "True", reason: PlacementAndPathsVerified}
-    - {type: Prepared, status: "True", reason: ApprovedPlanCompleted}
-    - {type: Available, status: "False", reason: AllocationDisabled}
+    - {type: Prepared, status: "True", reason: Commissioned, lastTransitionTime: "2026-10-27T12:00:00Z", message: "the server passed commissioning under the current plan"}
+    - {type: Healthy, status: "True", reason: EvidenceCurrent, lastTransitionTime: "2026-10-27T12:00:00Z", message: "commissioning and discovery evidence are current"}
+    - {type: Available, status: "False", reason: AllocationDisabled, lastTransitionTime: "2026-10-27T12:00:00Z", message: "the allocation policy is not enabled"}
 ---
+# PROPOSED KIND: NetworkAttachment has no CRD in this repository. The Machine's
+# network status reports the same facts per interface.
 # During provisioning execution: physical target/tenant resources are prepared,
 # but customer connectivity is not yet active on the maintenance agent's port.
 apiVersion: networking.datumapis.com/v1alpha1
@@ -50,32 +51,35 @@ metadata:
   name: db-01-os-01
   namespace: acme
 status:
-  resolvedImageDigest: "sha256:<pinned disk image digest>"
+  phase: Ready
+  resolvedImage:
+    name: linux-lts-v1
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  completedAt: "2026-10-27T12:30:00Z"
   conditions:
-    - {type: ImageDeployed, status: "True", reason: VerifiedDiskWrite}
-    - {type: BootstrapDelivered, status: "True", reason: QualifiedAdapterCompleted}
-    - {type: LocalBootConfigured, status: "True", reason: DeploymentMediaRemoved}
-    - {type: Ready, status: "True", reason: PlatformHandoffComplete}
+    - {type: Accepted, status: "True", reason: InstallationAdmitted, lastTransitionTime: "2026-10-27T12:00:00Z", message: "Fleet created the installation for the Machine's server."}
+    - {type: Ready, status: "True", reason: FirstBootVerified, lastTransitionTime: "2026-10-27T12:30:00Z", message: "The installed OS reported its first boot from the target disk."}
 ---
 # Public consumer view. MachineCapacity/Device/BMC/switch mapping stays private.
+# Console access and a guest readiness condition are proposed and not implemented.
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Machine
 metadata:
   name: db-01
   namespace: acme
 status:
-  powerState: "On"
-  installationRef: {name: db-01-os-01}
-  interfaces:
-    - name: primary
-      id: if-primary
-      macAddress: "02:00:00:00:12:01"
-      attachmentRef: {name: db-01-primary}
-  access:
-    console:
-      grantedModes: [Graphical]
-      available: true
+  phase: Ready
+  power: {state: "On"}
+  currentInstallationRef: {name: db-01-os-01}
+  network:
+    revision: network-revision-example
+    interfaces:
+      - name: primary
+        network: {apiGroup: networking.datumapis.com, kind: Network, namespace: acme, name: acme-private}
+        macAddress: "02:00:00:00:12:01"
+        addresses:
+          - {family: IPv4, address: "198.51.100.23/24", primary: true}
   conditions:
-    - {type: Bound, status: "True", reason: MachineAllocationCommitted}
-    - {type: Ready, status: "True", reason: PlatformHandoffComplete}
-    - {type: GuestReady, status: Unknown, reason: NoGuestReadinessContract}
+    - {type: Bound, status: "True", reason: MachineAllocationActive, lastTransitionTime: "2026-10-27T12:00:00Z", message: "Device custody names this Machine's allocation."}
+    - {type: NetworkReady, status: "True", reason: Programmed, lastTransitionTime: "2026-10-27T12:00:00Z", message: "Every interface is allocated, prepared and programmed."}
+    - {type: Ready, status: "True", reason: ServerHandedOver, lastTransitionTime: "2026-10-27T12:00:00Z", message: "The server is bound to this Machine and handed over."}

@@ -29,7 +29,7 @@
 # ending an install in flight. A replica that has not loaded the windows is
 # not ready, and one that cannot answer for a window answers 503 and never
 # that the window is missing. See
-# docs/operations/https-install.md#redeploying-the-endpoint.
+# docs/operations/boot-endpoint.md#redeploying-the-endpoint.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
