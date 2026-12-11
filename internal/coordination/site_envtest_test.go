@@ -502,11 +502,18 @@ func TestACacheBehindTheSitesWriteIsNotAdopted(t *testing.T) {
 	s := startSite(t, nil, nil)
 	name := s.deliverAssignment(s.wipe(3, "00000000-0000-4000-8000-000000000208"))
 	s.result(name)
-	var live *MachineAllocationHandoff
 	eventually(t, "the site knows the result it wrote", func() bool {
-		live = s.handoff(name)
+		live := s.handoff(name)
 		return live.Status.Observation.Result != nil && !s.reconciler.overwritten(live)
 	})
+	// A reconcile can still be on its way: the event of an earlier status
+	// write wakes one whose cache is behind the result, and it writes the
+	// result again. Stopping the site waits until it ends, so no write but
+	// the one the stale copy would cause can change the handoff below.
+	if err := s.stop(); err != nil {
+		t.Fatal(err)
+	}
+	live := s.handoff(name)
 	behind := live.DeepCopy()
 	behind.Status.Observation.ObservedAt = live.Status.Observation.ObservedAt.Add(-time.Second)
 	if err := s.reconciler.publish(s.ctx, behind, device, *live.Status.Observation.deepCopy()); err != nil {
