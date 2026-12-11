@@ -451,9 +451,11 @@ The phases are then:
     custody holding the Device for release with the installation still active
     and no wipe. `deadline-failed` requires the hook to have denied at least
     one boot request, the installation to end `Failed` with
-    `DeadlineExceeded`, custody to raise its fence above the installation's
-    and keep the Device for release, and the site to have stopped the work.
-    The hook is then cleared. `deadline-released` requires the release's wipe
+    `DeadlineExceeded`, custody to keep the Device for release, and the site
+    to have stopped the work. It accepts an unchanged custody fence: when the
+    site reports the deadline before the coordinator expires the
+    installation, the next admission raises the fence. The hook is then
+    cleared. `deadline-released` requires the release's wipe
     to be admitted above the failed fence and succeed, the Device to be free,
     and the deleted Machine to be gone.
 12. **Wrong location.** With capacity free, the consumer A customer recreates its
