@@ -274,6 +274,60 @@ func TestAnotherProcessesRecordIsNotThisOnes(t *testing.T) {
 	}
 }
 
+// TestARecordTheCacheHasNotShownIsKept: the worker's record reaches the API
+// server while a reconcile still reads the handoff as it was before. That
+// reconcile keeps the record, because the worker goes on to its first
+// effect.
+func TestARecordTheCacheHasNotShownIsKept(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000309")
+	name := f.deliverWipe(assignment)
+	f.observe()
+	was := f.handoff(name)
+	f.cell.Client = interceptor.NewClient(f.fed.cell.(ctrlclient.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, client ctrlclient.Client, subResource string, object ctrlclient.Object, patch ctrlclient.Patch, options ...ctrlclient.SubResourcePatchOption) error {
+			if err := client.SubResource(subResource).Patch(ctx, object, patch, options...); err != nil {
+				return err
+			}
+			// The record is written, and the worker does not know it yet.
+			f.cell.Client = staleCache{f.fed.cell, was}
+			f.observe()
+			return nil
+		},
+	})
+	if err := f.cell.Begin(f.ctx, assignment); err != nil {
+		t.Fatal(err)
+	}
+	handoff := f.handoff(name)
+	if handoff.Status.Observation.Began == nil {
+		t.Fatal("the worker goes on, and its handoff carries no begun record")
+	}
+	if f.cell.overwritten(handoff) {
+		t.Fatal("the site takes its own begun record for another writer's")
+	}
+}
+
+// TestAnotherAssignmentsRecordIsNotKept: a begun record that another writer
+// put on the handoff for another assignment does not stay on it.
+func TestAnotherAssignmentsRecordIsNotKept(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000310")
+	name := f.deliverWipe(assignment)
+	was := f.handoff(name)
+	f.observe()
+	other := f.handoff(name)
+	other.Status.Observation.AssignmentDigest = Digest("another assignment")
+	other.Status.Observation.Began = &Began{Operation: assignment.Operation, Fence: assignment.Fence}
+	if err := f.fed.cell.Status().Update(f.ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	f.cell.Client = staleCache{f.fed.cell, was}
+	f.observe()
+	if began := f.handoff(name).Status.Observation.Began; began != nil {
+		t.Fatalf("the handoff carries another assignment's record: %+v", began)
+	}
+}
+
 // TestAStoppingSiteWritesNoRecord: once the site stops its workers, as it
 // does when it loses its lease, it writes no record, so a worker that was
 // about to begin sends nothing.
