@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -346,15 +347,7 @@ func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Reques
 		}
 		return reconcile.Result{}, err
 	}
-	var result reconcile.Result
-	switch handoff.Labels[RoleLabel] {
-	case RoleAssignment:
-		result, err = r.reconcileAssignment(ctx, handoff)
-	case RoleReport:
-		result, err = r.reconcileReport(ctx, handoff)
-	default:
-		err = ErrNotDelivered
-	}
+	result, err := r.reconcileHandoff(ctx, handoff)
 	if stoppedWorker && (err == nil || errors.Is(err, ErrNotDelivered)) {
 		r.settled(request.Name, stop)
 	}
@@ -378,6 +371,40 @@ func (r *SiteReconciler) read(ctx context.Context, key client.ObjectKey) (*Machi
 	}
 	live := &MachineAllocationHandoff{}
 	return live, r.Reader.Get(ctx, key, live)
+}
+
+// reconcileHandoff brings the handoff's status to what the site holds. The
+// status write names the version the site read. So another writer's change
+// since the read is a conflict, and the coordinator's answer is one too.
+// Each try after a conflict reads the handoff from the API server and
+// decides again. client-go's default retry allows five tries in all. After
+// the last one, the reconcile returns the conflict, and controller-runtime
+// reconciles the handoff again with backoff.
+func (r *SiteReconciler) reconcileHandoff(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {
+	var result reconcile.Result
+	tried := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if tried {
+			// The cache may not show the change that conflicted yet.
+			live := &MachineAllocationHandoff{}
+			if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(handoff), live); err != nil {
+				return err
+			}
+			handoff = live
+		}
+		tried = true
+		var err error
+		switch handoff.Labels[RoleLabel] {
+		case RoleAssignment:
+			result, err = r.reconcileAssignment(ctx, handoff)
+		case RoleReport:
+			result, err = r.reconcileReport(ctx, handoff)
+		default:
+			return ErrNotDelivered
+		}
+		return err
+	})
+	return result, err
 }
 
 // assignment validates one delivered assignment handoff.
@@ -560,31 +587,22 @@ func (r *SiteReconciler) Begin(ctx context.Context, assignment site.Assignment) 
 		return nil
 	}
 	// Another status write between the read and the record's own write is a
-	// conflict. It is read again and tried again, a few times: that write
-	// may have been another process's record.
-	var err error
-	for range beginAttempts {
-		var done bool
-		if done, err = r.begin(ctx, name, assignment); done || !apierrors.IsConflict(err) {
-			return err
-		}
-	}
-	return err
+	// conflict. That write may be the record of another process, so each try
+	// of begin reads the handoff again. client-go's default retry allows five
+	// tries in all. After the last one, the worker stops with the conflict
+	// and starts again after its retry interval.
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error { return r.begin(ctx, name, assignment) })
 }
 
-// beginAttempts is how often Begin writes a record whose write conflicted.
-const beginAttempts = 5
-
 // begin reads the handoff from the API server and writes the begun record
-// unless one is there. done is false only when the write should be tried
-// again.
-func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site.Assignment) (done bool, err error) {
+// unless one is there.
+func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site.Assignment) error {
 	handoff, err := r.live(ctx, assignment)
 	if err != nil {
-		return true, err
+		return err
 	}
 	if earlierResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
-		return true, ErrResultPublished
+		return ErrResultPublished
 	}
 	if began := begunRecord(handoff, r.Cell, assignment); began != nil {
 		// A record is already there. It lets this worker go on in two
@@ -601,38 +619,33 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		}
 		r.mu.Unlock()
 		if !known {
-			return true, ErrBegunElsewhere
+			return ErrBegunElsewhere
 		}
-		return true, nil
+		return nil
 	}
 	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second)}
 	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON), Began: &began, ObservedAt: r.now()}
 	seen, err := r.Runner.Store.Peek(assignment.Device)
 	if err != nil {
-		return true, err
+		return err
 	}
 	observation.Fence = FenceReport{Seen: seen}
-	// Recorded before the write, so the write's own event is recognised and
-	// a record whose answer is lost is known as this process's own.
+	// Recorded before the write, so a record whose answer is lost is known
+	// as this process's own.
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
-		return true, ErrNotServing
+		return ErrNotServing
 	}
 	r.wrote[name] = began
-	r.published[name] = *observation.deepCopy()
 	r.mu.Unlock()
-	updated := handoff.DeepCopy()
-	updated.Status.Observation = &observation
-	// The write names the version it read, so a record another process wrote
-	// in between is a conflict and is never overwritten.
-	if err := r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{})); err != nil {
-		return false, err
+	if err := r.writeStatus(ctx, handoff, observation); err != nil {
+		return err
 	}
 	r.mu.Lock()
 	r.began[name] = began
 	r.mu.Unlock()
-	return true, nil
+	return nil
 }
 
 func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {
@@ -684,16 +697,21 @@ func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocation
 		return nil
 	}
 	observation.ObservedAt = r.now()
-	// Recorded before the write, so the write's own event is recognised.
+	return r.writeStatus(ctx, handoff, observation)
+}
+
+// writeStatus writes the observation to the handoff's status. The write
+// names the version the handoff was read at. So another writer's change
+// since the read is a conflict, and the write never overwrites it. The site
+// records the observation as published before the write, so it knows the
+// write's own event.
+func (r *SiteReconciler) writeStatus(ctx context.Context, handoff *MachineAllocationHandoff, observation Observation) error {
 	r.mu.Lock()
 	r.published[handoff.Name] = *observation.deepCopy()
 	r.mu.Unlock()
 	updated := handoff.DeepCopy()
 	updated.Status.Observation = &observation
-	// A merge patch of the status alone carries no resourceVersion, so it
-	// cannot conflict with the coordinator's label change. Any error is
-	// returned and the handoff is reconciled again with backoff.
-	return r.Client.Status().Patch(ctx, updated, client.MergeFrom(handoff))
+	return r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{}))
 }
 
 // sameObservation compares two observations apart from when they were made.
