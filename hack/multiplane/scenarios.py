@@ -261,7 +261,10 @@ def deadline_failed(s):
     if status.get('reason') != 'DeadlineExceeded':
         die('the installation ended Failed for %s, not its deadline' % status.get('reason'))
     spec = custody(s)['spec']
-    if same_admission(spec.get('activeOperation') or {}, key) or spec['holder']['type'] != 'Release' or spec.get('fence', 0) <= status['fence']:
+    # The coordinator raises the fence only when it expires the installation
+    # itself. When the site's worker stops at the deadline and reports first,
+    # the next admission raises it, and deadline-released checks that.
+    if same_admission(spec.get('activeOperation') or {}, key) or spec['holder']['type'] != 'Release' or spec.get('fence', 0) < status['fence']:
         die('custody did not end the installation and keep the release: holder %s, fence %s, installation fence %s'
             % (spec['holder']['type'], spec.get('fence'), status['fence']))
     # The handoff was recorded at delivery. The site process stores a result
@@ -289,7 +292,7 @@ def deadline_failed(s):
               'custodyFence': spec['fence'], 'siteStoppedAt': finished, 'journaledSteps': [n for o in boots for n, _ in o['steps']]}
     (s / 'deadline-failed.json').write_text(json.dumps(record) + '\n')
     write(s, 'deadline-failed.json', record)
-    print('deadline-failed: the installation ended Failed at its deadline; custody raised the fence above %d and kept the release; the site stopped it' % status['fence'])
+    print('deadline-failed: the installation ended Failed at its deadline, at fence %d; custody kept the release at fence %d; the site stopped it' % (status['fence'], spec['fence']))
 
 
 def deadline_released(s):
