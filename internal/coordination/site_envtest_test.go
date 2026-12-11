@@ -516,7 +516,8 @@ func TestACacheBehindTheSitesWriteIsNotAdopted(t *testing.T) {
 	live := s.handoff(name)
 	behind := live.DeepCopy()
 	behind.Status.Observation.ObservedAt = live.Status.Observation.ObservedAt.Add(-time.Second)
-	if err := s.reconciler.publish(s.ctx, behind, device, *live.Status.Observation.deepCopy()); err != nil {
+	s.reconciler.Client = staleCache{s.reconciler.Client, behind}
+	if _, err := s.reconciler.Reconcile(s.ctx, ctrl.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(live)}); err != nil {
 		t.Fatal(err)
 	}
 	if s.reconciler.overwritten(live) {

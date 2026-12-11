@@ -188,6 +188,16 @@ func (f *rig) deliver(name, role string, spec Spec) {
 	}
 }
 
+// handoff reads a handoff from the cell's API server.
+func (f *rig) handoff(name string) *MachineAllocationHandoff {
+	f.t.Helper()
+	handoff := &MachineAllocationHandoff{}
+	if err := f.fed.cell.Get(f.ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, handoff); err != nil {
+		f.t.Fatal(err)
+	}
+	return handoff
+}
+
 func (f *rig) wipe(fence int64, uid string) site.Assignment {
 	spec := ops.DeviceWipeSpec{OperationEnvelope: ops.OperationEnvelope{Creator: ops.Creator{Username: "release", UID: "u"}, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: "alloc-example"}}},
 		Step: 1, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: "sha256:" + keyDigest}, Assurance: ops.AssuranceClear, Drives: []ops.PlannedDrive{overwriteDrive("disk-0")}}
@@ -725,6 +735,105 @@ func TestARestartedSiteAdoptsTheResultItAlreadyReported(t *testing.T) {
 	}
 	if again, err := f.hub.Results(f.ctx); err != nil || len(again) != 1 || again[0].Result.Phase != reported[0].Result.Phase {
 		t.Fatalf("the hub no longer holds the result: %+v %v", again, err)
+	}
+}
+
+// staleCache is a cell client whose cache still shows the handoff as it
+// was. Its lists and its writes reach the API server.
+type staleCache struct {
+	ctrlclient.Client
+	was *MachineAllocationHandoff
+}
+
+func (c staleCache) Get(_ context.Context, _ ctrlclient.ObjectKey, object ctrlclient.Object, _ ...ctrlclient.GetOption) error {
+	c.was.DeepCopyInto(object.(*MachineAllocationHandoff))
+	return nil
+}
+
+// resultTheCacheHasNotShown has the site write a result, and leaves the
+// site's cache at the handoff as it was before that write. It returns the
+// handoff with the result.
+func (f *rig) resultTheCacheHasNotShown() *MachineAllocationHandoff {
+	f.t.Helper()
+	name := f.deliverWipe(f.wipe(3, "00000000-0000-4000-8000-000000000308"))
+	if err := f.work(name); err != nil {
+		f.t.Fatal(err)
+	}
+	was := f.handoff(name)
+	f.observe()
+	wrote := f.handoff(name)
+	if was.Status.Observation.Result != nil || wrote.Status.Observation.Result == nil {
+		f.t.Fatalf("the result is not the last write: %+v, then %+v", was.Status.Observation, wrote.Status.Observation)
+	}
+	f.cell.Client = staleCache{f.fed.cell, was}
+	return wrote
+}
+
+// TestAResultIsWrittenOnce: a reconcile whose cache is behind the site's own
+// write of a result does not write it again.
+func TestAResultIsWrittenOnce(t *testing.T) {
+	f := newFixture(t)
+	wrote := f.resultTheCacheHasNotShown()
+	f.observe()
+	if after := f.handoff(wrote.Name); after.ResourceVersion != wrote.ResourceVersion {
+		t.Fatalf("the site wrote the result again: %+v", after.Status.Observation)
+	}
+}
+
+// TestAResultAnotherWriterTookIsWrittenAgain: a reconcile whose cache is
+// behind writes a result again that another writer cleared or changed.
+func TestAResultAnotherWriterTookIsWrittenAgain(t *testing.T) {
+	for name, take := range map[string]func(*CellStatus){
+		"cleared": func(status *CellStatus) { status.Observation = nil },
+		"changed": func(status *CellStatus) { status.Observation.Result.Phase = ops.PhaseFailed },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			wrote := f.resultTheCacheHasNotShown()
+			taken := wrote.DeepCopy()
+			take(&taken.Status)
+			if err := f.fed.cell.Status().Update(f.ctx, taken); err != nil {
+				t.Fatal(err)
+			}
+			f.observe()
+			if after := f.handoff(wrote.Name).Status.Observation; after == nil || !sameObservation(*after, *wrote.Status.Observation) {
+				t.Fatalf("the handoff carries %+v, not the site's result", after)
+			}
+		})
+	}
+}
+
+// TestAnotherProcessesResultIsKept: two site processes overlap, and the
+// other one wrote the assignment's result. A reconcile whose cache shows
+// neither that result nor its own last write keeps the result until the
+// coordinator has answered it.
+func TestAnotherProcessesResultIsKept(t *testing.T) {
+	for answered, kept := range map[string]bool{"false": true, "true": false} {
+		t.Run("answered "+answered, func(t *testing.T) {
+			f, other := newFixture(t), newFixture(t)
+			assignment := f.wipe(3, "00000000-0000-4000-8000-000000000311")
+			name := f.deliverWipe(assignment)
+			was := f.handoff(name)
+			f.observe()
+			if err := other.work(other.deliverWipe(assignment)); err != nil {
+				t.Fatal(err)
+			}
+			other.observe()
+			handoff := f.handoff(name)
+			handoff.Labels[AnsweredLabel] = answered
+			if err := f.fed.cell.Update(f.ctx, handoff); err != nil {
+				t.Fatal(err)
+			}
+			handoff.Status = other.handoff(name).Status
+			if err := f.fed.cell.Status().Update(f.ctx, handoff); err != nil {
+				t.Fatal(err)
+			}
+			f.cell.Client = staleCache{f.fed.cell, was}
+			f.observe()
+			if after := f.handoff(name).Status.Observation; (after.Result != nil) != kept || after.Began == nil {
+				t.Fatalf("the handoff carries %+v", after)
+			}
+		})
 	}
 }
 
