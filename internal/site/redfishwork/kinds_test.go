@@ -477,17 +477,29 @@ func TestWipeChecksTheEnrolledDisk(t *testing.T) {
 	if result.Phase != ops.PhaseSucceeded || l.onCount() != 1 {
 		t.Fatalf("result = %+v, %d power-ons", result, l.onCount())
 	}
-	// The evidence names the planned drive it wiped and the policy it ran
-	// under, so custody can check it against the admitted plan.
+	requireEvidenceNamesDrive(t, result, spec)
+	// A disk the site does not enroll is refused before anything is sent.
+	spec.Drives = []ops.PlannedDrive{overwriteDrive("disk-1")}
+	requireWipeRefusedForUnenrolledDisk(t, spec)
+}
+
+// requireEvidenceNamesDrive checks that the evidence names the planned drive
+// it wiped and the policy it ran under, so custody can check it against the
+// admitted plan.
+func requireEvidenceNamesDrive(t *testing.T, result custody.SiteResult, spec ops.DeviceWipeSpec) {
+	t.Helper()
 	var evidence ops.WipeEvidence
 	if err := json.Unmarshal(result.Evidence, &evidence); err != nil || !slices.Equal(evidence.WipedDisks, []string{"disk-0"}) || evidence.PolicyDigest != spec.Policy.Digest || len(evidence.Steps) == 0 {
 		t.Fatalf("evidence = %s", result.Evidence)
 	}
-	// A disk the site does not enroll is refused before anything is sent.
+}
+
+// requireWipeRefusedForUnenrolledDisk runs spec on a fresh lab and checks that
+// the wipe fails with ReasonTargetDisks and powers nothing on.
+func requireWipeRefusedForUnenrolledDisk(t *testing.T, spec ops.DeviceWipeSpec) {
+	t.Helper()
 	m := newLab(t)
-	s := runner(t, m)
-	spec.Drives = []ops.PlannedDrive{overwriteDrive("disk-1")}
-	result, _ = s.Run(context.Background(), assignment(m, "DeviceWipe", "op-wipe-other", 1, spec))
+	result, _ := runner(t, m).Run(context.Background(), assignment(m, "DeviceWipe", "op-wipe-other", 1, spec))
 	if result.Phase != ops.PhaseFailed || result.Reason != ReasonTargetDisks || m.onCount() != 0 {
 		t.Fatalf("result = %+v", result)
 	}
