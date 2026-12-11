@@ -117,23 +117,23 @@ func FindHTTPBootSetting(registry BiosRegistry, current map[string]json.RawMessa
 	if attribute.ReadOnly || attribute.Hidden || attribute.GrayOut || attribute.Immutable {
 		return setting, ErrHTTPBootSettingLocked
 	}
+	var enabled, disabled []BiosValue
 	switch attribute.Type {
 	case "Boolean":
 		setting.Enabled = json.RawMessage(`true`)
 	case "Enumeration":
-		var enabled, disabled []string
 		for _, value := range attribute.Values {
 			switch valueMeaning(attribute.Name, value) {
 			case "enabled":
-				enabled = append(enabled, value.Name)
+				enabled = append(enabled, value)
 			case "disabled":
-				disabled = append(disabled, value.Name)
+				disabled = append(disabled, value)
 			}
 		}
-		if len(attribute.Values) != 2 || len(enabled) != 1 || len(disabled) != 1 || enabled[0] == "" {
+		if len(attribute.Values) != 2 || len(enabled) != 1 || len(disabled) != 1 || enabled[0].Name == "" {
 			return setting, ErrHTTPBootSettingValues
 		}
-		setting.Enabled, _ = json.Marshal(enabled[0])
+		setting.Enabled, _ = json.Marshal(enabled[0].Name)
 	default:
 		return setting, ErrHTTPBootSettingValues
 	}
@@ -142,10 +142,32 @@ func FindHTTPBootSetting(registry BiosRegistry, current map[string]json.RawMessa
 		return setting, ErrHTTPBootSettingUnread
 	}
 	setting.Current = value
+	if attribute.Type == "Enumeration" && reportsDisplayNames(value, enabled[0], disabled[0]) {
+		setting.Enabled, _ = json.Marshal(enabled[0].DisplayName)
+	}
 	if locked, known := dependencyLocks(registry, attribute.Name, current); locked || !known {
 		return setting, ErrHTTPBootSettingLocked
 	}
 	return setting, nil
+}
+
+func reportsDisplayNames(current json.RawMessage, values ...BiosValue) bool {
+	for _, value := range values {
+		if value.DisplayName == "" || value.DisplayName == value.Name {
+			return false
+		}
+	}
+	for _, value := range values {
+		if text, _ := json.Marshal(value.Name); SameValue(current, text) {
+			return false
+		}
+	}
+	for _, value := range values {
+		if text, _ := json.Marshal(value.DisplayName); SameValue(current, text) {
+			return true
+		}
+	}
+	return false
 }
 
 // dependencyLocks evaluates the registry's Map dependencies that make the

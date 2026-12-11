@@ -389,3 +389,36 @@ func TestSetBiosAttribute(t *testing.T) {
 		})
 	}
 }
+
+//go:embed testdata/supermicro-bios-registry-network.json
+var supermicroNetwork []byte
+
+func supermicroCurrent() map[string]json.RawMessage {
+	return map[string]json.RawMessage{"NetworkStack": json.RawMessage(`"Enabled"`), "IPv4PXESupport": json.RawMessage(`"Enabled"`), "IPv4HTTPSupport": json.RawMessage(`"Disabled"`),
+		"IPv6PXESupport": json.RawMessage(`"Enabled"`), "IPv6HTTPSupport": json.RawMessage(`"Disabled"`), "PXEBootWaitTime": json.RawMessage(`0`), "MediaDetectCount": json.RawMessage(`1`)}
+}
+
+func TestFindHTTPBootSettingInTheSupermicroRegistry(t *testing.T) {
+	registry, err := ParseBiosRegistry(supermicroNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setting, err := FindHTTPBootSetting(registry, supermicroCurrent())
+	if err != nil || setting.Attribute != "IPv4HTTPSupport" || string(setting.Enabled) != `"Enabled"` || setting.On() {
+		t.Fatalf("%+v %v", setting, err)
+	}
+	current := supermicroCurrent()
+	current["IPv4HTTPSupport"] = json.RawMessage(`"Enabled"`)
+	if setting, err := FindHTTPBootSetting(registry, current); err != nil || !setting.On() {
+		t.Fatalf("an enabled setting reads %+v %v", setting, err)
+	}
+	current["IPv4HTTPSupport"] = json.RawMessage(`"0"`)
+	if setting, err := FindHTTPBootSetting(registry, current); err != nil || string(setting.Enabled) != `"1"` {
+		t.Fatalf("a setting reported by value name writes %+v %v", setting, err)
+	}
+	current = supermicroCurrent()
+	current["NetworkStack"] = json.RawMessage(`"Disabled"`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingLocked) {
+		t.Fatalf("a hidden setting reads %v", err)
+	}
+}
