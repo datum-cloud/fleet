@@ -139,9 +139,12 @@ check('a start with no boot index reads as unknown', harness.boot_kinds(no_index
 tenth = start_text("-device nvme,drive=lab-disk,bootindex=10", """-device '{"driver":"e1000","bootindex":2}'""")
 check('the lowest boot index is read as a number', harness.boot_kinds(tenth) == ['network'])
 # libvirt's floppy drive names its boot index in a form the reader does not
-# read. The lab's disk must not decide such a start.
-floppy = harness.boot_kinds(start_text("""-device '{"driver":"isa-fdc","driveA":"libvirt-3-format","bootindexA":1}'""", *lab_arguments('hd')))
-check('a start with a boot index the reader cannot read is unknown', floppy == ['unknown'], 'got %s' % floppy)
+# read. The lab's disk must not decide such a start, and the failure message
+# must say why it is unknown.
+floppy = start_text("""-device '{"driver":"isa-fdc","driveA":"libvirt-3-format","bootindexA":1}'""", *lab_arguments('hd'))
+kinds, devices = harness.boot_kinds(floppy), harness.boot_devices(floppy)
+check('a start with a boot index the reader cannot read is unknown', kinds == ['unknown'], 'got %s' % kinds)
+check('the devices of such a start count the boot index the reader cannot read', devices == ['nvme=2 unread=1'], 'got %s' % devices)
 check('a log with two starts reads each', harness.boot_kinds(qemu_start('network') + qemu_start('hd')) == ['network', 'disk'])
 check('a log with no start reads none', harness.boot_kinds('') == [])
 

@@ -90,15 +90,22 @@ def start_blocks(log):
     return QEMU_START.split(log)[1:]
 
 
+def start_devices(start):
+    """One start's devices with a boot index that the pattern reads, as
+    (driver, boot index), and the count of boot indexes it does not read."""
+    devices = BOOT_INDEXED_DEVICE.findall(start)
+    return devices, start.count('bootindex') - len(devices)
+
+
 def start_kind(start):
     """network, cdrom, disk or unknown: the device one start boots first, the
     one with the lowest boot index."""
-    boot_indexes = BOOT_INDEXED_DEVICE.findall(start)
+    devices, unread = start_devices(start)
     # A boot index in another form may be the lowest, so the devices that the
     # pattern reads cannot decide the start.
-    if not boot_indexes or len(boot_indexes) != start.count('bootindex'):
+    if not devices or unread:
         return 'unknown'
-    driver, _ = min(boot_indexes, key=lambda d: int(d[1]))
+    driver, _ = min(devices, key=lambda d: int(d[1]))
     return START_KIND_BY_DRIVER.get(driver, 'unknown')
 
 
@@ -108,9 +115,15 @@ def boot_kinds(log):
 
 
 def boot_devices(log):
-    """Each start's devices with a boot index, as driver=index, for a failure
-    message: the log stays private, and drivers and numbers hold no MAC."""
-    return [' '.join('%s=%s' % device for device in BOOT_INDEXED_DEVICE.findall(start)) for start in start_blocks(log)]
+    """Each start's devices with a boot index, as driver=index, and unread=N
+    for the boot indexes the pattern does not read, which make the start
+    unknown. For a failure message: the log stays private, and drivers and
+    numbers hold no MAC."""
+    shown = []
+    for devices, unread in map(start_devices, start_blocks(log)):
+        words = ['%s=%s' % device for device in devices]
+        shown.append(' '.join((words + ['unread=%d' % unread]) if unread else words))
+    return shown
 
 
 def now():
