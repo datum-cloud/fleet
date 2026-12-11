@@ -71,6 +71,40 @@ CUSTODY_KINDS = ('devicecustodies.fleet.datumapis.com', 'deviceinstallations.fle
                  'devicecommissioningplanapprovals.fleet.datumapis.com', 'machineallocations.metal.datumapis.com')
 
 
+# libvirt appends one block to a domain's QEMU log for each start of the domain.
+QEMU_START = re.compile(r'^\S+ \S+: starting up ', re.M)
+# What a lab target boots, by the QEMU driver of the device it boots first. The
+# drivers come from hack/redfish-lab/fleet_lab_adapter.py: domain_xml gives the
+# e1000 NIC and the raw nvme disk, and libvirt gives ide-cd to media on bus
+# 'ide'. A change in the lab breaks this table. A driver it does not list is
+# unknown, so a start from a device the lab does not have fails its check.
+START_KIND_BY_DRIVER = {'e1000': 'network', 'ide-cd': 'cdrom', 'nvme': 'disk'}
+# A -device with a boot index, as (driver, boot index). libvirt logs its devices
+# as JSON, -device '{"driver":"e1000",...,"bootindex":1}'. The lab's disk is
+# raw, -device nvme,...,bootindex=2, because libvirt has no NVMe disk bus.
+BOOT_INDEXED_DEVICE = re.compile(r'''\s-device '?(?:{"driver":")?([\w-]+)\S*bootindex"?[:=](\d+)''')
+
+
+def qemu_starts(log):
+    """The block of each start in a domain's QEMU log."""
+    return QEMU_START.split(log)[1:]
+
+
+def start_kind(start):
+    """network, cdrom, disk or unknown: the device one start boots first, the
+    one with the lowest boot index."""
+    boot_indexes = BOOT_INDEXED_DEVICE.findall(start)
+    if not boot_indexes:
+        return 'unknown'
+    driver, _ = min(boot_indexes, key=lambda d: int(d[1]))
+    return START_KIND_BY_DRIVER.get(driver, 'unknown')
+
+
+def boot_kinds(log):
+    """The kind of each start in a domain's QEMU log, in order."""
+    return [start_kind(start) for start in qemu_starts(log)]
+
+
 def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
