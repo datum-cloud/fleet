@@ -478,7 +478,8 @@ def evidence(s):
     # The commissioning that makes target A allocatable network-boots its
     # burn-in once, before any install.
     if starts != ['network'] + ['cdrom', 'disk'] * 4:
-        die('expected target A to boot its burn-in from the network, then from media then disk four times; got %s' % starts)
+        die('expected target A to boot its burn-in from the network, then from media then disk four times; got %s; the devices with a boot index, by start: %s'
+            % (starts, harness.boot_devices(qemu)))
     rf.write(s / 'evidence' / 'virtual-media.json', record)
     # Every check above passed. Only result.json, which run.sh writes last,
     # records whether the run passed.

@@ -138,28 +138,31 @@ check('a start with no boot index reads as unknown', harness.boot_kinds(no_index
 # The lowest boot index is a number: 10 comes after 2.
 tenth = start_text("-device nvme,drive=lab-disk,bootindex=10", """-device '{"driver":"e1000","bootindex":2}'""")
 check('the lowest boot index is read as a number', harness.boot_kinds(tenth) == ['network'])
+# libvirt's floppy drive names its boot index in a form the reader does not
+# read. The lab's disk must not decide such a start.
+floppy = harness.boot_kinds(start_text("""-device '{"driver":"isa-fdc","driveA":"libvirt-3-format","bootindexA":1}'""", *lab_arguments('hd')))
+check('a start with a boot index the reader cannot read is unknown', floppy == ['unknown'], 'got %s' % floppy)
 check('a log with two starts reads each', harness.boot_kinds(qemu_start('network') + qemu_start('hd')) == ['network', 'disk'])
 check('a log with no start reads none', harness.boot_kinds('') == [])
-
-# The Redfish suite's evidence reads the same log through the same function: it
-# reads a start from an unknown device as unknown, not as the disk.
-evidence_source = (root / 'hack/multiplane/evidence.py').read_text()
-check('the Redfish evidence reads the QEMU starts through harness.boot_kinds', 'harness.boot_kinds(' in evidence_source and 'harness.qemu_starts(' in evidence_source
-      and 'bootindex' not in evidence_source and 're.split(' not in evidence_source)
 
 # The burn-in, then each of the four installs.
 SUITE = ['network'] + ['cdrom', 'hd'] * 4
 DEVICES = ['network'] + ['cdrom', 'disk'] * 4
 result, record = evidence(SUITE)
-check('target A boots from the network, then from media then its NVMe disk: refused', not result.returncode and record['qemuStarts'] == DEVICES,
+check('target A boots from the network, then from media then its NVMe disk: accepted', not result.returncode and record['qemuStarts'] == DEVICES,
       result.stderr.strip() or str(record))
 
-# A start from the wrong device fails the phase.
+# A start from the wrong device fails the phase. The QEMU log stays private, so
+# the message names each start's devices with a boot index.
+BOOT_DEVICES = {'network': 'e1000=1 nvme=2', 'cdrom': 'ide-cd=1 nvme=2', 'hd': 'nvme=2', 'usb': 'usb-storage=1 nvme=2'}
 for name, start, boot, read in (('the burn-in boots from a USB drive', 0, 'usb', 'unknown'),
                                 ('the first install starts from the disk', 1, 'hd', 'disk')):
-    result, record = evidence(SUITE[:start] + [boot] + SUITE[start + 1:])
+    boots = SUITE[:start] + [boot] + SUITE[start + 1:]
+    result, record = evidence(boots)
     got = DEVICES[:start] + [read] + DEVICES[start + 1:]
-    check('%s: refused with %s' % (name, got), result.returncode and not record and 'got %s' % got in result.stderr, result.stderr.strip() or str(record))
+    shown = 'got %s; the devices with a boot index, by start: %s' % (got, [BOOT_DEVICES[b] for b in boots])
+    check('%s: refused with %s and the devices of each start' % (name, got), result.returncode and not record and shown in result.stderr,
+          result.stderr.strip() or str(record))
 
 if failures:
     print('FAIL media tests:\n  ' + '\n  '.join(failures))

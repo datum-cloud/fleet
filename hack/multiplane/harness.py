@@ -85,7 +85,7 @@ START_KIND_BY_DRIVER = {'e1000': 'network', 'ide-cd': 'cdrom', 'nvme': 'disk'}
 BOOT_INDEXED_DEVICE = re.compile(r'''\s-device '?(?:{"driver":")?([\w-]+)\S*bootindex"?[:=](\d+)''')
 
 
-def qemu_starts(log):
+def start_blocks(log):
     """The block of each start in a domain's QEMU log."""
     return QEMU_START.split(log)[1:]
 
@@ -94,7 +94,9 @@ def start_kind(start):
     """network, cdrom, disk or unknown: the device one start boots first, the
     one with the lowest boot index."""
     boot_indexes = BOOT_INDEXED_DEVICE.findall(start)
-    if not boot_indexes:
+    # A boot index in another form may be the lowest, so the devices that the
+    # pattern reads cannot decide the start.
+    if not boot_indexes or len(boot_indexes) != start.count('bootindex'):
         return 'unknown'
     driver, _ = min(boot_indexes, key=lambda d: int(d[1]))
     return START_KIND_BY_DRIVER.get(driver, 'unknown')
@@ -102,7 +104,13 @@ def start_kind(start):
 
 def boot_kinds(log):
     """The kind of each start in a domain's QEMU log, in order."""
-    return [start_kind(start) for start in qemu_starts(log)]
+    return [start_kind(start) for start in start_blocks(log)]
+
+
+def boot_devices(log):
+    """Each start's devices with a boot index, as driver=index, for a failure
+    message: the log stays private, and drivers and numbers hold no MAC."""
+    return [' '.join('%s=%s' % device for device in BOOT_INDEXED_DEVICE.findall(start)) for start in start_blocks(log)]
 
 
 def now():
