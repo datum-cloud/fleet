@@ -320,9 +320,9 @@ update). A retry finds the same allocation by its name.
     recorded is gone. See [Network attachment](../operations/network-attachment.md).
   - Operations closes when no installation of the allocation is active or
     unended.
-  - Cleaning creates a `DeviceWipe`, step 1. A wipe that ended `Failed` sent
-    nothing, so it gets a new step, up to step 3. Then the release stops with
-    `ErrWipeFailed`, and the `Cleaning` gate stays open.
+  - Cleaning creates a `DeviceWipe`, step 1. A wipe that ended `Failed` is
+    not proof of a clean disk, so it gets a new step, up to step 3. Then the
+    release stops with `ErrWipeFailed`, and the `Cleaning` gate stays open.
   - Quota deletes the claim and observes it gone.
 - **Done.** Custody returns the Device to `None` only when no gate or
   operation remains. Then the allocation becomes `Released`.
@@ -955,9 +955,10 @@ Each value is configurable.
 
 ### Failed operations
 
-- An operation ends `Failed` when its deadline passes, when its result
-  carries evidence that is missing or does not match the kind's schema
-  (`InvalidEvidence`), or when the site reports `Failed`.
+- An operation ends `Failed` when its deadline passes or when the site
+  reports `Failed`. It ends `Failed` with `InvalidEvidence` when its evidence
+  is missing, does not match the kind's schema, or does not prove a reported
+  success.
 - Ending an operation clears `activeOperation` and records `lastResult`. A
   `Service` holder returns to `None`. An `Allocation` or `Release` holder
   stays, so a failed installation does not drop the allocation and a failed
@@ -1121,10 +1122,16 @@ lab's targets each have one emulated NVMe drive.
   match planned drives to their enrolled disks by name, and fixture drives'
   serial numbers sort in enrollment order so the names agree. Matching by
   serial number on the server comes with the wipe environment.
+- **Evidence.** A wipe's success counts only with evidence that names the
+  pinned policy's digest, at least one step, and each planned drive by name.
+  A success without that proof ends `Failed` with `InvalidEvidence`, and the
+  release starts the next step. The clean handoff makes the same check. Two
+  limits: the release does not read the evidence again, because it trusts the
+  `Succeeded` phase that carries the proof; and each worker echoes the plan's
+  drive names, so the proof is by name, not by serial number.
 
 Not implemented yet: drive inventory from commissioning, the in-band methods
-other than overwrite and their evidence, the evidence check and its reasons,
-and the plan-derived deadline.
+other than overwrite and their evidence, and the plan-derived deadline.
 
 ### Cutover decisions
 

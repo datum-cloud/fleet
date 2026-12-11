@@ -477,17 +477,33 @@ func TestWipeChecksTheEnrolledDisk(t *testing.T) {
 	if result.Phase != ops.PhaseSucceeded || l.onCount() != 1 {
 		t.Fatalf("result = %+v, %d power-ons", result, l.onCount())
 	}
-	// The evidence names the planned drive it wiped and the policy it ran
-	// under, so custody can check it against the admitted plan.
+	requireEvidenceNamesThePlan(t, result, spec)
+	requireWipeRefusedForUnenrolledDisk(t, spec)
+}
+
+// requireEvidenceNamesThePlan checks that the evidence names each drive of the
+// plan and the policy it ran under, so custody can check it against the
+// admitted plan.
+func requireEvidenceNamesThePlan(t *testing.T, result custody.SiteResult, spec ops.DeviceWipeSpec) {
+	t.Helper()
+	var planned []string
+	for _, drive := range spec.Drives {
+		planned = append(planned, drive.Name)
+	}
 	var evidence ops.WipeEvidence
-	if err := json.Unmarshal(result.Evidence, &evidence); err != nil || !slices.Equal(evidence.WipedDisks, []string{"disk-0"}) || evidence.PolicyDigest != spec.Policy.Digest || len(evidence.Steps) == 0 {
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil || !slices.Equal(evidence.WipedDisks, planned) || evidence.PolicyDigest != spec.Policy.Digest || len(evidence.Steps) == 0 {
 		t.Fatalf("evidence = %s", result.Evidence)
 	}
-	// A disk the site does not enroll is refused before anything is sent.
-	m := newLab(t)
-	s := runner(t, m)
+}
+
+// requireWipeRefusedForUnenrolledDisk plans a disk the site does not enroll
+// into spec, runs it on a fresh lab and checks that the wipe fails with
+// ReasonTargetDisks and powers nothing on, before anything is sent.
+func requireWipeRefusedForUnenrolledDisk(t *testing.T, spec ops.DeviceWipeSpec) {
+	t.Helper()
 	spec.Drives = []ops.PlannedDrive{overwriteDrive("disk-1")}
-	result, _ = s.Run(context.Background(), assignment(m, "DeviceWipe", "op-wipe-other", 1, spec))
+	m := newLab(t)
+	result, _ := runner(t, m).Run(context.Background(), assignment(m, "DeviceWipe", "op-wipe-other", 1, spec))
 	if result.Phase != ops.PhaseFailed || result.Reason != ReasonTargetDisks || m.onCount() != 0 {
 		t.Fatalf("result = %+v", result)
 	}

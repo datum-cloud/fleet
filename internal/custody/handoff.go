@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -49,24 +48,14 @@ func WipeProvesHandoff(device *inventory.Device, policy ops.PinnedCleaningPolicy
 	if err != nil || len(plan) == 0 || !equality.Semantic.DeepEqual(plan, wipe.Spec.Drives) {
 		return errors.New("the wipe does not cover the current drives")
 	}
-	names := make([]string, 0, len(plan))
-	for _, drive := range plan {
-		if drive.State == ops.DriveMissing || drive.State == ops.DriveUncovered {
-			return errors.New("the wipe does not cover the current drives")
-		}
-		names = append(names, drive.Name)
+	if uncleanableDrive(wipe) != nil {
+		return errors.New("the wipe does not cover the current drives")
 	}
 	var recorded ops.WipeEvidence
-	if evidence == nil || json.Unmarshal(evidence.Raw, &recorded) != nil || recorded.PolicyDigest != policy.Digest || len(recorded.Steps) == 0 {
-		return errors.New("the wipe's evidence is missing or for another policy")
+	if evidence == nil || json.Unmarshal(evidence.Raw, &recorded) != nil {
+		return errors.New("the wipe's evidence is missing or unreadable")
 	}
-	wiped := slices.Clone(recorded.WipedDisks)
-	slices.Sort(names)
-	slices.Sort(wiped)
-	if !slices.Equal(names, wiped) {
-		return errors.New("the wipe's evidence does not account for every drive")
-	}
-	return nil
+	return proveWipe(wipe, &recorded)
 }
 
 // checkCleanHandoff reads the wipe an allocation's clean handoff names and

@@ -6,13 +6,14 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/simwork"
 )
 
 // quota records reservations by Machine.
@@ -171,43 +172,45 @@ func TestAFailingWipeGetsNewStepsThenStops(t *testing.T) {
 	// Discovery now reports a second drive the site does not enroll. Every
 	// wipe plans it, and the site refuses each one before anything is sent.
 	e.addDrive(device.Name, "disk-1")
-	deadline := time.Now().Add(45 * time.Second)
-	for {
-		if err := e.loop.Pass(e.ctx); err != nil {
-			t.Logf("pass: %v", err)
-		}
-		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(held), held); err != nil {
-			t.Fatal(err)
-		}
-		_, err := e.allocator.Release(e.ctx, held, machine(1))
-		if errors.Is(err, ErrWipeFailed) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the release did not stop at the last wipe step: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	for step := int32(1); step <= maxWipeSteps; step++ {
-		wipe := &ops.DeviceWipe{}
-		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(held.Name, step)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseFailed || wipe.Status.Reason != custody.ReasonTargetDisks {
-			t.Fatalf("wipe step %d = %+v, %v", step, wipe.Status, err)
-		}
-	}
+	e.releaseUntilWipeFails(held, machine(1), "the release freed a server whose wipe cannot succeed")
+	e.requireEveryWipeStepFailed(held, custody.ReasonTargetDisks)
 	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(held.Name, maxWipeSteps+1)}, &ops.DeviceWipe{}); err == nil {
 		t.Fatal("a wipe step past the bound was created")
 	}
-	state := e.custody(device.Name)
-	if state.Spec.Holder.Type != ops.HolderRelease || !containsGate(state.Spec.Holder.OpenGates, ops.GateCleaning) || held.Status.Phase != fleetv1.AllocationReleasing {
-		t.Fatalf("holder = %+v, allocation %s", state.Spec.Holder, held.Status.Phase)
-	}
+	e.requireReleaseStillOpen(device, held)
 }
 
-func containsGate(gates []ops.ReleaseGate, gate ops.ReleaseGate) bool {
-	for _, g := range gates {
-		if g == gate {
-			return true
-		}
+// oneDriveWipe wipes every planned drive, as the simulator does, but its
+// evidence names only the first one.
+type oneDriveWipe struct{ simwork.Wipe }
+
+func (k oneDriveWipe) Run(ctx context.Context, work *site.Work) (any, error) {
+	result, err := k.Wipe.Run(ctx, work)
+	if err != nil {
+		return nil, err
 	}
-	return false
+	evidence := result.(ops.WipeEvidence)
+	evidence.WipedDisks = evidence.WipedDisks[:1]
+	return evidence, nil
+}
+
+// TestEvidenceForOneOfTwoDrivesDoesNotFreeTheServer gives a server two
+// drives and a site whose wipe evidence names only one of them. That
+// evidence does not show the other drive was wiped, so no wipe succeeds, the
+// Cleaning gate stays open and the server is not freed for the next holder.
+func TestEvidenceForOneOfTwoDrivesDoesNotFreeTheServer(t *testing.T) {
+	e := startEnv(t)
+	e.disks = []string{"disk-0", "disk-1"}
+	e.runner.Kinds["DeviceWipe"] = oneDriveWipe{}
+	device := e.server(1)
+	held, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(held.Spec.Drives) != 2 {
+		t.Fatalf("manifest = %+v, want both drives", held.Spec.Drives)
+	}
+	e.releaseUntilWipeFails(held, machine(1), "the server was freed on wipe evidence for one of its two drives")
+	e.requireEveryWipeStepFailed(held, custody.ReasonInvalidEvidence)
+	e.requireReleaseStillOpen(device, held)
 }
