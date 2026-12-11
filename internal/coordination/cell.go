@@ -437,39 +437,52 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON)}
 	// The begun record stays on the handoff through every later write.
 	observation.Began = r.recorded(handoff, assignment)
-	result, found, err := r.Runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
-	answered := handoff.Labels[AnsweredLabel] == "true"
 	var wait time.Duration
-	switch {
-	case found && answered:
-		// The coordinator answered the result, so the site deletes its copy.
-		if err := r.Runner.Results.Forget(assignment.Device, result); err != nil {
-			return reconcile.Result{}, err
-		}
-	case found:
-		observation.Result = &result
-	case !answered:
-		prior := earlierResult(handoff, r.Cell, assignment, observation.AssignmentDigest)
-		if prior == nil {
-			wait = r.start(ctx, handoff, assignment)
-			break
-		}
-		// An earlier site process reported this assignment's result and
-		// then lost its store. The result stands; running the assignment
-		// again could repeat its effects on the server.
-		stored, err := r.Runner.Results.Put(assignment.Device, *prior)
-		if err != nil {
-			return reconcile.Result{}, err
-		}
-		observation.Result = &stored
+	if observation.Result, wait, err = r.resultFor(ctx, handoff, assignment); err != nil {
+		return reconcile.Result{}, err
 	}
 	if err := r.publish(ctx, handoff, assignment.Device, observation); err != nil {
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{RequeueAfter: wait}, nil
+}
+
+// resultFor is the result the handoff's status carries for the assignment,
+// or nil. Once the coordinator answered there is none, and the site deletes
+// its copy. Before, the first result on the handoff stands, and then the
+// site's own. With neither, the site starts the worker, and wait is how
+// long the handoff waits before it is reconciled again.
+func (r *SiteReconciler) resultFor(ctx context.Context, handoff *MachineAllocationHandoff, assignment site.Assignment) (*custody.SiteResult, time.Duration, error) {
+	result, found, err := r.Runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence)
+	if err != nil {
+		return nil, 0, err
+	}
+	prior := earlierResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON))
+	switch {
+	case handoff.Labels[AnsweredLabel] == "true":
+		if found {
+			return nil, 0, r.Runner.Results.Forget(assignment.Device, result)
+		}
+		return nil, 0, nil
+	case prior != nil:
+		// The first result stands, as custody keeps the first. An earlier
+		// site process may have written it and lost its store: running the
+		// assignment again could repeat its effects on the server. Or a
+		// process that overlaps this one wrote it first: writing this
+		// process's result over it would report a second outcome. A store
+		// that holds its own result keeps it until the coordinator answers.
+		if !found {
+			_, err := r.Runner.Results.Put(assignment.Device, *prior)
+			return prior, 0, err
+		}
+		if !sameJSON(*prior, result) {
+			log.FromContext(ctx).Info("handoff result kept", "outcome", "a result of another site process stands")
+		}
+		return prior, 0, nil
+	case found:
+		return &result, 0, nil
+	}
+	return nil, r.start(ctx, handoff, assignment), nil
 }
 
 // earlierResult is the result the handoff's status already carries for this
@@ -715,13 +728,17 @@ func (r *SiteReconciler) writeStatus(ctx context.Context, handoff *MachineAlloca
 }
 
 // sameObservation compares two observations apart from when they were made.
-// It compares their JSON values, because an API server may reorder the keys
-// of a result's evidence.
 func sameObservation(a, b Observation) bool {
 	a.ObservedAt, b.ObservedAt = time.Time{}, time.Time{}
+	return sameJSON(a, b)
+}
+
+// sameJSON compares the JSON values of a and b, because an API server may
+// reorder the keys of a result's evidence.
+func sameJSON(a, b any) bool {
 	var left, right any
 	for _, pair := range []struct {
-		from Observation
+		from any
 		into *any
 	}{{a, &left}, {b, &right}} {
 		data, err := json.Marshal(pair.from)
