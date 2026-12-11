@@ -422,3 +422,20 @@ func TestFindHTTPBootSettingInTheSupermicroRegistry(t *testing.T) {
 		t.Fatalf("a hidden setting reads %v", err)
 	}
 }
+
+func TestFindHTTPBootSettingAcrossValueForms(t *testing.T) {
+	registry, err := ParseBiosRegistry(supermicroNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := supermicroCurrent()
+	current["IPv4HTTPSupport"] = json.RawMessage(`"enabled"`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingValues) {
+		t.Fatalf("an unrecognised value reads %v", err)
+	}
+	current = supermicroCurrent()
+	current["NetworkStack"] = json.RawMessage(`"0"`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingLocked) {
+		t.Fatalf("a stack reported by value name reads %v", err)
+	}
+}

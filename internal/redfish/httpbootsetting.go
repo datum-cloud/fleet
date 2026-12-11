@@ -142,6 +142,9 @@ func FindHTTPBootSetting(registry BiosRegistry, current map[string]json.RawMessa
 		return setting, ErrHTTPBootSettingUnread
 	}
 	setting.Current = value
+	if attribute.Type == "Enumeration" && !namesValue(value, enabled[0]) && !namesValue(value, disabled[0]) {
+		return setting, ErrHTTPBootSettingValues
+	}
 	if attribute.Type == "Enumeration" && reportsDisplayNames(value, enabled[0], disabled[0]) {
 		setting.Enabled, _ = json.Marshal(enabled[0].DisplayName)
 	}
@@ -204,7 +207,7 @@ func dependencyLocks(registry BiosRegistry, name string, current map[string]json
 			if !ok {
 				return false, false
 			}
-			equal := SameValue(value, term.Value)
+			equal := SameValue(value, term.Value) || sameEnumerationValue(registry, term.Attribute, value, term.Value)
 			var holds bool
 			switch term.Condition {
 			case "EQU":
@@ -230,4 +233,30 @@ func dependencyLocks(registry BiosRegistry, name string, current map[string]json
 		}
 	}
 	return false, true
+}
+
+func namesValue(current json.RawMessage, value BiosValue) bool {
+	for _, form := range []string{value.Name, value.DisplayName} {
+		if form == "" {
+			continue
+		}
+		if text, _ := json.Marshal(form); SameValue(current, text) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameEnumerationValue(registry BiosRegistry, name string, a, b json.RawMessage) bool {
+	for _, attribute := range registry.Attributes {
+		if attribute.Name != name || attribute.Type != "Enumeration" {
+			continue
+		}
+		for _, value := range attribute.Values {
+			if namesValue(a, value) && namesValue(b, value) {
+				return true
+			}
+		}
+	}
+	return false
 }
