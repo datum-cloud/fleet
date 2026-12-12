@@ -274,8 +274,10 @@ func classify(err error) error {
 	}
 	// Transport failure, unreadable or oversized response, or a body gofish
 	// cannot decode as the expected schema.
-	return errors.New("redfish: transport failure or unreadable response")
+	return errTransport
 }
+
+var errTransport = errors.New("redfish: transport failure or unreadable response")
 
 // connect reads the service root once and binds the
 // stateless basic-auth client to each call's context.

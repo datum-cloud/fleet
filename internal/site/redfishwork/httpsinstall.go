@@ -1581,6 +1581,9 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if err := k.awaitInstaller(ctx, work, plan, window); err != nil {
 			return err
 		}
+		if err := k.provenArm(ctx, work, plan, window); err != nil {
+			return err
+		}
 	} else if err := k.armedWindow(work, window); err != nil {
 		return err
 	}
@@ -1704,7 +1707,7 @@ func (k HTTPSInstall) confirmWindow(ctx context.Context, work *site.Work, plan i
 // names, and fails if the window record holds another secret.
 func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan, record installRecord, window installWindow) error {
 	connection, flow := conn(work), k.as()
-	uri, digest := k.BootURL.WindowURL(window.BootSecret), httpsboot.SecretSHA256(window.BootSecret)
+	uri := k.BootURL.WindowURL(window.BootSecret)
 	if _, intended, err := k.journaledArm(work); err != nil {
 		return err
 	} else if !intended {
@@ -1715,19 +1718,17 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 		return err
 	}
 	guard := func(b redfish.BootSettings) bool { return b.PowerState == "Off" && record.unchanged(b) }
-	err := work.Step(ctx, site.Step{Name: flow.arm, Payload: armPayload{URI: k.BootURL.RedactedWindowURL(), BootSecretSHA256: digest},
-		Send: func(ctx context.Context) error {
-			return connection.BMC.SetHTTPBootOnce(ctx, connection.System, uri, guard)
-		},
-		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
-			settings, err := connection.BMC.BootSettings(ctx, connection.System)
-			return err == nil && settings.OverrideEnabled == "Once" && ownedByInstall(settings, k.BootURL, digest), err
-		}})
+	err := work.Step(ctx, k.armStep(work, plan, window, func(ctx context.Context) error {
+		return connection.BMC.SetHTTPBootOnce(ctx, connection.System, uri, guard)
+	}))
 	if err == nil {
 		return nil
 	}
 	if _, intended, _ := journalEntry(work, flow.powerOn); intended {
 		return unproven("the HTTP boot arm could not be shown applied", err)
+	}
+	if ctx.Err() == nil && (errors.Is(err, redfish.ErrUnverified) || (work.Journaled(flow.arm+armAcknowledged) && redfish.Unrenderable(err))) {
+		return work.Step(ctx, site.Step{Name: flow.arm + armAcknowledged, Send: func(context.Context) error { return nil }})
 	}
 	var status redfish.Status
 	switch {
@@ -1749,6 +1750,37 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 		}
 	}
 	return unproven("the HTTP boot arm was sent and its outcome is unknown", err)
+}
+
+const armAcknowledged = " acknowledged"
+
+func (k HTTPSInstall) armStep(work *site.Work, plan installPlan, window installWindow, send func(context.Context) error) site.Step {
+	connection, digest := conn(work), httpsboot.SecretSHA256(window.BootSecret)
+	return site.Step{Name: k.as().arm, Payload: armPayload{URI: k.BootURL.RedactedWindowURL(), BootSecretSHA256: digest}, Send: send,
+		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
+			settings, err := connection.BMC.BootSettings(ctx, connection.System)
+			if err == nil && settings.OverrideEnabled == "Once" && ownedByInstall(settings, k.BootURL, digest) {
+				return true, nil
+			}
+			if status, found, readErr := k.endpoint().Window(ctx, plan.key); readErr == nil && found && window.holds(status) && ownWindow(work, status) && status.Served.Loader {
+				return true, nil
+			}
+			return false, err
+		}}
+}
+
+func (k HTTPSInstall) armUnverified(work *site.Work) bool {
+	return work.Journaled(k.as().arm+armAcknowledged) && !work.Journaled(k.as().arm)
+}
+
+func (k HTTPSInstall) provenArm(ctx context.Context, work *site.Work, plan installPlan, window installWindow) error {
+	if !k.armUnverified(work) {
+		return nil
+	}
+	if err := work.Step(ctx, k.armStep(work, plan, window, nil)); err != nil {
+		return unproven("the BMC acknowledged the HTTP boot arm and the boot endpoint never served its loader", err)
+	}
+	return nil
 }
 
 // installPowerPayload is journaled before a power on: when it was sent and, for
@@ -1783,6 +1815,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 	began := func(power redfish.Power) bool {
 		return power.State == "On" || (name == k.as().powerOn && power.OverrideEnabled != "Once")
 	}
+	unverified := name == k.as().powerOn && k.armUnverified(work)
 	err := work.Step(ctx, site.Step{Name: name, Payload: payload,
 		Send: func(ctx context.Context) error {
 			if err := connection.Reset(ctx, "On"); err != nil {
@@ -1797,6 +1830,9 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 				case err == nil && began(power):
 					return nil
 				case !k.now().Before(end):
+					if unverified && redfish.Unrenderable(err) {
+						return nil
+					}
 					if err == nil {
 						err = errors.New("power on not observed")
 					}
@@ -1944,6 +1980,8 @@ func (k HTTPSInstall) nothingFetched(ctx context.Context, work *site.Work, statu
 	connection := conn(work)
 	settings, err := connection.BMC.BootSettings(ctx, connection.System)
 	switch {
+	case err != nil && k.armUnverified(work):
+		return "no request for the loader reached the boot endpoint, and the BMC accepted the HTTP boot arm but could not show its boot settings after it, so the arm may never have taken effect"
 	case err != nil:
 		return "its config was not received, and no request for the loader reached the boot endpoint; firmware may have refused the loader"
 	case settings.OverrideEnabled == "Once":

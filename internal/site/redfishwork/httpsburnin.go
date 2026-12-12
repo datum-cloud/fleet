@@ -366,6 +366,9 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	if err != nil {
 		return nil, err
 	}
+	if err := core.provenArm(ctx, work, plan.boot, window); err != nil {
+		return nil, err
+	}
 	// The image is running or has refused to: the armed boot is spent, and
 	// the boot settings go back before the long wait.
 	restored, err := core.restore(ctx, work, plan.boot, run.record)

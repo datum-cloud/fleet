@@ -92,6 +92,7 @@ type diagBMC struct {
 	rootPEM                  string
 	noOff                    bool
 	rejectArm, rejectRestore bool
+	acceptNull               bool
 	patches                  []map[string]json.RawMessage
 	resets                   []string
 	firmware                 func(d *diagBMC)
@@ -227,7 +228,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
-		if !hasEnabled || !hasMode || string(body.Boot["HttpBootUri"]) == "null" || (d.rejectArm && enabled == "Once") || (d.rejectRestore && enabled == "Disabled") {
+		if !hasEnabled || !hasMode || (string(body.Boot["HttpBootUri"]) == "null" && !d.acceptNull) || (d.rejectArm && enabled == "Once") || (d.rejectRestore && enabled == "Disabled") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
