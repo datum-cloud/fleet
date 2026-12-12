@@ -214,7 +214,7 @@ func TestInventoryPrefersStorageDrivesOverChassisDrives(t *testing.T) {
 	}
 }
 
-func TestInventoryKeepsStorageEmptyWithoutAChassis(t *testing.T) {
+func TestInventoryLeavesStorageUnknownWithoutChassisDrives(t *testing.T) {
 	a := "/redfish/v1/Systems/A"
 	for name, mutate := range map[string]func(b *bmcStub){
 		"no chassis link or collection": func(b *bmcStub) {
@@ -235,7 +235,7 @@ func TestInventoryKeepsStorageEmptyWithoutAChassis(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s := inv.Systems[0]; !s.StorageReported || s.Drives == nil || len(s.Drives) != 0 {
+			if s := inv.Systems[0]; s.StorageReported || len(s.Drives) != 0 {
 				t.Fatalf("system %s = %+v", a, s)
 			}
 		})
@@ -292,5 +292,18 @@ func TestInventoryReadsAChassisLinkedTwiceOnce(t *testing.T) {
 	}
 	if drives := inv.Systems[0].Drives; len(drives) != 2 {
 		t.Fatalf("a Chassis linked twice must be read once: %+v", drives)
+	}
+}
+
+func TestInventoryKeepsStorageEmptyWhenChassisListsNoDrives(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	b.docs["/redfish/v1/Chassis/1/Drives"] = map[string]any{"Members": []any{}}
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := inv.Systems[0]; !s.StorageReported || s.Drives == nil || len(s.Drives) != 0 {
+		t.Fatalf("a Chassis Drives collection with no members is a reported empty list: %+v", s)
 	}
 }
