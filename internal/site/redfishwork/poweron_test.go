@@ -351,19 +351,14 @@ func TestHTTPSInstallTakesADeliveryForABootAfterABusyAnswer(t *testing.T) {
 	r := newInstallRun(t)
 	r.worker.Now = stepClock(time.Second)
 	r.bmc.answerPowerOns(503)
-	off := "Off"
-	r.bmc.afterFirst("On", func() {
-		r.bmc.diagBMC.mu.Lock()
-		r.bmc.powerState = &off
-		r.bmc.diagBMC.mu.Unlock()
-	})
+	edit := editSystem(r.bmc.diagBMC)
+	off := func(doc map[string]any) { doc["PowerState"] = "Off" }
+	r.bmc.afterFirst("On", func() { edit.edit.Store(&off) })
 	r.bmc.installer = func(l *installLab) {
 		for !r.done(stepInstallPowerOn) {
 			time.Sleep(time.Millisecond)
 		}
-		l.diagBMC.mu.Lock()
-		l.powerState = nil
-		l.diagBMC.mu.Unlock()
+		edit.edit.Store(nil)
 		installs(l)
 	}
 	if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
