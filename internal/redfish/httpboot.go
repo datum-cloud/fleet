@@ -307,6 +307,10 @@ func (c *Client) clearHTTPBoot(ctx context.Context, sys System, style ClearStyle
 		func(b BootSettings) bool { return Cleared(b) })
 }
 
+func (c *Client) RestoreBootOrder(ctx context.Context, sys System, order []string, owns func(BootSettings) bool) error {
+	return c.patchBoot(ctx, sys, map[string]any{"BootOrder": order}, owns, func(b BootSettings) bool { return slices.Equal(b.BootOrder, order) })
+}
+
 // Cleared reports a disabled override with no HTTP boot URI, in UEFI mode
 // or in none: a BMC may report no mode for an override that is disabled.
 // Its target is None, none or Cd, the factory default some BMCs keep on an

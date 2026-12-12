@@ -1544,6 +1544,143 @@ func TestHTTPSInstallNothingFetchedReturnsPower(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallReturnsTheBootOrderAnArmChanged(t *testing.T) {
+	const left = "so the boot order was left as it is"
+	recorded := []string{"Boot0000", "Boot0001", "Boot0002"}
+	inserted := append([]string{"Boot0004"}, recorded...)
+	for name, test := range map[string]struct {
+		change  func(*installRun)
+		order   []string
+		message string
+	}{
+		"nothing fetched": {
+			order:   []string{"Boot0000", "Boot0001", "Boot0002", "Boot0004"},
+			message: "the boot order was restored to the one read before the install, with the entries added since moved after it",
+		},
+		"config fetched": {
+			change: func(r *installRun) {
+				r.bmc.installer = func(l *installLab) {
+					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.Served.Config = true })
+				}
+			},
+			order:   inserted,
+			message: "the installer's config was fetched or the installer reported, so the boot order was left as the installer may have set it",
+		},
+		"a recorded entry removed": {
+			change:  func(r *installRun) { r.bmc.afterPatch = armedOrder("Boot0004", "Boot0000", "Boot0001") },
+			order:   []string{"Boot0004", "Boot0000", "Boot0001"},
+			message: "the boot order differs from the one read before the install by more than added entries, so it was left as it is",
+		},
+		"a person's reorder": {
+			change:  func(r *installRun) { r.bmc.afterPatch = armedOrder("Boot0002", "Boot0000", "Boot0001") },
+			order:   []string{"Boot0002", "Boot0000", "Boot0001"},
+			message: "the boot order differs from the one read before the install by more than added entries, so it was left as it is",
+		},
+		"superseded": {
+			change:  func(r *installRun) { r.endpoint.onClose = func() { r.runner.Store.Raise(device, 2) } },
+			order:   inserted,
+			message: "a newer operation holds the Device, " + left,
+		},
+		"window not found": {
+			change:  func(r *installRun) { r.endpoint.onClose = func() { delete(r.endpoint.windows, r.bmc.key) } },
+			order:   inserted,
+			message: "the install window could not be read again as this install's and closed, " + left + " and may still put the HTTP boot entry first",
+		},
+		"window still open": {
+			change: func(r *installRun) {
+				r.endpoint.onRead = func(int) {
+					r.endpoint.mu.Lock()
+					defer r.endpoint.mu.Unlock()
+					if status, ok := r.endpoint.windows[r.bmc.key]; ok && r.endpoint.closes > 0 {
+						status.Closed, status.FetchOpen = false, true
+					}
+				}
+			},
+			order:   inserted,
+			message: "the install window could not be read again as this install's and closed, " + left + " and may still put the HTTP boot entry first",
+		},
+		"close unproven": {
+			change:  func(r *installRun) { r.endpoint.closeFailures = 100 },
+			order:   inserted,
+			message: "the install window was not shown closed, " + left + " and may still put the HTTP boot entry first",
+		},
+		"override not cleared": {
+			change:  func(r *installRun) { r.bmc.rejectRestore = true },
+			order:   inserted,
+			message: "the boot override was not shown cleared, " + left + " and may still put the HTTP boot entry first",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = nil
+			r.bmc.afterPatch = armedOrder(inserted...)
+			powerAtOrder := ""
+			r.bmc.beforePatch = func(d *diagBMC, enabled string) {
+				if enabled == "" {
+					d.lab.mu.Lock()
+					powerAtOrder = d.lab.power
+					d.lab.mu.Unlock()
+				}
+			}
+			if test.change != nil {
+				test.change(r)
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed {
+				t.Fatalf("%+v", result)
+			}
+			r.bmc.diagBMC.mu.Lock()
+			order := slices.Clone(r.bmc.bootOrder)
+			r.bmc.diagBMC.mu.Unlock()
+			if !slices.Equal(order, test.order) {
+				t.Fatalf("boot order %v, want %v (recorded %v)", order, test.order, recorded)
+			}
+			if !strings.HasSuffix(result.Message, test.message) || len(result.Message) > 1024 {
+				t.Fatalf("message %q", result.Message)
+			}
+			if name == "nothing fetched" && powerAtOrder != "Off" {
+				t.Fatalf("the boot order was sent with the server %q, not after the power return", powerAtOrder)
+			}
+			patches, _ := r.bootRequests()
+			if again, _ := r.run(t); again.Message != result.Message {
+				t.Fatal("a rerun changed the result")
+			}
+			if again, _ := r.bootRequests(); len(again) != len(patches) {
+				t.Fatal("a rerun sent another PATCH")
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallAdoptedWindowLeavesTheBootOrder(t *testing.T) {
+	r := newInstallRun(t)
+	r.stopAfterPatch(t, "Once")
+	inserted := []string{"Boot0004", "Boot0000", "Boot0001", "Boot0002"}
+	r.bmc.diagBMC.mu.Lock()
+	r.bmc.bootOrder = slices.Clone(inserted)
+	r.bmc.diagBMC.etag++
+	r.bmc.diagBMC.mu.Unlock()
+	r.restartSite()
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !r.restored() || strings.Contains(result.Message, "boot order") {
+		t.Fatalf("%+v", result)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if !slices.Equal(r.bmc.bootOrder, inserted) {
+		t.Fatalf("boot order %v", r.bmc.bootOrder)
+	}
+}
+
+func armedOrder(order ...string) func(*diagBMC, string) {
+	return func(d *diagBMC, enabled string) {
+		if enabled == "Once" {
+			d.bootOrder = slices.Clone(order)
+		}
+	}
+}
+
 // A config fetch the endpoint records as the fetch window ends is read
 // again just before the power return, which then sends nothing.
 func TestHTTPSInstallPowerReturnRereadsTheWindow(t *testing.T) {
