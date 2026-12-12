@@ -84,7 +84,11 @@ func TestFindHTTPBootSettingRefuses(t *testing.T) {
 			a := attribute(r, "NWSK006")
 			a.Values = append(a.Values, BiosValue{Name: "NWSK006Auto", DisplayName: "Auto"})
 		}, ErrHTTPBootSettingValues},
-		"not reported": {func(_ *BiosRegistry, current map[string]json.RawMessage) { delete(current, "NWSK006") }, ErrHTTPBootSettingUnread},
+		"a value outside the registry": {func(_ *BiosRegistry, current map[string]json.RawMessage) {
+			current["NWSK006"] = json.RawMessage(`"NWSK006Value3"`)
+		}, ErrHTTPBootSettingOutOfRange},
+		"a number outside the registry": {func(_ *BiosRegistry, current map[string]json.RawMessage) { current["NWSK006"] = json.RawMessage(`3`) }, ErrHTTPBootSettingOutOfRange},
+		"not reported":                  {func(_ *BiosRegistry, current map[string]json.RawMessage) { delete(current, "NWSK006") }, ErrHTTPBootSettingUnread},
 	} {
 		t.Run(name, func(t *testing.T) {
 			registry, current := amiRegistry(t), amiCurrent()

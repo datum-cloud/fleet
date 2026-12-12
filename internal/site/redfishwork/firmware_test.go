@@ -471,6 +471,10 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 			"the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the BMC's BIOS attribute registry describes several settings that could be IPv4 HTTP boot support, and Fleet writes none it cannot single out. Turn UEFI HTTP boot over IPv4 on in the BIOS setup by hand. Nothing was sent"},
 		"read-only": {func(_ *installRun, f *fakeFirmware) { f.registry = registryReadOnly(f.registry) }, custody.ReasonTargetUnsupported,
 			`the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006) is read-only, hidden or greyed out, by itself or because of another setting such as the network stack. Turn it on in the BIOS setup by hand. Nothing was sent`},
+		"a value outside the registry": {func(_ *installRun, f *fakeFirmware) { f.current[fwAttribute] = json.RawMessage(`"NWSK006Value3"`) }, custody.ReasonTargetUnsupported,
+			`the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006) holds "NWSK006Value3", which is not among the values the BMC's BIOS attribute registry allows for it, so a write of it would be refused. Reset the BIOS settings to their defaults, which Fleet does not do, then try again. Nothing was sent`},
+		"an unsafe value outside the registry": {func(_ *installRun, f *fakeFirmware) { f.current[fwAttribute] = json.RawMessage(`"<b>"`) }, custody.ReasonTargetUnsupported,
+			`the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006) holds a value Fleet does not repeat, which is not among the values the BMC's BIOS attribute registry allows for it, so a write of it would be refused. Reset the BIOS settings to their defaults, which Fleet does not do, then try again. Nothing was sent`},
 		"no ForceOff": {func(r *installRun, _ *fakeFirmware) { r.bmc.resetTypes = []string{"On", "GracefulShutdown"} }, custody.ReasonTargetUnsupported,
 			"the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the BMC offers no ForceOff to stop the server as soon as the power-on self test that applies it is done. Nothing was sent"},
 		"another change pending":           {func(_ *installRun, f *fakeFirmware) { f.otherPending = true }, custody.ReasonTargetUnsupported, another},
@@ -492,6 +496,7 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, fw := newFirmwareRun(t)
 			test.change(r, fw)
+			before := string(fw.current[fwAttribute])
 			result, _ := r.run(t)
 			patches, resets := r.bootRequests()
 			if result.Phase != ops.PhaseFailed || result.Reason != test.reason || len(patches) != 0 || len(resets) != 0 || r.bmc.power() != "Off" {
@@ -503,7 +508,7 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 			if opens, _ := r.endpoint.counts(); opens != 0 {
 				t.Fatal("a window was opened for a server that cannot boot from it")
 			}
-			if setting, _, posts, _ := fw.state(r.bmc.diagBMC); setting != fwDisabled || posts != 0 {
+			if setting, _, posts, _ := fw.state(r.bmc.diagBMC); setting != before || posts != 0 {
 				t.Fatalf("setting %s after %d power ons", setting, posts)
 			}
 		})

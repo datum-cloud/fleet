@@ -268,7 +268,7 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		setting, err := redfish.FindHTTPBootSetting(registry, bios.Attributes)
 		firmware.Attribute, firmware.DisplayName = setting.Attribute, setting.DisplayName
 		if err != nil {
-			return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; "+settingRefusal(firmware, err)+". Nothing was sent")
+			return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; "+settingRefusal(firmware, setting.Current, err)+". Nothing was sent")
 		}
 		firmware.To = setting.Enabled
 		var held heldSetting
@@ -307,8 +307,14 @@ func (p firmwarePlan) need() string {
 	return "the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings"
 }
 
-func settingRefusal(p firmwarePlan, err error) string {
+func settingRefusal(p firmwarePlan, current json.RawMessage, err error) string {
 	switch {
+	case errors.Is(err, redfish.ErrHTTPBootSettingOutOfRange):
+		value := "a value Fleet does not repeat"
+		if text := valueText(current); text != "" {
+			value = strconv.Quote(text)
+		}
+		return p.setting() + " holds " + value + ", which is not among the values the BMC's BIOS attribute registry allows for it, so a write of it would be refused. Reset the BIOS settings to their defaults, which Fleet does not do, then try again"
 	case errors.Is(err, redfish.ErrNoHTTPBootSetting):
 		return "the BMC's BIOS attribute registry describes no IPv4 HTTP boot setting. Turn UEFI HTTP boot over IPv4 on in the BIOS setup by hand"
 	case errors.Is(err, redfish.ErrHTTPBootSettingAmbiguous):
