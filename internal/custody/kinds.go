@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -105,12 +106,37 @@ func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInter
 		if len(named) == 0 {
 			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface with a MAC address, so spec.bootInterface %q names none", bootInterface)
 		}
-		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address: spec.bootInterface names one of the Device's spec.interfaces, which with a MAC address are %s", bootInterface, strings.Join(named, ", "))
+		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address: spec.bootInterface names one of the Device's spec.interfaces, which with a MAC address are %s", bootInterface, interfaceList(named))
 	}
 	if network == nil {
 		return nil
 	}
 	return checkAddressClaim(ctx, admission, kind, *network)
+}
+
+const (
+	maxListedInterfaces     = 8
+	maxListedInterfaceBytes = 540
+)
+
+func interfaceList(named []string) string {
+	var listed []string
+	size := 0
+	for _, name := range named {
+		if len(listed) == maxListedInterfaces || size+len(name) > maxListedInterfaceBytes {
+			break
+		}
+		listed = append(listed, name)
+		size += len(name) + len(", ")
+	}
+	out := strings.Join(listed, ", ")
+	if rest := len(named) - len(listed); rest > 0 {
+		if len(listed) > 0 {
+			out += " "
+		}
+		out += fmt.Sprintf("and %d more", rest)
+	}
+	return out
 }
 
 // checkAddressClaim requires an operation's recorded address to still be

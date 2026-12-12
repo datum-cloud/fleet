@@ -804,7 +804,7 @@ func TestServiceInstallRefusalsStateTheFix(t *testing.T) {
 		}, []string{"boot MAC from the Device interface spec.bootInterface names", "omit spec.httpsInstall"}},
 		"an image reference with no digest": {func(s *ops.DeviceInstallationSpec) {
 			s.Image.Downloads[0].Reference = unpinned
-		}, []string{"must end in @sha256:<the image digest>", "such as @" + imageDigest + " from spec.image.digest", unpinned}},
+		}, []string{"must end in @sha256:<the image digest>", "such as @" + imageDigest + " from spec.image.digest"}},
 		"an image reference with a short digest": {func(s *ops.DeviceInstallationSpec) {
 			s.Image.Downloads[0].Reference = unpinned + "@sha256:beef"
 		}, []string{"must end in @sha256:<the image digest>", "such as @" + imageDigest}},
@@ -830,6 +830,25 @@ func TestServiceInstallRefusalsStateTheFix(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the reference is not echoed", func(t *testing.T) {
+		spec := serviceInstallSpec(device)
+		spec.Image.Downloads[0].Reference = "https://user:s3cret@images.example/os.raw?sig=token"
+		_, _, err := ServiceInstallImage(spec)
+		if err == nil || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "token") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("an @ in the path does not hide a digest that is present", func(t *testing.T) {
+		spec := serviceInstallSpec(device)
+		spec.Image.Downloads[0].Reference = "https://images.example/a@b.raw@sha256:" + osDigestHex
+		_, digest, err := ServiceInstallImage(spec)
+		if err != nil && strings.Contains(err.Error(), "must end in @sha256") {
+			t.Fatalf("err = %v", err)
+		}
+		if err == nil && digest != "sha256:"+osDigestHex {
+			t.Fatalf("digest = %s", digest)
+		}
+	})
 	t.Run("no image digest to suggest", func(t *testing.T) {
 		spec := serviceInstallSpec(device)
 		spec.Image.Downloads[0].Reference = unpinned
@@ -865,5 +884,40 @@ func TestBootInterfaceRefusalListsTheDeviceInterfaces(t *testing.T) {
 	empty := checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{}}, "DeviceInstallation", "eth0", nil)
 	if empty == nil || !strings.Contains(empty.Message, "no interface with a MAC address") {
 		t.Fatalf("refusal = %v", empty)
+	}
+}
+
+func TestNewRefusalMessagesFitStatus(t *testing.T) {
+	const maxMessage = 1024
+	long := func(r rune) string { return strings.Repeat(string(r), 63) }
+	var interfaces []inventory.Interface
+	for i := range 32 {
+		interfaces = append(interfaces, inventory.Interface{Name: fmt.Sprintf("%02d", i) + long('\x01')[2:], MACAddress: fmt.Sprintf("02:00:00:00:00:%02x", i)})
+	}
+	refusal := checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{Spec: inventory.DeviceSpec{Interfaces: interfaces}}}, "DeviceInstallation", long('\x01'), nil)
+	if refusal == nil || len([]rune(refusal.Message)) > maxMessage {
+		t.Fatalf("interface refusal is %d runes: %v", len([]rune(refusal.Message)), refusal)
+	}
+	if !strings.Contains(refusal.Message, "more") {
+		t.Errorf("message %q does not say more interfaces exist", refusal.Message)
+	}
+	plain := make([]inventory.Interface, 32)
+	for i := range plain {
+		plain[i] = inventory.Interface{Name: fmt.Sprintf("%02d", i) + long('n')[2:], MACAddress: fmt.Sprintf("02:00:00:00:00:%02x", i)}
+	}
+	refusal = checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{Spec: inventory.DeviceSpec{Interfaces: plain}}}, "DeviceInstallation", long('x'), nil)
+	if refusal == nil || len([]rune(refusal.Message)) > maxMessage || !strings.Contains(refusal.Message, "and 24 more") {
+		t.Fatalf("interface refusal is %d runes: %v", len([]rune(refusal.Message)), refusal)
+	}
+	for _, reference := range []string{strings.Repeat("\x01", 512), strings.Repeat(`\`, 512)} {
+		spec := ops.DeviceInstallationSpec{Image: ops.ImageInput{Digest: imageDigest, Downloads: []ops.DownloadInput{{Name: "os", Reference: reference}}}}
+		_, _, err := ServiceInstallImage(spec)
+		if err == nil || len([]rune(err.Error())) > maxMessage {
+			t.Fatalf("image refusal: %v", err)
+		}
+	}
+	spec := ops.DeviceInstallationSpec{HTTPSInstall: &ops.HTTPSInstallInput{}, TargetDisks: []string{"serial:A", "serial:B"}}
+	if _, err := ServiceInstallSerial(spec); err == nil || len([]rune(err.Error())) > maxMessage {
+		t.Fatalf("serial refusal: %v", err)
 	}
 }

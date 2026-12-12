@@ -85,8 +85,8 @@ func ServiceInstallImage(spec ops.DeviceInstallationSpec) (imageURL, digest stri
 		return "", "", errors.New("an HTTPS installation lists exactly one download, named " + httpsboot.OSDownloadName)
 	}
 	reference := spec.Image.Downloads[0].Reference
-	if !pinned.MatchString(reference) {
-		message := fmt.Sprintf("the %s download reference %q must end in @sha256:<the image digest>", httpsboot.OSDownloadName, reference)
+	if at := strings.LastIndex(reference, "@sha256:"); at < 0 || !verifiedDigest.MatchString(reference[at+1:]) {
+		message := fmt.Sprintf("the %s download reference must end in @sha256:<the image digest>", httpsboot.OSDownloadName)
 		if verifiedDigest.MatchString(spec.Image.Digest) {
 			message += fmt.Sprintf(", such as @%s from spec.image.digest", spec.Image.Digest)
 		}

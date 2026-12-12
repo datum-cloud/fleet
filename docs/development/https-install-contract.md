@@ -106,8 +106,8 @@ Three fields are easy to get wrong:
   Admission never matches it against the Redfish `EthernetInterface` IDs
   discovery records under `status.discovery`, so an ID such as
   `NIC.Slot.1-1` that is not also a spec interface name is refused with
-  `BootInterfaceUnknown`. The refusal lists the interface names the Device
-  has with a MAC.
+  `BootInterfaceUnknown`. The refusal lists up to eight of the interface names
+  the Device has with a MAC, and counts the rest.
 
 ## Admission
 
