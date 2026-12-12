@@ -555,7 +555,23 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 				return errOverrideArmed
 			}
 			*sent = true
-			if err := connection.Reset(ctx, "On"); err != nil {
+			resend := func(ctx context.Context) (powerOnCheck, error) {
+				settings, err := connection.BMC.BootSettings(ctx, connection.System)
+				switch {
+				case errors.Is(err, redfish.ErrIdentity):
+					return powerOnWait, err
+				case err != nil:
+					return powerOnWait, nil
+				case settings.PowerState == "On":
+					return powerOnBegan, nil
+				case settings.PowerState != "Off":
+					return powerOnWait, nil
+				case settingsDigest(settings) != firmware.Baseline || !redfish.Cleared(settings):
+					return powerOnWait, &site.Cause{Message: "the boot settings changed or a boot override was armed"}
+				}
+				return powerOnResend, nil
+			}
+			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), resend); err != nil || begun {
 				return err
 			}
 			for end := k.now().Add(powerOnObserve); ; {

@@ -23,7 +23,7 @@ settings by hand, as described under [after a failure](#after-a-failure).
 | `diag-record` | None. Records the original `Boot` override, `HttpBootUri` (null, empty or absent), `BootNext`, `BootOrder`, power state, Secure Boot and the boot service's delivery baseline. |
 | `diag-arm` | One `PATCH`: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri`. Sent only if a fresh read still equals the record, with `If-Match` set to that read's ETag. |
 | `diag-shutdown` | One `GracefulShutdown`, then polls for `Off`. No forced power-off. |
-| `diag-power-on` | One `On`, then polls the boot service for this boot's loader and marker, then waits for firmware to consume the override. |
+| `diag-power-on` | One `On`, sent again for up to 2 minutes while the BMC answers HTTP 503, and only while a read shows the server off with this diagnostic's override armed. Then polls the boot service for this boot's loader and marker, then waits for firmware to consume the override. |
 | `diag-restore` | One `PATCH`: `Disabled`, `None`, `UEFI` and the original URI form. Sent only if a fresh read still shows this diagnostic's own URI and override, with `If-Match` set to that read's ETag. Nothing is sent if nothing is pending. |
 
 The cycle passes only when the service saw the complete loader, then a marker

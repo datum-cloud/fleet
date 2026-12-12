@@ -1571,7 +1571,8 @@ func (e openError) Unwrap() error { return e.err }
 // installer, waits for the disk written and the server off, restores the
 // boot settings, powers the server on from its disk and verifies the
 // installed OS's first-boot report. Each effect is journaled before it is
-// sent and is never sent twice.
+// sent and is never sent twice, except a power on the BMC answered with
+// HTTP 503.
 func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan installPlan, record installRecord, window installWindow) error {
 	if work.Journaled(stepReportVerified) {
 		return nil
@@ -1580,9 +1581,6 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		return err
 	} else if !restoring {
 		if err := k.arm(ctx, work, plan, record, window); err != nil {
-			return err
-		}
-		if err := k.armedNIC(ctx, work, window, 0); err != nil {
 			return err
 		}
 		if err := k.armedWindow(work, window); err != nil {
@@ -1789,12 +1787,8 @@ func (k HTTPSInstall) armedNIC(ctx context.Context, work *site.Work, window inst
 	if _, recorded, err := journalEntry(work, flow.arm+armNIC); err != nil || recorded {
 		return err
 	}
-	read := ctx
-	if within > 0 {
-		var cancel context.CancelFunc
-		read, cancel = context.WithTimeout(ctx, within)
-		defer cancel()
-	}
+	read, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
 	options, err := connection.BMC.BootOptions(read, connection.System)
 	if err != nil {
 		return nil
@@ -1871,7 +1865,9 @@ type installPowerPayload struct {
 }
 
 // powerOn confirms the window, sends one power on and reads it back for up
-// to powerOnObserve. After a lost response it is observed, never sent again:
+// to powerOnObserve. One the BMC answers with HTTP 503 is sent again for up
+// to powerOnBusy, each time only after the fence and the window are checked
+// again. After a lost response it is observed, never sent again:
 // power reported On, or for the installer a consumed override or a delivery
 // from the window, shows the boot began. An empty or Unknown power state
 // proves nothing.
@@ -1892,9 +1888,29 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		return power.State == "On" || (name == k.as().powerOn && power.OverrideEnabled != "Once")
 	}
 	unverified := name == k.as().powerOn && k.armUnverified(work)
+	resend := func(ctx context.Context) (powerOnCheck, error) {
+		power, err := connection.Observe(ctx)
+		if errors.Is(err, redfish.ErrIdentity) {
+			return powerOnWait, err
+		}
+		if err == nil && began(power) {
+			return powerOnBegan, nil
+		}
+		status, _, err := k.readWindowFrom(ctx, k.endpoint(), work, plan, window)
+		if err != nil {
+			return powerOnWait, err
+		}
+		if name == k.as().powerOn && bootFetched(status) {
+			return powerOnBegan, nil
+		}
+		if err := k.confirmWindow(ctx, work, plan, window, name); err != nil {
+			return powerOnWait, err
+		}
+		return powerOnResend, nil
+	}
 	err := work.Step(ctx, site.Step{Name: name, Payload: payload,
 		Send: func(ctx context.Context) error {
-			if err := connection.Reset(ctx, "On"); err != nil {
+			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), resend); err != nil || begun {
 				return err
 			}
 			end := k.now().Add(powerOnObserve)
@@ -1939,6 +1955,10 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		return unproven("the power on was sent and was not observed", err)
 	}
 	return nil
+}
+
+func bootFetched(status httpsboot.WindowStatus) bool {
+	return status.Served.Loader || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")
 }
 
 // verifiedBootstrap gates the disk boot of an installation that names a

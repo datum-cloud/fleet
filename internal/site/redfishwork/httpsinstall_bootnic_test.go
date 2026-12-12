@@ -22,6 +22,7 @@ type bootOptionsLab struct {
 	fail      bool
 	afterPOST bool
 	reads     atomic.Int32
+	listed    string
 }
 
 func (l *bootOptionsLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +44,9 @@ func (l *bootOptionsLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header()[name] = values
 		}
 		json.NewEncoder(w).Encode(doc)
+	case r.Method == http.MethodPatch && path == systemPath:
+		l.installLab.ServeHTTP(w, r)
+		l.options()
 	case r.Method == http.MethodGet && strings.HasPrefix(path, systemPath+"/BootOptions"):
 		if path == systemPath+"/BootOptions" {
 			l.reads.Add(1)
@@ -66,6 +70,10 @@ func (l *bootOptionsLab) options() map[string]any {
 	l.diagBMC.mu.Lock()
 	var stored string
 	json.Unmarshal(l.uri, &stored)
+	if stored != "" {
+		l.listed = stored
+	}
+	stored = l.listed
 	l.diagBMC.mu.Unlock()
 	if l.fail && stored != "" {
 		return nil
@@ -130,9 +138,6 @@ func TestHTTPSInstallSucceedsWithTheArmOnAnotherNIC(t *testing.T) {
 	}
 	if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On", "On"}) {
 		t.Fatalf("resets %v", resets)
-	}
-	if bound := armedNIC(t, r); bound != "02:00:00:00:00:02" {
-		t.Fatalf("journaled NIC %q", bound)
 	}
 }
 
@@ -211,10 +216,29 @@ func TestHTTPSInstallStopsReadingBootOptionsOnceTheLoaderIsServed(t *testing.T) 
 		t.Fatalf("%+v", result)
 	}
 	before, after := atServe.Load(), lab.reads.Load()
-	if before < 2 || after > before+1 {
+	if before < 1 || after > before+1 {
 		t.Fatalf("%d boot option reads before the loader was served, %d after", before, after-before)
 	}
 	if bound := armedNIC(t, r); bound != "" {
 		t.Fatalf("journaled NIC %q with no option listed", bound)
+	}
+}
+
+func TestHTTPSInstallReadsNoBootOptionsBetweenArmAndPowerOn(t *testing.T) {
+	var lab *bootOptionsLab
+	r := newBootOptionsRun(t, func(l *bootOptionsLab) { l.bound, lab = "020000000002", l })
+	var atArm, atPowerOn atomic.Int32
+	atPowerOn.Store(-1)
+	r.bmc.afterPatch = func(_ *diagBMC, enabled string) {
+		if enabled == "Once" {
+			atArm.Store(lab.reads.Load())
+		}
+	}
+	r.bmc.onPower = func() { atPowerOn.CompareAndSwap(-1, lab.reads.Load()) }
+	if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	if atPowerOn.Load() != atArm.Load() {
+		t.Fatalf("%d boot option reads between the arm and the power on", atPowerOn.Load()-atArm.Load())
 	}
 }
