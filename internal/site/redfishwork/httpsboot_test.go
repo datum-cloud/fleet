@@ -140,6 +140,7 @@ type diagBMC struct {
 	extraCertificates, certificatePageSize int
 	dropBodies, booted, unidentified       bool
 	olderCopies                            []string
+	dropAtBoot                             bool
 	stageRemovals, keepStaged              bool
 	staged                                 []string
 	strayDeletes                           []string
@@ -287,13 +288,8 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				d.lab.power = "On"
 				d.mu.Lock()
 				d.booted = true
-				if !d.keepStaged {
-					for _, id := range d.staged {
-						if id == "2" {
-							d.certificate = false
-						}
-						d.olderCopies = slices.DeleteFunc(d.olderCopies, func(copy string) bool { return copy == id })
-					}
+				if d.dropAtBoot && !d.keepStaged {
+					d.certificate, d.olderCopies, d.dropAtBoot = false, nil, false
 				}
 				d.mu.Unlock()
 			}
@@ -367,6 +363,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.Method == http.MethodDelete && d.stageRemovals && strings.HasPrefix(p, path+"/Boot/Certificates/"):
 		d.mu.Lock()
+		d.dropAtBoot = true
 		d.staged = append(d.staged, strings.TrimPrefix(p, path+"/Boot/Certificates/"))
 		d.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")

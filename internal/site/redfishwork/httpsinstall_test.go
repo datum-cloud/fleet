@@ -1686,7 +1686,7 @@ func TestHTTPSInstallReturnsTheBootOrderAnArmChanged(t *testing.T) {
 const (
 	orderUnknown        = `{"error":{"code":"Base.1.10.GeneralError","@Message.ExtendedInfo":[{"MessageId":"Base.1.10.PropertyUnknown","MessageArgs":["BootOrder"],"RelatedProperties":["BootOrder"]}]}}`
 	orderRefusedMessage = "this BMC refused to let Fleet change the boot order, so the HTTP boot entry may stay first. " +
-		"Boots are slower while it does, but an OS on the disk should still start, and a successful install puts the OS first again"
+		"Boots are slower while it does, but an OS on the disk should still start, and a later boot or a successful install may put the OS first again"
 )
 
 func TestHTTPSInstallSendsARefusedBootOrderOnce(t *testing.T) {
@@ -2815,7 +2815,7 @@ func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
 			r := newInstallRun(t)
 			r.worker.ShutdownWait = 50 * time.Millisecond
 			r.bmc.certificate, r.bmc.lab.power = false, "On"
-			want, posts, power, removals := []string{"GracefulShutdown"}, 1, "Off", 1
+			want, posts, power, removals := []string{"GracefulShutdown"}, 1, "Off", 0
 			switch scenario {
 			case "window-refused":
 				r.endpoint.openErr = httpsboot.ErrWindowConflict
@@ -3481,13 +3481,69 @@ func TestHTTPSInstallRemovalTheBMCStagesUntilTheNextBoot(t *testing.T) {
 	}
 }
 
-func TestHTTPSInstallFailureStagesTheRemoval(t *testing.T) {
+func TestHTTPSInstallWaitsOutARemovalTheBMCHasNotApplied(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.stageRemovals, r.bmc.dropBodies, r.bmc.booted = true, true, true
+	r.bmc.onReset = func(kind string) {
+		r.bmc.diagBMC.mu.Lock()
+		defer r.bmc.diagBMC.mu.Unlock()
+		r.bmc.resetStatus = map[string]int{"On": http.StatusForbidden}
+	}
+	again := func(name string, fence int64) custody.SiteResult {
+		t.Helper()
+		snapshot := r.work.Snapshot
+		r.work = assignment(r.bmc.lab, "DeviceInstallation", name, fence, r.spec)
+		r.work.Snapshot, r.work.Deadline = snapshot, time.Now().Add(custody.ServiceInstallationDeadline)
+		r.bmc.key = httpsboot.WindowKey(r.work.Key())
+		result, _ := r.run(t)
+		return result
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the removal of the boot root was accepted by the BMC, applied at the next boot, not confirmed") || len(r.bmc.staged) != 1 {
+		t.Fatalf("%+v after DELETEs %v", result, r.bmc.staged)
+	}
+	r.bmc.onReset, r.bmc.resetStatus = nil, nil
+	patches, resets := r.bootRequests()
+	result = again("second", 2)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, "Boot the server once") {
+		t.Fatalf("%+v", result)
+	}
+	if patched, reset := r.bootRequests(); len(patched) != len(patches) || len(reset) != len(resets) || len(r.enrollments()) != 0 || len(r.bmc.staged) != 1 {
+		t.Fatal("a refused install changed the server")
+	}
+	r.bmc.diagBMC.mu.Lock()
+	r.bmc.certificate, r.bmc.dropAtBoot = false, false
+	r.bmc.diagBMC.mu.Unlock()
+	r.bmc.rejectArm = true
+	if result = again("third", 3); result.Phase != ops.PhaseFailed || len(r.enrollments()) != 1 || !strings.Contains(result.Message, "rejected the HTTP boot override") {
+		t.Fatalf("%+v after %d POSTs", result, len(r.enrollments()))
+	}
+	r.bmc.rejectArm = false
+	if result = again("fourth", 4); result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 || strings.Contains(result.Message, "could not be shown removed") {
+		t.Fatalf("%+v after %d POSTs", result, len(r.enrollments()))
+	}
+	r.bmc.diagBMC.mu.Lock()
+	r.bmc.certificate = true
+	r.bmc.diagBMC.mu.Unlock()
+	if result = again("fifth", 5); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+}
+
+func TestHTTPSInstallAfterOneThatFailedBesideItsRoot(t *testing.T) {
 	r := newInstallRun(t)
 	r.bmc.certificate, r.bmc.rejectArm, r.bmc.stageRemovals = false, true, true
 	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the removal of the boot root was accepted by the BMC, applied at the next boot, not confirmed") ||
-		strings.Contains(result.Message, "not undone") || len(r.bmc.staged) != 1 {
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "enrolled the boot root before failing, and that is not undone") || len(r.bmc.staged) != 0 {
 		t.Fatalf("%+v after DELETEs %v", result, r.bmc.staged)
+	}
+	r.bmc.rejectArm = false
+	snapshot := r.work.Snapshot
+	r.work = assignment(r.bmc.lab, "DeviceInstallation", "second", 2, r.spec)
+	r.work.Snapshot, r.work.Deadline = snapshot, time.Now().Add(custody.ServiceInstallationDeadline)
+	r.bmc.key = httpsboot.WindowKey(r.work.Key())
+	if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 || r.bmc.certificate {
+		t.Fatalf("%+v after %d POSTs", result, len(r.enrollments()))
 	}
 }
 
@@ -3518,22 +3574,6 @@ func TestHTTPSInstallFailureKeepsARootItFoundEnrolled(t *testing.T) {
 	r.bmc.diagBMC.mu.Unlock()
 	if !enrolled || removals != 0 || slices.Contains(r.journal(t), stepInstallRemoveRoot) {
 		t.Fatalf("root enrolled %v after %d DELETEs, journal %v", enrolled, removals, r.journal(t))
-	}
-}
-
-func TestHTTPSInstallFailureKeepsARootItCouldNotRemove(t *testing.T) {
-	r := newInstallRun(t)
-	r.bmc.certificate, r.bmc.rejectArm, r.bmc.rejectRemove = false, true, http.StatusMethodNotAllowed
-	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the worker enrolled the boot root before failing, and that is not undone") ||
-		!strings.Contains(result.Message, "the BMC refused to delete the boot root") {
-		t.Fatalf("%+v", result)
-	}
-	r.bmc.diagBMC.mu.Lock()
-	enrolled, removals := r.bmc.certificate, r.bmc.removals
-	r.bmc.diagBMC.mu.Unlock()
-	if !enrolled || removals != 1 {
-		t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
 	}
 }
 

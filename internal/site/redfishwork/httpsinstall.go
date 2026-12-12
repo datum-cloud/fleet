@@ -127,6 +127,8 @@ const (
 	installWindowRecord    = "httpsinstall"
 	// installEnrollRecord is the store record of how the root was enrolled.
 	installEnrollRecord = "httpsinstall-enroll"
+	rootRemovalRecord   = "boot-root-removal"
+	rootRemovalWaiting  = "waiting"
 )
 
 // The evidence names the enrollment by the POST the BMC took: the standard
@@ -1051,6 +1053,16 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	if err != nil {
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read")
 	}
+	waiting, err := k.rootRemovalWaits(work)
+	switch {
+	case err != nil:
+		return installRecord{}, err
+	case waiting && enrolled:
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "an earlier install asked the BMC to remove the boot root, and the BMC does that at the server's next boot, which would also drop the boot root "+k.as().purpose+
+			" needs. Boot the server once, wait until the BMC's Boot.Certificates no longer lists the boot root, then create "+k.as().purpose+" again")
+	case waiting:
+		_ = work.Store().DeleteRecord(work.Device, rootRemovalRecord, rootRemovalWaiting)
+	}
 	switch err := k.endpoint().HoldsLoader(ctx, k.LoaderDigest); {
 	case errors.Is(err, httpsboot.ErrOlderEndpoint):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, olderEndpoint+" Create "+k.as().purpose+" again once the endpoint runs this site's build or a newer one")
@@ -1096,6 +1108,12 @@ func (k HTTPSInstall) rootListing(ctx context.Context, work *site.Work) (redfish
 		return redfish.BootRootListing{}, err
 	}
 	return redfish.FindBootRoot(certificates, k.RootPEM)
+}
+
+func (k HTTPSInstall) rootRemovalWaits(work *site.Work) (bool, error) {
+	var payload enrollPayload
+	found, err := work.Store().GetRecord(work.Device, rootRemovalRecord, rootRemovalWaiting, &payload)
+	return found && payload.RootSHA256 == k.RootSHA256, err
 }
 
 // ready makes the server ready for the install: the boot root enrolled and
@@ -2181,7 +2199,7 @@ func (k HTTPSInstall) returnOrder(ctx context.Context, work *site.Work, plan ins
 	const restored = "the boot order was restored to the one read before the install, with the entries added since moved after it"
 	const mayLead = "may still put the HTTP boot entry first"
 	const refused = "this BMC refused to let Fleet change the boot order, so the HTTP boot entry may stay first. " +
-		"Boots are slower while it does, but an OS on the disk should still start, and a successful install puts the OS first again"
+		"Boots are slower while it does, but an OS on the disk should still start, and a later boot or a successful install may put the OS first again"
 	if work.Journaled(flow.orderReturn) {
 		return appendCause(ctx, cause, restored)
 	}
@@ -2505,14 +2523,11 @@ func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPla
 	}
 	if work.Step(ctx, closing) == nil {
 		_ = work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key())
-		if !adopted && work.Journaled(k.as().enrollRoot) {
-			_ = k.removeRoot(ctx, work)
-			if why := k.rootKeptWhy(work); why != "" {
-				unproven = append(unproven, why)
-			}
-		}
 	} else {
 		unproven = append(unproven, "the install window could not be shown closed")
+	}
+	if why := k.rootKeptWhy(work); why != "" {
+		unproven = append(unproven, why)
 	}
 	return appendCause(ctx, cause, strings.Join(unproven, ", and "))
 }
@@ -2559,6 +2574,9 @@ func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 				err = errors.Join(errRemoveRefused, err)
 			}
 			if removal.Staged > 0 {
+				if err := work.Store().PutRecord(work.Device, work.Fence, rootRemovalRecord, rootRemovalWaiting, enrollPayload{RootSHA256: k.RootSHA256}); err != nil {
+					return errors.Join(errRemoveStaged, err)
+				}
 				if root, readErr := k.rootListing(ctx, work); err == nil && readErr == nil && root.Absent() {
 					return nil
 				}
@@ -2609,6 +2627,7 @@ func (k HTTPSInstall) confirmRootRemoved(ctx context.Context, work *site.Work) {
 	done := func(step string) {
 		_ = work.Step(ctx, site.Step{Name: step, Idempotent: true, Send: func(context.Context) error { return nil }})
 	}
+	_ = work.Store().DeleteRecord(work.Device, rootRemovalRecord, rootRemovalWaiting)
 	switch err := k.awaitRootGone(ctx, work); {
 	case err == nil:
 		done(name)

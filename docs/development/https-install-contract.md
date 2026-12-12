@@ -816,10 +816,9 @@ The smallest safe option was taken each time.
     read off is sent no DELETE. A successful install removes the root
     whoever enrolled it, a person included: the firmware needs it only for
     the HTTPS boot the restore just ended, and the next install or burn-in
-    enrolls it again. A failed install removes the root only when its own
-    enrollment was read back, the window is shown closed and the server
-    reads off, so it spares a root it did not enroll. Burn-in removes
-    nothing and leaves the root for the next install. A removal the BMC
+    enrolls it again. A failed install and a burn-in remove nothing and leave
+    the root for the next install: some BMCs apply a removal only at the
+    next boot, which would take the root away from that install. A removal the BMC
     refuses or that never reads back does not fail a verified install: the
     `Succeeded` message says the root could not be shown removed, and the
     evidence names the restore step `install-restore boot-root-kept` in

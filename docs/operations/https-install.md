@@ -303,7 +303,7 @@ is enrolled or powered off.
   before it forces it.
 
 **The power off is not undone**: a server the worker powered off stays off
-after a failure. The root is removed again, as
+after a failure. The root stays too, for the next install, as
 [Removing the boot root](#removing-the-boot-root) describes.
 
 ### Removing the boot root
@@ -314,8 +314,7 @@ cleared the boot override and the URI, firmware no longer needs it.
 
 - **Who enrolled it.** A successful install removes a root that matches the
   fingerprint even when a person enrolled it by hand. A failed install
-  spares a root it did not enroll. Burn-in removes nothing and leaves the
-  root for the next install, which removes it.
+  and a burn-in leave the root for the next install, which removes it.
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
   deletes every `Boot.Certificates` member it recognizes as the root, by body
@@ -326,20 +325,18 @@ cleared the boot override and the URI, firmware no longer needs it.
   other fingerprints, such as the vendor's, are never touched. The next
   install or burn-in enrolls the root again; on a BMC that refuses Fleet's
   enrollment, a person enrolls it again by hand before each one.
-- **After a failure.** Once the window is shown closed, the undo removes the
-  root only when this install enrolled it and read it back, and only from a
-  server that reads off. A root that was already there stays, and so does
-  one whose enrollment never read back, or one on a server left running the
-  installer; the message names that enrollment as not undone. When the root
-  is removed, the message no longer names the enrollment.
+- **After a failure.** The worker sends no DELETE, and the message names an
+  enrollment as not undone. Some BMCs apply a DELETE only at the next boot and
+  then drop every copy of the certificate, so a removal here could take the
+  root away from the install that follows. That install finds the root listed,
+  enrolls nothing and removes it once it succeeds. Remove the root by hand from
+  a server that will not be installed again.
 - **When removal fails.** A server that does not read off, a BMC that
   refuses the DELETE or still lists the root after 10 seconds, or a member the
   worker cannot identify, does not fail an install whose first boot was
   verified. The `Succeeded` message says that Fleet's boot root could not be
   shown removed, with the reason when the worker knows it; check whether it is
-  still there and remove it by hand. After a failure the message keeps saying
-  the worker enrolled the boot root and that it is not undone, unless the BMC
-  accepted the removal for the next boot.
+  still there and remove it by hand.
 - **A DELETE applied at the next boot.** Some BMCs, such as the Supermicro
   AS-1126HS-TN's, answer 202 with a `ResetRequired` message and keep listing
   the member until the server boots. The worker counts a 202, or a
@@ -348,8 +345,16 @@ cleared the boot override and the URI, firmware no longer needs it.
   reads the collection for up to 10 seconds. If no copy is listed, the removal
   is done. Otherwise the install still succeeds, and the message says that the
   BMC still lists the root after the boot, or that the removal was accepted,
-  applied at the next boot, not confirmed. After a failed install nothing
-  boots the server, so the message says the latter.
+  applied at the next boot, not confirmed.
+- **An install while such a removal waits.** The server may not boot after the
+  DELETE, as when the BMC refuses the disk power on. The BMC then still lists
+  the root, and its next boot drops every copy, a new one too, so an install
+  would lose the root as it boots the loader. Nothing in the member tells this
+  state apart. The site remembers the removal and refuses an install or
+  burn-in of that Device while the root is listed. Boot the server once, wait
+  until the BMC no longer lists the root, and create it again. The site keeps
+  this in memory: after a site process restart it cannot refuse, so check the
+  list by hand when an install's message said the removal was not confirmed.
 - **A refused DELETE.** Any other 4xx or 5xx answer to the DELETE, with or
   without a Base registry error body such as AMI's, is a refusal when the
   collection still lists the member. The
@@ -365,11 +370,10 @@ cleared the boot override and the URI, firmware no longer needs it.
   operation's own record shows the server still trusts the boot endpoint.
   The site journal keeps `install-remove-root`.
 
-**Partly observed on real hardware.** A Supermicro AS-1126HS-TN accepted one
-DELETE with the server off, as above, and still listed the member 5 seconds
-later. What its next boot removes is unknown. So is what happens to an install
-started while such a removal waits: the worker finds the root listed and
-enrolls nothing, and the boot into the installer may apply the removal.
+**Partly observed on real hardware.** A Supermicro AS-1126HS-TN listed two
+copies of one certificate. It accepted one DELETE with the server off, as
+above, and still listed both 5 seconds later. Its next boot dropped both,
+before the OS was up, and the list stayed empty.
 Whether an AMI BMC accepts a DELETE of a member it created with an owner
 GUID, and whether firmware drops the certificate at once or at its next
 power-on self test, is unknown. The disk power on that follows the removal is
@@ -576,10 +580,10 @@ and refuse to change it: they answer 400 with `PropertyUnknown` for
 `BootOrder`, and `PropertyNotWritable` counts the same. An answer that also
 carries any other message does not count, since the refusal may pass. The
 worker does not send a refused change again, and the message says that this
-BMC refused to let Fleet change the boot order. Until a successful install
-puts the OS first again, each boot may try the network before the disk. That
-is slower, but an OS on the disk should still start. The worker does not
-disable or delete the added option.
+BMC refused to let Fleet change the boot order. A later boot or a successful
+install may put the OS first again. Until then, each boot may try the network
+before the disk. That is slower, but an OS on the disk should still start. The
+worker does not disable or delete the added option.
 
 A failure while the worker prepares the server closes the window, which is
 already open, and clears no override, since nothing is armed. It does not
@@ -2110,16 +2114,15 @@ cover:
   POST the BMC took;
 - a window the endpoint refuses for such a server, which sends the BMC no
   enrollment, no reset and no PATCH;
-- a failed install after both writes, which closes the window, removes the
-  root it enrolled, leaves the server off and names the power off in its
-  message;
+- a failed install after both writes, which closes the window, leaves the
+  root and the server as they are and names both in its message;
 - a success that removes the root after the restore and before the disk
   power on, with the override cleared and the server off, whoever enrolled
   it; a failure that keeps a root it found enrolled; a server that reads on
   at the removal, which is sent no DELETE; and a BMC that refuses the
   DELETE, bare or with an AMI-style Base registry body at 400, 405 or 500,
   which succeeds with a message and `install-restore boot-root-kept` in the
-  evidence, and fails with the enrollment named;
+  evidence;
 - a BMC that refuses the root or offers no way to power off, a power-off
   that never shows, an enrollment the read-back never shows or shows late,
   an enrollment that was not sent, a restart after the enrollment was
