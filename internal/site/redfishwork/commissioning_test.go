@@ -601,3 +601,26 @@ func TestFirmwareMatchesByIdAndRefusesAnAmbiguousName(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectionTellsAnUnknownDiskCountFromZero(t *testing.T) {
+	server := redfish.Hardware{Healthy: true, Processors: []redfish.Processor{{ID: "CPU0", Architecture: "amd64", Cores: 2}}, MemoryMiB: 2048,
+		Interfaces: []redfish.NetworkInterface{{ID: "NIC0"}}}
+	reported := server
+	reported.DisksReported = true
+	for name, c := range map[string]struct {
+		hw     redfish.Hardware
+		count  int64
+		expect string
+	}{
+		"unknown, disks wanted":  {hw: server, count: 1, expect: "the BMC reports no disk inventory, want 1 disks of at least 32Gi"},
+		"unknown, none wanted":   {hw: server, count: 0},
+		"reported zero, wanted":  {hw: reported, count: 1, expect: "0 disks of at least 32Gi, want 1"},
+		"reported zero, no need": {hw: reported, count: 0},
+	} {
+		plan := planSpec(t, func(p *ops.CommissioningPlanContent) { p.Inspection.Disks.Count = c.count }).Plan.Content.Inspection
+		got := strings.Join(inspect(plan, c.hw), ";")
+		if got != c.expect {
+			t.Errorf("%s: mismatches %q, want %q", name, got, c.expect)
+		}
+	}
+}

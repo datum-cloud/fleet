@@ -416,7 +416,10 @@ func inspect(plan ops.CommissioningInspection, hw redfish.Hardware) []string {
 			disks++
 		}
 	}
-	if disks < plan.Disks.Count {
+	switch {
+	case !hw.DisksReported && plan.Disks.Count > 0:
+		out = append(out, fmt.Sprintf("the BMC reports no disk inventory, want %d disks of at least %s", plan.Disks.Count, plan.Disks.MinCapacity))
+	case disks < plan.Disks.Count:
 		out = append(out, fmt.Sprintf("%d disks of at least %s, want %d", disks, plan.Disks.MinCapacity, plan.Disks.Count))
 	}
 	if int64(len(hw.Interfaces)) < plan.Interfaces.Count {

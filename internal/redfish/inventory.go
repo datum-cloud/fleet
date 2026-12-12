@@ -449,12 +449,32 @@ func readDrive(api *gofish.APIClient, path, id string) (found Drive, absent bool
 // drive two Chassis list is read once, and an absent bay is skipped. As with
 // Storage, any read past the bounds fails rather than being dropped.
 func chassisDrives(api *gofish.APIClient, system string, linked []link, collection string) (out []Drive, listed bool, err error) {
-	chassis, err := systemChassis(api, system, linked, collection)
+	paths, listed, err := chassisDrivePaths(api, system, linked, collection)
 	if err != nil {
 		return nil, false, err
 	}
 	out = []Drive{}
-	seen := map[string]bool{}
+	for _, p := range paths {
+		found, absent, err := readDrive(api, p, strings.TrimPrefix(p, "/redfish/v1/"))
+		if err != nil {
+			return nil, false, err
+		}
+		if absent {
+			continue
+		}
+		if len(out) == MaxInventoryDrives {
+			return nil, false, errors.New("redfish: the System reports more drives than Fleet reads")
+		}
+		out = append(out, found)
+	}
+	return out, listed, nil
+}
+
+func chassisDrivePaths(api *gofish.APIClient, system string, linked []link, collection string) (out []string, listed bool, err error) {
+	chassis, err := systemChassis(api, system, linked, collection)
+	if err != nil {
+		return nil, false, err
+	}
 	for _, c := range chassis {
 		var doc struct{ Drives link }
 		if err := getJSON(api, c, &doc); err != nil {
@@ -472,21 +492,9 @@ func chassisDrives(api *gofish.APIClient, system string, linked []link, collecti
 			return nil, false, err
 		}
 		for _, p := range paths {
-			if seen[p] {
-				continue
+			if !slices.Contains(out, p) {
+				out = append(out, p)
 			}
-			seen[p] = true
-			found, absent, err := readDrive(api, p, strings.TrimPrefix(p, "/redfish/v1/"))
-			if err != nil {
-				return nil, false, err
-			}
-			if absent {
-				continue
-			}
-			if len(out) == MaxInventoryDrives {
-				return nil, false, errors.New("redfish: the System reports more drives than Fleet reads")
-			}
-			out = append(out, found)
 		}
 	}
 	return out, listed, nil

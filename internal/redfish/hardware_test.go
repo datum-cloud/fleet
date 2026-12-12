@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -94,5 +95,79 @@ func TestHardwareBoundsEachRequest(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("a stalled read took %s, past the client's timeout", elapsed)
+	}
+}
+
+func TestHardwareCountsChassisDrivesWhenStorageListsNone(t *testing.T) {
+	for _, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked from the system %v", linked), func(t *testing.T) {
+			b := newStub()
+			withChassisDrives(b, linked)
+			b.docs["/redfish/v1/Chassis/1/Drives/M.2-2"].(map[string]any)["Status"] = map[string]any{"State": "Enabled", "Health": "Critical"}
+			hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []Disk{{Name: "M.2-1", CapacityBytes: 960000000000}, {Name: "M.2-2", CapacityBytes: 960000000000}}
+			if !hw.DisksReported || !slices.Equal(hw.Disks, want) {
+				t.Fatalf("disks = %+v (reported %v)", hw.Disks, hw.DisksReported)
+			}
+			if hw.Healthy || !slices.Equal(hw.Unhealthy, []string{"Disk M.2-2"}) {
+				t.Fatalf("a Chassis drive is health-checked: healthy %v %v", hw.Healthy, hw.Unhealthy)
+			}
+		})
+	}
+}
+
+func TestHardwarePrefersStorageDrivesOverChassisDrives(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	withStorage(b)
+	hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hw.DisksReported || len(hw.Disks) != 2 || b.count("GET /redfish/v1/Chassis/1") != 0 {
+		t.Fatalf("disks = %+v (reported %v), requests %v", hw.Disks, hw.DisksReported, b.requests)
+	}
+}
+
+func TestHardwareLeavesDisksUnknownWithoutChassisDrives(t *testing.T) {
+	for name, mutate := range map[string]func(b *bmcStub){
+		"no chassis link or collection": func(b *bmcStub) {
+			delete(b.docs["/redfish/v1/"].(map[string]any), "Chassis")
+		},
+		"no chassis links back to the system": func(b *bmcStub) {
+			b.docs["/redfish/v1/Chassis/1"].(map[string]any)["Links"] = map[string]any{}
+		},
+		"a chassis with no drives collection": func(b *bmcStub) {
+			delete(b.docs["/redfish/v1/Chassis/1"].(map[string]any), "Drives")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			withChassisDrives(b, false)
+			mutate(b)
+			hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hw.DisksReported || len(hw.Disks) != 0 {
+				t.Fatalf("disks = %+v (reported %v)", hw.Disks, hw.DisksReported)
+			}
+		})
+	}
+}
+
+func TestHardwareReportsNoDisksWhenChassisListsNone(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	b.docs["/redfish/v1/Chassis/1/Drives"] = map[string]any{"Members": []any{}}
+	hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hw.DisksReported || len(hw.Disks) != 0 {
+		t.Fatalf("an empty Chassis Drives collection is a reported zero: %+v (reported %v)", hw.Disks, hw.DisksReported)
 	}
 }
