@@ -22,11 +22,12 @@ func (s HTTPBootSetting) On() bool { return SameValue(s.Current, s.Enabled) }
 
 // Why FindHTTPBootSetting finds no setting it can write.
 var (
-	ErrNoHTTPBootSetting        = errors.New("redfish: the BIOS attribute registry describes no IPv4 HTTP boot setting")
-	ErrHTTPBootSettingAmbiguous = errors.New("redfish: the BIOS attribute registry describes several IPv4 HTTP boot settings")
-	ErrHTTPBootSettingLocked    = errors.New("redfish: the IPv4 HTTP boot setting is read-only, hidden or greyed out")
-	ErrHTTPBootSettingValues    = errors.New("redfish: the IPv4 HTTP boot setting has no value that plainly means enabled")
-	ErrHTTPBootSettingUnread    = errors.New("redfish: the Bios resource reports no value for the IPv4 HTTP boot setting")
+	ErrNoHTTPBootSetting         = errors.New("redfish: the BIOS attribute registry describes no IPv4 HTTP boot setting")
+	ErrHTTPBootSettingAmbiguous  = errors.New("redfish: the BIOS attribute registry describes several IPv4 HTTP boot settings")
+	ErrHTTPBootSettingLocked     = errors.New("redfish: the IPv4 HTTP boot setting is read-only, hidden or greyed out")
+	ErrHTTPBootSettingValues     = errors.New("redfish: the IPv4 HTTP boot setting has no value that plainly means enabled")
+	ErrHTTPBootSettingUnread     = errors.New("redfish: the Bios resource reports no value for the IPv4 HTTP boot setting")
+	ErrHTTPBootSettingOutOfRange = errors.New("redfish: the IPv4 HTTP boot setting holds a value its registry does not allow")
 )
 
 // Words that make an attribute about something other than turning HTTP
@@ -143,7 +144,16 @@ func FindHTTPBootSetting(registry BiosRegistry, current map[string]json.RawMessa
 	}
 	setting.Current = value
 	if attribute.Type == "Enumeration" && !namesValue(value, enabled[0]) && !namesValue(value, disabled[0]) {
-		return setting, ErrHTTPBootSettingValues
+		switch {
+		case strings.TrimSpace(string(value)) == "null":
+			return setting, ErrHTTPBootSettingUnread
+		case resemblesValue(value, attribute.Values):
+			return setting, ErrHTTPBootSettingValues
+		}
+		if locked, known := dependencyLocks(registry, attribute.Name, current); locked || !known {
+			return setting, ErrHTTPBootSettingLocked
+		}
+		return setting, ErrHTTPBootSettingOutOfRange
 	}
 	if attribute.Type == "Enumeration" && reportsDisplayNames(value, enabled[0], disabled[0]) {
 		setting.Enabled, _ = json.Marshal(enabled[0].DisplayName)
@@ -241,6 +251,23 @@ func namesValue(current json.RawMessage, value BiosValue) bool {
 			continue
 		}
 		if text, _ := json.Marshal(form); SameValue(current, text) {
+			return true
+		}
+	}
+	return false
+}
+
+func resemblesValue(current json.RawMessage, values []BiosValue) bool {
+	var text string
+	if json.Unmarshal(current, &text) != nil {
+		var number json.Number
+		if json.Unmarshal(current, &number) != nil {
+			return false
+		}
+		text = number.String()
+	}
+	for _, value := range values {
+		if strings.EqualFold(strings.TrimSpace(text), value.Name) || strings.EqualFold(strings.TrimSpace(text), value.DisplayName) {
 			return true
 		}
 	}
