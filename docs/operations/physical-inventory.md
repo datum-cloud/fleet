@@ -140,7 +140,7 @@ in the provider project. The plugin never writes.
 | --- | --- | --- |
 | Records carry no attribution fields | All | Resource audit logs record who changed a record and `metadata.creationTimestamp` records when it was created. A writer that needs to remember where facts came from uses its own labels and annotations. |
 | `claimRef` is required and immutable | Device | A Device binds to exactly one claim, and moving hardware to another installation is not an edit. |
-| `identity` is immutable, including adding missing fields; requires a serial or system UUID, or `unidentified: true` with a reason and neither | Device | Neither proves chassis identity. Hardware handover is not automated. See [Devices without hardware identity](#devices-without-hardware-identity). |
+| `identity` is immutable, except that a serial-only Device may add the system UUID once, when BMC discovery's current status reports exactly that UUID for this serial at this endpoint; requires a serial or system UUID, or `unidentified: true` with a reason and neither | Device | Neither proves chassis identity. Hardware handover is not automated. See [Devices without hardware identity](#devices-without-hardware-identity) and [Completing a serial-only Device identity](../development/imported-device-uuid.md). |
 | An unidentified Device cannot record a `bmc` endpoint | Device | Equipment that cannot be matched to a chassis must not be enrolled as machine capacity. |
 | Serial is optional | DeviceClaim | It is usually unknown at plan time. |
 | `lifecycle` is required and is `Installation` | DeviceClaim | Every claim describes one installation. |

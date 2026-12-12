@@ -2,10 +2,12 @@ package registration
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
@@ -13,8 +15,6 @@ import (
 	rbac "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -48,8 +48,8 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 	patch := func(actor client.Client, device *inventory.Device, extra string, opts ...client.PatchOption) error {
 		return actor.Patch(ctx, device.DeepCopyObject().(*inventory.Device), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"resourceVersion":"`+device.ResourceVersion+`"`+extra+`},"spec":{"identity":{"systemUUID":"`+uuid+`"}}}`)), opts...)
 	}
-	if err := patch(api.admin, devices[0], ""); !apierrors.IsInvalid(err) {
-		t.Fatalf("stock CRD: %v", err)
+	if err := patch(api.admin, devices[0], "", client.DryRunAll); err != nil {
+		t.Fatalf("stock CRD refuses evidence-backed completion: %v", err)
 	}
 	target, other := devices[0], devices[1]
 	handler := &Handler{Projects: []string{"datum-cloud"}, Authorize: Authorize, Resolve: func(context.Context, string) (Project, error) {
@@ -67,10 +67,6 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 		return operator.Create(ctx, &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "create-probe", Namespace: "default"}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "installation"}, Identity: inventory.DeviceIdentity{Model: "test", SystemUUID: uuid}}}, client.DryRunAll)
 	}
 	api.eventually("UUID create freeze", func() bool { return apierrors.IsForbidden(create()) })
-	crd := &unstructured.Unstructured{}
-	crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
-	crd.SetName("devices.fleet.datumapis.com")
-	must(api.admin.Patch(ctx, crd, client.RawPatch(types.JSONPatchType, file("transition.json"))))
 	api.eventually("second Device eligible without configuration", func() bool { return patch(operator, other, "", client.DryRunAll) == nil })
 	if err := patch(operator, target, `,"labels":{"added":"true"}`); !apierrors.IsForbidden(err) {
 		t.Fatalf("mixed write: %v", err)
@@ -106,36 +102,107 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 	}
 }
 
-func TestDeviceUUIDTransitionSchemaWithoutWebhook(t *testing.T) {
+func TestDeviceUUIDCompletionSchema(t *testing.T) {
 	api := startAPI(t)
 	ctx := context.Background()
-	device := api.device("schema-probe", InventoryNamespace, "example-serial", "")
-	crd := &unstructured.Unstructured{}
-	crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
-	crd.SetName("devices.fleet.datumapis.com")
-	transition, err := os.ReadFile("../../config/components/device-uuid-completion/transition.json")
+	const endpoint = "https://192.0.2.30:443"
+	const observed = "aaaa1000-0000-4000-8000-000000000001"
+	evidence := func(device *inventory.Device) {
+		stamp := metav1.Now()
+		device.Status.Discovery = &inventory.DeviceDiscovery{LastAttemptAt: &stamp, LastAttemptEndpoint: endpoint, Inventory: &inventory.ObservedInventory{Endpoint: endpoint, ObservedAt: stamp, Systems: []inventory.ObservedSystem{{ID: "system", UUID: observed, SerialNumber: device.Spec.Identity.Serial}}}}
+		device.Status.Conditions = nil
+		for _, kind := range []string{inventory.ConditionAuthenticated, inventory.ConditionDiscovered, inventory.ConditionIdentityMatched, inventory.ConditionPublicKeyUnique} {
+			device.Status.Conditions = append(device.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionTrue, ObservedGeneration: device.Generation, LastTransitionTime: stamp, Reason: "Synthetic"})
+		}
+	}
+	probe := func(name string, alter func(*inventory.Device)) *inventory.Device {
+		t.Helper()
+		device := api.device(name, InventoryNamespace, "serial-"+name, "")
+		device.Spec.BMC = &inventory.BMC{Endpoint: endpoint}
+		if err := api.admin.Update(ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		evidence(device)
+		if alter != nil {
+			alter(device)
+		}
+		if err := api.admin.Status().Update(ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		return device
+	}
+	patch := func(device *inventory.Device, body string, options ...client.PatchOption) error {
+		return api.admin.Patch(ctx, device.DeepCopyObject().(*inventory.Device), client.RawPatch(types.MergePatchType, []byte(body)), options...)
+	}
+	addUUID := func(value string, extra string) string {
+		return `{"spec":{` + extra + `"identity":{"systemUUID":"` + value + `"}}}`
+	}
+
+	unobserved := api.device("unobserved", InventoryNamespace, "serial-unobserved", "")
+	unobserved.Spec.BMC = &inventory.BMC{Endpoint: endpoint}
+	if err := api.admin.Update(ctx, unobserved); err != nil {
+		t.Fatal(err)
+	}
+	if err := patch(unobserved, addUUID(observed, "")); !apierrors.IsInvalid(err) {
+		t.Fatalf("completion without discovery evidence: %v", err)
+	}
+	evidence(unobserved)
+	forged, err := json.Marshal(map[string]any{"spec": map[string]any{"identity": map[string]any{"systemUUID": observed}}, "status": unobserved.Status})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := api.admin.Patch(ctx, crd, client.RawPatch(types.JSONPatchType, transition)); err != nil {
-		t.Fatal(err)
+	if err := patch(unobserved, string(forged)); !apierrors.IsInvalid(err) {
+		t.Fatalf("completion with evidence written through the main resource: %v", err)
 	}
-	const addUUID = `"systemUUID":"aaaa1000-0000-4000-8000-000000000001"`
-	patch := func(fields string, options ...client.PatchOption) error {
-		return api.admin.Patch(ctx, device.DeepCopyObject().(*inventory.Device), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"identity":{`+fields+`}}}`)), options...)
-	}
-	api.eventually("schema accepts serial-only UUID completion", func() bool { return patch(addUUID, client.DryRunAll) == nil })
-	for _, extra := range []string{`"model":"different"`, `"model":null`, `"serial":"different"`, `"serial":null`, `"manufacturer":"different"`, `"unidentified":true,"unidentifiedReason":"unknown"`} {
-		if err := patch(addUUID + "," + extra); !apierrors.IsInvalid(err) {
-			t.Fatalf("completion with %s: %v", extra, err)
+
+	for name, alter := range map[string]func(*inventory.Device){
+		"mismatched": func(d *inventory.Device) { d.Status.Conditions[2].Status = metav1.ConditionFalse },
+		"ambiguous": func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.Systems = append(d.Status.Discovery.Inventory.Systems, inventory.ObservedSystem{ID: "other", UUID: observed, SerialNumber: d.Spec.Identity.Serial})
+		},
+		"moved": func(d *inventory.Device) { d.Status.Discovery.Inventory.Endpoint = "https://192.0.2.31:443" },
+		"failed": func(d *inventory.Device) {
+			later := metav1.NewTime(d.Status.Discovery.LastAttemptAt.Add(time.Minute))
+			d.Status.Discovery.LastAttemptAt = &later
+		},
+		"serial": func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].SerialNumber = "another-serial" },
+		"zero": func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.Systems[0].UUID = "00000000-0000-0000-0000-000000000000"
+		},
+	} {
+		device := probe(name, alter)
+		value := device.Status.Discovery.Inventory.Systems[0].UUID
+		if err := patch(device, addUUID(value, "")); !apierrors.IsInvalid(err) {
+			t.Fatalf("%s evidence: %v", name, err)
 		}
 	}
-	if err := patch(addUUID); err != nil {
+
+	device := probe("complete", nil)
+	for label, body := range map[string]string{
+		"another UUID":     addUUID("aaaa1000-0000-4000-8000-000000000002", ""),
+		"endpoint change":  addUUID(observed, `"bmc":{"endpoint":"https://192.0.2.31:443"},`),
+		"model change":     `{"spec":{"identity":{"systemUUID":"` + observed + `","model":"different"}}}`,
+		"serial change":    `{"spec":{"identity":{"systemUUID":"` + observed + `","serial":"different"}}}`,
+		"serial removed":   `{"spec":{"identity":{"systemUUID":"` + observed + `","serial":null}}}`,
+		"manufacturer set": `{"spec":{"identity":{"systemUUID":"` + observed + `","manufacturer":"different"}}}`,
+	} {
+		if err := patch(device, body, client.DryRunAll); !apierrors.IsInvalid(err) {
+			t.Fatalf("completion with %s: %v", label, err)
+		}
+	}
+	if err := patch(device, addUUID(observed, "")); err != nil {
+		t.Fatalf("completion from current discovery: %v", err)
+	}
+	var stored inventory.Device
+	if err := api.admin.Get(ctx, client.ObjectKeyFromObject(device), &stored); err != nil {
 		t.Fatal(err)
 	}
-	for _, fields := range []string{`"systemUUID":null`, `"systemUUID":"aaaa1000-0000-4000-8000-000000000002"`} {
-		if err := patch(fields); !apierrors.IsInvalid(err) {
-			t.Fatalf("completed identity change %s: %v", fields, err)
+	if stored.UID != device.UID || stored.Spec.Identity.SystemUUID != observed {
+		t.Fatal("completion did not persist on the original Device")
+	}
+	for _, value := range []string{`null`, `"aaaa1000-0000-4000-8000-000000000002"`} {
+		if err := patch(&stored, `{"spec":{"identity":{"systemUUID":`+value+`}}}`); !apierrors.IsInvalid(err) {
+			t.Fatalf("completed UUID changed to %s: %v", value, err)
 		}
 	}
 }

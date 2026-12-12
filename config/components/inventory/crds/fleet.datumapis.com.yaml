@@ -204,6 +204,26 @@ spec:
         type: object
         required:
         - spec
+        x-kubernetes-validations:
+        - rule: >-
+            self.spec.identity == oldSelf.spec.identity ||
+            (!has(oldSelf.spec.identity.systemUUID) && has(self.spec.identity.systemUUID) &&
+            has(oldSelf.spec.identity.serial) && has(self.spec.identity.serial) && self.spec.identity.serial == oldSelf.spec.identity.serial &&
+            self.spec.identity.model == oldSelf.spec.identity.model &&
+            has(self.spec.identity.manufacturer) == has(oldSelf.spec.identity.manufacturer) &&
+            (!has(self.spec.identity.manufacturer) || self.spec.identity.manufacturer == oldSelf.spec.identity.manufacturer) &&
+            !(self.spec.identity.systemUUID in ['00000000-0000-0000-0000-000000000000', 'ffffffff-ffff-ffff-ffff-ffffffffffff']) &&
+            has(oldSelf.spec.bmc) && has(self.spec.bmc) && self.spec.bmc.endpoint == oldSelf.spec.bmc.endpoint &&
+            has(oldSelf.status) && has(oldSelf.status.discovery) && has(oldSelf.status.discovery.inventory) &&
+            has(oldSelf.status.discovery.lastAttemptAt) && oldSelf.status.discovery.lastAttemptAt == oldSelf.status.discovery.inventory.observedAt &&
+            has(oldSelf.status.discovery.lastAttemptEndpoint) && oldSelf.status.discovery.lastAttemptEndpoint == oldSelf.spec.bmc.endpoint &&
+            oldSelf.status.discovery.inventory.endpoint == oldSelf.spec.bmc.endpoint &&
+            has(oldSelf.status.discovery.inventory.systems) && oldSelf.status.discovery.inventory.systems.size() == 1 &&
+            has(oldSelf.status.discovery.inventory.systems[0].uuid) && oldSelf.status.discovery.inventory.systems[0].uuid == self.spec.identity.systemUUID &&
+            has(oldSelf.status.discovery.inventory.systems[0].serialNumber) && oldSelf.status.discovery.inventory.systems[0].serialNumber == oldSelf.spec.identity.serial &&
+            has(oldSelf.status.conditions) &&
+            ['Authenticated', 'Discovered', 'IdentityMatched', 'PublicKeyUnique'].all(t, oldSelf.status.conditions.exists(c, c.type == t && c.status == 'True')))
+          message: identity is immutable; a hardware swap is a new Device. A missing systemUUID may be added once, only as the one System BMC discovery last read at this endpoint with this serial
         properties:
           apiVersion:
             type: string
@@ -219,8 +239,6 @@ spec:
             x-kubernetes-validations:
             - rule: self.claimRef == oldSelf.claimRef
               message: claimRef is immutable; bind replacement hardware as a new Device
-            - rule: self.identity == oldSelf.identity
-              message: identity is immutable; a hardware swap is a new Device
             - rule: '!has(self.identity.unidentified) || !has(self.bmc)'
               message: a device without hardware identity cannot record a BMC endpoint; it cannot be enrolled as machine capacity
             - rule: '!has(oldSelf.deviceTypeRef) || (has(self.deviceTypeRef) && self.deviceTypeRef == oldSelf.deviceTypeRef)'

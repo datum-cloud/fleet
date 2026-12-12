@@ -1,33 +1,40 @@
 # Completing a serial-only Device identity
 
-Stock Device identity is immutable. The optional admission path permits an authorized operator to add a freshly observed UUID to an existing serial-only Device. It does not contact hardware, register [capacity](inventory-capacity-registration.md), or change custody.
+Device identity is immutable with one exception: a Device recorded with a serial and no system UUID may add the UUID once, and only the UUID that BMC discovery currently reports for that serial. The Device schema enforces this, so no CRD patch, webhook or extra grant is needed. Completion does not contact hardware, register [capacity](inventory-capacity-registration.md), or change custody.
 
-## Enable admission
+## What the schema accepts
 
-No per-Device deployment configuration is required. The webhook evaluates each request against the caller's effective permission and current project inventory.
+An update that adds `spec.identity.systemUUID` is accepted only when all of these hold:
 
-1. Freeze conflicting Device writes and drain in-flight requests across all serving planes. Confirm every replica uses the same authority and complete provider scope, that no direct write route bypasses admission, and that the importer preserves an enriched Device's UID and UUID. Do not proceed on a partial restore or unverified topology.
-2. Keep the stock identity rule in place while installing the [fail-closed webhook](../../config/components/device-uuid-completion/webhook.yaml) with the correct serving CA and authenticated API-server clients on every plane. Verify UUID-bearing CREATE is denied on every route, including outside `default`, and fails closed when the service is unavailable. Serial-only CREATE and ordinary non-identity updates should still work. UUID-only imports are not supported in this mode.
-3. Audit all Devices, including retired ones, across the entire provider scope. Resolve conflicts before enabling writes. Compose the [permission component](../../config/components/device-uuid-permission/kustomization.yaml) with the Milo root configuration. Separately grant the operator `patch` and `completeuuid` on the **named** Device in `default`; neither status nor ConfigMap access is needed.
-4. Only after verifying guards and rollout convergence, apply the [tested CRD transition](../../config/components/device-uuid-completion/transition.json) on the appropriate serving planes with `kubectl patch crd devices.fleet.datumapis.com --type=json --patch-file=config/components/device-uuid-completion/transition.json`. No default overlay enables the transition. Keep conflicting identity writers quiesced until completion is verified.
+- the stored Device has a serial and no UUID, and the update changes no other identity field and not `spec.bmc.endpoint`;
+- the stored status, written only by [BMC discovery](../operations/bmc-discovery.md) through the status subresource, shows that the latest discovery attempt read inventory at the current endpoint;
+- that inventory holds exactly one System, its serial number equals the recorded serial, and its UUID is the one being added;
+- `Authenticated`, `Discovered`, `IdentityMatched` and `PublicKeyUnique` are all `True`;
+- the UUID is not all zeros or all `f`.
 
-**Upgrading from reservations:** before deploying or reconciling the new manifests, exclude the old namespace, its ConfigMaps and their protection policies/bindings from GitOps pruning; preserve their backups. Review the prior records for conflicts. The new binary neither reads nor migrates them. Remove obsolete reader grants separately once old replicas are drained. Do not delete records or disable their protection as part of this upgrade.
+Status sent with the update is ignored, so a writer cannot supply its own evidence. Clearing or replacing a recorded UUID is refused.
+
+The schema cannot see the clock, the Device's generation, or other Devices. It does not bound the age of the observation, and it does not refuse a UUID another Device already records. Capacity registration repeats the duplicate check across the provider scope before a Device leaves `Disabled`, so a duplicate blocks capacity rather than reaching it.
 
 ## Complete and verify
 
-Admission re-reads the live Device, requires current discovery conditions and one matching system observed at its current endpoint within 15 minutes, checks the caller's permission, and searches for duplicate identities. The old UID, resourceVersion and claim must match the live Device. Only the observed UUID may be added; clearing or replacing it is denied. `go run ./cmd/fleet-uuid-preflight < device.json` checks snapshot evidence but cannot authorize a write. In the target provider context:
+The inventory source, an operator or an importer with `patch` on the Device, adds the observed UUID. `go run ./cmd/fleet-uuid-preflight < device.json` checks snapshot evidence first. In the target provider context:
 
 ```sh
 kubectl -n default patch devices.fleet.datumapis.com example-device --type=json -p='[
   {"op":"test","path":"/metadata/uid","value":"example-device-uid"},
-  {"op":"test","path":"/metadata/resourceVersion","value":"123"},
-  {"op":"test","path":"/spec/claimRef/name","value":"example-claim"},
   {"op":"add","path":"/spec/identity/systemUUID","value":"aaaa1000-0000-4000-8000-000000000001"}
 ]'
 ```
 
-After a timeout, conflict, or denial, read the authoritative Device again. Only the same UID with the reviewed UUID confirms completion; a serial-only Device requires fresh evidence and a newly pinned retry. Never transfer the UUID or recreate a Device to bypass denial.
+An importer applies under its own field manager and must not force ownership. Read the Device back: the same UID with the reviewed UUID confirms completion. Never transfer the UUID or recreate a Device to bypass a refusal.
 
-**Concurrency limit:** the duplicate scan checks recorded identities, not pending writes. Two concurrent completions on different Devices can both pass before either UUID is visible, even in the same project on the same webhook replica. A resourceVersion check protects only the targeted Device. Serialize potentially conflicting identity writes across the provider scope and verify the result before starting the next one. There is no reservation after deletion.
+## Optional stricter admission
 
-**Rollback:** freeze and drain writes, then restore and verify the stock immutable CRD rule on every plane before removing the webhook. Removing the webhook also removes its UUID-bearing create guard.
+The [fail-closed webhook](../../config/components/device-uuid-completion/webhook.yaml) adds what the schema cannot check: a named `completeuuid` permission on the Device, an observation no older than 15 minutes, matching UID, resourceVersion and claim, and a duplicate scan across the provider scope. It also refuses UUID-bearing CREATE, so UUID-only imports are not supported while it is installed. Compose the [permission component](../../config/components/device-uuid-permission/kustomization.yaml) with the Milo root configuration and grant `patch` and `completeuuid` on the named Device. No default overlay installs either.
+
+**Concurrency limit:** the webhook's duplicate scan checks recorded identities, not pending writes. Two concurrent completions on different Devices can both pass before either UUID is visible. Serialize potentially conflicting identity writes across the provider scope.
+
+**Upgrading from reservations:** before deploying or reconciling the new manifests, exclude the old namespace, its ConfigMaps and their protection policies/bindings from GitOps pruning; preserve their backups. Review the prior records for conflicts. The new binary neither reads nor migrates them. Remove obsolete reader grants separately once old replicas are drained. Do not delete records or disable their protection as part of this upgrade.
+
+**Removing the webhook** removes its UUID-bearing create guard and the extra checks above; the schema rule stays.

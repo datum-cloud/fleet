@@ -32,7 +32,10 @@ Observed values in status are evidence. `spec.identity` stays the
 authoritative, immutable record. A mismatch is reported as a condition and is
 never corrected in either direction. Discovery does not fill in MACs or a
 system UUID that spec lacks; an importer that wants them reads status and
-decides for itself.
+decides for itself. The Device schema lets the inventory source add a missing
+system UUID once, only the one discovery currently reports for the recorded
+serial: see
+[Completing a serial-only Device identity](../development/imported-device-uuid.md).
 
 ## Deployment
 
