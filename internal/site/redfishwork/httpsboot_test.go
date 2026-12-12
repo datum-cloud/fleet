@@ -139,6 +139,8 @@ type diagBMC struct {
 	extraCertificates, certificatePageSize int
 	dropBodies, booted, unidentified       bool
 	olderCopies                            []string
+	stageRemovals, keepStaged              bool
+	staged                                 []string
 	strayDeletes                           []string
 	// resetStatus answers one reset of a type with an HTTP status in place
 	// of 202. resetApplied names the types the BMC applies all the same.
@@ -278,6 +280,14 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				d.lab.power = "On"
 				d.mu.Lock()
 				d.booted = true
+				if !d.keepStaged {
+					for _, id := range d.staged {
+						if id == "2" {
+							d.certificate = false
+						}
+						d.olderCopies = slices.DeleteFunc(d.olderCopies, func(copy string) bool { return copy == id })
+					}
+				}
 				d.mu.Unlock()
 			}
 			d.lab.mu.Unlock()
@@ -347,6 +357,14 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(created)
 		}
+		return
+	case r.Method == http.MethodDelete && d.stageRemovals && strings.HasPrefix(p, path+"/Boot/Certificates/"):
+		d.mu.Lock()
+		d.staged = append(d.staged, strings.TrimPrefix(p, path+"/Boot/Certificates/"))
+		d.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		w.Write([]byte(`{"Accepted":{"code":"Base.1.10.Accepted","@Message.ExtendedInfo":[{"MessageId":"Base.1.10.ResetRequired"}]}}`))
 		return
 	case r.Method == http.MethodDelete && p == path+"/Boot/Certificates/2":
 		d.lab.mu.Lock()

@@ -284,11 +284,14 @@ is enrolled or powered off.
   AS-1126HS-TN's, list a certificate without its `CertificateString` and give
   only a `Fingerprint`. Such a member is compared by that fingerprint against
   the same hash of the site's own root: SHA-1, SHA-256, SHA-384 or SHA-512, as
-  `FingerprintHashAlgorithm` names it. The subject and issuer are never
+  `FingerprintHashAlgorithm` names it. The fingerprint counts only when the
+  body is empty and `CertificateType` is `PEM` or absent. The subject and issuer are never
   compared. SHA-1 only recognizes a certificate the site already holds, and
   nothing is trusted because of it.
-- **A member the worker cannot identify.** A member with no readable body and
-  no usable fingerprint, or a bundle that holds the root, may be the root. The
+- **A member the worker cannot identify.** A member with a body the worker
+  cannot read, one with neither a body nor a usable fingerprint, a chain or
+  PKCS7 without a body, or a bundle that holds the root may be or contain the
+  root. The
   enrollment goes on, because firmware needs the root, adding it changes no
   other member, and refusing would block every server whose BMC lists such a
   member. The removal never counts it as gone.
@@ -316,8 +319,10 @@ cleared the boot override and the URI, firmware no longer needs it.
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
   deletes every `Boot.Certificates` member it recognizes as the root, by body
-  or by fingerprint, the last listed first, and reads the collection until it
-  lists none and no member it cannot identify. Members with
+  or by fingerprint. Before each DELETE it lists the collection, reads that
+  member again and compares it again, and sends `If-Match` when the member has
+  an ETag, so an entry that changed or was renumbered is not deleted. It then
+  reads the collection for up to 10 seconds until it lists no copy. Members with
   other fingerprints, such as the vendor's, are never touched. The next
   install or burn-in enrolls the root again; on a BMC that refuses Fleet's
   enrollment, a person enrolls it again by hand before each one.
@@ -328,15 +333,26 @@ cleared the boot override and the URI, firmware no longer needs it.
   installer; the message names that enrollment as not undone. When the root
   is removed, the message no longer names the enrollment.
 - **When removal fails.** A server that does not read off, a BMC that
-  refuses the DELETE, or one that still lists the root, or a member the worker
-  cannot identify, after 10 seconds,
-  does not fail an install whose first boot was verified. The `Succeeded`
-  message says that Fleet's boot root could not be shown removed, and whether
-  the BMC refused the DELETE or lists a member the worker cannot identify;
-  remove it by hand. After a failure the message keeps saying the worker enrolled the
-  boot root and that it is not undone.
-- **A refused DELETE.** Any 4xx or 5xx answer to the DELETE, with or
-  without a Base registry error body such as AMI's, is a refusal. The
+  refuses the DELETE or still lists the root after 10 seconds, or a member the
+  worker cannot identify, does not fail an install whose first boot was
+  verified. The `Succeeded` message says that Fleet's boot root could not be
+  shown removed, with the reason when the worker knows it; check whether it is
+  still there and remove it by hand. After a failure the message keeps saying
+  the worker enrolled the boot root and that it is not undone, unless the BMC
+  accepted the removal for the next boot.
+- **A DELETE applied at the next boot.** Some BMCs, such as the Supermicro
+  AS-1126HS-TN's, answer 202 with a `ResetRequired` message and keep listing
+  the member until the server boots. The worker counts a 202, or a
+  `ResetRequired` message, as accepted, and does not send it again. The disk
+  power on is that boot. Once the first-boot report is verified, the worker
+  reads the collection for up to 10 seconds. If no copy is listed, the removal
+  is done. Otherwise the install still succeeds, and the message says that the
+  BMC still lists the root after the boot, or that the removal was accepted,
+  applied at the next boot, not confirmed. After a failed install nothing
+  boots the server, so the message says the latter.
+- **A refused DELETE.** Any other 4xx or 5xx answer to the DELETE, with or
+  without a Base registry error body such as AMI's, is a refusal when the
+  collection still lists the member. The
   worker still sends one DELETE for each other copy. It does not retry a
   refused one and adds nothing to it: a DELETE carries no
   body, so there is nowhere to put the AMI owner GUID the enrollment needs.
@@ -349,7 +365,11 @@ cleared the boot override and the URI, firmware no longer needs it.
   operation's own record shows the server still trusts the boot endpoint.
   The site journal keeps `install-remove-root`.
 
-**Not observed on real hardware.** No real BMC has been sent the DELETE.
+**Partly observed on real hardware.** A Supermicro AS-1126HS-TN accepted one
+DELETE with the server off, as above, and still listed the member 5 seconds
+later. What its next boot removes is unknown. So is what happens to an install
+started while such a removal waits: the worker finds the root listed and
+enrolls nothing, and the boot into the installer may apply the removal.
 Whether an AMI BMC accepts a DELETE of a member it created with an owner
 GUID, and whether firmware drops the certificate at once or at its next
 power-on self test, is unknown. The disk power on that follows the removal is

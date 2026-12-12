@@ -700,6 +700,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 			return nil, err
 		}
 	}
+	k.confirmRootRemoved(ctx, work)
 	if err := work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key()); err != nil {
 		return nil, err
 	}
@@ -723,9 +724,9 @@ func (k HTTPSInstall) rootNote(work *site.Work) string {
 	}
 	note := "Fleet's boot root could not be shown removed from the server's Boot.Certificates after the " + k.as().noun
 	if why := k.rootKeptWhy(work); why != "" {
-		note += ", because " + why
+		note += ": " + why
 	}
-	return note + "; remove it by hand"
+	return note + "; check whether it is still there and remove it by hand"
 }
 
 // serverChanges says what the worker did to the server before the arm, for
@@ -746,7 +747,7 @@ func (k HTTPSInstall) serverChanges(work *site.Work, unsent unsentWrites) string
 		}
 	}
 	note(flow.powerOff, "powered the server off")
-	if !unsent.root && (flow.removeRoot == "" || !work.Journaled(flow.removeRoot)) {
+	if !unsent.root && (flow.removeRoot == "" || (!work.Journaled(flow.removeRoot) && !work.Journaled(flow.removeRoot+removeStaged))) {
 		note(flow.enrollRoot, "enrolled the boot root")
 	}
 	did = append(did, k.firmwareChanges(work, unsent)...)
@@ -2507,13 +2508,16 @@ var (
 	errRootStillListed = errors.New("the boot root is still listed in Boot.Certificates")
 	errRemoveWhileOn   = errors.New("the server is not shown powered off, so the boot root was not removed")
 	errRemoveRefused   = errors.New("the BMC refused to delete the boot root")
+	errRemoveStaged    = errors.New("the BMC applies the removal of the boot root at the next boot")
 
 	errRootUnidentified = errors.New("a boot certificate the BMC does not identify may be the boot root")
 )
 
 const (
-	removeRefused    = " refused"
-	rootUnidentified = " unidentified"
+	removeRefused       = " refused"
+	removeStaged        = " staged"
+	rootUnidentified    = " unidentified"
+	rootListedAfterBoot = " listed-after-boot"
 )
 
 func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
@@ -2528,40 +2532,78 @@ func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 			return nil
 		}
 	}
+	if work.Journaled(name + removeStaged) {
+		return errRemoveStaged
+	}
 	connection := conn(work)
 	err := work.Step(ctx, site.Step{Name: name, Payload: enrollPayload{RootSHA256: k.RootSHA256}, Idempotent: true,
 		Send: func(ctx context.Context) error {
 			if power, err := connection.Observe(ctx); err != nil || power.State != "Off" {
 				return errors.Join(errRemoveWhileOn, err)
 			}
-			if _, err := connection.BMC.RemoveBootCertificate(ctx, connection.System, k.RootPEM); err != nil {
-				if status := (redfish.Status{}); errors.As(err, &status) && !errors.Is(err, redfish.ErrNotSent) {
-					return errors.Join(errRemoveRefused, err)
+			removal, err := connection.BMC.RemoveBootCertificate(ctx, connection.System, k.RootPEM)
+			if errors.Is(err, redfish.ErrDeleteRefused) {
+				err = errors.Join(errRemoveRefused, err)
+			}
+			if removal.Staged > 0 {
+				if root, readErr := k.rootListing(ctx, work); err == nil && readErr == nil && root.Absent() {
+					return nil
 				}
+				return errors.Join(errRemoveStaged, err)
+			}
+			if err != nil {
 				return err
 			}
-			for end := k.now().Add(k.enrollWait()); ; {
-				root, err := k.rootListing(ctx, work)
-				ended := !k.now().Before(end)
-				switch {
-				case err == nil && root.Absent():
-					return nil
-				case ended && err == nil && root.Copies == 0:
-					return errRootUnidentified
-				case ended:
-					return errors.Join(errRootStillListed, err)
-				}
-				if err := sleep(ctx, k.poll()); err != nil {
-					return err
-				}
-			}
+			return k.awaitRootGone(ctx, work)
 		}})
-	for reason, cause := range map[string]error{removeRefused: errRemoveRefused, rootUnidentified: errRootUnidentified} {
-		if errors.Is(err, cause) {
-			_ = work.Step(ctx, site.Step{Name: name + reason, Idempotent: true, Send: func(context.Context) error { return nil }})
+	k.noteRootKept(ctx, work, err)
+	return err
+}
+
+func (k HTTPSInstall) awaitRootGone(ctx context.Context, work *site.Work) error {
+	for end := k.now().Add(k.enrollWait()); ; {
+		root, err := k.rootListing(ctx, work)
+		ended := !k.now().Before(end)
+		switch {
+		case err == nil && root.Absent():
+			return nil
+		case err == nil && root.Copies == 0:
+			return errRootUnidentified
+		case ended && err != nil:
+			return err
+		case ended:
+			return errRootStillListed
+		}
+		if err := sleep(ctx, k.poll()); err != nil {
+			return err
 		}
 	}
-	return err
+}
+
+func (k HTTPSInstall) noteRootKept(ctx context.Context, work *site.Work, err error) {
+	for reason, cause := range map[string]error{removeRefused: errRemoveRefused, removeStaged: errRemoveStaged, rootUnidentified: errRootUnidentified} {
+		if errors.Is(err, cause) {
+			_ = work.Step(ctx, site.Step{Name: k.as().removeRoot + reason, Idempotent: true, Send: func(context.Context) error { return nil }})
+		}
+	}
+}
+
+func (k HTTPSInstall) confirmRootRemoved(ctx context.Context, work *site.Work) {
+	name := k.as().removeRoot
+	if name == "" || work.Journaled(name) || !work.Journaled(name+removeStaged) {
+		return
+	}
+	done := func(step string) {
+		_ = work.Step(ctx, site.Step{Name: step, Idempotent: true, Send: func(context.Context) error { return nil }})
+	}
+	switch err := k.awaitRootGone(ctx, work); {
+	case err == nil:
+		done(name)
+	case errors.Is(err, errRootStillListed):
+		done(name + rootListedAfterBoot)
+	default:
+		k.noteRootKept(ctx, work, err)
+	}
 }
 
 func (k HTTPSInstall) rootKeptWhy(work *site.Work) string {
@@ -2570,8 +2612,12 @@ func (k HTTPSInstall) rootKeptWhy(work *site.Work) string {
 	case name == "" || work.Journaled(name):
 	case work.Journaled(name + removeRefused):
 		return "the BMC refused to delete the boot root from its Boot.Certificates"
+	case work.Journaled(name + rootListedAfterBoot):
+		return "the BMC accepted the removal of the boot root and still lists it after the next boot"
 	case work.Journaled(name + rootUnidentified):
-		return "the BMC lists a boot certificate with no readable body or fingerprint, which may be the boot root"
+		return "the BMC lists a boot certificate Fleet cannot identify, which may be or contain the boot root"
+	case work.Journaled(name + removeStaged):
+		return "the removal of the boot root was accepted by the BMC, applied at the next boot, not confirmed"
 	}
 	return ""
 }
