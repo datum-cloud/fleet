@@ -3635,19 +3635,29 @@ func TestHTTPSInstallNamesARootDroppedAtItsBoot(t *testing.T) {
 }
 
 func TestHTTPSInstallBoundsTheRemoval(t *testing.T) {
-	r := newInstallRun(t)
-	r.worker.RemoveWithin = 100 * time.Millisecond
-	r.bmc.stageRemovals = true
-	r.bmc.onRemove = func() { time.Sleep(300 * time.Millisecond) }
-	for i := range 20 {
-		r.bmc.olderCopies = append(r.bmc.olderCopies, "copy-"+strconv.Itoa(i))
-	}
-	result, evidence := r.run(t)
-	if result.Phase != ops.PhaseSucceeded || !strings.Contains(result.Message, "could not be shown removed") || !strings.Contains(result.Message, "reached its time limit") || !slices.Contains(stepNames(evidence), rootKeptStep) {
-		t.Fatalf("%+v", result)
-	}
-	if n := len(r.bmc.staged); n > 2 {
-		t.Fatalf("%d DELETEs past the limit", n)
+	for name, test := range map[string]struct {
+		within time.Duration
+		most   int
+	}{
+		"before the first DELETE": {time.Nanosecond, 0},
+		"during a DELETE":         {2 * time.Second, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.RemoveWithin = test.within
+			r.bmc.stageRemovals = true
+			r.bmc.onRemove = func() { time.Sleep(test.within + 500*time.Millisecond) }
+			for i := range 20 {
+				r.bmc.olderCopies = append(r.bmc.olderCopies, "copy-"+strconv.Itoa(i))
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || !strings.Contains(result.Message, "could not be shown removed") || !strings.Contains(result.Message, "reached its time limit") || !slices.Contains(stepNames(evidence), rootKeptStep) {
+				t.Fatalf("%+v", result)
+			}
+			if n := len(r.bmc.staged); n > test.most {
+				t.Fatalf("%d DELETEs past the limit", n)
+			}
+		})
 	}
 }
 

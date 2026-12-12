@@ -732,7 +732,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 
 func (k HTTPSInstall) rootNote(work *site.Work) string {
 	name := k.as().removeRoot
-	if _, begun, err := journalEntry(work, name); name == "" || err != nil || !begun || work.Journaled(name) {
+	if _, begun, err := journalEntry(work, name); name == "" || err != nil || (!begun && !work.Journaled(name+removeSlow)) || work.Journaled(name) {
 		return ""
 	}
 	note := "Fleet's boot root could not be shown removed from the server's Boot.Certificates after the " + k.as().noun
