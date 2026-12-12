@@ -86,8 +86,12 @@ func systemResetTypes(api *gofish.APIClient, sysPath string, actions json.RawMes
 	}
 	_, types, advertised, err := resetTypes(api, sysPath, raw)
 	err = readAt("reset-action-info", err)
-	if errors.Is(err, Status{http.StatusUnauthorized}) || errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrIdentity) {
+	if fatalRead(err) {
 		return nil, false, nil, err
 	}
 	return types, advertised, err, nil
+}
+
+func fatalRead(err error) bool {
+	return errors.Is(err, Status{http.StatusUnauthorized}) || errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrIdentity)
 }

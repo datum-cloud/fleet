@@ -29,7 +29,8 @@ var ErrTooManyMembers = errors.New("redfish: collection reaches the commissionin
 // Hardware is what a System reports about its identity, components and
 // health. It is read with GETs only. DisksReported is false when neither
 // Storage nor SimpleStorage lists a drive and no Chassis of the System lists
-// a Drives collection: the disk count is then unknown, not zero.
+// a Drives collection, or when those Chassis cannot be read: the disk count
+// is then unknown, not zero.
 type Hardware struct {
 	SerialNumber string
 	UUID         string
@@ -173,29 +174,16 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 	}); err != nil {
 		return Hardware{}, err
 	}
-	disk := func(dp string) error {
-		hw.DisksReported = true
-		if seen[dp] {
-			return nil
+	type drive struct {
+		Name          string
+		CapacityBytes int64
+		Status        status
+	}
+	readDisk := func(dp string) (found drive, present bool, err error) {
+		if err := getJSON(api, dp, &found); err != nil {
+			return drive{}, false, err
 		}
-		if len(seen) >= maxComponents {
-			return ErrTooManyMembers
-		}
-		seen[dp] = true
-		var drive struct {
-			Name          string
-			CapacityBytes int64
-			Status        status
-		}
-		if err := getJSON(api, dp, &drive); err != nil {
-			return err
-		}
-		if drive.Status.State == "Absent" || drive.CapacityBytes <= 0 {
-			return nil
-		}
-		check("Disk "+drive.Name, drive.Status)
-		hw.Disks = append(hw.Disks, Disk{Name: drive.Name, CapacityBytes: drive.CapacityBytes})
-		return nil
+		return found, found.Status.State != "Absent" && found.CapacityBytes > 0, nil
 	}
 	if err := each(doc.Storage.ID, func(p string) error {
 		var storage struct {
@@ -210,8 +198,21 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 			if err != nil || !(strings.HasPrefix(dp, sys.Path+"/") || strings.HasPrefix(dp, "/redfish/v1/Chassis/")) {
 				return errors.New("redfish: drive outside the System and its Chassis")
 			}
-			if err := disk(dp); err != nil {
+			hw.DisksReported = true
+			if seen[dp] {
+				continue
+			}
+			if len(seen) >= maxComponents {
+				return ErrTooManyMembers
+			}
+			seen[dp] = true
+			found, present, err := readDisk(dp)
+			if err != nil {
 				return err
+			}
+			if present {
+				check("Disk "+found.Name, found.Status)
+				hw.Disks = append(hw.Disks, Disk{Name: found.Name, CapacityBytes: found.CapacityBytes})
 			}
 		}
 		return nil
@@ -222,8 +223,11 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 	// Storage is the current schema, so SimpleStorage is read only when
 	// Storage yields no disk: some BMCs link a Storage collection that lists
 	// none of the drives SimpleStorage reports. The Chassis Drives are read
-	// last, only when neither yields a disk: some BMCs list drives there
-	// alone.
+	// last, only when the System links Storage and neither yields a disk:
+	// some BMCs list drives there alone. A failed Chassis read leaves the
+	// disks unknown instead of failing callers that only need identity,
+	// health or interfaces; only HTTP 401, a pin or identity failure, or the
+	// caller's deadline fails the read.
 	if len(hw.Disks) == 0 {
 		if err := each(doc.SimpleStorage.ID, func(p string) error {
 			var controller struct {
@@ -253,19 +257,39 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 			return Hardware{}, err
 		}
 	}
-	if len(hw.Disks) == 0 {
-		var root struct{ Chassis link }
-		if err := getJSON(api, schemas.DefaultServiceRoot, &root); err != nil {
+	if doc.Storage.ID != "" && len(hw.Disks) == 0 {
+		chassisDisks := func() (out []drive, listed bool, err error) {
+			var root struct{ Chassis link }
+			if err := getJSON(api, schemas.DefaultServiceRoot, &root); err != nil {
+				return nil, false, err
+			}
+			paths, listed, err := chassisDrivePaths(api, sys.Path, doc.Links.Chassis, root.Chassis.ID)
+			if err != nil {
+				return nil, false, err
+			}
+			for _, dp := range paths {
+				if seen[dp] {
+					continue
+				}
+				found, present, err := readDisk(dp)
+				if err != nil {
+					return nil, false, err
+				}
+				if present {
+					out = append(out, found)
+				}
+			}
+			return out, listed, nil
+		}
+		found, listed, err := chassisDisks()
+		if err != nil && (ctx.Err() != nil || fatalRead(err)) {
 			return Hardware{}, err
 		}
-		paths, listed, err := chassisDrivePaths(api, sys.Path, doc.Links.Chassis, root.Chassis.ID)
-		if err != nil {
-			return Hardware{}, err
-		}
-		hw.DisksReported = hw.DisksReported || listed
-		for _, dp := range paths {
-			if err := disk(dp); err != nil {
-				return Hardware{}, err
+		if err == nil {
+			hw.DisksReported = hw.DisksReported || listed
+			for _, d := range found {
+				check("Disk "+d.Name, d.Status)
+				hw.Disks = append(hw.Disks, Disk{Name: d.Name, CapacityBytes: d.CapacityBytes})
 			}
 		}
 	}

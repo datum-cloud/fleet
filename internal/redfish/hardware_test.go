@@ -171,3 +171,78 @@ func TestHardwareReportsNoDisksWhenChassisListsNone(t *testing.T) {
 		t.Fatalf("an empty Chassis Drives collection is a reported zero: %+v (reported %v)", hw.Disks, hw.DisksReported)
 	}
 }
+
+func TestHardwareLeavesDisksUnknownWhenTheChassisReadFails(t *testing.T) {
+	a, c := "/redfish/v1/Systems/A", "/redfish/v1/Chassis/1"
+	for name, mutate := range map[string]func(b *bmcStub){
+		"unreadable chassis": func(b *bmcStub) { delete(b.docs, c) },
+		"unreadable drive":   func(b *bmcStub) { delete(b.docs, c+"/Drives/M.2-2") },
+		"unreadable root":    func(b *bmcStub) { b.status["GET /redfish/v1/Chassis"] = 500 },
+		"drives off chassis": func(b *bmcStub) {
+			b.docs[c].(map[string]any)["Drives"] = map[string]string{"@odata.id": "/redfish/v1/Chassis/0/Drives"}
+		},
+		"foreign chassis link": func(b *bmcStub) {
+			b.docs[a].(map[string]any)["Links"] = map[string]any{"Chassis": []any{map[string]string{"@odata.id": "/redfish/v1/Managers/1"}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			withChassisDrives(b, name != "unreadable root")
+			b.docs[a].(map[string]any)["SerialNumber"] = "EXAMPLE-SERIAL"
+			b.docs[a].(map[string]any)["EthernetInterfaces"] = map[string]string{"@odata.id": a + "/EthernetInterfaces"}
+			b.docs[a+"/EthernetInterfaces"] = map[string]any{"Members": []any{map[string]string{"@odata.id": a + "/EthernetInterfaces/1"}}}
+			b.docs[a+"/EthernetInterfaces/1"] = map[string]any{"Id": "1", "MACAddress": "02:00:00:00:00:01"}
+			mutate(b)
+			hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: a})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hw.DisksReported || len(hw.Disks) != 0 || hw.SerialNumber != "EXAMPLE-SERIAL" || hw.UUID == "" || len(hw.Interfaces) != 1 || !hw.Healthy {
+				t.Fatalf("hardware = %+v", hw)
+			}
+		})
+	}
+}
+
+func TestHardwareFailsAnUnauthorizedChassisRead(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	b.status["GET /redfish/v1/Chassis/1"] = 401
+	if _, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"}); !errors.Is(err, Status{401}) {
+		t.Fatalf("an unauthorized Chassis read must fail the inspection: %v", err)
+	}
+}
+
+func TestHardwareReadsNoChassisForASystemWithoutStorage(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	delete(b.docs["/redfish/v1/Systems/A"].(map[string]any), "Storage")
+	hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hw.DisksReported || len(hw.Disks) != 0 || b.count("GET /redfish/v1/Chassis/1") != 0 {
+		t.Fatalf("a System that links no Storage stays unknown, as in discovery: %+v, requests %v", hw, b.requests)
+	}
+}
+
+func TestHardwareAgreesWithDiscoveryOnStorageOfAbsentBays(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	a := "/redfish/v1/Systems/A"
+	delete(b.docs["/redfish/v1/Chassis/1"].(map[string]any), "Drives")
+	b.docs[a+"/Storage/NVMe"].(map[string]any)["Drives"] = []any{map[string]string{"@odata.id": a + "/Storage/NVMe/Drives/0"}}
+	b.docs[a+"/Storage/NVMe/Drives/0"] = map[string]any{"Id": "0", "Status": map[string]any{"State": "Absent"}}
+	client := stubClient(t, b, 5*time.Second)
+	hw, err := client.Hardware(context.Background(), System{Path: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := client.Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hw.DisksReported || len(hw.Disks) != 0 || !inv.Systems[0].StorageReported {
+		t.Fatalf("a Storage that lists only empty bays is a reported zero in both: hardware %+v, discovery %+v", hw, inv.Systems[0])
+	}
+}
