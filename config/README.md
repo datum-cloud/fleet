@@ -103,6 +103,11 @@ its namespace, image digest, Milo kubeconfig Secret and configuration.
 `examples/` holds a synthetic credential Secret and a sidecar container
 snippet. See [BMC discovery](../docs/operations/bmc-discovery.md).
 
+`config/components/device-uuid-completer-admission` and
+`config/components/device-uuid-completer-role` support the optional UUID
+completer. No root includes them. See
+[completing automatically](../docs/development/imported-device-uuid.md#complete-automatically).
+
 `config/standalone` remains a synthetic, same-cluster test environment. It must
 not be referenced by either production root.
 

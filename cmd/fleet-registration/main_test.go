@@ -88,3 +88,16 @@ func TestWebhookRequiresTrustedAPIServerClient(t *testing.T) {
 		t.Fatal("a client certificate with an unlisted subject was accepted")
 	}
 }
+
+func TestUUIDCompleterIsItsOwnIdentity(t *testing.T) {
+	for _, name := range []string{"", "uuid-completer"} {
+		if err := separateCompleter(name, "manager", []string{"projector"}); err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+	}
+	for _, name := range []string{"manager", "projector", " uuid-completer"} {
+		if err := separateCompleter(name, "manager", []string{"projector"}); err == nil {
+			t.Fatalf("%q accepted", name)
+		}
+	}
+}

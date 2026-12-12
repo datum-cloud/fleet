@@ -6,12 +6,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/yaml"
+
+	"go.datum.net/fleet/internal/projectdiscovery"
 )
 
 func parse(t *testing.T, args ...string) error {
@@ -257,5 +260,34 @@ func TestBootstrapPayloadsAreOffUnlessSet(t *testing.T) {
 	}
 	if strings.Contains(string(data), "bootstrap-payloads") {
 		t.Fatal("the base Deployment sets --bootstrap-payloads")
+	}
+}
+
+func TestUUIDCompleterFlags(t *testing.T) {
+	for args, ok := range map[string]bool{
+		"":                                       true,
+		"--uuid-completer-kubeconfig=/completer": false,
+		"--uuid-completer-project=project-a":     false,
+		"--uuid-completer-kubeconfig=/completer --uuid-completer-project=project-a": true,
+	} {
+		if err := parse(t, append(slices.Clone(required), strings.Fields(args)...)...); (err == nil) != ok {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(path, []byte("{apiVersion: v1, kind: Config, clusters: [{name: milo, cluster: {server: 'https://milo.example.test'}}], contexts: [{name: milo, context: {cluster: milo}}], current-context: milo}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	flags := &managerFlags{uuidCompleterKubeconfig: path, uuidCompleterProject: "project-a"}
+	config, err := uuidCompleterConfig(flags, projectdiscovery.Config{})
+	if err != nil || !strings.Contains(config.Host, "project-a") {
+		t.Fatalf("project config: %v, %v", config, err)
+	}
+	var discovery, projects projectdiscovery.Config
+	discovery.Discovery.DiscoveryKubeconfigPath, projects.Discovery.ProjectKubeconfigPath = path, path
+	for _, shared := range []projectdiscovery.Config{discovery, projects} {
+		if _, err := uuidCompleterConfig(flags, shared); !errors.Is(err, errFlags) {
+			t.Fatalf("the manager's own kubeconfig was accepted: %v", err)
+		}
 	}
 }

@@ -33,7 +33,7 @@ import (
 )
 
 func main() {
-	var configFile, providers, powerWriter, cert, key, clientCA, clients, projectors string
+	var configFile, providers, powerWriter, cert, key, clientCA, clients, projectors, uuidCompleter string
 	flag.StringVar(&configFile, "config", "", "Fleet manager discovery configuration")
 	flag.StringVar(&providers, "provider-projects", "", "complete comma-separated provider scope searched for duplicate hardware identity")
 	flag.StringVar(&powerWriter, "machine-power-writer", "", "username of the manager's Milo identity, the only writer of Machine status.power and the only remover of the Machine protection finalizer, which is also refused every change to registered capacity; empty refuses both power changes and finalizer removal")
@@ -42,20 +42,24 @@ func main() {
 	flag.StringVar(&clientCA, "client-ca", "/etc/fleet/registration/client-ca.crt", "CA dedicated to trusted API-server webhook clients")
 	flag.StringVar(&clients, "client-identities", "", "required comma-separated subjects of the API-server webhook client certificates; any other certificate is refused")
 	flag.StringVar(&projectors, "capacity-projectors", "", "comma-separated usernames of the capacity projector, the only writer of registered capacity status")
+	flag.StringVar(&uuidCompleter, "uuid-completer", "", "username of the only identity that may complete a Device system UUID; every other caller is refused, whatever its permissions; empty leaves completion to any caller with the completeuuid permission")
 	flag.Parse()
-	if err := run(ctrl.SetupSignalHandler(), configFile, providers, powerWriter, cert, key, clientCA, list(clients), list(projectors)); err != nil {
+	if err := run(ctrl.SetupSignalHandler(), configFile, providers, powerWriter, uuidCompleter, cert, key, clientCA, list(clients), list(projectors)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, configFile, providers, powerWriter, cert, key, clientCA string, clients, projectors []string) error {
+func run(ctx context.Context, configFile, providers, powerWriter, uuidCompleter, cert, key, clientCA string, clients, projectors []string) error {
 	config, err := projectdiscovery.LoadConfig(configFile)
 	if err != nil {
 		return err
 	}
 	projects, err := providerScope(providers)
 	if err != nil {
+		return err
+	}
+	if err := separateCompleter(uuidCompleter, powerWriter, projectors); err != nil {
 		return err
 	}
 	scheme := runtime.NewScheme()
@@ -81,6 +85,7 @@ func run(ctx context.Context, configFile, providers, powerWriter, cert, key, cli
 	}
 	handler := registration.NewHandler(config.AuthorityID, projects, root, template, scheme)
 	handler.Projectors = projectors
+	handler.UUIDCompleter = uuidCompleter
 	if powerWriter != "" {
 		handler.Managers = []string{powerWriter}
 	}
@@ -100,6 +105,19 @@ func run(ctx context.Context, configFile, providers, powerWriter, cert, key, cli
 		return nil
 	}
 	return err
+}
+
+func separateCompleter(completer, powerWriter string, projectors []string) error {
+	if completer == "" {
+		return nil
+	}
+	if strings.TrimSpace(completer) != completer {
+		return errors.New("--uuid-completer must be an exact username")
+	}
+	if completer == powerWriter || slices.Contains(projectors, completer) {
+		return errors.New("--uuid-completer must be an identity of its own, not the manager's or a capacity projector's")
+	}
+	return nil
 }
 
 func providerScope(providers string) ([]string, error) {
