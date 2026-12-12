@@ -32,7 +32,9 @@ Observed values in status are evidence. `spec.identity` stays the
 authoritative, immutable record. A mismatch is reported as a condition and is
 never corrected in either direction. Discovery does not fill in MACs or a
 system UUID that spec lacks; an importer that wants them reads status and
-decides for itself.
+decides for itself. The optional
+[UUID completer](../development/imported-device-uuid.md#complete-automatically)
+does that for the system UUID alone, under its own identity.
 
 ## Deployment
 
@@ -266,7 +268,13 @@ approved pin. A pin the workers cannot match sends nothing.
 
 4. Check that `PublicKeyUnique` is `True`. If it is `False`, see
    [Shared keys](#shared-keys) before approving.
-5. Set `tlsPublicKeySHA256` in the Secret. The Secret change triggers a new
+5. Where the [UUID completer](../development/imported-device-uuid.md#complete-automatically)
+   runs, know what else this approval permits. The first accepted read after it
+   records the system UUID this BMC reports in the Device, permanently and with
+   no further review. A wrong UUID is corrected only by deleting and recreating
+   the Device. Check that the endpoint belongs to this Device's server before
+   you approve.
+6. Set `tlsPublicKeySHA256` in the Secret. The Secret change triggers a new
    attempt at once, still subject to `minContactInterval`.
 
 A BMC that regenerates its key, for example after a firmware reset, reports

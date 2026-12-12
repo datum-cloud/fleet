@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"flag"
 	"io"
 	"log"
 	"math/big"
@@ -14,8 +16,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"go.datum.net/fleet/internal/projectdiscovery"
+	"go.datum.net/fleet/internal/registration"
 )
 
 func TestWebhookRequiresTrustedAPIServerClient(t *testing.T) {
@@ -86,5 +93,50 @@ func TestWebhookRequiresTrustedAPIServerClient(t *testing.T) {
 	if response, err := (&http.Client{Transport: otherTransport}).Get(server.URL); err == nil {
 		response.Body.Close()
 		t.Fatal("a client certificate with an unlisted subject was accepted")
+	}
+}
+
+func TestUUIDCompleterIsItsOwnIdentity(t *testing.T) {
+	for _, name := range []string{"", "uuid-completer"} {
+		if err := separateCompleter(name, "manager", []string{"projector"}); err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+	}
+	for _, name := range []string{"manager", "projector", " uuid-completer"} {
+		if err := separateCompleter(name, "manager", []string{"projector"}); err == nil {
+			t.Fatalf("%q accepted", name)
+		}
+	}
+}
+
+func TestFlagsReachTheHandler(t *testing.T) {
+	parse := func(args ...string) *registration.Handler {
+		t.Helper()
+		flags := flag.NewFlagSet("fleet-registration", flag.ContinueOnError)
+		o := bindFlags(flags)
+		if err := flags.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		return o.handler("milo", []string{"project-a"}, nil, nil, nil)
+	}
+	if handler := parse(); handler.UUIDCompleter != "" || len(handler.Managers) != 0 || len(handler.Projectors) != 0 {
+		t.Fatalf("defaults: %q, %v, %v", handler.UUIDCompleter, handler.Managers, handler.Projectors)
+	}
+	handler := parse("--uuid-completer=uuid-completer", "--machine-power-writer=manager", "--capacity-projectors=projector, other")
+	if handler.UUIDCompleter != "uuid-completer" || !slices.Equal(handler.Managers, []string{"manager"}) || !slices.Equal(handler.Projectors, []string{"projector", "other"}) || !slices.Equal(handler.Projects, []string{"project-a"}) {
+		t.Fatalf("handler: %q, %v, %v, %v", handler.UUIDCompleter, handler.Managers, handler.Projectors, handler.Projects)
+	}
+}
+
+func TestRunRefusesASharedCompleterIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("{apiVersion: "+projectdiscovery.ConfigAPIVersion+", kind: "+projectdiscovery.ConfigKind+", authorityID: milo, discovery: {mode: single, project: project-a, discoveryKubeconfigPath: /absent}}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []*options{{uuidCompleter: "manager", powerWriter: "manager"}, {uuidCompleter: "projector", projectors: "projector"}} {
+		o.configFile, o.providers = path, "project-a"
+		if err := run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "an identity of its own") {
+			t.Fatalf("run: %v", err)
+		}
 	}
 }

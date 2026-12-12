@@ -82,7 +82,11 @@ type Handler struct {
 	// the provider role, yet capacity is registered by staff, so none of them
 	// creates, changes or deletes capacity.
 	Managers []string
+
+	UUIDCompleter string
 }
+
+const SharedIdentity = "shares recorded hardware identity"
 
 // PoolLabel is the label a MachineClass selects capacity by.
 const PoolLabel = "fleet.datumapis.com/capacity-pool"
@@ -395,7 +399,7 @@ func (handler *Handler) duplicates(ctx context.Context, selectedProject string, 
 				continue
 			}
 			if overlaps(inventory.Aliases(device), selectedAliases) {
-				return fmt.Errorf("another Device (%s) shares recorded hardware identity; resolve the duplicate before enabling", describe(name, selectedProject, device.Namespace, device.Name))
+				return fmt.Errorf("another Device (%s) "+SharedIdentity+"; resolve the duplicate before enabling", describe(name, selectedProject, device.Namespace, device.Name))
 			}
 		}
 	}

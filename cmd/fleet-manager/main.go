@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -54,6 +55,8 @@ type managerFlags struct {
 
 	bootstrapDigestKeyFile string
 	bootstrapPayloads      bool
+
+	uuidCompleterKubeconfig, uuidCompleterProject string
 }
 
 func bindFlags(flags *flag.FlagSet) *managerFlags {
@@ -76,6 +79,8 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project whose offerings and assignments synthetic staging publishes and allocates from")
 	flags.StringVar(&f.bootstrapDigestKeyFile, "bootstrap-digest-key-file", "", "file holding the coordinator's bootstrap digest key as 64 hexadecimal characters; without it, an installation that names a bootstrap Secret is refused")
 	flags.BoolVar(&f.bootstrapPayloads, "bootstrap-payloads", false, "carry bootstrap payloads through the hub to the physical cell, and admit installations that name a bootstrap Secret; the cell's site must run with --bootstrap-payloads too. The hub then also reports that it carries payloads, so customer installations with a sealed seed (spec.bootstrap) are admitted and delivered to the cell instead of refused at admission")
+	flags.StringVar(&f.uuidCompleterKubeconfig, "uuid-completer-kubeconfig", "", "Milo kubeconfig of the UUID completer's own identity; with --uuid-completer-project it copies the system UUID discovery observed into Devices that record none; off when omitted")
+	flags.StringVar(&f.uuidCompleterProject, "uuid-completer-project", "", "provider project whose Devices the UUID completer completes (requires --uuid-completer-kubeconfig)")
 	return f
 }
 
@@ -85,6 +90,12 @@ var errFlags = errors.New("invalid fleet-manager flags")
 func (f *managerFlags) validate() error {
 	if f.configPath == "" || f.leaderElectionNamespace == "" {
 		return errors.Join(errFlags, errors.New("--config and --leader-election-namespace are required"))
+	}
+	if (f.uuidCompleterKubeconfig == "") != (f.uuidCompleterProject == "") {
+		return errors.Join(errFlags, errors.New("--uuid-completer-kubeconfig and --uuid-completer-project are required together"))
+	}
+	if f.uuidCompleterProject != "" && len(validation.IsDNS1123Subdomain(f.uuidCompleterProject)) != 0 {
+		return errors.Join(errFlags, errors.New("--uuid-completer-project must be a project name"))
 	}
 	if f.physicalConfig != "" && f.syntheticStaging {
 		return errors.Join(errFlags, errors.New("synthetic lifecycle decisions cannot serve a physical site"))
@@ -221,6 +232,7 @@ func main() {
 		}
 	}
 	must(eventmanager.Setup(ctx, mgr, projects, setupOptions))
+	must(startUUIDCompleter(mgr.GetLocalManager(), flags, cfg))
 	// Readiness reflects discovery and cache health only. It never depends on
 	// a provider integration, and passing it enables no lifecycle effect.
 	must(projectdiscovery.AddHealthChecks(mgr, selection.Discovery, tracker))

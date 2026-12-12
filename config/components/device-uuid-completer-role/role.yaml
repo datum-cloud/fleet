@@ -1,0 +1,15 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-uuid-completer
+  annotations:
+    kubernetes.io/display-name: Fleet Device UUID Completer
+    kubernetes.io/description: Read Devices and complete a missing system UUID that admission accepts from discovery evidence
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/devices.get
+    - fleet.datumapis.com/devices.list
+    - fleet.datumapis.com/devices.watch
+    - fleet.datumapis.com/devices.patch
+    - fleet.datumapis.com/devices.completeuuid

@@ -41,7 +41,7 @@ where facts came from on its own labels and annotations.
 | Home | Milo. `config/milo` registers ten CRDs, ten ProtectedResources and five IAM roles (viewer, editor, manager, importer and discoverer). Management and synthetic-staging overlays install none of them. |
 | Staff portal | Nine-kind hardware directory (every inventory kind except PowerPanel) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
 | Tests | Unit tests run API-server schema, list-type and CEL validation offline for the inventory kinds, including pruning of retired fields. IAM tests check ProtectedResource and role shape and that no metal role grants inventory access. Plugin tests cover browse/detail, partial placement, reconciliation, restricted, pagination and empty states. |
-| Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
+| Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. The optional [UUID completer](../development/imported-device-uuid.md#complete-automatically), off by default, adds a missing `spec.identity.systemUUID` once. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
 | Hardware qualification | None. Spec holds operator-entered facts. Device status holds what a BMC reported, compared with spec; BMC discovery is not qualified on vendor hardware. |
 
 ## What registration does and does not do
@@ -422,7 +422,12 @@ The names and writers match #63:
 - DeviceClaim is a physical installation plan written by the installation
   planner.
 - Device is the canonical asset created only by the registrar.
-- Collectors submit observations and never edit Device identity.
+- Collectors submit observations and never edit Device identity. The optional
+  [UUID completer](../development/imported-device-uuid.md#complete-automatically)
+  is the one exception: once, it copies the system UUID that discovery observed
+  into a Device that records none. Discovery itself still only reports. Where
+  the completer runs, approving a BMC's TLS key also permits that permanent
+  UUID to be recorded without a further review.
 - Status is a protected projection.
 - Serial and SMBIOS UUID are matching evidence, not authenticators.
 - Logical LAGs and VLANs are not ports.
