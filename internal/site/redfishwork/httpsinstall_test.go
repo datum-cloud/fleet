@@ -51,9 +51,10 @@ var (
 // windows as the real endpoint does and lets the test play the firmware,
 // the installer and the installed OS against them.
 type fakeEndpoint struct {
-	mu        sync.Mutex
-	loader    string
-	installer string
+	longSecrets bool
+	mu          sync.Mutex
+	loader      string
+	installer   string
 	// burnIn is the digest of the burn-in image the endpoint serves; empty,
 	// it serves none.
 	burnIn   string
@@ -290,7 +291,11 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 		}
 		return answer(), true, nil
 	}
-	secret, err := httpsboot.NewSecret()
+	mint := httpsboot.NewBootSecret
+	if e.longSecrets {
+		mint = httpsboot.NewSecret
+	}
+	secret, err := mint()
 	if err != nil {
 		return httpsboot.OpenedWindow{}, false, err
 	}
@@ -435,7 +440,7 @@ func (e *fakeEndpoint) replace() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for key, status := range e.windows {
-		secret, err := httpsboot.NewSecret()
+		secret, err := httpsboot.NewBootSecret()
 		if err != nil {
 			panic(err)
 		}
@@ -970,7 +975,7 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 		t.Fatalf("%d patches, resets %v", len(patches), resets)
 	}
 	secret := r.endpoint.bootSecret(r.bmc.key)
-	if arm := patches[0]; string(arm["BootSourceOverrideTarget"]) != `"UefiHttp"` || string(arm["HttpBootUri"]) != `"https://192.0.2.200/boot/v1/b/`+secret+`/ipxe.efi"` || string(arm["BootSourceOverrideEnabled"]) != `"Once"` {
+	if arm := patches[0]; string(arm["BootSourceOverrideTarget"]) != `"UefiHttp"` || string(arm["HttpBootUri"]) != `"https://192.0.2.200/b/`+secret+`.efi"` || string(arm["BootSourceOverrideEnabled"]) != `"Once"` {
 		t.Fatalf("the BMC was not armed with the window's loader URL: %v", arm)
 	}
 	if status, _ := r.endpoint.window(r.bmc.key); status.Source != installSource.String() || !status.Served.Loader {
@@ -984,10 +989,10 @@ func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 			json.Unmarshal(entry.Payload, &arm)
 		}
 	}
-	if arm.URI != "https://192.0.2.200/boot/v1/b/[redacted]/ipxe.efi" || arm.BootSecretSHA256 != httpsboot.SecretSHA256(secret) {
+	if arm.URI != "https://192.0.2.200/b/[redacted].efi" || arm.BootSecretSHA256 != httpsboot.SecretSHA256(secret) {
 		t.Fatalf("the journaled arm %+v", arm)
 	}
-	if !httpsboot.ValidSecret(secret) || strings.Contains(string(journaled), secret) || strings.Contains(string(result.Evidence), secret) || strings.Contains(result.Message, secret) {
+	if !httpsboot.ValidBootSecret(secret) || strings.Contains(string(journaled), secret) || strings.Contains(string(result.Evidence), secret) || strings.Contains(result.Message, secret) {
 		t.Fatalf("the journal or the result carries the boot secret: %s %s", journaled, result.Evidence)
 	}
 	if !r.restored() || r.bmc.power() != "On" {

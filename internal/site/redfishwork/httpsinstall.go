@@ -591,7 +591,7 @@ type installWindow struct {
 
 // holds reports whether status is the window this record was opened as.
 func (w installWindow) holds(status httpsboot.WindowStatus) bool {
-	return httpsboot.ValidSecret(w.BootSecret) && httpsboot.SecretMatches(w.BootSecret, status.BootSecretSHA256)
+	return httpsboot.ValidBootSecret(w.BootSecret) && httpsboot.SecretMatches(w.BootSecret, status.BootSecretSHA256)
 }
 
 func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, err error) {
@@ -661,7 +661,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// The server is made ready inside the open window. A failure here
 	// closes the window, and a server powered off stays off.
 	if !closed && !armed {
-		if err := k.ready(ctx, work, &unsent.root); err != nil {
+		if err := k.ready(ctx, work, window, &unsent.root); err != nil {
 			return nil, err
 		}
 	}
@@ -1100,8 +1100,12 @@ func (k HTTPSInstall) rootListing(ctx context.Context, work *site.Work) (redfish
 // the server off. These are the install's first writes to the server, sent
 // only inside an open window. Each change is a journaled step, and neither
 // is journaled when the server needs no change. rootUnsent is set when the
-// worker knows the BMC took no enrollment.
-func (k HTTPSInstall) ready(ctx context.Context, work *site.Work, rootUnsent *bool) error {
+// worker knows the BMC took no enrollment. A loader URL too long for some
+// BMCs is refused before either.
+func (k HTTPSInstall) ready(ctx context.Context, work *site.Work, window installWindow, rootUnsent *bool) error {
+	if length := len(k.BootURL.WindowURL(window.BootSecret)); length > httpsboot.MaxWindowURLLength {
+		return refuse(ReasonUnsupportedTarget, fmt.Sprintf("the boot endpoint opened a window whose loader URL is %d characters long, and Fleet arms none over %d, because a longer one can stop a BMC from showing its boot settings until it restarts; the server was not armed. Update the boot endpoint to this site's version", length, httpsboot.MaxWindowURLLength))
+	}
 	if err := k.enrollRoot(ctx, work, rootUnsent); err != nil {
 		return err
 	}
@@ -1399,7 +1403,7 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 			return true, keep(status)
 		}})
 	if err == nil {
-		if !httpsboot.ValidSecret(window.BootSecret) {
+		if !httpsboot.ValidBootSecret(window.BootSecret) {
 			return window, false, &site.Cause{Message: "the " + flow.noun + " window's boot secret is not recorded, so no boot can be armed for it"}
 		}
 		return window, false, nil
@@ -2304,7 +2308,7 @@ func (k HTTPSInstall) armedSecretSHA256(ctx context.Context, work *site.Work, pl
 		return payload.BootSecretSHA256
 	}
 	var window installWindow
-	if found, err := work.Store().GetRecord(work.Device, k.as().windowRecord, work.Key(), &window); err == nil && found && httpsboot.ValidSecret(window.BootSecret) {
+	if found, err := work.Store().GetRecord(work.Device, k.as().windowRecord, work.Key(), &window); err == nil && found && httpsboot.ValidBootSecret(window.BootSecret) {
 		return httpsboot.SecretSHA256(window.BootSecret)
 	}
 	if status, found, err := k.endpoint().Window(ctx, plan.key); err == nil && found && ownWindow(work, status) {
@@ -2438,7 +2442,7 @@ func (k HTTPSInstall) ownedCloseStep(work *site.Work, plan installPlan) site.Ste
 		if err != nil {
 			return err
 		}
-		if !found || !httpsboot.ValidSecret(window.BootSecret) || window.Request.Operation != work.Key() || window.Request.Fence != work.Fence {
+		if !found || !httpsboot.ValidBootSecret(window.BootSecret) || window.Request.Operation != work.Key() || window.Request.Fence != work.Fence {
 			return httpsboot.ErrWindowConflict
 		}
 		return k.endpoint().CloseOwnedWindow(ctx, plan.key, httpsboot.DiskBootConfirmation{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: httpsboot.SecretSHA256(window.BootSecret)})

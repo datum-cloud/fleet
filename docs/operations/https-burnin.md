@@ -303,7 +303,7 @@ status:
         testedBytes: 270582939648
         passes: 41
       httpsBoot:
-        bootURI: https://203.0.113.10/boot/v1/b/<redacted>/ipxe.efi
+        bootURI: https://203.0.113.10/b/[redacted].efi
         sourceAddress: 198.51.100.31
         restored: true
         overrideConsumed: true

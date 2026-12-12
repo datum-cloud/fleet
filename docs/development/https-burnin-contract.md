@@ -141,7 +141,7 @@ are served by endpoints of later builds, so this exchange is covered by
 
 | Route | Method | Answer |
 |---|---|---|
-| `/boot/v1/b/<boot secret>/ipxe.efi` | `GET`, `HEAD` | The loader; the `GET` pins the window |
+| `/b/<boot secret>.efi`, or `/boot/v1/b/<boot secret>/ipxe.efi` for an older worker | `GET`, `HEAD` | The loader; the `GET` pins the window |
 | `/boot/v1/next/<mac>` | `GET` | The script above |
 | `/boot/v1/w/<capability>/vmlinuz` | `GET` | The burn-in kernel |
 | `/boot/v1/w/<capability>/burnin.cpio.gz` | `GET` | The burn-in initrd |

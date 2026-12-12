@@ -301,7 +301,7 @@ The open answers with the window's status and the secret:
   "fence": 7,
   "source": "",
   "bootSecretSHA256": "<64 hex>",
-  "bootSecret": "<64 hex>",
+  "bootSecret": "<26 base32>",
   "fetchOpen": true,
   "reportOpen": true
 }
@@ -317,14 +317,27 @@ https://<boot address>/boot/v1/ipxe.efi
 Now each window has its own:
 
 ```text
-https://<boot address>/boot/v1/b/<boot secret>/ipxe.efi
+https://<boot address>/b/<boot secret>.efi
 ```
 
-- **The secret is 256 bits from the system's random source, as 64 lowercase
-  hex.** The endpoint mints one per window. An identical repeat of the open
+- **The secret is 128 bits from the system's random source, as 26 lowercase
+  base32 characters.** The endpoint mints one per window. An identical repeat of the open
   answers with the same secret, so a worker that lost the answer can ask
   again. The window status, read with `GET`, carries only
   `bootSecretSHA256`.
+- **The URL is short because some BMCs cannot hold a long one.** A BMC can
+  accept a long `HttpBootUri` and then fail every read of the System until it
+  restarts. The loader URL is at most 56 characters, since the host is always an
+  IPv4 address. Before its first write to the server the worker refuses a
+  URL over 64, `MaxWindowURLLength`. 128 bits are enough: the secret lives for
+  one fetch window, and the first source to present it is the only one
+  served. Unlike base64, base32 does not rely on firmware keeping case.
+- **An older worker gets the older form.** A worker asks for the short secret
+  with the header `Fleet-Boot-Secret: short` on the open. Without it the
+  endpoint mints 256 bits as 64 lowercase hex and the URL is
+  `/boot/v1/b/<boot secret>/ipxe.efi`. The endpoint serves both forms, so a
+  window opened before an upgrade keeps working. An endpoint that ignores the
+  header answers with the long form, which a newer worker refuses to arm.
 - **`GET` of the window's loader URL is the only request that pins.** While
   the window is live and its fetch is open, the first such request pins the
   window to its source and is served the loader. The same source may fetch
