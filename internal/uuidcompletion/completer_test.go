@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 
@@ -701,6 +702,11 @@ func (p *plane) replicas(t *testing.T) {
 	if at := testutil.ToFloat64(lastSync); at < float64(changed.Add(-time.Minute).Unix()) || testutil.ToFloat64(configured) != 1 {
 		t.Fatalf("last sync %v, configured %v", at, testutil.ToFloat64(configured))
 	}
+	p.eventually("the mismatch count", func() bool {
+		count, err := testutil.GatherAndCount(metrics.Registry, "fleet_device_system_uuid_mismatch")
+		must(t, err)
+		return count == 1
+	})
 	stops[leader]()
 	must(t, <-done)
 	next := p.device("after-failover", 2, time.Now())

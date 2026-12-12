@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -46,6 +47,11 @@ func Setup(mgr manager.Manager, project *rest.Config, adjust ...func(*Completer)
 		return err
 	}
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { return recordSyncs(ctx, devices.GetCache(), direct) })); err != nil {
+		return err
+	}
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		return countMismatches(ctx, devices.GetCache(), metrics.Registry, mismatchInterval)
+	})); err != nil {
 		return err
 	}
 	completer := NewCompleter(direct)

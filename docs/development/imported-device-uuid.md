@@ -102,3 +102,4 @@ The manager exports these when the completer flags are set. None carries a Devic
 | `fleet_device_uuid_completion_refusals_total{reason}` | Evaluations that confirmed no write: `evidence`, `rate_limit`, `duplicate`, `denied`, `conflict`, or `uncertain` when the write may have landed |
 | `fleet_device_uuid_completer_configured` | 1 when the completer is set up, 0 when its kubeconfig could not be used. Alert on 0 |
 | `fleet_device_uuid_completer_last_sync_timestamp_seconds` | When the leader last had a synced watch and read Devices with the completer's credential, checked every 30 seconds. 0 on a replica that does not lead, so use the maximum. Alert when it is more than a few minutes old |
+| `fleet_device_system_uuid_mismatch` | Devices whose `IdentityMatched` condition is False with reason `SystemUUIDMismatch`, counted each minute by the leader. Absent until the first count. Alert on any value above zero |
