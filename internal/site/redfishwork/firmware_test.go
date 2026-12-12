@@ -396,18 +396,29 @@ func TestHTTPSInstallPreparesTheFirmware(t *testing.T) {
 	}
 }
 
-func TestHTTPSInstallPreparesTheFirmwareWithADisabledCdOverride(t *testing.T) {
-	r, fw := newFirmwareRun(t)
-	r.bmc.set("Disabled", "Cd", nil)
-	result, _ := r.run(t)
-	if result.Phase != ops.PhaseSucceeded {
-		t.Fatalf("%+v", result)
-	}
-	if setting, _, posts, _ := fw.state(r.bmc.diagBMC); setting != fwEnabled || posts != 3 {
-		t.Fatalf("setting %s after %d power ons", setting, posts)
-	}
-	if patches, _ := r.bootRequests(); len(patches) != 2 || !r.restored() {
-		t.Fatalf("patches %v", patches)
+func TestHTTPSInstallPreparesTheFirmwareWithADisabledOverride(t *testing.T) {
+	for _, target := range []string{"Cd", "Pxe", "Hdd"} {
+		for name, after := range map[string]string{"kept": target, "reset to None": "None", "reset to empty": ""} {
+			t.Run(target+" "+name, func(t *testing.T) {
+				r, fw := newFirmwareRun(t)
+				r.bmc.set("Disabled", target, nil)
+				fw.onPost = func() {
+					if fw.posts == 1 {
+						r.bmc.set("Disabled", after, nil)
+					}
+				}
+				result, _ := r.run(t)
+				if result.Phase != ops.PhaseSucceeded {
+					t.Fatalf("%+v", result)
+				}
+				if setting, _, posts, _ := fw.state(r.bmc.diagBMC); setting != fwEnabled || posts != 3 {
+					t.Fatalf("setting %s after %d power ons", setting, posts)
+				}
+				if patches, _ := r.bootRequests(); len(patches) != 2 || !r.restored() {
+					t.Fatalf("patches %v", patches)
+				}
+			})
+		}
 	}
 }
 
@@ -1023,6 +1034,10 @@ func TestFirmwarePlanOwnOverride(t *testing.T) {
 		"URI state changed":    {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "None", "UEFI", redfish.URIEmpty), true},
 		"setup armed":          {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Once", "BiosSetup", "UEFI", redfish.URINull), false},
 		"setup consumed":       {firmwarePlan{Override: overrideDigest("Disabled", "None")}, settings("Disabled", "BiosSetup", "UEFI", redfish.URINull), false},
+		"Cd reset to None":     {firmwarePlan{Override: overrideDigest("Disabled", "Cd")}, settings("Disabled", "None", "UEFI", redfish.URINull), true},
+		"Pxe reset to empty":   {firmwarePlan{Override: overrideDigest("Disabled", "Pxe")}, settings("Disabled", "", "UEFI", redfish.URINull), true},
+		"Hdd, setup consumed":  {firmwarePlan{Override: overrideDigest("Disabled", "Hdd")}, settings("Disabled", "BiosSetup", "UEFI", redfish.URINull), false},
+		"None armed once":      {firmwarePlan{Override: overrideDigest("Disabled", "Cd")}, settings("Once", "None", "UEFI", redfish.URINull), false},
 		"old plan, cleared":    {old, settings("Disabled", "None", "Legacy", redfish.URIEmpty), true},
 		"old plan, no target":  {old, settings("Disabled", "", "UEFI", redfish.URINull), true},
 		"old plan, setup":      {old, settings("Disabled", "BiosSetup", "UEFI", redfish.URINull), false},

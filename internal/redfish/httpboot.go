@@ -313,10 +313,11 @@ func (c *Client) RestoreBootOrder(ctx context.Context, sys System, order []strin
 
 // Cleared reports a disabled override with no HTTP boot URI, in UEFI mode
 // or in none: a BMC may report no mode for an override that is disabled.
-// Its target is None, none or Cd, the factory default some BMCs keep on an
-// override that is disabled.
+// Its target is None, none, or Cd, Pxe or Hdd: a factory default some BMCs
+// keep on an override that is disabled, or what a consumed one-time boot of
+// Fleet's own leaves.
 func Cleared(b BootSettings) bool {
-	return b.OverrideEnabled == "Disabled" && (b.OverrideTarget == "None" || b.OverrideTarget == "" || b.OverrideTarget == "Cd") && (b.OverrideMode == "UEFI" || b.OverrideMode == "") && b.CarriesNoURI()
+	return b.OverrideEnabled == "Disabled" && slices.Contains([]string{"None", "", "Cd", "Pxe", "Hdd"}, b.OverrideTarget) && (b.OverrideMode == "UEFI" || b.OverrideMode == "") && b.CarriesNoURI()
 }
 
 func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any, owns, applied func(BootSettings) bool) error {
