@@ -1019,7 +1019,7 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	// A BiosSetup target, armed or already consumed by a boot into firmware
 	// setup, is refused like any other until a person sets the override to
 	// Disabled with target None.
-	case settings.OverrideEnabled != "Disabled" || (settings.OverrideTarget != "None" && settings.OverrideTarget != "") || !settings.CarriesNoURI():
+	case !redfish.Cleared(settings):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "another boot override or HTTP boot URI is pending")
 	case len(settings.AllowedTargets) > 0 && !slices.Contains(settings.AllowedTargets, "UefiHttp"):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not offer UefiHttp")
