@@ -73,6 +73,7 @@ Each topic folder has a `README.md` entry point:
 | [Development](development/README.md) | Implementation status, local commands, and roadmap |
 | [Enhancements](enhancements/machine-lifecycle/README.md) | Focused machine lifecycle contracts and acceptance requirements |
 | [Device operations](enhancements/device-operations/README.md) | Proposed custody and operations for every physical action on a server |
+| [Server networking](enhancements/server-networking/README.md) | Proposed boot network and customer network attachment for physical servers |
 | [OS images and bootstrap data](enhancements/machine-images/README.md) | Proposed image catalog and sealed bootstrap data for installs |
 | [Boot delivery](enhancements/boot-delivery/README.md) | Proposed network boot and virtual media behind one install contract |
 | [Capacity supply](enhancements/capacity-supply/README.md) | Proposed provider view of available machines, and offer, withdraw and supply hold actions |
