@@ -425,7 +425,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
-		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, message, evidence
+		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, custody.BoundMessage(message), evidence
 		return r.Results.Put(assignment.Device, result)
 	}
 	// fail stores a Failed result and logs it at the site. The stored

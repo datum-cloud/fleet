@@ -538,9 +538,9 @@ func TestBoundMessage(t *testing.T) {
 		"invalid encoding": {strings.Repeat("\xff", 5000), MaxMessageRunes},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := boundMessage(tc.in)
+			got := BoundMessage(tc.in)
 			if utf8.RuneCountInString(got) != tc.want {
-				t.Fatalf("boundMessage = %d runes, want %d", utf8.RuneCountInString(got), tc.want)
+				t.Fatalf("BoundMessage = %d runes, want %d", utf8.RuneCountInString(got), tc.want)
 			}
 			if utf8.RuneCountInString(tc.in) <= MaxMessageRunes {
 				if got != tc.in {
@@ -550,5 +550,12 @@ func TestBoundMessage(t *testing.T) {
 				t.Fatalf("truncated message %q is not valid UTF-8 ending in the marker", got)
 			}
 		})
+	}
+}
+
+func TestResultStatusBoundsTheMessage(t *testing.T) {
+	status := resultStatus(ops.OperationResult{Phase: ops.PhaseFailed, Message: strings.Repeat("é", 5000)}, &ops.OperationStatus{})
+	if got := utf8.RuneCountInString(status.Message); status.Phase != ops.PhaseFailed || got != MaxMessageRunes || !strings.HasSuffix(status.Message, truncatedMarker) {
+		t.Fatalf("phase %s, message is %d runes", status.Phase, got)
 	}
 }

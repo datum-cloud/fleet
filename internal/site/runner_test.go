@@ -1095,3 +1095,23 @@ func TestABegunAssignmentWithNoJournalIsRecoveredNotRun(t *testing.T) {
 		t.Fatalf("result = %+v, %v, %d recoveries", result, err, kind.recovers.Load())
 	}
 }
+
+func TestALongFailureMessageIsStoredBounded(t *testing.T) {
+	f := newFixture(t, testUUID)
+	f.kind.block, f.kind.fail = make(chan struct{}), &custody.Refusal{Reason: ReasonStep, Message: strings.Repeat("é", 5000)}
+	close(f.kind.block)
+	assignment := f.assignment(1, "op-long")
+	result, err := f.runner.Run(context.Background(), assignment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := f.runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence)
+	if err != nil || !found {
+		t.Fatalf("stored result found %v: %v", found, err)
+	}
+	for _, got := range []custody.SiteResult{result, stored} {
+		if runes := []rune(got.Message); got.Phase != ops.PhaseFailed || len(runes) != custody.MaxMessageRunes || !strings.HasSuffix(got.Message, " [truncated]") {
+			t.Fatalf("phase %s, message is %d runes", got.Phase, len(runes))
+		}
+	}
+}
