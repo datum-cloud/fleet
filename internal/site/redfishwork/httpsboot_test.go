@@ -608,16 +608,20 @@ func TestHTTPSBootDiagnosticDelivered(t *testing.T) {
 	}
 }
 
-func TestHTTPSBootDiagnosticTakesADisabledCdOverrideAsNone(t *testing.T) {
-	r := newDiagRun(t)
-	r.bmc.set("Disabled", "Cd", nil)
-	r.bmc.firmware = r.deliver(mac, true)
-	result, evidence := r.run(t)
-	if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.HTTPSBoot == nil || !evidence.BurnIn.HTTPSBoot.Restored {
-		t.Fatalf("%+v %+v", result, evidence)
-	}
-	if patches, _ := r.bmc.counts(); patches != 2 || string(r.bmc.patches[1]["BootSourceOverrideTarget"]) != `"None"` {
-		t.Fatalf("%d patches %v", patches, r.bmc.patches)
+func TestHTTPSBootDiagnosticTakesADisabledOverrideAsNone(t *testing.T) {
+	for _, target := range []string{"Cd", "Pxe", "Hdd"} {
+		t.Run(target, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.bmc.set("Disabled", target, nil)
+			r.bmc.firmware = r.deliver(mac, true)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.HTTPSBoot == nil || !evidence.BurnIn.HTTPSBoot.Restored {
+				t.Fatalf("%+v %+v", result, evidence)
+			}
+			if patches, _ := r.bmc.counts(); patches != 2 || string(r.bmc.patches[1]["BootSourceOverrideTarget"]) != `"None"` {
+				t.Fatalf("%d patches %v", patches, r.bmc.patches)
+			}
+		})
 	}
 }
 
