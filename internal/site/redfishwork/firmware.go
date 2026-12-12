@@ -258,7 +258,7 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 	case err != nil:
 		return firmwarePlan{}, false, &site.Cause{Message: "the BIOS settings could not be read; nothing was sent", Err: err}
 	case len(bios.PendingChanges()) > 0 && firmware.Option:
-		return firmwarePlan{}, false, k.otherPending(bios)
+		return firmwarePlan{}, false, k.otherPending(bios, nil, "", nil)
 	}
 	if !firmware.Option {
 		registry, err := connection.BMC.BiosRegistry(ctx, bios.Registry)
@@ -282,7 +282,7 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		own := len(pending) == 1 && pending[0] == setting.Attribute && redfish.SameValue(bios.Pending[setting.Attribute], setting.Enabled)
 		switch {
 		case len(pending) > 0 && !own:
-			return firmwarePlan{}, false, k.otherPending(bios)
+			return firmwarePlan{}, false, k.otherPending(bios, &registry, setting.Attribute, setting.Enabled)
 		case own:
 			firmware.From, firmware.Pending = setting.Current, true
 		case !setting.On():
@@ -299,24 +299,38 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 	return firmware, true, nil
 }
 
-const maxPendingNamed = 4
+const (
+	maxPendingNamed   = 4
+	maxRefusalMessage = 900
+)
 
-func (k HTTPSInstall) otherPending(bios redfish.Bios) error {
+var secretAttributeWords = []string{"password", "secret", "key", "token", "chap", "pin", "passphrase"}
+
+func (k HTTPSInstall) otherPending(bios redfish.Bios, registry *redfish.BiosRegistry, own string, ownValue json.RawMessage) error {
 	changed := bios.PendingChanges()
 	slices.Sort(changed)
+	prefix := "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it: "
+	suffix := ". Discard each pending change on the BMC, or set it back to its current value, before " + k.as().purpose + ". Nothing was sent"
 	var named []string
-	unnamed := 0
+	unnamed, budget := 0, maxRefusalMessage-len(prefix)-len(suffix)-len("; 9999 more")
 	for _, attribute := range changed {
-		name := safeText(attribute)
-		if name == "" || len(named) == maxPendingNamed {
+		if attribute == own && redfish.SameValue(bios.Pending[attribute], ownValue) {
+			continue
+		}
+		entry := safeText(attribute)
+		if entry != "" && repeatsValues(registry, attribute) {
+			current := "absent from the current attributes"
+			if value, ok := bios.Attributes[attribute]; ok {
+				current = "currently " + quotedValue(value)
+			}
+			entry += " " + current + ", pending " + quotedValue(bios.Pending[attribute])
+		}
+		if entry == "" || len(named) == maxPendingNamed || len(entry)+2 > budget {
 			unnamed++
 			continue
 		}
-		current := "absent from the current attributes"
-		if value, ok := bios.Attributes[attribute]; ok {
-			current = "currently " + quotedValue(value)
-		}
-		named = append(named, name+" "+current+", pending "+quotedValue(bios.Pending[attribute]))
+		budget -= len(entry) + 2
+		named = append(named, entry)
 	}
 	switch {
 	case unnamed > 0 && len(named) > 0:
@@ -326,11 +340,31 @@ func (k HTTPSInstall) otherPending(bios redfish.Bios) error {
 	case unnamed > 0:
 		named = append(named, fmt.Sprintf("%d attributes Fleet does not name", unnamed))
 	}
-	return refuse(ReasonUnsupportedTarget, "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it: "+
-		strings.Join(named, "; ")+". Discard each pending change on the BMC, or set it back to its current value, before "+k.as().purpose+". Nothing was sent")
+	return refuse(ReasonUnsupportedTarget, prefix+strings.Join(named, "; ")+suffix)
+}
+
+func repeatsValues(registry *redfish.BiosRegistry, attribute string) bool {
+	lower := strings.ToLower(attribute)
+	for _, word := range secretAttributeWords {
+		if strings.Contains(lower, word) {
+			return false
+		}
+	}
+	if registry == nil {
+		return false
+	}
+	for _, entry := range registry.Attributes {
+		if entry.Name == attribute {
+			return entry.Type == "Enumeration" || entry.Type == "Boolean" || entry.Type == "Integer"
+		}
+	}
+	return false
 }
 
 func quotedValue(v json.RawMessage) string {
+	if strings.TrimSpace(string(v)) == "null" {
+		return "null"
+	}
 	var s string
 	switch {
 	case json.Unmarshal(v, &s) == nil && (s == "" || safeText(s) != ""):
