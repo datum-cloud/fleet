@@ -15,7 +15,7 @@ name=${2:-https-install}
 out="$state/evidence/$name"
 mkdir -p "$out"
 mask() { sed -E 's/[A-Za-z0-9_=+/-]{32,}/<masked>/g'; }
-redact() { sed -E 's#(/boot/v1/[bw]/)[0-9A-Fa-f]{16,}#\1<masked>#g'; }
+redact() { sed -E 's#(/boot/v1/[bw]/)[0-9A-Fa-f]{16,}#\1<masked>#g; s#(/b/)[a-z2-7]{26}(\.efi)#\1<masked>\2#g'; }
 grab() {
   local name=$1
   shift

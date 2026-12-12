@@ -94,10 +94,19 @@ func TestRoutesRoundTrip(t *testing.T) {
 	if BootSecretPath(contractCap) != "/boot/v1/b/"+contractCap+"/ipxe.efi" {
 		t.Fatalf("boot secret path = %s", BootSecretPath(contractCap))
 	}
-	if strings.Contains(RedactedBootSecretPath, contractCap) || !strings.HasPrefix(RedactedBootSecretPath, BootSecretPrefix) || !strings.HasSuffix(RedactedBootSecretPath, "/"+BootSecretLoader) {
+	if strings.Contains(RedactedBootSecretPath, contractCap) || RedactedBootSecretPath != "/b/[redacted].efi" {
 		t.Fatalf("redacted boot secret path = %s", RedactedBootSecretPath)
 	}
+	short, err := NewBootSecret()
+	if err != nil || !validShortBootSecret(short) || ValidSecret(short) {
+		t.Fatalf("short boot secret %q %v", short, err)
+	}
+	if got, ok := ParseBootSecretPath(BootSecretPath(short)); !ok || got != short || BootSecretPath(short) != "/b/"+short+".efi" {
+		t.Fatalf("short boot secret path %s parsed as %q %v", BootSecretPath(short), got, ok)
+	}
 	for _, path := range []string{
+		"/b/" + short, "/b/" + short + "/ipxe.efi", "/b/" + short + ".efi/x", "/b/" + strings.ToUpper(short) + ".efi", "/b/" + short[:25] + ".efi", "/b/" + short + "a.efi", "/b/.efi",
+		"/b/" + contractCap + ".efi", "/boot/v1/b/" + short + "/ipxe.efi",
 		BootSecretPrefix + contractCap, BootSecretPrefix + contractCap + "/", BootSecretPath(contractCap) + "/x", BootSecretPath(contractCap[:63]), BootSecretPath(contractCap + "0"),
 		BootSecretPath(strings.ToUpper(contractCap)), BootSecretPrefix + contractCap + "/vmlinuz", BootSecretPrefix + "/ipxe.efi", RedactedBootSecretPath, LoaderPath, WindowPath(contractCap, WindowKernel),
 	} {

@@ -53,6 +53,46 @@ func TestBootURISecret(t *testing.T) {
 			t.Errorf("bootURISecret(%q) = %q %v", stored, got, ok)
 		}
 	}
+	short := strings.Repeat("a2", 13)
+	for stored, want := range map[string]bool{
+		"https://192.0.2.200/b/" + short + ".efi":                  true,
+		"HTTPS://192.0.2.200:443/b/" + short + ".efi":              true,
+		"https://192.0.2.153/b/" + short + ".efi":                  false,
+		"https://192.0.2.200/b/" + short + ".efi?a=b":              false,
+		"https://192.0.2.200/b/" + strings.ToUpper(short) + ".efi": false,
+		"https://192.0.2.200/b/[redacted].efi":                     false,
+	} {
+		if got, ok := bootURISecret(stored, installBootURL); ok != want || (ok && got != short) {
+			t.Errorf("bootURISecret(%q) = %q %v", stored, got, ok)
+		}
+	}
+}
+
+func TestHTTPSInstallArmsNoLoaderURLOverTheLimit(t *testing.T) {
+	r := newInstallRun(t)
+	r.endpoint.longSecrets = true
+	r.bmc.lab.power = "On"
+	r.bmc.certificate = false
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || !strings.Contains(result.Message, "Update the boot endpoint to this site's version") {
+		t.Fatalf("%+v", result)
+	}
+	patches, resets := r.bootRequests()
+	if len(patches) != 0 || len(resets) != 0 || len(r.enrollments()) != 0 {
+		t.Fatalf("the server was changed: %d patches, resets %v, %d enrollments", len(patches), resets, len(r.enrollments()))
+	}
+	if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+		t.Fatal("the window was left open")
+	}
+}
+
+func TestHTTPSBurnInArmsNoLoaderURLOverTheLimit(t *testing.T) {
+	r := newBurnInTest(t)
+	r.endpoint.longSecrets = true
+	result, _ := r.run(t)
+	if patches, _ := r.bmc.counts(); result.Phase != ops.PhaseFailed || patches != 0 || !strings.Contains(result.Message, "Update the boot endpoint to this site's version") {
+		t.Fatalf("%+v after %d patches", result, patches)
+	}
 }
 
 // An override is this install's only when the URI the BMC stores carries
