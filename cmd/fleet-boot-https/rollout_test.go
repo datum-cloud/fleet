@@ -563,7 +563,7 @@ func TestRollout(t *testing.T) {
 
 		outage.shut.Store(true)
 		for what, path := range map[string]string{"the script of an unknown server": httpsboot.NextPath("02:00:00:00:00:99"), "a file of an unknown window": httpsboot.WindowPath(strings.Repeat("0", 64), httpsboot.WindowKernel),
-			"an unknown boot secret": httpsboot.BootSecretPath(strings.Repeat("0", len(opened.BootSecret)))} {
+			"an unknown boot secret": httpsboot.BootSecretPath(strings.Repeat("a", len(opened.BootSecret)))} {
 			if code, body := r.ask(http.MethodGet, path, nil); code != http.StatusServiceUnavailable {
 				t.Fatalf("%s was answered %d %s while the API server was away", what, code, body)
 			}
