@@ -2013,23 +2013,30 @@ offering of the same name grants no old audience; its confirmation shows how
 many go with it. The first failed assignment delete stops it, keeps the
 offering, and keeps the dialog open with the error.
 
-### Server test and Device role (proposed)
+### Server test and Device function (proposed)
 
-`Device.spec.role` (server, network, power or passive; see
-[Device role](../operations/physical-inventory.md#device-role)) is now in the
-API. The UI still decides "is this a server" from evidence, in three places,
-and does not read the role yet. Each should switch as follows in a later
-slice:
+A Device's effective function is its own `spec.function` when set, else its
+DeviceType's `spec.class`, else none (server, network, power or passive; see
+[Device class and function](../operations/physical-inventory.md#device-class-and-function)).
+The UI must read the effective function, never the class alone: two boxes of
+one model can be deployed differently. It still decides "is this a server"
+from evidence, in three places, and does not read either field yet. Each
+should switch as follows in a later slice, reading DeviceTypes with the
+Devices to resolve the class.
 
-| Place | Today | With role |
+| Place | Today | With the effective function |
 | --- | --- | --- |
-| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device | `role == server`. A Device with no role keeps today's test. A Device with another role is never a server, even with a BMC |
-| `sameModelAsServer` in `provider/src/lib/device-capacity.ts`, used by `deviceUsage` | A Device of the same model as a listed server, with no BMC, is a server that needs one | Only for Devices with no role. A `server` Device without a BMC gets the same "Record its BMC endpoint" step directly |
-| `deviceUsage` in `device-capacity.ts`: the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | `role == server`, or no role and the tests above |
+| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device | Effective function `server`, the Go `IsServer` rule. A Device with no effective function (no function and no classed DeviceType) is not offerable, even with a BMC; the picker says to set the model's class or the box's function. A Device with another function is never a server, even with a BMC or a `server` class |
+| `sameModelAsServer` in `provider/src/lib/device-capacity.ts`, used by `deviceUsage` | A Device of the same model as a listed server, with no BMC, is a server that needs one | Removed: the model's class answers it. A Device whose effective function is `server` and has no BMC gets the same "Record its BMC endpoint" step directly |
+| `deviceUsage` in `device-capacity.ts`: the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | Effective function `server`. A Device with no effective function shows no Register action; its checklist says to set the model's class or the box's function |
 
-A Device a MachineCapacity names still shows its capacity whatever its role,
-so a mistaken role cannot hide a server that is sold. The Servers list itself
-reads MachineCapacities and does not change.
+A Device a MachineCapacity names still shows its capacity whatever its
+function, so a mistaken value cannot hide a server that is sold. The Servers
+list itself reads MachineCapacities and does not change. If the DeviceType
+read fails and the Device sets no function, the effective function is
+unknown: the page says the record is unreadable and offers no registration,
+rather than guessing either way. Facility cards count PDUs and switches by effective
+function the same way.
 
 ## Deliberate gaps and decisions
 
@@ -2040,7 +2047,7 @@ reads MachineCapacities and does not change.
 | PowerFeed creation; component or endpoint edits | API kinds exist, but these forms are not implemented. Existing records remain browsable; no dead action buttons |
 | Online/active/connected badges, occupancy/free units | No verified evidence projection; never infer health/readiness from inventory |
 | Power utilization | Views accept observed telemetry through `TelemetrySource`; only `none` (every build) and a fixture-only mock exist. The real source is [proposed](inventory-telemetry.md) |
-| Device role in the UI; primary IP, cages/maps/address, cable length/color | The role is in the API but not shown or used yet ([above](#server-test-and-device-role-proposed)); the rest have no matching authoritative fields in the present contract |
+| Device role in the UI; primary IP, cages/maps/address, cable length/color | The Device function and DeviceType class are in the API but not shown or used yet ([above](#server-test-and-device-function-proposed)); the rest have no matching authoritative fields in the present contract |
 | Hosted infrastructure, circuit/service CRUD, provisioning | Out of scope; networking, IPAM, routing and billing remain with their owners |
 | Cross-object consistency and endpoint exclusivity | Prerequisite re-reads are not backend transactions/reservations; operators must review duplicates and changed references |
 | Allocation-only servers in synthetic mode | The UI cannot see allocation-only servers in synthetic mode, so it may show them as free |
