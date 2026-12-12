@@ -228,6 +228,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
+		if raw, ok := body.Boot["BootOrder"]; ok && !hasEnabled && !hasMode && len(body.Boot) == 1 {
+			d.etag++
+			json.Unmarshal(raw, &d.bootOrder)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if !hasEnabled || !hasMode || (string(body.Boot["HttpBootUri"]) == "null" && !d.acceptNull) || (d.rejectArm && enabled == "Once") || (d.rejectRestore && enabled == "Disabled") {
 			w.WriteHeader(http.StatusBadRequest)
 			return

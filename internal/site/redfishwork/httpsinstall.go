@@ -122,6 +122,7 @@ const (
 	// stepInstallPowerReturn powers off a server the install found off and
 	// powered on, when its fetch window ended with nothing fetched.
 	stepInstallPowerReturn = "install-power-return"
+	stepInstallOrderReturn = "install-order-return"
 	installWindowRecord    = "httpsinstall"
 	// installEnrollRecord is the store record of how the root was enrolled.
 	installEnrollRecord = "httpsinstall-enroll"
@@ -147,6 +148,7 @@ type bootFlow struct {
 	// powerReturn is the power off that returns a server to the Off it was
 	// found in when its boot fetched nothing. Empty, the flow has none.
 	powerReturn string
+	orderReturn string
 	removeRoot  string
 	// noun names the run in a message, and purpose what staff asked for.
 	noun, purpose string
@@ -154,7 +156,7 @@ type bootFlow struct {
 
 var installFlow = bootFlow{record: stepInstallRecord, window: stepInstallWindow, enrollRoot: stepInstallEnrollRoot, powerOff: stepInstallPowerOff,
 	arm: stepInstallArm, powerOn: stepInstallPowerOn, restore: stepInstallRestore, close: stepInstallClose,
-	windowRecord: installWindowRecord, enrollRecord: installEnrollRecord, firmware: firmwareStepsOf("install"), powerReturn: stepInstallPowerReturn,
+	windowRecord: installWindowRecord, enrollRecord: installEnrollRecord, firmware: firmwareStepsOf("install"), powerReturn: stepInstallPowerReturn, orderReturn: stepInstallOrderReturn,
 	removeRoot: stepInstallRemoveRoot, noun: "install", purpose: "an HTTPS installation"}
 
 // as is the flow the worker runs: the install's, unless another kind
@@ -614,6 +616,9 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 			_, armed, _ := journalEntry(work, stepInstallArm)
 			var refusal *custody.Refusal
 			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), adopted, err)
+			if armed && !adopted {
+				err = k.returnOrder(undo, work, plan, record, err)
+			}
 		}
 		if errors.Is(err, errNothingFetched) {
 			err = k.returnPower(ctx, work, plan, err)
@@ -2022,6 +2027,62 @@ func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, plan ins
 		return appendCause(ctx, cause, "the server was off before the install, and it could not be shown powered off again; it may still be running")
 	}
 	return appendCause(ctx, cause, "the server was shown powered off, as it was before the install")
+}
+
+func (k HTTPSInstall) returnOrder(ctx context.Context, work *site.Work, plan installPlan, record installRecord, cause error) error {
+	flow, connection := k.as(), conn(work)
+	if flow.orderReturn == "" || len(record.BootOrder) == 0 {
+		return cause
+	}
+	settings, err := connection.BMC.BootSettings(ctx, connection.System)
+	if err != nil || !redfish.Cleared(settings) {
+		return cause
+	}
+	order, kept := recordedOrder(record.BootOrder, settings.BootOrder)
+	switch {
+	case slices.Equal(order, settings.BootOrder):
+		return cause
+	case !kept:
+		return appendCause(ctx, cause, "the boot order no longer holds every entry it held before the install, so it was left as it is")
+	case superseded(work):
+		return appendCause(ctx, cause, "a newer operation holds the Device, so the boot order was left as it is")
+	}
+	status, found, err := k.endpoint().Window(ctx, plan.key)
+	switch {
+	case err != nil || !found:
+		return appendCause(ctx, cause, "the install window could not be read again to show nothing fetched the installer's config, so the boot order was left as it is")
+	case status.Served.Config || status.Installer.State != "":
+		return appendCause(ctx, cause, "the installer's config was fetched or the installer reported, so the boot order was left as the installer may have set it")
+	}
+	err = work.Step(ctx, site.Step{Name: flow.orderReturn, Payload: order, Idempotent: true,
+		Send: func(ctx context.Context) error {
+			return connection.BMC.RestoreBootOrder(ctx, connection.System, order, func(b redfish.BootSettings) bool {
+				return redfish.Cleared(b) && slices.Equal(b.BootOrder, settings.BootOrder)
+			})
+		},
+		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
+			now, err := connection.BMC.BootSettings(ctx, connection.System)
+			return err == nil && slices.Equal(now.BootOrder, order), err
+		}})
+	if err != nil {
+		return appendCause(ctx, cause, "the boot order could not be shown restored to the one read before the install; firmware may still try an entry the HTTP boot added first")
+	}
+	return appendCause(ctx, cause, "the boot order was restored to the one read before the install, with the entries added since moved after it")
+}
+
+func recordedOrder(recorded, current []string) ([]string, bool) {
+	for _, entry := range recorded {
+		if !slices.Contains(current, entry) {
+			return nil, false
+		}
+	}
+	order := slices.Clone(recorded)
+	for _, entry := range current {
+		if !slices.Contains(order, entry) {
+			order = append(order, entry)
+		}
+	}
+	return order, true
 }
 
 // superseded reports whether a newer operation holds the Device. A fence

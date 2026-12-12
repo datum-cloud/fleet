@@ -1521,6 +1521,74 @@ func TestHTTPSInstallNothingFetchedReturnsPower(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallReturnsTheBootOrderAnArmChanged(t *testing.T) {
+	recorded := []string{"Boot0000", "Boot0001", "Boot0002"}
+	for name, test := range map[string]struct {
+		change  func(*installRun)
+		order   []string
+		message string
+	}{
+		"nothing fetched": {
+			order:   []string{"Boot0000", "Boot0001", "Boot0002", "Boot0004"},
+			message: "the boot order was restored to the one read before the install, with the entries added since moved after it",
+		},
+		"config fetched": {
+			change: func(r *installRun) {
+				r.bmc.installer = func(l *installLab) {
+					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.Served.Config = true })
+				}
+			},
+			order:   []string{"Boot0004", "Boot0000", "Boot0001", "Boot0002"},
+			message: "the installer's config was fetched or the installer reported, so the boot order was left as the installer may have set it",
+		},
+		"a recorded entry removed": {
+			change: func(r *installRun) {
+				r.bmc.afterPatch = func(d *diagBMC, enabled string) {
+					if enabled == "Once" {
+						d.bootOrder = []string{"Boot0004", "Boot0000", "Boot0001"}
+					}
+				}
+			},
+			order:   []string{"Boot0004", "Boot0000", "Boot0001"},
+			message: "the boot order no longer holds every entry it held before the install, so it was left as it is",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = nil
+			r.bmc.afterPatch = func(d *diagBMC, enabled string) {
+				if enabled == "Once" {
+					d.bootOrder = append([]string{"Boot0004"}, d.bootOrder...)
+				}
+			}
+			if test.change != nil {
+				test.change(r)
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || !r.restored() {
+				t.Fatalf("%+v", result)
+			}
+			r.bmc.diagBMC.mu.Lock()
+			order := slices.Clone(r.bmc.bootOrder)
+			r.bmc.diagBMC.mu.Unlock()
+			if !slices.Equal(order, test.order) {
+				t.Fatalf("boot order %v, want %v (recorded %v)", order, test.order, recorded)
+			}
+			if !strings.Contains(result.Message, test.message) {
+				t.Fatalf("message %q", result.Message)
+			}
+			patches, _ := r.bootRequests()
+			if again, _ := r.run(t); again.Message != result.Message {
+				t.Fatal("a rerun changed the result")
+			}
+			if again, _ := r.bootRequests(); len(again) != len(patches) {
+				t.Fatal("a rerun sent another PATCH")
+			}
+		})
+	}
+}
+
 // A config fetch the endpoint records as the fetch window ends is read
 // again just before the power return, which then sends nothing.
 func TestHTTPSInstallPowerReturnRereadsTheWindow(t *testing.T) {
