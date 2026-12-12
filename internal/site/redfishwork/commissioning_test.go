@@ -624,7 +624,7 @@ func TestInspectionTellsAnUnknownDiskCountFromZero(t *testing.T) {
 		"reported zero, no need": {hw: reported, count: 0},
 		"unread chassis, wanted": {hw: unread, count: 1, expect: "the BMC's Chassis drives could not be read (HTTP 404), want 1 disks of at least 32Gi"},
 		"unread chassis, none":   {hw: unread, count: 0},
-		"unread transport":       {hw: transport, count: 1, expect: "the BMC's Chassis drives could not be read (unreadable), want 1 disks of at least 32Gi"},
+		"unread transport":       {hw: transport, count: 1, expect: "the BMC's Chassis drives could not be read (no valid response), want 1 disks of at least 32Gi"},
 		"disks read, unreported": {hw: unflagged, count: 1},
 	} {
 		plan := planSpec(t, func(p *ops.CommissioningPlanContent) { p.Inspection.Disks.Count = c.count }).Plan.Content.Inspection

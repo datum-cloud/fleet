@@ -434,7 +434,7 @@ func unreadReason(err error) string {
 	if status := (redfish.Status{}); errors.As(err, &status) {
 		return "HTTP " + strconv.Itoa(status.Code)
 	}
-	return "unreadable"
+	return "no valid response"
 }
 
 func inspected(hw redfish.Hardware) *ops.InspectedHardware {

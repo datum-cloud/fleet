@@ -276,3 +276,19 @@ func TestHardwareFailsAChassisReadPastTheCallersDeadline(t *testing.T) {
 		t.Fatal("a Chassis read cut off by the caller's deadline must fail the read, not leave the disks unknown")
 	}
 }
+
+func TestHardwareLeavesAbsentBaysUnknownWhenTheChassisReadFails(t *testing.T) {
+	a := "/redfish/v1/Systems/A"
+	b := newStub()
+	withChassisDrives(b, true)
+	b.docs[a+"/Storage/NVMe"].(map[string]any)["Drives"] = []any{map[string]string{"@odata.id": a + "/Storage/NVMe/Drives/0"}}
+	b.docs[a+"/Storage/NVMe/Drives/0"] = map[string]any{"Id": "0", "Status": map[string]any{"State": "Absent"}}
+	b.status["GET /redfish/v1/Chassis/1/Drives"] = 404
+	hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hw.DisksReported || len(hw.Disks) != 0 || !errors.Is(hw.DisksUnread, Status{404}) {
+		t.Fatalf("disks = %+v (reported %v, unread %v)", hw.Disks, hw.DisksReported, hw.DisksUnread)
+	}
+}
