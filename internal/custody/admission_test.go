@@ -271,7 +271,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 		operation := e.staffOp(device, "long")
 		e.settle(device.Name)
 		status := e.requirePhase(operation, ops.PhaseFailed, reasonTestRefuse)
-		if got := utf8.RuneCountInString(status.Message); got != MaxMessageRunes || !strings.HasSuffix(status.Message, truncatedMarker) || !strings.HasPrefix(status.Message, "éé") {
+		if got := utf8.RuneCountInString(status.Message); got != MaxMessageRunes || !strings.Contains(status.Message, truncatedMarker) || !strings.HasPrefix(status.Message, "éé") {
 			t.Fatalf("message is %d runes: %q", got, status.Message)
 		}
 		e.requireUntouched(device.Name, fence)
@@ -290,7 +290,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 		status := e.requirePhase(operation, ops.PhaseFailed, "")
 		last := e.custody(device.Name).Spec.LastResult
 		for _, message := range []string{status.Message, last.Message} {
-			if got := utf8.RuneCountInString(message); got != MaxMessageRunes || !strings.HasSuffix(message, truncatedMarker) {
+			if got := utf8.RuneCountInString(message); got != MaxMessageRunes || !strings.Contains(message, truncatedMarker) {
 				t.Fatalf("message is %d runes: %q", got, message)
 			}
 		}
@@ -546,8 +546,11 @@ func TestBoundMessage(t *testing.T) {
 				if got != tc.in {
 					t.Fatal("a message within the limit changed")
 				}
-			} else if !utf8.ValidString(got) || !strings.HasSuffix(got, truncatedMarker) {
-				t.Fatalf("truncated message %q is not valid UTF-8 ending in the marker", got)
+			} else if !utf8.ValidString(got) || !strings.Contains(got, truncatedMarker) {
+				t.Fatalf("truncated message %q is not valid UTF-8 holding the marker", got)
+			}
+			if BoundMessage(got) != got {
+				t.Fatal("truncating a truncated message changed it")
 			}
 		})
 	}
@@ -555,7 +558,15 @@ func TestBoundMessage(t *testing.T) {
 
 func TestResultStatusBoundsTheMessage(t *testing.T) {
 	status := resultStatus(ops.OperationResult{Phase: ops.PhaseFailed, Message: strings.Repeat("é", 5000)}, &ops.OperationStatus{})
-	if got := utf8.RuneCountInString(status.Message); status.Phase != ops.PhaseFailed || got != MaxMessageRunes || !strings.HasSuffix(status.Message, truncatedMarker) {
+	if got := utf8.RuneCountInString(status.Message); status.Phase != ops.PhaseFailed || got != MaxMessageRunes || !strings.Contains(status.Message, truncatedMarker) {
 		t.Fatalf("phase %s, message is %d runes", status.Phase, got)
+	}
+}
+
+func TestBoundMessageKeepsTheHeadAndTheTail(t *testing.T) {
+	head, tail := "the server never fetched the loader", "; the worker enrolled the boot root before failing, and that is not undone"
+	got := BoundMessage(head + strings.Repeat("é", 5000) + tail)
+	if utf8.RuneCountInString(got) != MaxMessageRunes || !strings.HasPrefix(got, head) || !strings.HasSuffix(got, tail) || strings.Count(got, truncatedMarker) != 1 {
+		t.Fatalf("message is %d runes: %q", utf8.RuneCountInString(got), got)
 	}
 }

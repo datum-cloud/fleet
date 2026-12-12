@@ -465,14 +465,16 @@ func (c *Coordinator) writeStatus(ctx context.Context, operation ops.Operation, 
 
 const MaxMessageRunes = 1024
 
-const truncatedMarker = " [truncated]"
+const truncatedMarker = " [truncated] "
 
 func BoundMessage(message string) string {
 	if utf8.RuneCountInString(message) <= MaxMessageRunes {
 		return message
 	}
 	runes := []rune(message)
-	return string(runes[:MaxMessageRunes-utf8.RuneCountInString(truncatedMarker)]) + truncatedMarker
+	kept := MaxMessageRunes - utf8.RuneCountInString(truncatedMarker)
+	tail := kept / 2
+	return string(runes[:kept-tail]) + truncatedMarker + string(runes[len(runes)-tail:])
 }
 
 func statusEqual(left, right ops.OperationStatus) bool {

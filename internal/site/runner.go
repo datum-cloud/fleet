@@ -582,6 +582,10 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if err != nil {
 		return fail(ReasonStep, "the evidence could not be encoded", err)
 	}
+	if custody.BoundMessage(message) != message {
+		r.logger().WarnContext(ctx, "site operation note truncated", "device", assignment.Device, "kind", assignment.Operation.Kind,
+			"operation", assignment.Operation.Name, "fence", assignment.Fence, "message", message)
+	}
 	return finish(ops.PhaseSucceeded, "", message, data)
 }
 
