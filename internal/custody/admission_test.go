@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -263,6 +264,38 @@ func TestAdmissionPreconditions(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 	})
 
+	t.Run("a refusal longer than the status limit still ends Failed", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		operation := e.staffOp(device, "long")
+		e.settle(device.Name)
+		status := e.requirePhase(operation, ops.PhaseFailed, reasonTestRefuse)
+		if got := utf8.RuneCountInString(status.Message); got != MaxMessageRunes || !strings.HasSuffix(status.Message, truncatedMarker) || !strings.HasPrefix(status.Message, "éé") {
+			t.Fatalf("message is %d runes: %q", got, status.Message)
+		}
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a site result longer than the status limit still ends Failed", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		operation := e.staffOp(device, "ok")
+		e.settle(device.Name)
+		active := e.custody(device.Name).Spec.ActiveOperation
+		if err := e.coord.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseFailed, Message: strings.Repeat("é", 5000)}); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		status := e.requirePhase(operation, ops.PhaseFailed, "")
+		last := e.custody(device.Name).Spec.LastResult
+		for _, message := range []string{status.Message, last.Message} {
+			if got := utf8.RuneCountInString(message); got != MaxMessageRunes || !strings.HasSuffix(message, truncatedMarker) {
+				t.Fatalf("message is %d runes: %q", got, message)
+			}
+		}
+	})
+
 	t.Run("bootstrap needs its sealed payload", func(t *testing.T) {
 		e := e.sub(t)
 		installation := func(device *inventory.Device, allocation, request string, bootstrap *ops.SealedInput, bootInterface string) *ops.DeviceInstallation {
@@ -491,4 +524,31 @@ func TestAdmissionPreconditions(t *testing.T) {
 		e.requirePhase(operation, ops.PhaseCancelled, ReasonExpired)
 		e.requireUntouched(device.Name, fence)
 	})
+}
+
+func TestBoundMessage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   string
+		want int
+	}{
+		"empty":            {"", 0},
+		"at the limit":     {strings.Repeat("é", MaxMessageRunes), MaxMessageRunes},
+		"one over":         {strings.Repeat("é", MaxMessageRunes+1), MaxMessageRunes},
+		"four-byte runes":  {strings.Repeat("\U000E0001", 5000), MaxMessageRunes},
+		"invalid encoding": {strings.Repeat("\xff", 5000), MaxMessageRunes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := boundMessage(tc.in)
+			if utf8.RuneCountInString(got) != tc.want {
+				t.Fatalf("boundMessage = %d runes, want %d", utf8.RuneCountInString(got), tc.want)
+			}
+			if utf8.RuneCountInString(tc.in) <= MaxMessageRunes {
+				if got != tc.in {
+					t.Fatal("a message within the limit changed")
+				}
+			} else if !utf8.ValidString(got) || !strings.HasSuffix(got, truncatedMarker) {
+				t.Fatalf("truncated message %q is not valid UTF-8 ending in the marker", got)
+			}
+		})
+	}
 }
