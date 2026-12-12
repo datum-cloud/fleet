@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/stmcginnis/gofish"
@@ -59,13 +60,14 @@ type InventorySystem struct {
 	// ResetTypesUnread is why the reset types could not be read, with
 	// ResetTypes nil. The rest of the System is still read.
 	ResetTypesUnread error
-	// Drives are the System's Storage drives. StorageReported is false when
-	// the System links no Storage collection.
+	// Drives are the System's Storage drives or, when its Storage links
+	// none, the drives its Chassis list. StorageReported is false when the
+	// System links no Storage collection.
 	Drives          []Drive
 	StorageReported bool
 }
 
-// Drive is one Redfish Drive under a System's Storage.
+// Drive is one Redfish Drive under a System's Storage or its Chassis.
 type Drive struct {
 	ID               string
 	SerialNumber     string
@@ -126,7 +128,7 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 		return Inventory{}, readAt("authenticated-root", err)
 	}
 	var root struct {
-		Systems, Managers link
+		Systems, Managers, Chassis link
 	}
 	if err := getJSONAt(api, schemas.DefaultServiceRoot, &root, "authenticated-root"); err != nil {
 		return Inventory{}, err
@@ -170,6 +172,7 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 				PowerState         string
 				EthernetInterfaces link
 				Storage            link
+				Links              struct{ Chassis []link }
 				// Decoded on its own below, so an off-schema action
 				// annotation cannot fail the rest of the System.
 				Actions json.RawMessage
@@ -184,6 +187,11 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 			drives, err := storageDrives(api, p, doc.Storage.ID)
 			if err != nil {
 				return Inventory{}, err
+			}
+			if doc.Storage.ID != "" && len(drives) == 0 {
+				if drives, err = chassisDrives(api, p, doc.Links.Chassis, root.Chassis.ID); err != nil {
+					return Inventory{}, err
+				}
 			}
 			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
 				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics, Drives: drives, StorageReported: doc.Storage.ID != ""}
@@ -361,24 +369,9 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			if len(out) == MaxInventoryDrives {
 				return nil, errors.New("redfish: the System reports more drives than Fleet reads")
 			}
-			var drive struct {
-				SerialNumber     string
-				Model            string
-				Revision         string
-				Protocol         string
-				MediaType        string
-				CapacityBytes    *json.Number
-				EncryptionStatus string
-			}
-			if err := getJSON(api, p, &drive); err != nil {
+			found, _, err := readDrive(api, p, strings.TrimPrefix(p, owner+"/"))
+			if err != nil {
 				return nil, err
-			}
-			found := Drive{ID: strings.TrimPrefix(p, owner+"/"), SerialNumber: strings.TrimSpace(drive.SerialNumber), Model: strings.TrimSpace(drive.Model), Revision: strings.TrimSpace(drive.Revision),
-				Protocol: drive.Protocol, MediaType: drive.MediaType, EncryptionStatus: drive.EncryptionStatus}
-			if drive.CapacityBytes != nil {
-				if v, err := drive.CapacityBytes.Int64(); err == nil && v > 0 {
-					found.CapacityBytes = v
-				}
 			}
 			index[p] = len(out)
 			out = append(out, found)
@@ -414,6 +407,125 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 				if i, ok := index[p]; ok {
 					out[i].InVolume = true
 				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// readDrive reads one Drive and records it under id. absent reports a bay
+// the BMC lists with no drive in it.
+func readDrive(api *gofish.APIClient, path, id string) (found Drive, absent bool, err error) {
+	var drive struct {
+		SerialNumber     string
+		Model            string
+		Revision         string
+		Protocol         string
+		MediaType        string
+		CapacityBytes    *json.Number
+		EncryptionStatus string
+		Status           struct{ State string }
+	}
+	if err := getJSON(api, path, &drive); err != nil {
+		return Drive{}, false, err
+	}
+	found = Drive{ID: id, SerialNumber: strings.TrimSpace(drive.SerialNumber), Model: strings.TrimSpace(drive.Model), Revision: strings.TrimSpace(drive.Revision),
+		Protocol: drive.Protocol, MediaType: drive.MediaType, EncryptionStatus: drive.EncryptionStatus}
+	if drive.CapacityBytes != nil {
+		if v, err := drive.CapacityBytes.Int64(); err == nil && v > 0 {
+			found.CapacityBytes = v
+		}
+	}
+	return found, drive.Status.State == "Absent", nil
+}
+
+// chassisDrives reads the Drives collection of each Chassis that holds a
+// System, for a BMC whose Storage resources link none of the drives it lists
+// under the Chassis. The Chassis are those the System links or, when it links
+// none, those whose ComputerSystems link names it. A drive's ID is its path
+// under the service root, so it cannot collide with a Storage drive's ID. A
+// drive two Chassis list is read once, and an absent bay is skipped. As with
+// Storage, any read past the bounds fails rather than being dropped.
+func chassisDrives(api *gofish.APIClient, system string, linked []link, collection string) ([]Drive, error) {
+	chassis, err := systemChassis(api, system, linked, collection)
+	if err != nil {
+		return nil, err
+	}
+	out := []Drive{}
+	seen := map[string]bool{}
+	for _, c := range chassis {
+		var doc struct{ Drives link }
+		if err := getJSON(api, c, &doc); err != nil {
+			return nil, err
+		}
+		if doc.Drives.ID == "" {
+			continue
+		}
+		if p, err := cleanPath(doc.Drives.ID); err != nil || !strings.HasPrefix(p, c+"/") {
+			return nil, errors.New("redfish: Drives outside its Chassis")
+		}
+		paths, err := exactMembers(api, doc.Drives.ID, MaxInventoryDrives)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paths {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			found, absent, err := readDrive(api, p, strings.TrimPrefix(p, "/redfish/v1/"))
+			if err != nil {
+				return nil, err
+			}
+			if absent {
+				continue
+			}
+			if len(out) == MaxInventoryDrives {
+				return nil, errors.New("redfish: the System reports more drives than Fleet reads")
+			}
+			out = append(out, found)
+		}
+	}
+	return out, nil
+}
+
+// systemChassis returns the Chassis paths a System links or, when it links
+// none, the members of the Chassis collection that link back to it.
+func systemChassis(api *gofish.APIClient, system string, linked []link, collection string) ([]string, error) {
+	if len(linked) > maxInventoryStorage {
+		return nil, errors.New("redfish: the System links more Chassis than Fleet reads")
+	}
+	var out []string
+	for _, c := range linked {
+		p, err := cleanPath(c.ID)
+		if err != nil || !strings.HasPrefix(p, "/redfish/v1/Chassis/") {
+			return nil, errors.New("redfish: a System links an invalid Chassis")
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	if len(out) != 0 || collection == "" {
+		return out, nil
+	}
+	if p, err := cleanPath(collection); err != nil || p != "/redfish/v1/Chassis" {
+		return nil, errors.New("redfish: the Chassis collection is outside the service root")
+	}
+	members, err := exactMembers(api, collection, maxInventoryMembers)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range members {
+		var doc struct {
+			Links struct{ ComputerSystems []link }
+		}
+		if err := getJSON(api, c, &doc); err != nil {
+			return nil, err
+		}
+		for _, s := range doc.Links.ComputerSystems {
+			if p, err := cleanPath(s.ID); err == nil && p == system {
+				out = append(out, c)
+				break
 			}
 		}
 	}

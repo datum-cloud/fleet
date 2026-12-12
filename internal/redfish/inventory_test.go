@@ -138,3 +138,159 @@ func TestInventoryFailsRatherThanTruncatingStorage(t *testing.T) {
 		})
 	}
 }
+
+func withChassisDrives(b *bmcStub, linkFromSystem bool) {
+	a, c := "/redfish/v1/Systems/A", "/redfish/v1/Chassis/1"
+	b.docs[a].(map[string]any)["Storage"] = map[string]string{"@odata.id": a + "/Storage"}
+	b.docs[a+"/Storage"] = map[string]any{"Members": []any{map[string]string{"@odata.id": a + "/Storage/NVMe"}}}
+	b.docs[a+"/Storage/NVMe"] = map[string]any{"Id": "NVMe", "Drives": []any{}, "Links": map[string]any{"Enclosures": []any{}}}
+	b.docs["/redfish/v1/"].(map[string]any)["Chassis"] = map[string]string{"@odata.id": "/redfish/v1/Chassis"}
+	b.docs["/redfish/v1/Chassis"] = map[string]any{"Members": []any{map[string]string{"@odata.id": "/redfish/v1/Chassis/0"}, map[string]string{"@odata.id": c}}}
+	b.docs["/redfish/v1/Chassis/0"] = map[string]any{"Id": "0", "Links": map[string]any{"ComputerSystems": []any{map[string]string{"@odata.id": "/redfish/v1/Systems/B"}}}}
+	b.docs[c] = map[string]any{"Id": "1", "Drives": map[string]string{"@odata.id": c + "/Drives"},
+		"Links": map[string]any{"ComputerSystems": []any{map[string]string{"@odata.id": a}}}}
+	if linkFromSystem {
+		b.docs[a].(map[string]any)["Links"] = map[string]any{"Chassis": []any{map[string]string{"@odata.id": c}}}
+	}
+	b.docs[c+"/Drives"] = map[string]any{"Members": []any{map[string]string{"@odata.id": c + "/Drives/M.2-1"}, map[string]string{"@odata.id": c + "/Drives/M.2-2"},
+		map[string]string{"@odata.id": c + "/Drives/Bay-3"}}}
+	drive := func(id, serial string) map[string]any {
+		return map[string]any{"Id": id, "Name": id, "SerialNumber": serial, "Model": "EXAMPLE-M2-960", "Revision": "EX2.0", "Protocol": "NVMe", "MediaType": "SSD",
+			"CapacityBytes": 960000000000, "EncryptionStatus": "Unencrypted", "Status": map[string]any{"State": "Enabled", "Health": "OK"},
+			"Links": map[string]any{"Volumes": []any{}}}
+	}
+	b.docs[c+"/Drives/M.2-1"] = drive("M.2-1", "EXAMPLE-SN-M2A")
+	b.docs[c+"/Drives/M.2-2"] = drive("M.2-2", "EXAMPLE-SN-M2B")
+	b.docs[c+"/Drives/Bay-3"] = map[string]any{"Id": "Bay-3", "Status": map[string]any{"State": "Absent"}}
+}
+
+func TestInventoryReadsChassisDrivesWhenStorageListsNone(t *testing.T) {
+	for _, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked from the system %v", linked), func(t *testing.T) {
+			b := newStub()
+			withChassisDrives(b, linked)
+			inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := inv.Systems[0]
+			if !a.StorageReported || len(a.Drives) != 2 {
+				t.Fatalf("system A drives = %+v (reported %v)", a.Drives, a.StorageReported)
+			}
+			want := Drive{ID: "Chassis/1/Drives/M.2-1", SerialNumber: "EXAMPLE-SN-M2A", Model: "EXAMPLE-M2-960", Revision: "EX2.0", Protocol: "NVMe", MediaType: "SSD", CapacityBytes: 960000000000, EncryptionStatus: "Unencrypted"}
+			if a.Drives[0] != want || a.Drives[1].SerialNumber != "EXAMPLE-SN-M2B" {
+				t.Fatalf("chassis drives = %+v", a.Drives)
+			}
+			if other := inv.Systems[1]; other.StorageReported || other.Drives != nil {
+				t.Fatalf("a System that links no Storage stays unknown: %+v", other)
+			}
+			if linked && b.count("GET /redfish/v1/Chassis/0") != 0 {
+				t.Fatal("a System that links its Chassis needs no search of the Chassis collection")
+			}
+			if b.count("GET ") != len(b.requests) {
+				t.Fatalf("discovery must only GET: %v", b.requests)
+			}
+		})
+	}
+}
+
+func TestInventoryPrefersStorageDrivesOverChassisDrives(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	withStorage(b)
+	c := "/redfish/v1/Chassis/1"
+	b.docs[c+"/Drives"] = map[string]any{"Members": []any{map[string]string{"@odata.id": c + "/Drives/0"}}}
+	b.docs[c+"/Drives/0"] = b.docs["/redfish/v1/Systems/A/Storage/1/Drives/0"]
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drives := inv.Systems[0].Drives
+	if len(drives) != 2 || drives[0].ID != "Storage/1/Drives/0" || drives[1].ID != "Storage/1/Drives/1" {
+		t.Fatalf("a drive Storage lists must be recorded once, from Storage: %+v", drives)
+	}
+	if b.count("GET "+c) != 0 {
+		t.Fatal("a System whose Storage lists drives must not read its Chassis")
+	}
+}
+
+func TestInventoryKeepsStorageEmptyWithoutAChassis(t *testing.T) {
+	a := "/redfish/v1/Systems/A"
+	for name, mutate := range map[string]func(b *bmcStub){
+		"no chassis link or collection": func(b *bmcStub) {
+			delete(b.docs["/redfish/v1/"].(map[string]any), "Chassis")
+		},
+		"no chassis links back to the system": func(b *bmcStub) {
+			b.docs["/redfish/v1/Chassis/1"].(map[string]any)["Links"] = map[string]any{}
+		},
+		"a chassis with no drives collection": func(b *bmcStub) {
+			delete(b.docs["/redfish/v1/Chassis/1"].(map[string]any), "Drives")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			withChassisDrives(b, false)
+			mutate(b)
+			inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := inv.Systems[0]; !s.StorageReported || s.Drives == nil || len(s.Drives) != 0 {
+				t.Fatalf("system %s = %+v", a, s)
+			}
+		})
+	}
+}
+
+func TestInventoryRefusesForeignOrPartialChassisDrives(t *testing.T) {
+	a, c := "/redfish/v1/Systems/A", "/redfish/v1/Chassis/1"
+	for name, mutate := range map[string]func(b *bmcStub){
+		"chassis link outside the chassis collection": func(b *bmcStub) {
+			b.docs[a].(map[string]any)["Links"] = map[string]any{"Chassis": []any{map[string]string{"@odata.id": "/redfish/v1/Managers/1"}}}
+		},
+		"drives outside the chassis": func(b *bmcStub) {
+			b.docs[c].(map[string]any)["Drives"] = map[string]string{"@odata.id": "/redfish/v1/Chassis/0/Drives"}
+		},
+		"unreadable chassis": func(b *bmcStub) { delete(b.docs, c) },
+		"unreadable drive":   func(b *bmcStub) { delete(b.docs, c+"/Drives/M.2-2") },
+		"more drives than the bound": func(b *bmcStub) {
+			var drives []any
+			for i := 0; i <= MaxInventoryDrives; i++ {
+				p := fmt.Sprintf("%s/Drives/%d", c, i)
+				drives = append(drives, map[string]string{"@odata.id": p})
+				b.docs[p] = map[string]any{"SerialNumber": fmt.Sprintf("SN-%d", i)}
+			}
+			b.docs[c+"/Drives"] = map[string]any{"Members": drives}
+		},
+		"more linked chassis than the bound": func(b *bmcStub) {
+			var chassis []any
+			for i := 0; i <= maxInventoryStorage; i++ {
+				chassis = append(chassis, map[string]string{"@odata.id": fmt.Sprintf("/redfish/v1/Chassis/c%d", i)})
+			}
+			b.docs[a].(map[string]any)["Links"] = map[string]any{"Chassis": chassis}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			withChassisDrives(b, true)
+			mutate(b)
+			if _, err := stubClient(t, b, 5*time.Second).Inventory(context.Background()); err == nil {
+				t.Fatal("a foreign or partial Chassis drive read must fail the whole inventory")
+			}
+		})
+	}
+}
+
+func TestInventoryReadsAChassisLinkedTwiceOnce(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	a, c := "/redfish/v1/Systems/A", "/redfish/v1/Chassis/1"
+	b.docs[a].(map[string]any)["Links"] = map[string]any{"Chassis": []any{map[string]string{"@odata.id": c}, map[string]string{"@odata.id": c}}}
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drives := inv.Systems[0].Drives; len(drives) != 2 {
+		t.Fatalf("a Chassis linked twice must be read once: %+v", drives)
+	}
+}
