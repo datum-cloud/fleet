@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -90,13 +91,21 @@ var networkBootReasons = []Reason{{Name: ReasonBootInterfaceUnknown, RaisedBy: R
 // a kind with none is refused for good.
 func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInterface string, network *ops.BootNetworkInput) *Refusal {
 	found := false
+	var named []string
 	for _, iface := range admission.Device.Spec.Interfaces {
-		if iface.Name == bootInterface && iface.MACAddress != "" {
+		if iface.MACAddress == "" {
+			continue
+		}
+		named = append(named, strconv.Quote(iface.Name))
+		if iface.Name == bootInterface {
 			found = true
 		}
 	}
 	if !found {
-		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", bootInterface)
+		if len(named) == 0 {
+			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface with a MAC address, so spec.bootInterface %q names none", bootInterface)
+		}
+		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address: spec.bootInterface names one of the Device's spec.interfaces, which with a MAC address are %s", bootInterface, strings.Join(named, ", "))
 	}
 	if network == nil {
 		return nil

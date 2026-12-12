@@ -161,7 +161,7 @@ func checkDownloads(downloads []ops.DownloadInput) *Refusal {
 			return refuse(ReasonDeliveryInputs, "an installer download name is not a lowercase name")
 		}
 		if !pinned.MatchString(download.Reference) {
-			return refuse(ReasonDownloadUnpinned, "the installer download %q is not pinned by digest", download.Name)
+			return refuse(ReasonDownloadUnpinned, "the installer download %q is not pinned by digest: its reference must end in @sha256:<hex>", download.Name)
 		}
 	}
 	return nil

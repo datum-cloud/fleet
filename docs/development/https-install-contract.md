@@ -79,13 +79,35 @@ spec:
       - UEFI
     downloads:
       - name: os
-        reference: https://cloud.debian.org/images/cloud/bookworm/<build>/debian-12-generic-amd64-<build>.raw@sha256:<hex>
-  bootInterface: <Device interface name with a MAC>
+        reference: https://cloud.debian.org/images/cloud/bookworm/<build>/debian-12-generic-amd64-<build>.raw@sha256:<image digest>
+  bootInterface: <name of one of the Device's spec.interfaces with a MAC>
   targetDisks:
     - serial:<NVMe serial>
   delivery:
     method: NetworkBoot
 ```
+
+Three fields are easy to get wrong:
+
+- **No `spec.httpsInstall`.** A staff installation takes its boot MAC from
+  the Device interface `bootInterface` names. `httpsInstall` carries the MAC
+  an allocation pinned, so only an allocation's installation sets it, and a
+  staff installation that sets it is refused with `ServiceInstallInputs`.
+- **The `os` download is pinned.** Its `reference` ends in
+  `@sha256:<64 lowercase hex>`, the digest of the image file it names, and
+  the installed OS's first-boot report must name that digest. Write the
+  image's digest in `image.digest` too; admission does not compare the two.
+  A reference with no digest, or a short one, is refused with
+  `ServiceInstallInputs`, and the message suggests `image.digest` when that
+  field holds a `sha256:` digest.
+- **`bootInterface` is a Device interface name.** It must equal the `name`
+  of one of the Device's `spec.interfaces` that records a `macAddress`, the
+  name the inventory registrar wrote, such as a NetBox interface name.
+  Admission never matches it against the Redfish `EthernetInterface` IDs
+  discovery records under `status.discovery`, so an ID such as
+  `NIC.Slot.1-1` that is not also a spec interface name is refused with
+  `BootInterfaceUnknown`. The refusal lists the interface names the Device
+  has with a MAC.
 
 ## Admission
 
@@ -110,7 +132,7 @@ A staff installation is refused, ending `Failed` with nothing sent, when:
 | Created with a fixed `metadata.name`, or with a fixed name beside `generateName` (the name is not `generateName` plus the API server's 5-character suffix) | `NameMismatch` |
 | Another operation is running | `OperationInProgress` |
 | The Device is `Decommissioning` | `DeviceNotActive` |
-| Bootstrap data; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
+| `spec.httpsInstall` set; bootstrap data; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
 | Discovery has not read the system with the Device's UUID; or discovery reports storage and no drive, more than one drive, or a RAID member with the serial | `TargetDisksUnknown` |
 | Every check an installation already has: delivery offered and qualified, boot interface with a MAC, current identity, unique BMC key | as before |
 

@@ -789,3 +789,81 @@ func TestInstallationEvidenceBounds(t *testing.T) {
 		}
 	})
 }
+
+func TestServiceInstallRefusalsStateTheFix(t *testing.T) {
+	reader := fake.NewClientBuilder().WithScheme(newScheme(t)).Build()
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-shape"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(9)}}}
+	device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(9), Storage: harnessStorage(device)}}}}
+	unpinned := strings.TrimSuffix(osReference(), "@sha256:"+osDigestHex)
+	for name, tc := range map[string]struct {
+		mutate func(*ops.DeviceInstallationSpec)
+		want   []string
+	}{
+		"httpsInstall on a staff installation": {func(s *ops.DeviceInstallationSpec) {
+			s.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: "02:00:00:00:00:01"}
+		}, []string{"boot MAC from the Device interface spec.bootInterface names", "omit spec.httpsInstall"}},
+		"an image reference with no digest": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = unpinned
+		}, []string{"must end in @sha256:<the image digest>", "such as @" + imageDigest + " from spec.image.digest", unpinned}},
+		"an image reference with a short digest": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = unpinned + "@sha256:beef"
+		}, []string{"must end in @sha256:<the image digest>", "such as @" + imageDigest}},
+		"an image reference with no digest and no image digest": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = unpinned
+			s.Image.Digest = ""
+		}, []string{"must end in @sha256:<the image digest>"}},
+		"two target disks": {func(s *ops.DeviceInstallationSpec) {
+			s.TargetDisks = append(s.TargetDisks, "serial:OTHER")
+		}, []string{"exactly one target disk, as serial:<drive serial>"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := serviceInstallSpec(device)
+			tc.mutate(&spec)
+			refusal := checkServiceInstallation(context.Background(), &Admission{Operation: generated(spec), Device: device, Reader: reader})
+			if refusal == nil || refusal.Reason != ReasonServiceInstallInputs {
+				t.Fatalf("refusal = %v, want %s", refusal, ReasonServiceInstallInputs)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(refusal.Message, want) {
+					t.Errorf("message %q does not contain %q", refusal.Message, want)
+				}
+			}
+		})
+	}
+	t.Run("no image digest to suggest", func(t *testing.T) {
+		spec := serviceInstallSpec(device)
+		spec.Image.Downloads[0].Reference = unpinned
+		spec.Image.Digest = "latest"
+		_, _, err := ServiceInstallImage(spec)
+		if err == nil || strings.Contains(err.Error(), "such as") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestBootInterfaceRefusalListsTheDeviceInterfaces(t *testing.T) {
+	device := &inventory.Device{Spec: inventory.DeviceSpec{Interfaces: []inventory.Interface{
+		{Name: "eth0", MACAddress: "02:00:00:00:00:01"},
+		{Name: "eth1", MACAddress: "02:00:00:00:00:02"},
+		{Name: "bmc"},
+	}}}
+	refusal := checkNetworkBoot(context.Background(), &Admission{Device: device}, "DeviceInstallation", "NIC.Slot.1-1", nil)
+	if refusal == nil || refusal.Reason != ReasonBootInterfaceUnknown {
+		t.Fatalf("refusal = %v", refusal)
+	}
+	for _, want := range []string{`"NIC.Slot.1-1"`, `spec.bootInterface names one of the Device's spec.interfaces`, `"eth0", "eth1"`} {
+		if !strings.Contains(refusal.Message, want) {
+			t.Errorf("message %q does not contain %q", refusal.Message, want)
+		}
+	}
+	if strings.Contains(refusal.Message, `"bmc"`) {
+		t.Errorf("message %q lists an interface with no MAC address", refusal.Message)
+	}
+	if checkNetworkBoot(context.Background(), &Admission{Device: device}, "DeviceInstallation", "eth1", nil) != nil {
+		t.Fatal("a named interface with a MAC address was refused")
+	}
+	empty := checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{}}, "DeviceInstallation", "eth0", nil)
+	if empty == nil || !strings.Contains(empty.Message, "no interface with a MAC address") {
+		t.Fatalf("refusal = %v", empty)
+	}
+}
