@@ -318,12 +318,12 @@ func (k HTTPSInstall) otherPending(bios redfish.Bios, registry *redfish.BiosRegi
 			continue
 		}
 		entry := safeText(attribute)
-		if entry != "" && repeatsValues(registry, attribute) {
+		if described, ok := repeatableAttribute(registry, attribute); ok && entry != "" {
 			current := "absent from the current attributes"
 			if value, ok := bios.Attributes[attribute]; ok {
-				current = "currently " + quotedValue(value)
+				current = "currently " + allowedValue(described, value)
 			}
-			entry += " " + current + ", pending " + quotedValue(bios.Pending[attribute])
+			entry += " " + current + ", pending " + allowedValue(described, bios.Pending[attribute])
 		}
 		if entry == "" || len(named) == maxPendingNamed || len(entry)+2 > budget {
 			unnamed++
@@ -343,36 +343,39 @@ func (k HTTPSInstall) otherPending(bios redfish.Bios, registry *redfish.BiosRegi
 	return refuse(ReasonUnsupportedTarget, prefix+strings.Join(named, "; ")+suffix)
 }
 
-func repeatsValues(registry *redfish.BiosRegistry, attribute string) bool {
+func repeatableAttribute(registry *redfish.BiosRegistry, attribute string) (redfish.BiosAttribute, bool) {
 	lower := strings.ToLower(attribute)
 	for _, word := range secretAttributeWords {
 		if strings.Contains(lower, word) {
-			return false
+			return redfish.BiosAttribute{}, false
 		}
 	}
 	if registry == nil {
-		return false
+		return redfish.BiosAttribute{}, false
 	}
 	for _, entry := range registry.Attributes {
 		if entry.Name == attribute {
-			return entry.Type == "Enumeration" || entry.Type == "Boolean" || entry.Type == "Integer"
+			return entry, entry.Type == "Enumeration" || entry.Type == "Boolean"
 		}
 	}
-	return false
+	return redfish.BiosAttribute{}, false
 }
 
-func quotedValue(v json.RawMessage) string {
-	if strings.TrimSpace(string(v)) == "null" {
+func allowedValue(attribute redfish.BiosAttribute, value json.RawMessage) string {
+	if strings.TrimSpace(string(value)) == "null" {
 		return "null"
 	}
-	var s string
-	switch {
-	case json.Unmarshal(v, &s) == nil && (s == "" || safeText(s) != ""):
-		return strconv.Quote(strings.TrimSpace(s))
-	case json.Unmarshal(v, &s) != nil && safeText(string(v)) != "":
-		return safeText(string(v))
+	if !attribute.Allows(value) {
+		return "a value outside the registry"
 	}
-	return "a value Fleet does not repeat"
+	text := valueText(value)
+	switch {
+	case text == "":
+		return "a value Fleet does not repeat"
+	case attribute.Type == "Boolean":
+		return text
+	}
+	return strconv.Quote(text)
 }
 
 // need says why the firmware must be prepared.

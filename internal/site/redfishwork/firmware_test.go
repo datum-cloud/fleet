@@ -499,7 +499,7 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 			"the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the BMC offers no ForceOff to stop the server as soon as the power-on self test that applies it is done. Nothing was sent"},
 		"another change pending": {func(_ *installRun, f *fakeFirmware) { f.otherPending = true }, custody.ReasonTargetUnsupported, another(otherChange)},
 		"a write of another value pending": {func(_ *installRun, f *fakeFirmware) { f.pending[fwAttribute] = json.RawMessage(`"NWSK006Other"`) }, custody.ReasonTargetUnsupported,
-			another(`NWSK006 currently "NWSK006Disabled", pending "NWSK006Other"`)},
+			another(`NWSK006 currently "NWSK006Disabled", pending a value outside the registry`)},
 		"its own write pending beside another": {func(_ *installRun, f *fakeFirmware) {
 			f.pending[fwAttribute], f.otherPending = json.RawMessage(fwEnabled), true
 		}, custody.ReasonTargetUnsupported, another(otherChange)},
@@ -538,10 +538,14 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 
 func TestOtherPendingNamesTheChanges(t *testing.T) {
 	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
-	typed := func(types map[string]string) *redfish.BiosRegistry {
+	typed := func(types map[string]string, allowed ...string) *redfish.BiosRegistry {
 		registry := &redfish.BiosRegistry{}
+		var values []redfish.BiosValue
+		for _, value := range allowed {
+			values = append(values, redfish.BiosValue{Name: value})
+		}
 		for name, kind := range types {
-			registry.Attributes = append(registry.Attributes, redfish.BiosAttribute{Name: name, Type: kind})
+			registry.Attributes = append(registry.Attributes, redfish.BiosAttribute{Name: name, Type: kind, Values: values})
 		}
 		return registry
 	}
@@ -559,9 +563,9 @@ func TestOtherPendingNamesTheChanges(t *testing.T) {
 		Attributes: map[string]json.RawMessage{"A1": raw(`"Off"`), "A2": raw(`3`), "A3": raw(`"x"`), "A4": raw(`"` + strings.Repeat("v", 65) + `"`), "A5": raw(`"y"`), "A6": raw(`"same"`), "B\"x": raw(`"1"`)},
 		Pending:    map[string]json.RawMessage{"A1": raw(`"On"`), "A2": raw(`4`), "A3": raw(`"<script>"`), "A4": raw(`null`), "A5": raw(`"z"`), "A6": raw(`"same"`), "A0": raw(`true`), "B\"x": raw(`"2"`)},
 	}
-	registry := typed(map[string]string{"A0": "Boolean", "A1": "Enumeration", "A2": "Integer", "A3": "Enumeration", "A4": "Enumeration", "A5": "Enumeration"})
+	registry := typed(map[string]string{"A0": "Boolean", "A1": "Enumeration", "A2": "Integer", "A3": "Enumeration", "A4": "Enumeration", "A5": "Enumeration"}, "On", "Off", "x", "y", "z", "<script>")
 	if got, want := message(bios, registry, "", nil), prefix+
-		`A0 absent from the current attributes, pending true; A1 currently "Off", pending "On"; A2 currently 3, pending 4; A3 currently "x", pending a value Fleet does not repeat; 3 more`+suffix; got != want {
+		`A0 absent from the current attributes, pending true; A1 currently "Off", pending "On"; A2; A3 currently "x", pending a value Fleet does not repeat; 3 more`+suffix; got != want {
 		t.Fatalf("message %q\nwant    %q", got, want)
 	}
 	if got, want := message(bios, nil, "", nil), prefix+"A0; A1; A2; A3; 3 more"+suffix; got != want {
@@ -578,14 +582,23 @@ func TestOtherPendingNamesTheChanges(t *testing.T) {
 		Attributes: map[string]json.RawMessage{"AdminPassword": raw(`""`), "IscsiChapSecret": raw(`""`), "Label": raw(`"old"`), "NetKeyMode": raw(`"A"`)},
 		Pending:    map[string]json.RawMessage{"AdminPassword": raw(`"Hunter2Secret99"`), "IscsiChapSecret": raw(`"ChapS3cretValue"`), "Label": raw(`"Hunter2Label"`), "NetKeyMode": raw(`"B"`)},
 	}
-	got := message(secrets, typed(map[string]string{"AdminPassword": "Password", "IscsiChapSecret": "Enumeration", "Label": "String", "NetKeyMode": "Enumeration"}), "", nil)
+	got := message(secrets, typed(map[string]string{"AdminPassword": "Password", "IscsiChapSecret": "Enumeration", "Label": "String", "NetKeyMode": "Enumeration"}, "", "A", "B", "ChapS3cretValue"), "", nil)
 	if want := prefix + "AdminPassword; IscsiChapSecret; Label; NetKeyMode" + suffix; got != want {
 		t.Fatalf("message %q\nwant    %q", got, want)
 	}
 
 	own := redfish.Bios{Attributes: map[string]json.RawMessage{"A1": raw(`"Off"`), "OWN": raw(`"Disabled"`)}, Pending: map[string]json.RawMessage{"A1": raw(`"On"`), "OWN": raw(`"Enabled"`)}}
-	if got, want := message(own, typed(map[string]string{"A1": "Enumeration", "OWN": "Enumeration"}), "OWN", raw(`"Enabled"`)), prefix+`A1 currently "Off", pending "On"`+suffix; got != want {
+	if got, want := message(own, typed(map[string]string{"A1": "Enumeration", "OWN": "Enumeration"}, "On", "Off", "Enabled", "Disabled"), "OWN", raw(`"Enabled"`)), prefix+`A1 currently "Off", pending "On"`+suffix; got != want {
 		t.Fatalf("with Fleet's own write, message %q\nwant    %q", got, want)
+	}
+
+	outside := redfish.Bios{
+		Attributes: map[string]json.RawMessage{"BootCode": raw(`1234`), "Flag": raw(`false`), "Mode": raw(`"Hunter2Secret99"`), "Speed": raw(`"Auto"`)},
+		Pending:    map[string]json.RawMessage{"BootCode": raw(`987654`), "Flag": raw(`"Hunter2Flag"`), "Mode": raw(`"S3cretOutOfRange"`), "Speed": raw(`4321`)},
+	}
+	if got, want := message(outside, typed(map[string]string{"BootCode": "Integer", "Flag": "Boolean", "Mode": "Enumeration", "Speed": "Enumeration"}, "Auto"), "", nil), prefix+
+		`BootCode; Flag currently false, pending a value outside the registry; Mode currently a value outside the registry, pending a value outside the registry; Speed currently "Auto", pending a value outside the registry`+suffix; got != want {
+		t.Fatalf("message %q\nwant    %q", got, want)
 	}
 }
 
@@ -597,7 +610,7 @@ func TestOtherPendingFitsTheResultMessage(t *testing.T) {
 		name := long(c)
 		bios.Attributes[name] = json.RawMessage(`"` + long("x") + `"`)
 		bios.Pending[name] = json.RawMessage(`"` + long("y") + `"`)
-		registry.Attributes = append(registry.Attributes, redfish.BiosAttribute{Name: name, Type: "Enumeration"})
+		registry.Attributes = append(registry.Attributes, redfish.BiosAttribute{Name: name, Type: "Enumeration", Values: []redfish.BiosValue{{Name: long("x")}, {Name: long("y")}}})
 	}
 	for _, flow := range []HTTPSInstall{{}, {flow: &burnInFlow}} {
 		var refusal *custody.Refusal
