@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -249,7 +250,6 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 	if firmware.cycle() && !firmware.Force {
 		return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; the BMC offers no ForceOff to stop the server as soon as the power-on self test that applies it is done. Nothing was sent")
 	}
-	otherPending := refuse(ReasonUnsupportedTarget, "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it; nothing was sent")
 	bios, err := connection.BMC.Bios(ctx, connection.System)
 	switch {
 	case errors.Is(err, redfish.ErrUnsupported) && !firmware.Option:
@@ -258,7 +258,7 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 	case err != nil:
 		return firmwarePlan{}, false, &site.Cause{Message: "the BIOS settings could not be read; nothing was sent", Err: err}
 	case len(bios.PendingChanges()) > 0 && firmware.Option:
-		return firmwarePlan{}, false, otherPending
+		return firmwarePlan{}, false, k.otherPending(bios)
 	}
 	if !firmware.Option {
 		registry, err := connection.BMC.BiosRegistry(ctx, bios.Registry)
@@ -282,7 +282,7 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		own := len(pending) == 1 && pending[0] == setting.Attribute && redfish.SameValue(bios.Pending[setting.Attribute], setting.Enabled)
 		switch {
 		case len(pending) > 0 && !own:
-			return firmwarePlan{}, false, otherPending
+			return firmwarePlan{}, false, k.otherPending(bios)
 		case own:
 			firmware.From, firmware.Pending = setting.Current, true
 		case !setting.On():
@@ -297,6 +297,48 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		return firmwarePlan{}, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too little time to prepare the server's firmware for HTTP boot and then boot it; nothing was sent"}
 	}
 	return firmware, true, nil
+}
+
+const maxPendingNamed = 4
+
+func (k HTTPSInstall) otherPending(bios redfish.Bios) error {
+	changed := bios.PendingChanges()
+	slices.Sort(changed)
+	var named []string
+	unnamed := 0
+	for _, attribute := range changed {
+		name := safeText(attribute)
+		if name == "" || len(named) == maxPendingNamed {
+			unnamed++
+			continue
+		}
+		current := "absent from the current attributes"
+		if value, ok := bios.Attributes[attribute]; ok {
+			current = "currently " + quotedValue(value)
+		}
+		named = append(named, name+" "+current+", pending "+quotedValue(bios.Pending[attribute]))
+	}
+	switch {
+	case unnamed > 0 && len(named) > 0:
+		named = append(named, fmt.Sprintf("%d more", unnamed))
+	case unnamed == 1:
+		named = append(named, "an attribute Fleet does not name")
+	case unnamed > 0:
+		named = append(named, fmt.Sprintf("%d attributes Fleet does not name", unnamed))
+	}
+	return refuse(ReasonUnsupportedTarget, "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it: "+
+		strings.Join(named, "; ")+". Discard each pending change on the BMC, or set it back to its current value, before "+k.as().purpose+". Nothing was sent")
+}
+
+func quotedValue(v json.RawMessage) string {
+	var s string
+	switch {
+	case json.Unmarshal(v, &s) == nil && (s == "" || safeText(s) != ""):
+		return strconv.Quote(strings.TrimSpace(s))
+	case json.Unmarshal(v, &s) != nil && safeText(string(v)) != "":
+		return safeText(string(v))
+	}
+	return "a value Fleet does not repeat"
 }
 
 // need says why the firmware must be prepared.

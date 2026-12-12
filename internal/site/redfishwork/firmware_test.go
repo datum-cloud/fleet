@@ -3,6 +3,7 @@ package redfishwork
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -457,7 +458,11 @@ func TestHTTPSInstallEnrollsBeforeTheCycle(t *testing.T) {
 // Every refusal comes before the first write: nothing is sent to the BMC,
 // no window is opened, and the message names the firmware setting.
 func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
-	const another = "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it; nothing was sent"
+	another := func(changes string) string {
+		return "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it: " + changes +
+			". Discard each pending change on the BMC, or set it back to its current value, before an HTTPS installation. Nothing was sent"
+	}
+	const otherChange = `NWSK001 currently "NWSK001Enabled", pending "NWSK001Disabled"`
 	for name, test := range map[string]struct {
 		change  func(*installRun, *fakeFirmware)
 		reason  string
@@ -473,11 +478,12 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 			`the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006) is read-only, hidden or greyed out, by itself or because of another setting such as the network stack. Turn it on in the BIOS setup by hand. Nothing was sent`},
 		"no ForceOff": {func(r *installRun, _ *fakeFirmware) { r.bmc.resetTypes = []string{"On", "GracefulShutdown"} }, custody.ReasonTargetUnsupported,
 			"the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the BMC offers no ForceOff to stop the server as soon as the power-on self test that applies it is done. Nothing was sent"},
-		"another change pending":           {func(_ *installRun, f *fakeFirmware) { f.otherPending = true }, custody.ReasonTargetUnsupported, another},
-		"a write of another value pending": {func(_ *installRun, f *fakeFirmware) { f.pending[fwAttribute] = json.RawMessage(`"NWSK006Other"`) }, custody.ReasonTargetUnsupported, another},
+		"another change pending":           {func(_ *installRun, f *fakeFirmware) { f.otherPending = true }, custody.ReasonTargetUnsupported, another(otherChange)},
+		"a write of another value pending": {func(_ *installRun, f *fakeFirmware) { f.pending[fwAttribute] = json.RawMessage(`"NWSK006Other"`) }, custody.ReasonTargetUnsupported,
+			another(`NWSK006 currently "NWSK006Disabled", pending "NWSK006Other"`)},
 		"its own write pending beside another": {func(_ *installRun, f *fakeFirmware) {
 			f.pending[fwAttribute], f.otherPending = json.RawMessage(fwEnabled), true
-		}, custody.ReasonTargetUnsupported, another},
+		}, custody.ReasonTargetUnsupported, another(otherChange + `; NWSK006 currently "NWSK006Disabled", pending "NWSK006Enabled"`)},
 		"a change pending once planned": {func(_ *installRun, f *fakeFirmware) { f.onRegistry = func() { f.otherPending = true } }, custody.ReasonTargetUnsupported,
 			`the BIOS settings changed after they were read, or another change to them is pending; the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006) was not written`},
 		"a person's one-time setup boot": {func(r *installRun, _ *fakeFirmware) { r.bmc.set("Once", "BiosSetup", nil) }, custody.ReasonTargetUnsupported,
@@ -513,6 +519,29 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 // When the wait ends without the firmware ready, the message says what the
 // BMC showed, the server is forced off, no window is opened, and the
 // message names what Fleet changed and did not undo.
+func TestOtherPendingNamesTheChanges(t *testing.T) {
+	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
+	bios := redfish.Bios{
+		Attributes: map[string]json.RawMessage{"A1": raw(`"Off"`), "A2": raw(`3`), "A3": raw(`"x"`), "A4": raw(`"` + strings.Repeat("v", 65) + `"`), "A5": raw(`"y"`), "A6": raw(`"same"`), "B\"x": raw(`"1"`)},
+		Pending:    map[string]json.RawMessage{"A1": raw(`"On"`), "A2": raw(`4`), "A3": raw(`"<script>"`), "A4": raw(`""`), "A5": raw(`"z"`), "A6": raw(`"same"`), "A0": raw(`true`), "B\"x": raw(`"2"`)},
+	}
+	var refusal *custody.Refusal
+	if !errors.As(HTTPSInstall{}.otherPending(bios), &refusal) || refusal.Reason != ReasonUnsupportedTarget {
+		t.Fatalf("%v", refusal)
+	}
+	const want = "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it: " +
+		`A0 absent from the current attributes, pending true; A1 currently "Off", pending "On"; A2 currently 3, pending 4; ` +
+		`A3 currently "x", pending a value Fleet does not repeat; 3 more. ` +
+		"Discard each pending change on the BMC, or set it back to its current value, before an HTTPS installation. Nothing was sent"
+	if refusal.Message != want {
+		t.Fatalf("message %q", refusal.Message)
+	}
+	only := redfish.Bios{Attributes: map[string]json.RawMessage{}, Pending: map[string]json.RawMessage{"B\"x": raw(`"2"`)}}
+	if !errors.As(HTTPSInstall{}.otherPending(only), &refusal) || !strings.Contains(refusal.Message, ": an attribute Fleet does not name. ") {
+		t.Fatalf("message %q", refusal.Message)
+	}
+}
+
 func TestHTTPSInstallFirmwareNotReady(t *testing.T) {
 	const after = "the server ran for 300ms after its power on with no boot override, and "
 	const setting = `the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006)`
