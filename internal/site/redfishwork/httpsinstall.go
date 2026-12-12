@@ -1582,6 +1582,9 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if err := k.arm(ctx, work, plan, record, window); err != nil {
 			return err
 		}
+		if err := k.armedNIC(ctx, work, window, 0); err != nil {
+			return err
+		}
 		if err := k.armedWindow(work, window); err != nil {
 			return err
 		}
@@ -1778,7 +1781,54 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 const (
 	armAcknowledged         = " acknowledged"
 	armPreconditionAttempts = 6
+	armNIC                  = " NIC"
 )
+
+func (k HTTPSInstall) armedNIC(ctx context.Context, work *site.Work, window installWindow, within time.Duration) error {
+	flow, connection := k.as(), conn(work)
+	if _, recorded, err := journalEntry(work, flow.arm+armNIC); err != nil || recorded {
+		return err
+	}
+	read := ctx
+	if within > 0 {
+		var cancel context.CancelFunc
+		read, cancel = context.WithTimeout(ctx, within)
+		defer cancel()
+	}
+	options, err := connection.BMC.BootOptions(read, connection.System)
+	if err != nil {
+		return nil
+	}
+	digest := httpsboot.SecretSHA256(window.BootSecret)
+	armed := func(uri string) bool {
+		secret, windowURL := bootURISecret(uri, k.BootURL)
+		return windowURL && httpsboot.SecretMatches(secret, digest)
+	}
+	for _, mac := range redfish.URIBootMACs(options, armed) {
+		if mac == "" {
+			continue
+		}
+		bound, err := httpsboot.CanonicalMAC(mac[0:2] + ":" + mac[2:4] + ":" + mac[4:6] + ":" + mac[6:8] + ":" + mac[8:10] + ":" + mac[10:12])
+		if err != nil {
+			return nil
+		}
+		return work.Step(ctx, site.Step{Name: flow.arm + armNIC, Payload: bound, Send: func(context.Context) error { return nil }})
+	}
+	return nil
+}
+
+func (k HTTPSInstall) otherNIC(work *site.Work, plan installPlan) string {
+	entry, recorded, err := journalEntry(work, k.as().arm+armNIC)
+	if err != nil || !recorded {
+		return ""
+	}
+	var bound string
+	if json.Unmarshal(entry.Payload, &bound) != nil || bound == "" || bound == plan.bootMAC || plan.bootMAC == "" {
+		return ""
+	}
+	return "the firmware's HTTP boot option was bound to NIC " + bound + ", not the boot interface " + plan.bootMAC +
+		", so the network on that NIC must reach the boot endpoint, or the boot interface must be the NIC the BMC binds HTTP boot to"
+}
 
 func (k HTTPSInstall) armStep(work *site.Work, plan installPlan, window installWindow, send func(context.Context) error) site.Step {
 	connection, digest := conn(work), httpsboot.SecretSHA256(window.BootSecret)
@@ -1952,6 +2002,11 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 		if err != nil {
 			return err
 		}
+		if read && !status.Served.Loader && k.now().Before(window.Request.FetchExpires) {
+			if err := k.armedNIC(ctx, work, window, max(k.poll(), time.Second)); err != nil {
+				return err
+			}
+		}
 		if read {
 			if _, err := k.servedLoader(status); err != nil {
 				return err
@@ -1967,7 +2022,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 				if status.Served.Config {
 					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
 				}
-				return &site.Cause{Message: "the fetch window ended with no installer running: " + k.nothingFetched(ctx, work, status), Err: errNothingFetched}
+				return &site.Cause{Message: "the fetch window ended with no installer running: " + k.nothingFetched(ctx, work, plan, status), Err: errNothingFetched}
 			}
 		}
 		if read && powerErr == nil {
@@ -1996,13 +2051,21 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 var errNothingFetched = errors.New("the fetch window ended before the installer fetched its config")
 
 // nothingFetched says what is known of a boot that fetched no config: how
-// far the endpoint served it and whether firmware took the BMC's one-time
-// override. The endpoint records requests, not TLS handshakes, so a refused
-// handshake and no connection at all read the same.
-func (k HTTPSInstall) nothingFetched(ctx context.Context, work *site.Work, status httpsboot.WindowStatus) string {
+// far the endpoint served it, whether firmware took the BMC's one-time
+// override, and the NIC the firmware bound the boot to when it is not the
+// boot interface. The endpoint records requests, not TLS handshakes, so a
+// refused handshake and no connection at all read the same.
+func (k HTTPSInstall) nothingFetched(ctx context.Context, work *site.Work, plan installPlan, status httpsboot.WindowStatus) string {
 	if status.Served.Loader {
 		return joinNotes("firmware fetched the loader over HTTPS, and nothing fetched the installer's config", k.otherLoader(status))
 	}
+	if nic := k.otherNIC(work, plan); nic != "" {
+		return k.loaderUnfetched(ctx, work, status) + "; " + nic
+	}
+	return k.loaderUnfetched(ctx, work, status)
+}
+
+func (k HTTPSInstall) loaderUnfetched(ctx context.Context, work *site.Work, status httpsboot.WindowStatus) string {
 	connection := conn(work)
 	settings, err := connection.BMC.BootSettings(ctx, connection.System)
 	switch {
