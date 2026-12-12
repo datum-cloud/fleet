@@ -417,6 +417,8 @@ func inspect(plan ops.CommissioningInspection, hw redfish.Hardware) []string {
 		}
 	}
 	switch {
+	case hw.DisksUnread != nil && len(hw.Disks) == 0 && plan.Disks.Count > 0:
+		out = append(out, fmt.Sprintf("the BMC's Chassis drives could not be read (%s), want %d disks of at least %s", unreadReason(hw.DisksUnread), plan.Disks.Count, plan.Disks.MinCapacity))
 	case !hw.DisksReported && len(hw.Disks) == 0 && plan.Disks.Count > 0:
 		out = append(out, fmt.Sprintf("the BMC reports no disk inventory, want %d disks of at least %s", plan.Disks.Count, plan.Disks.MinCapacity))
 	case disks < plan.Disks.Count:
@@ -426,6 +428,13 @@ func inspect(plan ops.CommissioningInspection, hw redfish.Hardware) []string {
 		out = append(out, fmt.Sprintf("%d network interfaces, want %d", len(hw.Interfaces), plan.Interfaces.Count))
 	}
 	return out
+}
+
+func unreadReason(err error) string {
+	if status := (redfish.Status{}); errors.As(err, &status) {
+		return "HTTP " + strconv.Itoa(status.Code)
+	}
+	return "no valid response"
 }
 
 func inspected(hw redfish.Hardware) *ops.InspectedHardware {

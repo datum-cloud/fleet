@@ -30,7 +30,8 @@ var ErrTooManyMembers = errors.New("redfish: collection reaches the commissionin
 // health. It is read with GETs only. DisksReported is false when neither
 // Storage nor SimpleStorage lists a drive and no Chassis of the System lists
 // a Drives collection, or when those Chassis cannot be read: the disk count
-// is then unknown, not zero.
+// is then unknown, not zero. DisksUnread is why the Chassis could not be
+// read, with DisksReported false.
 type Hardware struct {
 	SerialNumber string
 	UUID         string
@@ -43,6 +44,7 @@ type Hardware struct {
 	MemoryMiB     int64
 	Disks         []Disk
 	DisksReported bool
+	DisksUnread   error
 	Interfaces    []NetworkInterface
 }
 
@@ -223,11 +225,9 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 	// Storage is the current schema, so SimpleStorage is read only when
 	// Storage yields no disk: some BMCs link a Storage collection that lists
 	// none of the drives SimpleStorage reports. The Chassis Drives are read
-	// last, only when the System links Storage and neither yields a disk:
-	// some BMCs list drives there alone. A failed Chassis read leaves the
-	// disks unknown instead of failing callers that only need identity,
-	// health or interfaces; only HTTP 401, a pin or identity failure, or the
-	// caller's deadline fails the read.
+	// last, only when the System links Storage and neither yields a disk.
+	// A failed Chassis read leaves the disks unknown; only HTTP 401, a pin
+	// or identity failure, or the caller's deadline fails the read.
 	if len(hw.Disks) == 0 {
 		if err := each(doc.SimpleStorage.ID, func(p string) error {
 			var controller struct {
@@ -285,7 +285,9 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 		if err != nil && (ctx.Err() != nil || fatalRead(err)) {
 			return Hardware{}, err
 		}
-		if err == nil {
+		if err != nil {
+			hw.DisksReported, hw.DisksUnread = false, err
+		} else {
 			hw.DisksReported = hw.DisksReported || listed
 			for _, d := range found {
 				check("Disk "+d.Name, d.Status)
