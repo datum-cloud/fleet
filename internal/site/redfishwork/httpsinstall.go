@@ -261,6 +261,9 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 		if _, requested, _ := journalEntry(work, stepInstallWindow); requested {
 			_, armed, _ := journalEntry(work, stepInstallArm)
 			cause = k.undo(ctx, work, plan, record, armed, false, cause)
+			if armed {
+				cause = k.returnOrder(ctx, work, plan, record, cause)
+			}
 		}
 		return appendCause(ctx, cause, k.serverChanges(work, unsentWrites{}))
 	}
@@ -610,18 +613,20 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		// process's window was found, undoes: it closes the window and
 		// clears a boot override that is still this install's. It never
 		// changes power.
+		orderReturn := false
 		if _, requested, _ := journalEntry(work, stepInstallWindow); !windowRefused && (requested || adopted) {
 			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
 			_, armed, _ := journalEntry(work, stepInstallArm)
 			var refusal *custody.Refusal
 			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), adopted, err)
-			if armed && !adopted {
-				err = k.returnOrder(undo, work, plan, record, err)
-			}
+			orderReturn = armed && !adopted
 		}
 		if errors.Is(err, errNothingFetched) {
 			err = k.returnPower(ctx, work, plan, err)
+		}
+		if orderReturn {
+			err = k.returnOrder(ctx, work, plan, record, err)
 		}
 		// A failure after the worker changed the server says what it did.
 		err = appendCause(ctx, err, k.serverChanges(work, unsent))
@@ -2050,55 +2055,76 @@ func (k HTTPSInstall) returnOrder(ctx context.Context, work *site.Work, plan ins
 	if flow.orderReturn == "" || len(record.BootOrder) == 0 {
 		return cause
 	}
-	settings, err := connection.BMC.BootSettings(ctx, connection.System)
-	if err != nil || !redfish.Cleared(settings) {
+	const restored = "the boot order was restored to the one read before the install, with the entries added since moved after it"
+	const mayLead = "may still put the HTTP boot entry first"
+	if work.Journaled(flow.orderReturn) {
+		return appendCause(ctx, cause, restored)
+	}
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	settings, err := connection.BMC.BootSettings(bounded, connection.System)
+	if err != nil {
+		return appendCause(ctx, cause, "the boot settings could not be read again, so the boot order "+mayLead)
+	}
+	if slices.Equal(settings.BootOrder, record.BootOrder) {
 		return cause
 	}
-	order, kept := recordedOrder(record.BootOrder, settings.BootOrder)
+	order, added := recordedOrder(record.BootOrder, settings.BootOrder)
 	switch {
-	case slices.Equal(order, settings.BootOrder):
-		return cause
-	case !kept:
-		return appendCause(ctx, cause, "the boot order no longer holds every entry it held before the install, so it was left as it is")
+	case !redfish.Cleared(settings):
+		return appendCause(ctx, cause, "the boot override was not shown cleared, so the boot order was left as it is and "+mayLead)
+	case !added:
+		return appendCause(ctx, cause, "the boot order differs from the one read before the install by more than added entries, so it was left as it is")
 	case superseded(work):
 		return appendCause(ctx, cause, "a newer operation holds the Device, so the boot order was left as it is")
+	case !work.Journaled(flow.close):
+		return appendCause(ctx, cause, "the install window was not shown closed, so the boot order was left as it is and "+mayLead)
 	}
-	status, found, err := k.endpoint().Window(ctx, plan.key)
+	status, found, err := k.endpoint().Window(bounded, plan.key)
 	switch {
-	case err != nil || !found:
-		return appendCause(ctx, cause, "the install window could not be read again to show nothing fetched the installer's config, so the boot order was left as it is")
+	case err != nil || !found || !ownWindow(work, status) || (!status.Closed && status.FetchOpen):
+		return appendCause(ctx, cause, "the install window could not be read again as this install's and closed, so the boot order was left as it is and "+mayLead)
 	case status.Served.Config || status.Installer.State != "":
 		return appendCause(ctx, cause, "the installer's config was fetched or the installer reported, so the boot order was left as the installer may have set it")
 	}
-	err = work.Step(ctx, site.Step{Name: flow.orderReturn, Payload: order, Idempotent: true,
+	digest := orderDigest(order)
+	err = work.Step(bounded, site.Step{Name: flow.orderReturn, Payload: digest, Idempotent: true,
 		Send: func(ctx context.Context) error {
 			return connection.BMC.RestoreBootOrder(ctx, connection.System, order, func(b redfish.BootSettings) bool {
 				return redfish.Cleared(b) && slices.Equal(b.BootOrder, settings.BootOrder)
 			})
 		},
-		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
+		Observe: func(ctx context.Context, payload json.RawMessage) (bool, error) {
+			var want string
+			if err := json.Unmarshal(payload, &want); err != nil {
+				return false, err
+			}
 			now, err := connection.BMC.BootSettings(ctx, connection.System)
-			return err == nil && slices.Equal(now.BootOrder, order), err
+			return err == nil && orderDigest(now.BootOrder) == want, err
 		}})
 	if err != nil {
-		return appendCause(ctx, cause, "the boot order could not be shown restored to the one read before the install; firmware may still try an entry the HTTP boot added first")
+		return appendCause(ctx, cause, "the boot order could not be shown restored to the one read before the install, so it "+mayLead)
 	}
-	return appendCause(ctx, cause, "the boot order was restored to the one read before the install, with the entries added since moved after it")
+	return appendCause(ctx, cause, restored)
 }
 
 func recordedOrder(recorded, current []string) ([]string, bool) {
-	for _, entry := range recorded {
-		if !slices.Contains(current, entry) {
-			return nil, false
-		}
+	kept := slices.DeleteFunc(slices.Clone(current), func(entry string) bool { return !slices.Contains(recorded, entry) })
+	if !slices.Equal(kept, recorded) {
+		return nil, false
 	}
 	order := slices.Clone(recorded)
 	for _, entry := range current {
-		if !slices.Contains(order, entry) {
+		if !slices.Contains(recorded, entry) {
 			order = append(order, entry)
 		}
 	}
 	return order, true
+}
+
+func orderDigest(order []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(order, "\x00")))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // superseded reports whether a newer operation holds the Device. A fence
