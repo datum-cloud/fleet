@@ -62,7 +62,8 @@ type InventorySystem struct {
 	ResetTypesUnread error
 	// Drives are the System's Storage drives or, when its Storage links
 	// none, the drives its Chassis list. StorageReported is false when the
-	// System links no Storage collection.
+	// System links no Storage collection, or when its Storage lists no drive
+	// and no Chassis lists a Drives collection.
 	Drives          []Drive
 	StorageReported bool
 }
@@ -188,13 +189,14 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 			if err != nil {
 				return Inventory{}, err
 			}
-			if doc.Storage.ID != "" && len(drives) == 0 {
-				if drives, err = chassisDrives(api, p, doc.Links.Chassis, root.Chassis.ID); err != nil {
+			reported := doc.Storage.ID != ""
+			if reported && len(drives) == 0 {
+				if drives, reported, err = chassisDrives(api, p, doc.Links.Chassis, root.Chassis.ID); err != nil {
 					return Inventory{}, err
 				}
 			}
 			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
-				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics, Drives: drives, StorageReported: doc.Storage.ID != ""}
+				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics, Drives: drives, StorageReported: reported}
 			if system.ResetTypes, system.ResetTypesAdvertised, system.ResetTypesUnread, err = systemResetTypes(api, p, doc.Actions); err != nil {
 				return Inventory{}, err
 			}
@@ -446,27 +448,28 @@ func readDrive(api *gofish.APIClient, path, id string) (found Drive, absent bool
 // under the service root, so it cannot collide with a Storage drive's ID. A
 // drive two Chassis list is read once, and an absent bay is skipped. As with
 // Storage, any read past the bounds fails rather than being dropped.
-func chassisDrives(api *gofish.APIClient, system string, linked []link, collection string) ([]Drive, error) {
+func chassisDrives(api *gofish.APIClient, system string, linked []link, collection string) (out []Drive, listed bool, err error) {
 	chassis, err := systemChassis(api, system, linked, collection)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	out := []Drive{}
+	out = []Drive{}
 	seen := map[string]bool{}
 	for _, c := range chassis {
 		var doc struct{ Drives link }
 		if err := getJSON(api, c, &doc); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if doc.Drives.ID == "" {
 			continue
 		}
+		listed = true
 		if p, err := cleanPath(doc.Drives.ID); err != nil || !strings.HasPrefix(p, c+"/") {
-			return nil, errors.New("redfish: Drives outside its Chassis")
+			return nil, false, errors.New("redfish: Drives outside its Chassis")
 		}
 		paths, err := exactMembers(api, doc.Drives.ID, MaxInventoryDrives)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, p := range paths {
 			if seen[p] {
@@ -475,18 +478,18 @@ func chassisDrives(api *gofish.APIClient, system string, linked []link, collecti
 			seen[p] = true
 			found, absent, err := readDrive(api, p, strings.TrimPrefix(p, "/redfish/v1/"))
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if absent {
 				continue
 			}
 			if len(out) == MaxInventoryDrives {
-				return nil, errors.New("redfish: the System reports more drives than Fleet reads")
+				return nil, false, errors.New("redfish: the System reports more drives than Fleet reads")
 			}
 			out = append(out, found)
 		}
 	}
-	return out, nil
+	return out, listed, nil
 }
 
 // systemChassis returns the Chassis paths a System links or, when it links
