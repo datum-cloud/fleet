@@ -751,7 +751,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 			return
 		}
 		if !prepared {
-			if opening, secrets, prepared = i.prepare(w, request, key, digest, now); !prepared {
+			if opening, secrets, prepared = i.prepare(w, request, key, digest, now, r.Header.Get(BootSecretHeader) == ShortBootSecret); !prepared {
 				return
 			}
 		}
@@ -812,7 +812,7 @@ func refuseOtherOpen(w http.ResponseWriter, refusal, message string) {
 
 // prepare makes the window a new open writes, and its plaintext. It refuses
 // what this process cannot open, answers the refusal and returns false.
-func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key string, digest [sha256.Size]byte, now time.Time) (Window, WindowSecrets, bool) {
+func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key string, digest [sha256.Size]byte, now time.Time, shortBoot bool) (Window, WindowSecrets, bool) {
 	kind, wanted, trust := request.kind(), request.InstallerDigest, request.Config.TrustPEM
 	if kind == WindowKindBurnIn {
 		if wanted, trust = request.ImageDigest, request.BurnIn.TrustPEM; i.options.BurnIn == nil {
@@ -849,7 +849,11 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		http.Error(w, "no capability", http.StatusInternalServerError)
 		return Window{}, WindowSecrets{}, false
 	}
-	boot, err := NewSecret()
+	newBoot := NewSecret
+	if shortBoot {
+		newBoot = NewBootSecret
+	}
+	boot, err := newBoot()
 	if err != nil {
 		http.Error(w, "no boot secret", http.StatusInternalServerError)
 		return Window{}, WindowSecrets{}, false

@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -30,12 +31,15 @@ import (
 // pinned to: the source of the first GET of the window's loader URL, which
 // carries the window's boot secret.
 const (
-	// BootSecretPrefix is followed by <boot secret>/ipxe.efi. It is the
-	// loader URL the worker arms a BMC with for one window, and the only
-	// route that pins a window to a source.
+	// BootSecretPrefix is followed by <boot secret>/ipxe.efi, for a boot
+	// secret in NewSecret's form. It and ShortBootPrefix carry the loader
+	// URL the worker arms a BMC with for one window, and are the only
+	// routes that pin a window to a source.
 	BootSecretPrefix = "/boot/v1/b/"
 	// BootSecretLoader is the file under BootSecretPrefix<boot secret>/.
 	BootSecretLoader = "ipxe.efi"
+	ShortBootPrefix  = "/b/"
+	ShortBootSuffix  = ".efi"
 	// NextPrefix is followed by a MAC in iPXE's hexhyp form. The loader
 	// chains to it after the marker; the endpoint answers with NextScript
 	// for a MAC in an open window already pinned to the request's source,
@@ -161,6 +165,7 @@ const TargetDiskPrefix = "serial:"
 
 var (
 	hex64       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	base32x26   = regexp.MustCompile(`^[a-z2-7]{26}$`)
 	storeBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$`)
 	storeObject = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	hex16       = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -439,7 +444,7 @@ func WindowKey(operationKey string) string {
 func ValidWindowKey(key string) bool { return hex16.MatchString(key) }
 
 // NewSecret returns 32 random bytes, lowercase hex encoded: a capability, a
-// report token or a boot secret.
+// report token or the boot secret of a worker that takes no short one.
 func NewSecret() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -450,6 +455,25 @@ func NewSecret() (string, error) {
 
 // ValidSecret reports whether value has NewSecret's form.
 func ValidSecret(value string) bool { return hex64.MatchString(value) }
+
+const MaxWindowURLLength = 64
+
+const (
+	BootSecretHeader = "Fleet-Boot-Secret"
+	ShortBootSecret  = "short"
+)
+
+func NewBootSecret() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:])), nil
+}
+
+func validShortBootSecret(value string) bool { return base32x26.MatchString(value) }
+
+func ValidBootSecret(value string) bool { return validShortBootSecret(value) || ValidSecret(value) }
 
 // SecretSHA256 is the lowercase hex SHA-256 of a secret, as the endpoint
 // keeps it.
@@ -585,11 +609,21 @@ func ParseNextPath(path string) (string, bool) {
 
 // BootSecretPath is the loader route of a window's boot secret.
 func BootSecretPath(secret string) string {
+	if validShortBootSecret(secret) {
+		return ShortBootPrefix + secret + ShortBootSuffix
+	}
 	return BootSecretPrefix + secret + "/" + BootSecretLoader
 }
 
 // ParseBootSecretPath returns the boot secret of a window loader route.
 func ParseBootSecretPath(path string) (string, bool) {
+	if rest, ok := strings.CutPrefix(path, ShortBootPrefix); ok {
+		secret, found := strings.CutSuffix(rest, ShortBootSuffix)
+		if !found || !validShortBootSecret(secret) {
+			return "", false
+		}
+		return secret, true
+	}
 	rest, ok := strings.CutPrefix(path, BootSecretPrefix)
 	if !ok {
 		return "", false
@@ -603,7 +637,7 @@ func ParseBootSecretPath(path string) (string, bool) {
 
 // RedactedBootSecretPath is BootSecretPath with the secret left out, for
 // journals and evidence.
-const RedactedBootSecretPath = BootSecretPrefix + redactedToken + "/" + BootSecretLoader
+const RedactedBootSecretPath = ShortBootPrefix + redactedToken + ShortBootSuffix
 
 // WindowPath is the route of one window file.
 func WindowPath(capability, file string) string {
@@ -904,7 +938,7 @@ func DecodeOpenedWindow(r io.Reader) (OpenedWindow, error) {
 	if err := decodeStrict(r, MaxWindowStatusBytes, &opened); err != nil {
 		return OpenedWindow{}, err
 	}
-	if !ValidSecret(opened.BootSecret) || !SecretMatches(opened.BootSecret, opened.BootSecretSHA256) {
+	if !ValidBootSecret(opened.BootSecret) || !SecretMatches(opened.BootSecret, opened.BootSecretSHA256) {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered the open without the window's boot secret")
 	}
 	return opened, nil

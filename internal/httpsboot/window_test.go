@@ -233,7 +233,7 @@ func (f *installFixture) open(request OpenRequest) response {
 func (f *installFixture) secret(request OpenRequest) string {
 	f.t.Helper()
 	secret := f.secrets[WindowKey(request.Operation)]
-	if !ValidSecret(secret) {
+	if !ValidBootSecret(secret) {
 		f.t.Fatalf("the fixture holds no boot secret for %s", request.Operation)
 	}
 	return secret
