@@ -366,7 +366,7 @@ func allowedValue(attribute redfish.BiosAttribute, value json.RawMessage) string
 		return "null"
 	}
 	if !attribute.Allows(value) {
-		return "a value outside the registry"
+		return "a value the registry does not list in that form"
 	}
 	text := valueText(value)
 	switch {

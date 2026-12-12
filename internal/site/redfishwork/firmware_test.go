@@ -499,7 +499,7 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 			"the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the BMC offers no ForceOff to stop the server as soon as the power-on self test that applies it is done. Nothing was sent"},
 		"another change pending": {func(_ *installRun, f *fakeFirmware) { f.otherPending = true }, custody.ReasonTargetUnsupported, another(otherChange)},
 		"a write of another value pending": {func(_ *installRun, f *fakeFirmware) { f.pending[fwAttribute] = json.RawMessage(`"NWSK006Other"`) }, custody.ReasonTargetUnsupported,
-			another(`NWSK006 currently "NWSK006Disabled", pending a value outside the registry`)},
+			another(`NWSK006 currently "NWSK006Disabled", pending a value the registry does not list in that form`)},
 		"its own write pending beside another": {func(_ *installRun, f *fakeFirmware) {
 			f.pending[fwAttribute], f.otherPending = json.RawMessage(fwEnabled), true
 		}, custody.ReasonTargetUnsupported, another(otherChange)},
@@ -597,8 +597,25 @@ func TestOtherPendingNamesTheChanges(t *testing.T) {
 		Pending:    map[string]json.RawMessage{"BootCode": raw(`987654`), "Flag": raw(`"Hunter2Flag"`), "Mode": raw(`"S3cretOutOfRange"`), "Speed": raw(`4321`)},
 	}
 	if got, want := message(outside, typed(map[string]string{"BootCode": "Integer", "Flag": "Boolean", "Mode": "Enumeration", "Speed": "Enumeration"}, "Auto"), "", nil), prefix+
-		`BootCode; Flag currently false, pending a value outside the registry; Mode currently a value outside the registry, pending a value outside the registry; Speed currently "Auto", pending a value outside the registry`+suffix; got != want {
+		`BootCode; Flag currently false, pending a value the registry does not list in that form; Mode currently a value the registry does not list in that form, pending a value the registry does not list in that form; Speed currently "Auto", pending a value the registry does not list in that form`+suffix; got != want {
 		t.Fatalf("message %q\nwant    %q", got, want)
+	}
+
+	forms := &redfish.BiosRegistry{Attributes: []redfish.BiosAttribute{
+		{Name: "Flag", Type: "Boolean"},
+		{Name: "Mode", Type: "Enumeration", Values: []redfish.BiosValue{{Name: "Mode0", DisplayName: "Auto"}, {Name: "1", DisplayName: "Manual"}}},
+	}}
+	for _, test := range []struct{ attribute, current, pending, want string }{
+		{"Mode", `"Auto"`, `"Manual"`, `Mode currently "Auto", pending "Manual"`},
+		{"Mode", `"Mode0"`, `"1"`, `Mode currently "Mode0", pending "1"`},
+		{"Mode", `"Auto"`, `"auto"`, `Mode currently "Auto", pending a value the registry does not list in that form`},
+		{"Mode", `"Auto"`, `1`, `Mode currently "Auto", pending a value the registry does not list in that form`},
+		{"Flag", `false`, `"true"`, `Flag currently false, pending a value the registry does not list in that form`},
+	} {
+		bios := redfish.Bios{Attributes: map[string]json.RawMessage{test.attribute: raw(test.current)}, Pending: map[string]json.RawMessage{test.attribute: raw(test.pending)}}
+		if got, want := message(bios, forms, "", nil), prefix+test.want+suffix; got != want {
+			t.Fatalf("message %q\nwant    %q", got, want)
+		}
 	}
 }
 
