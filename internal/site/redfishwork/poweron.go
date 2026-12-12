@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	powerOnBusy = 2 * time.Minute
-	resetOn     = "On"
+	powerOnBusy  = 2 * time.Minute
+	resetOn      = "On"
+	answeredBusy = " answered busy"
 )
 
 type powerOnCheck int
@@ -40,13 +41,16 @@ func notResent(err error) error {
 func sendPowerOn(ctx context.Context, work *site.Work, now func() time.Time, poll time.Duration, check func(context.Context) (powerOnCheck, error)) (began bool, err error) {
 	connection := conn(work)
 	until := now().Add(powerOnBusy)
-	refused := connection.Reset(ctx, resetOn)
+	send := func() error {
+		if superseded(work) {
+			return &site.Cause{Message: "it was not sent: a newer operation holds the Device"}
+		}
+		return connection.Reset(ctx, resetOn)
+	}
+	refused := send()
 	for bmcBusy(refused) {
 		if err := sleep(ctx, poll); err != nil {
 			return false, err
-		}
-		if superseded(work) {
-			return false, notResent(&site.Cause{Message: "a newer operation holds the Device", Err: refused})
 		}
 		next, err := check(ctx)
 		switch {
@@ -57,7 +61,7 @@ func sendPowerOn(ctx context.Context, work *site.Work, now func() time.Time, pol
 		case !now().Before(until):
 			return false, &site.Cause{Message: "the BMC kept answering it with HTTP 503", Err: refused}
 		case next == powerOnResend:
-			refused = connection.Reset(ctx, resetOn)
+			refused = send()
 		}
 	}
 	return false, refused

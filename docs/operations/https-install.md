@@ -593,11 +593,18 @@ each poll, every 5 seconds, for up to 2 minutes. Repeating `On` is safe: a
 server that is already on stays on. Before each repeat the worker checks:
 
 - that no newer operation holds the Device;
-- the power state, when the BMC can show it. A server that reads on is not
-  sent another power on;
+- the power state and the boot override, when the BMC can show them. A server
+  that reads on is not sent another power on. One that reads off is sent it
+  only while it still holds this install's one-time override, or, for the
+  disk power on, no override. Otherwise the install fails, so the power on
+  never boots what someone else armed;
 - the window, as before the first one. If the endpoint served this window's
   loader, the boot began, whatever the BMC answered, and nothing more is
   sent.
+
+After a 503, only a server that reads on or a delivery from this window shows
+that the boot began. An override that is gone does not: the BMC may have
+dropped it and left the server off.
 
 The power on that applies a firmware setting is repeated only while a read
 shows the server off, with no override and the boot settings the plan read.

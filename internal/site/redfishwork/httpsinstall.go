@@ -1869,7 +1869,8 @@ type installPowerPayload struct {
 // to powerOnBusy, each time only after the fence and the window are checked
 // again. After a lost response it is observed, never sent again:
 // power reported On, or for the installer a consumed override or a delivery
-// from the window, shows the boot began. An empty or Unknown power state
+// from the window, shows the boot began. Once the BMC answered HTTP 503, a
+// consumed override shows nothing: the BMC may have dropped it. An empty or Unknown power state
 // proves nothing.
 func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings, installerBootstrap string) error {
 	connection := conn(work)
@@ -1888,20 +1889,37 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		return power.State == "On" || (name == k.as().powerOn && power.OverrideEnabled != "Once")
 	}
 	unverified := name == k.as().powerOn && k.armUnverified(work)
-	resend := func(ctx context.Context) (powerOnCheck, error) {
-		power, err := connection.Observe(ctx)
-		if errors.Is(err, redfish.ErrIdentity) {
-			return powerOnWait, err
-		}
-		if err == nil && began(power) {
-			return powerOnBegan, nil
-		}
+	fetched := func(ctx context.Context) (bool, error) {
 		status, _, err := k.readWindowFrom(ctx, k.endpoint(), work, plan, window)
-		if err != nil {
-			return powerOnWait, err
+		return err == nil && name == k.as().powerOn && bootFetched(status), err
+	}
+	busy := false
+	resend := func(ctx context.Context) (powerOnCheck, error) {
+		if !busy {
+			if err := work.Step(ctx, site.Step{Name: name + answeredBusy, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
+				return powerOnWait, err
+			}
+			busy = true
 		}
-		if name == k.as().powerOn && bootFetched(status) {
+		settings, readErr := connection.BMC.BootSettings(ctx, connection.System)
+		if errors.Is(readErr, redfish.ErrIdentity) {
+			return powerOnWait, readErr
+		}
+		if readErr == nil && settings.PowerState == "On" {
 			return powerOnBegan, nil
+		}
+		if delivered, err := fetched(ctx); err != nil {
+			return powerOnWait, err
+		} else if delivered {
+			return powerOnBegan, nil
+		}
+		switch {
+		case readErr != nil && !redfish.Unrenderable(readErr), readErr == nil && settings.PowerState != "Off":
+			return powerOnWait, nil
+		case readErr == nil && name == k.as().powerOn && (settings.OverrideEnabled != "Once" || !ownedByInstall(settings, k.BootURL, k.armedSecretSHA256(ctx, work, plan))):
+			return powerOnWait, &site.Cause{Message: "the BMC no longer shows this " + k.as().noun + "'s boot override"}
+		case readErr == nil && name != k.as().powerOn && !redfish.Cleared(settings):
+			return powerOnWait, &site.Cause{Message: "a boot override was armed"}
 		}
 		if err := k.confirmWindow(ctx, work, plan, window, name); err != nil {
 			return powerOnWait, err
@@ -1919,8 +1937,15 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 				switch {
 				case errors.Is(err, redfish.ErrIdentity):
 					return err
-				case err == nil && began(power):
+				case err == nil && (power.State == "On" || (!busy && began(power))):
 					return nil
+				}
+				if busy {
+					if delivered, err := fetched(ctx); err != nil || delivered {
+						return err
+					}
+				}
+				switch {
 				case !k.now().Before(end):
 					if unverified && redfish.Unrenderable(err) {
 						return nil
@@ -1945,7 +1970,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			}
 			status, found, err := k.endpoint().Window(ctx, plan.key)
 			if err == nil && found && window.holds(status) {
-				if name == k.as().powerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
+				if name == k.as().powerOn && ((power.OverrideEnabled != "Once" && !work.Journaled(name+answeredBusy)) || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
 					return true, nil
 				}
 			}
