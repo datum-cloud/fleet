@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	defaultLoadTimeout = 10 * time.Second
-	loadTimeoutGrowth  = 12
+	defaultLoadTimeout    = 10 * time.Second
+	defaultMaxLoadTimeout = 2 * time.Minute
 )
 
 var (
@@ -27,10 +27,10 @@ var (
 )
 
 type loads struct {
-	kind   string
-	source toolscache.ListerWatcherWithContext
-	first  time.Duration
-	log    logr.Logger
+	kind           string
+	source         toolscache.ListerWatcherWithContext
+	first, longest time.Duration
+	log            logr.Logger
 
 	mu     sync.Mutex
 	slow   int
@@ -38,9 +38,9 @@ type loads struct {
 	since  time.Time
 }
 
-func boundedInformer(first time.Duration, log logr.Logger) func(toolscache.ListerWatcher, runtime.Object, time.Duration, toolscache.Indexers) toolscache.SharedIndexInformer {
+func boundedInformer(first, longest time.Duration, log logr.Logger) func(toolscache.ListerWatcher, runtime.Object, time.Duration, toolscache.Indexers) toolscache.SharedIndexInformer {
 	return func(source toolscache.ListerWatcher, object runtime.Object, resync time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
-		l := &loads{kind: fmt.Sprintf("%T", object), source: toolscache.ToListerWatcherWithContext(source), first: first, log: log}
+		l := &loads{kind: fmt.Sprintf("%T", object), source: toolscache.ToListerWatcherWithContext(source), first: first, longest: longest, log: log}
 		return toolscache.NewSharedIndexInformer(&toolscache.ListWatch{ListWithContextFunc: l.list, WatchFuncWithContext: l.watch}, object, resync, indexers)
 	}
 }
@@ -51,7 +51,7 @@ func (l *loads) begin() time.Duration {
 	if l.since.IsZero() {
 		l.since = time.Now()
 	}
-	return min(l.first<<min(l.slow, 10), loadTimeoutGrowth*l.first)
+	return min(l.first<<min(l.slow, 10), l.longest)
 }
 
 func (l *loads) failure(err error, limit time.Duration) {

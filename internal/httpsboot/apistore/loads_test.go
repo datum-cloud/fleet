@@ -1,17 +1,25 @@
 package apistore
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr/funcr"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 )
 
 type stubAPI struct {
@@ -110,13 +118,13 @@ next:
 	return found
 }
 
-func stubStore(t *testing.T, limit time.Duration, answer func(a *stubAPI) func(kind, request string, n int, w http.ResponseWriter, r *http.Request)) (*Store, *stubAPI, *logLines) {
+func stubStore(t *testing.T, limit, longest time.Duration, answer func(a *stubAPI) func(kind, request string, n int, w http.ResponseWriter, r *http.Request)) (*Store, *stubAPI, *logLines) {
 	t.Helper()
 	api := &stubAPI{asked: map[string]int{}, finished: make(chan struct{})}
 	api.answer = answer(api)
 	server := httptest.NewServer(api)
 	lines := &logLines{}
-	store, err := New(&rest.Config{Host: server.URL}, Options{Namespace: "boot-windows", LoadTimeout: limit, Log: funcr.NewJSON(lines.add, funcr.Options{})})
+	store, err := New(&rest.Config{Host: server.URL}, Options{Namespace: "boot-windows", LoadTimeout: limit, MaxLoadTimeout: longest, Log: funcr.NewJSON(lines.add, funcr.Options{})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +151,7 @@ func wantBoth(t *testing.T, store *Store) {
 
 func TestALoadTheAPIServerNeverFinishesIsMadeAgain(t *testing.T) {
 	const limit = 300 * time.Millisecond
-	store, api, lines := stubStore(t, limit, func(a *stubAPI) func(string, string, int, http.ResponseWriter, *http.Request) {
+	store, api, lines := stubStore(t, limit, limit*3/2, func(a *stubAPI) func(string, string, int, http.ResponseWriter, *http.Request) {
 		return func(kind, request string, n int, w http.ResponseWriter, r *http.Request) {
 			switch {
 			case request == "load" && kind == "BootWindow":
@@ -174,7 +182,7 @@ func TestALoadTheAPIServerNeverFinishesIsMadeAgain(t *testing.T) {
 	eventually(t, "the store to load its state", store.Synced)
 	wantBoth(t, store)
 	failed := lines.with("BootWindow", "did not send every object in time", "asked for again")
-	if len(failed) < 2 || failed[0]["attempt"] != 1.0 || failed[0]["limit"] != "300ms" || failed[1]["attempt"] != 2.0 || failed[1]["limit"] != "600ms" {
+	if len(failed) < 2 || failed[0]["attempt"] != 1.0 || failed[0]["limit"] != "300ms" || failed[1]["attempt"] != 2.0 || failed[1]["limit"] != "450ms" {
 		t.Fatalf("the log of the slow loads: %v", failed)
 	}
 	if done := lines.with("BootWindow", "after failed attempts"); len(done) != 1 || done[0]["failedAttempts"] != float64(len(failed)) {
@@ -183,7 +191,7 @@ func TestALoadTheAPIServerNeverFinishesIsMadeAgain(t *testing.T) {
 }
 
 func TestALoadThatFailsSaysWhy(t *testing.T) {
-	store, _, lines := stubStore(t, time.Minute, func(a *stubAPI) func(string, string, int, http.ResponseWriter, *http.Request) {
+	store, _, lines := stubStore(t, time.Minute, time.Minute, func(a *stubAPI) func(string, string, int, http.ResponseWriter, *http.Request) {
 		return func(kind, request string, n int, w http.ResponseWriter, r *http.Request) {
 			switch {
 			case request == "load" && kind == "BootWindow":
@@ -208,7 +216,7 @@ func TestALoadThatFailsSaysWhy(t *testing.T) {
 
 func TestAWatchThatLoadedIsNotCutAtTheLoadLimit(t *testing.T) {
 	const limit = 200 * time.Millisecond
-	store, api, lines := stubStore(t, limit, func(a *stubAPI) func(string, string, int, http.ResponseWriter, *http.Request) {
+	store, api, lines := stubStore(t, limit, limit*3/2, func(a *stubAPI) func(string, string, int, http.ResponseWriter, *http.Request) {
 		return func(kind, request string, n int, w http.ResponseWriter, r *http.Request) { a.load(kind, w, r) }
 	})
 	eventually(t, "the store to load its state", store.Synced)
@@ -216,5 +224,37 @@ func TestAWatchThatLoadedIsNotCutAtTheLoadLimit(t *testing.T) {
 	time.Sleep(3 * limit)
 	if n := api.count("BootWindow load"); n != 1 || len(lines.with("asked for again")) != 0 {
 		t.Fatalf("the windows were loaded %d times: %v", n, lines.with("asked for again"))
+	}
+}
+
+func TestTheLoadLimitGrowsToItsCapAndStartsAgain(t *testing.T) {
+	lines := &logLines{}
+	var hung atomic.Bool
+	source := &toolscache.ListWatch{ListWithContextFunc: func(ctx context.Context, _ metav1.ListOptions) (runtime.Object, error) {
+		if hung.Load() {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return &corev1.SecretList{}, nil
+	}}
+	l := &loads{kind: "Secret", source: source, first: 10 * time.Millisecond, longest: 30 * time.Millisecond, log: funcr.NewJSON(lines.add, funcr.Options{})}
+	load := func(slow bool, times int) {
+		t.Helper()
+		hung.Store(slow)
+		for range times {
+			if _, err := l.list(t.Context(), metav1.ListOptions{}); (err != nil) != slow || (slow && !errors.Is(err, errLoadSlow)) {
+				t.Fatalf("a load that hangs %t ended with %v", slow, err)
+			}
+		}
+	}
+	load(true, 4)
+	load(false, 1)
+	load(true, 2)
+	var limits []any
+	for _, line := range lines.with("asked for again") {
+		limits = append(limits, line["limit"])
+	}
+	if want := []any{"10ms", "20ms", "30ms", "30ms", "10ms", "20ms"}; !slices.Equal(limits, want) {
+		t.Fatalf("the limits were %v, want %v", limits, want)
 	}
 }

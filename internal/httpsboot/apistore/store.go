@@ -128,8 +128,9 @@ type Options struct {
 	// Timeout bounds each request the store makes of the API server, the
 	// watches apart; zero is 3 seconds. A request that takes longer fails,
 	// and the store answers that it could not answer.
-	Timeout     time.Duration
-	LoadTimeout time.Duration
+	Timeout        time.Duration
+	LoadTimeout    time.Duration
+	MaxLoadTimeout time.Duration
 	// Grace is how long an open may take from writing its window to
 	// recording that the window's Secret is written; zero is 30 seconds. A
 	// window older than that which records no written Secret is removed.
@@ -234,6 +235,9 @@ func New(config *rest.Config, options Options) (*Store, error) {
 	if options.LoadTimeout == 0 {
 		options.LoadTimeout = defaultLoadTimeout
 	}
+	if options.MaxLoadTimeout == 0 {
+		options.MaxLoadTimeout = defaultMaxLoadTimeout
+	}
 	if options.Grace == 0 {
 		options.Grace = defaultGrace
 	}
@@ -261,7 +265,7 @@ func New(config *rest.Config, options Options) (*Store, error) {
 		return nil, err
 	}
 	informers, err := cache.New(config, cache.Options{Scheme: scheme, Mapper: mapper, DefaultNamespaces: map[string]cache.Config{options.Namespace: {}},
-		NewInformer: boundedInformer(options.LoadTimeout, options.Log)})
+		NewInformer: boundedInformer(options.LoadTimeout, options.MaxLoadTimeout, options.Log)})
 	if err != nil {
 		return nil, err
 	}

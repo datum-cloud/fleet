@@ -163,6 +163,8 @@ spec:
             # take before the endpoint answers 503.
             - name: FLEET_BOOT_API_TIMEOUT
               value: 3s
+            - name: FLEET_BOOT_LOAD_TIMEOUT
+              value: 2m0s
             # -shutdown-delay and -shutdown-timeout: how long a stopping
             # replica keeps serving, and how long the requests in flight
             # then get. terminationGracePeriodSeconds covers both.
