@@ -576,7 +576,7 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.untrusted()
 	}
 	l.diagBMC.ServeHTTP(w, r)
-	if reset.ResetType != "On" {
+	if reset.ResetType != "On" || l.power() != "On" {
 		return
 	}
 	if l.powerLag > 0 {
