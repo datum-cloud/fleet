@@ -260,7 +260,7 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 		cause := error(&site.Cause{Message: "the operation's deadline passed while the install was stopped; it was not continued and its outcome is unknown"})
 		if _, requested, _ := journalEntry(work, stepInstallWindow); requested {
 			_, armed, _ := journalEntry(work, stepInstallArm)
-			cause = k.undo(ctx, work, plan, record, armed, false, cause)
+			cause = k.undo(ctx, work, plan, record, armed, false, cause, nil)
 			if armed {
 				cause = k.returnOrder(ctx, work, plan, record, cause)
 			}
@@ -286,7 +286,7 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 	case found && !ownWindow(work, status):
 		return &site.Cause{Message: "the boot endpoint holds another operation's window under this operation's key; nothing was sent"}
 	case found:
-		return k.undo(ctx, work, plan, installRecord{}, true, true, &site.Cause{Message: adoptedWindow})
+		return k.undo(ctx, work, plan, installRecord{}, true, true, &site.Cause{Message: adoptedWindow}, nil)
 	}
 	return began(ctx, work, installFlow.noun)
 }
@@ -619,7 +619,9 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 			defer cancel()
 			_, armed, _ := journalEntry(work, stepInstallArm)
 			var refusal *custody.Refusal
-			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), adopted, err)
+			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), adopted, err, func(restore site.Step, failed error) (string, error) {
+				return k.clearWithBMCRestart(ctx, work, restore, failed)
+			})
 			orderReturn = armed && !adopted
 		}
 		if errors.Is(err, errNothingFetched) {
@@ -2434,24 +2436,44 @@ func (k HTTPSInstall) adoptedCloseStep(work *site.Work, plan installPlan) site.S
 
 // undo closes the window and, when clearBoot is set because the arm may have
 // applied, sends the restore again unless it is done, which clears a boot
-// override that is still this install's. adopted says the window is one an
+// override that is still this install's. restart, when set, is what may
+// clear it when the BMC cannot show its boot settings, after the window is
+// closed. adopted says the window is one an
 // earlier site process opened. It never changes power and never writes over
 // settings someone else changed; Run returns the power of a server the
 // install powered on and nothing fetched from, after undo. It returns cause,
 // saying so when the override or the window could not be shown cleared and
 // closed.
-func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot, adopted bool, cause error) error {
+func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPlan, record installRecord, clearBoot, adopted bool, cause error, restart func(site.Step, error) (string, error)) error {
 	var unproven []string
+	var restored error
+	var restore site.Step
 	if clearBoot {
-		if err := work.Step(ctx, k.restoreStep(work, record.Style, k.armedSecretSHA256(ctx, work, plan))); err != nil && !errors.Is(err, redfish.ErrBootChanged) {
-			unproven = append(unproven, "the boot override could not be shown cleared and may still be armed")
-		}
+		restore = k.restoreStep(work, record.Style, k.armedSecretSHA256(ctx, work, plan))
+		restored = work.Step(ctx, restore)
 	}
 	closing := k.ownedCloseStep(work, plan)
 	if adopted {
 		closing = k.adoptedCloseStep(work, plan)
 	}
-	if work.Step(ctx, closing) == nil {
+	closed := work.Step(ctx, closing) == nil
+	if restored != nil && restart != nil {
+		var note string
+		if note, restored = restart(restore, restored); note != "" {
+			unproven = append(unproven, note)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+	}
+	if restored != nil && !errors.Is(restored, redfish.ErrBootChanged) {
+		armed := "the boot override could not be shown cleared and may still be armed"
+		if redfish.Unrenderable(restored) && k.armUnverified(work) {
+			armed += ", because the BMC could not show its boot settings (restart the BMC if it still cannot, then clear the override before the server is powered on)"
+		}
+		unproven = append(unproven, armed)
+	}
+	if closed {
 		_ = work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key())
 		if !adopted && work.Journaled(k.as().enrollRoot) {
 			_ = k.removeRoot(ctx, work)

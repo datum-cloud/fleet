@@ -523,6 +523,34 @@ which clears the override only if the settings are still the ones it set. A URI 
 case or an explicit default port still counts as its own. If the override or
 the window cannot be shown cleared and closed, the `Failed` message says so.
 
+**When the BMC cannot show its boot settings.** Some BMCs answer every read
+of the System with a 5xx after the arm until the BMC restarts. The undo
+cannot clear the override then: the PATCH needs the ETag of a read that still
+shows this install's own settings, so it never writes over anyone else's. If
+the arm was [acknowledged but never shown](#an-arm-the-bmc-cannot-show), the
+undo closes the window, tries the restore for 20 more seconds and then
+restarts the BMC once with `Manager.Reset` `GracefulRestart`, journaled as
+`install-restart-bmc`. It then tries the same guarded restore for up to 10
+minutes. A BMC restart does not change the server's power.
+
+The worker restarts the BMC only when all of these hold:
+
+- the BMC itself answers the read with a 5xx; a BMC that cannot be reached is
+  left alone;
+- the service has exactly one Manager, of type `BMC`, that lists this System
+  and no other in `ManagerForServers`, and offers `GracefulRestart`. A
+  manager shared by several servers is never restarted;
+- no newer operation holds the Device, and the operation's deadline leaves
+  time for the whole recovery. A stopped or resumed worker, or one past its
+  deadline, does not start it.
+
+After the restore the worker reads the BIOS settings. The `Failed` message
+says that the BMC was restarted and names any BIOS setting still pending,
+because the next power on would apply it. The worker never clears a pending
+setting: it may be someone else's. If the override still cannot be cleared,
+the message says to restart the BMC and clear it before the server is powered
+on. Burn-in and the HTTPS boot diagnostic never restart a BMC.
+
 **The undo changes power in one case only.** When the fetch window ends with
 nothing having fetched the installer's config, and the worker powered the
 server on, it powers it off again, as it was before the install:
