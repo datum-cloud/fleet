@@ -366,7 +366,8 @@ func ownedOverride(b redfish.BootSettings) bool {
 
 // httpsBootEffects arms the boot, shuts the server down gracefully, powers
 // it on once and waits for the delivery. Every effect is journaled before it
-// is sent and is never sent twice: a step found journaled but not done is
+// is sent and is never sent twice, except a power on the BMC answered with
+// HTTP 503: a step found journaled but not done is
 // observed, and one that cannot be shown done is unknown.
 func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, record diagRecord) (httpsboot.Correlation, bool, error) {
 	boot, connection := k.HTTPSBoot, conn(work)
@@ -419,7 +420,23 @@ func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, re
 	}
 	if err := work.Step(ctx, site.Step{Name: "diag-power-on", Payload: powerOnPayload{SentAt: sentAt},
 		Send: func(ctx context.Context) error {
-			if err := connection.Reset(ctx, "On"); err != nil {
+			poll, _, _, _ := k.durations()
+			if begun, err := sendPowerOn(ctx, work, k.now, poll, func(ctx context.Context) (powerOnCheck, error) {
+				settings, err := connection.BMC.BootSettings(ctx, connection.System)
+				switch {
+				case errors.Is(err, redfish.ErrIdentity):
+					return powerOnWait, err
+				case err != nil:
+					return powerOnWait, nil
+				case settings.PowerState == "On":
+					return powerOnBegan, nil
+				case settings.PowerState != "Off":
+					return powerOnWait, nil
+				case !armed(settings):
+					return powerOnWait, &site.Cause{Message: "the BMC no longer shows the diagnostic's boot override"}
+				}
+				return powerOnResend, nil
+			}); err != nil || begun {
 				return err
 			}
 			power, err := connection.Observe(ctx)
