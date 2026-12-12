@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -90,18 +92,61 @@ var networkBootReasons = []Reason{{Name: ReasonBootInterfaceUnknown, RaisedBy: R
 // a kind with none is refused for good.
 func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInterface string, network *ops.BootNetworkInput) *Refusal {
 	found := false
+	var named []string
 	for _, iface := range admission.Device.Spec.Interfaces {
-		if iface.Name == bootInterface && iface.MACAddress != "" {
+		if iface.MACAddress == "" {
+			continue
+		}
+		named = append(named, quoteBounded(iface.Name))
+		if iface.Name == bootInterface {
 			found = true
 		}
 	}
 	if !found {
-		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", bootInterface)
+		if len(named) == 0 {
+			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface with a MAC address, so spec.bootInterface %s names none", quoteBounded(bootInterface))
+		}
+		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %s with a MAC address: spec.bootInterface names one of the Device's spec.interfaces, which with a MAC address are %s", quoteBounded(bootInterface), interfaceList(named))
 	}
 	if network == nil {
 		return nil
 	}
 	return checkAddressClaim(ctx, admission, kind, *network)
+}
+
+const (
+	maxListedInterfaces     = 8
+	maxListedInterfaceBytes = 620
+)
+
+func interfaceList(named []string) string {
+	var listed []string
+	size := 0
+	for _, name := range named {
+		if len(listed) == maxListedInterfaces || size+len(name) > maxListedInterfaceBytes {
+			break
+		}
+		listed = append(listed, name)
+		size += len(name) + len(", ")
+	}
+	if len(listed) == 0 {
+		return fmt.Sprintf("%d interfaces", len(named))
+	}
+	out := strings.Join(listed, ", ")
+	if rest := len(named) - len(listed); rest > 0 {
+		out += fmt.Sprintf(" and %d more", rest)
+	}
+	return out
+}
+
+const maxQuotedName = 72
+
+func quoteBounded(name string) string {
+	quoted := strconv.QuoteToASCII(name)
+	if len(quoted) > maxQuotedName {
+		return quoted[:maxQuotedName] + "..."
+	}
+	return quoted
 }
 
 // checkAddressClaim requires an operation's recorded address to still be

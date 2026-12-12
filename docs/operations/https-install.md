@@ -9,6 +9,10 @@ the server, the disk, the image and UEFI boot.
 
 The admission rules, the window API, `config.json` and the first-boot report
 are frozen in the [HTTPS install contract](../development/https-install-contract.md).
+Its [request](../development/https-install-contract.md#the-request) is a
+minimal staff installation, with the three fields admission most often
+refuses: `spec.httpsInstall` set, an `os` download with no `@sha256:` digest,
+and a `bootInterface` that is not one of the Device's interface names.
 Neither the site nor the boot endpoint is configured with a server's or a
 site's address: see [The boot endpoint](#the-boot-endpoint).
 This guide covers the site side: what the worker does, what the site needs,
