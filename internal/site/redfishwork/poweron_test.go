@@ -1,7 +1,10 @@
 package redfishwork
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -225,6 +228,226 @@ func TestHTTPSBootDiagnosticPowerOnAnsweredBusy(t *testing.T) {
 		}
 		result, _ := r.run(t)
 		if _, resets := r.bmc.counts(); result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"GracefulShutdown", "On"}) {
+			t.Fatalf("%+v after resets %v", result, resets)
+		}
+	})
+}
+
+type systemEdit struct {
+	next http.Handler
+	edit atomic.Pointer[func(doc map[string]any)]
+	read atomic.Pointer[func()]
+}
+
+func (e *systemEdit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	edit, read := e.edit.Load(), e.read.Load()
+	if r.Method != http.MethodGet || strings.TrimSuffix(r.URL.Path, "/") != systemPath || (edit == nil && read == nil) {
+		e.next.ServeHTTP(w, r)
+		return
+	}
+	if read != nil {
+		(*read)()
+	}
+	if edit == nil {
+		e.next.ServeHTTP(w, r)
+		return
+	}
+	recorder := httptest.NewRecorder()
+	e.next.ServeHTTP(recorder, r)
+	var doc map[string]any
+	json.Unmarshal(recorder.Body.Bytes(), &doc)
+	(*edit)(doc)
+	json.NewEncoder(w).Encode(doc)
+}
+
+func editSystem(d *diagBMC) *systemEdit {
+	e := &systemEdit{next: d.lab.server.Config.Handler}
+	d.lab.server.Config.Handler = e
+	return e
+}
+
+func (d *diagBMC) afterFirst(kind string, change func()) {
+	before := d.onReset
+	var once atomic.Bool
+	d.onReset = func(sent string) {
+		if before != nil {
+			before(sent)
+		}
+		if sent == kind && once.CompareAndSwap(false, true) {
+			change()
+		}
+	}
+}
+
+func TestHTTPSInstallDoesNotPowerOnSomeoneElsesOverride(t *testing.T) {
+	for name, test := range map[string]struct {
+		statuses             []int
+		enabled, target, uri string
+		message              string
+		resets               []string
+	}{
+		"another target":           {[]int{503}, "Once", "Pxe", `""`, "the BMC no longer shows this install's boot override", []string{"On"}},
+		"another URL":              {[]int{503}, "Once", "UefiHttp", `"https://192.0.2.99/other.efi"`, "the BMC no longer shows this install's boot override", []string{"On"}},
+		"consumed, URL kept":       {[]int{503}, "Disabled", "UefiHttp", "", "the BMC no longer shows this install's boot override", []string{"On"}},
+		"dropped override":         {[]int{503}, "Disabled", "None", `""`, "the BMC no longer shows this install's boot override", []string{"On"}},
+		"before the disk power on": {[]int{0, 503}, "Once", "Pxe", `""`, "a boot override was armed", []string{"On", "On"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = stepClock(time.Second)
+			r.bmc.answerPowerOns(test.statuses...)
+			busy, sent := r.bmc.onReset, 0
+			r.bmc.onReset = func(kind string) {
+				busy(kind)
+				if sent++; sent == len(test.statuses) {
+					r.bmc.diagBMC.mu.Lock()
+					var uri json.RawMessage
+					if test.uri != "" {
+						uri = json.RawMessage(test.uri)
+					}
+					r.bmc.set(test.enabled, test.target, uri)
+					r.bmc.diagBMC.mu.Unlock()
+				}
+			}
+			result, _ := r.run(t)
+			if _, resets := r.bootRequests(); result.Phase != ops.PhaseFailed || !slices.Equal(resets, test.resets) {
+				t.Fatalf("%+v after resets %v", result, resets)
+			}
+			if !strings.Contains(result.Message, "it was not sent again: "+test.message) {
+				t.Fatalf("message %q", result.Message)
+			}
+			if sent := len(test.statuses); sent == 1 && r.done(stepInstallPowerOn) {
+				t.Fatal("a power on the BMC refused is journaled done")
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallTakesNoDroppedOverrideForABootAfterABusyAnswer(t *testing.T) {
+	r := newInstallRun(t)
+	heal := r.unrenderedAfterArm()
+	r.worker.Now = stepClock(time.Second)
+	r.bmc.installer = nil
+	r.bmc.answerPowerOns(503)
+	busy, sent, off := r.bmc.onReset, 0, "Off"
+	r.bmc.onReset = func(kind string) {
+		busy(kind)
+		if sent++; sent == 2 {
+			r.bmc.diagBMC.mu.Lock()
+			r.bmc.set("Disabled", "None", nil)
+			r.bmc.powerState = &off
+			r.bmc.diagBMC.mu.Unlock()
+			r.bmc.powerOff()
+			heal()
+		}
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || r.done(stepInstallPowerOn) || !strings.Contains(result.Message, "the power on was sent and was not observed") {
+		t.Fatalf("journaled done %v: %+v", r.done(stepInstallPowerOn), result)
+	}
+}
+
+func TestHTTPSInstallTakesADeliveryForABootAfterABusyAnswer(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.Now = stepClock(time.Second)
+	r.bmc.answerPowerOns(503)
+	edit := editSystem(r.bmc.diagBMC)
+	off := func(doc map[string]any) { doc["PowerState"] = "Off" }
+	r.bmc.afterFirst("On", func() { edit.edit.Store(&off) })
+	r.bmc.installer = func(l *installLab) {
+		for !r.done(stepInstallPowerOn) {
+			time.Sleep(time.Millisecond)
+		}
+		edit.edit.Store(nil)
+		installs(l)
+	}
+	if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+}
+
+func TestHTTPSInstallResumedAfterABusyAnswerTakesNoDroppedOverrideForABoot(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.installer = nil
+	r.bmc.answerPowerOns(busyFor(1000)...)
+	ctx, cancel := context.WithCancel(t.Context())
+	r.bmc.read503(r, cancel)
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	r.bmc.diagBMC.mu.Lock()
+	r.bmc.set("Disabled", "None", nil)
+	r.bmc.diagBMC.mu.Unlock()
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || r.done(stepInstallPowerOn) || !strings.Contains(result.Message, "the power on was sent and was not observed") {
+		t.Fatalf("journaled done %v: %+v", r.done(stepInstallPowerOn), result)
+	}
+}
+
+func (l *installLab) read503(r *installRun, stop func()) {
+	edit := editSystem(l.diagBMC)
+	read := func() {
+		if r.done(stepInstallPowerOn + answeredBusy) {
+			stop()
+		}
+	}
+	edit.read.Store(&read)
+}
+
+func TestPowerOnChecksTheFenceRightBeforeItIsSentAgain(t *testing.T) {
+	r := newInstallRun(t)
+	r.runner.Poll = time.Hour
+	r.bmc.answerPowerOns(busyFor(3)...)
+	edit := editSystem(r.bmc.diagBMC)
+	read := func() {
+		if err := r.runner.Store.Raise(device, r.work.Fence+1); err != nil {
+			t.Error(err)
+		}
+	}
+	r.bmc.afterFirst("On", func() { edit.read.Store(&read) })
+	result, _ := r.runWith(t.Context())
+	if _, resets := r.bootRequests(); result.Phase == ops.PhaseSucceeded || !slices.Equal(resets, []string{"On"}) {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+}
+
+func TestPowerOnIsNotSentAgainToAnotherSystem(t *testing.T) {
+	other := func(doc map[string]any) { doc["UUID"] = "00000000-0000-4000-8000-00000000ffff" }
+	t.Run("install", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.bmc.answerPowerOns(busyFor(1000)...)
+		r.worker.Now = stepClock(time.Second)
+		edit := editSystem(r.bmc.diagBMC)
+		r.bmc.afterFirst("On", func() { edit.edit.Store(&other) })
+		result, _ := r.run(t)
+		if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On"}) || !strings.Contains(result.Message, "it was not sent again: the server could not be checked") {
+			t.Fatalf("%+v after resets %v", result, resets)
+		}
+	})
+	t.Run("firmware", func(t *testing.T) {
+		r, _ := newFirmwareRun(t)
+		r.bmc.answerPowerOns(busyFor(1000)...)
+		r.worker.Now = stepClock(time.Second)
+		edit := editSystem(r.bmc.diagBMC)
+		r.bmc.afterFirst("On", func() { edit.edit.Store(&other) })
+		result, _ := r.run(t)
+		if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On"}) || !strings.Contains(result.Message, "it was not sent again: the server could not be checked") {
+			t.Fatalf("%+v after resets %v", result, resets)
+		}
+	})
+	t.Run("diagnostic", func(t *testing.T) {
+		r := newDiagRun(t)
+		r.bmc.answerPowerOns(busyFor(1000)...)
+		edit := editSystem(r.bmc)
+		var once atomic.Bool
+		first := func(doc map[string]any) {
+			if once.CompareAndSwap(false, true) {
+				other(doc)
+			}
+		}
+		r.bmc.afterFirst("On", func() { edit.edit.Store(&first) })
+		result, _ := r.run(t)
+		if _, resets := r.bmc.counts(); !slices.Equal(resets, []string{"GracefulShutdown", "On"}) || result.Phase != ops.PhaseFailed {
 			t.Fatalf("%+v after resets %v", result, resets)
 		}
 	})
