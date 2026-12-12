@@ -75,6 +75,11 @@ manage a rollout state machine. Dynamic delivery has not been verified live.
 Platform Telemetry owns downstream distribution; Fleet generates no per-Device
 workloads or federation rules.
 
+The [network port telemetry enhancement](docs/enhancements/network-port-telemetry/README.md)
+proposes recording only physical ports in inventory and collecting traffic
+counters for every interface a network Device reports, separate from BMC
+telemetry. It is not implemented.
+
 Control-plane [resource metadata](docs/enhancements/hardware-telemetry/resource-metadata.md)
 is a separate feed: Fleet defines
 `ResourceMetricsPolicy` objects for resource-metrics to evaluate against inventory
