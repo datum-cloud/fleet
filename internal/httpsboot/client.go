@@ -134,6 +134,9 @@ func (c *EvidenceClient) sendRefusable(ctx context.Context, method, path string,
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	if method == http.MethodPut {
+		request.Header.Set(BootSecretHeader, ShortBootSecret)
+	}
 	response, err := c.client.Do(request)
 	if err != nil {
 		// The error can name the origin; it never carries the token.

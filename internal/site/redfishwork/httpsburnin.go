@@ -353,7 +353,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 		run.windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
-	if err := core.ready(ctx, work, &run.unsent.root); err != nil {
+	if err := core.ready(ctx, work, window, &run.unsent.root); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {

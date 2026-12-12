@@ -152,7 +152,7 @@ func openAcrossImages(t *testing.T, s *site) {
 		t.Fatalf("the refused open left a window: %v %v", found, err)
 	}
 	landed, err := worker.OpenWindow(ctx, secondKey, secondRequest)
-	if err != nil || !httpsboot.ValidSecret(landed.BootSecret) {
+	if err != nil || !httpsboot.ValidBootSecret(landed.BootSecret) {
 		t.Fatalf("the open sent again: %v", err)
 	}
 	if object := s.window(t, namespace, secondKey); object.Spec.ImageDigest != s.installerDigest {

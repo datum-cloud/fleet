@@ -922,12 +922,12 @@ What protects an install, now that no address is configured:
 - **The window.** Install routes answer only while a staff installation's
   window is open: one per Device, at most `-max-windows` live, a 20 minute
   fetch window, and no two live windows share a MAC.
-- **The boot secret.** The endpoint mints 256 random bits for each window
+- **The boot secret.** The endpoint mints 128 random bits for each window
   and returns them to the worker, which arms the BMC with the window's own
   loader URL:
 
   ```text
-  https://<boot address>/boot/v1/b/<boot secret>/ipxe.efi
+  https://<boot address>/b/<boot secret>.efi
   ```
 
   Fetching that URL is the only request that pins a window to a source
@@ -1614,15 +1614,16 @@ files it names:
 - the replicas of the old build serve their windows as before while they
   run.
 
-So the order in which the endpoint and the site workers roll does not
-decide whether an install in flight survives:
+So, apart from the upgrade to short loader URLs, the order in which the
+endpoint and the site workers roll does not decide whether an install in
+flight survives:
 
 | During a rollout | What happens |
 | --- | --- |
 | A window opened before the rollout, its server not yet booted | Any replica serves it, old or new |
 | A worker on the old build opens a window and reaches a new replica | The replica holds the old build's files and opens the window |
 | A worker on the new build opens a window and reaches an old replica | The old replica does not hold the new files and answers 503 with `Fleet-Refusal`. The worker sends the open again until a new replica takes it, for 45 seconds |
-| A worker on the new build opened its window at a new replica, and firmware's fetch of the loader reaches an old replica | The old replica serves its own loader, built for the same boot root and boot address, and the window records its digest. The boot goes on. See [the loader a window is served](#the-loader-a-window-is-served) |
+| A worker on the new build opened its window at a new replica, and firmware's fetch of the loader reaches an old replica | An old replica from before [short loader URLs](../development/https-install-contract.md#the-boot-secret) answers 404, and the install fails at the end of its fetch window. For that one upgrade, roll every endpoint replica first and the sites after. A later old replica serves its own loader, built for the same boot root and boot address, and the window records its digest. The boot goes on. See [the loader a window is served](#the-loader-a-window-is-served) |
 | The same window, and its loader, script or installer reaches the old replica for the script, the kernel, the initrd or the config | The old replica answers 503 and closes the connection. Each asks again on a new connection for 3 minutes 5 seconds of pauses, which a new replica answers |
 | A worker on the new build while no new replica is ready for 45 seconds | The operation is refused before anything is sent to the server, with `the boot endpoint serves another installer than this site's build expects` or the loader's or burn-in image's form of it. Create it again once the endpoint has rolled |
 | A worker on the new build while every replica runs a build from before boot images carried generations | The endpoint has no route to ask which loaders it holds and answers 404. The worker asks again for 45 seconds and then refuses the operation before anything is sent to the server, with `the boot endpoint runs an older build than this site's and cannot say which loaders it holds`. Create it again once the endpoint has rolled |
