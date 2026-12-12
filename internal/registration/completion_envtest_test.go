@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,9 +117,9 @@ func TestDeviceUUIDCompletionSchema(t *testing.T) {
 			device.Status.Conditions = append(device.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionTrue, ObservedGeneration: device.Generation, LastTransitionTime: stamp, Reason: "Synthetic"})
 		}
 	}
-	probe := func(name string, alter func(*inventory.Device)) *inventory.Device {
+	probeSerial := func(name, serial string, alter func(*inventory.Device)) *inventory.Device {
 		t.Helper()
-		device := api.device(name, InventoryNamespace, "serial-"+name, "")
+		device := api.device(name, InventoryNamespace, serial, "")
 		device.Spec.BMC = &inventory.BMC{Endpoint: endpoint}
 		if err := api.admin.Update(ctx, device); err != nil {
 			t.Fatal(err)
@@ -131,6 +133,16 @@ func TestDeviceUUIDCompletionSchema(t *testing.T) {
 		}
 		return device
 	}
+	probe := func(name string, alter func(*inventory.Device)) *inventory.Device {
+		t.Helper()
+		return probeSerial(name, "serial-"+name, alter)
+	}
+	refused := func(label string, err error) {
+		t.Helper()
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "identity is immutable") {
+			t.Errorf("%s: %v", label, err)
+		}
+	}
 	patch := func(device *inventory.Device, body string, options ...client.PatchOption) error {
 		return api.admin.Patch(ctx, device.DeepCopyObject().(*inventory.Device), client.RawPatch(types.MergePatchType, []byte(body)), options...)
 	}
@@ -143,20 +155,20 @@ func TestDeviceUUIDCompletionSchema(t *testing.T) {
 	if err := api.admin.Update(ctx, unobserved); err != nil {
 		t.Fatal(err)
 	}
-	if err := patch(unobserved, addUUID(observed, "")); !apierrors.IsInvalid(err) {
-		t.Fatalf("completion without discovery evidence: %v", err)
-	}
+	refused("completion without discovery evidence", patch(unobserved, addUUID(observed, "")))
 	evidence(unobserved)
 	forged, err := json.Marshal(map[string]any{"spec": map[string]any{"identity": map[string]any{"systemUUID": observed}}, "status": unobserved.Status})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := patch(unobserved, string(forged)); !apierrors.IsInvalid(err) {
-		t.Fatalf("completion with evidence written through the main resource: %v", err)
-	}
+	refused("completion with evidence written through the main resource", patch(unobserved, string(forged)))
 
 	for name, alter := range map[string]func(*inventory.Device){
-		"mismatched": func(d *inventory.Device) { d.Status.Conditions[2].Status = metav1.ConditionFalse },
+		"unauthenticated":     func(d *inventory.Device) { d.Status.Conditions[0].Status = metav1.ConditionUnknown },
+		"undiscovered":        func(d *inventory.Device) { d.Status.Conditions[1].Status = metav1.ConditionUnknown },
+		"mismatched":          func(d *inventory.Device) { d.Status.Conditions[2].Status = metav1.ConditionFalse },
+		"shared-key":          func(d *inventory.Device) { d.Status.Conditions[3].Status = metav1.ConditionFalse },
+		"attempted-elsewhere": func(d *inventory.Device) { d.Status.Discovery.LastAttemptEndpoint = "https://192.0.2.31:443" },
 		"ambiguous": func(d *inventory.Device) {
 			d.Status.Discovery.Inventory.Systems = append(d.Status.Discovery.Inventory.Systems, inventory.ObservedSystem{ID: "other", UUID: observed, SerialNumber: d.Spec.Identity.Serial})
 		},
@@ -169,11 +181,26 @@ func TestDeviceUUIDCompletionSchema(t *testing.T) {
 		"zero": func(d *inventory.Device) {
 			d.Status.Discovery.Inventory.Systems[0].UUID = "00000000-0000-0000-0000-000000000000"
 		},
+		"ones": func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.Systems[0].UUID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+		},
 	} {
 		device := probe(name, alter)
 		value := device.Status.Discovery.Inventory.Systems[0].UUID
-		if err := patch(device, addUUID(value, "")); !apierrors.IsInvalid(err) {
-			t.Fatalf("%s evidence: %v", name, err)
+		refused(name+" evidence", patch(device, addUUID(value, "")))
+	}
+
+	for index, serial := range append([]string{" ", " Unknown "}, placeholderSerials...) {
+		device := probeSerial(fmt.Sprintf("placeholder-%d", index), serial, nil)
+		refused("placeholder serial "+serial, patch(device, addUUID(observed, "")))
+	}
+	leaving := probe("leaving", nil)
+	refused("completion while leaving Active", patch(leaving, addUUID(observed, `"lifecycle":"Decommissioning",`), client.DryRunAll))
+	for _, lifecycle := range []inventory.DeviceLifecycle{inventory.DeviceDecommissioning, inventory.DeviceRetired} {
+		api.setLifecycle(leaving, lifecycle)
+		refused("completion while "+string(lifecycle), patch(leaving, addUUID(observed, "")))
+		if lifecycle == inventory.DeviceDecommissioning {
+			refused("completion while returning to Active", patch(leaving, addUUID(observed, `"lifecycle":"Active",`), client.DryRunAll))
 		}
 	}
 
@@ -186,9 +213,7 @@ func TestDeviceUUIDCompletionSchema(t *testing.T) {
 		"serial removed":   `{"spec":{"identity":{"systemUUID":"` + observed + `","serial":null}}}`,
 		"manufacturer set": `{"spec":{"identity":{"systemUUID":"` + observed + `","manufacturer":"different"}}}`,
 	} {
-		if err := patch(device, body, client.DryRunAll); !apierrors.IsInvalid(err) {
-			t.Fatalf("completion with %s: %v", label, err)
-		}
+		refused("completion with "+label, patch(device, body, client.DryRunAll))
 	}
 	if err := patch(device, addUUID(observed, "")); err != nil {
 		t.Fatalf("completion from current discovery: %v", err)
@@ -201,8 +226,6 @@ func TestDeviceUUIDCompletionSchema(t *testing.T) {
 		t.Fatal("completion did not persist on the original Device")
 	}
 	for _, value := range []string{`null`, `"aaaa1000-0000-4000-8000-000000000002"`} {
-		if err := patch(&stored, `{"spec":{"identity":{"systemUUID":`+value+`}}}`); !apierrors.IsInvalid(err) {
-			t.Fatalf("completed UUID changed to %s: %v", value, err)
-		}
+		refused("completed UUID changed to "+value, patch(&stored, `{"spec":{"identity":{"systemUUID":`+value+`}}}`))
 	}
 }

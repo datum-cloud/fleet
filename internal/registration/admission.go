@@ -89,13 +89,15 @@ const PoolLabel = "fleet.datumapis.com/capacity-pool"
 
 var systemUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+var placeholderSerials = []string{"unknown", "none", "n/a", "default string", "to be filled by o.e.m."}
+
 func eligible(device *inventory.Device) bool {
 	if reference := device.Spec.ProviderHostRef; reference != nil && (strings.TrimSpace(reference.System) == "" || strings.TrimSpace(reference.Type) == "" || strings.TrimSpace(reference.ID) == "") {
 		return false
 	}
 	serial := strings.ToLower(strings.TrimSpace(device.Spec.Identity.Serial))
 	uuid := device.Spec.Identity.SystemUUID
-	return inventory.CapacityBackingError(device) == nil && serial != "" && !slices.Contains([]string{"unknown", "none", "n/a", "default string", "to be filled by o.e.m."}, serial) && systemUUIDPattern.MatchString(uuid) && uuid != "00000000-0000-0000-0000-000000000000" && uuid != "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	return inventory.CapacityBackingError(device) == nil && serial != "" && !slices.Contains(placeholderSerials, serial) && systemUUIDPattern.MatchString(uuid) && uuid != "00000000-0000-0000-0000-000000000000" && uuid != "ffffffff-ffff-ffff-ffff-ffffffffffff"
 }
 
 func projectName(actor authenticationv1.UserInfo) (string, error) {

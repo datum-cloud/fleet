@@ -754,7 +754,8 @@ and `-discoverer` roles. `config/milo` and `config/milo-synthetic` include it;
 Records carry no attribution fields: resource audit logs record who changed a
 record and `metadata.creationTimestamp` records when it was created. CEL requires
 a Device serial or system UUID, or the explicit `identity.unidentified` marker
-with a reason and neither, and keeps a Device's `claimRef` and identity immutable,
+with a reason and neither, and keeps a Device's `claimRef` and identity immutable, except for a one-time
+[system UUID completion](imported-device-uuid.md) from discovery evidence. It
 rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint of the
 form `https://IPv4:port`, the one BMC discovery contacts, with no credentials,
 path, query, or fragment. Device status has one writer, read-only

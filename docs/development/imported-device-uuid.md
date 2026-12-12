@@ -6,7 +6,8 @@ Device identity is immutable with one exception: a Device recorded with a serial
 
 An update that adds `spec.identity.systemUUID` is accepted only when all of these hold:
 
-- the stored Device has a serial and no UUID, and the update changes no other identity field and not `spec.bmc.endpoint`;
+- the Device is `Active` before and after the update;
+- the stored Device has no UUID and has a real serial, not blank or a placeholder such as `unknown`, `default string` or `to be filled by o.e.m.`, and the update changes no other identity field and not `spec.bmc.endpoint`;
 - the stored status, written only by [BMC discovery](../operations/bmc-discovery.md) through the status subresource, shows that the latest discovery attempt read inventory at the current endpoint;
 - that inventory holds exactly one System, its serial number equals the recorded serial, and its UUID is the one being added;
 - `Authenticated`, `Discovered`, `IdentityMatched` and `PublicKeyUnique` are all `True`;
@@ -28,6 +29,12 @@ kubectl -n default patch devices.fleet.datumapis.com example-device --type=json 
 ```
 
 An importer applies under its own field manager and must not force ownership. Read the Device back: the same UID with the reviewed UUID confirms completion. Never transfer the UUID or recreate a Device to bypass a refusal.
+
+**A wrong UUID cannot be corrected.** The schema refuses to clear or replace a recorded UUID. The risk is a system board swapped under the same serial and endpoint: until the next discovery pass, status still reports the old board's UUID and the schema accepts it. After a board swap, wait for a new discovery pass before completing. If a wrong UUID is recorded, delete the Device and create a new one with the correct identity against the same claim.
+
+## Upgrading from the CRD transition patch
+
+Earlier bundles shipped `config/components/device-uuid-completion/transition.json`. Remove the transition patch before taking this bundle. Its JSON6902 `test` expects the old identity rule at `x-kubernetes-validations/1/rule`, which this bundle no longer has, so a Kustomize or Flux build that still composes the patch fails.
 
 ## Optional stricter admission
 

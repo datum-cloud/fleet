@@ -212,6 +212,8 @@ spec:
             self.spec.identity.model == oldSelf.spec.identity.model &&
             has(self.spec.identity.manufacturer) == has(oldSelf.spec.identity.manufacturer) &&
             (!has(self.spec.identity.manufacturer) || self.spec.identity.manufacturer == oldSelf.spec.identity.manufacturer) &&
+            (!has(oldSelf.spec.lifecycle) || oldSelf.spec.lifecycle == 'Active') && (!has(self.spec.lifecycle) || self.spec.lifecycle == 'Active') &&
+            !(oldSelf.spec.identity.serial.trim().lowerAscii() in ['', 'unknown', 'none', 'n/a', 'default string', 'to be filled by o.e.m.']) &&
             !(self.spec.identity.systemUUID in ['00000000-0000-0000-0000-000000000000', 'ffffffff-ffff-ffff-ffff-ffffffffffff']) &&
             has(oldSelf.spec.bmc) && has(self.spec.bmc) && self.spec.bmc.endpoint == oldSelf.spec.bmc.endpoint &&
             has(oldSelf.status) && has(oldSelf.status.discovery) && has(oldSelf.status.discovery.inventory) &&
@@ -223,7 +225,7 @@ spec:
             has(oldSelf.status.discovery.inventory.systems[0].serialNumber) && oldSelf.status.discovery.inventory.systems[0].serialNumber == oldSelf.spec.identity.serial &&
             has(oldSelf.status.conditions) &&
             ['Authenticated', 'Discovered', 'IdentityMatched', 'PublicKeyUnique'].all(t, oldSelf.status.conditions.exists(c, c.type == t && c.status == 'True')))
-          message: identity is immutable; a hardware swap is a new Device. A missing systemUUID may be added once, only as the one System BMC discovery last read at this endpoint with this serial
+          message: identity is immutable; a hardware swap is a new Device. A missing systemUUID may be added once to an Active Device with a real serial, only as the one System BMC discovery last read at this endpoint with this serial
         properties:
           apiVersion:
             type: string
