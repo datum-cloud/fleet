@@ -88,7 +88,13 @@ func TestFindHTTPBootSettingRefuses(t *testing.T) {
 			current["NWSK006"] = json.RawMessage(`"NWSK006Value3"`)
 		}, ErrHTTPBootSettingOutOfRange},
 		"a number outside the registry": {func(_ *BiosRegistry, current map[string]json.RawMessage) { current["NWSK006"] = json.RawMessage(`3`) }, ErrHTTPBootSettingOutOfRange},
-		"not reported":                  {func(_ *BiosRegistry, current map[string]json.RawMessage) { delete(current, "NWSK006") }, ErrHTTPBootSettingUnread},
+		"a null value": {func(_ *BiosRegistry, current map[string]json.RawMessage) {
+			current["NWSK006"] = json.RawMessage(`null`)
+		}, ErrHTTPBootSettingUnread},
+		"a value outside the registry while hidden": {func(_ *BiosRegistry, current map[string]json.RawMessage) {
+			current["NWSK006"], current["NWSK000"] = json.RawMessage(`"NWSK006Value3"`), json.RawMessage(`"NWSK000Disabled"`)
+		}, ErrHTTPBootSettingLocked},
+		"not reported": {func(_ *BiosRegistry, current map[string]json.RawMessage) { delete(current, "NWSK006") }, ErrHTTPBootSettingUnread},
 	} {
 		t.Run(name, func(t *testing.T) {
 			registry, current := amiRegistry(t), amiCurrent()
@@ -441,6 +447,15 @@ func TestFindHTTPBootSettingAcrossValueForms(t *testing.T) {
 	current["NetworkStack"] = json.RawMessage(`"0"`)
 	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingLocked) {
 		t.Fatalf("a stack reported by value name reads %v", err)
+	}
+	current = supermicroCurrent()
+	current["IPv4HTTPSupport"] = json.RawMessage(`1`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingValues) {
+		t.Fatalf("a value name reported as a number reads %v", err)
+	}
+	current["IPv4HTTPSupport"] = json.RawMessage(`7`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingOutOfRange) {
+		t.Fatalf("a number outside the registry reads %v", err)
 	}
 }
 

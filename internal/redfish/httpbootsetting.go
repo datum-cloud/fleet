@@ -144,10 +144,16 @@ func FindHTTPBootSetting(registry BiosRegistry, current map[string]json.RawMessa
 	}
 	setting.Current = value
 	if attribute.Type == "Enumeration" && !namesValue(value, enabled[0]) && !namesValue(value, disabled[0]) {
-		if !resemblesValue(value, attribute.Values) {
-			return setting, ErrHTTPBootSettingOutOfRange
+		switch {
+		case strings.TrimSpace(string(value)) == "null":
+			return setting, ErrHTTPBootSettingUnread
+		case resemblesValue(value, attribute.Values):
+			return setting, ErrHTTPBootSettingValues
 		}
-		return setting, ErrHTTPBootSettingValues
+		if locked, known := dependencyLocks(registry, attribute.Name, current); locked || !known {
+			return setting, ErrHTTPBootSettingLocked
+		}
+		return setting, ErrHTTPBootSettingOutOfRange
 	}
 	if attribute.Type == "Enumeration" && reportsDisplayNames(value, enabled[0], disabled[0]) {
 		setting.Enabled, _ = json.Marshal(enabled[0].DisplayName)
@@ -254,7 +260,11 @@ func namesValue(current json.RawMessage, value BiosValue) bool {
 func resemblesValue(current json.RawMessage, values []BiosValue) bool {
 	var text string
 	if json.Unmarshal(current, &text) != nil {
-		return false
+		var number json.Number
+		if json.Unmarshal(current, &number) != nil {
+			return false
+		}
+		text = number.String()
 	}
 	for _, value := range values {
 		if strings.EqualFold(strings.TrimSpace(text), value.Name) || strings.EqualFold(strings.TrimSpace(text), value.DisplayName) {

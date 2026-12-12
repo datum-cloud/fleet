@@ -314,7 +314,7 @@ func settingRefusal(p firmwarePlan, current json.RawMessage, err error) string {
 		if text := valueText(current); text != "" {
 			value = strconv.Quote(text)
 		}
-		return p.setting() + " holds " + value + ", which is not among the values the BMC's BIOS attribute registry allows for it, so a write of it would be refused. Reset the BIOS settings to their defaults, which Fleet does not do, then try again"
+		return p.setting() + " holds " + value + ", which is not among the values the BMC's BIOS attribute registry allows for it, so the BMC may refuse a write of the setting. Reset the BIOS settings to their defaults, which Fleet does not do, then try again"
 	case errors.Is(err, redfish.ErrNoHTTPBootSetting):
 		return "the BMC's BIOS attribute registry describes no IPv4 HTTP boot setting. Turn UEFI HTTP boot over IPv4 on in the BIOS setup by hand"
 	case errors.Is(err, redfish.ErrHTTPBootSettingAmbiguous):
