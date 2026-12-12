@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
 	admissionregistration "k8s.io/api/admissionregistration/v1"
@@ -34,15 +35,17 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	controllerconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/bmcdiscovery"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/registration"
 )
@@ -184,7 +187,13 @@ func (p *plane) client(config *rest.Config) client.WithWatch {
 }
 
 func (p *plane) completer() *Completer {
-	return NewCompleter(p.client(p.actor(completerName)), 0)
+	return eager(p.client(p.actor(completerName)))
+}
+
+func eager(api client.Client) *Completer {
+	completer := NewCompleter(api)
+	completer.Settle = 0
+	return completer
 }
 
 func (p *plane) record(name string) *inventory.Device {
@@ -255,6 +264,11 @@ func reconcile(t *testing.T, c *Completer, device *inventory.Device) ctrl.Result
 	result, err := c.Reconcile(context.Background(), requestFor(device))
 	must(t, err)
 	return result
+}
+
+func reconcileDry(t *testing.T, p *plane, device *inventory.Device) ctrl.Result {
+	t.Helper()
+	return reconcile(t, eager(client.NewDryRunClient(p.client(p.actor(completerName)))), device)
 }
 
 func requestFor(device *inventory.Device) ctrl.Request {
@@ -488,15 +502,85 @@ func TestCompleterAPI(t *testing.T) {
 					t.Fatalf("%s: an hour later: wait %s, %v", name, wait, err)
 				}
 			}
-			for _, device := range devices[:HourlyLimit] {
-				must(t, p.admin.Delete(ctx, device))
+		}},
+		{"counts no forged completion", func(t *testing.T) {
+			forge := func(device *inventory.Device, body string) {
+				must(t, operator.Patch(ctx, device, client.RawPatch(types.MergePatchType, []byte(body)), client.FieldOwner(FieldManager)))
 			}
-			fresh := p.completer()
-			for range 2 {
-				fresh.completed[types.UID(fmt.Sprint(len(fresh.completed)))] = time.Now()
+			plant := func(device *inventory.Device, at time.Time) {
+				stamp := at.UTC().Format(time.RFC3339)
+				body := fmt.Sprintf(`{"metadata":{"annotations":{"planted":%q},"managedFields":[{"manager":%q,"operation":"Update","apiVersion":"fleet.datumapis.com/v1alpha1","time":%q,"fieldsType":"FieldsV1","fieldsV1":{"f:spec":{"f:identity":{"f:systemUUID":{}}}}}]}}`, stamp, FieldManager, stamp)
+				must(t, operator.Patch(ctx, device, client.RawPatch(types.MergePatchType, []byte(body)), client.FieldOwner("forger")))
+				for _, entry := range p.stored(device).ManagedFields {
+					if entry.Manager == FieldManager && entry.Time.UTC().Format(time.RFC3339) == stamp {
+						return
+					}
+				}
+				t.Fatal("the API server kept no planted entry")
 			}
-			if wait, err := fresh.untilSlot(ctx, time.Now()); err != nil || wait != 0 {
-				t.Fatalf("two of four slots used: wait %s, %v", wait, err)
+			const label = `{"metadata":{"labels":{"edited":"true"}}}`
+			var recorded []*inventory.Device
+			for index := range HourlyLimit {
+				device := p.device(fmt.Sprintf("forged-%d", index), index+1, time.Now())
+				must(t, p.patchUUID(p.client(p.actor(completerName)), device, index+1, client.FieldOwner("a-person")))
+				recorded = append(recorded, device)
+			}
+			target := p.device("target", 9, time.Now())
+			for _, test := range []struct {
+				name  string
+				want  bool
+				forge func(int)
+			}{
+				{"a label on a Device without a UUID", false, func(index int) { forge(p.record(fmt.Sprintf("bare-%d", index)), label) }},
+				{"a forged entry on a Device without a UUID", false, func(index int) {
+					plant(p.record(fmt.Sprintf("claimed-%d", index)), time.Now())
+				}},
+				{"a label on a completed Device", false, func(index int) { forge(p.stored(recorded[index]), label) }},
+				{"a status write", false, func(index int) {
+					must(t, operator.Status().Patch(ctx, p.stored(recorded[index]), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":9}}`)), client.FieldOwner(FieldManager)))
+				}},
+				{"a timestamp far ahead", false, func(index int) {
+					plant(p.stored(recorded[index]), time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))
+				}},
+				{"a timestamp just past the tolerance", false, func(index int) {
+					plant(p.stored(recorded[index]), time.Now().Add(clockTolerance+10*time.Second))
+				}},
+				{"an entry that is indistinguishable", true, func(index int) { plant(p.stored(recorded[index]), time.Now()) }},
+			} {
+				for index := range HourlyLimit {
+					test.forge(index)
+				}
+				wait, err := p.completer().untilSlot(ctx, time.Now())
+				if err != nil || (wait > 0) != test.want || wait > limitWindow+clockTolerance+time.Second {
+					t.Errorf("%s: wait %s, %v", test.name, wait, err)
+				}
+				if !test.want {
+					if result := reconcileDry(t, p, target); result.RequeueAfter != 0 {
+						t.Errorf("%s blocked the completer for %s", test.name, result.RequeueAfter)
+					}
+				}
+			}
+		}},
+		{"lists Devices once while the limit is full", func(t *testing.T) {
+			lists := 0
+			completer := eager(interceptor.NewClient(p.client(p.actor(completerName)), interceptor.Funcs{List: func(ctx context.Context, api client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+				lists++
+				return api.List(ctx, list, options...)
+			}}))
+			for index := range HourlyLimit {
+				completer.completed[types.UID(fmt.Sprint(index))] = time.Now()
+			}
+			for index := range 3 {
+				device := p.device(fmt.Sprintf("waiting-%d", index), index+1, time.Now())
+				if result := reconcile(t, completer, device); result.RequeueAfter < 55*time.Minute {
+					t.Fatalf("requeued after %s", result.RequeueAfter)
+				}
+			}
+			if lists != 1 {
+				t.Fatalf("%d lists", lists)
+			}
+			if wait, err := completer.untilSlot(ctx, time.Now().Add(limitWindow+time.Second)); err != nil || wait != 0 || lists != 2 {
+				t.Fatalf("an hour later: wait %s, %v, %d lists", wait, err, lists)
 			}
 		}},
 		{"counts a completed Device that was deleted since", func(t *testing.T) {
@@ -563,13 +647,24 @@ func (p *plane) replicas(t *testing.T) {
 	elected := make(chan int, 2)
 	stops := make([]context.CancelFunc, 2)
 	done := make(chan error, 2)
+	lastSync.Set(0)
+	var timeouts sync.Map
+	project := p.actor(completerName)
+	project.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTrip(func(request *http.Request) (*http.Response, error) {
+			if request.Method == http.MethodPatch {
+				timeouts.Store(request.URL.Query().Get("timeout"), true)
+			}
+			return next.RoundTrip(request)
+		})
+	})
 	short := func(d time.Duration) *time.Duration { return &d }
 	skip := true
 	for index := range 2 {
 		mgr, err := ctrl.NewManager(p.config, ctrl.Options{Scheme: p.scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: controllerconfig.Controller{SkipNameValidation: &skip},
 			LeaderElection: true, LeaderElectionID: "uuid-completer-test", LeaderElectionNamespace: "default", LeaseDuration: short(3 * time.Second), RenewDeadline: short(2 * time.Second), RetryPeriod: short(200 * time.Millisecond)})
 		must(t, err)
-		must(t, setup(mgr, p.actor(completerName), time.Second))
+		must(t, Setup(mgr, project, func(c *Completer) { c.Settle = time.Second }))
 		ctx, cancel := context.WithCancel(context.Background())
 		stops[index] = cancel
 		defer cancel()
@@ -597,6 +692,15 @@ func (p *plane) replicas(t *testing.T) {
 	if took := time.Since(changed); took > 5*time.Second {
 		t.Fatalf("completion took %s", took)
 	}
+	timeouts.Range(func(timeout, _ any) bool {
+		if timeout != requestTimeout.String() {
+			t.Errorf("the write asked the API server for a timeout of %q", timeout)
+		}
+		return true
+	})
+	if at := testutil.ToFloat64(lastSync); at < float64(changed.Add(-time.Minute).Unix()) || testutil.ToFloat64(configured) != 1 {
+		t.Fatalf("last sync %v, configured %v", at, testutil.ToFloat64(configured))
+	}
 	stops[leader]()
 	must(t, <-done)
 	next := p.device("after-failover", 2, time.Now())
@@ -621,13 +725,152 @@ func TestRefusalReasonIsBounded(t *testing.T) {
 	}
 }
 
-func TestMismatchedCountsOnlySystemUUIDMismatch(t *testing.T) {
-	with := func(status metav1.ConditionStatus, reason string) inventory.Device {
-		return inventory.Device{Status: inventory.DeviceStatus{Conditions: []metav1.Condition{{Type: inventory.ConditionIdentityMatched, Status: status, Reason: reason}}}}
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+func TestUnreachableHostLeavesTheManagerUp(t *testing.T) {
+	scheme := runtime.NewScheme()
+	must(t, inventory.AddToScheme(scheme))
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "https://127.0.0.1:1"}, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: controllerconfig.Controller{CacheSyncTimeout: time.Second}})
+	must(t, err)
+	must(t, Setup(mgr, &rest.Config{Host: "https://127.0.0.1:1"}))
+	started := make(chan struct{})
+	must(t, mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { close(started); <-ctx.Done(); return nil })))
+	lastSync.Set(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the manager's other work did not start")
 	}
-	if got := mismatched([]inventory.Device{{}, with(metav1.ConditionTrue, "Matched"), with(metav1.ConditionFalse, "SerialMismatch"), with(metav1.ConditionFalse, bmcdiscovery.ReasonSystemUUIDMismatch)}); got != 1 {
-		t.Fatalf("counted %d", got)
+	select {
+	case err := <-done:
+		t.Fatalf("the manager stopped: %v", err)
+	case <-time.After(4 * time.Second):
 	}
+	if testutil.ToFloat64(lastSync) != 0 {
+		t.Fatal("a sync was recorded against an unreachable host")
+	}
+	cancel()
+	must(t, <-done)
+}
+
+func observed(serial string) *inventory.Device {
+	stamp := metav1.NewTime(time.Now().Truncate(time.Second))
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: registration.InventoryNamespace, UID: "server-uid", Generation: 1}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot"}, Identity: inventory.DeviceIdentity{Model: "test", Serial: "serial"}, BMC: &inventory.BMC{Endpoint: endpoint}}}
+	device.Status.Discovery = &inventory.DeviceDiscovery{LastAttemptAt: &stamp, LastAttemptEndpoint: endpoint, Inventory: &inventory.ObservedInventory{Endpoint: endpoint, ObservedAt: stamp, Systems: []inventory.ObservedSystem{{ID: "system", UUID: uuidOf(1), SerialNumber: serial}}}}
+	for _, kind := range []string{inventory.ConditionAuthenticated, inventory.ConditionDiscovered, inventory.ConditionIdentityMatched, inventory.ConditionPublicKeyUnique} {
+		device.Status.Conditions = append(device.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionTrue, ObservedGeneration: 1, LastTransitionTime: stamp, Reason: "Synthetic"})
+	}
+	return device
+}
+
+func fakePlane(t *testing.T, device *inventory.Device) client.WithWatch {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	must(t, inventory.AddToScheme(scheme))
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(device).Build()
+}
+
+func TestProductionTimings(t *testing.T) {
+	device := observed("serial")
+	var bounded bool
+	completer := NewCompleter(interceptor.NewClient(fakePlane(t, device), interceptor.Funcs{
+		Get: func(ctx context.Context, api client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			deadline, ok := ctx.Deadline()
+			bounded = ok && time.Until(deadline) <= requestTimeout
+			return api.Get(ctx, key, object, options...)
+		},
+		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "devices"}, "server", errors.New("no"))
+		},
+	}))
+	if requestTimeout <= 0 || completer.Settle < 2*requestTimeout {
+		t.Fatalf("settles for %s with a request timeout of %s", completer.Settle, requestTimeout)
+	}
+	if result := reconcile(t, completer, device); result.RequeueAfter <= requestTimeout {
+		t.Fatalf("a new leader waits %s", result.RequeueAfter)
+	}
+	completer.quietUntil = time.Now().Add(-time.Second)
+	completer.failures[client.ObjectKeyFromObject(device)] = failure{uid: device.UID, delay: backoffMax, until: time.Now().Add(-time.Second)}
+	if result := reconcile(t, completer, device); result.RequeueAfter != backoffMax {
+		t.Fatalf("backs off for %s, want at most %s", result.RequeueAfter, backoffMax)
+	}
+	if !bounded {
+		t.Fatal("reads and writes have no deadline")
+	}
+}
+
+func TestCompletedAtTrustsOnlyItsOwnWrite(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for name, test := range map[string]struct {
+		change func(*inventory.Device, *metav1.ManagedFieldsEntry)
+		want   bool
+	}{
+		"its own write":    {func(*inventory.Device, *metav1.ManagedFieldsEntry) {}, true},
+		"within tolerance": {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) { e.Time.Time = now.Add(clockTolerance) }, true},
+		"past tolerance":   {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) { e.Time.Time = now.Add(clockTolerance + 1) }, false},
+		"an hour ago": {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) {
+			e.Time.Time = now.Add(-limitWindow - time.Second)
+		}, false},
+		"no UUID":         {func(d *inventory.Device, _ *metav1.ManagedFieldsEntry) { d.Spec.Identity.SystemUUID = "" }, false},
+		"another manager": {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) { e.Manager = "a-person" }, false},
+		"an apply": {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) {
+			e.Operation = metav1.ManagedFieldsOperationApply
+		}, false},
+		"a subresource": {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) { e.Subresource = "status" }, false},
+		"no time":       {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) { e.Time = nil }, false},
+		"no fields":     {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) { e.FieldsV1 = nil }, false},
+		"other fields": {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) {
+			e.FieldsV1 = metav1.NewFieldsV1(`{"f:spec":{"f:identity":{"f:serial":{}}}}`)
+		}, false},
+		"UUID named outside": {func(_ *inventory.Device, e *metav1.ManagedFieldsEntry) {
+			e.FieldsV1 = metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:systemUUID":{}}}}`)
+		}, false},
+	} {
+		device := &inventory.Device{}
+		device.Spec.Identity.SystemUUID = uuidOf(1)
+		entry := metav1.ManagedFieldsEntry{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationUpdate, Time: &metav1.Time{Time: now}, FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:identity":{"f:systemUUID":{}}}}`)}
+		test.change(device, &entry)
+		device.ManagedFields = []metav1.ManagedFieldsEntry{entry}
+		if _, got := completedAt(device, now); got != test.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+func TestReportsRefusedEvidenceOncePerChange(t *testing.T) {
+	device := observed("Serial")
+	api := fakePlane(t, device)
+	completer := eager(api)
+	var lines []string
+	ctx := log.IntoContext(context.Background(), funcr.New(func(_, line string) { lines = append(lines, line) }, funcr.Options{}))
+	step := func(want int, change func(*inventory.Device)) {
+		t.Helper()
+		var stored inventory.Device
+		must(t, api.Get(ctx, client.ObjectKeyFromObject(device), &stored))
+		change(&stored)
+		must(t, api.Update(ctx, &stored))
+		for range 3 {
+			_, err := completer.Reconcile(ctx, requestFor(device))
+			must(t, err)
+		}
+		if len(lines) != want {
+			t.Fatalf("%d lines, want %d: %v", len(lines), want, lines)
+		}
+	}
+	step(1, func(*inventory.Device) {})
+	if !strings.Contains(lines[0], "observed serial differs from inventory") || strings.Contains(lines[0], uuidOf(1)) {
+		t.Fatal(lines[0])
+	}
+	step(1, func(d *inventory.Device) { d.Labels = map[string]string{"edited": "true"} })
+	step(2, func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems = nil })
+	step(2, func(d *inventory.Device) { d.Status.Conditions[2].Status = metav1.ConditionFalse })
+	step(3, func(d *inventory.Device) { d.Status.Conditions[2].Status = metav1.ConditionTrue })
 }
 
 func TestCompleterIsNotInAnyBundle(t *testing.T) {

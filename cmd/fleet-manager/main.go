@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
 
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
@@ -29,7 +27,6 @@ import (
 	"go.datum.net/fleet/internal/projectdiscovery"
 	"go.datum.net/fleet/internal/staging"
 	"go.datum.net/fleet/internal/tenancy"
-	"go.datum.net/fleet/internal/uuidcompletion"
 	networkingv1 "go.datum.net/network-services-operator/api/v1alpha"
 	locationsv1alpha1 "go.miloapis.com/locations/api/v1alpha1"
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
@@ -231,11 +228,7 @@ func main() {
 		}
 	}
 	must(eventmanager.Setup(ctx, mgr, projects, setupOptions))
-	if flags.uuidCompleterKubeconfig != "" {
-		completerConfig, err := uuidCompleterConfig(flags, cfg)
-		must(err)
-		must(uuidcompletion.Setup(mgr.GetLocalManager(), completerConfig))
-	}
+	must(startUUIDCompleter(mgr.GetLocalManager(), flags, cfg))
 	// Readiness reflects discovery and cache health only. It never depends on
 	// a provider integration, and passing it enables no lifecycle effect.
 	must(projectdiscovery.AddHealthChecks(mgr, selection.Discovery, tracker))
@@ -246,17 +239,6 @@ func main() {
 	}
 	group.Go(func() error { return ignoreCanceled(mgr.Start(ctx)) })
 	must(group.Wait())
-}
-
-func uuidCompleterConfig(flags *managerFlags, cfg projectdiscovery.Config) (*rest.Config, error) {
-	if path := flags.uuidCompleterKubeconfig; path == cfg.Discovery.DiscoveryKubeconfigPath || path == cfg.Discovery.ProjectKubeconfigPath {
-		return nil, errors.Join(errFlags, errors.New("--uuid-completer-kubeconfig must hold an identity of its own, not the manager's"))
-	}
-	config, err := clientcmd.BuildConfigFromFlags("", flags.uuidCompleterKubeconfig)
-	if err != nil {
-		return nil, fmt.Errorf("load UUID completer kubeconfig: %w", err)
-	}
-	return projectdiscovery.ProjectRESTConfig(config, flags.uuidCompleterProject)
 }
 
 func ignoreCanceled(err error) error {

@@ -22,6 +22,7 @@ import (
 	services "go.miloapis.com/service-catalog/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,34 +33,54 @@ import (
 	"go.datum.net/fleet/internal/powerwebhook"
 )
 
+type options struct {
+	configFile, providers, powerWriter, uuidCompleter string
+	cert, key, clientCA, clients, projectors          string
+}
+
+func bindFlags(flags *flag.FlagSet) *options {
+	o := &options{}
+	flags.StringVar(&o.configFile, "config", "", "Fleet manager discovery configuration")
+	flags.StringVar(&o.providers, "provider-projects", "", "complete comma-separated provider scope searched for duplicate hardware identity")
+	flags.StringVar(&o.powerWriter, "machine-power-writer", "", "username of the manager's Milo identity, the only writer of Machine status.power and the only remover of the Machine protection finalizer, which is also refused every change to registered capacity; empty refuses both power changes and finalizer removal")
+	flags.StringVar(&o.cert, "tls-cert", "/etc/fleet/registration/tls.crt", "serving certificate")
+	flags.StringVar(&o.key, "tls-key", "/etc/fleet/registration/tls.key", "serving key")
+	flags.StringVar(&o.clientCA, "client-ca", "/etc/fleet/registration/client-ca.crt", "CA dedicated to trusted API-server webhook clients")
+	flags.StringVar(&o.clients, "client-identities", "", "required comma-separated subjects of the API-server webhook client certificates; any other certificate is refused")
+	flags.StringVar(&o.projectors, "capacity-projectors", "", "comma-separated usernames of the capacity projector, the only writer of registered capacity status")
+	flags.StringVar(&o.uuidCompleter, "uuid-completer", "", "username of the only identity that may complete a Device system UUID; every other caller is refused, whatever its permissions; empty leaves completion to any caller with the completeuuid permission")
+	return o
+}
+
 func main() {
-	var configFile, providers, powerWriter, cert, key, clientCA, clients, projectors, uuidCompleter string
-	flag.StringVar(&configFile, "config", "", "Fleet manager discovery configuration")
-	flag.StringVar(&providers, "provider-projects", "", "complete comma-separated provider scope searched for duplicate hardware identity")
-	flag.StringVar(&powerWriter, "machine-power-writer", "", "username of the manager's Milo identity, the only writer of Machine status.power and the only remover of the Machine protection finalizer, which is also refused every change to registered capacity; empty refuses both power changes and finalizer removal")
-	flag.StringVar(&cert, "tls-cert", "/etc/fleet/registration/tls.crt", "serving certificate")
-	flag.StringVar(&key, "tls-key", "/etc/fleet/registration/tls.key", "serving key")
-	flag.StringVar(&clientCA, "client-ca", "/etc/fleet/registration/client-ca.crt", "CA dedicated to trusted API-server webhook clients")
-	flag.StringVar(&clients, "client-identities", "", "required comma-separated subjects of the API-server webhook client certificates; any other certificate is refused")
-	flag.StringVar(&projectors, "capacity-projectors", "", "comma-separated usernames of the capacity projector, the only writer of registered capacity status")
-	flag.StringVar(&uuidCompleter, "uuid-completer", "", "username of the only identity that may complete a Device system UUID; every other caller is refused, whatever its permissions; empty leaves completion to any caller with the completeuuid permission")
+	o := bindFlags(flag.CommandLine)
 	flag.Parse()
-	if err := run(ctrl.SetupSignalHandler(), configFile, providers, powerWriter, uuidCompleter, cert, key, clientCA, list(clients), list(projectors)); err != nil {
+	if err := run(ctrl.SetupSignalHandler(), o); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, configFile, providers, powerWriter, uuidCompleter, cert, key, clientCA string, clients, projectors []string) error {
-	config, err := projectdiscovery.LoadConfig(configFile)
+func (o *options) handler(authority string, projects []string, root client.Client, template *rest.Config, scheme *runtime.Scheme) *registration.Handler {
+	handler := registration.NewHandler(authority, projects, root, template, scheme)
+	handler.Projectors = list(o.projectors)
+	handler.UUIDCompleter = o.uuidCompleter
+	if o.powerWriter != "" {
+		handler.Managers = []string{o.powerWriter}
+	}
+	return handler
+}
+
+func run(ctx context.Context, o *options) error {
+	config, err := projectdiscovery.LoadConfig(o.configFile)
 	if err != nil {
 		return err
 	}
-	projects, err := providerScope(providers)
+	projects, err := providerScope(o.providers)
 	if err != nil {
 		return err
 	}
-	if err := separateCompleter(uuidCompleter, powerWriter, projectors); err != nil {
+	if err := separateCompleter(o.uuidCompleter, o.powerWriter, list(o.projectors)); err != nil {
 		return err
 	}
 	scheme := runtime.NewScheme()
@@ -83,24 +104,19 @@ func run(ctx context.Context, configFile, providers, powerWriter, uuidCompleter,
 			return err
 		}
 	}
-	handler := registration.NewHandler(config.AuthorityID, projects, root, template, scheme)
-	handler.Projectors = projectors
-	handler.UUIDCompleter = uuidCompleter
-	if powerWriter != "" {
-		handler.Managers = []string{powerWriter}
-	}
-	tlsConfig, err := webhookTLS(clientCA, clients)
+	handler := o.handler(config.AuthorityID, projects, root, template, scheme)
+	tlsConfig, err := webhookTLS(o.clientCA, list(o.clients))
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: ":9443", Handler: http.MaxBytesHandler(handler.Transport(&creatorwebhook.Handler{Projects: projects, Resources: creatorwebhook.Resources, Reviewer: handler}, &powerwebhook.Handler{Writer: powerWriter}, &machineadmission.Protector{Remover: powerWriter}), 2<<20), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, TLSConfig: tlsConfig}
+	server := &http.Server{Addr: ":9443", Handler: http.MaxBytesHandler(handler.Transport(&creatorwebhook.Handler{Projects: projects, Resources: creatorwebhook.Resources, Reviewer: handler}, &powerwebhook.Handler{Writer: o.powerWriter}, &machineadmission.Protector{Remover: o.powerWriter}), 2<<20), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, TLSConfig: tlsConfig}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}()
-	err = server.ListenAndServeTLS(cert, key)
+	err = server.ListenAndServeTLS(o.cert, o.key)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

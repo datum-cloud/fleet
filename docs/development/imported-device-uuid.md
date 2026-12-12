@@ -48,7 +48,13 @@ Do this after [Enable admission](#enable-admission) is complete and verified.
 2. Set `--uuid-completer=<username>` on every `fleet-registration` replica. Admission then refuses completion by every other caller, `system:masters` included. Wait until no replica without the flag is serving.
 3. Install the [completer webhook](../../config/components/device-uuid-completer-admission/webhook.yaml), with the same username in place of `replace-with-uuid-completer` in its match condition, and the serving CA and client credentials of the completion webhook. It sends admission every Device write by that username and nobody else's. Verify that a label change by the completer is refused before granting it anything.
 4. Compose the [role](../../config/components/device-uuid-completer-role/role.yaml) and the [permission component](../../config/components/device-uuid-permission/kustomization.yaml) with the Milo root, and bind the role to the completer in the provider project. The grant covers every Device in the project. That is acceptable only because of step 3: without the webhook, `patch` reaches every mutable field.
-5. Start the manager with `--uuid-completer-kubeconfig=<path>` and `--uuid-completer-project=<provider project>`.
+5. Restrict who may impersonate the completer's username. Admission sees only the username, so anyone who can impersonate it can complete a UUID.
+6. Start the manager with `--uuid-completer-kubeconfig=<path>` and `--uuid-completer-project=<provider project>`. A missing or malformed kubeconfig leaves only the completer off: the manager logs it, sets `fleet_device_uuid_completer_configured` to 0 and keeps running. Fix the file and restart the manager. Misused flags still stop the manager.
+
+While `--uuid-completer` is set:
+
+- **There is no manual fallback.** Nobody else can complete a UUID, whatever their permissions. To complete one by hand, first remove the flag from every registration replica.
+- **An importer must keep recorded UUIDs.** A full update that omits a UUID already in the Device is an identity change and is refused. Patch, use server-side apply without the field, or send the recorded value back.
 
 To turn it off, remove the manager flags, the role binding, the webhook and then `--uuid-completer`. Remove the flags before rolling back to a release that does not know them; an older binary exits on them.
 
@@ -68,7 +74,7 @@ The role therefore grants `get`, `list`, `watch`, `patch` and `completeuuid` on 
 ### Limits
 
 - **One at a time.** One worker in the elected manager completes one Device at a time, and admission searches for duplicates with uncached reads. A new leader, and any leader whose last write had no definite answer, writes nothing for one minute. Each request carries a 30-second deadline, so an earlier write has landed or failed by then.
-- **Four an hour.** At most four UUIDs are written in any hour. The count survives a restart without a record of its own: it is read from the `fleet-uuid-completer` entries in Device `managedFields`. Completions of Devices deleted since are remembered in memory only, so a restart forgets those. A Device that has to wait is completed after a later discovery pass.
+- **Four an hour.** The completer stops after four UUIDs in an hour. This is a brake on mistakes, not a security boundary. While it runs it remembers its own writes. After a restart it recounts them from Device `managedFields`: an entry counts only if the Device has a UUID, and the entry is an update by `fleet-uuid-completer` that owns `f:systemUUID`, outside any subresource, dated at most a minute ahead. Anyone who can write Devices can still defeat the recount. Resetting `managedFields`, or deleting the Device, hides a completion, so more than four can be written in an hour that includes a restart. Writing to completed Devices under the completer's field manager name can make them count again and hold the limit for up to an hour each time. A Device that has to wait is completed after a later discovery pass.
 - **Backoff.** After a refusal or a conflict, that Device waits 30 seconds, doubling to 15 minutes, whatever events arrive.
 
 Not guaranteed:
@@ -82,12 +88,17 @@ Not guaranteed:
 - **Admission trusts Device status.** Whoever can write `devices/status` can cause a wrong UUID to be recorded, and the completer removes the person who might have noticed. Keep status writes to discovery alone.
 - **A UUID is permanent.** Correcting one means retiring, deleting and recreating the Device.
 
+### When a UUID does not appear
+
+Discovery and completion do not compare identity the same way. Discovery ignores case and spacing in a serial, and accepts the System's SKU in its place. Completion needs the recorded serial to equal the System's serial exactly. So every discovery condition can be True while completion refuses. The manager then logs the reason once, and again when it changes.
+
 ### Metrics
 
-The manager exports these when the completer is on. None carries a Device name or a UUID.
+The manager exports these when the completer flags are set. None carries a Device name or a UUID.
 
 | Metric | Meaning |
 | --- | --- |
 | `fleet_device_uuid_completions_total` | UUIDs written, as confirmed by the API server |
 | `fleet_device_uuid_completion_refusals_total{reason}` | Evaluations that confirmed no write: `evidence`, `rate_limit`, `duplicate`, `denied`, `conflict`, or `uncertain` when the write may have landed |
-| `fleet_device_system_uuid_mismatch` | Devices whose `IdentityMatched` condition is False with reason `SystemUUIDMismatch`, counted each minute by the leader. Alert on any value above zero |
+| `fleet_device_uuid_completer_configured` | 1 when the completer is set up, 0 when its kubeconfig could not be used. Alert on 0 |
+| `fleet_device_uuid_completer_last_sync_timestamp_seconds` | When the leader last had a synced watch and read Devices with the completer's credential, checked every 30 seconds. 0 on a replica that does not lead, so use the maximum. Alert when it is more than a few minutes old |

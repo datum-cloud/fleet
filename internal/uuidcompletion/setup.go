@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -19,21 +17,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
-	"go.datum.net/fleet/internal/bmcdiscovery"
 	"go.datum.net/fleet/internal/registration"
 )
 
 const (
 	cacheSyncPatience = 10 * 365 * 24 * time.Hour
-	mismatchInterval  = time.Minute
+	syncInterval      = 30 * time.Second
 )
 
-func Setup(mgr manager.Manager, project *rest.Config) error {
-	return setup(mgr, project, settleTime)
-}
-
-func setup(mgr manager.Manager, project *rest.Config, settle time.Duration) error {
-	if err := registerMetrics(); err != nil {
+func Setup(mgr manager.Manager, project *rest.Config, adjust ...func(*Completer)) error {
+	if err := RegisterMetrics(); err != nil {
 		return err
 	}
 	bounded := rest.CopyConfig(project)
@@ -52,29 +45,33 @@ func setup(mgr manager.Manager, project *rest.Config, settle time.Duration) erro
 	if err := mgr.Add(devices); err != nil {
 		return err
 	}
-	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { return countMismatches(ctx, devices.GetCache()) })); err != nil {
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { return recordSyncs(ctx, devices.GetCache(), direct) })); err != nil {
 		return err
 	}
+	completer := NewCompleter(direct)
+	for _, change := range adjust {
+		change(completer)
+	}
 	incomplete := predicate.NewTypedPredicateFuncs(func(device *inventory.Device) bool { return device.Spec.Identity.SystemUUID == "" })
-	return ctrl.NewControllerManagedBy(mgr).
+	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("device-uuid-completer").
 		WatchesRawSource(source.Kind(devices.GetCache(), &inventory.Device{}, &handler.TypedEnqueueRequestForObject[*inventory.Device]{}, incomplete)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1, CacheSyncTimeout: cacheSyncPatience}).
-		Complete(NewCompleter(direct, settle))
+		Complete(completer); err != nil {
+		return err
+	}
+	configured.Set(1)
+	return nil
 }
 
-func countMismatches(ctx context.Context, devices client.Reader) error {
-	ticker := time.NewTicker(mismatchInterval)
+func recordSyncs(ctx context.Context, watched cache.Cache, direct client.Reader) error {
+	ticker := time.NewTicker(syncInterval)
 	defer ticker.Stop()
 	for {
-		var list inventory.DeviceList
-		if err := devices.List(ctx, &list); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			log.FromContext(ctx).Error(err, "count Devices with a system UUID mismatch")
-		} else {
-			mismatches.Set(float64(mismatched(list.Items)))
+		if err := reach(ctx, watched, direct); err == nil {
+			lastSync.SetToCurrentTime()
+		} else if ctx.Err() == nil {
+			log.FromContext(ctx).Info("the UUID completer cannot read Devices", "error", err.Error())
 		}
 		select {
 		case <-ctx.Done():
@@ -84,13 +81,11 @@ func countMismatches(ctx context.Context, devices client.Reader) error {
 	}
 }
 
-func mismatched(devices []inventory.Device) int {
-	count := 0
-	for _, device := range devices {
-		condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == bmcdiscovery.ReasonSystemUUIDMismatch {
-			count++
-		}
+func reach(ctx context.Context, watched cache.Cache, direct client.Reader) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	if _, err := watched.GetInformer(ctx, &inventory.Device{}); err != nil {
+		return err
 	}
-	return count
+	return direct.List(ctx, &inventory.DeviceList{}, client.InNamespace(registration.InventoryNamespace), client.Limit(1))
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -30,6 +31,7 @@ const (
 	settleTime     = time.Minute
 	backoffBase    = 30 * time.Second
 	backoffMax     = 15 * time.Minute
+	clockTolerance = time.Minute
 )
 
 type Completer struct {
@@ -39,8 +41,15 @@ type Completer struct {
 
 	mu         sync.Mutex
 	quietUntil time.Time
+	nextSlot   time.Time
 	completed  map[types.UID]time.Time
 	failures   map[types.NamespacedName]failure
+	notices    map[types.NamespacedName]notice
+}
+
+type notice struct {
+	uid    types.UID
+	reason string
 }
 
 type failure struct {
@@ -49,8 +58,8 @@ type failure struct {
 	until time.Time
 }
 
-func NewCompleter(direct client.Client, settle time.Duration) *Completer {
-	return &Completer{Client: direct, Settle: settle, Now: time.Now, completed: map[types.UID]time.Time{}, failures: map[types.NamespacedName]failure{}}
+func NewCompleter(direct client.Client) *Completer {
+	return &Completer{Client: direct, Settle: settleTime, Now: time.Now, completed: map[types.UID]time.Time{}, failures: map[types.NamespacedName]failure{}, notices: map[types.NamespacedName]notice{}}
 }
 
 func (c *Completer) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
@@ -68,13 +77,13 @@ func (c *Completer) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.R
 	var device inventory.Device
 	if err := c.Client.Get(ctx, request.NamespacedName, &device); err != nil {
 		if apierrors.IsNotFound(err) {
-			delete(c.failures, request.NamespacedName)
+			c.forget(request.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
 	if device.Spec.Identity.SystemUUID != "" {
-		delete(c.failures, request.NamespacedName)
+		c.forget(request.NamespacedName)
 		return ctrl.Result{}, nil
 	}
 	if last, ok := c.failures[request.NamespacedName]; ok && last.uid == device.UID && now.Before(last.until) {
@@ -83,7 +92,7 @@ func (c *Completer) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.R
 	uuid, err := registration.ObservedCompletionUUID(&device, now)
 	if err != nil {
 		refusals.WithLabelValues(refusedEvidence).Inc()
-		log.FromContext(ctx).V(1).Info("no evidence to complete the system UUID", "reason", err.Error())
+		c.reportEvidence(ctx, request.NamespacedName, &device, err.Error())
 		return ctrl.Result{RequeueAfter: untilObserved(&device, now)}, nil
 	}
 	wait, err := c.untilSlot(ctx, now)
@@ -111,7 +120,7 @@ func (c *Completer) complete(ctx context.Context, key types.NamespacedName, devi
 	now := c.Now()
 	if err == nil {
 		c.completed[uid] = now
-		delete(c.failures, key)
+		c.forget(key)
 		completions.Inc()
 		log.FromContext(ctx).Info("completed the system UUID from discovery")
 		return ctrl.Result{}, nil
@@ -157,9 +166,11 @@ func untilObserved(device *inventory.Device, now time.Time) time.Duration {
 }
 
 func (c *Completer) untilSlot(ctx context.Context, now time.Time) (time.Duration, error) {
-	devices := &metav1.PartialObjectMetadataList{}
-	devices.SetGroupVersionKind(inventory.GroupVersion.WithKind("DeviceList"))
-	if err := c.Client.List(ctx, devices, client.InNamespace(registration.InventoryNamespace)); err != nil {
+	if now.Before(c.nextSlot) {
+		return c.nextSlot.Sub(now), nil
+	}
+	var devices inventory.DeviceList
+	if err := c.Client.List(ctx, &devices, client.InNamespace(registration.InventoryNamespace)); err != nil {
 		return 0, err
 	}
 	used := map[types.UID]time.Time{}
@@ -170,14 +181,10 @@ func (c *Completer) untilSlot(ctx context.Context, now time.Time) (time.Duration
 		}
 		used[uid] = at
 	}
-	for _, device := range devices.Items {
-		for _, entry := range device.ManagedFields {
-			if entry.Manager != FieldManager || entry.Time == nil {
-				continue
-			}
-			if at := entry.Time.Add(time.Second); now.Sub(at) < limitWindow && at.After(used[device.UID]) {
-				used[device.UID] = at
-			}
+	for index := range devices.Items {
+		device := &devices.Items[index]
+		if at, ok := completedAt(device, now); ok && at.After(used[device.UID]) {
+			used[device.UID] = at
 		}
 	}
 	if len(used) < HourlyLimit {
@@ -188,5 +195,63 @@ func (c *Completer) untilSlot(ctx context.Context, now time.Time) (time.Duration
 		times = append(times, at)
 	}
 	slices.SortFunc(times, time.Time.Compare)
-	return times[len(times)-HourlyLimit].Add(limitWindow).Sub(now), nil
+	c.nextSlot = times[len(times)-HourlyLimit].Add(limitWindow)
+	return c.nextSlot.Sub(now), nil
+}
+
+func completedAt(device *inventory.Device, now time.Time) (time.Time, bool) {
+	if device.Spec.Identity.SystemUUID == "" {
+		return time.Time{}, false
+	}
+	for _, entry := range device.ManagedFields {
+		if entry.Manager != FieldManager || entry.Operation != metav1.ManagedFieldsOperationUpdate || entry.Subresource != "" || entry.Time == nil || !ownsUUID(entry.FieldsV1) {
+			continue
+		}
+		if at := entry.Time.Add(time.Second); entry.Time.Sub(now) <= clockTolerance && now.Sub(at) < limitWindow {
+			return at, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func ownsUUID(fields *metav1.FieldsV1) bool {
+	if fields == nil {
+		return false
+	}
+	var owned struct {
+		Spec struct {
+			Identity map[string]json.RawMessage `json:"f:identity"`
+		} `json:"f:spec"`
+	}
+	if json.Unmarshal(fields.GetRawBytes(), &owned) != nil {
+		return false
+	}
+	_, ok := owned.Spec.Identity["f:systemUUID"]
+	return ok
+}
+
+func discoveryHealthy(device *inventory.Device) bool {
+	for _, kind := range []string{inventory.ConditionAuthenticated, inventory.ConditionDiscovered, inventory.ConditionIdentityMatched, inventory.ConditionPublicKeyUnique} {
+		if !meta.IsStatusConditionTrue(device.Status.Conditions, kind) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Completer) reportEvidence(ctx context.Context, key types.NamespacedName, device *inventory.Device, reason string) {
+	if !discoveryHealthy(device) {
+		delete(c.notices, key)
+		return
+	}
+	current := notice{uid: device.UID, reason: reason}
+	if c.notices[key] != current {
+		c.notices[key] = current
+		log.FromContext(ctx).Info("discovery reports a healthy read but the system UUID cannot be completed", "reason", reason)
+	}
+}
+
+func (c *Completer) forget(key types.NamespacedName) {
+	delete(c.failures, key)
+	delete(c.notices, key)
 }
