@@ -132,3 +132,53 @@ func TestRestartableManagerRefuses(t *testing.T) {
 		})
 	}
 }
+
+func TestNothingRunning(t *testing.T) {
+	for name, test := range map[string]struct {
+		docs map[string]string
+		want error
+		ok   bool
+	}{
+		"idle":                 {ok: true},
+		"component updating":   {docs: map[string]string{"/redfish/v1/UpdateService/FirmwareInventory/BMC": `{"Status":{"State":"Updating"}}`}, want: ErrBMCBusy},
+		"service updating":     {docs: map[string]string{"/redfish/v1/UpdateService": `{"Status":{"State":"Updating"}}`}, want: ErrBMCBusy},
+		"task running":         {docs: map[string]string{"/redfish/v1/TaskService/Tasks/1": `{"TaskState":"Running"}`}, want: ErrBMCBusy},
+		"task without a state": {docs: map[string]string{"/redfish/v1/TaskService/Tasks/1": `{}`}, want: ErrBMCBusy},
+		"no tasks link":        {docs: map[string]string{"/redfish/v1/TaskService": `{}`}, want: ErrUnsupported},
+		"no update service":    {docs: map[string]string{"/redfish/v1": `{"@odata.id":"/redfish/v1","Tasks":{"@odata.id":"/redfish/v1/TaskService"}}`}, want: ErrUnsupported},
+		"unreadable service":   {docs: map[string]string{"/redfish/v1/UpdateService": ""}},
+		"unreadable component": {docs: map[string]string{"/redfish/v1/UpdateService/FirmwareInventory/BMC": ""}},
+		"unreadable task":      {docs: map[string]string{"/redfish/v1/TaskService/Tasks/1": ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			docs := map[string]string{
+				"/redfish/v1":                                     `{"@odata.id":"/redfish/v1","UpdateService":{"@odata.id":"/redfish/v1/UpdateService"},"Tasks":{"@odata.id":"/redfish/v1/TaskService"}}`,
+				"/redfish/v1/UpdateService":                       `{"Status":{"State":"Enabled"},"FirmwareInventory":{"@odata.id":"/redfish/v1/UpdateService/FirmwareInventory"}}`,
+				"/redfish/v1/UpdateService/FirmwareInventory":     `{"Members":[{"@odata.id":"/redfish/v1/UpdateService/FirmwareInventory/BMC"}]}`,
+				"/redfish/v1/UpdateService/FirmwareInventory/BMC": `{"Status":{"State":"StandbyOffline"}}`,
+				"/redfish/v1/TaskService":                         `{"Tasks":{"@odata.id":"/redfish/v1/TaskService/Tasks"}}`,
+				"/redfish/v1/TaskService/Tasks":                   `{"Members":[{"@odata.id":"/redfish/v1/TaskService/Tasks/1"}]}`,
+				"/redfish/v1/TaskService/Tasks/1":                 `{"TaskState":"Completed"}`,
+			}
+			for path, doc := range test.docs {
+				docs[path] = doc
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if doc := docs[strings.TrimSuffix(r.URL.Path, "/")]; doc != "" {
+					w.Write([]byte(doc))
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(server.Close)
+			client, err := NewClient(server.URL, "operator", "synthetic-secret", 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.NothingRunning(t.Context())
+			if (err == nil) != test.ok || (test.want != nil && !errors.Is(err, test.want)) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}

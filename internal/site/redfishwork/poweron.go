@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	powerOnBusy  = 2 * time.Minute
-	resetOn      = "On"
-	answeredBusy = " answered busy"
+	powerOnBusy   = 2 * time.Minute
+	resetOn       = "On"
+	answeredBusy  = " answered busy"
+	neverAccepted = " never accepted"
 )
 
 type powerOnCheck int
@@ -29,13 +30,15 @@ func bmcBusy(err error) bool {
 	return errors.As(err, &status) && status.Code == http.StatusServiceUnavailable
 }
 
+var errPowerOnRefused = errors.New("every power on was refused with HTTP 503")
+
 func notResent(err error) error {
 	why := "the server could not be checked"
 	var cause *site.Cause
 	if errors.As(err, &cause) {
 		why = cause.Message
 	}
-	return &site.Cause{Message: "the BMC answered it with HTTP 503 and it was not sent again: " + why, Err: err}
+	return &site.Cause{Message: "the BMC answered it with HTTP 503 and it was not sent again: " + why, Err: errors.Join(errPowerOnRefused, err)}
 }
 
 func sendPowerOn(ctx context.Context, work *site.Work, now func() time.Time, poll time.Duration, check func(context.Context) (powerOnCheck, error)) (began bool, err error) {
@@ -59,7 +62,7 @@ func sendPowerOn(ctx context.Context, work *site.Work, now func() time.Time, pol
 		case next == powerOnBegan:
 			return true, nil
 		case !now().Before(until):
-			return false, &site.Cause{Message: "the BMC kept answering it with HTTP 503", Err: refused}
+			return false, &site.Cause{Message: "the BMC kept answering it with HTTP 503", Err: errors.Join(errPowerOnRefused, refused)}
 		case next == powerOnResend:
 			refused = send()
 		}

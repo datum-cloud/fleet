@@ -492,3 +492,22 @@ func TestAHardwareSiteExpectsItsBuildsDigests(t *testing.T) {
 		t.Error("a malformed build digest was accepted")
 	}
 }
+
+func TestAHardwareSiteRestartsABMCOnlyWhenToldTo(t *testing.T) {
+	withWindowClient(t)
+	for value, want := range map[string]bool{"": false, "Disabled": false, "Enabled": true} {
+		values := installEnv(t)
+		values[restartBMCEnv] = value
+		if install, err := hardwareHTTPSInstall(lookup(values)); err != nil || install.RestartBMC != want {
+			t.Errorf("%q: %+v, %v", value, install, err)
+		}
+	}
+	values := installEnv(t)
+	values[restartBMCEnv] = "true"
+	if _, err := hardwareHTTPSInstall(lookup(values)); err == nil {
+		t.Error("accepted an unknown value")
+	}
+	if _, err := hardwareHTTPSInstall(lookup(map[string]string{restartBMCEnv: "Enabled"})); err == nil {
+		t.Error("accepted the setting with no install configured")
+	}
+}

@@ -90,7 +90,8 @@ type HTTPSInstall struct {
 	RecoverLookup time.Duration
 	// MinFetch is the least fetch window an install must have left once
 	// the server is prepared. It defaults to minInstallFetch.
-	MinFetch time.Duration
+	MinFetch   time.Duration
+	RestartBMC bool
 	// FirmwareApply bounds the wait for firmware to apply the HTTP boot
 	// setting after the power on into firmware setup. It defaults to
 	// firmwareApply.
@@ -1930,7 +1931,11 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 	}
 	err := work.Step(ctx, site.Step{Name: name, Payload: payload,
 		Send: func(ctx context.Context) error {
-			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), resend); err != nil || begun {
+			begun, err := sendPowerOn(ctx, work, k.now, k.poll(), resend)
+			if errors.Is(err, errPowerOnRefused) {
+				_ = work.Step(ctx, site.Step{Name: name + neverAccepted, Idempotent: true, Send: func(context.Context) error { return nil }})
+			}
+			if err != nil || begun {
 				return err
 			}
 			end := k.now().Add(powerOnObserve)

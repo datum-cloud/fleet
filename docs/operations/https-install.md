@@ -528,15 +528,26 @@ of the System with a 5xx after the arm until the BMC restarts. The undo
 cannot clear the override then: the PATCH needs the ETag of a read that still
 shows this install's own settings, so it never writes over anyone else's. If
 the arm was [acknowledged but never shown](#an-arm-the-bmc-cannot-show), the
-undo closes the window, tries the restore for 20 more seconds and then
+undo closes the window. On a site that [allows it](#configuring-a-site),
+off by default, it then tries the restore for 20 more seconds and
 restarts the BMC once with `Manager.Reset` `GracefulRestart`, journaled as
 `install-restart-bmc`. It then tries the same guarded restore for up to 10
-minutes. A BMC restart does not change the server's power.
+minutes, through the 401s, 404s and empty Systems a starting BMC may answer.
+After a 401 it waits 30 seconds, so as not to lock the account. A 4xx answer
+to the restart is a refusal; after a 5xx or no answer the restart may be
+under way, so the worker waits for it just the same. A BMC restart does not
+change the server's power.
 
 The worker restarts the BMC only when all of these hold:
 
-- the BMC itself answers the read with a 5xx; a BMC that cannot be reached is
-  left alone;
+- no power on was ever accepted after the arm: none was sent, or the BMC
+  answered every one with 503. After any other answer the server may be
+  running;
+- the BMC itself answers the read with a 5xx, checked once more right before
+  the restart; a BMC that cannot be reached is left alone;
+- the BMC offers an `UpdateService` and a `TaskService`, every part of both can
+  be read, no firmware component or update service is updating, and every
+  task has ended;
 - the service has exactly one Manager, of type `BMC`, that lists this System
   and no other in `ManagerForServers`, and offers `GracefulRestart`. A
   manager shared by several servers is never restarted;
@@ -547,7 +558,9 @@ The worker restarts the BMC only when all of these hold:
 After the restore the worker reads the BIOS settings. The `Failed` message
 says that the BMC was restarted and names any BIOS setting still pending,
 because the next power on would apply it. The worker never clears a pending
-setting: it may be someone else's. If the override still cannot be cleared,
+setting: it may be someone else's. An override that is still set after the
+restart is always reported, also when the BMC lost its URL and the worker can
+no longer prove it is its own. If the override still cannot be cleared,
 the message says to restart the BMC and clear it before the server is powered
 on. Burn-in and the HTTPS boot diagnostic never restart a BMC.
 
@@ -825,6 +838,11 @@ Two more keys are optional and belong in no published deployment:
 | `FLEET_HTTPS_BOOT_LOADER_DIGEST` | `sha256:<loader>` |
 | `FLEET_HTTPS_INSTALL_INSTALLER_DIGEST` | `sha256:<installer SHA256SUMS>` |
 
+One more key is optional. `FLEET_HTTPS_INSTALL_RESTART_BMC` set to `Enabled`
+lets a failed install [restart a BMC](#failure-undo-and-restart) that cannot
+show its boot settings. Unset or `Disabled`, the site never restarts one. Any
+other value stops the site at start.
+
 A site image built without digests, as a local build and the simulated
 acceptance's are, takes both from these keys. Without them it
 still starts and runs power operations, and refuses every install and
@@ -845,7 +863,8 @@ A hardware site also refuses
 `FLEET_HTTPS_BOOT_TRUST`, which belong to the
 [diagnostic](https-boot-diagnostic.md), so a site that still sets any of them
 no longer starts. `envFrom` turns every key of `fleet-site-https-boot` into
-a variable, so that ConfigMap holds the four settings and nothing else. The
+a variable, so that ConfigMap holds the four settings, optionally
+`FLEET_HTTPS_INSTALL_RESTART_BMC`, and nothing else. The
 site reads the root and the token once at start. Both come from optional
 volumes, so a file that is not there does not stop the site: it runs power
 operations and refuses every install and burn-in before it reads a

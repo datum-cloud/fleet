@@ -35,6 +35,8 @@ const (
 	installerDigestEnv = "FLEET_HTTPS_INSTALL_INSTALLER_DIGEST"
 )
 
+const restartBMCEnv = "FLEET_HTTPS_INSTALL_RESTART_BMC"
+
 // buildDigests are the digests this binary was published with.
 var buildDigests = httpsboot.Build
 
@@ -56,10 +58,14 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 		}
 	}
 	switch {
-	case len(missing) == len(httpsInstallEnv) && getenv(loaderDigestEnv) == "" && getenv(installerDigestEnv) == "":
+	case len(missing) == len(httpsInstallEnv) && getenv(loaderDigestEnv) == "" && getenv(installerDigestEnv) == "" && getenv(restartBMCEnv) == "":
 		return nil, nil
 	case len(missing) != 0:
 		return nil, errors.New("a hardware site's HTTPS install needs all of its settings; missing " + strings.Join(missing, ", "))
+	}
+	restartBMC := getenv(restartBMCEnv)
+	if restartBMC != "" && restartBMC != "Enabled" && restartBMC != "Disabled" {
+		return nil, errors.New(restartBMCEnv + " must be Enabled or Disabled")
 	}
 	build := buildDigests()
 	loader, loaderRefusal, err := expectedDigest(loaderDigestEnv, getenv(loaderDigestEnv), build.Loader)
@@ -108,7 +114,7 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 	if len(unknown) != 0 {
 		noDigests = "this site's image carries no boot digests and " + strings.Join(unknown, " and ") + map[bool]string{false: " is", true: " are"}[len(unknown) > 1] + " not set, so the site runs no HTTPS install and no burn-in; run a site image published together with its boot image, or set the digests of the build the boot endpoint serves"
 	}
-	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, Endpoint: endpoint,
+	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, Endpoint: endpoint, RestartBMC: restartBMC == "Enabled",
 		Refuse: strings.Join(slices.DeleteFunc([]string{noDigests, loaderRefusal, installerRefusal}, func(refusal string) bool { return refusal == "" }), "; ")}, nil
 }
 

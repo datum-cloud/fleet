@@ -113,6 +113,11 @@ func readBoot(api *gofish.APIClient, sys System) (BootSettings, error) {
 	if err != nil {
 		return BootSettings{}, classify(err)
 	}
+	if doc.ID == sys.ID || doc.ID == "" {
+		if strings.Trim(doc.UUID, "0-") == "" {
+			return BootSettings{}, fmt.Errorf("%w: %w", ErrIdentity, ErrEmptySystem)
+		}
+	}
 	if doc.ID != sys.ID || !strings.EqualFold(doc.UUID, sys.UUID) {
 		return BootSettings{}, fmt.Errorf("%w: retained System path changed identity", ErrIdentity)
 	}
@@ -246,6 +251,8 @@ var ErrBootChanged = errors.New("redfish: boot settings are not the ones this op
 // ErrUnguarded means the System reports no ETag, so a boot PATCH could not
 // be made conditional on what was read. Nothing was sent.
 var ErrUnguarded = errors.New("redfish: the System reports no ETag for a conditional boot PATCH")
+
+var ErrEmptySystem = errors.New("redfish: the System reports no UUID")
 
 var ErrUnverified = errors.New("redfish: the BMC accepted the boot PATCH and the System could not be read back")
 
