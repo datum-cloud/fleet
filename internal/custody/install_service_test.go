@@ -512,6 +512,7 @@ func TestCheckTargetSerial(t *testing.T) {
 		"exactly one drive":             {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", false), drive("1", "SN-B", false)}}, uid(7)), true},
 		"padded serial":                 {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "  SN-A  ", false)}}, uid(7)), true},
 		"system UUID in upper case":     {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", false)}}, strings.ToUpper(uid(7))), true},
+		"drive a Chassis lists":         {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("Chassis/1/Drives/M.2-1", "SN-A", false), drive("Chassis/1/Drives/M.2-2", "SN-B", false)}}, uid(7)), true},
 		"storage not reported":          {device(nil, uid(7)), true},
 		"no such drive":                 {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-B", false)}}, uid(7)), false},
 		"empty storage":                 {device(&inventory.ObservedStorage{}, uid(7)), false},

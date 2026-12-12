@@ -343,8 +343,16 @@ lowercase canonical. Power state is an observation; discovery never changes it.
 even when two Storage resources link it. A drive's `id` is its path under the
 System, because controllers reuse document IDs. `inVolume` marks a drive that a
 Volume with a RAID type links, under any Storage, so the host does not address
-it directly. Storage is never truncated: a System with more than 8 Storage
-resources, 32 drives or 32 volumes fails the whole inventory. A System that
+it directly. Some BMCs link Storage resources that list no drives and list the
+drives only under the Chassis `Drives` collection. When a System's Storage
+yields no drive, discovery reads the `Drives` collection of each Chassis the
+System links in `Links.Chassis` or, when it links none, of each Chassis whose
+`Links.ComputerSystems` names it. Such a drive's `id` is its path under the
+service root, such as `Chassis/1/Drives/M.2-1`, and a bay reported `Absent` is
+skipped. A System whose Storage lists any drive is recorded from Storage alone,
+so no drive is recorded twice. Storage is never truncated: a System with more
+than 8 Storage resources or linked Chassis, 32 drives or 32 volumes fails the
+whole inventory, as does an unreadable Chassis or Chassis drive. A System that
 links no Storage collection has no `storage` at all, which means unknown, not a
 verified empty list. A capacity that is not a positive integer is omitted,
 which means unknown. The serial number is an identity claim to
@@ -393,10 +401,11 @@ is `StaleObservation`.
 ## What is read
 
 Service root, then every Manager and every ComputerSystem (up to 16 of each),
-with each one's EthernetInterfaces (up to 32). For each System it records
-the `ComputerSystem.Reset` types the BMC advertises, inline or from the
-System's own ActionInfo, as `resetTypes`. It reads the action's description
-and never invokes it.
+with each one's EthernetInterfaces (up to 32), and each System's Storage
+drives, or its Chassis drives when Storage lists none (see above). For each
+System it records the `ComputerSystem.Reset` types the BMC advertises, inline
+or from the System's own ActionInfo, as `resetTypes`. It reads the action's
+description and never invokes it.
 
 | `resetTypesObserved` | `resetTypes` | Meaning |
 | --- | --- | --- |
