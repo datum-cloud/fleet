@@ -3311,7 +3311,7 @@ func notesARootItCouldNotRemove(t *testing.T, status int, body []byte) {
 	if result.Phase != ops.PhaseSucceeded || evidence.FirstBoot == nil {
 		t.Fatalf("%+v", result)
 	}
-	if !strings.Contains(result.Message, "boot root could not be shown removed") {
+	if !strings.Contains(result.Message, "boot root could not be shown removed") || !strings.Contains(result.Message, "the BMC refused to delete the boot root") {
 		t.Fatalf("message %q", result.Message)
 	}
 	if steps := stepNames(evidence); !slices.Contains(steps, rootKeptStep) || slices.Contains(steps, stepInstallRestore) || len(steps) > 10 {
@@ -3327,8 +3327,46 @@ func notesARootItCouldNotRemove(t *testing.T, status int, body []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if journal := r.journal(t); !slices.Equal(journal, HTTPSInstallSteps) || slices.ContainsFunc(entries, func(e site.Entry) bool { return e.Step == stepInstallRemoveRoot && e.State == site.StepDone }) {
+	journaled := slices.Clone(HTTPSInstallSteps)
+	at := slices.Index(journaled, stepInstallRemoveRoot) + 1
+	journaled = slices.Insert(journaled, at, stepInstallRemoveRoot+removeRefused)
+	if journal := r.journal(t); !slices.Equal(journal, journaled) || slices.ContainsFunc(entries, func(e site.Entry) bool { return e.Step == stepInstallRemoveRoot && e.State == site.StepDone }) {
 		t.Fatalf("journal %v", journal)
+	}
+}
+
+func TestHTTPSInstallOnABMCThatDropsCertificateBodies(t *testing.T) {
+	for name, test := range map[string]struct {
+		change          func(*diagBMC)
+		posts, removals int
+		kept            string
+	}{
+		"enrolled by this install":     {func(d *diagBMC) { d.certificate = false }, 1, 1, ""},
+		"left by an earlier install":   {func(d *diagBMC) { d.booted = true }, 0, 1, ""},
+		"two copies without a body":    {func(d *diagBMC) { d.booted, d.olderCopies = true, []string{"copy-1"} }, 0, 2, ""},
+		"one copy with a body":         {func(d *diagBMC) { d.olderCopies = []string{"copy-1"} }, 0, 2, ""},
+		"unidentified":                 {func(d *diagBMC) { d.certificate, d.unidentified = false, true }, 1, 1, "a boot certificate with no readable body or fingerprint, which may be the boot root"},
+		"unidentified beside the root": {func(d *diagBMC) { d.booted, d.unidentified = true, true }, 0, 1, "a boot certificate with no readable body or fingerprint, which may be the boot root"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.dropBodies = true
+			test.change(r.bmc.diagBMC)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			r.bmc.diagBMC.mu.Lock()
+			defer r.bmc.diagBMC.mu.Unlock()
+			if len(r.bmc.diagBMC.enrollments) != test.posts || r.bmc.removals != test.removals || r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(r.bmc.strayDeletes) != 0 {
+				t.Fatalf("%d POSTs, %d DELETEs, enrolled %v beside %v, other DELETEs %v", len(r.bmc.diagBMC.enrollments), r.bmc.removals, r.bmc.certificate, r.bmc.olderCopies, r.bmc.strayDeletes)
+			}
+			kept := slices.Contains(stepNames(evidence), rootKeptStep)
+			if kept != (test.kept != "") || strings.Contains(result.Message, "could not be shown removed") != kept || !strings.Contains(result.Message, test.kept) {
+				t.Fatalf("message %q, evidence %v", result.Message, stepNames(evidence))
+			}
+		})
 	}
 }
 
@@ -3351,7 +3389,8 @@ func TestHTTPSInstallFailureKeepsARootItCouldNotRemove(t *testing.T) {
 	r := newInstallRun(t)
 	r.bmc.certificate, r.bmc.rejectArm, r.bmc.rejectRemove = false, true, http.StatusMethodNotAllowed
 	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the worker enrolled the boot root before failing, and that is not undone") {
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the worker enrolled the boot root before failing, and that is not undone") ||
+		!strings.Contains(result.Message, "the BMC refused to delete the boot root") {
 		t.Fatalf("%+v", result)
 	}
 	r.bmc.diagBMC.mu.Lock()

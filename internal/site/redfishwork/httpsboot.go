@@ -44,6 +44,7 @@ type HTTPSBoot struct {
 	Device       string
 	BootURL      httpsboot.BootURL
 	LoaderDigest string
+	RootPEM      string
 	RootSHA256   string
 	Trust        FirmwareTrust
 	// Source is the address the Device's firmware reaches the endpoint
@@ -172,8 +173,11 @@ func (k Commissioning) prepareHTTPSBoot(ctx context.Context, work *site.Work, ev
 	if err != nil {
 		return diagRecord{}, fmt.Errorf("the firmware boot certificates could not be read: %w", err)
 	}
-	enrolled := slices.ContainsFunc(certificates, func(c redfish.BootCertificate) bool { return c.SHA256 == boot.RootSHA256 })
-	if enrolled != (boot.Trust == TrustEnrolled) {
+	root, err := redfish.FindBootRoot(certificates, boot.RootPEM)
+	if err != nil {
+		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the site's boot root is not one PEM certificate")
+	}
+	if (boot.Trust == TrustEnrolled && root.Copies == 0) || (boot.Trust == TrustUnenrolledControl && !root.Absent()) {
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the firmware boot certificates do not match the configured trust")
 	}
 	digest, err := boot.Evidence.LoaderDigest(ctx)

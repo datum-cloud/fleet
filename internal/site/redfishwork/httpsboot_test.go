@@ -5,11 +5,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -135,6 +137,9 @@ type diagBMC struct {
 	// collection, listed before the boot root. certificatePageSize, when
 	// set, splits the collection into nextLink pages.
 	extraCertificates, certificatePageSize int
+	dropBodies, booted, unidentified       bool
+	olderCopies                            []string
+	strayDeletes                           []string
 	// resetStatus answers one reset of a type with an HTTP status in place
 	// of 202. resetApplied names the types the BMC applies all the same.
 	resetStatus  map[string]int
@@ -271,6 +276,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				d.lab.power = "Off"
 			case "On":
 				d.lab.power = "On"
+				d.mu.Lock()
+				d.booted = true
+				d.mu.Unlock()
 			}
 			d.lab.mu.Unlock()
 		}
@@ -324,7 +332,11 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 		default:
+			if d.certificate {
+				d.olderCopies = append(d.olderCopies, "copy-"+strconv.Itoa(len(d.enrollments)))
+			}
 			d.certificate, d.rootOwner, d.listedAt = true, strings.ToUpper(owner), time.Now().Add(d.listLag)
+			d.booted = false
 			after := d.onEnroll
 			created := d.rootMember(path)
 			d.mu.Unlock()
@@ -359,6 +371,24 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 		return
+	case r.Method == http.MethodDelete && strings.HasPrefix(p, path+"/Boot/Certificates/"):
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		id := strings.TrimPrefix(p, path+"/Boot/Certificates/")
+		if i := slices.Index(d.olderCopies, id); i >= 0 {
+			d.olderCopies = slices.Delete(d.olderCopies, i, i+1)
+			d.removals++
+		} else {
+			d.strayDeletes = append(d.strayDeletes, id)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case r.Method == http.MethodGet && strings.HasPrefix(p, path+"/Boot/Certificates/copy-"):
+		json.NewEncoder(w).Encode(bodyless(p, d.rootPEM))
+		return
+	case r.Method == http.MethodGet && p == path+"/Boot/Certificates/unidentified":
+		json.NewEncoder(w).Encode(map[string]any{"@odata.id": p, "Id": "unidentified", "CertificateType": "PEM", "Subject": map[string]string{"CommonName": "synthetic boot root"}})
+		return
 	case r.Method == http.MethodGet && p == path+"/Boot/Certificates":
 		// The shape the AMI BMC serves: Members, their count, no Actions.
 		members := []any{map[string]string{"@odata.id": path + "/Boot/Certificates/1"}}
@@ -375,6 +405,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.certificate && !time.Now().Before(d.listedAt) {
 			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/2"})
+		}
+		for _, id := range d.olderCopies {
+			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/" + id})
+		}
+		if d.unidentified {
+			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/unidentified"})
 		}
 		size, incomplete := d.certificatePageSize, d.fw != nil && d.fw.incomplete
 		d.mu.Unlock()
@@ -400,6 +436,10 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(doc)
 		return
 	case r.Method == http.MethodGet && (p == path+"/Boot/Certificates/1" || strings.HasPrefix(p, path+"/Boot/Certificates/vendor-")):
+		if d.dropBodies {
+			json.NewEncoder(w).Encode(bodyless(p, d.vendorPEM))
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"@odata.id": p, "Id": "1", "CertificateString": d.vendorPEM, "CertificateType": "PEM",
 			"Oem": map[string]any{"Ami": map[string]string{"OwnerGuid": amiVendorOwner}}})
 		return
@@ -462,6 +502,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the owner GUID it was enrolled under. The caller holds the lock.
 func (d *diagBMC) rootMember(system string) map[string]any {
 	member := map[string]any{"@odata.id": system + "/Boot/Certificates/2", "Id": "2", "CertificateString": d.rootPEM, "CertificateType": "PEM"}
+	if d.dropBodies && d.booted {
+		return bodyless(system+"/Boot/Certificates/2", d.rootPEM)
+	}
 	if d.rootOwner != "" {
 		member["Oem"] = map[string]any{"Ami": map[string]string{"OwnerGuid": d.rootOwner}}
 	}
@@ -472,6 +515,17 @@ func (d *diagBMC) counts() (patches int, resets []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return len(d.patches), append([]string(nil), d.resets...)
+}
+
+func bodyless(path, certificate string) map[string]any {
+	block, _ := pem.Decode([]byte(certificate))
+	pairs := []string{}
+	for _, b := range sha1.Sum(block.Bytes) {
+		pairs = append(pairs, fmt.Sprintf("%02X", b))
+	}
+	return map[string]any{"@odata.id": path, "Id": path[strings.LastIndexByte(path, '/')+1:], "CertificateType": "PEM",
+		"Subject": map[string]string{"CommonName": "synthetic boot root"}, "Issuer": map[string]string{"CommonName": "synthetic boot root"},
+		"Fingerprint": strings.Join(pairs, ":"), "FingerprintHashAlgorithm": "TPM_ALG_SHA1"}
 }
 
 func testRootPEM(t *testing.T) string {
@@ -505,7 +559,7 @@ func newDiagRun(t *testing.T) *diagRun {
 	worker := runner.Kinds["DeviceCommissioning"].(Commissioning)
 	worker.BurnInDigest = ""
 	worker.PowerOffBound = 2 * time.Second
-	worker.HTTPSBoot = &HTTPSBoot{Device: device, BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.200")}, LoaderDigest: diagLoader, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence, Settle: 30 * time.Millisecond}
+	worker.HTTPSBoot = &HTTPSBoot{Device: device, BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.200")}, LoaderDigest: diagLoader, RootPEM: bmc.rootPEM, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence, Settle: 30 * time.Millisecond}
 	runner.Kinds["DeviceCommissioning"] = worker
 	spec := planSpec(t, func(plan *ops.CommissioningPlanContent) {
 		plan.BurnIn = ops.CommissioningBurnIn{Method: ops.HTTPSBootDiagnostic, Image: ops.ImageInput{Name: "fleet-https-diagnostic", Digest: diagLoader}, Duration: metav1.Duration{Duration: time.Minute}}
@@ -710,7 +764,7 @@ func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 }
 
 func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"pending-override", "consumed-setup-boot", "disabled-uefi-http", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
+	for _, scenario := range []string{"pending-override", "consumed-setup-boot", "disabled-uefi-http", "pending-uri", "root-missing", "root-present-control", "bodyless-root-control", "unidentified-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newDiagRun(t)
 			switch scenario {
@@ -726,6 +780,10 @@ func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
 				r.bmc.certificate = false
 			case "root-present-control":
 				r.worker.HTTPSBoot.Trust = TrustUnenrolledControl
+			case "bodyless-root-control":
+				r.worker.HTTPSBoot.Trust, r.bmc.dropBodies, r.bmc.booted = TrustUnenrolledControl, true, true
+			case "unidentified-control":
+				r.worker.HTTPSBoot.Trust, r.bmc.certificate, r.bmc.unidentified = TrustUnenrolledControl, false, true
 			case "wrong-loader":
 				r.evidence.digest = "sha256:" + strings.Repeat("3", 64)
 			case "plan-digest":

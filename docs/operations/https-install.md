@@ -63,7 +63,7 @@ worker enroll the root or power the server off.
 | 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL. Its journal entry pins the window by the digest of its boot secret |
 | 4 | `install-power-on` | `Reset On`, read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
 | 5 | `install-restore` | One ETag-guarded PATCH clearing the override and the URI, then reads it cleared twice over a minute |
-| 6 | `install-remove-root` | Only when `Boot.Certificates` lists the boot root, or cannot be read. A read of power must show the server off, or nothing is sent. Then one DELETE for each member with the root's fingerprint, and the collection is read for up to 10 seconds until it no longer lists the root. A failure here does not stop the install |
+| 6 | `install-remove-root` | Only when `Boot.Certificates` lists the boot root, or cannot be read. A read of power must show the server off, or nothing is sent. Then one DELETE for each member that is the root, by body or by fingerprint, and the collection is read for up to 10 seconds until it lists neither the root nor a member the worker cannot identify. A failure here does not stop the install |
 | 7 | `disk-power-on` | `Reset On`. The firmware boots the boot entry the installer wrote. A resumed worker counts it sent only if the server is on |
 | 8 | `install-report-verified` | Waits for the first-boot report, received after the disk power on, and verifies it against the admitted inputs |
 | 9 | `install-close` | Closes the window. The site store keeps no token after this |
@@ -274,13 +274,22 @@ is enrolled or powered off.
   whose answer was lost.
 - **Reading `Boot.Certificates`.** The worker follows the collection's
   `Members@odata.nextLink` pages, up to 8 pages and 64 members. A member that
-  is not exactly one PEM certificate, as a vendor bundle may be, is skipped:
-  it never matches the root. A member that cannot be read, or a collection
-  past those bounds, fails the read and refuses the install, so the worker
-  never posts a root the read did not reach. **Hazard:** a BMC that stores the
-  root in a form the read skips, such as a bundle, hides it. The enrollment's
-  read back then fails that install, and each later install posts the root
-  again.
+  cannot be read, or a collection past those bounds, fails the read and
+  refuses the install, so the worker never posts a root the read did not
+  reach.
+- **Telling the root from other members.** A member with a body is compared by
+  the SHA-256 of its certificate. Some BMCs, such as the Supermicro
+  AS-1126HS-TN's, list a certificate without its `CertificateString` and give
+  only a `Fingerprint`. Such a member is compared by that fingerprint against
+  the same hash of the site's own root: SHA-1, SHA-256, SHA-384 or SHA-512, as
+  `FingerprintHashAlgorithm` names it. The subject and issuer are never
+  compared. SHA-1 only recognizes a certificate the site already holds, and
+  nothing is trusted because of it.
+- **A member the worker cannot identify.** A member with no readable body and
+  no usable fingerprint, or a bundle that holds the root, may be the root. The
+  enrollment goes on, because firmware needs the root, adding it changes no
+  other member, and refusing would block every server whose BMC lists such a
+  member. The removal never counts it as gone.
 - **Power.** A powered-on server is powered off, which stops whatever it
   runs. The install overwrites its disk anyway. A `GracefulShutdown` the BMC
   refuses with a 4xx, or no longer offers, is followed by `ForceOff` at
@@ -304,8 +313,9 @@ cleared the boot override and the URI, firmware no longer needs it.
   root for the next install, which removes it.
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
-  deletes every `Boot.Certificates` member whose certificate has the root's
-  fingerprint, and reads the collection until it lists none. Members with
+  deletes every `Boot.Certificates` member it recognizes as the root, by body
+  or by fingerprint, the last listed first, and reads the collection until it
+  lists none and no member it cannot identify. Members with
   other fingerprints, such as the vendor's, are never touched. The next
   install or burn-in enrolls the root again; on a BMC that refuses Fleet's
   enrollment, a person enrolls it again by hand before each one.
@@ -316,14 +326,17 @@ cleared the boot override and the URI, firmware no longer needs it.
   installer; the message names that enrollment as not undone. When the root
   is removed, the message no longer names the enrollment.
 - **When removal fails.** A server that does not read off, a BMC that
-  refuses the DELETE, or one that still lists the root after 10 seconds,
+  refuses the DELETE, or one that still lists the root, or a member the worker
+  cannot identify, after 10 seconds,
   does not fail an install whose first boot was verified. The `Succeeded`
-  message says that Fleet's boot root could not be shown removed; remove it
-  by hand. After a failure the message keeps saying the worker enrolled the
+  message says that Fleet's boot root could not be shown removed, and whether
+  the BMC refused the DELETE or lists a member the worker cannot identify;
+  remove it by hand. After a failure the message keeps saying the worker enrolled the
   boot root and that it is not undone.
 - **A refused DELETE.** Any 4xx or 5xx answer to the DELETE, with or
   without a Base registry error body such as AMI's, is a refusal. The
-  worker does not retry it and adds nothing to it: a DELETE carries no
+  worker still sends one DELETE for each other copy. It does not retry a
+  refused one and adds nothing to it: a DELETE carries no
   body, so there is nowhere to put the AMI owner GUID the enrollment needs.
   Whether an AMI BMC wants anything else to delete an entry it created with
   an owner GUID is unproven.
