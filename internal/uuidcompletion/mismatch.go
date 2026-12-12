@@ -20,7 +20,7 @@ const mismatchInterval = time.Minute
 func newMismatchGauge() prometheus.Gauge {
 	return prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "fleet_device_system_uuid_mismatch",
-		Help: "Devices whose BMC reports no System with the recorded system UUID, as of the last count. Absent until the first count.",
+		Help: "Devices, Retired ones aside, whose BMC reports no System with the recorded system UUID, as of the last count. Absent until the first count.",
 	})
 }
 
@@ -49,7 +49,11 @@ func countMismatches(ctx context.Context, devices client.Reader, registry promet
 
 func mismatched(devices []inventory.Device) int {
 	count := 0
-	for _, device := range devices {
+	for index := range devices {
+		device := &devices[index]
+		if inventory.LifecycleOf(device) == inventory.DeviceRetired {
+			continue
+		}
 		condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
 		if condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == bmcdiscovery.ReasonSystemUUIDMismatch {
 			count++

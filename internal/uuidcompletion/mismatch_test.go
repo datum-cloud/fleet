@@ -19,7 +19,9 @@ func TestMismatchedCountsOnlySystemUUIDMismatch(t *testing.T) {
 	with := func(status metav1.ConditionStatus, reason string) inventory.Device {
 		return inventory.Device{Status: inventory.DeviceStatus{Conditions: []metav1.Condition{{Type: inventory.ConditionIdentityMatched, Status: status, Reason: reason}}}}
 	}
-	if got := mismatched([]inventory.Device{{}, with(metav1.ConditionTrue, "Matched"), with(metav1.ConditionFalse, "SerialMismatch"), with(metav1.ConditionFalse, bmcdiscovery.ReasonSystemUUIDMismatch)}); got != 1 {
+	retired, leaving := with(metav1.ConditionFalse, bmcdiscovery.ReasonSystemUUIDMismatch), with(metav1.ConditionFalse, bmcdiscovery.ReasonSystemUUIDMismatch)
+	retired.Spec.Lifecycle, leaving.Spec.Lifecycle = inventory.DeviceRetired, inventory.DeviceDecommissioning
+	if got := mismatched([]inventory.Device{{}, retired, leaving, with(metav1.ConditionTrue, "Matched"), with(metav1.ConditionFalse, "SerialMismatch"), with(metav1.ConditionFalse, bmcdiscovery.ReasonSystemUUIDMismatch)}); got != 2 {
 		t.Fatalf("counted %d", got)
 	}
 }
