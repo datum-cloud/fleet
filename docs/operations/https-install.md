@@ -470,19 +470,7 @@ have".
   the arm. The arm was not sent;
 - the BMC reports no ETag, or refuses the conditional arm although nothing
   changed, as a BMC with a weak ETag does. The arm was not sent or applied
-  nothing;
-- the BMC bound the arm to another NIC than the boot interface. Some BMCs,
-  such as the Supermicro AS-1126HS-TN's, turn an `HttpBootUri` arm into a
-  UEFI boot option on the first NIC whatever the install asked for. After
-  the arm the worker reads the System's `BootOptions`, and when an option
-  whose `UefiDevicePath` carries this window's loader URL names another
-  NIC's `MAC(...)` node, it clears the arm, closes the window and refuses
-  without powering the server on. A BMC that lists no `BootOptions`, no
-  option with the loader URL, an option without a `MAC(...)` node, or that
-  fails the read proves nothing, and the install goes on as before. Redfish
-  offers no way to steer the arm to a NIC: `UefiBootNext` to the boot
-  interface's own HTTP boot option would take its URL from DHCP, not the
-  window's loader URL.
+  nothing.
 
 A failure while the worker prepares the firmware, before the window opens,
 reads the power of a server the preparation powered on and forces it off if
@@ -557,7 +545,22 @@ The worker fails when:
   never took it, as when HTTP boot is off in its BIOS settings; or firmware
   took the override and no request for the loader reached the endpoint, as
   when it refuses the endpoint's certificate or cannot reach it. The endpoint
-  records requests, not TLS handshakes, so it cannot tell those two apart;
+  records requests, not TLS handshakes, so it cannot tell those two apart.
+  When no loader was requested and the firmware's HTTP boot option for the
+  arm is bound to another NIC than the boot interface, the message names
+  both MACs. Some BMCs, such as the Supermicro AS-1126HS-TN's, bind an
+  `HttpBootUri` arm to the first NIC whatever the install asked for, so the
+  network on that NIC must reach the boot endpoint, or the boot interface
+  must be that NIC. The worker learns the NIC from the System's
+  `BootOptions`: after the arm and at each poll of the fetch window until it
+  finds it, it looks for the option whose `UefiDevicePath` carries this
+  window's loader URL and journals the MAC of its `MAC(...)` node as
+  `install-arm NIC`. Neither the URL nor its secret is journaled or shown.
+  This is a diagnosis, never a refusal: the other NIC may reach the boot
+  network too. A BMC that lists no such option, or fails the read, leaves
+  the message as it was. Redfish offers no way to steer the arm to a NIC;
+  `UefiBootNext` to the boot interface's own HTTP boot option would take its
+  URL from DHCP, not the window's loader URL;
 - the endpoint takes a first-boot report before the disk boot;
 - the window closes;
 - the endpoint no longer holds the window the operation opened: the window

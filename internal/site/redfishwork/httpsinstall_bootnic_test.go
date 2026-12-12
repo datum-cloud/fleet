@@ -9,13 +9,15 @@ import (
 	"testing"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 )
 
 type bootOptionsLab struct {
 	*installLab
-	bound string
-	stale bool
-	fail  bool
+	bound     string
+	stale     bool
+	fail      bool
+	afterPOST bool
 }
 
 func (l *bootOptionsLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +74,7 @@ func (l *bootOptionsLab) options() map[string]any {
 	case l.stale:
 		options = append(options, map[string]any{"BootOptionReference": "Boot0004", "DisplayName": "Redfish",
 			"UefiDevicePath": nic("0x1", "020000000002") + "/IPv4(0:0:0:0)/Uri(https://192.0.2.200/boot/v1/b/an-earlier-window/ipxe.efi)"})
-	case l.bound != "" && stored != "":
+	case l.bound != "" && stored != "" && (!l.afterPOST || l.power() == "On"):
 		options = append(options, map[string]any{"BootOptionReference": "Boot0004", "DisplayName": "Redfish",
 			"UefiDevicePath": nic("0x0", l.bound) + "/IPv4(0:0:0:0)/Uri(" + stored + ")"})
 	}
@@ -97,54 +99,83 @@ func newBootOptionsRun(t *testing.T, change func(*bootOptionsLab)) *installRun {
 	return r
 }
 
-func TestHTTPSInstallRefusesAnArmBoundToAnotherNIC(t *testing.T) {
+func armedNIC(t *testing.T, r *installRun) string {
+	t.Helper()
+	entries, err := r.runner.Store.Journal(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Step == stepInstallArm+armNIC {
+			var bound string
+			json.Unmarshal(entry.Payload, &bound)
+			return bound
+		}
+	}
+	return ""
+}
+
+func TestHTTPSInstallSucceedsWithTheArmOnAnotherNIC(t *testing.T) {
 	r := newBootOptionsRun(t, func(l *bootOptionsLab) { l.bound = "020000000002" })
 	result, _ := r.run(t)
-	want := "the BMC bound the one-time HTTP boot to NIC 02:00:00:00:00:02, not the boot interface " + mac +
-		", so firmware would HTTP boot out another port; the server was not powered on and the arm is undone"
-	if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || result.Message != want {
+	if result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("%+v", result)
 	}
-	patches, resets := r.bootRequests()
-	if len(resets) != 0 || r.bmc.power() != "Off" {
-		t.Fatalf("resets %v, power %s", resets, r.bmc.power())
+	if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On", "On"}) {
+		t.Fatalf("resets %v", resets)
 	}
-	if len(patches) != 2 || !r.restored() {
-		t.Fatalf("the arm was not undone: %d patches", len(patches))
-	}
-	if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
-		t.Fatal("the window is still open")
-	}
-	if journal := r.journal(t); !slices.Contains(journal, stepInstallArm+armWrongNIC) || slices.Contains(journal, stepInstallPowerOn) {
-		t.Fatalf("journal %v", journal)
-	}
-	if again, _ := r.run(t); again.Message != result.Message {
-		t.Fatal("a rerun changed the result")
-	}
-	if again, resets := r.bootRequests(); len(again) != len(patches) || len(resets) != 0 {
-		t.Fatal("a rerun sent another effect")
+	if bound := armedNIC(t, r); bound != "02:00:00:00:00:02" {
+		t.Fatalf("journaled NIC %q", bound)
 	}
 }
 
-func TestHTTPSInstallBootOptionsThatProveNoOtherNIC(t *testing.T) {
-	for name, change := range map[string]func(*bootOptionsLab){
-		"bound to the boot interface": func(l *bootOptionsLab) { l.bound = "020000000001" },
-		"no option carries the arm":   func(*bootOptionsLab) {},
-		"an earlier window's option":  func(l *bootOptionsLab) { l.stale = true },
-		"boot options cannot be read": func(l *bootOptionsLab) { l.bound, l.fail = "020000000002", true },
-		"no boot options link":        nil,
+func TestHTTPSInstallNothingFetchedNamesTheArmedNIC(t *testing.T) {
+	const (
+		prefix = "the fetch window ended with no installer running: "
+		taken  = "firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint: firmware may have refused the endpoint's certificate or could not reach it"
+		held   = "no request for the loader reached the boot endpoint, and the BMC still holds the one-time HTTP boot override, so firmware never took it. " +
+			"The firmware may have no UEFI HTTP boot option for the boot NIC, as when HTTP boot is off in its BIOS settings, and booted another device"
+		nic = "; the firmware's HTTP boot option was bound to NIC 02:00:00:00:00:02, not the boot interface " + mac +
+			", so the network on that NIC must reach the boot endpoint, or the boot interface must be the NIC the BMC binds HTTP boot to"
+		off = "; the server was shown powered off, as it was before the install"
+	)
+	for name, test := range map[string]struct {
+		lab     func(*bootOptionsLab)
+		change  func(*installRun)
+		message string
+	}{
+		"bound to another NIC at the arm": {lab: func(l *bootOptionsLab) { l.bound = "020000000002" }, message: prefix + taken + nic + off},
+		"listed only after the power on":  {lab: func(l *bootOptionsLab) { l.bound, l.afterPOST = "020000000002", true }, message: prefix + taken + nic + off},
+		"override never taken": {lab: func(l *bootOptionsLab) { l.bound = "020000000002" }, change: func(r *installRun) { r.bmc.lateConsume = true },
+			message: prefix + held + nic + off},
+		"bound to the boot interface": {lab: func(l *bootOptionsLab) { l.bound = "020000000001" }, message: prefix + taken + off},
+		"an earlier window's option":  {lab: func(l *bootOptionsLab) { l.stale = true }, message: prefix + taken + off},
+		"boot options cannot be read": {lab: func(l *bootOptionsLab) { l.bound, l.fail = "020000000002", true }, message: prefix + taken + off},
+		"no boot options link":        {message: prefix + taken + off},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newInstallRun(t)
-			if change != nil {
-				r = newBootOptionsRun(t, change)
+			if test.lab != nil {
+				r = newBootOptionsRun(t, test.lab)
+			}
+			r.worker.Now = fastClock()
+			r.bmc.installer = nil
+			if test.change != nil {
+				test.change(r)
 			}
 			result, _ := r.run(t)
-			if result.Phase != ops.PhaseSucceeded {
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed {
 				t.Fatalf("%+v", result)
 			}
-			if _, resets := r.bootRequests(); !slices.Equal(resets, []string{"On", "On"}) {
-				t.Fatalf("resets %v", resets)
+			if result.Message != test.message {
+				t.Fatalf("status message %q, want %q", result.Message, test.message)
+			}
+			secret := r.endpoint.bootSecret(r.bmc.key)
+			if len(result.Message) > 1024 || strings.Contains(result.Message, "https://") || strings.Contains(result.Message, secret) {
+				t.Fatalf("status message of %d bytes carries the loader URL or exceeds its bound", len(result.Message))
+			}
+			if !r.restored() || r.bmc.power() != "Off" {
+				t.Fatal("the override was not cleared or the server not returned to off")
 			}
 		})
 	}
