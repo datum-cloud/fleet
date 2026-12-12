@@ -534,6 +534,20 @@ again, and leaves the power alone if the config was fetched or the installer
 reported after all, or if the window cannot be read. The message says which.
 Every other failure leaves power as it is.
 
+**A boot order the arm changed is put back when the BMC allows it.** Some BMCs
+add a boot option for the HTTP boot and leave it first. When nothing fetched
+the installer's config, the worker restores the `BootOrder` it read before the
+install, with the added option last, and sends nothing when that is already
+the order. Some BMCs, such as the Supermicro AS-1126HS-TN's, show `BootOrder`
+and refuse to change it: they answer 400 with `PropertyUnknown` for
+`BootOrder`, and `PropertyNotWritable` counts the same. An answer that also
+carries any other message does not count, since the refusal may pass. The
+worker does not send a refused change again, and the message says that this
+BMC refused to let Fleet change the boot order. Until a successful install
+puts the OS first again, each boot may try the network before the disk. That
+is slower, but an OS on the disk should still start. The worker does not
+disable or delete the added option.
+
 A failure while the worker prepares the server closes the window, which is
 already open, and clears no override, since nothing is armed. It does not
 change power and does not remove the root. The install fails as unproven
