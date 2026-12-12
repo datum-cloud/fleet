@@ -107,6 +107,23 @@ func HTTPBootOption(options []BootOption, macs []string) bool {
 	return false
 }
 
+func URIBootMACs(options []BootOption, match func(uri string) bool) []string {
+	var out []string
+	for _, option := range options {
+		mac := ""
+		for _, node := range devicePathNodes(option.DevicePath) {
+			name, args := devicePathNode(node)
+			switch {
+			case name == "mac":
+				mac = nodeMAC(args)
+			case name == "uri" && match(strings.TrimSpace(args)):
+				out = append(out, mac)
+			}
+		}
+	}
+	return out
+}
+
 // devicePathNodes splits a device path's text form at the slashes outside
 // parentheses: a Uri node may hold a URL.
 func devicePathNodes(path string) []string {

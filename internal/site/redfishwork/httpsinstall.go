@@ -613,7 +613,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 			defer cancel()
 			_, armed, _ := journalEntry(work, stepInstallArm)
 			var refusal *custody.Refusal
-			err = k.undo(undo, work, plan, record, adopted || (armed && !errors.As(err, &refusal)), adopted, err)
+			err = k.undo(undo, work, plan, record, adopted || (armed && (!errors.As(err, &refusal) || work.Journaled(k.as().arm+armWrongNIC))), adopted, err)
 		}
 		if errors.Is(err, errNothingFetched) {
 			err = k.returnPower(ctx, work, plan, err)
@@ -1566,10 +1566,16 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	if work.Journaled(stepReportVerified) {
 		return nil
 	}
+	if err := k.wrongNIC(work, plan); err != nil {
+		return err
+	}
 	if _, restoring, err := journalEntry(work, stepInstallRestore); err != nil {
 		return err
 	} else if !restoring {
 		if err := k.arm(ctx, work, plan, record, window); err != nil {
+			return err
+		}
+		if err := k.armedNIC(ctx, work, plan, window); err != nil {
 			return err
 		}
 		if err := k.armedWindow(work, window); err != nil {
@@ -1752,7 +1758,49 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 	return unproven("the HTTP boot arm was sent and its outcome is unknown", err)
 }
 
-const armAcknowledged = " acknowledged"
+const (
+	armAcknowledged = " acknowledged"
+	armWrongNIC     = " wrong NIC"
+)
+
+func (k HTTPSInstall) armedNIC(ctx context.Context, work *site.Work, plan installPlan, window installWindow) error {
+	flow, connection := k.as(), conn(work)
+	if _, intended, err := journalEntry(work, flow.powerOn); err != nil || intended || plan.bootMAC == "" {
+		return err
+	}
+	options, err := connection.BMC.BootOptions(ctx, connection.System)
+	if err != nil {
+		return nil
+	}
+	digest := httpsboot.SecretSHA256(window.BootSecret)
+	armed := func(uri string) bool {
+		secret, windowURL := bootURISecret(uri, k.BootURL)
+		return windowURL && httpsboot.SecretMatches(secret, digest)
+	}
+	want := strings.ReplaceAll(plan.bootMAC, ":", "")
+	for _, mac := range redfish.URIBootMACs(options, armed) {
+		if mac == "" || mac == want {
+			continue
+		}
+		bound, _ := httpsboot.CanonicalMAC(mac[0:2] + ":" + mac[2:4] + ":" + mac[4:6] + ":" + mac[6:8] + ":" + mac[8:10] + ":" + mac[10:12])
+		if err := work.Step(ctx, site.Step{Name: flow.arm + armWrongNIC, Payload: bound, Send: func(context.Context) error { return nil }}); err != nil {
+			return err
+		}
+		return k.wrongNIC(work, plan)
+	}
+	return nil
+}
+
+func (k HTTPSInstall) wrongNIC(work *site.Work, plan installPlan) error {
+	entry, found, err := journalEntry(work, k.as().arm+armWrongNIC)
+	if err != nil || !found {
+		return err
+	}
+	var bound string
+	_ = json.Unmarshal(entry.Payload, &bound)
+	return refuse(ReasonUnsupportedTarget, "the BMC bound the one-time HTTP boot to NIC "+bound+", not the boot interface "+plan.bootMAC+
+		", so firmware would HTTP boot out another port; the server was not powered on and the arm is undone")
+}
 
 func (k HTTPSInstall) armStep(work *site.Work, plan installPlan, window installWindow, send func(context.Context) error) site.Step {
 	connection, digest := conn(work), httpsboot.SecretSHA256(window.BootSecret)

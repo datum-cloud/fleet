@@ -470,7 +470,19 @@ have".
   the arm. The arm was not sent;
 - the BMC reports no ETag, or refuses the conditional arm although nothing
   changed, as a BMC with a weak ETag does. The arm was not sent or applied
-  nothing.
+  nothing;
+- the BMC bound the arm to another NIC than the boot interface. Some BMCs,
+  such as the Supermicro AS-1126HS-TN's, turn an `HttpBootUri` arm into a
+  UEFI boot option on the first NIC whatever the install asked for. After
+  the arm the worker reads the System's `BootOptions`, and when an option
+  whose `UefiDevicePath` carries this window's loader URL names another
+  NIC's `MAC(...)` node, it clears the arm, closes the window and refuses
+  without powering the server on. A BMC that lists no `BootOptions`, no
+  option with the loader URL, an option without a `MAC(...)` node, or that
+  fails the read proves nothing, and the install goes on as before. Redfish
+  offers no way to steer the arm to a NIC: `UefiBootNext` to the boot
+  interface's own HTTP boot option would take its URL from DHCP, not the
+  window's loader URL.
 
 A failure while the worker prepares the firmware, before the window opens,
 reads the power of a server the preparation powered on and forces it off if

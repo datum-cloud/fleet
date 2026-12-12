@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -189,6 +190,22 @@ func TestHTTPBootOption(t *testing.T) {
 	}
 	if DevicePathsReported([]BootOption{{Reference: "Boot0000"}}) {
 		t.Fatal("options without device paths read as reported")
+	}
+}
+
+func TestURIBootMACs(t *testing.T) {
+	const uri = "https://192.0.2.1/boot/w/secret/loader.efi"
+	options := append(amiOptions(t),
+		BootOption{Reference: "Boot0004", DevicePath: "PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x0)/MAC(020000000001,0x1)/IPv4(0:0:0:0)/Uri(" + uri + ")"},
+		BootOption{Reference: "Boot0005", DevicePath: strings.Replace(httpOption, "020000000001,", "020000000002,", 1)},
+		BootOption{Reference: "Boot0006", DevicePath: "Uri(" + uri + ")"},
+	)
+	got := URIBootMACs(options, func(u string) bool { return u == uri })
+	if !slices.Equal(got, []string{"020000000001", ""}) {
+		t.Fatalf("got %q", got)
+	}
+	if got := URIBootMACs(amiOptions(t), func(string) bool { return true }); len(got) != 0 {
+		t.Fatalf("options without a Uri node matched: %q", got)
 	}
 }
 
