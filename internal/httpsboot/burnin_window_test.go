@@ -1043,7 +1043,7 @@ func TestEvidenceClientOpensAndReadsABurnInWindow(t *testing.T) {
 		t.Fatalf("a 30 second burn-in: %v", err)
 	}
 	opened, err := client.OpenWindow(ctx, key, request)
-	if err != nil || opened.Kind != WindowKindBurnIn || opened.BurnIn == nil || !ValidSecret(opened.BootSecret) {
+	if err != nil || opened.Kind != WindowKindBurnIn || opened.BurnIn == nil || !validShortBootSecret(opened.BootSecret) {
 		t.Fatalf("open: %+v %v", opened, err)
 	}
 	if again, err := client.OpenWindow(ctx, key, request); err != nil || !reflect.DeepEqual(again, opened) {
