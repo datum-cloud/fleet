@@ -89,6 +89,7 @@ type config struct {
 	freshPerSecond, freshBurst, probePerSecond, probeBurst                                  int
 	workerPerSecond, workerBurst                                                            int
 	healthEvery, shutdownDelay, shutdownTimeout, apiTimeout                                 time.Duration
+	bind                                                                                    func(network, address string) (net.Listener, error)
 	// fromEnv names, per flag, the environment variable its value came from.
 	fromEnv map[string]string
 }
@@ -382,11 +383,14 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 	noH2 := map[string]func(*http.Server, *tls.Conn, http.Handler){}
 	boot := &http.Server{Handler: public, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: tlsErrors, TLSNextProto: noH2}
 	ev := &http.Server{Handler: evidence, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: tlsErrors, TLSNextProto: noH2}
-	bootListener, err := net.Listen("tcp", c.listen)
+	if c.bind == nil {
+		c.bind = net.Listen
+	}
+	bootListener, err := c.bind("tcp", c.listen)
 	if err != nil {
 		return err
 	}
-	evidenceListener, err := net.Listen("tcp", c.evidenceListen)
+	evidenceListener, err := c.bind("tcp", c.evidenceListen)
 	if err != nil {
 		bootListener.Close()
 		return err

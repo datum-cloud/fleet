@@ -143,7 +143,7 @@ func rolledAcrossGenerations(t *testing.T, s *site) {
 	older, newer, unknown := s.generation(t, "older"), s.generation(t, "newer"), s.generation(t, "unknown")
 	old := s.start(t, "old", namespace, older.installer, nil, "-loader="+older.loader)
 	next := s.start(t, "next", namespace, newer.installer, nil, "-loader="+newer.loader, "-previous-dir="+s.carried(t, "carried", older))
-	wait(t, "both replicas to be ready", func() bool { return old.ready() && next.ready() })
+	wait(t, "both replicas to be ready", func() bool { return old.ready() && next.ready() }, old, next)
 	for _, want := range []string{
 		`"loaderSHA256":"` + newer.loaderDigest + `"`, `"loadersHeld":"` + newer.loaderDigest + "," + older.loaderDigest + `"`,
 		`"installerSHA256SUMS":"` + newer.installerDigest + `"`, `"installersHeld":"` + newer.installerDigest + "," + older.installerDigest + `"`,

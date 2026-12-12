@@ -1522,7 +1522,24 @@ rollout takes at least the delay for each replica, so about three minutes
 for the two.
 
 A replica logs `windows-loaded` when it has loaded the windows and turns
-ready.
+ready. It turns ready only with every window and every Secret loaded, never
+with part of them.
+
+Each try at that load has a limit, so an API server that accepts the request
+and never finishes the answer does not hold the replica unready for minutes.
+The first try gets 10 seconds. Each try that runs into its limit doubles the
+next one's, up to 2 minutes, so a slow answer that does arrive is not cut
+every time. A try that fails logs `the windows could not be loaded from the
+API server and are asked for again`, with the kind, the attempt, its limit,
+how long the load has taken so far and the reason. The load that then
+succeeds logs `loaded from the API server after failed attempts`. A replica
+that stays unready and repeats the first line cannot load its windows: the
+reason in the line says whether the API server is slow, away or refuses.
+
+A replica tries for as long as it runs and never exits because of it. A
+restart would make the same requests, and when the API server is away it
+would put every replica in a crash loop, whose back-off then delays the
+recovery by up to five minutes after the API server is back.
 
 The liveness probe checks only that the process still writes its health
 file. It does not depend on the API server: when the API server is away the
