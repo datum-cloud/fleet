@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -92,6 +93,9 @@ func (f *managerFlags) validate() error {
 	}
 	if (f.uuidCompleterKubeconfig == "") != (f.uuidCompleterProject == "") {
 		return errors.Join(errFlags, errors.New("--uuid-completer-kubeconfig and --uuid-completer-project are required together"))
+	}
+	if f.uuidCompleterProject != "" && len(validation.IsDNS1123Subdomain(f.uuidCompleterProject)) != 0 {
+		return errors.Join(errFlags, errors.New("--uuid-completer-project must be a project name"))
 	}
 	if f.physicalConfig != "" && f.syntheticStaging {
 		return errors.Join(errFlags, errors.New("synthetic lifecycle decisions cannot serve a physical site"))

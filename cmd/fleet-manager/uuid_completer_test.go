@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -69,16 +70,24 @@ func completerConfigured(t *testing.T) float64 {
 
 func TestUnusableCompleterKubeconfigLeavesTheManagerUp(t *testing.T) {
 	const secret = "synthetic-secret-token"
-	for name, content := range map[string]string{
-		"missing":          "",
-		"empty":            " ",
-		"not YAML":         "{" + secret,
-		"no cluster":       "{apiVersion: v1, kind: Config, users: [{name: completer, user: {token: " + secret + "}}]}",
-		"a bad CA":         strings.Replace(strings.Replace(usableKubeconfig, "server:", "certificate-authority-data: bm90LWEtY2VydA==, server:", 1), "synthetic-token", secret, 1),
-		"an absent CA":     strings.Replace(usableKubeconfig, "server:", "certificate-authority: absent.crt, server:", 1),
-		"an unknown field": "{apiVersion: v1, kind: Config, clusters: " + secret + "}",
+	inCluster := func(field string) string { return strings.Replace(usableKubeconfig, "server:", field+", server:", 1) }
+	asUser := func(fields string) string {
+		return strings.Replace(usableKubeconfig, "token: synthetic-token", "token: "+secret+", "+fields, 1)
+	}
+	for name, test := range map[string]struct{ content, category string }{
+		"missing":               {"", "not found"},
+		"empty":                 {" ", "other"},
+		"not YAML":              {"{" + secret, "parse"},
+		"an unknown field":      {"{apiVersion: v1, kind: Config, clusters: " + secret + "}", "parse"},
+		"no cluster":            {"{apiVersion: v1, kind: Config, users: [{name: completer, user: {token: " + secret + "}}]}", "other"},
+		"a bad CA":              {inCluster("certificate-authority-data: bm90LWEtY2VydA=="), "CA"},
+		"an absent CA":          {inCluster("certificate-authority: absent.crt"), "CA"},
+		"a bad client cert":     {asUser("client-certificate-data: bm90LWEtY2VydA==, client-key-data: bm90LWEtY2VydA=="), "client certificate"},
+		"an absent client cert": {asUser("client-certificate: absent.crt, client-key: absent.key"), "client certificate"},
+		"a client cert, no key": {asUser("client-certificate-data: bm90LWEtY2VydA=="), "client certificate"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			content := test.content
 			path := filepath.Join(t.TempDir(), "kubeconfig")
 			if content != "" {
 				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
@@ -94,7 +103,7 @@ func TestUnusableCompleterKubeconfigLeavesTheManagerUp(t *testing.T) {
 			if mgr.added != 0 || completerConfigured(t) != 0 {
 				t.Fatalf("%d runnables added, configured %v", mgr.added, completerConfigured(t))
 			}
-			if len(lines) != 1 || !strings.Contains(lines[0], "missing or malformed") || strings.Contains(lines[0], secret) {
+			if len(lines) != 1 || !strings.Contains(lines[0], "missing or malformed") || !strings.Contains(lines[0], fmt.Sprintf(`"category"=%q`, test.category)) || strings.Contains(lines[0], secret) {
 				t.Fatalf("logged %v", lines)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -120,13 +129,27 @@ func TestCompleterStartsOnlyWithItsOwnKubeconfig(t *testing.T) {
 			t.Fatalf("the manager's own kubeconfig was accepted: %v", err)
 		}
 	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, spelled := range []string{filepath.Dir(path) + "/./kubeconfig", filepath.Dir(path) + "//kubeconfig", link} {
+		if err := startUUIDCompleter(completerManager(t, &lines), &managerFlags{uuidCompleterKubeconfig: spelled, uuidCompleterProject: "project-a"}, discovery); !errors.Is(err, errFlags) {
+			t.Fatalf("the manager's own kubeconfig was accepted as %s: %v", spelled, err)
+		}
+	}
+	var absent projectdiscovery.Config
+	absent.Discovery.DiscoveryKubeconfigPath = "/absent/kubeconfig"
+	if err := startUUIDCompleter(completerManager(t, &lines), &managerFlags{uuidCompleterKubeconfig: "/absent/./kubeconfig", uuidCompleterProject: "project-a"}, absent); !errors.Is(err, errFlags) {
+		t.Fatalf("the manager's own absent kubeconfig was accepted: %v", err)
+	}
 	off := completerManager(t, &lines)
 	if err := startUUIDCompleter(off, &managerFlags{}, projectdiscovery.Config{}); err != nil || off.added != 0 {
 		t.Fatalf("not off by default: %v, %d runnables", err, off.added)
 	}
-	config, err := uuidCompleterConfig(path, "project-a")
-	if err != nil || !strings.Contains(config.Host, "project-a") || config.BearerToken != "synthetic-token" {
-		t.Fatalf("project config: %v", err)
+	config, problem := uuidCompleterConfig(path, "project-a")
+	if problem != "" || !strings.Contains(config.Host, "project-a") || config.BearerToken != "synthetic-token" {
+		t.Fatalf("project config: %s", problem)
 	}
 	on := completerManager(t, &lines)
 	if err := startUUIDCompleter(on, flags, projectdiscovery.Config{}); err != nil || on.added == 0 || completerConfigured(t) != 1 {

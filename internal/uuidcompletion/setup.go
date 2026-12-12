@@ -2,6 +2,7 @@ package uuidcompletion
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"k8s.io/client-go/rest"
@@ -90,8 +91,12 @@ func recordSyncs(ctx context.Context, watched cache.Cache, direct client.Reader)
 func reach(ctx context.Context, watched cache.Cache, direct client.Reader) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	if _, err := watched.GetInformer(ctx, &inventory.Device{}); err != nil {
+	informer, err := watched.GetInformer(ctx, &inventory.Device{})
+	if err != nil {
 		return err
+	}
+	if !informer.HasSynced() {
+		return errors.New("the Device watch has not synced")
 	}
 	return direct.List(ctx, &inventory.DeviceList{}, client.InNamespace(registration.InventoryNamespace), client.Limit(1))
 }

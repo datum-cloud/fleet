@@ -92,7 +92,7 @@ func (c *Completer) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.R
 	uuid, err := registration.ObservedCompletionUUID(&device, now)
 	if err != nil {
 		refusals.WithLabelValues(refusedEvidence).Inc()
-		c.reportEvidence(ctx, request.NamespacedName, &device, err.Error())
+		c.reportEvidence(ctx, request.NamespacedName, &device)
 		return ctrl.Result{RequeueAfter: untilObserved(&device, now)}, nil
 	}
 	wait, err := c.untilSlot(ctx, now)
@@ -239,15 +239,20 @@ func discoveryHealthy(device *inventory.Device) bool {
 	return true
 }
 
-func (c *Completer) reportEvidence(ctx context.Context, key types.NamespacedName, device *inventory.Device, reason string) {
-	if !discoveryHealthy(device) {
+func (c *Completer) reportEvidence(ctx context.Context, key types.NamespacedName, device *inventory.Device) {
+	if !discoveryHealthy(device) || device.Status.Discovery == nil || device.Status.Discovery.Inventory == nil {
 		delete(c.notices, key)
 		return
 	}
-	current := notice{uid: device.UID, reason: reason}
+	_, err := registration.ObservedCompletionUUID(device, device.Status.Discovery.Inventory.ObservedAt.Time)
+	if err == nil {
+		delete(c.notices, key)
+		return
+	}
+	current := notice{uid: device.UID, reason: err.Error()}
 	if c.notices[key] != current {
 		c.notices[key] = current
-		log.FromContext(ctx).Info("discovery reports a healthy read but the system UUID cannot be completed", "reason", reason)
+		log.FromContext(ctx).Info("discovery reports a healthy read but the system UUID cannot be completed", "reason", current.reason)
 	}
 }
 
