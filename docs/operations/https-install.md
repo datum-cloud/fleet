@@ -552,8 +552,8 @@ The worker fails when:
   `HttpBootUri` arm to the first NIC whatever the install asked for, so the
   network on that NIC must reach the boot endpoint, or the boot interface
   must be that NIC. The worker learns the NIC from the System's
-  `BootOptions`: after the arm and at each poll of the fetch window until it
-  finds it, it looks for the option whose `UefiDevicePath` carries this
+  `BootOptions`: after the arm, and at each poll of the fetch window until
+  it finds it, the loader is served or the window ends, it looks for the option whose `UefiDevicePath` carries this
   window's loader URL and journals the MAC of its `MAC(...)` node as
   `install-arm NIC`. Neither the URL nor its secret is journaled or shown.
   This is a diagnosis, never a refusal: the other NIC may reach the boot

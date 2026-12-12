@@ -6,10 +6,13 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 )
 
 type bootOptionsLab struct {
@@ -18,6 +21,7 @@ type bootOptionsLab struct {
 	stale     bool
 	fail      bool
 	afterPOST bool
+	reads     atomic.Int32
 }
 
 func (l *bootOptionsLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +44,9 @@ func (l *bootOptionsLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(doc)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, systemPath+"/BootOptions"):
+		if path == systemPath+"/BootOptions" {
+			l.reads.Add(1)
+		}
 		docs := l.options()
 		if docs == nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -178,5 +185,36 @@ func TestHTTPSInstallNothingFetchedNamesTheArmedNIC(t *testing.T) {
 				t.Fatal("the override was not cleared or the server not returned to off")
 			}
 		})
+	}
+}
+
+func TestHTTPSInstallStopsReadingBootOptionsOnceTheLoaderIsServed(t *testing.T) {
+	var lab *bootOptionsLab
+	r := newBootOptionsRun(t, func(l *bootOptionsLab) { lab = l })
+	var atServe atomic.Int32
+	atServe.Store(-1)
+	r.bmc.installer = func(l *installLab) {
+		time.Sleep(10 * time.Millisecond)
+		atServe.Store(lab.reads.Load())
+		l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+			s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
+			s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
+		})
+		time.Sleep(200 * time.Millisecond)
+		l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+			s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
+		})
+		l.powerOff()
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	before, after := atServe.Load(), lab.reads.Load()
+	if before < 2 || after > before+1 {
+		t.Fatalf("%d boot option reads before the loader was served, %d after", before, after-before)
+	}
+	if bound := armedNIC(t, r); bound != "" {
+		t.Fatalf("journaled NIC %q with no option listed", bound)
 	}
 }

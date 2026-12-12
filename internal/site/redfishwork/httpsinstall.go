@@ -1572,7 +1572,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if err := k.arm(ctx, work, plan, record, window); err != nil {
 			return err
 		}
-		if err := k.armedNIC(ctx, work, window); err != nil {
+		if err := k.armedNIC(ctx, work, window, 0); err != nil {
 			return err
 		}
 		if err := k.armedWindow(work, window); err != nil {
@@ -1774,12 +1774,18 @@ const (
 	armNIC                  = " NIC"
 )
 
-func (k HTTPSInstall) armedNIC(ctx context.Context, work *site.Work, window installWindow) error {
+func (k HTTPSInstall) armedNIC(ctx context.Context, work *site.Work, window installWindow, within time.Duration) error {
 	flow, connection := k.as(), conn(work)
 	if _, recorded, err := journalEntry(work, flow.arm+armNIC); err != nil || recorded {
 		return err
 	}
-	options, err := connection.BMC.BootOptions(ctx, connection.System)
+	read := ctx
+	if within > 0 {
+		var cancel context.CancelFunc
+		read, cancel = context.WithTimeout(ctx, within)
+		defer cancel()
+	}
+	options, err := connection.BMC.BootOptions(read, connection.System)
 	if err != nil {
 		return nil
 	}
@@ -1978,9 +1984,6 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 	connection := conn(work)
 	var offSince time.Time
 	for {
-		if err := k.armedNIC(ctx, work, window); err != nil {
-			return err
-		}
 		power, powerErr := connection.Observe(ctx)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return &site.Cause{Message: "the BMC reports another system", Err: powerErr}
@@ -1988,6 +1991,11 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 		status, read, err := k.readWindow(ctx, work, plan, window)
 		if err != nil {
 			return err
+		}
+		if read && !status.Served.Loader && k.now().Before(window.Request.FetchExpires) {
+			if err := k.armedNIC(ctx, work, window, max(k.poll(), time.Second)); err != nil {
+				return err
+			}
 		}
 		if read {
 			if _, err := k.servedLoader(status); err != nil {
