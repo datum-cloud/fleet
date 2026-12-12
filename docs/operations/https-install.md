@@ -42,7 +42,9 @@ The site runs the install as nine journaled steps, up to two more that
 prepare the server, and, before the window opens, up to five that prepare its
 firmware. Each step is written to the journal before its effect. A
 site process that resumes a step it finds journaled but not done reads the
-server to see whether the step took effect, and does not send it again. Four
+server to see whether the step took effect, and does not send it again. A
+[power on answered with HTTP 503](#a-power-on-the-bmc-answers-with-http-503)
+is sent again, within its step, by the worker that sent it. Four
 steps are the exception and are sent again, because sending them twice is
 safe: `install-power-off`, `install-restore`, `install-remove-root` and
 `install-close`. A
@@ -61,10 +63,10 @@ worker enroll the root or power the server off.
 | | `install-enroll-root` | The first write to the server, and only when `Boot.Certificates` does not hold the boot root. One POST adds it, then the collection is read for up to 10 seconds until it shows the root's fingerprint. Nothing is deleted or replaced |
 | | `install-power-off` | Only when the server is powered on. `GracefulShutdown` with a 2-minute wait if the BMC offers it, then `ForceOff`, read back for up to 30 seconds |
 | 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL. Its journal entry pins the window by the digest of its boot secret |
-| 4 | `install-power-on` | `Reset On`, read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
+| 4 | `install-power-on` | `Reset On`, [sent again while the BMC answers HTTP 503](#a-power-on-the-bmc-answers-with-http-503), read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
 | 5 | `install-restore` | One ETag-guarded PATCH clearing the override and the URI, then reads it cleared twice over a minute |
 | 6 | `install-remove-root` | Only when `Boot.Certificates` lists the boot root, or cannot be read. A read of power must show the server off, or nothing is sent. Then one DELETE for each member with the root's fingerprint, and the collection is read for up to 10 seconds until it no longer lists the root. A failure here does not stop the install |
-| 7 | `disk-power-on` | `Reset On`. The firmware boots the boot entry the installer wrote. A resumed worker counts it sent only if the server is on |
+| 7 | `disk-power-on` | `Reset On`, sent again on HTTP 503 as in step 4. The firmware boots the boot entry the installer wrote. A resumed worker counts it sent only if the server is on |
 | 8 | `install-report-verified` | Waits for the first-boot report, received after the disk power on, and verifies it against the admitted inputs |
 | 9 | `install-close` | Closes the window. The site store keeps no token after this |
 
@@ -573,7 +575,7 @@ The worker fails when:
   `HttpBootUri` arm to the first NIC whatever the install asked for, so the
   network on that NIC must reach the boot endpoint, or the boot interface
   must be that NIC. The worker learns the NIC from the System's
-  `BootOptions`: after the arm, and at each poll of the fetch window until
+  `BootOptions`: at each poll of the fetch window until
   it finds it, the loader is served or the window ends, it looks for the option whose `UefiDevicePath` carries this
   window's loader URL and journals the MAC of its `MAC(...)` node as
   `install-arm NIC`. Neither the URL nor its secret is journaled or shown.
@@ -594,6 +596,37 @@ Once the first-boot report is verified, the install succeeds. If the window
 then will not close after three tries, the evidence records
 `install-close failed; the window expires on its own` and the install still
 succeeds.
+
+#### A power on the BMC answers with HTTP 503
+
+Some BMCs answer a `Reset On` with HTTP 503 while they are busy, as just
+after a shutdown or an arm. The worker sends the same `Reset On` again at
+each poll, every 5 seconds, for up to 2 minutes. Repeating `On` is safe: a
+server that is already on stays on. Before each repeat the worker checks:
+
+- that no newer operation holds the Device;
+- the power state and the boot override, when the BMC can show them. A server
+  that reads on is not sent another power on. One that reads off is sent it
+  only while it still holds this install's one-time override, or, for the
+  disk power on, no override. Otherwise the install fails, so the power on
+  never boots what someone else armed;
+- the window, as before the first one. If the endpoint served this window's
+  loader, the boot began, whatever the BMC answered, and nothing more is
+  sent.
+
+After a 503, only a server that reads on or a delivery from this window shows
+that the boot began. An override that is gone does not: the BMC may have
+dropped it and left the server off.
+
+The power on that applies a firmware setting is repeated only while a read
+shows the server off, with no override and the boot settings the plan read.
+No other reset is ever repeated: a second `ForceOff`, restart or power cycle
+could stop a server that came up in between.
+
+If the BMC answers 503 for the whole 2 minutes the install fails. It does not
+wait out the fetch window, because the BMC never accepted a power on that a
+later delivery could confirm. Any other failed answer, such as a 500 or none
+at all, is not repeated.
 
 #### An arm the BMC cannot show
 
