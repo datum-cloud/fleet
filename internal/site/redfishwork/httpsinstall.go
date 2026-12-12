@@ -1701,11 +1701,12 @@ func (k HTTPSInstall) confirmWindow(ctx context.Context, work *site.Work, plan i
 
 // arm sends a PATCH, conditional on the ETag of a read that still shows the
 // recorded settings with the server off, arming a one-time UEFI HTTP boot
-// from the window's loader URL. A BMC that refuses the precondition while a
-// fresh read still shows those settings is sent it again, up to six times. That URL carries the window's boot secret,
-// so only its redacted form and the secret's digest are journaled. A resumed
-// worker never arms: it observes the BMC for the URL the journaled digest
-// names, and fails if the window record holds another secret.
+// from the window's loader URL. That URL carries the window's boot secret,
+// so only its redacted form and the secret's digest are journaled. A BMC that
+// refuses the precondition while a fresh read still shows those settings is
+// sent the arm again, up to six times. A resumed worker never arms: it
+// observes the BMC for the URL the journaled digest names, and fails if the
+// window record holds another secret.
 func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan, record installRecord, window installWindow) error {
 	connection, flow := conn(work), k.as()
 	uri := k.BootURL.WindowURL(window.BootSecret)
