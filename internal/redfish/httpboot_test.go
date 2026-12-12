@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
 	"net/http"
@@ -73,6 +74,8 @@ type quirkyBMC struct {
 	// override has that Enabled value.
 	allowedModes []string
 	noMode       func(enabled string) bool
+
+	downAfterPatch, down, appliedStatus int
 }
 
 // amiOwnerMissing is the body an MSI CX171-S4056's AMI MegaRAC BMC answered,
@@ -94,6 +97,15 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	system := "/redfish/v1/Systems/Self"
+	if r.Method == http.MethodGet && path == system && b.down != 0 {
+		if b.down < 0 {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+			return
+		}
+		w.WriteHeader(b.down)
+		return
+	}
 	if r.Method == http.MethodPatch && path == system {
 		var body struct{ Boot map[string]json.RawMessage }
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -133,6 +145,11 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b.uri = json.RawMessage(`"https://192.0.2.99/other.efi"`)
 		}
 		b.etag++
+		b.down = b.downAfterPatch
+		if b.appliedStatus != 0 {
+			w.WriteHeader(b.appliedStatus)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -493,6 +510,47 @@ func TestBootPatchFailuresAreNotRetried(t *testing.T) {
 			t.Fatalf("%v after %d patches", err, bmc.patchCount())
 		}
 	})
+}
+
+func TestSetHTTPBootOnceUnverified(t *testing.T) {
+	for name, test := range map[string]struct {
+		down, applied int
+		unverified    bool
+		status        int
+	}{
+		"read 500":            {down: http.StatusInternalServerError, unverified: true},
+		"read 503":            {down: http.StatusServiceUnavailable, unverified: true},
+		"read dropped":        {down: -1, unverified: true},
+		"read 404":            {down: http.StatusNotFound, status: http.StatusNotFound},
+		"read 401":            {down: http.StatusUnauthorized},
+		"patch 500":           {down: http.StatusInternalServerError, applied: http.StatusInternalServerError, status: http.StatusInternalServerError},
+		"patch 500, readable": {applied: http.StatusInternalServerError, status: http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.downAfterPatch, bmc.appliedStatus = test.down, test.applied
+			client, system := bootClient(t, bmc)
+			err := client.SetHTTPBootOnce(context.Background(), system, bootURI, anyBoot)
+			if err == nil || errors.Is(err, ErrUnverified) != test.unverified || bmc.patchCount() != 1 {
+				t.Fatalf("%v after %d patches", err, bmc.patchCount())
+			}
+			var status Status
+			if test.status != 0 && (!errors.As(err, &status) || status.Code != test.status) {
+				t.Fatalf("%v, want HTTP %d", err, test.status)
+			}
+		})
+	}
+}
+
+func TestUnrenderable(t *testing.T) {
+	for err, want := range map[error]bool{
+		Status{500}: true, Status{503}: true, errTransport: true, fmt.Errorf("wrapped: %w", Status{502}): true,
+		Status{400}: false, Status{404}: false, Status{401}: false, ErrPrecondition: false, ErrIdentity: false, ErrBootChanged: false, ErrUnguarded: false, nil: false,
+	} {
+		if Unrenderable(err) != want {
+			t.Errorf("Unrenderable(%v) = %v", err, !want)
+		}
+	}
 }
 
 func testCertificatePEM(t *testing.T) (string, string) {

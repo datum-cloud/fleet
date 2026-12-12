@@ -487,12 +487,34 @@ type installLab struct {
 	// header, "weak" serves a weak ETag that, like a strict BMC, never
 	// matches an If-Match.
 	etag string
+
+	unrendered func() bool
+	armFault   string
 }
 
 const systemPath = "/redfish/v1/Systems/A"
 
 func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
+	if r.Method == http.MethodGet && path == systemPath && l.unrendered != nil && l.unrendered() {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if r.Method == http.MethodPatch && path == systemPath && l.armFault != "" {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"Once"`)) {
+			l.diagBMC.ServeHTTP(httptest.NewRecorder(), r)
+			if l.armFault == "drop" {
+				conn, _, _ := w.(http.Hijacker).Hijack()
+				_ = conn.Close()
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	if fault := l.restoreFault; fault != "" && path == systemPath && l.restoring() {
 		switch {
 		case r.Method == http.MethodGet && (fault == "read" || fault == "stop"):

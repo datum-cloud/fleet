@@ -247,6 +247,16 @@ var ErrBootChanged = errors.New("redfish: boot settings are not the ones this op
 // be made conditional on what was read. Nothing was sent.
 var ErrUnguarded = errors.New("redfish: the System reports no ETag for a conditional boot PATCH")
 
+var ErrUnverified = errors.New("redfish: the BMC accepted the boot PATCH and the System could not be read back")
+
+func Unrenderable(err error) bool {
+	var status Status
+	if errors.As(err, &status) {
+		return status.Code >= 500
+	}
+	return errors.Is(err, errTransport)
+}
+
 // SetHTTPBootOnce reads the System and, only if owns accepts that read,
 // sends exactly one PATCH arming a one-time UEFI HTTP boot from uri with
 // If-Match set to that read's ETag, then reads all four values back. Enabled
@@ -324,6 +334,9 @@ func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any,
 		return classify(err)
 	}
 	after, err := readBoot(api, sys)
+	if Unrenderable(err) {
+		return fmt.Errorf("%w: %w", ErrUnverified, err)
+	}
 	if err != nil {
 		return err
 	}

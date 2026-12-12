@@ -559,6 +559,34 @@ then will not close after three tries, the evidence records
 `install-close failed; the window expires on its own` and the install still
 succeeds.
 
+#### An arm the BMC cannot show
+
+Some BMCs accept the arm with a 2xx and then fail every read of the System
+with a 5xx until the BMC restarts, while they hold the HTTP boot override.
+The worker reads the settings back after the arm, so it cannot see them.
+When the PATCH was answered 2xx and that read fails with a 5xx or a
+transport failure, the worker journals `install-arm acknowledged` and
+leaves `install-arm` itself not done. It then sends `Reset On` as usual. If
+the BMC still cannot show the power after 10 seconds, the power on counts
+as sent, and the endpoint's evidence decides:
+
+- the loader served from this window's URL proves that firmware took the
+  arm, and `install-arm` is journaled done once the installer reports
+  `written`. The install goes on as above;
+- no request for the loader by the end of the fetch window fails the
+  install: `no request for the loader reached the boot endpoint, and the BMC
+  accepted the HTTP boot arm but could not show its boot settings after it`.
+  The undo sends the normal clear, with `HttpBootUri` null, and says so if
+  the BMC still cannot be read.
+
+Every clear the worker sends names `HttpBootUri`, null or an empty string,
+because a BMC can leave the URI and the `UefiHttp` target armed after a
+clear that omits it. Anything else keeps the arm's outcome unknown, and the
+server is not powered on: a PATCH answered with a 5xx or lost, even if the
+BMC applied it; a read that shows other settings; a 4xx, 412 or a missing
+ETag, as before. The same applies to the burn-in's arm. The boot diagnostic
+is unchanged.
+
 The worker does not compare the endpoint's clock with the site's to order the
 report after the disk boot. A report taken before the disk power on fails the
 window check the site makes just before sending it. The endpoint's report
