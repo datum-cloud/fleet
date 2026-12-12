@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -871,6 +872,56 @@ func TestReportsRefusedEvidenceOncePerChange(t *testing.T) {
 	step(2, func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems = nil })
 	step(2, func(d *inventory.Device) { d.Status.Conditions[2].Status = metav1.ConditionFalse })
 	step(3, func(d *inventory.Device) { d.Status.Conditions[2].Status = metav1.ConditionTrue })
+	age := func(d *inventory.Device) {
+		stamp := metav1.NewTime(time.Now().Add(-40 * time.Minute).Truncate(time.Second))
+		d.Status.Discovery.LastAttemptAt, d.Status.Discovery.Inventory.ObservedAt = &stamp, stamp
+	}
+	step(4, func(d *inventory.Device) {
+		d.Status = observed("Serial").Status
+		age(d)
+	})
+	step(4, func(d *inventory.Device) {
+		d.Status = observed("serial").Status
+		age(d)
+	})
+}
+
+type stubWatch struct {
+	cache.Cache
+	cache.Informer
+	synced bool
+	err    error
+}
+
+func (s stubWatch) GetInformer(context.Context, client.Object, ...cache.InformerGetOption) (cache.Informer, error) {
+	return s, s.err
+}
+
+func (s stubWatch) HasSynced() bool { return s.synced }
+
+func TestReachNeedsTheWatchAndTheCredential(t *testing.T) {
+	device := observed("serial")
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "devices"}, "", errors.New("no"))
+	for name, test := range map[string]struct {
+		watch stubWatch
+		list  error
+		ok    bool
+	}{
+		"healthy":             {watch: stubWatch{synced: true}, ok: true},
+		"list forbidden":      {watch: stubWatch{synced: true}, list: forbidden},
+		"watch not synced":    {watch: stubWatch{}},
+		"watch not startable": {watch: stubWatch{synced: true, err: forbidden}},
+	} {
+		api := interceptor.NewClient(fakePlane(t, device), interceptor.Funcs{List: func(ctx context.Context, api client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			if test.list != nil {
+				return test.list
+			}
+			return api.List(ctx, list, options...)
+		}})
+		if err := reach(context.Background(), test.watch, api); (err == nil) != test.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }
 
 func TestCompleterIsNotInAnyBundle(t *testing.T) {

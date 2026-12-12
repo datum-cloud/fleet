@@ -49,7 +49,7 @@ Do this after [Enable admission](#enable-admission) is complete and verified.
 3. Install the [completer webhook](../../config/components/device-uuid-completer-admission/webhook.yaml), with the same username in place of `replace-with-uuid-completer` in its match condition, and the serving CA and client credentials of the completion webhook. It sends admission every Device write by that username and nobody else's. Verify that a label change by the completer is refused before granting it anything.
 4. Compose the [role](../../config/components/device-uuid-completer-role/role.yaml) and the [permission component](../../config/components/device-uuid-permission/kustomization.yaml) with the Milo root, and bind the role to the completer in the provider project. The grant covers every Device in the project. That is acceptable only because of step 3: without the webhook, `patch` reaches every mutable field.
 5. Restrict who may impersonate the completer's username. Admission sees only the username, so anyone who can impersonate it can complete a UUID.
-6. Start the manager with `--uuid-completer-kubeconfig=<path>` and `--uuid-completer-project=<provider project>`. A missing or malformed kubeconfig leaves only the completer off: the manager logs it, sets `fleet_device_uuid_completer_configured` to 0 and keeps running. Fix the file and restart the manager. Misused flags still stop the manager.
+6. Start the manager with `--uuid-completer-kubeconfig=<path>` and `--uuid-completer-project=<provider project>`. A missing or malformed kubeconfig leaves only the completer off: the manager logs which kind of problem it is (`not found`, `parse`, `CA`, `client certificate` or `other`, never the contents), sets `fleet_device_uuid_completer_configured` to 0 and keeps running. Fix the file and restart the manager. Misused flags still stop the manager.
 
 While `--uuid-completer` is set:
 
@@ -90,7 +90,7 @@ Not guaranteed:
 
 ### When a UUID does not appear
 
-Discovery and completion do not compare identity the same way. Discovery ignores case and spacing in a serial, and accepts the System's SKU in its place. Completion needs the recorded serial to equal the System's serial exactly. So every discovery condition can be True while completion refuses. The manager then logs the reason once, and again when it changes.
+Discovery and completion do not compare identity the same way. Discovery ignores case and spacing in a serial, and accepts the System's SKU in its place. Completion needs the recorded serial to equal the System's serial exactly. So every discovery condition can be True while completion refuses. The manager then logs the reason once, and again when it changes. It does not log an observation that is only too old: the next discovery pass replaces it.
 
 ### Metrics
 
@@ -101,4 +101,4 @@ The manager exports these when the completer flags are set. None carries a Devic
 | `fleet_device_uuid_completions_total` | UUIDs written, as confirmed by the API server |
 | `fleet_device_uuid_completion_refusals_total{reason}` | Evaluations that confirmed no write: `evidence`, `rate_limit`, `duplicate`, `denied`, `conflict`, or `uncertain` when the write may have landed |
 | `fleet_device_uuid_completer_configured` | 1 when the completer is set up, 0 when its kubeconfig could not be used. Alert on 0 |
-| `fleet_device_uuid_completer_last_sync_timestamp_seconds` | When the leader last had a synced watch and read Devices with the completer's credential, checked every 30 seconds. 0 on a replica that does not lead, so use the maximum. Alert when it is more than a few minutes old |
+| `fleet_device_uuid_completer_last_sync_timestamp_seconds` | When the leader last read Devices with the completer's credential, after its watch had first synced; checked every 30 seconds. It does not prove that the watch still delivers changes. 0 on a replica that does not lead, so use the maximum. Alert when it is more than a few minutes old |

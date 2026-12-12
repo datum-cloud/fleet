@@ -267,6 +267,8 @@ func TestUUIDCompleterFlags(t *testing.T) {
 		"--uuid-completer-kubeconfig=/completer": false,
 		"--uuid-completer-project=project-a":     false,
 		"--uuid-completer-kubeconfig=/completer --uuid-completer-project=project-a": true,
+		"--uuid-completer-kubeconfig=/completer --uuid-completer-project=../other":  false,
+		"--uuid-completer-kubeconfig=/completer --uuid-completer-project=Project_A": false,
 	} {
 		if err := parse(t, append(slices.Clone(required), strings.Fields(args)...)...); (err == nil) != ok {
 			t.Fatalf("%q: %v", args, err)
