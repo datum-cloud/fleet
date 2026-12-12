@@ -1001,6 +1001,22 @@ func TestRemoveBootCertificateChecksEachMemberBeforeItsDelete(t *testing.T) {
 	})
 }
 
+func TestRemoveBootCertificateTellsAnotherCopyGoneFromNoneGone(t *testing.T) {
+	vendor, _ := testCertificatePEM(t)
+	root, _ := testCertificatePEM(t)
+	bmc := newQuirkyBMC()
+	bmc.renumber = true
+	for id := 1; id <= 10; id++ {
+		bmc.certificates[strconv.Itoa(id)] = vendor
+	}
+	bmc.certificates["9"], bmc.certificates["10"] = root, root
+	client, system := bootClient(t, bmc)
+	removal, err := client.RemoveBootCertificate(context.Background(), system, root)
+	if err != nil || removal.Deleted != 2 || !slices.Equal(bmc.certificateDeletes(), []string{"9", "9"}) || len(bmc.certificates) != 8 {
+		t.Fatalf("%+v, %v, DELETEs %v left %d certificates", removal, err, bmc.certificateDeletes(), len(bmc.certificates))
+	}
+}
+
 func TestRemoveBootCertificateFromABMCThatRenumbers(t *testing.T) {
 	vendor, _ := testCertificatePEM(t)
 	root, _ := testCertificatePEM(t)

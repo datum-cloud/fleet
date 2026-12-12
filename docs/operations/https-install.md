@@ -321,16 +321,24 @@ cleared the boot override and the URI, firmware no longer needs it.
   or by fingerprint. Before each DELETE it lists the collection, reads that
   member again and compares it again, and sends `If-Match` when the member has
   an ETag, so an entry that changed or was renumbered is not deleted. It then
-  reads the collection for up to 10 seconds until it lists no copy. Members with
-  other fingerprints, such as the vendor's, are never touched. The next
-  install or burn-in enrolls the root again; on a BMC that refuses Fleet's
-  enrollment, a person enrolls it again by hand before each one.
+  reads the collection for up to 10 seconds until it lists no copy. The whole
+  removal gets 2 minutes. At that limit the install goes on, and the result
+  says that the root could not be shown removed. Members with other
+  fingerprints, such as the vendor's, are never touched. The next install or
+  burn-in enrolls the root again; on a BMC that refuses Fleet's enrollment, a
+  person enrolls it again by hand before each one.
 - **After a failure.** The worker sends no DELETE, and the message names an
   enrollment as not undone. Some BMCs apply a DELETE only at the next boot and
   then drop every copy of the certificate, so a removal here could take the
   root away from the install that follows. That install finds the root listed,
-  enrolls nothing and removes it once it succeeds. Remove the root by hand from
-  a server that will not be installed again.
+  enrolls nothing and removes it once it succeeds. If it fails too, its
+  message says that the root was there before it and is still there. When no
+  loader was requested, the worker reads the list again, and says when the BMC
+  dropped the root at that boot: create the install again.
+- **When the root stays.** Nothing removes a failed install's root when the
+  server is never installed again, or when the next install runs a build with
+  another root, which recognizes only its own. A burn-in that comes next leaves
+  it as well. Remove the root by hand in these cases.
 - **When removal fails.** A server that does not read off, a BMC that
   refuses the DELETE or still lists the root after 10 seconds, or a member the
   worker cannot identify, does not fail an install whose first boot was
@@ -345,16 +353,23 @@ cleared the boot override and the URI, firmware no longer needs it.
   reads the collection for up to 10 seconds. If no copy is listed, the removal
   is done. Otherwise the install still succeeds, and the message says that the
   BMC still lists the root after the boot, or that the removal was accepted,
-  applied at the next boot, not confirmed.
+  applied at the next boot, not confirmed. When the BMC accepted one copy and
+  refused another, the message says both.
 - **An install while such a removal waits.** The server may not boot after the
   DELETE, as when the BMC refuses the disk power on. The BMC then still lists
   the root, and its next boot drops every copy, a new one too, so an install
   would lose the root as it boots the loader. Nothing in the member tells this
   state apart. The site remembers the removal and refuses an install or
-  burn-in of that Device while the root is listed. Boot the server once, wait
-  until the BMC no longer lists the root, and create it again. The site keeps
-  this in memory: after a site process restart it cannot refuse, so check the
-  list by hand when an install's message said the removal was not confirmed.
+  burn-in of that Device, or the boot diagnostic, while the root is listed.
+  Boot the server once, leave it on until the BMC no longer lists the root,
+  and create it again. A BMC may never apply the removal, and a person may
+  enroll the root again, so the site forgets the removal once it has found the
+  server on twice, 15 minutes or more apart, and never off in between. The
+  power on of an install's own disk boot counts as the first. The site looks
+  only when an install, burn-in or diagnostic starts, so it can miss a server
+  that was off between two looks. The site keeps this in memory: a site
+  process restart clears it, and the site then cannot refuse. Check the list
+  by hand when an install's message said the removal was not confirmed.
 - **A refused DELETE.** Any other 4xx or 5xx answer to the DELETE, with or
   without a Base registry error body such as AMI's, is a refusal when the
   collection still lists the member. The

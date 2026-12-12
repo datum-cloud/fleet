@@ -818,7 +818,9 @@ The smallest safe option was taken each time.
     the HTTPS boot the restore just ended, and the next install or burn-in
     enrolls it again. A failed install and a burn-in remove nothing and leave
     the root for the next install: some BMCs apply a removal only at the
-    next boot, which would take the root away from that install. A removal the BMC
+    next boot, which would take the root away from that install. So the root
+    stays on a server that is never installed again, or that is next installed
+    by a build with another root. A removal the BMC
     refuses or that never reads back does not fail a verified install: the
     `Succeeded` message says the root could not be shown removed, and the
     evidence names the restore step `install-restore boot-root-kept` in

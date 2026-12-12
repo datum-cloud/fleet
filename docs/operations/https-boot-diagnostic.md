@@ -202,7 +202,12 @@ Firmware must trust the same root, enrolled in the BMC's `Boot.Certificates`.
 
 - `UnenrolledControl`: the root must be absent. Firmware should refuse the
   loader, so no delivery is expected.
-- `Enrolled`: the root must be present, compared by SHA-256 of its DER.
+- `Enrolled`: the root must be present, recognized
+  [as the install does](https-install.md#preparing-the-server). The diagnostic
+  is refused while [a removal of the root
+  waits](https-install.md#removing-the-boot-root) for the server's next boot.
+  When no loader was delivered, it reads the list again, and says when the BMC
+  dropped the root at that boot.
 
 For this diagnostic, enrolling the root is a person's step. The
 [HTTPS OS install](https-install.md#preparing-the-server) enrolls it itself.

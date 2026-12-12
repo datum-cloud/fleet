@@ -143,6 +143,9 @@ type diagBMC struct {
 	dropAtBoot                             bool
 	stageRemovals, keepStaged              bool
 	staged                                 []string
+	stageOnly                              string
+	onRemove                               func()
+	onListStaged                           func()
 	strayDeletes                           []string
 	// resetStatus answers one reset of a type with an HTTP status in place
 	// of 202. resetApplied names the types the BMC applies all the same.
@@ -363,6 +366,14 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.Method == http.MethodDelete && d.stageRemovals && strings.HasPrefix(p, path+"/Boot/Certificates/"):
 		d.mu.Lock()
+		if d.onRemove != nil {
+			d.onRemove()
+		}
+		if id := strings.TrimPrefix(p, path+"/Boot/Certificates/"); d.stageOnly != "" && id != d.stageOnly {
+			d.mu.Unlock()
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		d.dropAtBoot = true
 		d.staged = append(d.staged, strings.TrimPrefix(p, path+"/Boot/Certificates/"))
 		d.mu.Unlock()
@@ -416,6 +427,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		members := []any{map[string]string{"@odata.id": path + "/Boot/Certificates/1"}}
 		d.mu.Lock()
 		d.lists++
+		if d.onListStaged != nil && len(d.staged) > 0 {
+			d.onListStaged()
+		}
 		if d.failListsFrom > 0 && d.lists >= d.failListsFrom {
 			status := d.failListStatus
 			d.mu.Unlock()
@@ -898,6 +912,33 @@ type readCredentials struct {
 func (c *readCredentials) Lookup(ctx context.Context, device string) (bmcdiscovery.Credential, bool, error) {
 	c.count++
 	return c.Credentials.Lookup(ctx, device)
+}
+
+func TestHTTPSBootDiagnosticNamesARootDroppedAtTheBoot(t *testing.T) {
+	for dropped, name := range map[bool]string{true: "dropped", false: "kept"} {
+		t.Run(name, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.dropAtBoot = dropped
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || len(evidence.Mismatches) != 1 ||
+				strings.Contains(evidence.Mismatches[0], "the BMC dropped the boot root at this boot; enroll it and run the diagnostic again") != dropped {
+				t.Fatalf("%+v %+v", result, evidence)
+			}
+		})
+	}
+}
+
+func TestHTTPSBootDiagnosticRefusesWhileARemovalWaits(t *testing.T) {
+	r := newDiagRun(t)
+	r.worker.Now = fastClock()
+	if err := r.runner.Store.PutRecord(device, 0, rootRemovalRecord, rootRemovalWaiting, rootRemoval{RootSHA256: r.worker.HTTPSBoot.RootSHA256}); err != nil {
+		t.Fatal(err)
+	}
+	result, _ := r.run(t)
+	if patches, resets := r.bmc.counts(); result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "Boot the server once") || patches != 0 || len(resets) != 0 {
+		t.Fatalf("%+v after %d patches, resets %v", result, patches, resets)
+	}
 }
 
 func TestHTTPSBootDiagnosticControlRun(t *testing.T) {
