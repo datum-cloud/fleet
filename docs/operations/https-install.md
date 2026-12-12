@@ -9,6 +9,10 @@ the server, the disk, the image and UEFI boot.
 
 The admission rules, the window API, `config.json` and the first-boot report
 are frozen in the [HTTPS install contract](../development/https-install-contract.md).
+Its [request](../development/https-install-contract.md#the-request) is a
+minimal staff installation, with the three fields admission most often
+refuses: `spec.httpsInstall` set, an `os` download with no `@sha256:` digest,
+and a `bootInterface` that is not one of the Device's interface names.
 Neither the site nor the boot endpoint is configured with a server's or a
 site's address: see [The boot endpoint](#the-boot-endpoint).
 This guide covers the site side: what the worker does, what the site needs,
@@ -88,7 +92,7 @@ boot over IPv4 on the boot NIC's MAC, the worker prepares the firmware:
 | `install-http-boot-enable` | Only when the setting is off and not already pending. One PATCH of that one attribute to the `@Redfish.Settings` object, with `If-Match` from the read and `@Redfish.SettingsApplyTime` `OnReset` when the BMC offers it. The answer is read back as pending or current |
 | `install-power-off` | Only when the server is on, as in [Preparing the server](#preparing-the-server): `GracefulShutdown` with its 2-minute wait, then `ForceOff` |
 | `install-firmware-power-on` | Reads the boot settings, and only while the server is off with no boot override and the settings the plan read, sends `Reset On`. No override is armed, so firmware runs a normal power-on self test |
-| `install-firmware-power-off` | At the first poll, every 5 seconds for up to 10 minutes, where nothing is pending for the setting and it reads enabled, the HTTP boot option is listed and the BMC no longer reports its boot certificates out of sync (`CertificateDataIncomplete`): reads the boot override, and only while its enabled state and target are the plan's sends `ForceOff`, read back for up to 30 seconds |
+| `install-firmware-power-off` | At the first poll, every 5 seconds for up to 10 minutes, where nothing is pending for the setting and it reads enabled, the HTTP boot option is listed and the BMC no longer reports its boot certificates out of sync (`CertificateDataIncomplete`): reads the boot override, and only while its enabled state and target are the plan's, or `Disabled` with target `None` or none, sends `ForceOff`, read back for up to 30 seconds |
 
 **Why a normal power on.** On one CX171-S4056, a boot into firmware setup
 consumed the one-time override and applied nothing: for 10 minutes the
@@ -211,7 +215,9 @@ the boot override's enabled state and target, and Fleet arms none during the
 preparation. Before every forced power off, the one after the setting
 applies and the failure's undo, the worker reads them again and sends
 nothing if either differs from the plan's, as a one-time `BiosSetup` boot a
-person armed and the BMC still reports makes them. That holds for a resumed
+person armed and the BMC still reports makes them. `Disabled` with target
+`None` or none is never counted as a person's, whatever the plan recorded: a
+BMC may reset a recorded `Cd`, `Pxe` or `Hdd` during the boot. That holds for a resumed
 worker that finds the power on already journaled, and for one that never
 stopped. The failure says the server reads on with a boot override Fleet did
 not arm and was left on. A change to the override mode or the HTTP boot URI
@@ -220,7 +226,10 @@ state alone is not counted as a person's.
 Only an override that still reads as set is detected. A BMC that resets a
 one-time override to `Disabled` and `None` once the boot used it, and a
 person who enters setup with a key press, leave nothing to read, so the
-worker forces that server off as before. The read narrows the window before
+worker forces that server off as before. That is so too when the plan
+recorded `Disabled` with target `Cd`, `Pxe` or `Hdd`: a target that now
+reads `None` may be the BMC's reset or a person's used one-time boot, and
+the worker cannot tell which. The read narrows the window before
 `ForceOff` to one BMC request, and does not close it: a person who arms
 setup after the read is still forced off.
 
@@ -545,7 +554,22 @@ The worker fails when:
   never took it, as when HTTP boot is off in its BIOS settings; or firmware
   took the override and no request for the loader reached the endpoint, as
   when it refuses the endpoint's certificate or cannot reach it. The endpoint
-  records requests, not TLS handshakes, so it cannot tell those two apart;
+  records requests, not TLS handshakes, so it cannot tell those two apart.
+  When no loader was requested and the firmware's HTTP boot option for the
+  arm is bound to another NIC than the boot interface, the message names
+  both MACs. Some BMCs, such as the Supermicro AS-1126HS-TN's, bind an
+  `HttpBootUri` arm to the first NIC whatever the install asked for, so the
+  network on that NIC must reach the boot endpoint, or the boot interface
+  must be that NIC. The worker learns the NIC from the System's
+  `BootOptions`: after the arm, and at each poll of the fetch window until
+  it finds it, the loader is served or the window ends, it looks for the option whose `UefiDevicePath` carries this
+  window's loader URL and journals the MAC of its `MAC(...)` node as
+  `install-arm NIC`. Neither the URL nor its secret is journaled or shown.
+  This is a diagnosis, never a refusal: the other NIC may reach the boot
+  network too. A BMC that lists no such option, or fails the read, leaves
+  the message as it was. Redfish offers no way to steer the arm to a NIC;
+  `UefiBootNext` to the boot interface's own HTTP boot option would take its
+  URL from DHCP, not the window's loader URL;
 - the endpoint takes a first-boot report before the disk boot;
 - the window closes;
 - the endpoint no longer holds the window the operation opened: the window

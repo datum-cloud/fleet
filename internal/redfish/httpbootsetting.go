@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -253,6 +254,16 @@ func namesValue(current json.RawMessage, value BiosValue) bool {
 		if text, _ := json.Marshal(form); SameValue(current, text) {
 			return true
 		}
+	}
+	return false
+}
+
+func (a BiosAttribute) Allows(value json.RawMessage) bool {
+	switch a.Type {
+	case "Boolean":
+		return SameValue(value, json.RawMessage(`true`)) || SameValue(value, json.RawMessage(`false`))
+	case "Enumeration":
+		return slices.ContainsFunc(a.Values, func(allowed BiosValue) bool { return namesValue(value, allowed) })
 	}
 	return false
 }

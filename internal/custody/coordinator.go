@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"time"
+	"unicode/utf8"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -438,7 +439,7 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 
 func resultStatus(result ops.OperationResult, current *ops.OperationStatus) ops.OperationStatus {
 	finished := result.FinishedAt
-	status := ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, Message: result.Message, Fence: result.Fence, FinishedAt: &finished, Evidence: result.Evidence}
+	status := ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, Message: BoundMessage(result.Message), Fence: result.Fence, FinishedAt: &finished, Evidence: result.Evidence}
 	// Keep what admission recorded.
 	status.Admission, status.AdmittedAt, status.Deadline, status.InputDigest, status.Snapshot = current.Admission, current.AdmittedAt, current.Deadline, current.InputDigest, current.Snapshot
 	status.ResolvedBootstrap = current.ResolvedBootstrap
@@ -448,6 +449,7 @@ func resultStatus(result ops.OperationResult, current *ops.OperationStatus) ops.
 // writeStatus is the only operation status write. It carries the
 // resourceVersion read with the operation.
 func (c *Coordinator) writeStatus(ctx context.Context, operation ops.Operation, want ops.OperationStatus) (bool, error) {
+	want.Message = BoundMessage(want.Message)
 	if statusEqual(*operation.OperationStatus(), want) {
 		return false, nil
 	}
@@ -459,6 +461,20 @@ func (c *Coordinator) writeStatus(ctx context.Context, operation ops.Operation, 
 		return false, err
 	}
 	return true, nil
+}
+
+const MaxMessageRunes = 1024
+
+const truncatedMarker = " [truncated] "
+
+func BoundMessage(message string) string {
+	if utf8.RuneCountInString(message) <= MaxMessageRunes {
+		return message
+	}
+	runes := []rune(message)
+	kept := MaxMessageRunes - utf8.RuneCountInString(truncatedMarker)
+	tail := kept / 2
+	return string(runes[:kept-tail]) + truncatedMarker + string(runes[len(runes)-tail:])
 }
 
 func statusEqual(left, right ops.OperationStatus) bool {
@@ -514,7 +530,7 @@ func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (i
 func (c *Coordinator) finishActive(custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte) {
 	spec := &custody.Spec
 	spec.ActiveOperation = nil
-	spec.LastResult = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: message, FinishedAt: metav1.NewTime(c.now())}
+	spec.LastResult = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
 	if evidence != nil {
 		spec.LastResult.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
 	}

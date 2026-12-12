@@ -246,3 +246,49 @@ func TestHardwareAgreesWithDiscoveryOnStorageOfAbsentBays(t *testing.T) {
 		t.Fatalf("a Storage that lists only empty bays is a reported zero in both: hardware %+v, discovery %+v", hw, inv.Systems[0])
 	}
 }
+
+func TestHardwareCarriesTheChassisReadFailure(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	b.status["GET /redfish/v1/Chassis/1/Drives"] = 404
+	hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hw.DisksReported || !errors.Is(hw.DisksUnread, Status{404}) {
+		t.Fatalf("a failed Chassis read is recorded: reported %v, unread %v", hw.DisksReported, hw.DisksUnread)
+	}
+	withoutDrives := newStub()
+	withChassisDrives(withoutDrives, true)
+	delete(withoutDrives.docs["/redfish/v1/Chassis/1"].(map[string]any), "Drives")
+	if hw, err := stubClient(t, withoutDrives, 5*time.Second).Hardware(context.Background(), System{Path: "/redfish/v1/Systems/A"}); err != nil || hw.DisksUnread != nil {
+		t.Fatalf("a Chassis without a Drives collection is no read failure: %v, %v", hw.DisksUnread, err)
+	}
+}
+
+func TestHardwareFailsAChassisReadPastTheCallersDeadline(t *testing.T) {
+	b := newStub()
+	withChassisDrives(b, true)
+	b.hold["GET /redfish/v1/Chassis/1/Drives"] = time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := stubClient(t, b, 5*time.Second).Hardware(ctx, System{Path: "/redfish/v1/Systems/A"}); err == nil {
+		t.Fatal("a Chassis read cut off by the caller's deadline must fail the read, not leave the disks unknown")
+	}
+}
+
+func TestHardwareLeavesAbsentBaysUnknownWhenTheChassisReadFails(t *testing.T) {
+	a := "/redfish/v1/Systems/A"
+	b := newStub()
+	withChassisDrives(b, true)
+	b.docs[a+"/Storage/NVMe"].(map[string]any)["Drives"] = []any{map[string]string{"@odata.id": a + "/Storage/NVMe/Drives/0"}}
+	b.docs[a+"/Storage/NVMe/Drives/0"] = map[string]any{"Id": "0", "Status": map[string]any{"State": "Absent"}}
+	b.status["GET /redfish/v1/Chassis/1/Drives"] = 404
+	hw, err := stubClient(t, b, 5*time.Second).Hardware(context.Background(), System{Path: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hw.DisksReported || len(hw.Disks) != 0 || !errors.Is(hw.DisksUnread, Status{404}) {
+		t.Fatalf("disks = %+v (reported %v, unread %v)", hw.Disks, hw.DisksReported, hw.DisksUnread)
+	}
+}

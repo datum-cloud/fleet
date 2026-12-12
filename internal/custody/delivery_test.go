@@ -341,6 +341,9 @@ func TestCheckDownloads(t *testing.T) {
 	if refusal := checkDownloads([]ops.DownloadInput{{Name: "installer", Reference: "registry.example/installer" + digest}}); refusal != nil {
 		t.Fatalf("a pinned download was refused: %+v", refusal)
 	}
+	if refusal := checkDownloads([]ops.DownloadInput{{Name: "installer", Reference: "registry.example/installer:v1"}}); refusal == nil || refusal.Reason != ReasonDownloadUnpinned || !strings.Contains(refusal.Message, "must end in @sha256:<hex>") {
+		t.Fatalf("an unpinned download's refusal does not state the fix: %+v", refusal)
+	}
 }
 
 func TestParseOffered(t *testing.T) {

@@ -151,7 +151,7 @@ compare against.
 | BIOS attribute `NWSK006` (IPv4 HTTP boot on MSI) | `Enabled` | Unchanged |
 | Pending BIOS settings | Empty | Empty |
 | BMC clock and host clock | Within a minute of UTC. A reset clock looks exactly like a refused certificate. | |
-| Boot override, `HttpBootUri`, `BootOrder`, `BootNext` | Override `Disabled`, no URI set; `BootOrder` and `BootNext` recorded | Equal to the preflight record, URI form as stated in the evidence |
+| Boot override, `HttpBootUri`, `BootOrder`, `BootNext` | Override `Disabled` with target `None`, none, `Cd`, `Pxe` or `Hdd`, no URI set; `BootOrder` and `BootNext` recorded | Override `Disabled` with target `None` whatever the preflight recorded, URI form as stated in the evidence; `BootOrder` and `BootNext` equal to the preflight record |
 | Host OS | Up | Login prompt or SSH observed by a person |
 
 For an `UnenrolledControl` run, acceptance is no loader delivery, the override

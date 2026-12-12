@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -72,7 +73,7 @@ func installationReasons() []Reason {
 // target disk.
 func ServiceInstallSerial(spec ops.DeviceInstallationSpec) (string, error) {
 	if len(spec.TargetDisks) != 1 {
-		return "", errors.New("an HTTPS installation names exactly one target disk")
+		return "", fmt.Errorf("an HTTPS installation names exactly one target disk, as %s<drive serial>", httpsboot.TargetDiskPrefix)
 	}
 	return httpsboot.ParseTargetDisk(spec.TargetDisks[0])
 }
@@ -83,7 +84,15 @@ func ServiceInstallImage(spec ops.DeviceInstallationSpec) (imageURL, digest stri
 	if len(spec.Image.Downloads) != 1 || spec.Image.Downloads[0].Name != httpsboot.OSDownloadName {
 		return "", "", errors.New("an HTTPS installation lists exactly one download, named " + httpsboot.OSDownloadName)
 	}
-	return httpsboot.ParseOSImage(spec.Image.Downloads[0].Reference)
+	reference := spec.Image.Downloads[0].Reference
+	if at := strings.LastIndex(reference, "@sha256:"); at < 0 || !verifiedDigest.MatchString(reference[at+1:]) {
+		message := fmt.Sprintf("the %s download reference must end in @sha256:<the image digest>", httpsboot.OSDownloadName)
+		if verifiedDigest.MatchString(spec.Image.Digest) {
+			message += fmt.Sprintf(", such as @%s from spec.image.digest", spec.Image.Digest)
+		}
+		return "", "", errors.New(message)
+	}
+	return httpsboot.ParseOSImage(reference)
 }
 
 // checkServiceInstallation admits a staff installation only in its one
@@ -103,7 +112,7 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 		return refusal
 	}
 	if spec.HTTPSInstall != nil {
-		return refuse(ReasonServiceInstallInputs, "a staff installation cannot use allocation HTTPS install authority")
+		return refuse(ReasonServiceInstallInputs, "a staff installation takes its boot MAC from the Device interface spec.bootInterface names: omit spec.httpsInstall, which only an allocation's installation sets")
 	}
 	return checkHTTPSInstallShape(admission)
 }

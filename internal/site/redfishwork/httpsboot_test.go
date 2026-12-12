@@ -228,6 +228,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
+		if raw, ok := body.Boot["BootOrder"]; ok && !hasEnabled && !hasMode && len(body.Boot) == 1 {
+			d.etag++
+			json.Unmarshal(raw, &d.bootOrder)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if !hasEnabled || !hasMode || (string(body.Boot["HttpBootUri"]) == "null" && !d.acceptNull) || (d.rejectArm && enabled == "Once") || (d.rejectRestore && enabled == "Disabled") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -608,16 +614,20 @@ func TestHTTPSBootDiagnosticDelivered(t *testing.T) {
 	}
 }
 
-func TestHTTPSBootDiagnosticTakesADisabledCdOverrideAsNone(t *testing.T) {
-	r := newDiagRun(t)
-	r.bmc.set("Disabled", "Cd", nil)
-	r.bmc.firmware = r.deliver(mac, true)
-	result, evidence := r.run(t)
-	if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.HTTPSBoot == nil || !evidence.BurnIn.HTTPSBoot.Restored {
-		t.Fatalf("%+v %+v", result, evidence)
-	}
-	if patches, _ := r.bmc.counts(); patches != 2 || string(r.bmc.patches[1]["BootSourceOverrideTarget"]) != `"None"` {
-		t.Fatalf("%d patches %v", patches, r.bmc.patches)
+func TestHTTPSBootDiagnosticTakesADisabledOverrideAsNone(t *testing.T) {
+	for _, target := range []string{"Cd", "Pxe", "Hdd"} {
+		t.Run(target, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.bmc.set("Disabled", target, nil)
+			r.bmc.firmware = r.deliver(mac, true)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.HTTPSBoot == nil || !evidence.BurnIn.HTTPSBoot.Restored {
+				t.Fatalf("%+v %+v", result, evidence)
+			}
+			if patches, _ := r.bmc.counts(); patches != 2 || string(r.bmc.patches[1]["BootSourceOverrideTarget"]) != `"None"` {
+				t.Fatalf("%d patches %v", patches, r.bmc.patches)
+			}
+		})
 	}
 }
 
@@ -700,7 +710,7 @@ func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 }
 
 func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"pending-override", "consumed-setup-boot", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
+	for _, scenario := range []string{"pending-override", "consumed-setup-boot", "disabled-uefi-http", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newDiagRun(t)
 			switch scenario {
@@ -708,6 +718,8 @@ func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
 				r.bmc.enabled, r.bmc.target = "Once", "Pxe"
 			case "consumed-setup-boot":
 				r.bmc.enabled, r.bmc.target = "Disabled", "BiosSetup"
+			case "disabled-uefi-http":
+				r.bmc.enabled, r.bmc.target = "Disabled", "UefiHttp"
 			case "pending-uri":
 				r.bmc.uri = json.RawMessage(`"https://198.51.100.1/other.efi"`)
 			case "root-missing":
