@@ -1131,7 +1131,7 @@ func TestHTTPSInstallArmWithoutModeIsCleared(t *testing.T) {
 }
 
 func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "consumed-setup-boot", "disabled-usb", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
+	for _, scenario := range []string{"power-on-no-off", "no-power-state", "pending-override", "consumed-setup-boot", "disabled-usb", "disabled-uefi-http", "pending-uri", "secure-boot-on", "enroll-refused", "enroll-unoffered", "wrong-loader", "endpoint-unreachable",
 		"provider-installation", "no-uefi", "no-mode-unoffered", "two-disks", "root-not-a-certificate", "no-fetch-window",
 		"window-conflict", "window-denied", "window-invalid", "installs-off", "endpoint-installer-digest", "no-etag", "changed-before-arm", "arm-rejected", "bootstrap-secret"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -1151,6 +1151,8 @@ func TestHTTPSInstallRefusesBeforeAnyEffect(t *testing.T) {
 				r.bmc.enabled, r.bmc.target = "Disabled", "BiosSetup"
 			case "disabled-usb":
 				r.bmc.enabled, r.bmc.target = "Disabled", "Usb"
+			case "disabled-uefi-http":
+				r.bmc.enabled, r.bmc.target = "Disabled", "UefiHttp"
 			case "pending-uri":
 				r.bmc.uri = json.RawMessage(`"https://198.51.100.1/other.efi"`)
 			case "secure-boot-on":

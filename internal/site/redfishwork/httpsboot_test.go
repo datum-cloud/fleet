@@ -704,7 +704,7 @@ func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 }
 
 func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"pending-override", "consumed-setup-boot", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
+	for _, scenario := range []string{"pending-override", "consumed-setup-boot", "disabled-uefi-http", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newDiagRun(t)
 			switch scenario {
@@ -712,6 +712,8 @@ func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
 				r.bmc.enabled, r.bmc.target = "Once", "Pxe"
 			case "consumed-setup-boot":
 				r.bmc.enabled, r.bmc.target = "Disabled", "BiosSetup"
+			case "disabled-uefi-http":
+				r.bmc.enabled, r.bmc.target = "Disabled", "UefiHttp"
 			case "pending-uri":
 				r.bmc.uri = json.RawMessage(`"https://198.51.100.1/other.efi"`)
 			case "root-missing":
