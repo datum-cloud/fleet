@@ -1095,3 +1095,73 @@ func TestABegunAssignmentWithNoJournalIsRecoveredNotRun(t *testing.T) {
 		t.Fatalf("result = %+v, %v, %d recoveries", result, err, kind.recovers.Load())
 	}
 }
+
+func TestALongFailureMessageIsStoredBounded(t *testing.T) {
+	f := newFixture(t, testUUID)
+	f.kind.block, f.kind.fail = make(chan struct{}), &custody.Refusal{Reason: ReasonStep, Message: strings.Repeat("é", 5000) + "; that is not undone"}
+	close(f.kind.block)
+	assignment := f.assignment(1, "op-long")
+	result, err := f.runner.Run(context.Background(), assignment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := f.runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence)
+	if err != nil || !found {
+		t.Fatalf("stored result found %v: %v", found, err)
+	}
+	for _, got := range []custody.SiteResult{result, stored} {
+		if runes := []rune(got.Message); got.Phase != ops.PhaseFailed || len(runes) != custody.MaxMessageRunes || !strings.Contains(got.Message, " [truncated] ") || !strings.HasSuffix(got.Message, "; that is not undone") {
+			t.Fatalf("phase %s, message is %d runes", got.Phase, len(runes))
+		}
+	}
+}
+
+type notedKind struct {
+	*fakeKind
+	note string
+}
+
+func (k *notedKind) Run(ctx context.Context, work *Work) (any, error) {
+	evidence, err := k.fakeKind.Run(ctx, work)
+	if err != nil {
+		return nil, err
+	}
+	return Noted{Evidence: evidence, Message: k.note}, nil
+}
+
+func TestATruncatedSuccessNoteIsLoggedInFull(t *testing.T) {
+	for name, tc := range map[string]struct {
+		note   string
+		logged bool
+	}{
+		"long":  {strings.Repeat("é", 5000), true},
+		"short": {"the window could not be shown closed", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, testUUID)
+			f.runner.Kinds["DeviceInstallation"] = &notedKind{fakeKind: f.kind, note: tc.note}
+			var logged bytes.Buffer
+			f.runner.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
+			result, err := f.runner.Run(context.Background(), f.assignment(1, "op-noted"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Phase != ops.PhaseSucceeded || result.Message != custody.BoundMessage(tc.note) {
+				t.Fatalf("phase %s, message %q", result.Phase, result.Message)
+			}
+			if !tc.logged {
+				if logged.Len() != 0 {
+					t.Fatalf("a short note was logged: %s", logged.String())
+				}
+				return
+			}
+			var record map[string]any
+			if err := json.Unmarshal(logged.Bytes(), &record); err != nil {
+				t.Fatal(err)
+			}
+			if record["message"] != tc.note || record["operation"] != "alloc-example-install-op-noted" {
+				t.Fatalf("log record = %v", record)
+			}
+		})
+	}
+}
