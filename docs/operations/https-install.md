@@ -606,7 +606,14 @@ After a 503, only a server that reads on or a delivery from this window shows
 that the boot began. An override that is gone does not: the BMC may have
 dropped it and left the server off. When the override reads consumed and the
 BMC still stores this install's URL, the server may be starting, so the worker
-sends nothing more and waits for that proof until the 2 minutes end.
+sends nothing more and waits for that proof until the 2 minutes end. A worker
+stopped in that wait and resumed goes on waiting until 2 minutes after the
+recorded send, and sends nothing.
+
+A person who powers the server on within those 2 minutes is taken for the
+worker's own power on. If the fetch window then ends with nothing having
+fetched the installer's config, the worker may shut the server down again; see
+[failure, undo and restart](#failure-undo-and-restart).
 
 The power on that applies a firmware setting is repeated only while a read
 shows the server off, with no override and the boot settings the plan read.

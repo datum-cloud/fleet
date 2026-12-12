@@ -1926,6 +1926,24 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		}
 		return powerOnResend, nil
 	}
+	awaitBusy := func(ctx context.Context) (bool, error) {
+		end := payload.SentAt.Add(powerOnBusy)
+		for {
+			power, err := connection.Observe(ctx)
+			if errors.Is(err, redfish.ErrIdentity) || (err == nil && power.State == "On") {
+				return err == nil, err
+			}
+			if delivered, err := fetched(ctx); err != nil || delivered {
+				return delivered, err
+			}
+			if !k.now().Before(end) {
+				return false, err
+			}
+			if err := sleep(ctx, k.poll()); err != nil {
+				return false, err
+			}
+		}
+	}
 	err := work.Step(ctx, site.Step{Name: name, Payload: payload,
 		Send: func(ctx context.Context) error {
 			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), func() error {
@@ -1964,6 +1982,9 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			}
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
+			if work.Journaled(name + answeredBusy) {
+				return awaitBusy(ctx)
+			}
 			power, err := connection.Observe(ctx)
 			if err != nil {
 				return false, err
@@ -1973,7 +1994,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			}
 			status, found, err := k.endpoint().Window(ctx, plan.key)
 			if err == nil && found && window.holds(status) {
-				if name == k.as().powerOn && ((power.OverrideEnabled != "Once" && !work.Journaled(name+answeredBusy)) || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
+				if name == k.as().powerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
 					return true, nil
 				}
 			}
