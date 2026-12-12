@@ -417,7 +417,7 @@ func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, re
 	if err := work.Step(ctx, site.Step{Name: "diag-power-on", Payload: powerOnPayload{SentAt: sentAt},
 		Send: func(ctx context.Context) error {
 			poll, _, _, _ := k.durations()
-			if begun, err := sendPowerOn(ctx, work, k.now, poll, func(ctx context.Context) (powerOnCheck, error) {
+			if begun, err := sendPowerOn(ctx, work, k.now, poll, nil, func(ctx context.Context) (powerOnCheck, error) {
 				settings, err := connection.BMC.BootSettings(ctx, connection.System)
 				switch {
 				case errors.Is(err, redfish.ErrIdentity):

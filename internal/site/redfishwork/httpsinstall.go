@@ -1899,12 +1899,6 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 	}
 	busy := false
 	resend := func(ctx context.Context) (powerOnCheck, error) {
-		if !busy {
-			if err := work.Step(ctx, site.Step{Name: name + answeredBusy, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
-				return powerOnWait, err
-			}
-			busy = true
-		}
 		settings, readErr := connection.BMC.BootSettings(ctx, connection.System)
 		if errors.Is(readErr, redfish.ErrIdentity) {
 			return powerOnWait, readErr
@@ -1920,10 +1914,12 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		switch {
 		case readErr != nil && !redfish.Unrenderable(readErr), readErr == nil && settings.PowerState != "Off":
 			return powerOnWait, nil
-		case readErr == nil && name == k.as().powerOn && (settings.OverrideEnabled != "Once" || !ownedByInstall(settings, k.BootURL, k.armedSecretSHA256(ctx, work, plan))):
+		case readErr == nil && name == k.as().powerOn && !ownedByInstall(settings, k.BootURL, k.armedSecretSHA256(ctx, work, plan)):
 			return powerOnWait, &site.Cause{Message: "the BMC no longer shows this " + k.as().noun + "'s boot override"}
 		case readErr == nil && name != k.as().powerOn && !redfish.Cleared(settings):
 			return powerOnWait, &site.Cause{Message: "a boot override was armed"}
+		case readErr == nil && name == k.as().powerOn && settings.OverrideEnabled != "Once":
+			return powerOnWait, nil
 		}
 		if err := k.confirmWindow(ctx, work, plan, window, name); err != nil {
 			return powerOnWait, err
@@ -1932,7 +1928,10 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 	}
 	err := work.Step(ctx, site.Step{Name: name, Payload: payload,
 		Send: func(ctx context.Context) error {
-			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), resend); err != nil || begun {
+			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), func() error {
+				busy = true
+				return work.Step(ctx, site.Step{Name: name + answeredBusy, Idempotent: true, Send: func(context.Context) error { return nil }})
+			}, resend); err != nil || begun {
 				return err
 			}
 			end := k.now().Add(powerOnObserve)

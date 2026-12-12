@@ -288,7 +288,7 @@ func TestHTTPSInstallDoesNotPowerOnSomeoneElsesOverride(t *testing.T) {
 	}{
 		"another target":           {[]int{503}, "Once", "Pxe", `""`, "the BMC no longer shows this install's boot override", []string{"On"}},
 		"another URL":              {[]int{503}, "Once", "UefiHttp", `"https://192.0.2.99/other.efi"`, "the BMC no longer shows this install's boot override", []string{"On"}},
-		"consumed, URL kept":       {[]int{503}, "Disabled", "UefiHttp", "", "the BMC no longer shows this install's boot override", []string{"On"}},
+		"consumed, URL kept":       {[]int{503}, "Disabled", "UefiHttp", "", "the server was not shown to start or to be ready for another", []string{"On"}},
 		"dropped override":         {[]int{503}, "Disabled", "None", `""`, "the BMC no longer shows this install's boot override", []string{"On"}},
 		"before the disk power on": {[]int{0, 503}, "Once", "Pxe", `""`, "a boot override was armed", []string{"On", "On"}},
 	} {
@@ -454,4 +454,57 @@ func TestPowerOnIsNotSentAgainToAnotherSystem(t *testing.T) {
 			t.Fatalf("%+v after resets %v", result, resets)
 		}
 	})
+}
+
+func TestHTTPSInstallWaitsForAServerThatConsumedItsOverride(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.Now = stepClock(time.Second)
+	r.bmc.resetApplied = map[string]bool{"On": true}
+	r.bmc.answerPowerOns(503)
+	r.bmc.installer = nil
+	var reads atomic.Int32
+	edit := editSystem(r.bmc.diagBMC)
+	lag := func(doc map[string]any) {
+		if reads.Add(1) <= 4 {
+			doc["PowerState"] = "Off"
+		}
+	}
+	installer := make(chan struct{})
+	r.bmc.afterFirst("On", func() {
+		r.bmc.diagBMC.mu.Lock()
+		r.bmc.set("Disabled", "UefiHttp", nil)
+		r.bmc.diagBMC.mu.Unlock()
+		edit.edit.Store(&lag)
+		go func() {
+			defer close(installer)
+			for !r.done(stepInstallPowerOn) {
+				if t.Context().Err() != nil {
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+			r.endpoint.fetchLoader(r.storedURI(), installSource)
+			installs(r.bmc)
+		}()
+	})
+	result, _ := r.run(t)
+	if _, resets := r.bootRequests(); result.Phase != ops.PhaseSucceeded || !slices.Equal(resets, []string{"On", "On"}) {
+		t.Fatalf("%+v after resets %v", result, resets)
+	}
+	<-installer
+}
+
+func TestHTTPSInstallJournalsABusyAnswerBeforeItWaits(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.Poll = time.Hour
+	r.bmc.answerPowerOns(busyFor(1000)...)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.bmc.afterFirst("On", func() { time.AfterFunc(300*time.Millisecond, cancel) })
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	if !r.done(stepInstallPowerOn + answeredBusy) {
+		t.Fatalf("the busy answer is not journaled: %v", r.journal(t))
+	}
 }
