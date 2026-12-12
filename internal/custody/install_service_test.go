@@ -909,6 +909,21 @@ func TestNewRefusalMessagesFitStatus(t *testing.T) {
 	if refusal == nil || len([]rune(refusal.Message)) > maxMessage || !strings.Contains(refusal.Message, "and 24 more") {
 		t.Fatalf("interface refusal is %d runes: %v", len([]rune(refusal.Message)), refusal)
 	}
+	tags := make([]inventory.Interface, 32)
+	for i := range tags {
+		tags[i] = inventory.Interface{Name: fmt.Sprintf("%02d", i) + strings.Repeat("\u0080", 61), MACAddress: fmt.Sprintf("02:00:00:00:00:%02x", i)}
+	}
+	refusal = checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{Spec: inventory.DeviceSpec{Interfaces: tags}}}, "DeviceInstallation", strings.Repeat("\U000E0001", 63), nil)
+	if refusal == nil || len([]rune(refusal.Message)) > maxMessage || strings.Contains(refusal.Message, "are and") {
+		t.Fatalf("interface refusal is %d runes: %v", len([]rune(refusal.Message)), refusal)
+	}
+	refusal = checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{}}, "DeviceInstallation", strings.Repeat("\U000E0001", 63), nil)
+	if refusal == nil || len([]rune(refusal.Message)) > maxMessage {
+		t.Fatalf("interface refusal: %v", refusal)
+	}
+	if got := interfaceList([]string{strings.Repeat("x", maxListedInterfaceBytes+1), "y"}); got != "2 interfaces" {
+		t.Errorf("interfaceList = %q", got)
+	}
 	for _, reference := range []string{strings.Repeat("\x01", 512), strings.Repeat(`\`, 512)} {
 		spec := ops.DeviceInstallationSpec{Image: ops.ImageInput{Digest: imageDigest, Downloads: []ops.DownloadInput{{Name: "os", Reference: reference}}}}
 		_, _, err := ServiceInstallImage(spec)

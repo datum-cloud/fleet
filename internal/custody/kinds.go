@@ -97,16 +97,16 @@ func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInter
 		if iface.MACAddress == "" {
 			continue
 		}
-		named = append(named, strconv.Quote(iface.Name))
+		named = append(named, quoteBounded(iface.Name))
 		if iface.Name == bootInterface {
 			found = true
 		}
 	}
 	if !found {
 		if len(named) == 0 {
-			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface with a MAC address, so spec.bootInterface %q names none", bootInterface)
+			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface with a MAC address, so spec.bootInterface %s names none", quoteBounded(bootInterface))
 		}
-		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address: spec.bootInterface names one of the Device's spec.interfaces, which with a MAC address are %s", bootInterface, interfaceList(named))
+		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %s with a MAC address: spec.bootInterface names one of the Device's spec.interfaces, which with a MAC address are %s", quoteBounded(bootInterface), interfaceList(named))
 	}
 	if network == nil {
 		return nil
@@ -116,7 +116,7 @@ func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInter
 
 const (
 	maxListedInterfaces     = 8
-	maxListedInterfaceBytes = 540
+	maxListedInterfaceBytes = 620
 )
 
 func interfaceList(named []string) string {
@@ -129,14 +129,24 @@ func interfaceList(named []string) string {
 		listed = append(listed, name)
 		size += len(name) + len(", ")
 	}
+	if len(listed) == 0 {
+		return fmt.Sprintf("%d interfaces", len(named))
+	}
 	out := strings.Join(listed, ", ")
 	if rest := len(named) - len(listed); rest > 0 {
-		if len(listed) > 0 {
-			out += " "
-		}
-		out += fmt.Sprintf("and %d more", rest)
+		out += fmt.Sprintf(" and %d more", rest)
 	}
 	return out
+}
+
+const maxQuotedName = 72
+
+func quoteBounded(name string) string {
+	quoted := strconv.QuoteToASCII(name)
+	if len(quoted) > maxQuotedName {
+		return quoted[:maxQuotedName] + "..."
+	}
+	return quoted
 }
 
 // checkAddressClaim requires an operation's recorded address to still be
