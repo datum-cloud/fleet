@@ -3,6 +3,7 @@ package redfishwork
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -472,7 +473,11 @@ func TestHTTPSInstallEnrollsBeforeTheCycle(t *testing.T) {
 // Every refusal comes before the first write: nothing is sent to the BMC,
 // no window is opened, and the message names the firmware setting.
 func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
-	const another = "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it; nothing was sent"
+	another := func(changes string) string {
+		return "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it: " + changes +
+			". Discard each pending change on the BMC, or set it back to its current value, before an HTTPS installation. Nothing was sent"
+	}
+	const otherChange = `NWSK001 currently "NWSK001Enabled", pending "NWSK001Disabled"`
 	for name, test := range map[string]struct {
 		change  func(*installRun, *fakeFirmware)
 		reason  string
@@ -488,11 +493,12 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 			`the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006) is read-only, hidden or greyed out, by itself or because of another setting such as the network stack. Turn it on in the BIOS setup by hand. Nothing was sent`},
 		"no ForceOff": {func(r *installRun, _ *fakeFirmware) { r.bmc.resetTypes = []string{"On", "GracefulShutdown"} }, custody.ReasonTargetUnsupported,
 			"the firmware lists no UEFI HTTP boot over IPv4 for the boot NIC, so HTTP boot is off in its BIOS settings; the BMC offers no ForceOff to stop the server as soon as the power-on self test that applies it is done. Nothing was sent"},
-		"another change pending":           {func(_ *installRun, f *fakeFirmware) { f.otherPending = true }, custody.ReasonTargetUnsupported, another},
-		"a write of another value pending": {func(_ *installRun, f *fakeFirmware) { f.pending[fwAttribute] = json.RawMessage(`"NWSK006Other"`) }, custody.ReasonTargetUnsupported, another},
+		"another change pending": {func(_ *installRun, f *fakeFirmware) { f.otherPending = true }, custody.ReasonTargetUnsupported, another(otherChange)},
+		"a write of another value pending": {func(_ *installRun, f *fakeFirmware) { f.pending[fwAttribute] = json.RawMessage(`"NWSK006Other"`) }, custody.ReasonTargetUnsupported,
+			another(`NWSK006 currently "NWSK006Disabled", pending "NWSK006Other"`)},
 		"its own write pending beside another": {func(_ *installRun, f *fakeFirmware) {
 			f.pending[fwAttribute], f.otherPending = json.RawMessage(fwEnabled), true
-		}, custody.ReasonTargetUnsupported, another},
+		}, custody.ReasonTargetUnsupported, another(otherChange)},
 		"a change pending once planned": {func(_ *installRun, f *fakeFirmware) { f.onRegistry = func() { f.otherPending = true } }, custody.ReasonTargetUnsupported,
 			`the BIOS settings changed after they were read, or another change to them is pending; the firmware's IPv4 HTTP boot setting "IPv4 HTTP Support" (NWSK006) was not written`},
 		"a person's one-time setup boot": {func(r *installRun, _ *fakeFirmware) { r.bmc.set("Once", "BiosSetup", nil) }, custody.ReasonTargetUnsupported,
@@ -522,6 +528,77 @@ func TestHTTPSInstallRefusesUnpreparableFirmware(t *testing.T) {
 				t.Fatalf("setting %s after %d power ons", setting, posts)
 			}
 		})
+	}
+}
+
+func TestOtherPendingNamesTheChanges(t *testing.T) {
+	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
+	typed := func(types map[string]string) *redfish.BiosRegistry {
+		registry := &redfish.BiosRegistry{}
+		for name, kind := range types {
+			registry.Attributes = append(registry.Attributes, redfish.BiosAttribute{Name: name, Type: kind})
+		}
+		return registry
+	}
+	message := func(bios redfish.Bios, registry *redfish.BiosRegistry, own string, ownValue json.RawMessage) string {
+		var refusal *custody.Refusal
+		if !errors.As(HTTPSInstall{}.otherPending(bios, registry, own, ownValue), &refusal) || refusal.Reason != ReasonUnsupportedTarget {
+			t.Fatalf("%v", refusal)
+		}
+		return refusal.Message
+	}
+	const prefix = "another change to the BIOS settings is pending, and the power-on self test that prepares the firmware would apply it: "
+	const suffix = ". Discard each pending change on the BMC, or set it back to its current value, before an HTTPS installation. Nothing was sent"
+
+	bios := redfish.Bios{
+		Attributes: map[string]json.RawMessage{"A1": raw(`"Off"`), "A2": raw(`3`), "A3": raw(`"x"`), "A4": raw(`"` + strings.Repeat("v", 65) + `"`), "A5": raw(`"y"`), "A6": raw(`"same"`), "B\"x": raw(`"1"`)},
+		Pending:    map[string]json.RawMessage{"A1": raw(`"On"`), "A2": raw(`4`), "A3": raw(`"<script>"`), "A4": raw(`null`), "A5": raw(`"z"`), "A6": raw(`"same"`), "A0": raw(`true`), "B\"x": raw(`"2"`)},
+	}
+	registry := typed(map[string]string{"A0": "Boolean", "A1": "Enumeration", "A2": "Integer", "A3": "Enumeration", "A4": "Enumeration", "A5": "Enumeration"})
+	if got, want := message(bios, registry, "", nil), prefix+
+		`A0 absent from the current attributes, pending true; A1 currently "Off", pending "On"; A2 currently 3, pending 4; A3 currently "x", pending a value Fleet does not repeat; 3 more`+suffix; got != want {
+		t.Fatalf("message %q\nwant    %q", got, want)
+	}
+	if got, want := message(bios, nil, "", nil), prefix+"A0; A1; A2; A3; 3 more"+suffix; got != want {
+		t.Fatalf("without a registry, message %q\nwant    %q", got, want)
+	}
+	if got := message(redfish.Bios{Attributes: map[string]json.RawMessage{"A4": raw(`"x"`)}, Pending: map[string]json.RawMessage{"A4": raw(`null`)}}, registry, "", nil); !strings.Contains(got, `A4 currently "x", pending null.`) {
+		t.Fatalf("a null pending value reads %q", got)
+	}
+	if got := message(redfish.Bios{Attributes: map[string]json.RawMessage{}, Pending: map[string]json.RawMessage{"B\"x": raw(`"2"`)}}, nil, "", nil); got != prefix+"an attribute Fleet does not name"+suffix {
+		t.Fatalf("message %q", got)
+	}
+
+	secrets := redfish.Bios{
+		Attributes: map[string]json.RawMessage{"AdminPassword": raw(`""`), "IscsiChapSecret": raw(`""`), "Label": raw(`"old"`), "NetKeyMode": raw(`"A"`)},
+		Pending:    map[string]json.RawMessage{"AdminPassword": raw(`"Hunter2Secret99"`), "IscsiChapSecret": raw(`"ChapS3cretValue"`), "Label": raw(`"Hunter2Label"`), "NetKeyMode": raw(`"B"`)},
+	}
+	got := message(secrets, typed(map[string]string{"AdminPassword": "Password", "IscsiChapSecret": "Enumeration", "Label": "String", "NetKeyMode": "Enumeration"}), "", nil)
+	if want := prefix + "AdminPassword; IscsiChapSecret; Label; NetKeyMode" + suffix; got != want {
+		t.Fatalf("message %q\nwant    %q", got, want)
+	}
+
+	own := redfish.Bios{Attributes: map[string]json.RawMessage{"A1": raw(`"Off"`), "OWN": raw(`"Disabled"`)}, Pending: map[string]json.RawMessage{"A1": raw(`"On"`), "OWN": raw(`"Enabled"`)}}
+	if got, want := message(own, typed(map[string]string{"A1": "Enumeration", "OWN": "Enumeration"}), "OWN", raw(`"Enabled"`)), prefix+`A1 currently "Off", pending "On"`+suffix; got != want {
+		t.Fatalf("with Fleet's own write, message %q\nwant    %q", got, want)
+	}
+}
+
+func TestOtherPendingFitsTheResultMessage(t *testing.T) {
+	long := func(c string) string { return strings.Repeat(c, 64) }
+	bios := redfish.Bios{Attributes: map[string]json.RawMessage{}, Pending: map[string]json.RawMessage{}}
+	registry := &redfish.BiosRegistry{}
+	for _, c := range []string{"a", "b", "c", "d", "e", "f"} {
+		name := long(c)
+		bios.Attributes[name] = json.RawMessage(`"` + long("x") + `"`)
+		bios.Pending[name] = json.RawMessage(`"` + long("y") + `"`)
+		registry.Attributes = append(registry.Attributes, redfish.BiosAttribute{Name: name, Type: "Enumeration"})
+	}
+	for _, flow := range []HTTPSInstall{{}, {flow: &burnInFlow}} {
+		var refusal *custody.Refusal
+		if !errors.As(flow.otherPending(bios, registry, "", nil), &refusal) || len(refusal.Message) > 1024 || !strings.Contains(refusal.Message, " more. ") {
+			t.Fatalf("%d characters: %q", len(refusal.Message), refusal.Message)
+		}
 	}
 }
 
