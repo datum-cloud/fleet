@@ -608,6 +608,19 @@ func TestHTTPSBootDiagnosticDelivered(t *testing.T) {
 	}
 }
 
+func TestHTTPSBootDiagnosticTakesADisabledCdOverrideAsNone(t *testing.T) {
+	r := newDiagRun(t)
+	r.bmc.set("Disabled", "Cd", nil)
+	r.bmc.firmware = r.deliver(mac, true)
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.HTTPSBoot == nil || !evidence.BurnIn.HTTPSBoot.Restored {
+		t.Fatalf("%+v %+v", result, evidence)
+	}
+	if patches, _ := r.bmc.counts(); patches != 2 || string(r.bmc.patches[1]["BootSourceOverrideTarget"]) != `"None"` {
+		t.Fatalf("%d patches %v", patches, r.bmc.patches)
+	}
+}
+
 // A BMC that reports no override mode at rest, and allows UEFI, is armed,
 // booted and restored; a consumed override that reads back without a mode is
 // still this diagnostic's to clear.
@@ -687,12 +700,14 @@ func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 }
 
 func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
+	for _, scenario := range []string{"pending-override", "consumed-setup-boot", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newDiagRun(t)
 			switch scenario {
 			case "pending-override":
 				r.bmc.enabled, r.bmc.target = "Once", "Pxe"
+			case "consumed-setup-boot":
+				r.bmc.enabled, r.bmc.target = "Disabled", "BiosSetup"
 			case "pending-uri":
 				r.bmc.uri = json.RawMessage(`"https://198.51.100.1/other.efi"`)
 			case "root-missing":

@@ -161,7 +161,7 @@ func (k Commissioning) prepareHTTPSBoot(ctx context.Context, work *site.Work, ev
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the system does not boot in UEFI mode")
 	case settings.URIState == redfish.URIAbsent:
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri")
-	case settings.OverrideEnabled != "Disabled" || (settings.OverrideTarget != "None" && settings.OverrideTarget != "") || !settings.CarriesNoURI():
+	case !redfish.Cleared(settings):
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "another boot override or HTTP boot URI is pending")
 	case settings.PowerState != "On" && settings.PowerState != "Off":
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the system is neither On nor Off")

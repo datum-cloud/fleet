@@ -395,6 +395,21 @@ func TestHTTPSInstallPreparesTheFirmware(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallPreparesTheFirmwareWithADisabledCdOverride(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	r.bmc.set("Disabled", "Cd", nil)
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	if setting, _, posts, _ := fw.state(r.bmc.diagBMC); setting != fwEnabled || posts != 3 {
+		t.Fatalf("setting %s after %d power ons", setting, posts)
+	}
+	if patches, _ := r.bootRequests(); len(patches) != 2 || !r.restored() {
+		t.Fatalf("patches %v", patches)
+	}
+}
+
 // A server whose BMC reports a boot certificate firmware has not taken is
 // powered on once for firmware to take it, and nothing is written to its
 // BIOS.
