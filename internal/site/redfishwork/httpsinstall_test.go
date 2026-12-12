@@ -485,8 +485,10 @@ type installLab struct {
 	untrusted func()
 	// etag moves the System's ETag: "header" serves it only as the ETag
 	// header, "weak" serves a weak ETag that, like a strict BMC, never
-	// matches an If-Match.
-	etag string
+	// matches an If-Match, and "settling" refuses the first If-Match as a
+	// BMC does while its ETag moves after a shutdown.
+	etag    string
+	settled bool
 
 	unrendered func() bool
 	armFault   string
@@ -540,6 +542,10 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && path == systemPath && (l.powerLag > 0 || l.etag != "" || l.powerState != nil):
 		l.serveSystem(w, r)
+		return
+	case r.Method == http.MethodPatch && path == systemPath && l.etag == "settling" && !l.settled:
+		l.settled = true
+		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	case r.Method == http.MethodPatch && path == systemPath && l.etag == "weak":
 		var body struct{ Boot map[string]json.RawMessage }
@@ -2090,6 +2096,13 @@ func TestHTTPSInstallETags(t *testing.T) {
 			t.Fatalf("%+v", result)
 		}
 	})
+	t.Run("settling", func(t *testing.T) {
+		r := newInstallRun(t)
+		r.bmc.etag = "settling"
+		if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("an arm refused once while the boot settings stayed unchanged must be sent again: %+v", result)
+		}
+	})
 	t.Run("weak", func(t *testing.T) {
 		r := newInstallRun(t)
 		r.bmc.etag = "weak"
@@ -2098,7 +2111,7 @@ func TestHTTPSInstallETags(t *testing.T) {
 			result.Message != "the BMC refused the conditional arm although the boot settings had not changed, as with a weak ETag; it applied nothing" {
 			t.Fatalf("%+v", result)
 		}
-		if patches, resets := r.bootRequests(); len(patches) != 1 || len(resets) != 0 || !r.restored() {
+		if patches, resets := r.bootRequests(); len(patches) != armPreconditionAttempts || len(resets) != 0 || !r.restored() {
 			t.Fatalf("%d patches, resets %v", len(patches), resets)
 		}
 		if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {

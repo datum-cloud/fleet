@@ -1705,12 +1705,14 @@ func (k HTTPSInstall) confirmWindow(ctx context.Context, work *site.Work, plan i
 	return nil
 }
 
-// arm sends one PATCH, conditional on the ETag of a read that still shows the
+// arm sends a PATCH, conditional on the ETag of a read that still shows the
 // recorded settings with the server off, arming a one-time UEFI HTTP boot
 // from the window's loader URL. That URL carries the window's boot secret,
-// so only its redacted form and the secret's digest are journaled. A resumed
-// worker never arms: it observes the BMC for the URL the journaled digest
-// names, and fails if the window record holds another secret.
+// so only its redacted form and the secret's digest are journaled. A BMC that
+// refuses the precondition while a fresh read still shows those settings is
+// sent the arm again, up to six times. A resumed worker never arms: it
+// observes the BMC for the URL the journaled digest names, and fails if the
+// window record holds another secret.
 func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan, record installRecord, window installWindow) error {
 	connection, flow := conn(work), k.as()
 	uri := k.BootURL.WindowURL(window.BootSecret)
@@ -1725,7 +1727,18 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 	}
 	guard := func(b redfish.BootSettings) bool { return b.PowerState == "Off" && record.unchanged(b) }
 	err := work.Step(ctx, k.armStep(work, plan, window, func(ctx context.Context) error {
-		return connection.BMC.SetHTTPBootOnce(ctx, connection.System, uri, guard)
+		for attempt := 1; ; attempt++ {
+			err := connection.BMC.SetHTTPBootOnce(ctx, connection.System, uri, guard)
+			if !errors.Is(err, redfish.ErrPrecondition) || attempt == armPreconditionAttempts {
+				return err
+			}
+			if settings, readErr := connection.BMC.BootSettings(ctx, connection.System); readErr != nil || !guard(settings) {
+				return err
+			}
+			if sleep(ctx, k.poll()) != nil {
+				return err
+			}
+		}
 	}))
 	if err == nil {
 		return nil
@@ -1759,8 +1772,9 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 }
 
 const (
-	armAcknowledged = " acknowledged"
-	armWrongNIC     = " wrong NIC"
+	armAcknowledged         = " acknowledged"
+	armPreconditionAttempts = 6
+	armWrongNIC             = " wrong NIC"
 )
 
 func (k HTTPSInstall) armedNIC(ctx context.Context, work *site.Work, plan installPlan, window installWindow) error {
