@@ -85,6 +85,9 @@ type quirkyBMC struct {
 	noMode       func(enabled string) bool
 
 	downAfterPatch, down, appliedStatus int
+
+	refuseStatus int
+	refuseBody   string
 }
 
 // amiOwnerMissing is the body an MSI CX171-S4056's AMI MegaRAC BMC answered,
@@ -127,6 +130,12 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !b.noETag && r.Header.Get("If-Match") != b.tag() {
 			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		if b.refuseStatus != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(b.refuseStatus)
+			w.Write([]byte(b.refuseBody))
 			return
 		}
 		_, hasEnabled := body.Boot["BootSourceOverrideEnabled"]
@@ -579,6 +588,47 @@ func TestSetHTTPBootOnceUnverified(t *testing.T) {
 			var status Status
 			if test.status != 0 && (!errors.As(err, &status) || status.Code != test.status) {
 				t.Fatalf("%v, want HTTP %d", err, test.status)
+			}
+		})
+	}
+}
+
+func TestRestoreBootOrderOnABMCThatRefusesIt(t *testing.T) {
+	answer := func(messages ...string) string {
+		return `{"error":{"code":"Base.1.10.GeneralError","message":"See ExtendedInfo.","@Message.ExtendedInfo":[` + strings.Join(messages, ",") + `]}}`
+	}
+	const unknown = `{"MessageId":"Base.1.10.PropertyUnknown","Message":"The property BootOrder is not in the list of valid properties for the resource.","MessageArgs":["BootOrder"],"RelatedProperties":["BootOrder"]}`
+	for name, test := range map[string]struct {
+		status  int
+		body    string
+		refused bool
+	}{
+		"unknown property":       {400, answer(unknown), true},
+		"argument":               {400, answer(`{"MessageId":"Base.1.18.PropertyUnknown","MessageArgs":["BootOrder"]}`), true},
+		"related property":       {400, answer(`{"MessageId":"Base.1.18.PropertyNotWritable","RelatedProperties":["#/Boot/BootOrder"]}`), true},
+		"two such messages":      {400, answer(`{"MessageId":"Base.1.18.PropertyUnknown","MessageArgs":["Boot"]}`, unknown), true},
+		"beside resource in use": {400, answer(unknown, `{"MessageId":"Base.1.10.ResourceInUse"}`), false},
+		"after locked in POST":   {400, answer(`{"MessageId":"Oem.1.0.LockedDuringPOST"}`, unknown), false},
+		"another property":       {400, answer(`{"MessageId":"Base.1.10.PropertyUnknown","MessageArgs":["AliasBootOrder"],"RelatedProperties":["#/Boot/AliasBootOrder"]}`), false},
+		"an echoed body":         {400, answer(`{"MessageId":"Base.1.10.PropertyUnknown","Message":"{\"Boot\":{\"BootOrder\":[]}}","MessageArgs":["{\"Boot\":{\"BootOrder\":[]}}"]}`), false},
+		"another message":        {400, answer(`{"MessageId":"Base.1.10.PropertyValueNotInList","MessageArgs":["BootOrder"]}`), false},
+		"no messages":            {400, answer(), false},
+		"no body":                {400, "", false},
+		"forbidden":              {403, answer(unknown), false},
+		"server error":           {500, answer(unknown), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.refuseStatus, bmc.refuseBody = test.status, test.body
+			client, system := bootClient(t, bmc)
+			owns := func(BootSettings) bool { return true }
+			err := client.RestoreBootOrder(context.Background(), system, []string{"Boot0001", "Boot0000", "Boot0002"}, owns)
+			var status Status
+			if errors.Is(err, ErrBootOrderRefused) != test.refused || !errors.As(err, &status) || status.Code != test.status || bmc.patchCount() != 1 {
+				t.Fatalf("%v after %d PATCHes", err, bmc.patchCount())
+			}
+			if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, owns); err == nil || errors.Is(err, ErrBootOrderRefused) {
+				t.Fatalf("a refused arm = %v", err)
 			}
 		})
 	}

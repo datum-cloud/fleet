@@ -1568,6 +1568,25 @@ func TestHTTPSInstallReturnsTheBootOrderAnArmChanged(t *testing.T) {
 			order:   []string{"Boot0000", "Boot0001", "Boot0002", "Boot0004"},
 			message: "the boot order was restored to the one read before the install, with the entries added since moved after it",
 		},
+		"the BMC refuses the order": {
+			change:  func(r *installRun) { r.bmc.refuseOrder = orderUnknown },
+			order:   inserted,
+			message: orderRefusedMessage,
+		},
+		"the order refused for another reason": {
+			change: func(r *installRun) {
+				r.bmc.refuseOrder = `{"error":{"code":"Base.1.10.GeneralError","message":"busy"}}`
+			},
+			order:   inserted,
+			message: "the boot order could not be shown restored to the one read before the install, so it may still put the HTTP boot entry first",
+		},
+		"the added entry is already last": {
+			change: func(r *installRun) {
+				r.bmc.afterPatch, r.bmc.refuseOrder = armedOrder(append(slices.Clone(recorded), "Boot0004")...), orderUnknown
+			},
+			order:   []string{"Boot0000", "Boot0001", "Boot0002", "Boot0004"},
+			message: "the server was shown powered off, as it was before the install",
+		},
 		"config fetched": {
 			change: func(r *installRun) {
 				r.bmc.installer = func(l *installLab) {
@@ -1661,6 +1680,39 @@ func TestHTTPSInstallReturnsTheBootOrderAnArmChanged(t *testing.T) {
 				t.Fatal("a rerun sent another PATCH")
 			}
 		})
+	}
+}
+
+const (
+	orderUnknown        = `{"error":{"code":"Base.1.10.GeneralError","@Message.ExtendedInfo":[{"MessageId":"Base.1.10.PropertyUnknown","MessageArgs":["BootOrder"],"RelatedProperties":["BootOrder"]}]}}`
+	orderRefusedMessage = "this BMC refused to let Fleet change the boot order, so the HTTP boot entry may stay first. " +
+		"Boots are slower while it does, but an OS on the disk should still start, and a successful install puts the OS first again"
+)
+
+func TestHTTPSInstallSendsARefusedBootOrderOnce(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.Now = fastClock()
+	r.bmc.installer, r.bmc.refuseOrder = nil, orderUnknown
+	r.bmc.afterPatch = armedOrder("Boot0004", "Boot0000", "Boot0001", "Boot0002")
+	ctx, cancel := context.WithCancel(context.Background())
+	sent := 0
+	r.bmc.beforePatch = func(_ *diagBMC, enabled string) {
+		if enabled == "" {
+			sent++
+			cancel()
+		}
+	}
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !strings.HasSuffix(result.Message, orderRefusedMessage) {
+		t.Fatalf("%+v", result)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if sent != 1 {
+		t.Fatalf("the refused boot order was sent %d times", sent)
 	}
 }
 

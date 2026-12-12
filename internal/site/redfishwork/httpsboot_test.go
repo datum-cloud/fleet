@@ -102,6 +102,7 @@ type diagBMC struct {
 	noETag                   bool
 	secureBoot               *bool
 	lateConsume              bool
+	refuseOrder              string
 	// beforePatch and afterPatch run under the lock around each accepted
 	// or refused Boot PATCH, to inject another actor's writes.
 	beforePatch, afterPatch func(d *diagBMC, enabled string)
@@ -236,6 +237,12 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if raw, ok := body.Boot["BootOrder"]; ok && !hasEnabled && !hasMode && len(body.Boot) == 1 {
+			if d.refuseOrder != "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(d.refuseOrder))
+				return
+			}
 			d.etag++
 			json.Unmarshal(raw, &d.bootOrder)
 			w.WriteHeader(http.StatusNoContent)
