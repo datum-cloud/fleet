@@ -327,8 +327,7 @@ https://<boot address>/b/<boot secret>.efi
   `bootSecretSHA256`.
 - **The URL is short because some BMCs cannot hold a long one.** A BMC can
   accept a long `HttpBootUri` and then fail every read of the System until it
-  restarts: a 51-character URL left one readable and a 106-character URL did
-  not. The loader URL is at most 56 characters, since the host is always an
+  restarts. The loader URL is at most 56 characters, since the host is always an
   IPv4 address. Before its first write to the server the worker refuses a
   URL over 64, `MaxWindowURLLength`. 128 bits are enough: the secret lives for
   one fetch window, and the first source to present it is the only one
