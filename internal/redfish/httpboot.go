@@ -307,6 +307,8 @@ func (c *Client) clearHTTPBoot(ctx context.Context, sys System, style ClearStyle
 		func(b BootSettings) bool { return Cleared(b) })
 }
 
+var ErrBootOrderFixed = errors.New("redfish: the BMC does not allow the boot order to be changed")
+
 func (c *Client) RestoreBootOrder(ctx context.Context, sys System, order []string, owns func(BootSettings) bool) error {
 	return c.patchBoot(ctx, sys, map[string]any{"BootOrder": order}, owns, func(b BootSettings) bool { return slices.Equal(b.BootOrder, order) })
 }
@@ -337,6 +339,9 @@ func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any,
 	}
 	resp, err := api.PatchWithHeaders(sys.Path, map[string]any{"Boot": boot}, map[string]string{"If-Match": before.etag})
 	schemas.DeferredCleanupHTTPResponse(resp)
+	if _, sent := boot["BootOrder"]; sent && bootOrderFixed(err) {
+		return fmt.Errorf("%w: %w", ErrBootOrderFixed, classify(err))
+	}
 	if err != nil {
 		return classify(err)
 	}
@@ -351,6 +356,20 @@ func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any,
 		return errors.New("redfish: boot settings not observed after PATCH")
 	}
 	return nil
+}
+
+func bootOrderFixed(err error) bool {
+	var refused *schemas.Error
+	if !errors.As(err, &refused) || refused.HTTPReturnedStatusCode != http.StatusBadRequest {
+		return false
+	}
+	names := func(id string, texts ...string) bool {
+		return (strings.HasSuffix(id, ".PropertyUnknown") || strings.HasSuffix(id, ".PropertyNotWritable")) &&
+			slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, "BootOrder") })
+	}
+	return names(refused.Code, refused.Message) || slices.ContainsFunc(refused.ExtendedInfos, func(info schemas.ErrExtendedInfo) bool {
+		return names(info.MessageID, slices.Concat([]string{info.Message}, info.MessageArgs, info.RelatedProperties)...)
+	})
 }
 
 // BootCertificate is one certificate in a System's HTTPS boot trust store.
