@@ -123,7 +123,7 @@ const (
 	// powered on, when its fetch window ended with nothing fetched.
 	stepInstallPowerReturn = "install-power-return"
 	stepInstallOrderReturn = "install-order-return"
-	orderFixed             = " refused"
+	orderRefused           = " refused"
 	installWindowRecord    = "httpsinstall"
 	// installEnrollRecord is the store record of how the root was enrolled.
 	installEnrollRecord = "httpsinstall-enroll"
@@ -2166,8 +2166,8 @@ func (k HTTPSInstall) returnOrder(ctx context.Context, work *site.Work, plan ins
 	}
 	const restored = "the boot order was restored to the one read before the install, with the entries added since moved after it"
 	const mayLead = "may still put the HTTP boot entry first"
-	const fixed = "this BMC does not allow the boot order to be changed, so the HTTP boot entry may stay first. " +
-		"Boots are slower while it does, but an OS on the disk still starts, and a successful install puts the OS first again"
+	const refused = "this BMC refused to let Fleet change the boot order, so the HTTP boot entry may stay first. " +
+		"Boots are slower while it does, but an OS on the disk should still start, and a successful install puts the OS first again"
 	if work.Journaled(flow.orderReturn) {
 		return appendCause(ctx, cause, restored)
 	}
@@ -2180,10 +2180,13 @@ func (k HTTPSInstall) returnOrder(ctx context.Context, work *site.Work, plan ins
 	if slices.Equal(settings.BootOrder, record.BootOrder) {
 		return cause
 	}
-	if work.Journaled(flow.orderReturn + orderFixed) {
-		return appendCause(ctx, cause, fixed)
-	}
 	order, added := recordedOrder(record.BootOrder, settings.BootOrder)
+	if added && slices.Equal(order, settings.BootOrder) {
+		return cause
+	}
+	if work.Journaled(flow.orderReturn + orderRefused) {
+		return appendCause(ctx, cause, refused)
+	}
 	switch {
 	case !redfish.Cleared(settings):
 		return appendCause(ctx, cause, "the boot override was not shown cleared, so the boot order was left as it is and "+mayLead)
@@ -2216,9 +2219,9 @@ func (k HTTPSInstall) returnOrder(ctx context.Context, work *site.Work, plan ins
 			now, err := connection.BMC.BootSettings(ctx, connection.System)
 			return err == nil && orderDigest(now.BootOrder) == want, err
 		}})
-	if errors.Is(err, redfish.ErrBootOrderFixed) {
-		_ = work.Step(bounded, site.Step{Name: flow.orderReturn + orderFixed, Idempotent: true, Send: func(context.Context) error { return nil }})
-		return appendCause(ctx, cause, fixed)
+	if errors.Is(err, redfish.ErrBootOrderRefused) {
+		_ = work.Step(bounded, site.Step{Name: flow.orderReturn + orderRefused, Idempotent: true, Send: func(context.Context) error { return nil }})
+		return appendCause(ctx, cause, refused)
 	}
 	if err != nil {
 		return appendCause(ctx, cause, "the boot order could not be shown restored to the one read before the install, so it "+mayLead)

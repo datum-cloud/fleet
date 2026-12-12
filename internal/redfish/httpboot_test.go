@@ -551,24 +551,29 @@ func TestSetHTTPBootOnceUnverified(t *testing.T) {
 	}
 }
 
-func TestRestoreBootOrderOnABMCThatFixesIt(t *testing.T) {
-	const general = `{"error":{"code":"Base.1.10.GeneralError","message":"See ExtendedInfo.","@Message.ExtendedInfo":[%s]}}`
-	const unknown = `{"error":{"code":"Base.1.10.PropertyUnknown","message":"The property BootOrder is not in the list of valid properties for the resource."}}`
+func TestRestoreBootOrderOnABMCThatRefusesIt(t *testing.T) {
+	answer := func(messages ...string) string {
+		return `{"error":{"code":"Base.1.10.GeneralError","message":"See ExtendedInfo.","@Message.ExtendedInfo":[` + strings.Join(messages, ",") + `]}}`
+	}
+	const unknown = `{"MessageId":"Base.1.10.PropertyUnknown","Message":"The property BootOrder is not in the list of valid properties for the resource.","MessageArgs":["BootOrder"],"RelatedProperties":["BootOrder"]}`
 	for name, test := range map[string]struct {
-		status int
-		body   string
-		fixed  bool
+		status  int
+		body    string
+		refused bool
 	}{
-		"unknown property":          {400, unknown, true},
-		"extended message":          {400, fmt.Sprintf(general, `{"MessageId":"Base.1.10.PropertyUnknown","Message":"The property BootOrder is not in the list of valid properties for the resource."}`), true},
-		"extended argument":         {400, fmt.Sprintf(general, `{"MessageId":"Base.1.18.PropertyUnknown","MessageArgs":["BootOrder"]}`), true},
-		"extended related property": {400, fmt.Sprintf(general, `{"MessageId":"Base.1.18.PropertyNotWritable","RelatedProperties":["#/Boot/BootOrder"]}`), true},
-		"another property":          {400, strings.ReplaceAll(unknown, "BootOrder", "Boot"), false},
-		"another message":           {400, strings.ReplaceAll(unknown, "PropertyUnknown", "PropertyValueNotInList"), false},
-		"split over two messages":   {400, fmt.Sprintf(general, `{"MessageId":"Base.1.10.PropertyUnknown","MessageArgs":["Boot"]},{"MessageId":"Base.1.10.PropertyValueTypeError","MessageArgs":["BootOrder"]}`), false},
-		"no body":                   {400, "", false},
-		"forbidden":                 {403, unknown, false},
-		"server error":              {500, unknown, false},
+		"unknown property":       {400, answer(unknown), true},
+		"argument":               {400, answer(`{"MessageId":"Base.1.18.PropertyUnknown","MessageArgs":["BootOrder"]}`), true},
+		"related property":       {400, answer(`{"MessageId":"Base.1.18.PropertyNotWritable","RelatedProperties":["#/Boot/BootOrder"]}`), true},
+		"two such messages":      {400, answer(`{"MessageId":"Base.1.18.PropertyUnknown","MessageArgs":["Boot"]}`, unknown), true},
+		"beside resource in use": {400, answer(unknown, `{"MessageId":"Base.1.10.ResourceInUse"}`), false},
+		"after locked in POST":   {400, answer(`{"MessageId":"Oem.1.0.LockedDuringPOST"}`, unknown), false},
+		"another property":       {400, answer(`{"MessageId":"Base.1.10.PropertyUnknown","MessageArgs":["AliasBootOrder"],"RelatedProperties":["#/Boot/AliasBootOrder"]}`), false},
+		"an echoed body":         {400, answer(`{"MessageId":"Base.1.10.PropertyUnknown","Message":"{\"Boot\":{\"BootOrder\":[]}}","MessageArgs":["{\"Boot\":{\"BootOrder\":[]}}"]}`), false},
+		"another message":        {400, answer(`{"MessageId":"Base.1.10.PropertyValueNotInList","MessageArgs":["BootOrder"]}`), false},
+		"no messages":            {400, answer(), false},
+		"no body":                {400, "", false},
+		"forbidden":              {403, answer(unknown), false},
+		"server error":           {500, answer(unknown), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bmc := newQuirkyBMC()
@@ -577,10 +582,10 @@ func TestRestoreBootOrderOnABMCThatFixesIt(t *testing.T) {
 			owns := func(BootSettings) bool { return true }
 			err := client.RestoreBootOrder(context.Background(), system, []string{"Boot0001", "Boot0000", "Boot0002"}, owns)
 			var status Status
-			if errors.Is(err, ErrBootOrderFixed) != test.fixed || !errors.As(err, &status) || status.Code != test.status || bmc.patchCount() != 1 {
+			if errors.Is(err, ErrBootOrderRefused) != test.refused || !errors.As(err, &status) || status.Code != test.status || bmc.patchCount() != 1 {
 				t.Fatalf("%v after %d PATCHes", err, bmc.patchCount())
 			}
-			if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, owns); err == nil || errors.Is(err, ErrBootOrderFixed) {
+			if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, owns); err == nil || errors.Is(err, ErrBootOrderRefused) {
 				t.Fatalf("a refused arm = %v", err)
 			}
 		})
