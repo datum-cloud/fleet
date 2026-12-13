@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -249,47 +250,100 @@ func TestAFailedWipeReportingOtherDisksRecordsNone(t *testing.T) {
 	}
 }
 
-func TestAWipeRemovesFleetBootRootsOnceTheServerIsOff(t *testing.T) {
+func TestAWipeLeavesTheBootRootForTheInstallAndRemovesEarlierRoots(t *testing.T) {
 	r := newWipeTest(t)
 	earlier := testRootPEM(t)
 	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
 	r.worker.Boot.EarlierRootsPEM = []string{earlier}
 	result, evidence := r.run(t)
-	if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootRemoved || strings.Contains(result.Message, "boot root") {
-		t.Fatalf("%+v, boot root %q", result, evidence.BootRoot)
+	if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || evidence.BootRootReason != rootLeftForInstall || strings.Contains(result.Message, "boot root") {
+		t.Fatalf("%+v, boot root %q %q", result, evidence.BootRoot, evidence.BootRootReason)
 	}
 	r.bmc.diagBMC.mu.Lock()
 	defer r.bmc.diagBMC.mu.Unlock()
-	if r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(r.bmc.strayDeletes) != 0 || len(r.bmc.removedWith) != 1 || !strings.HasSuffix(r.bmc.removedWith[0], " Off") {
+	if !r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(r.bmc.strayDeletes) != 0 || len(r.bmc.removedWith) != 0 {
 		t.Fatalf("enrolled %v, left %v, other DELETEs %v, removed with %v", r.bmc.certificate, r.bmc.olderCopies, r.bmc.strayDeletes, r.bmc.removedWith)
 	}
 }
 
-func TestAWipeSaysWhenFleetsBootRootStaysListed(t *testing.T) {
+func TestAWipeSaysWhenAnEarlierRootMayStay(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(*diagBMC)
 		why    string
 	}{
-		"refused": {func(d *diagBMC) { d.rejectRemove = http.StatusMethodNotAllowed }, "the BMC refused to delete the boot root"},
 		"applied at the next boot": {func(d *diagBMC) { d.stageRemovals, d.dropBodies, d.booted = true, true, true },
-			"accepted by the BMC, applied at the next boot, not confirmed"},
+			"the BMC removes an earlier build's boot root at the server's next boot"},
 		"unreadable": {func(d *diagBMC) {
 			d.afterPatch = func(d *diagBMC, enabled string) {
 				if enabled == "Disabled" {
 					d.failListsFrom, d.failListStatus = 1, http.StatusServiceUnavailable
 				}
 			}
-		}, "check whether it is still there"},
+		}, "the boot certificates could not be read"},
+		"unidentified": {func(d *diagBMC) { d.unidentified = true }, "a boot certificate Fleet cannot identify"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newWipeTest(t)
-			r.worker.Boot.Now = fastClock()
+			earlier := testRootPEM(t)
+			r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+			r.worker.Boot.EarlierRootsPEM = []string{earlier}
 			test.change(r.bmc.diagBMC)
 			result, evidence := r.run(t)
-			if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || !strings.Contains(result.Message, "boot root could not be shown removed") ||
-				!strings.Contains(result.Message, test.why) {
-				t.Fatalf("%+v, boot root %q", result, evidence.BootRoot)
+			if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || !strings.Contains(evidence.BootRootReason, test.why) ||
+				!strings.Contains(result.Message, "boot roots could not be shown gone") || !strings.Contains(result.Message, test.why) {
+				t.Fatalf("%+v, boot root %q %q", result, evidence.BootRoot, evidence.BootRootReason)
+			}
+			r.bmc.diagBMC.mu.Lock()
+			defer r.bmc.diagBMC.mu.Unlock()
+			if len(r.bmc.removedWith) != 0 || slices.Contains(r.bmc.staged, "2") {
+				t.Fatalf("the current root was deleted: %v %v", r.bmc.removedWith, r.bmc.staged)
 			}
 		})
+	}
+}
+
+func TestAnInstallRightAfterAWipeOnAStagingBMCNeedsNoBootBetween(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.stageRemovals, r.bmc.dropBodies, r.bmc.booted = true, true, true
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	wiped, evidence := r.run(t)
+	if wiped.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept {
+		t.Fatalf("wipe %+v, boot root %q", wiped, evidence.BootRoot)
+	}
+	install := &installRun{bmc: r.bmc, endpoint: r.endpoint, runner: r.runner, worker: *r.worker.Boot, spec: staffInstallSpec()}
+	install.worker.Now = fastClock()
+	install.work = assignment(r.bmc.lab, "DeviceInstallation", "staff", 2, install.spec)
+	install.work.Snapshot.Extra = map[string]string{custody.ExtraDeliveryMethod: string(ops.DeliveryNetworkBoot)}
+	install.work.Deadline = time.Now().Add(custody.ServiceInstallationDeadline)
+	r.bmc.diagBMC.mu.Lock()
+	r.bmc.key, r.bmc.installer, r.bmc.disk = httpsboot.WindowKey(install.work.Key()), installs, firstBootReport(nil)
+	var trustedAtBoots []bool
+	r.bmc.onReset = func(kind string) {
+		if kind == "On" {
+			r.bmc.diagBMC.mu.Lock()
+			trustedAtBoots = append(trustedAtBoots, r.bmc.certificate)
+			r.bmc.diagBMC.mu.Unlock()
+		}
+	}
+	r.bmc.diagBMC.mu.Unlock()
+	r.bmc.restoring = func() bool {
+		entries, _ := install.runner.Store.Journal(device)
+		for _, entry := range entries {
+			if entry.Step == stepInstallRestore && entry.State == site.StepIntended {
+				return true
+			}
+		}
+		return false
+	}
+	result, installed := install.run(t)
+	if result.Phase != ops.PhaseSucceeded || !slices.Contains(stepNames(installed), stepInstallRestore+rootRemoved) || strings.Contains(result.Message, "could not be shown removed") {
+		t.Fatalf("install after the wipe %+v, evidence %v", result, stepNames(installed))
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if len(r.bmc.diagBMC.enrollments) != 0 || r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(trustedAtBoots) == 0 || !trustedAtBoots[0] {
+		t.Fatalf("%d POSTs, enrolled %v beside %v, root listed at each boot %v", len(r.bmc.diagBMC.enrollments), r.bmc.certificate, r.bmc.olderCopies, trustedAtBoots)
 	}
 }

@@ -292,7 +292,13 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				d.lab.power = "On"
 				d.mu.Lock()
 				d.booted = true
-				if d.dropAtBoot && !d.keepStaged {
+				switch {
+				case !d.dropAtBoot || d.keepStaged:
+				case slices.ContainsFunc(d.staged, func(id string) bool { return strings.HasPrefix(id, "earlier-") }):
+					d.certificate = d.certificate && !slices.Contains(d.staged, "2")
+					d.olderCopies = slices.DeleteFunc(d.olderCopies, func(id string) bool { return strings.HasPrefix(id, "earlier-") && slices.Contains(d.staged, id) })
+					d.dropAtBoot = false
+				default:
 					d.certificate, d.olderCopies, d.dropAtBoot = false, nil, false
 				}
 				d.mu.Unlock()

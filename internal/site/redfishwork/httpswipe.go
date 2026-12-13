@@ -31,7 +31,7 @@ const (
 	stepWipeRecord   = "diskwipe-record"
 	stepWipeWritten  = custody.DiskWipeWritten
 	stepWipeFinalOff = custody.DiskWipeFinalOff
-	stepWipeRemove   = "diskwipe-remove-root"
+	stepWipeRemove   = "diskwipe-remove-earlier-roots"
 	wipeWindowRecord = "httpswipe"
 	wipeEnrollRecord = "httpswipe-enroll"
 	wipeUndoTimeout  = 2 * time.Minute
@@ -39,7 +39,7 @@ const (
 
 var wipeFlow = bootFlow{record: stepWipeRecord, window: custody.DiskWipeWindow, enrollRoot: custody.DiskWipeEnrollRoot, powerOff: custody.DiskWipePowerOff,
 	arm: custody.DiskWipeArm, powerOn: custody.DiskWipePowerOn, restore: custody.DiskWipeRestore, close: custody.DiskWipeClose,
-	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), removeRoot: stepWipeRemove, noun: "disk wipe", purpose: "a disk wipe"}
+	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe"}
 
 type wipePlan struct {
 	spec ops.DeviceDiskWipeSpec
@@ -258,7 +258,8 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	if !strings.EqualFold(strings.TrimSpace(after.SerialNumber), strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])) || !strings.EqualFold(after.UUID, work.Snapshot.SystemUUID) {
 		return nil, &site.Cause{Message: "the BMC reports another serial number or system UUID after the disk wipe than the Device records"}
 	}
-	if err := core.removeRoot(ctx, work); err != nil && ctx.Err() != nil && !site.DeadlinePassed(ctx) {
+	root, err := k.earlierRoots(ctx, work, core)
+	if err != nil && ctx.Err() != nil && !site.DeadlinePassed(ctx) {
 		return nil, err
 	}
 	var closeFailedAt time.Time
@@ -272,9 +273,8 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		return nil, err
 	}
 	_ = work.Store().DeleteRecord(work.Device, wipeEnrollRecord, work.Key())
-	root := core.rootOutcome(work)
 	evidence, err = k.evidence(work, plan, written, closeFailedAt, root)
-	if note := joinNotes(core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), core.rootNote(work, root)); note != "" && err == nil {
+	if note := joinNotes(core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), root.note()); note != "" && err == nil {
 		if noted, ok := evidence.(site.Noted); ok {
 			return site.Noted{Evidence: noted.Evidence, Message: note + ". " + noted.Message}, nil
 		}
@@ -499,10 +499,87 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 	return appendCauseOf(wipeFlow.noun, ctx, cause, strings.Join(notes, ", "))
 }
 
-var bootRootOutcomes = map[string]ops.BootRootOutcome{rootRemoved: ops.BootRootRemoved, rootWasAbsent: ops.BootRootAbsent, rootKept: ops.BootRootKept}
+const rootLeftForInstall = "left for the install that follows"
 
-func (k HTTPSWipe) evidence(work *site.Work, plan wipePlan, written wipeWritten, closeFailedAt time.Time, root string) (any, error) {
-	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, SourceAddress: written.Source, PowerAfter: "Off", BootRoot: bootRootOutcomes[root]}
+type wipeRoots struct {
+	outcome ops.BootRootOutcome
+	reasons []string
+}
+
+func (r wipeRoots) reason() string { return strings.Join(r.reasons, "; ") }
+
+func (r wipeRoots) note() string {
+	trouble := slices.DeleteFunc(slices.Clone(r.reasons), func(reason string) bool { return reason == rootLeftForInstall })
+	if len(trouble) == 0 {
+		return ""
+	}
+	return "Fleet's boot roots could not be shown gone from the server's Boot.Certificates after the disk wipe: " + strings.Join(trouble, "; ") + "; check the list by hand"
+}
+
+func (k HTTPSWipe) earlierRoots(ctx context.Context, work *site.Work, core HTTPSInstall) (wipeRoots, error) {
+	limited, cancel := context.WithTimeout(ctx, core.removeWithin())
+	defer cancel()
+	connection := conn(work)
+	var removed, staged int
+	var removeErr error
+	if len(core.EarlierRootsPEM) > 0 {
+		if listing, err := core.listing(limited, work, core.EarlierRootsPEM); err != nil || listing.Copies > 0 {
+			removeErr = work.Step(limited, site.Step{Name: stepWipeRemove, Idempotent: true, Send: func(ctx context.Context) error {
+				if power, err := connection.Observe(ctx); err != nil || power.State != "Off" {
+					return errors.Join(errRemoveWhileOn, err)
+				}
+				for _, root := range core.EarlierRootsPEM {
+					removal, err := connection.BMC.RemoveBootCertificate(ctx, connection.System, root)
+					removed, staged = removed+removal.Deleted, staged+removal.Staged
+					if err != nil {
+						return err
+					}
+				}
+				return nil
+			}})
+		}
+	}
+	var roots wipeRoots
+	certificates, err := connection.BMC.BootCertificates(limited, connection.System)
+	var current, earlier, fleet redfish.BootRootListing
+	if err == nil {
+		current, err = redfish.FindBootRoot(certificates, core.RootPEM)
+	}
+	if err == nil && len(core.EarlierRootsPEM) > 0 {
+		earlier, err = redfish.FindBootRoots(certificates, core.EarlierRootsPEM)
+	}
+	if err == nil {
+		fleet, err = redfish.FindBootRoots(certificates, core.fleetRoots())
+	}
+	switch {
+	case err != nil:
+		roots.reasons = append(roots.reasons, "the boot certificates could not be read")
+	case earlier.Copies > 0 && staged > 0:
+		roots.reasons = append(roots.reasons, "the BMC removes an earlier build's boot root at the server's next boot")
+	case earlier.Copies > 0 && errors.Is(removeErr, redfish.ErrDeleteRefused):
+		roots.reasons = append(roots.reasons, "the BMC refused to delete an earlier build's boot root")
+	case earlier.Copies > 0:
+		roots.reasons = append(roots.reasons, "an earlier build's boot root is still listed")
+	}
+	if err == nil && fleet.Unidentified > 0 {
+		roots.reasons = append(roots.reasons, "the BMC lists a boot certificate Fleet cannot identify, which may be or contain a Fleet boot root")
+	}
+	if err == nil && current.Copies > 0 {
+		roots.reasons = append(roots.reasons, rootLeftForInstall)
+	}
+	switch {
+	case len(roots.reasons) > 0:
+		roots.outcome = ops.BootRootKept
+	case removed > 0 || staged > 0:
+		roots.outcome = ops.BootRootRemoved
+	default:
+		roots.outcome = ops.BootRootAbsent
+	}
+	return roots, errors.Join(removeErr, err)
+}
+
+func (k HTTPSWipe) evidence(work *site.Work, plan wipePlan, written wipeWritten, closeFailedAt time.Time, root wipeRoots) (any, error) {
+	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, SourceAddress: written.Source, PowerAfter: "Off", BootRoot: root.outcome, BootRootReason: root.reason()}
 	for _, step := range custody.DiskWipeSteps {
 		at, ok := work.JournaledAt(step.Name)
 		switch {

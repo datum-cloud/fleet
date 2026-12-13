@@ -17,6 +17,7 @@ import (
 const (
 	DiskWipeDeadline     = 30 * time.Minute
 	diskWipeEvidenceSize = 16 << 10
+	maxBootRootReason    = 512
 )
 
 const (
@@ -242,6 +243,10 @@ func validateDiskWipeEvidence(operation ops.Operation, evidence *ops.DiskWipeEvi
 		return errors.New("a disk wipe's evidence lists more disks than the wipe names")
 	case !slices.Contains([]ops.BootRootOutcome{"", ops.BootRootRemoved, ops.BootRootAbsent, ops.BootRootKept}, evidence.BootRoot):
 		return errors.New("a disk wipe's evidence names its boot root outcome as Removed, Absent or Kept")
+	case evidence.BootRootReason != "" && evidence.BootRoot != ops.BootRootKept:
+		return errors.New("a disk wipe's evidence gives a boot root reason only when the root is kept")
+	case len(evidence.BootRootReason) > maxBootRootReason:
+		return fmt.Errorf("a disk wipe's boot root reason is at most %d bytes", maxBootRootReason)
 	}
 	seen := map[string]bool{}
 	for _, disk := range evidence.Disks {

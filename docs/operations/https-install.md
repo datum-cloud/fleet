@@ -316,8 +316,7 @@ cleared the boot override and the URI, firmware no longer needs it.
 
 - **Who enrolled it.** A successful install removes a root that matches the
   fingerprint even when a person enrolled it by hand. A failed install
-  and a burn-in leave the root for the next install or disk wipe, which
-  removes it.
+  and a burn-in leave the root for the next install, which removes it.
 - **Roots of earlier builds.** Each publish line has its own root, so a
   server installed by an earlier build can list a root this site's build
   does not trust. Put those roots in `earlier-roots.pem` and name it with
@@ -325,14 +324,15 @@ cleared the boot override and the URI, firmware no longer needs it.
   [Configuring a site](#configuring-a-site) shows. The worker never enrolls
   one, and removes every copy of each it finds wherever it removes the boot
   root. A root in neither file is never recognised.
-- **Before the server leaves Fleet.** A successful
-  [disk wipe](../development/device-custody.md#the-disk-wipe-worker) removes
-  the boot root and the earlier roots the same way once the server is off,
-  and its evidence names the outcome as `bootRoot`: `Removed`, `Absent` or
-  `Kept`. `Kept` covers a refused DELETE, a removal the BMC applies at the
-  next boot, a member Fleet cannot identify and a list that cannot be read,
-  and the `Succeeded` message says why. Check `bootRoot` before a server
-  leaves Fleet's custody.
+- **A disk wipe.** A
+  [disk wipe](../development/device-custody.md#the-disk-wipe-worker) clears
+  the way for the install that follows it, which needs the boot root, so the
+  wipe leaves the root. It removes only the earlier roots, never marks a
+  removal as waiting for a boot, and records what the list shows in its
+  evidence: `bootRoot` is `Removed`, `Absent` or `Kept`, and `bootRootReason`
+  says why a root is kept. A root kept only for the install reads
+  `left for the install that follows`; any other reason is also in the
+  `Succeeded` message.
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
   deletes every `Boot.Certificates` member it recognizes as the root, by body
@@ -354,10 +354,10 @@ cleared the boot override and the URI, firmware no longer needs it.
   loader was requested, the worker reads the list again, and says when the BMC
   dropped the root at that boot: create the install again.
 - **When the root stays.** Nothing removes a failed install's root when the
-  server is never installed or wiped again, or when the next install runs a
-  build with another root that the site's earlier roots do not list. A
-  burn-in that comes next leaves it as well. Remove the root by hand in these
-  cases, or run a disk wipe.
+  server is never installed again, or when the next install runs a build
+  with another root that the site's earlier roots do not list. A burn-in or
+  a disk wipe that comes next leaves it as well. Remove the root by hand in
+  these cases.
 - **When removal fails.** A server that does not read off, a BMC that
   refuses the DELETE or still lists the root after 10 seconds, or a member the
   worker cannot identify, does not fail an install whose first boot was
@@ -378,10 +378,8 @@ cleared the boot override and the URI, firmware no longer needs it.
   DELETE, as when the BMC refuses the disk power on. The BMC then still lists
   the root, and its next boot drops every copy, a new one too, so an install
   would lose the root as it boots the loader. Nothing in the member tells this
-  state apart. A disk wipe leaves the server off, so on such a BMC every
-  successful wipe ends in this state. The site remembers the removal and
-  refuses an install or burn-in of that Device, or the boot diagnostic,
-  while the root is listed.
+  state apart. The site remembers the removal and refuses an install or
+  burn-in of that Device, or the boot diagnostic, while the root is listed.
   Boot the server once, leave it on until the BMC no longer lists the root,
   and create it again. A BMC may never apply the removal, and a person may
   enroll the root again, so the site forgets the removal once it has found the
@@ -904,9 +902,9 @@ offers no install. All of them are optional objects in the Deployment.
 
 The four required `FLEET_HTTPS_*` keys are all or none. With
 `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE` set, a file that cannot be read makes
-the site refuse every install, burn-in and disk wipe, and one that holds
-anything but certificates stops the site at start. A partial set of the
-four stops the site at start and names the missing keys. None of them is a digest: a published site
+the site refuse every install and burn-in, and one that holds anything but
+certificates stops the site at start. A partial set of the four stops the
+site at start and names the missing keys. None of them is a digest: a published site
 image carries the digests of the loader and the installer its own publish
 run built, and expects the endpoint to serve those. See
 [Following a build](#following-a-build).
