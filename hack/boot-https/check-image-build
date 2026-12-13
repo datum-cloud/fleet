@@ -39,7 +39,7 @@ cp "$root" "$context/root.pem"
 mkdir -p "$out"
 docker buildx create --name "$builder" --driver docker-container --driver-opt image="$buildkit" >/dev/null
 for n in $builds; do
-  rm -rf "$out/fs-$n" "$out/fs-$n.files" "$out/image-$n.tar" "$out/image-$n.digest"
+  rm -rf "$out/fs-$n" "$out/fs-$n.files" "$out/fs-$n.list" "$out/image-$n.tar" "$out/image-$n.digest"
   if ! docker buildx build --builder "$builder" --no-cache --progress plain \
     --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
     --build-context bootroot="$context" --build-arg BOOT_ADDRESS="$address" \
@@ -51,8 +51,10 @@ for n in $builds; do
     fail "build $n failed, see $out/build-$n.log"
   fi
   tar -xOf "$out/image-$n.tar" index.json | grep -o '"digest":"sha256:[0-9a-f]\{64\}"' | head -n 1 | cut -d'"' -f4 > "$out/image-$n.digest"
-  (cd "$out/fs-$n" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256) > "$out/fs-$n.files"
-  [ -s "$out/fs-$n.files" ] || fail "build $n exported no files"
+  (cd "$out/fs-$n" && find . -type f -print0 | LC_ALL=C sort -z) > "$out/fs-$n.list"
+  [ -s "$out/fs-$n.list" ] || fail "build $n exported no files"
+  (cd "$out/fs-$n" && xargs -0 shasum -a 256) < "$out/fs-$n.list" > "$out/fs-$n.files"
+  rm "$out/fs-$n.list"
 done
 [ "$builds" != "1 2" ] || "$repo/hack/boot-https/compare-image-builds" "$out"
 sed "s/@BOOT_ADDRESS@/$address/g" "$repo/build/boot-https/diag.ipxe.in" > "$context/diag.ipxe"
