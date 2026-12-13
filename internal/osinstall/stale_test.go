@@ -166,6 +166,36 @@ func TestOrphanPhysicalVolumeOnTheTargetIsOverwritten(t *testing.T) {
 	f.assertWrittenWith([]httpsboot.OverwrittenMember{{Device: p3, Type: "LVM2_member", UUID: dashedPV(pvA)}})
 }
 
+func TestIgnoredMetadataAreaIsNotAnOrphan(t *testing.T) {
+	f := newFixture(t)
+	ignored := lvmPVBytes(pvA, vgText("vg0", pvA, pvB))
+	binary.LittleEndian.PutUint32(ignored[4096+60:], 1)
+	f.targetPartition(3, "LVM2_member", dashedPV(pvA), ignored)
+	err := f.run()
+	f.assertFailed(err, CodeDiskMember)
+	f.assertNoWrite()
+	f.assertNoDownload()
+	if !strings.Contains(err.Error(), "its volume group's metadata is on no other disk") {
+		t.Fatalf("%v does not say the volume group is unknown", err)
+	}
+}
+
+func TestVolumeGroupNameTheStatusCannotCarryWritesNothing(t *testing.T) {
+	for name, vg := range map[string]string{"too long": strings.Repeat("v", 129), "a character outside the bounds": "vg@0"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText(vg, pvA)))
+			err := f.run()
+			f.assertFailed(err, CodeDiskMember)
+			f.assertNoWrite()
+			f.assertNoDownload()
+			if !strings.Contains(err.Error(), "cannot be posted") {
+				t.Fatalf("%v is not the status bound", err)
+			}
+		})
+	}
+}
+
 func TestVolumeGroupReachingAnotherDiskIsRefused(t *testing.T) {
 	cases := []struct {
 		name  string

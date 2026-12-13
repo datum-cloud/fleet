@@ -179,10 +179,13 @@ func parseLVM(head []byte, read func(int64, int) ([]byte, error)) (*lvmPV, error
 				continue
 			}
 			vg, err := readMetadataArea(read, int64(offset))
+			pv.mdas++
+			if errors.Is(err, errIgnoredArea) {
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
-			pv.mdas++
 			if vg == nil {
 				pv.orphaned++
 				continue
@@ -197,7 +200,10 @@ func parseLVM(head []byte, read func(int64, int) ([]byte, error)) (*lvmPV, error
 	return nil, nil
 }
 
-var pvID = regexp.MustCompile(`^[0-9A-Za-z]{32}$`)
+var (
+	pvID           = regexp.MustCompile(`^[0-9A-Za-z]{32}$`)
+	errIgnoredArea = errors.New("an LVM metadata area is ignored")
+)
 
 func readMetadataArea(read func(int64, int) ([]byte, error), start int64) (*lvmVG, error) {
 	header, err := read(start, sectorBytes)
@@ -214,7 +220,10 @@ func readMetadataArea(read func(int64, int) ([]byte, error), start int64) (*lvmV
 	offset := int64(binary.LittleEndian.Uint64(header[40:48]))
 	length := int64(binary.LittleEndian.Uint64(header[48:56]))
 	flags := binary.LittleEndian.Uint32(header[60:64])
-	if flags&1 != 0 || offset == 0 || length == 0 {
+	if flags&1 != 0 {
+		return nil, errIgnoredArea
+	}
+	if offset == 0 || length == 0 {
 		return nil, nil
 	}
 	if offset < sectorBytes || offset >= areaSize || length > areaSize-sectorBytes || length > 1<<20 {
@@ -480,6 +489,10 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice) ([]staleMembe
 	}
 	if len(plan.members) > httpsboot.MaxOverwrittenMembers {
 		return nil, refuse(CodeDiskMember, fmt.Errorf("the target holds %d stale LVM and md members; the installer records at most %d", len(plan.members), httpsboot.MaxOverwrittenMembers))
+	}
+	status := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Overwritten: overwritten(plan.members)}
+	if err := status.Validate(); err != nil {
+		return nil, untraceable(plan.members[0].Device, plan.members[0].Type, fmt.Errorf("its record cannot be posted: %w", err))
 	}
 	return plan.members, nil
 }
