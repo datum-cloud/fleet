@@ -129,7 +129,7 @@ func checkDiskWipe(ctx context.Context, admission *Admission) *Refusal {
 		if newest.target != spec.InstallTarget {
 			return refuse(ReasonDiskWipeTargetMismatch, "install target %s is not %s, the target of the Device's newest install, which failed %s", spec.InstallTarget, newest.target, diskMemberCode)
 		}
-	} else if last := installs.succeeded; last != nil && last.target != spec.InstallTarget && listsDrive(system.Storage, last.target) {
+	} else if last := installs.succeeded; last != nil && last.target != "" && last.target != spec.InstallTarget && listsDrive(system.Storage, last.target) {
 		return refuse(ReasonDiskWipeTargetMismatch, "install target %s is not %s, the target of the Device's last install, which the hardware record still lists", spec.InstallTarget, last.target)
 	}
 	for _, serial := range spec.Disks {
@@ -187,10 +187,7 @@ func deviceInstalls(ctx context.Context, reader client.Reader, device *inventory
 		if installation.Spec.DeviceRef.Name != device.Name || installation.Labels[ops.LabelDeviceUID] != string(device.UID) {
 			continue
 		}
-		target, err := ServiceInstallSerial(installation.Spec)
-		if err != nil {
-			continue
-		}
+		target, _ := ServiceInstallSerial(installation.Spec)
 		this := &targetedInstall{installation: installation, target: target}
 		if out.newest == nil || finishedAt(installation).After(finishedAt(out.newest.installation)) {
 			out.newest = this
