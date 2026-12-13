@@ -1,0 +1,25 @@
+name: tmp-proof-614
+on:
+  pull_request:
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: go-cache
+          key: tmp-proof-614-${{ hashFiles('go.sum') }}
+      - uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3.4.0
+        with:
+          cache-map: |
+            {
+              "go-cache/mod": {"target": "/go/pkg/mod", "id": "fleet-go-mod"},
+              "go-cache/build": {"target": "/root/.cache/go-build", "id": "fleet-go-build"}
+            }
+          skip-extraction: ${{ steps.cache.outputs.cache-hit }}
+          utility-image: ghcr.io/containerd/busybox:latest@sha256:52f73a0a43a16cf37cd0720c90887ce972fe60ee06a687ee71fb93a7ca601df7
+      - run: ./hack/tmp-proof-614/run "$GITHUB_RUN_ATTEMPT"
