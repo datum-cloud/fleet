@@ -165,25 +165,49 @@ func (s *site) namespace(t *testing.T) string {
 	return name
 }
 
-func wait(t *testing.T, what string, done func() bool) {
+func wait(t *testing.T, what string, done func() bool, replicas ...*replica) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if err := waitFor(30*time.Second, what, done, replicas...); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func freeAddress(t *testing.T) string {
+func waitFor(limit time.Duration, what string, done func() bool, replicas ...*replica) error {
+	deadline := time.Now().Add(limit)
+	for !done() {
+		for _, r := range replicas {
+			if !r.stopped && r.exited() {
+				return fmt.Errorf("a replica exited while the test waited for %s\n%s", what, states(replicas))
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for %s\n%s", what, states(replicas))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return nil
+}
+
+func states(replicas []*replica) string {
+	var report strings.Builder
+	for _, r := range replicas {
+		state := "still runs"
+		if r.exited() {
+			state = fmt.Sprintf("exited with %v", r.err)
+		}
+		fmt.Fprintf(&report, "the replica %s %s and reads as ready: %t\n%s\n", r.name, state, r.ready(), r.out.String())
+	}
+	return report.String()
+}
+
+func holdPort(t *testing.T) net.Listener {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	return listener.Addr().String()
+	t.Cleanup(func() { listener.Close() })
+	return listener
 }
 
 type lockedBuffer struct {
@@ -207,12 +231,14 @@ func (b *lockedBuffer) String() string {
 // listeners, its own health file and its own cache of the windows.
 type replica struct {
 	t              *testing.T
+	name           string
 	boot, evidence string
 	health         string
 	gate           *gate
 	out            *lockedBuffer
 	cancel         context.CancelFunc
-	done           chan error
+	done           chan struct{}
+	err            error
 	stopped        bool
 	worker         *httpsboot.EvidenceClient
 	server         *http.Client
@@ -222,7 +248,8 @@ type replica struct {
 // for the replica to be ready.
 func (s *site) start(t *testing.T, name, namespace, image string, g *gate, settings ...string) *replica {
 	t.Helper()
-	r := &replica{t: t, boot: freeAddress(t), evidence: freeAddress(t), health: filepath.Join(s.dir, name+"-"+namespace+".health"), gate: g, out: &lockedBuffer{}, done: make(chan error, 1)}
+	boot, evidence := holdPort(t), holdPort(t)
+	r := &replica{t: t, name: name, boot: boot.Addr().String(), evidence: evidence.Addr().String(), health: filepath.Join(s.dir, name+"-"+namespace+".health"), gate: g, out: &lockedBuffer{}, done: make(chan struct{})}
 	c, err := parseFlags(append([]string{"-loader=" + s.loader, "-root=" + s.root, "-boot-address=" + rolloutAddress, "-tls-cert=" + s.cert, "-tls-key=" + s.key,
 		"-listen=" + r.boot, "-evidence-listen=" + r.evidence, "-evidence-token-file=" + s.token, "-health-file=" + r.health, "-health-interval=200ms",
 		"-installer-dir=" + image, "-burnin-dir=", "-windows-namespace=" + namespace, "-shutdown-delay=100ms", "-shutdown-timeout=10s",
@@ -232,13 +259,19 @@ func (s *site) start(t *testing.T, name, namespace, image string, g *gate, setti
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.bind = func(_, address string) (net.Listener, error) {
+		return map[string]net.Listener{r.boot: boot, r.evidence: evidence}[address], nil
+	}
 	access := rest.CopyConfig(s.access)
 	if g != nil {
 		access.Wrap(func(next http.RoundTripper) http.RoundTripper { return gated{gate: g, next: next} })
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
-	go func() { r.done <- serve(ctx, c, func() (*rest.Config, error) { return access, nil }, r.out) }()
+	go func() {
+		defer close(r.done)
+		r.err = serve(ctx, c, func() (*rest.Config, error) { return access, nil }, r.out)
+	}()
 	t.Cleanup(func() {
 		if !r.stopped {
 			r.stop()
@@ -258,20 +291,17 @@ func (s *site) start(t *testing.T, name, namespace, image string, g *gate, setti
 	// The server's requests: no connection is kept, as a rebooting server
 	// keeps none.
 	r.server = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: rolloutAddress}}}
-	wait(t, "the replica to listen", func() bool {
-		select {
-		case err := <-r.done:
-			t.Fatalf("the replica stopped: %v\n%s", err, r.out.String())
-		default:
-		}
-		connection, err := net.DialTimeout("tcp", r.boot, time.Second)
-		if err != nil {
-			return false
-		}
-		connection.Close()
-		return true
-	})
+	wait(t, "the replica to listen", func() bool { return strings.Contains(r.out.String(), `"event":"serving"`) }, r)
 	return r
+}
+
+func (r *replica) exited() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *replica) ready() bool {
@@ -288,9 +318,9 @@ func (r *replica) stop() {
 	r.stopped = true
 	r.cancel()
 	select {
-	case err := <-r.done:
-		if err != nil {
-			r.t.Errorf("the replica stopped with %v\n%s", err, r.out.String())
+	case <-r.done:
+		if r.err != nil {
+			r.t.Errorf("the replica stopped with %v\n%s", r.err, r.out.String())
 		}
 	case <-time.After(30 * time.Second):
 		r.t.Fatalf("the replica did not stop\n%s", r.out.String())
@@ -385,7 +415,7 @@ func rolledInstall(t *testing.T, s *site, loaderFromFirst bool) {
 	ctx := context.Background()
 	namespace := s.namespace(t)
 	first, second := s.start(t, "first", namespace, s.installer, nil), s.start(t, "second", namespace, s.installer, nil)
-	wait(t, "both replicas to be ready", func() bool { return first.ready() && second.ready() })
+	wait(t, "both replicas to be ready", func() bool { return first.ready() && second.ready() }, first, second)
 
 	const operation = "deviceinstallation.server-example-install-abcde.7"
 	key := httpsboot.WindowKey(operation)
@@ -494,7 +524,7 @@ func TestRollout(t *testing.T) {
 		ctx := context.Background()
 		namespace := s.namespace(t)
 		opener := s.start(t, "opener", namespace, s.installer, nil)
-		wait(t, "the opener to be ready", opener.ready)
+		wait(t, "the opener to be ready", opener.ready, opener)
 		const operation = "deviceinstallation.server-example-install-fghij.7"
 		key := httpsboot.WindowKey(operation)
 		another := s.request("deviceinstallation.other.1", "02:00:00:00:00:02")
@@ -507,7 +537,7 @@ func TestRollout(t *testing.T) {
 		away := &gate{}
 		away.shut.Store(true)
 		late := s.start(t, "late", namespace, s.installer, away)
-		wait(t, "the late replica to be live", late.live)
+		wait(t, "the late replica to be live", late.live, late)
 		for range 5 {
 			if late.ready() {
 				t.Fatal("a replica that never loaded its windows reads as ready")
@@ -531,12 +561,12 @@ func TestRollout(t *testing.T) {
 		}
 
 		away.shut.Store(false)
-		wait(t, "the late replica to be ready", late.ready)
+		wait(t, "the late replica to be ready", late.ready, late)
 		// The replica turns ready and then writes the event, so the event
 		// is waited for, not read the moment the probe passes.
 		wait(t, "the event for the loaded windows", func() bool {
 			return strings.Contains(late.out.String(), `"event":"windows-loaded"`)
-		})
+		}, late)
 		if got := late.settled("the loader", http.MethodGet, httpsboot.BootSecretPath(opened.BootSecret), nil, http.StatusOK); string(got) != "synthetic loader" {
 			t.Fatalf("the loader's bytes: %q", got)
 		}
@@ -551,7 +581,7 @@ func TestRollout(t *testing.T) {
 		namespace := s.namespace(t)
 		outage := &gate{}
 		r := s.start(t, "outage", namespace, s.installer, outage)
-		wait(t, "the replica to be ready", r.ready)
+		wait(t, "the replica to be ready", r.ready, r)
 		const operation = "deviceinstallation.server-example-install-klmno.7"
 		key := httpsboot.WindowKey(operation)
 		another := s.request("deviceinstallation.other.1", "02:00:00:00:00:02")
@@ -609,7 +639,7 @@ func TestRollout(t *testing.T) {
 		ctx := context.Background()
 		namespace := s.namespace(t)
 		old, replacement := s.start(t, "old", namespace, s.installer, nil), s.start(t, "new", namespace, s.another, nil)
-		wait(t, "both replicas to be ready", func() bool { return old.ready() && replacement.ready() })
+		wait(t, "both replicas to be ready", func() bool { return old.ready() && replacement.ready() }, old, replacement)
 		const operation = "deviceinstallation.server-example-install-pqrst.7"
 		key := httpsboot.WindowKey(operation)
 		opened, err := old.worker.OpenWindow(ctx, key, s.request(operation, rolloutMAC))
@@ -622,7 +652,7 @@ func TestRollout(t *testing.T) {
 		wait(t, "the new replica to see the window", func() bool {
 			_, found, err := replacement.worker.Window(ctx, key)
 			return err == nil && found
-		})
+		}, old, replacement)
 		for range 3 {
 			if code, body := replacement.ask(http.MethodGet, httpsboot.NextPath(rolloutMAC), nil); code != http.StatusServiceUnavailable {
 				t.Fatalf("a replica with another image answered the script %d %s", code, body)

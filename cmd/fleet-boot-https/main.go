@@ -88,7 +88,8 @@ type config struct {
 	imageBuckets                                                                            string
 	freshPerSecond, freshBurst, probePerSecond, probeBurst                                  int
 	workerPerSecond, workerBurst                                                            int
-	healthEvery, shutdownDelay, shutdownTimeout, apiTimeout                                 time.Duration
+	healthEvery, shutdownDelay, shutdownTimeout, apiTimeout, loadTimeout                    time.Duration
+	bind                                                                                    func(network, address string) (net.Listener, error)
 	// fromEnv names, per flag, the environment variable its value came from.
 	fromEnv map[string]string
 }
@@ -114,6 +115,7 @@ var envSettings = []struct{ flag, env string }{
 	{"worker-reads-per-second", "FLEET_BOOT_WORKER_READS_PER_SECOND"},
 	{"worker-reads-burst", "FLEET_BOOT_WORKER_READS_BURST"},
 	{"api-timeout", "FLEET_BOOT_API_TIMEOUT"},
+	{"load-timeout", "FLEET_BOOT_LOAD_TIMEOUT"},
 	{"shutdown-delay", "FLEET_BOOT_SHUTDOWN_DELAY"},
 	{"shutdown-timeout", "FLEET_BOOT_SHUTDOWN_TIMEOUT"},
 }
@@ -138,6 +140,10 @@ const (
 	// is still answered 503 in time to be tried again.
 	defaultAPITimeout = 3 * time.Second
 	maxAPITimeout     = 30 * time.Second
+
+	defaultLoadTimeout = 2 * time.Minute
+	minLoadTimeout     = 10 * time.Second
+	maxLoadTimeout     = 30 * time.Minute
 	// defaultShutdownDelay is how long a stopping endpoint keeps serving. A
 	// load balancer that sends to Pods directly may keep sending new
 	// connections to a stopping Pod for about a minute after it turned
@@ -190,6 +196,7 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	fs.IntVar(&c.workerPerSecond, "worker-reads-per-second", defaultWorkerPerSecond, "the most reads of the API a second made for a request with the evidence bearer token")
 	fs.IntVar(&c.workerBurst, "worker-reads-burst", defaultWorkerBurst, "the most such reads at once after a pause")
 	fs.DurationVar(&c.apiTimeout, "api-timeout", defaultAPITimeout, "how long one request to the API server may take before the endpoint answers 503")
+	fs.DurationVar(&c.loadTimeout, "load-timeout", defaultLoadTimeout, "the longest one try at loading every window from the API server may take; the first try gets 10 seconds, and each that runs out of time doubles the next one's up to this")
 	fs.DurationVar(&c.shutdownDelay, "shutdown-delay", defaultShutdownDelay, "how long a stopping endpoint, already unready, keeps accepting and serving requests, so whatever still routes to it is answered")
 	fs.DurationVar(&c.shutdownTimeout, "shutdown-timeout", defaultShutdownTimeout, "how long the requests in flight get to finish after that; the Pod's termination grace period must cover both")
 	for _, removed := range []string{"allow", "evidence-allow"} {
@@ -239,6 +246,9 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	if c.apiTimeout <= 0 || c.apiTimeout > maxAPITimeout {
 		return c, fmt.Errorf("%s must be positive and at most %s", c.setting("api-timeout"), maxAPITimeout)
 	}
+	if c.loadTimeout < minLoadTimeout || c.loadTimeout > maxLoadTimeout {
+		return c, fmt.Errorf("%s must be %s to %s", c.setting("load-timeout"), minLoadTimeout, maxLoadTimeout)
+	}
 	if c.shutdownDelay < 0 || c.shutdownDelay > maxShutdownDelay {
 		return c, fmt.Errorf("%s must be zero to %s", c.setting("shutdown-delay"), maxShutdownDelay)
 	}
@@ -254,6 +264,12 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 		}
 	}
 	return c, nil
+}
+
+func (c config) storeOptions() apistore.Options {
+	return apistore.Options{Namespace: c.windowsNamespace,
+		FreshPerSecond: float32(c.freshPerSecond), FreshBurst: c.freshBurst, ProbePerSecond: float32(c.probePerSecond), ProbeBurst: c.probeBurst,
+		WorkerPerSecond: float32(c.workerPerSecond), WorkerBurst: c.workerBurst, Timeout: c.apiTimeout, MaxLoadTimeout: c.loadTimeout}
 }
 
 func (c config) buckets() ([]string, error) {
@@ -352,9 +368,7 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 		// What the store cannot answer a caller with goes to the same stream
 		// as the endpoint's events.
 		ctrllog.SetLogger(funcr.NewJSON(func(line string) { encoder.Encode(json.RawMessage(line)) }, funcr.Options{}))
-		store, err = apistore.New(access, apistore.Options{Namespace: c.windowsNamespace,
-			FreshPerSecond: float32(c.freshPerSecond), FreshBurst: c.freshBurst, ProbePerSecond: float32(c.probePerSecond), ProbeBurst: c.probeBurst,
-			WorkerPerSecond: float32(c.workerPerSecond), WorkerBurst: c.workerBurst, Timeout: c.apiTimeout})
+		store, err = apistore.New(access, c.storeOptions())
 		if err != nil {
 			return err
 		}
@@ -382,11 +396,14 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 	noH2 := map[string]func(*http.Server, *tls.Conn, http.Handler){}
 	boot := &http.Server{Handler: public, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: tlsErrors, TLSNextProto: noH2}
 	ev := &http.Server{Handler: evidence, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10, ErrorLog: tlsErrors, TLSNextProto: noH2}
-	bootListener, err := net.Listen("tcp", c.listen)
+	if c.bind == nil {
+		c.bind = net.Listen
+	}
+	bootListener, err := c.bind("tcp", c.listen)
 	if err != nil {
 		return err
 	}
-	evidenceListener, err := net.Listen("tcp", c.evidenceListen)
+	evidenceListener, err := c.bind("tcp", c.evidenceListen)
 	if err != nil {
 		bootListener.Close()
 		return err

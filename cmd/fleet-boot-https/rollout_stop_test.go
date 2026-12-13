@@ -96,7 +96,7 @@ func openAcrossImages(t *testing.T, s *site) {
 	ctx := context.Background()
 	namespace := s.namespace(t)
 	old, replacement := s.start(t, "old", namespace, s.installer, nil), s.start(t, "new", namespace, s.another, nil)
-	wait(t, "both replicas to be ready", func() bool { return old.ready() && replacement.ready() })
+	wait(t, "both replicas to be ready", func() bool { return old.ready() && replacement.ready() }, old, replacement)
 
 	// The repeat of an open reaches the replica with the other image, and is
 	// answered with the window the open made.
@@ -109,7 +109,7 @@ func openAcrossImages(t *testing.T, s *site) {
 	wait(t, "the new replica to see the window", func() bool {
 		_, found, err := replacement.worker.Window(ctx, key)
 		return err == nil && found
-	})
+	}, old, replacement)
 	again, err := replacement.worker.OpenWindow(ctx, key, request)
 	if err != nil || again.BootSecret != opened.BootSecret || again.BootSecretSHA256 != opened.BootSecretSHA256 {
 		t.Fatalf("the repeat of the open at the replica with another image: %v", err)
@@ -198,7 +198,7 @@ func stoppingServes(t *testing.T, s *site) {
 	const delay = 10 * time.Second
 	image, digest, kernel := s.largeImage(t, fmt.Sprintf("large-%d", s.next.Add(1)))
 	r := s.start(t, "stopping", namespace, image, nil, "-shutdown-delay="+delay.String(), "-shutdown-timeout=2m")
-	wait(t, "the replica to be ready", r.ready)
+	wait(t, "the replica to be ready", r.ready, r)
 	const operation = "deviceinstallation.server-example-install-uvwxy.7"
 	key, request := httpsboot.WindowKey(operation), s.request(operation, rolloutMAC)
 	request.InstallerDigest = digest
@@ -214,7 +214,7 @@ func stoppingServes(t *testing.T, s *site) {
 	told := time.Now()
 	r.stopped = true
 	r.cancel()
-	wait(t, "the stopping replica to read as unready", func() bool { return !r.ready() })
+	wait(t, "the stopping replica to read as unready", func() bool { return !r.ready() }, r)
 	if !strings.Contains(r.out.String(), `"event":"stopping"`) {
 		t.Fatalf("the replica reads as unready and did not say it is stopping:\n%s", r.out.String())
 	}
@@ -261,7 +261,7 @@ func stoppingServes(t *testing.T, s *site) {
 			return status, err
 		})
 		return status.Served.Loader && status.Served.Script
-	})
+	}, r)
 	if status.Served.Vmlinuz {
 		t.Fatalf("the window says the kernel was served while its download was in flight: %+v", status)
 	}
@@ -300,8 +300,8 @@ func stoppingServes(t *testing.T, s *site) {
 	}
 	// The replica accepts nothing more, and still runs for the download.
 	select {
-	case err := <-r.done:
-		t.Fatalf("the replica stopped before the download in flight ended: %v\n%s", err, r.out.String())
+	case <-r.done:
+		t.Fatalf("the replica stopped before the download in flight ended: %v\n%s", r.err, r.out.String())
 	default:
 	}
 	rest, err := io.ReadAll(response.Body)
@@ -310,9 +310,9 @@ func stoppingServes(t *testing.T, s *site) {
 	}
 
 	select {
-	case err := <-r.done:
-		if err != nil {
-			t.Fatalf("the replica stopped with %v\n%s", err, r.out.String())
+	case <-r.done:
+		if r.err != nil {
+			t.Fatalf("the replica stopped with %v\n%s", r.err, r.out.String())
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the replica did not stop\n%s", r.out.String())
@@ -417,7 +417,7 @@ func cutDownload(t *testing.T, s *site) {
 	image, digest, kernel := s.largeImage(t, fmt.Sprintf("large-%d", s.next.Add(1)))
 	first := s.start(t, "first", namespace, image, nil, "-shutdown-delay=100ms", "-shutdown-timeout=500ms")
 	second := s.start(t, "second", namespace, image, nil)
-	wait(t, "both replicas to be ready", func() bool { return first.ready() && second.ready() })
+	wait(t, "both replicas to be ready", func() bool { return first.ready() && second.ready() }, first, second)
 	// The load balancer prefers the first replica for as long as it accepts.
 	balancer := newFront(t, func(int) []string { return []string{first.boot, second.boot} })
 	server := balancer.server(t, s)
@@ -466,9 +466,9 @@ func cutDownload(t *testing.T, s *site) {
 		first.stopped = true
 		first.cancel()
 		select {
-		case err := <-first.done:
-			if err != nil {
-				t.Errorf("the first replica stopped with %v", err)
+		case <-first.done:
+			if first.err != nil {
+				t.Errorf("the first replica stopped with %v", first.err)
 			}
 		case <-time.After(30 * time.Second):
 			t.Fatalf("the first replica did not stop\n%s", first.out.String())

@@ -105,6 +105,14 @@ jobs:
           exit "$status"
         fi
         ! grep -qE '^\s*--- SKIP' "$RUNNER_TEMP/go-test.log" || { echo 'a test skipped'; exit 1; }
+    - name: Upload the whole test log
+      if: failure()
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      with:
+        name: go-test-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/go-test.log
+        if-no-files-found: ignore
+        retention-days: 14
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -158,6 +158,7 @@ the variable:
 | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | `2`, `4` | The smaller budget of API reads for every other request on the boot port |
 | `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | `10`, `20` | The budget of API reads for requests that carry the evidence bearer token |
 | `FLEET_BOOT_API_TIMEOUT` | `3s` | How long one request to the cluster's API may take before the endpoint answers 503 |
+| `FLEET_BOOT_LOAD_TIMEOUT` | `2m0s` | The longest one try at loading every window may take, 10 seconds to 30 minutes. The first try gets 10 seconds, and each that runs out of time doubles the next one's up to this |
 | `FLEET_BOOT_SHUTDOWN_DELAY` | `1m15s` | How long a stopping replica, already unready, keeps accepting and serving. At least the time the load balancer takes to stop sending to it |
 | `FLEET_BOOT_SHUTDOWN_TIMEOUT` | `2m0s` | How long the requests in flight then get. `terminationGracePeriodSeconds`, 210 in the bundle, must be the two together plus at least 15 seconds |
 

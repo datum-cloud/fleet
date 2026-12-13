@@ -157,7 +157,7 @@ func workerAheadOfAReplica(t *testing.T, s *site) {
 			namespace := s.namespace(t)
 			old := s.start(t, "old", namespace, older.installer, nil, "-loader="+older.loader)
 			next := s.start(t, "next", namespace, newer.installer, nil, "-loader="+newer.loader, "-previous-dir="+s.carried(t, "carried-"+namespace, older))
-			wait(t, "both replicas to be ready", func() bool { return old.ready() && next.ready() })
+			wait(t, "both replicas to be ready", func() bool { return old.ready() && next.ready() }, old, next)
 			balancer := newSkewFront(t, old, next)
 			server := balancer.server(t, s)
 			base := "https://" + rolloutAddress

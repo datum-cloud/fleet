@@ -128,7 +128,9 @@ type Options struct {
 	// Timeout bounds each request the store makes of the API server, the
 	// watches apart; zero is 3 seconds. A request that takes longer fails,
 	// and the store answers that it could not answer.
-	Timeout time.Duration
+	Timeout        time.Duration
+	LoadTimeout    time.Duration
+	MaxLoadTimeout time.Duration
 	// Grace is how long an open may take from writing its window to
 	// recording that the window's Secret is written; zero is 30 seconds. A
 	// window older than that which records no written Secret is removed.
@@ -230,6 +232,12 @@ func New(config *rest.Config, options Options) (*Store, error) {
 	if options.Timeout == 0 {
 		options.Timeout = defaultTimeout
 	}
+	if options.LoadTimeout == 0 {
+		options.LoadTimeout = defaultLoadTimeout
+	}
+	if options.MaxLoadTimeout == 0 {
+		options.MaxLoadTimeout = defaultMaxLoadTimeout
+	}
 	if options.Grace == 0 {
 		options.Grace = defaultGrace
 	}
@@ -248,14 +256,16 @@ func New(config *rest.Config, options Options) (*Store, error) {
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
 	// Every request but a watch is bounded, so an API server that does not
 	// answer costs a caller the timeout and not the request it is serving.
-	// The informers keep the unbounded config: a watch is one long request.
+	// The informers keep the unbounded config, as a watch is one long request,
+	// and bound each load of the windows apart.
 	bounded := rest.CopyConfig(config)
 	bounded.Timeout = options.Timeout
 	api, err := client.New(bounded, client.Options{Scheme: scheme, Mapper: mapper})
 	if err != nil {
 		return nil, err
 	}
-	informers, err := cache.New(config, cache.Options{Scheme: scheme, Mapper: mapper, DefaultNamespaces: map[string]cache.Config{options.Namespace: {}}})
+	informers, err := cache.New(config, cache.Options{Scheme: scheme, Mapper: mapper, DefaultNamespaces: map[string]cache.Config{options.Namespace: {}},
+		NewInformer: boundedInformer(options.LoadTimeout, options.MaxLoadTimeout, options.Log)})
 	if err != nil {
 		return nil, err
 	}
