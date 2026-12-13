@@ -121,6 +121,25 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 // provider Installation incarnation whose deterministic name custody checked.
 const SnapshotInstallationUID = "installationUID"
 
+const (
+	SnapshotInstallOverwritten = "installEvidenceOverwritten"
+	InstallOverwrittenAccepted = "accepted"
+)
+
+func validateOverwrittenMembers(members []ops.OverwrittenMemberEvidence) error {
+	if len(members) == 0 {
+		return nil
+	}
+	status := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
+	for _, member := range members {
+		status.Overwritten = append(status.Overwritten, httpsboot.OverwrittenMember{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+	}
+	if err := status.Validate(); err != nil {
+		return fmt.Errorf("an installation's overwritten members: %s", strings.TrimPrefix(err.Error(), "httpsboot: "))
+	}
+	return nil
+}
+
 // CheckHTTPSInstallDispatch repeats the allocation checks against current discovery
 // before the courier releases an admitted physical installation to a site.
 func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inventory.Device, installation *ops.DeviceInstallation) *Refusal {

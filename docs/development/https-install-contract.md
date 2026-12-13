@@ -203,6 +203,17 @@ The evidence also keeps its existing bounds: at most 10 steps, no
 `installerVerifiedBootstrap`, 4 KiB in all, no unknown field. No CRD changes:
 the status `evidence` field already preserves unknown fields.
 
+An install that overwrote stale LVM or md members also records them in the
+evidence as `overwrittenMembers`, each with `device`, `type`, `uuid` and an
+optional `volume`, under the installer status's `overwritten` bounds: at
+most 8, each device once. The site copies them from the installer's written
+status when it intends the disk boot, and sends the field only when the
+admitted snapshot sets `installEvidenceOverwritten` to `accepted`. This
+build's coordinator always sets it, because an earlier coordinator refuses
+evidence with a field it does not know. If the endpoint cannot be read at
+that moment and the installation names no bootstrap data, the disk boot goes
+ahead without the list; the window still holds it until it is evicted.
+
 ## No source address lists
 
 This is a breaking change to the frozen window API. It removes every device
@@ -536,11 +547,13 @@ every member on the target
 }
 ```
 
-It is new in the request body under the same rule, and the `BootWindow`
-keeps it in `status.installer.overwritten`. Roll out the `BootWindow` CRD,
-then the sites, then the boot endpoint with the installer it carries: an
-earlier CRD prunes the field, and an earlier site's strict window status
-decoder refuses a window that carries it.
+It is new in the request body under the same rule. The `BootWindow` keeps
+it in `status.installer.overwritten`, and the installation's evidence keeps
+it as `overwrittenMembers` (see the evidence bounds above). Roll out the
+`BootWindow` CRD and the coordinator, then the sites, then the boot endpoint
+with the installer it carries: an earlier CRD prunes the field, and an
+earlier site's strict window status decoder refuses a window that carries
+it.
 
 ### Wipe windows
 

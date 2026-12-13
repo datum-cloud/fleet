@@ -145,8 +145,8 @@ In order, and before anything is written:
    installer zeroes each stale member's LVM label sector or md superblock,
    then writes the image, so nothing past the image's end still reads as
    a member. The `written` status lists the overwritten members (device,
-   type, UUID and volume group), the `BootWindow` keeps them, and the
-   console log names each one.
+   type, UUID and volume group), the `BootWindow` and the installation's
+   evidence keep them, and the console log names each one.
 
    The whole disk and each partition sysfs lists are probed one by one
    with `wipefs --no-act`, which lists every signature, and `blkid -p`. A

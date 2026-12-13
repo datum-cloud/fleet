@@ -970,6 +970,44 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallRecordsTheOverwrittenMembersOnlyWhenAccepted(t *testing.T) {
+	members := []httpsboot.OverwrittenMember{{Device: "nvme0n1p3", Type: "LVM2_member", UUID: "Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk", Volume: "vg0"}}
+	for _, accepted := range []bool{true, false} {
+		t.Run(fmt.Sprint("accepted ", accepted), func(t *testing.T) {
+			r := newInstallRun(t)
+			if accepted {
+				r.work.Snapshot.Extra[custody.SnapshotInstallOverwritten] = custody.InstallOverwrittenAccepted
+			}
+			r.bmc.installer = func(l *installLab) {
+				time.Sleep(10 * time.Millisecond)
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
+				})
+				time.Sleep(10 * time.Millisecond)
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Overwritten: members}
+				})
+				l.powerOff()
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			want := []ops.OverwrittenMemberEvidence(nil)
+			if accepted {
+				want = []ops.OverwrittenMemberEvidence{{Device: "nvme0n1p3", Type: "LVM2_member", UUID: members[0].UUID, Volume: "vg0"}}
+			}
+			if !slices.Equal(evidence.OverwrittenMembers, want) {
+				t.Fatalf("overwritten members %+v; want %+v", evidence.OverwrittenMembers, want)
+			}
+			if !accepted && strings.Contains(string(result.Evidence), "overwritten") {
+				t.Fatalf("evidence for a manager that does not accept it carries the field: %s", result.Evidence)
+			}
+		})
+	}
+}
+
 func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	r := newInstallRun(t)
 	result, evidence := r.run(t)

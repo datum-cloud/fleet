@@ -835,7 +835,8 @@ the LVM and md metadata itself and never activates anything. It refuses
 `target-disk-member` when a member is on another disk, naming that device,
 its NVMe serial and the volume group or array, and when a member is on no
 disk it can see. A `written` install lists the members it overwrote in the
-`BootWindow`'s `status.installer.overwritten`; see
+`BootWindow`'s `status.installer.overwritten` and in the installation's
+evidence as `overwrittenMembers`; see
 [installer step 7](../../hack/installer/README.md#what-the-installer-does).
 
 The codes for the image download:

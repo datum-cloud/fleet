@@ -414,7 +414,8 @@ type installPlan struct {
 	hostname      string
 	// bootstrap is the digest custody recorded for an installation that
 	// names a bootstrap Secret, and empty for one that names none.
-	bootstrap string
+	bootstrap         string
+	recordOverwritten bool
 }
 
 func (p installPlan) expectation() httpsboot.ReportExpectation {
@@ -484,7 +485,8 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 		return installPlan{}, unsupported("the admission snapshot's boot MAC differs from the allocation pin")
 	}
 	return installPlan{pinnedBootMAC: allocation != nil, key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
-		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name), bootstrap: bootstrap}, nil
+		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name), bootstrap: bootstrap,
+		recordOverwritten: work.Snapshot.Extra[custody.SnapshotInstallOverwritten] == custody.InstallOverwrittenAccepted}, nil
 }
 
 // installBootstrap is the admitted bootstrap digest of an installation that
@@ -929,6 +931,9 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, root st
 	}
 	evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: restoredBootStep(boot.BootNext, boot.BootOrder), CompletedAt: metaNow(restoredAt)})
 	evidence.InstallerVerifiedBootstrap = boot.InstallerBootstrap
+	for _, member := range boot.Overwritten {
+		evidence.OverwrittenMembers = append(evidence.OverwrittenMembers, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+	}
 	return evidence, nil
 }
 
@@ -1676,7 +1681,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if err := k.armedWindow(work, window); err != nil {
 			return err
 		}
-		if err := k.powerOn(ctx, work, stepInstallPowerOn, plan, window, redfish.BootSettings{}, ""); err != nil {
+		if err := k.powerOn(ctx, work, stepInstallPowerOn, plan, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
 			return err
 		}
 		if err := k.awaitInstaller(ctx, work, plan, window); err != nil {
@@ -1695,11 +1700,11 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	if err := k.removeRoot(ctx, work); err != nil && ctx.Err() != nil {
 		return err
 	}
-	installerBootstrap, err := k.verifiedBootstrap(ctx, work, plan, window)
+	written, err := k.verifiedBootstrap(ctx, work, plan, window)
 	if err != nil {
 		return err
 	}
-	if err := k.powerOn(ctx, work, stepDiskPowerOn, plan, window, restored, installerBootstrap); err != nil {
+	if err := k.powerOn(ctx, work, stepDiskPowerOn, plan, window, restored, written); err != nil {
 		return err
 	}
 	if _, err := rootRemovalWaits(work, k.RootSHA256, "On", k.now); err != nil {
@@ -1951,10 +1956,11 @@ func (k HTTPSInstall) provenArm(ctx context.Context, work *site.Work, plan insta
 // bootstrap digest the installer reported in its written status. The
 // evidence takes that digest from here, never from the site's payload.
 type installPowerPayload struct {
-	SentAt             time.Time `json:"sentAt"`
-	BootNext           string    `json:"bootNext,omitempty"`
-	BootOrder          []string  `json:"bootOrder,omitempty"`
-	InstallerBootstrap string    `json:"installerBootstrap,omitempty"`
+	SentAt             time.Time                     `json:"sentAt"`
+	BootNext           string                        `json:"bootNext,omitempty"`
+	BootOrder          []string                      `json:"bootOrder,omitempty"`
+	InstallerBootstrap string                        `json:"installerBootstrap,omitempty"`
+	Overwritten        []httpsboot.OverwrittenMember `json:"overwritten,omitempty"`
 }
 
 // powerOn confirms the window, sends one power on and reads it back for up
@@ -1965,9 +1971,9 @@ type installPowerPayload struct {
 // from the window, shows the boot began. Once the BMC answered HTTP 503, a
 // consumed override shows nothing: the BMC may have dropped it. An empty or Unknown power state
 // proves nothing.
-func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings, installerBootstrap string) error {
+func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings, written httpsboot.InstallerStatus) error {
 	connection := conn(work)
-	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder, InstallerBootstrap: installerBootstrap}
+	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder, InstallerBootstrap: written.Bootstrap, Overwritten: written.Overwritten}
 	if entry, intended, err := journalEntry(work, name); err != nil {
 		return err
 	} else if intended {
@@ -2101,26 +2107,34 @@ func bootFetched(status httpsboot.WindowStatus) bool {
 
 // verifiedBootstrap gates the disk boot of an installation that names a
 // bootstrap Secret: the installer's written status must carry exactly the
-// admitted digest. It returns the digest the installer reported. A resumed
+// admitted digest. It returns the written status it read. A resumed
 // worker that already intended the disk boot checked it before, and its
 // journaled disk boot holds the digest.
-func (k HTTPSInstall) verifiedBootstrap(ctx context.Context, work *site.Work, plan installPlan, window installWindow) (string, error) {
-	if plan.bootstrap == "" {
-		return "", nil
+func (k HTTPSInstall) verifiedBootstrap(ctx context.Context, work *site.Work, plan installPlan, window installWindow) (httpsboot.InstallerStatus, error) {
+	if plan.bootstrap == "" && !plan.recordOverwritten {
+		return httpsboot.InstallerStatus{}, nil
 	}
 	if _, intended, err := journalEntry(work, stepDiskPowerOn); err != nil || intended {
-		return "", err
+		return httpsboot.InstallerStatus{}, err
 	}
 	status, read, err := k.readWindowFrom(ctx, k.endpoint(), work, plan, window)
 	switch {
 	case err != nil:
-		return "", err
+		return httpsboot.InstallerStatus{}, err
+	case !read && plan.bootstrap == "":
+		return httpsboot.InstallerStatus{}, nil
 	case !read:
-		return "", &site.Cause{Message: "the boot endpoint could not be read before " + stepDiskPowerOn + "; it was not sent"}
-	case status.Installer.State != httpsboot.InstallerWritten || status.Installer.Bootstrap != plan.bootstrap:
-		return "", &custody.Refusal{Reason: custody.ReasonBootstrapUnverified, Message: "the installer did not verify the admitted bootstrap data on disk"}
+		return httpsboot.InstallerStatus{}, &site.Cause{Message: "the boot endpoint could not be read before " + stepDiskPowerOn + "; it was not sent"}
+	case plan.bootstrap != "" && (status.Installer.State != httpsboot.InstallerWritten || status.Installer.Bootstrap != plan.bootstrap):
+		return httpsboot.InstallerStatus{}, &custody.Refusal{Reason: custody.ReasonBootstrapUnverified, Message: "the installer did not verify the admitted bootstrap data on disk"}
+	case status.Installer.State != httpsboot.InstallerWritten:
+		return httpsboot.InstallerStatus{}, nil
 	}
-	return status.Installer.Bootstrap, nil
+	written := httpsboot.InstallerStatus{Bootstrap: status.Installer.Bootstrap}
+	if plan.recordOverwritten {
+		written.Overwritten = status.Installer.Overwritten
+	}
+	return written, nil
 }
 
 // readWindow reads the window. It reports read false when the endpoint

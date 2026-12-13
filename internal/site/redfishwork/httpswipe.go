@@ -232,7 +232,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
-	if err := core.powerOn(ctx, work, wipeFlow.powerOn, plan.boot, window, redfish.BootSettings{}, ""); err != nil {
+	if err := core.powerOn(ctx, work, wipeFlow.powerOn, plan.boot, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
 		return nil, err
 	}
 	written, err := k.awaitWiped(ctx, work, core, plan, window)
