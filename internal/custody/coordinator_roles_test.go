@@ -34,7 +34,7 @@ func TestEveryCoordinatorRoleCoversEveryKind(t *testing.T) {
 	for _, kind := range registry.Kinds() {
 		plurals = append(plurals, plural(kind.GVK.Kind))
 	}
-	plurals = append(plurals, "devicecommissioningplans", "devicecommissioningplanapprovals")
+	plurals = append(plurals, "devicecommissioningplans", "devicecommissioningplanapprovals", "devicediskwipeapprovals")
 
 	data, err := os.ReadFile(filepath.Join("..", "..", "config", "standalone", "rbac.yaml"))
 	if err != nil {

@@ -147,6 +147,7 @@ type Admission struct {
 	// operation's status shows its record whether or not the operation is
 	// admitted, and admission writes its sealed copy before custody.
 	Bootstrap *sealed.Resolved
+	DiskWipeApproval *ops.DeviceDiskWipeApproval
 }
 
 // Refusal is a named reason an operation was not admitted.

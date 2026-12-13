@@ -1719,6 +1719,422 @@ spec:
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
+  name: devicediskwipes.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: DeviceDiskWipe
+    listKind: DeviceDiskWipeList
+    plural: devicediskwipes
+    singular: devicediskwipe
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Device
+      type: string
+      jsonPath: .spec.deviceRef.name
+    - name: Approval
+      type: string
+      jsonPath: .spec.approval
+    - name: Phase
+      type: string
+      jsonPath: .status.phase
+    - name: Reason
+      type: string
+      jsonPath: .status.reason
+    - name: Fence
+      type: integer
+      jsonPath: .status.fence
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              creator:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                required:
+                - username
+              deviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                required:
+                - name
+              authority:
+                type: object
+                properties:
+                  allocationRef:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                    required:
+                    - name
+                  serviceRequest:
+                    type: object
+                    properties:
+                      reason:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                    required:
+                    - reason
+                x-kubernetes-validations:
+                - rule: has(self.allocationRef) != has(self.serviceRequest)
+                  message: set exactly one of allocationRef and serviceRequest
+              approval:
+                type: string
+                minLength: 1
+                maxLength: 253
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+              expectedSystemUUID:
+                type: string
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+              installTarget:
+                type: string
+                minLength: 1
+                maxLength: 56
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+              disks:
+                type: array
+                minItems: 1
+                maxItems: 8
+                x-kubernetes-list-type: set
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 56
+                  pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+            required:
+            - creator
+            - deviceRef
+            - authority
+            - approval
+            - expectedSystemUUID
+            - installTarget
+            - disks
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: an operation spec is immutable after create
+            - rule: has(self.authority.serviceRequest)
+              message: only staff wipe disks, with a serviceRequest
+            - rule: '!(self.installTarget in self.disks)'
+              message: a wipe never names the install target among its disks
+          status:
+            type: object
+            properties:
+              admission:
+                type: object
+                properties:
+                  fence:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                required:
+                - fence
+              phase:
+                type: string
+                enum:
+                - Pending
+                - Admitted
+                - Dispatched
+                - Verifying
+                - Succeeded
+                - Failed
+                - Cancelled
+              reason:
+                type: string
+                maxLength: 128
+              message:
+                type: string
+                maxLength: 1024
+              fence:
+                type: integer
+                format: int64
+                minimum: 0
+              admittedAt:
+                type: string
+                format: date-time
+              deadline:
+                type: string
+                format: date-time
+              finishedAt:
+                type: string
+                format: date-time
+              inputDigest:
+                type: string
+                maxLength: 128
+              snapshot:
+                type: object
+                properties:
+                  bmcEndpoint:
+                    type: string
+                    maxLength: 2048
+                  systemUUID:
+                    type: string
+                    maxLength: 64
+                  bootMACAddress:
+                    type: string
+                    maxLength: 32
+                  bmcPublicKeySHA256:
+                    type: string
+                    maxLength: 128
+                  deviceGeneration:
+                    type: integer
+                    format: int64
+                  discoveryObservedAt:
+                    type: string
+                    maxLength: 64
+                  extra:
+                    type: object
+                    maxProperties: 16
+                    additionalProperties:
+                      type: string
+                      maxLength: 256
+              evidence:
+                type: object
+                properties:
+                  steps:
+                    type: array
+                    maxItems: 16
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 64
+                        completedAt:
+                          type: string
+                          format: date-time
+                      required:
+                      - name
+                      - completedAt
+                  requester:
+                    type: object
+                    properties:
+                      username:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                      uid:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                    required:
+                    - username
+                  approver:
+                    type: object
+                    properties:
+                      username:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                      uid:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                    required:
+                    - username
+                  approval:
+                    type: string
+                    maxLength: 253
+                  approvedAt:
+                    type: string
+                    format: date-time
+                  startedAt:
+                    type: string
+                    format: date-time
+                  completedAt:
+                    type: string
+                    format: date-time
+                  sourceAddress:
+                    type: string
+                    maxLength: 64
+                  disks:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      properties:
+                        serial:
+                          type: string
+                          maxLength: 64
+                        sizeBytes:
+                          type: integer
+                          format: int64
+                          minimum: 1
+                        device:
+                          type: string
+                          pattern: ^[0-9]{1,4}:[0-9]{1,7}$
+                        found:
+                            type: array
+                            maxItems: 32
+                            items:
+                              type: string
+                              pattern: ^[A-Za-z0-9_.-]{1,32}$
+                        removed:
+                            type: array
+                            maxItems: 32
+                            items:
+                              type: string
+                              pattern: ^[A-Za-z0-9_.-]{1,32}$
+                      required:
+                      - serial
+                      - sizeBytes
+                      - device
+                  powerAfter:
+                    type: string
+                    maxLength: 16
+            x-kubernetes-validations:
+            - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
+              message: operation phases move forward only, and an ended phase is final
+        required:
+        - spec
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devicediskwipeapprovals.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: DeviceDiskWipeApproval
+    listKind: DeviceDiskWipeApprovalList
+    plural: devicediskwipeapprovals
+    singular: devicediskwipeapproval
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    additionalPrinterColumns:
+    - name: Device
+      type: string
+      jsonPath: .spec.deviceRef.name
+    - name: Approver
+      type: string
+      jsonPath: .spec.creator.username
+    - name: Requester
+      type: string
+      jsonPath: .spec.requester.username
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              creator:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                required:
+                - username
+              requester:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                required:
+                - username
+              deviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                required:
+                - name
+              expectedSystemUUID:
+                type: string
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+              installTarget:
+                type: string
+                minLength: 1
+                maxLength: 56
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+              disks:
+                type: array
+                minItems: 1
+                maxItems: 8
+                x-kubernetes-list-type: set
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 56
+                  pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+            required:
+            - creator
+            - requester
+            - deviceRef
+            - expectedSystemUUID
+            - installTarget
+            - disks
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: an approval is immutable after create
+            - rule: self.creator.username != self.requester.username && (!has(self.creator.uid) || !has(self.requester.uid) || self.creator.uid != self.requester.uid)
+              message: the approver must be another person than the requester
+            - rule: '!(self.installTarget in self.disks)'
+              message: an approval never names the install target among its disks
+        required:
+        - spec
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
   name: cleaningpolicies.fleet.datumapis.com
   annotations:
     discovery.miloapis.com/parent-contexts: Project
