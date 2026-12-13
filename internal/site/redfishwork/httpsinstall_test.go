@@ -3856,6 +3856,8 @@ func TestHTTPSInstallCarriesTheInstallersRefusalDetailToTheMessage(t *testing.T)
 	}{
 		"a member of a mirrored old OS, as the installer posts it": {string(posted), []string{"target-disk-member; the target's nvme0n1p1, on the disk with serial S5XXNA0R123456, " +
 			"is a linux_raid_member with UUID 0a1b2c3d-1111-4222-8333-944455556666, so erasing the target would damage the volume, array or pool it belongs to"}},
+		"an LVM physical volume on the target": {`{"state":"failed","code":"target-disk-member","conflict":{"target":"nvme0n1p1","device":"nvme0n1p1","serial":"S5XXNA0R123456","uuid":"Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji","type":"LVM2_member"}}`,
+			[]string{"target-disk-member; the target's nvme0n1p1, on the disk with serial S5XXNA0R123456, is a LVM2_member with UUID Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji"}},
 		"a root filesystem UUID on another device": {`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p1","uuid":"0f0e0d0c-1111-4222-8333-944455556666","type":"ext4"}}`,
 			[]string{"fs-uuid-collision; another device, nvme1n1p1, already carries ext4 filesystem UUID 0f0e0d0c-1111-4222-8333-944455556666", "on the target nvme0n1"}},
 		"a partition GUID on another device": {`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"0f0e0d0c-1111-4222-8333-944455556666"}}`,
