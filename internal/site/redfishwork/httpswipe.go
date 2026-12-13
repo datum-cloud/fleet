@@ -499,7 +499,10 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 	return appendCauseOf(wipeFlow.noun, ctx, cause, strings.Join(notes, ", "))
 }
 
-const rootLeftForInstall = "left for the install that follows"
+const (
+	rootLeftForInstall    = "left for the install that follows"
+	rootRemovedAtNextBoot = "an earlier build's boot root is removed at the next boot"
+)
 
 type wipeRoots struct {
 	outcome ops.BootRootOutcome
@@ -554,8 +557,8 @@ func (k HTTPSWipe) earlierRoots(ctx context.Context, work *site.Work, core HTTPS
 	switch {
 	case err != nil:
 		roots.reasons = append(roots.reasons, "the boot certificates could not be read")
-	case earlier.Copies > 0 && staged > 0:
-		roots.reasons = append(roots.reasons, "the BMC removes an earlier build's boot root at the server's next boot")
+	case staged > 0:
+		roots.reasons = append(roots.reasons, rootRemovedAtNextBoot)
 	case earlier.Copies > 0 && errors.Is(removeErr, redfish.ErrDeleteRefused):
 		roots.reasons = append(roots.reasons, "the BMC refused to delete an earlier build's boot root")
 	case earlier.Copies > 0:
@@ -570,7 +573,7 @@ func (k HTTPSWipe) earlierRoots(ctx context.Context, work *site.Work, core HTTPS
 	switch {
 	case len(roots.reasons) > 0:
 		roots.outcome = ops.BootRootKept
-	case removed > 0 || staged > 0:
+	case removed > 0:
 		roots.outcome = ops.BootRootRemoved
 	default:
 		roots.outcome = ops.BootRootAbsent

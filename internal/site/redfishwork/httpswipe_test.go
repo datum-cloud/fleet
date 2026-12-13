@@ -272,7 +272,7 @@ func TestAWipeSaysWhenAnEarlierRootMayStay(t *testing.T) {
 		why    string
 	}{
 		"applied at the next boot": {func(d *diagBMC) { d.stageRemovals, d.dropBodies, d.booted = true, true, true },
-			"the BMC removes an earlier build's boot root at the server's next boot"},
+			rootRemovedAtNextBoot},
 		"unreadable": {func(d *diagBMC) {
 			d.afterPatch = func(d *diagBMC, enabled string) {
 				if enabled == "Disabled" {
@@ -345,5 +345,50 @@ func TestAnInstallRightAfterAWipeOnAStagingBMCNeedsNoBootBetween(t *testing.T) {
 	defer r.bmc.diagBMC.mu.Unlock()
 	if len(r.bmc.diagBMC.enrollments) != 0 || r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(trustedAtBoots) == 0 || !trustedAtBoots[0] {
 		t.Fatalf("%d POSTs, enrolled %v beside %v, root listed at each boot %v", len(r.bmc.diagBMC.enrollments), r.bmc.certificate, r.bmc.olderCopies, trustedAtBoots)
+	}
+}
+
+func TestAWipeSendsNoDeleteWhileTheServerReadsOn(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	r.bmc.onList = func() {
+		entries, _ := r.runner.Store.Journal(device)
+		for _, entry := range entries {
+			if entry.Step == stepWipeFinalOff && entry.State == site.StepDone {
+				r.bmc.lab.mu.Lock()
+				r.bmc.lab.power = "On"
+				r.bmc.lab.mu.Unlock()
+			}
+		}
+	}
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || !strings.Contains(evidence.BootRootReason, "an earlier build's boot root is still listed") {
+		t.Fatalf("%+v, boot root %q %q", result, evidence.BootRoot, evidence.BootRootReason)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if !slices.Equal(r.bmc.olderCopies, []string{"earlier-1"}) || len(r.bmc.strayDeletes) != 0 || len(r.bmc.staged) != 0 || len(r.bmc.removedWith) != 0 {
+		t.Fatalf("DELETEs sent while on: left %v, other %v, staged %v", r.bmc.olderCopies, r.bmc.strayDeletes, r.bmc.staged)
+	}
+}
+
+func TestAWipeCountsAStagedRemovalAsKeptEvenWhenTheListDropsIt(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.stageRemovals = true
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	r.bmc.onRemove = func() { r.bmc.olderCopies = nil }
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || !strings.Contains(evidence.BootRootReason, rootRemovedAtNextBoot) ||
+		!strings.Contains(result.Message, rootRemovedAtNextBoot) {
+		t.Fatalf("%+v, boot root %q %q", result, evidence.BootRoot, evidence.BootRootReason)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if !slices.Equal(r.bmc.staged, []string{"earlier-1"}) {
+		t.Fatalf("staged %v", r.bmc.staged)
 	}
 }
