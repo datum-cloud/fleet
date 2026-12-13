@@ -716,7 +716,7 @@ func (f *fixture) assertFailed(err error, code string) {
 		f.t.Fatalf("refused %s (%v); want %s", got, err, code)
 	}
 	want := []httpsboot.InstallerStatus{{State: httpsboot.InstallerStarted}, {State: httpsboot.InstallerFailed, Code: code}}
-	if len(f.statuses) == 2 && code == CodeDiskMember {
+	if len(f.statuses) == 2 && httpsboot.ConflictCode(code) {
 		want[1].Conflict = f.statuses[1].Conflict
 	}
 	if fmt.Sprint(f.statuses) != fmt.Sprint(want) {

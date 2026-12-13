@@ -3844,3 +3844,55 @@ func TestHTTPSInstallRemovesNoRootFromAServerThatIsOn(t *testing.T) {
 		t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
 	}
 }
+
+func TestHTTPSInstallCarriesTheInstallersRefusalDetailToTheMessage(t *testing.T) {
+	posted, err := os.ReadFile(filepath.Join("..", "..", "httpsboot", "testdata", "target-disk-member-status.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		body string
+		want []string
+	}{
+		"a member of a mirrored old OS, as the installer posts it": {string(posted), []string{"target-disk-member; the target's nvme0n1p1, on the disk with serial S5XXNA0R123456, " +
+			"is a linux_raid_member with UUID 0a1b2c3d-1111-4222-8333-944455556666, so erasing the target would damage the volume, array or pool it belongs to"}},
+		"a root filesystem UUID on another device": {`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p1","uuid":"0f0e0d0c-1111-4222-8333-944455556666","type":"ext4"}}`,
+			[]string{"fs-uuid-collision; another device, nvme1n1p1, already carries ext4 filesystem UUID 0f0e0d0c-1111-4222-8333-944455556666", "on the target nvme0n1"}},
+		"a partition GUID on another device": {`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"0f0e0d0c-1111-4222-8333-944455556666"}}`,
+			[]string{"part-uuid-collision; another device, nvme1n1p15, already carries GUID 0f0e0d0c-1111-4222-8333-944455556666"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installer, err := httpsboot.DecodeInstallerStatus(strings.NewReader(test.body))
+			if err != nil {
+				t.Fatalf("the endpoint refuses the installer's status: %v", err)
+			}
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = func(l *installLab) {
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Installer = installer
+					served, err := json.Marshal(s)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					read, err := httpsboot.DecodeWindowStatus(bytes.NewReader(served))
+					if err != nil {
+						t.Errorf("the site refuses the window status the endpoint serves: %v", err)
+						return
+					}
+					*s = read
+				})
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || len(result.Message) > 1024 {
+				t.Fatalf("%+v", result)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(result.Message, custody.InstallerFailedPrefix) || !strings.Contains(result.Message, want) {
+					t.Fatalf("message %q lacks %q", result.Message, want)
+				}
+			}
+		})
+	}
+}

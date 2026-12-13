@@ -346,16 +346,20 @@ type DiskConflict struct {
 	Target string `json:"target"`
 	Device string `json:"device"`
 	Serial string `json:"serial,omitempty"`
-	UUID   string `json:"uuid"`
+	UUID   string `json:"uuid,omitempty"`
 	Type   string `json:"type,omitempty"`
 }
 
 var (
 	conflictDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$`)
 	conflictSerial = regexp.MustCompile(`^[A-Za-z0-9._:+/ -]{1,64}$`)
-	conflictUUID   = regexp.MustCompile(`^[0-9A-Fa-f-]{1,64}$`)
-	conflictType   = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	conflictUUID   = regexp.MustCompile(`^[0-9A-Za-z:-]{1,64}$`)
+	conflictType   = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
 )
+
+func ConflictCode(code string) bool {
+	return code == "target-disk-member" || code == "fs-uuid-collision" || code == "part-uuid-collision"
+}
 
 func (c DiskConflict) Validate() error {
 	switch {
@@ -363,10 +367,12 @@ func (c DiskConflict) Validate() error {
 		return errors.New("httpsboot: a disk conflict names its devices by kernel name")
 	case c.Serial != "" && !conflictSerial.MatchString(c.Serial):
 		return errors.New("httpsboot: a disk conflict's serial is 1 to 64 plain characters")
-	case !conflictUUID.MatchString(c.UUID):
-		return errors.New("httpsboot: a disk conflict's UUID is 1 to 64 hex digits and dashes")
+	case c.UUID == "" && c.Device != c.Target:
+		return errors.New("httpsboot: a disk conflict with another device names the identifier they share")
+	case c.UUID != "" && !conflictUUID.MatchString(c.UUID):
+		return errors.New("httpsboot: a disk conflict's UUID is [0-9A-Za-z:-]{1,64}")
 	case c.Type != "" && !conflictType.MatchString(c.Type):
-		return errors.New("httpsboot: a disk conflict's type is [a-z0-9_]{1,32}")
+		return errors.New("httpsboot: a disk conflict's type is [A-Za-z0-9_]{1,32}")
 	}
 	return nil
 }
@@ -1218,8 +1224,8 @@ func (s InstallerStatus) Validate() error {
 		}
 	}
 	if s.Conflict != (DiskConflict{}) {
-		if s.State != InstallerFailed || s.Code != "target-disk-member" {
-			return errors.New("httpsboot: only a failed installer status with code target-disk-member names a disk conflict")
+		if s.State != InstallerFailed || !ConflictCode(s.Code) {
+			return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
 		}
 		if err := s.Conflict.Validate(); err != nil {
 			return err
