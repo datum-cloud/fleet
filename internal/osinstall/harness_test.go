@@ -24,7 +24,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -230,16 +232,21 @@ func (m *memTarget) RereadPartitions() error {
 func (m *memTarget) Close() error { m.closed = true; return nil }
 
 type fakeHost struct {
-	opened   []string
-	targets  map[string]*memTarget
-	target   *memTarget
-	openErr  error
-	poweroff int
-	synced   int
+	beforeOpen func(path string)
+	nodes      []string
+	opened     []string
+	targets    map[string]*memTarget
+	target     *memTarget
+	openErr    error
+	poweroff   int
+	synced     int
 }
 
 func (h *fakeHost) OpenTarget(path string) (Target, error) {
 	h.opened = append(h.opened, path)
+	if h.beforeOpen != nil {
+		h.beforeOpen(path)
+	}
 	if h.openErr != nil {
 		return nil, h.openErr
 	}
@@ -248,11 +255,16 @@ func (h *fakeHost) OpenTarget(path string) (Target, error) {
 	}
 	return h.target, nil
 }
+func (h *fakeHost) BlockNode(dev string) (string, error) {
+	h.nodes = append(h.nodes, dev)
+	return "/dev/block/" + dev, nil
+}
 func (h *fakeHost) Sync()           { h.synced++ }
 func (h *fakeHost) PowerOff() error { h.poweroff++; return nil }
 
 // fakeRunner answers the commands the installer runs and records them.
 type fakeRunner struct {
+	sys         fstest.MapFS
 	calls       [][]string
 	lsblk       map[string]string
 	lsblkFunc   func(path string) (string, bool)
@@ -283,6 +295,9 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 	r.calls = append(r.calls, append([]string{name}, args...))
 	if (r.failOn != "" && name == r.failOn) || (r.fail != nil && r.fail(append([]string{name}, args...))) {
 		return nil, &ExitError{Name: name, Code: 1}
+	}
+	if len(args) > 0 && (name == "wipefs" || name == "blkid") {
+		args = append(slices.Clone(args[:len(args)-1]), r.kernelName(args[len(args)-1]))
 	}
 	switch name {
 	case "lsblk":
@@ -337,6 +352,45 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 		return nil, nil
 	}
 	return nil, fmt.Errorf("unexpected command %s", name)
+}
+
+type devLinks struct{ fstest.MapFS }
+
+func (d devLinks) resolve(name string) string {
+	rest, ok := strings.CutPrefix(name, "sys/dev/block/")
+	if !ok {
+		return name
+	}
+	number, below, _ := strings.Cut(rest, "/")
+	for file, data := range d.MapFS {
+		parts := strings.Split(file, "/")
+		if len(parts) == 4 && parts[0] == "sys" && parts[1] == "block" && parts[3] == "dev" && strings.TrimSpace(string(data.Data)) == number {
+			return path.Join("sys/block", parts[2], below)
+		}
+	}
+	return name
+}
+
+func (d devLinks) Open(name string) (fs.File, error)      { return d.MapFS.Open(d.resolve(name)) }
+func (d devLinks) ReadLink(name string) (string, error)   { return d.MapFS.ReadLink(d.resolve(name)) }
+func (d devLinks) Lstat(name string) (fs.FileInfo, error) { return d.MapFS.Lstat(d.resolve(name)) }
+func (d devLinks) Stat(name string) (fs.FileInfo, error)  { return d.MapFS.Stat(d.resolve(name)) }
+func (d devLinks) ReadFile(name string) ([]byte, error)   { return d.MapFS.ReadFile(d.resolve(name)) }
+func (d devLinks) ReadDir(name string) ([]fs.DirEntry, error) {
+	return d.MapFS.ReadDir(d.resolve(name))
+}
+
+func (r *fakeRunner) kernelName(node string) string {
+	number, ok := strings.CutPrefix(node, "/dev/block/")
+	if !ok {
+		return node
+	}
+	for name, file := range r.sys {
+		if strings.HasPrefix(name, "sys/block/") && path.Base(name) == "dev" && strings.TrimSpace(string(file.Data)) == number {
+			return "/dev/" + path.Base(path.Dir(name))
+		}
+	}
+	return "/dev/missing-" + number
 }
 
 func (r *fakeRunner) efiOutput() string {
@@ -515,6 +569,7 @@ func newFixture(t *testing.T) *fixture {
 		"/dev/nvme0n1": lsblkJSON("/dev/nvme0n1", `{"path":"/dev/nvme0n1p1","type":"part","mountpoints":[null]}`),
 		"/dev/nvme1n1": lsblkJSON("/dev/nvme1n1"),
 	}}
+	f.runner.sys = f.sys
 	f.runner.blkid = "DEVNAME=/dev/nvme1n1p1\nUUID=3f1c0e8e-1111-2222-3333-444455556666\nTYPE=xfs\nPARTUUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n\n" +
 		"DEVNAME=/dev/nvme1n1\nPTUUID=11111111-2222-3333-4444-555555555555\nPTTYPE=gpt\n\n" +
 		"DEVNAME=/dev/nvme0n1p1\nUUID=" + rootFSUUID + "\nTYPE=ext4\nPARTUUID=" + rootGUID + "\n"
@@ -665,7 +720,7 @@ func (f *fixture) serveImage(w http.ResponseWriter, r *http.Request) {
 func (f *fixture) installer() *Installer {
 	image := newImageClient(f.mirror.pool, f.dial, time.Minute, imageHeaderTimeout)
 	return &Installer{
-		Sys:        f.sys,
+		Sys:        devLinks{f.sys},
 		Run:        f.runner,
 		Host:       f.host,
 		BootRoot:   f.endpoint.rootPEM,

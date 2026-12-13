@@ -98,6 +98,11 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		if err != nil {
 			return stopped(err)
 		}
+		if after, err := findDisk(in.Sys, named.Serial); err != nil {
+			return stopped(refuse(CodeWipeFailed, fmt.Errorf("disk %s could not be found again after its wipe: %w", named.Serial, err)))
+		} else if after != named {
+			return stopped(refuse(CodeWipeFailed, fmt.Errorf("disk %s changed from %+v to %+v during its wipe", named.Serial, named, after)))
+		}
 		if remaining, err := in.signatures(ctx, named, limit); err != nil {
 			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s could not be read back: %w", named.Serial, err)))
 		} else if len(remaining) > 0 {
@@ -155,20 +160,48 @@ func (in *Installer) wipeDisk(ctx context.Context, serial string, target disk) (
 	return named, nil
 }
 
+func (in *Installer) nodes(named disk) ([]string, error) {
+	dir := path.Join("sys/dev/block", named.Dev)
+	entries, err := fs.ReadDir(in.Sys, dir)
+	if err != nil {
+		return nil, fmt.Errorf("disk %s, device %s: %w", named.Serial, named.Dev, err)
+	}
+	numbers := []string{named.Dev}
+	for _, entry := range entries {
+		if _, err := fs.Stat(in.Sys, path.Join(dir, entry.Name(), "partition")); err != nil {
+			continue
+		}
+		number, err := readTrimmed(in.Sys, path.Join(dir, entry.Name(), "dev"))
+		if err != nil {
+			return nil, fmt.Errorf("the device number of partition %s of device %s: %w", entry.Name(), named.Dev, err)
+		}
+		numbers = append(numbers, number)
+	}
+	nodes := make([]string, 0, len(numbers))
+	for _, number := range numbers {
+		node, err := in.Host.BlockNode(number)
+		if err != nil {
+			return nil, fmt.Errorf("the node of device %s: %w", number, err)
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, nil
+}
+
 func (in *Installer) signatures(ctx context.Context, named disk, limit int) ([]string, error) {
-	devices, err := targetDevices(in.Sys, named)
+	nodes, err := in.nodes(named)
 	if err != nil {
 		return nil, refuse(CodeSignatureUnreadable, err)
 	}
 	var kinds []string
-	for _, name := range devices {
-		out, err := in.Run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", "/dev/"+name)
+	for _, node := range nodes {
+		out, err := in.Run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", node)
 		if err != nil {
 			return nil, refuse(CodeSignatureUnreadable, err)
 		}
 		kinds = append(kinds, strings.Fields(string(out))...)
 	}
-	out, err := in.Run.Run(ctx, "blkid", "-p", "-o", "export", named.Path())
+	out, err := in.Run.Run(ctx, "blkid", "-p", "-o", "export", nodes[0])
 	var exit *ExitError
 	switch {
 	case err == nil:
@@ -185,7 +218,7 @@ func (in *Installer) signatures(ctx context.Context, named disk, limit int) ([]s
 		}
 	case errors.As(err, &exit) && exit.Code == 2 && len(strings.TrimSpace(string(out))) == 0:
 	default:
-		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", named.Path(), err))
+		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", nodes[0], err))
 	}
 	return bounded(kinds, limit), nil
 }
@@ -193,16 +226,16 @@ func (in *Installer) signatures(ctx context.Context, named disk, limit int) ([]s
 var erased = regexp.MustCompile(`bytes were erased at offset [0-9a-fx]+ \(([^)]+)\)`)
 
 func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string, error) {
-	devices, err := targetDevices(in.Sys, named)
+	nodes, err := in.nodes(named)
 	if err != nil {
 		return nil, refuse(CodeWipeFailed, err)
 	}
-	slices.Reverse(devices)
+	slices.Reverse(nodes)
 	var removed []string
-	for _, name := range devices {
-		out, err := in.Run.Run(ctx, "wipefs", "--all", "/dev/"+name)
+	for _, node := range nodes {
+		out, err := in.Run.Run(ctx, "wipefs", "--all", node)
 		if err != nil {
-			return nil, refuse(CodeWipeFailed, fmt.Errorf("wipefs %s: %w", name, err))
+			return nil, refuse(CodeWipeFailed, fmt.Errorf("wipefs %s: %w", node, err))
 		}
 		for _, match := range erased.FindAllStringSubmatch(string(out), -1) {
 			removed = append(removed, match[1])

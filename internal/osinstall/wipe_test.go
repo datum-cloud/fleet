@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 
 func (f *fixture) mirroredOldOS() {
 	f.sys["sys/block/nvme1n1/nvme1n1p2"] = &fstest.MapFile{Mode: 0o755 | fs.ModeDir}
+	f.sys["sys/block/nvme1n1/nvme1n1p2/dev"] = &fstest.MapFile{Data: []byte("259:5\n")}
+	f.sys["sys/block/nvme1n1/nvme1n1p2/partition"] = &fstest.MapFile{Data: []byte("2\n")}
 	f.sys["dev/nvme1n1p2"] = &fstest.MapFile{}
 	f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + poolUUID + "\nTYPE=btrfs\n"}
 	f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=" + poolUUID + "\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nTYPE=btrfs\n"
@@ -24,6 +27,8 @@ func (f *fixture) mirroredOldOS() {
 	other := &memTarget{data: make([]byte, diskBytes), dev: "259:4"}
 	other.onReread = func() {
 		delete(f.sys, "sys/block/nvme1n1/nvme1n1p2")
+		delete(f.sys, "sys/block/nvme1n1/nvme1n1p2/dev")
+		delete(f.sys, "sys/block/nvme1n1/nvme1n1p2/partition")
 		delete(f.sys, "dev/nvme1n1p2")
 	}
 	f.host.targets = map[string]*memTarget{"/dev/nvme1n1": other}
@@ -63,7 +68,7 @@ func TestAWipedDiskLetsTheNextInstallPassTheDiskMemberCheck(t *testing.T) {
 		!slices.Equal(wiped.Found, []string{"gpt", "PMBR", "btrfs"}) || !slices.Equal(wiped.Removed, []string{"btrfs", "gpt", "PMBR"}) {
 		t.Fatalf("wiped %+v", wiped)
 	}
-	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/nvme1n1p2", "/dev/nvme1n1"}) {
+	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/block/259:5", "/dev/block/259:4"}) {
 		t.Fatalf("erased %v; want the other disk's partition, then the disk", erased)
 	}
 	if f.host.target.writes != 0 || !bytes0(f.host.target.data) || slices.Contains(f.host.opened, "/dev/nvme0n1") {
@@ -140,7 +145,7 @@ func TestWipeRefusesWithoutWiping(t *testing.T) {
 		}, []string{otherSerial}, CodeWipeInstallTarget},
 		"a disk that changes before its wipe": {func(f *fixture) {
 			f.runner.fail = func(call []string) bool {
-				if call[0] == "wipefs" && call[len(call)-1] == "/dev/nvme1n1p2" {
+				if call[0] == "wipefs" && call[len(call)-1] == "/dev/block/259:5" {
 					f.sys["sys/block/nvme1n1/size"] = &fstest.MapFile{Data: []byte("4096\n")}
 				}
 				return false
@@ -206,7 +211,7 @@ func TestADiskThatTurnsBusyAfterAnotherIsWipedReportsTheWipedDisk(t *testing.T) 
 	f.runner.lsblk["/dev/nvme2n1"] = lsblkJSON("/dev/nvme2n1")
 	f.host.targets["/dev/nvme2n1"] = &memTarget{data: make([]byte, diskBytes), dev: "259:nvme2n1"}
 	f.runner.fail = func(call []string) bool {
-		if call[0] == "wipefs" && call[1] == "--all" && call[len(call)-1] == "/dev/nvme1n1" {
+		if call[0] == "wipefs" && call[1] == "--all" && call[len(call)-1] == "/dev/block/259:4" {
 			f.runner.lsblk["/dev/nvme2n1"] = lsblkJSON("/dev/nvme2n1", `{"path":"/dev/nvme2n1p1","type":"part","mountpoints":["/mnt"]}`)
 		}
 		return false
@@ -216,7 +221,7 @@ func TestADiskThatTurnsBusyAfterAnotherIsWipedReportsTheWipedDisk(t *testing.T) 
 	if RefusalCode(err) != CodeWipeRefusedAfterWipe || !MayHaveWritten(CodeWipeRefusedAfterWipe) {
 		t.Fatalf("refused %s (%v); want %s", RefusalCode(err), err, CodeWipeRefusedAfterWipe)
 	}
-	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/nvme1n1p2", "/dev/nvme1n1"}) {
+	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/block/259:5", "/dev/block/259:4"}) {
 		t.Fatalf("erased %v; want only the first disk", erased)
 	}
 	if len(f.statuses) != 2 {
@@ -253,8 +258,60 @@ func TestAWipeClearsADiskWith4096ByteBlocks(t *testing.T) {
 	if len(f.statuses) != 2 || f.statuses[1].State != httpsboot.InstallerWritten || len(f.statuses[1].Wiped) != 1 || f.statuses[1].Wiped[0].Serial != otherSerial {
 		t.Fatalf("statuses %+v", f.statuses)
 	}
-	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/nvme1n1p2", "/dev/nvme1n1"}) {
+	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/block/259:5", "/dev/block/259:4"}) {
 		t.Fatalf("erased %v", erased)
+	}
+}
+
+func TestAWipeAddressesEachDiskByItsDeviceNumber(t *testing.T) {
+	f := newFixture(t)
+	f.mirroredOldOS()
+	const newcomer = "S5XXNA0R888888"
+	opens := 0
+	f.host.beforeOpen = func(device string) {
+		if device != "/dev/nvme1n1" {
+			return
+		}
+		if opens++; opens != 2 {
+			return
+		}
+		for name, file := range maps.Clone(f.sys) {
+			if strings.HasPrefix(name, "sys/block/nvme1n1/") || name == "dev/nvme1n1" || name == "dev/nvme1n1p2" {
+				delete(f.sys, name)
+				f.sys[strings.ReplaceAll(name, "nvme1n1", "nvme3n1")] = file
+			}
+		}
+		for name, kinds := range maps.Clone(f.runner.wipefs) {
+			if strings.HasPrefix(name, "/dev/nvme1n1") {
+				delete(f.runner.wipefs, name)
+				f.runner.wipefs[strings.ReplaceAll(name, "nvme1n1", "nvme3n1")] = kinds
+			}
+		}
+		nvme(f.sys, "nvme1n1", newcomer, diskBytes/512, 512)
+		f.sys["sys/block/nvme1n1/nvme1n1p1/dev"] = &fstest.MapFile{Data: []byte("259:8\n")}
+		f.sys["sys/block/nvme1n1/nvme1n1p1/partition"] = &fstest.MapFile{Data: []byte("1\n")}
+		f.runner.wipefs["/dev/nvme1n1"] = "gpt\nPMBR\n"
+		f.runner.wipefs["/dev/nvme1n1p1"] = "xfs\n"
+	}
+	f.wipeConfig(otherSerial)
+	err := f.run()
+	if opens < 2 {
+		t.Fatalf("the disk was opened %d times; the rename never happened", opens)
+	}
+	if RefusalCode(err) != CodeWipeFailed || !MayHaveWritten(CodeWipeFailed) || !strings.Contains(err.Error(), "during its wipe") {
+		t.Fatalf("refused %s (%v); want %s for a disk renamed between its re-check and its wipe", RefusalCode(err), err, CodeWipeFailed)
+	}
+	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/block/259:5", "/dev/block/259:4"}) {
+		t.Fatalf("erased %v; want only the checked disk's device numbers", erased)
+	}
+	if f.runner.wipefs["/dev/nvme1n1"] != "gpt\nPMBR\n" || f.runner.wipefs["/dev/nvme1n1p1"] != "xfs\n" {
+		t.Fatalf("the wipe reached the disk that took the kernel name: %v", f.runner.wipefs)
+	}
+	if f.runner.wipefs["/dev/nvme3n1"] != "" || f.runner.wipefs["/dev/nvme3n1p2"] != "" {
+		t.Fatalf("the wipe missed the checked disk under its new name: %v", f.runner.wipefs)
+	}
+	if len(f.statuses) != 2 || f.statuses[1].Code != CodeWipeFailed || len(f.statuses[1].Wiped) != 0 {
+		t.Fatalf("statuses %+v; a disk whose identity changed is not reported wiped", f.statuses)
 	}
 }
 

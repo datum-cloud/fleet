@@ -1761,9 +1761,16 @@ The installer, on the wipe config:
   exclusively;
 - reads every disk's signatures, then reads each disk's serial, size and
   device number again just before its wipe and refuses one that changed;
+- addresses each disk and its partitions by device number: it finds the
+  partitions under `/sys/dev/block/<major>:<minor>` and wipes through
+  `/dev/block/<major>:<minor>`, which it creates because the installer runs
+  no udev, so a kernel name that moves to another disk after the re-check
+  cannot redirect the wipe;
 - runs `wipefs --all` on each partition and then the disk, re-reads the
-  partition table, and reads the disk back with `wipefs` and `blkid -p`,
-  failing `wipe-signatures-remain` when any signature is left.
+  partition table, reads the disk's serial, size and device number again,
+  failing `wipe-failed` when they changed, and reads the disk back with
+  `wipefs` and `blkid -p`, failing `wipe-signatures-remain` when any
+  signature is left;
 - keeps at most `min(32, 128 / (2 × disks))` signature kinds in each disk's
   `found` and `removed` lists, so its largest status fits the 8 KiB limit and
   a wipe that succeeded on disk can always be reported.
