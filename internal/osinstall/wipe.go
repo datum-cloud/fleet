@@ -69,6 +69,9 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		}
 		checked = append(checked, named)
 	}
+	if err := in.refuseBootDrive(ctx, checked); err != nil {
+		return nil, err
+	}
 	limit := httpsboot.WipeSignatureLimit(len(checked))
 	found := make([][]string, len(checked))
 	for i, named := range checked {
@@ -256,6 +259,42 @@ func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string
 		return nil, refuse(CodeWipeFailed, fmt.Errorf("reread the partitions of %s: %w", named.Path(), err))
 	}
 	return bounded(removed, limit), nil
+}
+
+var bootDisk = regexp.MustCompile(`HD\([0-9]+,GPT,([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})`)
+
+func (in *Installer) refuseBootDrive(ctx context.Context, checked []disk) error {
+	state, err := in.readEFI(ctx)
+	if err != nil {
+		return refuse(CodeWipeBootOrder, fmt.Errorf("read the UEFI boot order: %w", err))
+	}
+	devices, err := probeOthers(ctx, in.Run)
+	if err != nil {
+		return refuse(CodeWipeBootOrder, fmt.Errorf("list the partitions: %w", err))
+	}
+	partitions := map[string]string{}
+	for _, device := range devices {
+		if id := strings.ToLower(device.Values["PARTUUID"]); id != "" {
+			partitions[id] = device.Name
+		}
+	}
+	for _, number := range state.Order {
+		match := bootDisk.FindStringSubmatch(state.Entries[number])
+		if !state.Active[number] || match == nil {
+			continue
+		}
+		name, present := partitions[strings.ToLower(match[1])]
+		if !present {
+			continue
+		}
+		for _, named := range checked {
+			if ownedBy(named, name) {
+				return refuse(CodeWipeBootDrive, fmt.Errorf("disk %s is the boot drive: Boot%s, the first disk entry in the UEFI boot order, starts from its partition %s", named.Serial, number, name))
+			}
+		}
+		return nil
+	}
+	return nil
 }
 
 var signatureChar = regexp.MustCompile(`[^A-Za-z0-9_.-]`)

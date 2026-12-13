@@ -57,6 +57,8 @@ const (
 	CodeWipeDiskChanged    = "wipe-disk-changed"
 	CodeWipeDiskReadOnly   = "wipe-disk-read-only"
 	CodeWipeDiskUnreadable = "wipe-disk-unreadable"
+	CodeWipeBootDrive      = "wipe-boot-drive"
+	CodeWipeBootOrder      = "wipe-boot-order-unreadable"
 
 	CodeWipeFailed           = httpsboot.WipeCodeFailed
 	CodeWipeRemaining        = httpsboot.WipeCodeSignaturesRemain
@@ -144,6 +146,8 @@ var mayHaveWritten = map[string]bool{
 	CodeWipeDiskChanged:    false,
 	CodeWipeDiskReadOnly:   false,
 	CodeWipeDiskUnreadable: false,
+	CodeWipeBootDrive:      false,
+	CodeWipeBootOrder:      false,
 
 	CodeWipeFailed:           true,
 	CodeWipeRemaining:        true,

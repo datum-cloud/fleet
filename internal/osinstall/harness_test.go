@@ -276,6 +276,8 @@ type fakeRunner struct {
 	fail        func(call []string) bool
 	efiCreate   string
 	efiEntry    string
+	efiOrder    string
+	efiDisks    string
 	keepOnErase map[string]string
 }
 
@@ -399,13 +401,17 @@ func (r *fakeRunner) efiOutput() string {
 	if r.efi.next {
 		b.WriteString("BootNext: 0004\n")
 	}
-	if r.efi.created {
+	switch {
+	case r.efi.created:
 		b.WriteString("BootOrder: 0004,0001,0000\n")
-	} else {
+	case r.efiOrder != "":
+		b.WriteString("BootOrder: " + r.efiOrder + "\n")
+	default:
 		b.WriteString("BootOrder: 0001,0000\n")
 	}
 	b.WriteString("Boot0000* UiApp\tFvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)\n")
 	b.WriteString("Boot0001* UEFI HTTPv4 (MAC:AABBCCDDEE01)\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)/Uri()\n")
+	b.WriteString(r.efiDisks)
 	if r.efi.created && r.efiEntry != "" {
 		b.WriteString(r.efiEntry)
 	} else if r.efi.created {

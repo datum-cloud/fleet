@@ -1759,6 +1759,19 @@ The installer, on the wipe config:
   serial, a disk mounted or used as swap, a disk with a stacked device or a
   holder, one open in any process, and one the kernel will not open
   exclusively;
+- refuses `wipe-boot-drive` for a disk that holds the partition the first
+  active disk entry in the UEFI boot order starts from, skipping entries
+  whose partition no disk carries, and `wipe-boot-order-unreadable` when
+  `efibootmgr` or the partition scan fails. It runs on every wipe, and it is
+  the only check on which drive really boots when the Device has no install
+  on record. The installer reads the boot variables on the server it is
+  about to wipe and maps the entry's GPT partition GUID to a disk itself:
+  discovery records no boot options, and only the host can tie a partition
+  GUID to a drive serial. Refusing every wipe with no install on record
+  would block a new server that arrives with an old OS. Such a server can
+  still be wiped: name the old OS disk as the install target, or install
+  first and wipe the old disk once the new install's entry leads the boot
+  order;
 - reads every disk's signatures, then reads each disk's serial, size and
   device number again just before its wipe and refuses one that changed;
 - addresses each disk and its partitions by device number: it finds the
