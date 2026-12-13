@@ -111,7 +111,12 @@ func TestWipeStatusContract(t *testing.T) {
 		"a kernel name":                func(s *InstallerStatus) { s.Wiped[0].Device = "nvme1n1" },
 		"a signature with ;":           func(s *InstallerStatus) { s.Wiped[0].Found = []string{"a;b"} },
 		"a disk twice":                 func(s *InstallerStatus) { s.Wiped = append(s.Wiped, s.Wiped[0]) },
-		"a bad serial":                 func(s *InstallerStatus) { s.Wiped[0].Serial = "/dev/nvme0n1" },
+		"a lowercase boot entry":       func(s *InstallerStatus) { s.Wiped[0].BootEntry = "000a" },
+		"two disks with a boot entry": func(s *InstallerStatus) {
+			s.Wiped[0].BootEntry = "0003"
+			s.Wiped = append(s.Wiped, WipedDisk{Serial: "S5XXNA0R888888", SizeBytes: 1 << 40, Device: "259:8", BootEntry: "0004"})
+		},
+		"a bad serial": func(s *InstallerStatus) { s.Wiped[0].Serial = "/dev/nvme0n1" },
 		"too many signatures": func(s *InstallerStatus) {
 			s.Wiped[0].Found = strings.Split(strings.Repeat("x ", MaxWipeSignatures+1), " ")[:MaxWipeSignatures+1]
 		},
@@ -181,6 +186,7 @@ func TestTheLargestWipeStatusFitsItsCap(t *testing.T) {
 			}
 			status.Wiped = append(status.Wiped, wiped)
 		}
+		status.Wiped[0].BootEntry = "FFFF"
 		data, err := json.Marshal(status)
 		if err != nil {
 			t.Fatal(err)

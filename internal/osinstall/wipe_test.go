@@ -315,26 +315,46 @@ func TestAWipeAddressesEachDiskByItsDeviceNumber(t *testing.T) {
 	}
 }
 
-func TestAWipeNeverClearsTheDiskTheFirmwareBootsFrom(t *testing.T) {
-	const (
-		oldOS  = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-		stale  = "12345678-1234-4234-8234-123456789abc"
-		active = "* "
-	)
-	entry := func(number, mark, guid string) string {
-		return "Boot" + number + mark + "debian\tPciRoot(0x0)/Pci(0x1,0x1)/NVMe(0x1,00-00-00-00-00-00-00-00)/HD(1,GPT," + strings.ToUpper(guid) + ",0x800,0x100000)/File(\\EFI\\debian\\shimx64.efi)\n"
+func diskBootEntry(number, mark, guid string) string {
+	return "Boot" + number + mark + "debian\tPciRoot(0x0)/Pci(0x1,0x1)/NVMe(0x1,00-00-00-00-00-00-00-00)/HD(1,GPT," + strings.ToUpper(guid) + ",0x800,0x100000)/File(\\EFI\\debian\\shimx64.efi)\n"
+}
+
+const (
+	oldOSESP   = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	staleEntry = "12345678-1234-4234-8234-123456789abc"
+)
+
+func TestAWipeOfAMirroredOldOSRecordsItsBootEntry(t *testing.T) {
+	f := newFixture(t)
+	f.mirroredOldOS()
+	f.runner.efiOrder = "0001,0003,0002"
+	f.runner.efiDisks = diskBootEntry("0003", "* ", oldOSESP) + diskBootEntry("0002", "* ", rootGUID)
+	f.wipeConfig(otherSerial)
+	if err := f.run(); err != nil {
+		t.Fatalf("wipe: %v\n%s", err, f.log.String())
 	}
+	if len(f.statuses) != 2 || f.statuses[1].State != httpsboot.InstallerWritten || len(f.statuses[1].Wiped) != 1 {
+		t.Fatalf("statuses %+v", f.statuses)
+	}
+	if wiped := f.statuses[1].Wiped[0]; wiped.Serial != otherSerial || wiped.BootEntry != "0003" {
+		t.Fatalf("wiped %+v; want the old OS disk with Boot0003, the first disk entry", wiped)
+	}
+	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/block/259:5", "/dev/block/259:4"}) {
+		t.Fatalf("erased %v", erased)
+	}
+}
+
+func TestAWipeRecordsTheFirstDiskBootEntryOnlyAsInformation(t *testing.T) {
 	for name, test := range map[string]struct {
 		order, entries string
 		fail           bool
-		code           string
+		want           string
 	}{
-		"the first disk entry is on the wiped disk":       {order: "0001,0003,0002", entries: entry("0003", active, oldOS) + entry("0002", active, rootGUID), code: CodeWipeBootDrive},
-		"a stale entry first, then the wiped disk":        {order: "0005,0003,0002", entries: entry("0005", active, stale) + entry("0003", active, oldOS) + entry("0002", active, rootGUID), code: CodeWipeBootDrive},
-		"an unreadable boot order":                        {fail: true, code: CodeWipeBootOrder},
-		"the install target boots first":                  {order: "0001,0002,0003", entries: entry("0002", active, rootGUID) + entry("0003", active, oldOS)},
-		"an inactive entry on the wiped disk":             {order: "0003,0002", entries: entry("0003", " ", oldOS) + entry("0002", active, rootGUID)},
+		"a stale entry first, then the wiped disk":        {order: "0005,0003,0002", entries: diskBootEntry("0005", "* ", staleEntry) + diskBootEntry("0003", "* ", oldOSESP) + diskBootEntry("0002", "* ", rootGUID), want: "0003"},
+		"the install target boots first":                  {order: "0001,0002,0003", entries: diskBootEntry("0002", "* ", rootGUID) + diskBootEntry("0003", "* ", oldOSESP)},
+		"an inactive entry on the wiped disk":             {order: "0003,0002", entries: diskBootEntry("0003", " ", oldOSESP) + diskBootEntry("0002", "* ", rootGUID)},
 		"no disk in the boot order, as on a blank server": {order: "0001,0000"},
+		"an unreadable boot order":                        {fail: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -344,18 +364,11 @@ func TestAWipeNeverClearsTheDiskTheFirmwareBootsFrom(t *testing.T) {
 				f.runner.fail = func(call []string) bool { return call[0] == "efibootmgr" }
 			}
 			f.wipeConfig(otherSerial)
-			err := f.run()
-			if test.code == "" {
-				if err != nil || len(f.erased()) == 0 {
-					t.Fatalf("wipe: %v, erased %v\n%s", err, f.erased(), f.log.String())
-				}
-				return
+			if err := f.run(); err != nil {
+				t.Fatalf("wipe: %v\n%s", err, f.log.String())
 			}
-			if RefusalCode(err) != test.code || MayHaveWritten(test.code) {
-				t.Fatalf("refused %s (%v); want %s", RefusalCode(err), err, test.code)
-			}
-			if erased := f.erased(); len(erased) != 0 {
-				t.Fatalf("erased %v", erased)
+			if len(f.statuses) != 2 || len(f.statuses[1].Wiped) != 1 || f.statuses[1].Wiped[0].BootEntry != test.want {
+				t.Fatalf("statuses %+v; want boot entry %q", f.statuses, test.want)
 			}
 		})
 	}

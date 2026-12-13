@@ -1734,9 +1734,10 @@ has no worker for it.
 | Requester | The creator webhook sets `creator` to the caller, as it does for every operation, so the wipe records who ordered it. |
 | Rows | Staff, with `serviceRequest`, from holder `None`, under a generated name. |
 | Admission checks | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. The hardware record is the drives BMC discovery records for the Device's System. `DiskWipeTargetMismatch` when that record does not list `installTarget` as exactly one drive outside a RAID volume. It is also raised when `installTarget` is not the target of the install the wipe unblocks: the Device's newest installation of this incarnation, in any phase, when it failed `target-disk-member`; otherwise its newest succeeded installation, while the record still lists the disk that install wrote, since staff may have replaced that disk. `DiskWipeDiskUnknown` when the record lists no drives, or does not list a named disk as exactly one drive outside a RAID volume. Each refusal fails the wipe at once. |
+| No install on record | When the Device has no install on record, the requester alone chooses the disks and the install target: nothing checks which drive the server booted from, because a new server's old OS is what the wipe exists to clear. The evidence's `bootEntry` shows when the disk the firmware booted from was wiped. |
 | Prerequisite | The BMC must report the server's drives, so BMC discovery records them, before a wipe is admitted. With one person ordering it, that record is the only check on the disks named, so a server whose BMC reports no storage cannot be wiped. An install does not need the record: it checks its target against the record only when the BMC reports drives. |
 | Snapshot | `serialNumber`, `systemID`, and the requester's username and UID. The worker takes who ordered the wipe from here, never from the site. |
-| Evidence | The steps, requester, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, and the power at the end. Typed in the CRD, decoded strictly and required for a success. A success must list every disk and leave the server off. |
+| Evidence | The steps, requester, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, the `bootEntry` of at most one disk, and the power at the end. `bootEntry` is four uppercase hex digits, the `Boot####` the firmware's first disk boot entry used when it started from that disk. Custody accepts evidence without it. Typed in the CRD, decoded strictly and required for a success. A success must list every disk and leave the server off. |
 | Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and inherits the viewer. `DeviceDiskWipeApproval` and the approver role, which v0.0.13 shipped as alpha, are removed. |
 
 ### The disk wipe worker
@@ -1759,19 +1760,10 @@ The installer, on the wipe config:
   serial, a disk mounted or used as swap, a disk with a stacked device or a
   holder, one open in any process, and one the kernel will not open
   exclusively;
-- refuses `wipe-boot-drive` for a disk that holds the partition the first
-  active disk entry in the UEFI boot order starts from, skipping entries
-  whose partition no disk carries, and `wipe-boot-order-unreadable` when
-  `efibootmgr` or the partition scan fails. It runs on every wipe, and it is
-  the only check on which drive really boots when the Device has no install
-  on record. The installer reads the boot variables on the server it is
-  about to wipe and maps the entry's GPT partition GUID to a disk itself:
-  discovery records no boot options, and only the host can tie a partition
-  GUID to a drive serial. Refusing every wipe with no install on record
-  would block a new server that arrives with an old OS. Such a server can
-  still be wiped: name the old OS disk as the install target, or install
-  first and wipe the old disk once the new install's entry leads the boot
-  order;
+- reads the UEFI boot order and, when the first active disk entry whose
+  partition some disk carries starts from a disk being wiped, records that
+  entry's number as the disk's `bootEntry`. This is information only: an
+  unreadable boot order records nothing and refuses nothing;
 - reads every disk's signatures, then reads each disk's serial, size and
   device number again just before its wipe and refuses one that changed;
 - addresses each disk and its partitions by device number: it finds the

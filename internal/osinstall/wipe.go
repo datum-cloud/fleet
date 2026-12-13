@@ -69,9 +69,7 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		}
 		checked = append(checked, named)
 	}
-	if err := in.refuseBootDrive(ctx, checked); err != nil {
-		return nil, err
-	}
+	bootDisk, bootEntry := in.bootDrive(ctx, checked)
 	limit := httpsboot.WipeSignatureLimit(len(checked))
 	found := make([][]string, len(checked))
 	for i, named := range checked {
@@ -111,7 +109,11 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		} else if len(remaining) > 0 {
 			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s still carries %s after its wipe", named.Serial, strings.Join(remaining, ", "))))
 		}
-		wiped = append(wiped, httpsboot.WipedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Device: named.Dev, Found: found[i], Removed: removed})
+		wipedDisk := httpsboot.WipedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Device: named.Dev, Found: found[i], Removed: removed}
+		if i == bootDisk {
+			wipedDisk.BootEntry = bootEntry
+		}
+		wiped = append(wiped, wipedDisk)
 		in.logf("wiped %s, serial %s: found %s, removed %s", named.Path(), named.Serial, strings.Join(found[i], " "), strings.Join(removed, " "))
 	}
 	in.Host.Sync()
@@ -263,14 +265,16 @@ func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string
 
 var bootDisk = regexp.MustCompile(`HD\([0-9]+,GPT,([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})`)
 
-func (in *Installer) refuseBootDrive(ctx context.Context, checked []disk) error {
+func (in *Installer) bootDrive(ctx context.Context, checked []disk) (int, string) {
 	state, err := in.readEFI(ctx)
 	if err != nil {
-		return refuse(CodeWipeBootOrder, fmt.Errorf("read the UEFI boot order: %w", err))
+		in.logf("the UEFI boot order could not be read, so no boot entry is recorded: %v", err)
+		return -1, ""
 	}
 	devices, err := probeOthers(ctx, in.Run)
 	if err != nil {
-		return refuse(CodeWipeBootOrder, fmt.Errorf("list the partitions: %w", err))
+		in.logf("the partitions could not be listed, so no boot entry is recorded: %v", err)
+		return -1, ""
 	}
 	partitions := map[string]string{}
 	for _, device := range devices {
@@ -287,14 +291,15 @@ func (in *Installer) refuseBootDrive(ctx context.Context, checked []disk) error 
 		if !present {
 			continue
 		}
-		for _, named := range checked {
+		for index, named := range checked {
 			if ownedBy(named, name) {
-				return refuse(CodeWipeBootDrive, fmt.Errorf("disk %s is the boot drive: Boot%s, the first disk entry in the UEFI boot order, starts from its partition %s", named.Serial, number, name))
+				in.logf("disk %s holds %s, which Boot%s, the first disk entry in the UEFI boot order, starts from", named.Serial, name, number)
+				return index, number
 			}
 		}
-		return nil
+		return -1, ""
 	}
-	return nil
+	return -1, ""
 }
 
 var signatureChar = regexp.MustCompile(`[^A-Za-z0-9_.-]`)

@@ -39,10 +39,12 @@ type WipedDisk struct {
 	Device    string   `json:"device"`
 	Found     []string `json:"found,omitempty"`
 	Removed   []string `json:"removed,omitempty"`
+	BootEntry string   `json:"bootEntry,omitempty"`
 }
 
 var (
 	deviceNumber  = regexp.MustCompile(`^[0-9]{1,4}:[0-9]{1,7}$`)
+	bootEntry     = regexp.MustCompile(`^[0-9A-F]{4}$`)
 	signatureKind = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
 )
 
@@ -149,6 +151,8 @@ func (d WipedDisk) Validate() error {
 		return errors.New("httpsboot: a wiped disk has no size")
 	case !deviceNumber.MatchString(d.Device):
 		return errors.New("httpsboot: a wiped disk's device number is not major:minor")
+	case d.BootEntry != "" && !bootEntry.MatchString(d.BootEntry):
+		return errors.New("httpsboot: a wiped disk's boot entry is not four uppercase hex digits")
 	case len(d.Found) > MaxWipeSignatures || len(d.Removed) > MaxWipeSignatures:
 		return fmt.Errorf("httpsboot: a wiped disk lists at most %d signatures found and removed", MaxWipeSignatures)
 	}
@@ -174,11 +178,15 @@ func validWiped(wiped []WipedDisk) error {
 	if len(wiped) > MaxWipeDisks {
 		return fmt.Errorf("httpsboot: a status lists at most %d wiped disks", MaxWipeDisks)
 	}
-	seen := map[string]bool{}
+	seen, booted := map[string]bool{}, false
 	for _, disk := range wiped {
 		if err := disk.Validate(); err != nil {
 			return err
 		}
+		if disk.BootEntry != "" && booted {
+			return errors.New("httpsboot: at most one wiped disk holds the first boot entry")
+		}
+		booted = booted || disk.BootEntry != ""
 		if seen[disk.Serial] {
 			return errors.New("httpsboot: a status lists each wiped disk once")
 		}
