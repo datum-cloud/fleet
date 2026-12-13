@@ -47,6 +47,7 @@ type WipedDiskEvidence struct {
 	Device    string   `json:"device"`
 	Found     []string `json:"found,omitempty"`
 	Removed   []string `json:"removed,omitempty"`
+	BootEntry string   `json:"bootEntry,omitempty"`
 }
 
 type DeviceDiskWipeList struct {

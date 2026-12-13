@@ -251,12 +251,16 @@ func validateDiskWipeEvidence(operation ops.Operation, evidence *ops.DiskWipeEvi
 	case len(evidence.BootRootReason) > maxBootRootReason:
 		return fmt.Errorf("a disk wipe's boot root reason is at most %d bytes", maxBootRootReason)
 	}
-	seen := map[string]bool{}
+	seen, booted := map[string]bool{}, false
 	for _, disk := range evidence.Disks {
-		wiped := httpsboot.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: disk.Found, Removed: disk.Removed}
+		wiped := httpsboot.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: disk.Found, Removed: disk.Removed, BootEntry: disk.BootEntry}
 		if err := wiped.Validate(); err != nil {
 			return fmt.Errorf("a wiped disk: %w", err)
 		}
+		if disk.BootEntry != "" && booted {
+			return errors.New("a disk wipe's evidence names at most one disk the first boot entry starts from")
+		}
+		booted = booted || disk.BootEntry != ""
 		if seen[disk.Serial] || !slices.Contains(spec.Disks, disk.Serial) || disk.Serial == spec.InstallTarget {
 			return fmt.Errorf("the evidence lists disk %s, which the wipe does not name once", disk.Serial)
 		}
