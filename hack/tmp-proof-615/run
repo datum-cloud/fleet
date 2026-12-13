@@ -2,7 +2,7 @@
 set -euo pipefail
 context=$(mktemp -d)
 ./hack/boot-https/fixture-root "$context/root.pem"
-git fetch -q --depth 1 origin main
+git fetch -q --depth 1 origin main || { echo "fetch failed"; exit 1; }
 git show FETCH_HEAD:build/boot-https.Dockerfile > "$context/before.Dockerfile"
 cp build/boot-https.Dockerfile "$context/after.Dockerfile"
 for name in before after before after; do
@@ -10,7 +10,7 @@ for name in before after before after; do
   start=$SECONDS
   docker buildx build --no-cache --progress plain --platform linux/amd64 --target burnin \
     --build-context bootroot="$context" --output "type=local,dest=$RUNNER_TEMP/$name" \
-    -f "$context/$name.Dockerfile" . > "$RUNNER_TEMP/$name.log" 2>&1
+    -f "$context/$name.Dockerfile" . > "$RUNNER_TEMP/$name.log" 2>&1 || { tail -n 40 "$RUNNER_TEMP/$name.log"; exit 1; }
   echo "$name: burnin target $((SECONDS - start))s"
   awk '/^#[0-9]+ \[/{id=$1; n=$0; sub(/^#[0-9]+ /,"",n); name[id]=substr(n,1,40)} /^#[0-9]+ DONE/{print "  " $3, name[$1]}' "$RUNNER_TEMP/$name.log" | grep -E '(installer|burnin)-build 4/4' || true
   ls -l "$RUNNER_TEMP/$name/burnin.cpio.gz" | awk '{print "  burnin.cpio.gz bytes", $5}'
