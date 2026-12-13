@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -227,9 +228,10 @@ type OpenRequest struct {
 	// MACs are the boot NIC MACs in lowercase colon form, 1 to
 	// MaxWindowMACs, that NextPrefix answers for.
 	MACs []string `json:"macs"`
-	// Kind is WindowKindInstall, which an empty kind also means, or
-	// WindowKindBurnIn. An install window carries InstallerDigest and
-	// Config; a burn-in window carries ImageDigest and BurnIn instead.
+	// Kind is WindowKindInstall, which an empty kind also means,
+	// WindowKindBurnIn or WindowKindWipe. An install window carries
+	// InstallerDigest and Config; a burn-in window carries ImageDigest and
+	// BurnIn instead, and a wipe window InstallerDigest and Wipe.
 	Kind string `json:"kind,omitempty"`
 	// LoaderDigest is sha256:<hex> of the loader the window's boot secret
 	// URL serves. InstallerDigest is sha256:<hex> of the installer's
@@ -252,6 +254,7 @@ type OpenRequest struct {
 	// BurnIn is the burn-in image's config without Status, under the same
 	// rules as Config.
 	BurnIn *BurnInConfig `json:"burnIn,omitempty"`
+	Wipe   *WipeConfig   `json:"wipe,omitempty"`
 }
 
 // InstallConfig is the installer's config.json.
@@ -328,7 +331,16 @@ type InstallerStatus struct {
 	Code      string       `json:"code,omitempty"`
 	Bootstrap string       `json:"bootstrap,omitempty"`
 	Conflict  DiskConflict `json:"conflict,omitzero"`
+	Wiped     []WipedDisk  `json:"wiped,omitempty"`
 }
+
+func (s InstallerStatus) Equal(other InstallerStatus) bool {
+	return s.State == other.State && s.Code == other.Code && s.Bootstrap == other.Bootstrap && s.Conflict == other.Conflict && slices.EqualFunc(s.Wiped, other.Wiped, func(a, b WipedDisk) bool {
+		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Device == b.Device && slices.Equal(a.Found, b.Found) && slices.Equal(a.Removed, b.Removed)
+	})
+}
+
+func (s InstallerStatus) IsZero() bool { return s.Equal(InstallerStatus{}) }
 
 type DiskConflict struct {
 	Target string `json:"target"`
@@ -441,8 +453,9 @@ type WindowStatus struct {
 	// any other source is answered as an unknown path and not counted.
 	Duplicates int `json:"duplicates"`
 	Rejected   int `json:"rejected"`
-	// Kind is WindowKindBurnIn for a burn-in window and empty for an install
-	// window. BurnIn is set exactly when Kind is.
+	// Kind is WindowKindBurnIn for a burn-in window, WindowKindWipe for a
+	// wipe window and empty for an install window. BurnIn is set exactly
+	// when Kind is WindowKindBurnIn.
 	Kind   string        `json:"kind,omitempty"`
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
 }
@@ -894,8 +907,24 @@ func DecodeInstallReport(r io.Reader) (InstallReport, error) {
 
 // DecodeInstallerStatus strictly decodes and validates an installer status.
 func DecodeInstallerStatus(r io.Reader) (InstallerStatus, error) {
+	status, err := decodeInstallerStatus(r, MaxInstallerStatusBytes)
+	if err == nil && len(status.Wiped) > 0 {
+		return InstallerStatus{}, errors.New("httpsboot: only a wipe window's status lists wiped disks")
+	}
+	return status, err
+}
+
+func DecodeWipeStatus(r io.Reader) (InstallerStatus, error) {
+	status, err := decodeInstallerStatus(r, MaxWipeStatusBytes)
+	if err == nil && status.Conflict != (DiskConflict{}) {
+		return InstallerStatus{}, errors.New("httpsboot: a wipe window's status names no disk conflict")
+	}
+	return status, err
+}
+
+func decodeInstallerStatus(r io.Reader, limit int) (InstallerStatus, error) {
 	var status InstallerStatus
-	if err := decodeStrict(r, MaxInstallerStatusBytes, &status); err != nil {
+	if err := decodeStrict(r, limit, &status); err != nil {
 		return InstallerStatus{}, err
 	}
 	return status, status.Validate()
@@ -1153,11 +1182,15 @@ func (r OpenRequest) Validate(key string) error {
 			return errors.New("httpsboot: burn-in windows do not boot the installed disk")
 		}
 		return r.validateBurnIn(key)
+	case WindowKindWipe:
+		return r.validateWipe(key)
 	case WindowKindInstall:
 	default:
-		return errors.New("httpsboot: the window kind is not install or burnin")
+		return errors.New("httpsboot: the window kind is not install, burnin or wipe")
 	}
 	switch {
+	case r.Wipe != nil:
+		return errors.New("httpsboot: an install window carries no wipe config")
 	case r.BurnIn != nil || r.ImageDigest != "":
 		return errors.New("httpsboot: an install window carries no burn-in config and no burn-in image digest")
 	case !validDigest(r.InstallerDigest):
@@ -1175,6 +1208,14 @@ func (s InstallerStatus) Validate() error {
 		return errors.New("httpsboot: only a written installer status names a bootstrap digest")
 	case s.Bootstrap != "" && !validDigest(s.Bootstrap):
 		return errors.New("httpsboot: an installer status bootstrap digest is sha256:<hex>")
+	}
+	if len(s.Wiped) > 0 {
+		if s.State != InstallerWritten && (s.State != InstallerFailed || !WipeMayHaveChanged(s.Code)) {
+			return errors.New("httpsboot: only a written status, or a failed wipe that may have changed a disk, lists wiped disks")
+		}
+		if err := validWiped(s.Wiped); err != nil {
+			return err
+		}
 	}
 	if s.Conflict != (DiskConflict{}) {
 		if s.State != InstallerFailed || s.Code != "target-disk-member" {

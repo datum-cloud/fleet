@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -411,7 +412,7 @@ func TestInstallWindowLifecycle(t *testing.T) {
 		t.Fatalf("report: %d %s", got.code, got.body)
 	}
 	status, _ = f.status(key)
-	if status.Served != (Served{Loader: true, LoaderDigest: loaderDigest, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || status.Installer != (InstallerStatus{State: InstallerWritten}) {
+	if status.Served != (Served{Loader: true, LoaderDigest: loaderDigest, Script: true, Vmlinuz: true, Initrd: true, Config: true}) || !status.Installer.Equal(InstallerStatus{State: InstallerWritten}) {
 		t.Fatalf("status %+v", status)
 	}
 	want := ReportExpectation{SystemUUID: "0E1D2C3B-4A59-4687-9A8B-7C6D5E4F3021", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest}
@@ -1034,7 +1035,7 @@ func TestEvidenceClientWindowMethods(t *testing.T) {
 	if err != nil || opened.Operation != request.Operation || opened.Fence != request.Fence || !opened.FetchOpen {
 		t.Fatalf("open: %+v %v", opened, err)
 	}
-	if again, err := client.OpenWindow(ctx, key, request); err != nil || again != opened {
+	if again, err := client.OpenWindow(ctx, key, request); err != nil || !reflect.DeepEqual(again, opened) {
 		t.Fatalf("an identical open: %+v %v", again, err)
 	}
 	changed := request
@@ -1198,7 +1199,7 @@ func TestInstallerStatusIsFinal(t *testing.T) {
 					t.Fatalf("post %d %s: %d", n, body, code)
 				}
 			}
-			if status, _ := f.status(WindowKey(request.Operation)); status.Installer != scenario.final {
+			if status, _ := f.status(WindowKey(request.Operation)); !status.Installer.Equal(scenario.final) {
 				t.Fatalf("installer %+v", status.Installer)
 			}
 		})

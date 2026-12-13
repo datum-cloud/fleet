@@ -50,9 +50,11 @@ spec:
             - {rule: 'self.openedAt <= self.fetchExpires && self.fetchExpires <= self.reportExpires', message: a window's fetch ends no earlier than it opens and no later than its report}
             - {rule: "self.purpose != 'BurnIn' || !has(self.requireDiskBoot) || !self.requireDiskBoot", message: a burn-in window does not boot the installed disk}
             - {rule: "self.purpose != 'BurnIn' || !has(self.osImage)", message: a burn-in window serves no OS image}
+            - {rule: "self.purpose != 'Wipe' || !has(self.requireDiskBoot) || !self.requireDiskBoot", message: a wipe window does not boot the installed disk}
+            - {rule: "self.purpose != 'Wipe' || !has(self.osImage)", message: a wipe window serves no OS image}
             required: [purpose, deviceRef, operation, fence, macs, loaderDigest, imageDigest, bootRootSHA256, bootAddress, openedAt, fetchExpires, reportExpires, requestDigest, bootSecretSHA256, capabilitySHA256, reportTokenSHA256]
             properties:
-              purpose: {type: string, enum: [Install, BurnIn]}
+              purpose: {type: string, enum: [Install, BurnIn, Wipe]}
               # The Device in the provider project the site worker reads it
               # from. No object UID.
               deviceRef:
@@ -161,6 +163,24 @@ spec:
                       serial: {type: string, pattern: '^[A-Za-z0-9._:+/ -]{1,64}$'}
                       uuid: {type: string, pattern: '^[0-9A-Fa-f-]{1,64}$'}
                       type: {type: string, pattern: '^[a-z0-9_]{1,32}$'}
+                  wiped:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      required: [serial, sizeBytes, device]
+                      properties:
+                        serial: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$'}
+                        sizeBytes: {type: integer, format: int64, minimum: 1}
+                        device: {type: string, pattern: '^[0-9]{1,4}:[0-9]{1,7}$'}
+                        found:
+                          type: array
+                          maxItems: 32
+                          items: {type: string, pattern: '^[A-Za-z0-9_.-]{1,32}$'}
+                        removed:
+                          type: array
+                          maxItems: 32
+                          items: {type: string, pattern: '^[A-Za-z0-9_.-]{1,32}$'}
               burnIn:
                 type: object
                 properties:

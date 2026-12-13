@@ -1715,6 +1715,63 @@ around here.
   shared reason. #173 names this refusal `SystemUUIDMismatch` at the worker.
   Power raises `SystemUUIDMismatch` only for a swap after the framework's
   check.
+
+## Device disk wipes
+
+An install refuses `target-disk-member` when its target shares a
+filesystem, RAID set or volume group with another disk, and it never erases
+that other disk. `DeviceDiskWipe` clears the signatures of disks staff name
+by serial on one free server, so the next install can pass that check. It
+runs only once a second Fleet admin approves exactly that wipe, as #627
+decided. Release's `DeviceWipe` is unchanged: it cleans an allocation's
+disks under a cleaning policy on a network-boot site, and a hardware site
+has no worker for it.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `approval`, the `DeviceDiskWipeApproval` to run under; `expectedSystemUUID`, the recorded system UUID; `installTarget`, the serial of the disk the next install writes; and `disks`, 1 to 8 serials. CEL requires `serviceRequest` and refuses `installTarget` among `disks`, and a serial cannot be a kernel path. |
+| Approval | `DeviceDiskWipeApproval` is immutable. Its `creator` is the approver, which the creator webhook sets to the caller as it does for every operation, and it repeats the requester, Device, system UUID, install target and disks. CEL refuses an approval whose approver is its requester by username or UID. |
+| Rows | Staff, with `serviceRequest`, from holder `None`, under a generated name. |
+| Admission checks | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. `DiskWipeNotApproved` when the approval cannot be read. `DiskWipeSelfApproved` when the approver is the wipe's creator or the approval's requester, by username in any case or by UID. `DiskWipeApprovalMismatch` when the approval names another requester, Device, system UUID, install target or disks. `DiskWipeApprovalExpired` for an approval over an hour old. `DiskWipeApprovalUsed` when another admitted wipe named it, so one approval runs one wipe. Each refusal fails the wipe at once. |
+| Snapshot | `serialNumber`, `systemID`, and the requester, approver, approval and approval time. The worker takes who approved the wipe from here, never from the site. |
+| Evidence | The steps, requester, approver, approval and its time, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, and the power at the end. Typed in the CRD, decoded strictly and required for a success. A success must list every disk, leave the server off and start after its approval. |
+| Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and the **device disk wipe approver** creates `DeviceDiskWipeApproval`. Each inherits the viewer. A person holding both still cannot approve their own wipe. |
+
+### The disk wipe worker
+
+A hardware site registers `HTTPSWipe` under the HTTPS install's boot
+settings. It boots the installer once in a wipe window, with the steps the
+burn-in borrows from the install worker under `diskwipe-` names: record,
+window, enroll and power off when needed, arm, power on, the installer's
+written status with the server off, restore, final power off, an identity
+check and close. Any failure undoes as the burn-in does: it clears its own
+boot override, closes the window and forces the server off.
+
+The installer, on the wipe config:
+
+- checks the boot root and the system UUID, and requires the install target
+  on the server;
+- picks each disk by NVMe serial only, so boot media that is not NVMe is
+  never chosen, takes any logical block size, and refuses a read-only
+  disk (`wipe-disk-read-only`), removable media, the install target under any
+  serial, a disk mounted or used as swap, a disk with a stacked device or a
+  holder, one open in any process, and one the kernel will not open
+  exclusively;
+- reads every disk's signatures, then reads each disk's serial, size and
+  device number again just before its wipe and refuses one that changed;
+- runs `wipefs --all` on each partition and then the disk, re-reads the
+  partition table, and reads the disk back with `wipefs` and `blkid -p`,
+  failing `wipe-signatures-remain` when any signature is left.
+
+A refusal before any wipe posts `failed` with a `wipe-` code and changes no
+disk. Once a disk is wiped, a later refusal posts `wipe-refused-after-wipe`
+instead. That code, `wipe-failed` and `wipe-signatures-remain` may leave
+disks wiped or one partly wiped, and the `Failed` message says so. Their
+`failed` status lists the disks wiped so far, and the site records them in
+the `Failed` operation's evidence, which custody checks as it checks a
+success's. The site framework stores evidence with a `Failed` result when a
+worker returns `site.FailedWith`.
+
 ## Tests
 
 Run `task test:envtest`. It runs these tests with the race detector against

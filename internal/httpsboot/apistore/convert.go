@@ -61,6 +61,7 @@ var (
 	purposes = newEnum("window kind", map[string]bootv1.Purpose{
 		httpsboot.WindowKindInstall: bootv1.PurposeInstall,
 		httpsboot.WindowKindBurnIn:  bootv1.PurposeBurnIn,
+		httpsboot.WindowKindWipe:    bootv1.PurposeWipe,
 	})
 	installerStates = newEnum("installer state", map[string]bootv1.InstallerState{
 		httpsboot.InstallerStarted: bootv1.InstallerStarted,
@@ -192,7 +193,7 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 		}
 		status.ReportPhase = phase
 	}
-	if window.Installer != (httpsboot.InstallerStatus{}) {
+	if !window.Installer.IsZero() {
 		state, err := installerStates.kind(window.Installer.State)
 		if err != nil {
 			return bootv1.BootWindowStatus{}, err
@@ -200,6 +201,9 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 		status.Installer = &bootv1.InstallerStatus{State: state, Code: window.Installer.Code, Bootstrap: window.Installer.Bootstrap}
 		if conflict := window.Installer.Conflict; conflict != (httpsboot.DiskConflict{}) {
 			status.Installer.Conflict = &bootv1.DiskConflict{Target: conflict.Target, Device: conflict.Device, Serial: conflict.Serial, UUID: conflict.UUID, Type: conflict.Type}
+		}
+		for _, disk := range window.Installer.Wiped {
+			status.Installer.Wiped = append(status.Installer.Wiped, bootv1.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
 		}
 	}
 	if report := window.Report; report != nil {
@@ -299,6 +303,9 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 		window.Installer = httpsboot.InstallerStatus{State: state, Code: installer.Code, Bootstrap: installer.Bootstrap}
 		if conflict := installer.Conflict; conflict != nil {
 			window.Installer.Conflict = httpsboot.DiskConflict{Target: conflict.Target, Device: conflict.Device, Serial: conflict.Serial, UUID: conflict.UUID, Type: conflict.Type}
+		}
+		for _, disk := range installer.Wiped {
+			window.Installer.Wiped = append(window.Installer.Wiped, httpsboot.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
 		}
 	}
 	if report := status.Report; report != nil {

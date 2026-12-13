@@ -44,6 +44,14 @@ spec:
     - fleet.datumapis.com/devicecommissioningplanapprovals.get
     - fleet.datumapis.com/devicecommissioningplanapprovals.list
     - fleet.datumapis.com/devicecommissioningplanapprovals.watch
+    - fleet.datumapis.com/devicediskwipes.get
+    - fleet.datumapis.com/devicediskwipes.list
+    - fleet.datumapis.com/devicediskwipes.watch
+    - fleet.datumapis.com/devicediskwipes.updateStatus
+    - fleet.datumapis.com/devicediskwipes/status.update
+    - fleet.datumapis.com/devicediskwipeapprovals.get
+    - fleet.datumapis.com/devicediskwipeapprovals.list
+    - fleet.datumapis.com/devicediskwipeapprovals.watch
     - fleet.datumapis.com/devices.get
     - fleet.datumapis.com/devices.list
     - fleet.datumapis.com/devices.watch

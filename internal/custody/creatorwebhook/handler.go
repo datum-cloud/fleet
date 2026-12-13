@@ -41,7 +41,7 @@ import (
 const Path = "/validate-operation-creator"
 
 // Resources are the operation plurals whose creator the webhook governs.
-var Resources = []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals"}
+var Resources = []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals", "devicediskwipes", "devicediskwipeapprovals"}
 
 // Reviewer asks a provider project's API server whether actor may do what
 // attributes describe. An error means the review could not be made.

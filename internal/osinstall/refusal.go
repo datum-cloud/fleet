@@ -49,6 +49,19 @@ const (
 	CodeBootstrapDigest      = "bootstrap-digest-mismatch"
 	CodeBootstrapUndecodable = "bootstrap-undecodable"
 
+	CodeWipeInstallTarget  = "wipe-install-target"
+	CodeWipeDiskAbsent     = "wipe-disk-absent"
+	CodeWipeDiskAmbiguous  = "wipe-disk-ambiguous"
+	CodeWipeBootMedia      = "wipe-boot-media"
+	CodeWipeDiskInUse      = "wipe-disk-in-use"
+	CodeWipeDiskChanged    = "wipe-disk-changed"
+	CodeWipeDiskReadOnly   = "wipe-disk-read-only"
+	CodeWipeDiskUnreadable = "wipe-disk-unreadable"
+
+	CodeWipeFailed           = httpsboot.WipeCodeFailed
+	CodeWipeRemaining        = httpsboot.WipeCodeSignaturesRemain
+	CodeWipeRefusedAfterWipe = httpsboot.WipeCodeRefusedAfterWipe
+
 	CodeWrite              = "write-failed"
 	CodeReadback           = "readback-mismatch"
 	CodePartitionTable     = "partition-table-failed"
@@ -122,6 +135,19 @@ var mayHaveWritten = map[string]bool{
 
 	CodeBootstrapDigest:      false,
 	CodeBootstrapUndecodable: false,
+
+	CodeWipeInstallTarget:  false,
+	CodeWipeDiskAbsent:     false,
+	CodeWipeDiskAmbiguous:  false,
+	CodeWipeBootMedia:      false,
+	CodeWipeDiskInUse:      false,
+	CodeWipeDiskChanged:    false,
+	CodeWipeDiskReadOnly:   false,
+	CodeWipeDiskUnreadable: false,
+
+	CodeWipeFailed:           true,
+	CodeWipeRemaining:        true,
+	CodeWipeRefusedAfterWipe: true,
 
 	CodeWrite:              true,
 	CodeReadback:           true,

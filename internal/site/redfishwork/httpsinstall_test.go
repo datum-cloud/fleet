@@ -307,6 +307,9 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	if burnIn {
 		e.windows[key].Kind, e.windows[key].BurnIn = httpsboot.WindowKindBurnIn, &httpsboot.BurnInStatus{}
 	}
+	if request.Kind == httpsboot.WindowKindWipe {
+		e.windows[key].Kind = httpsboot.WindowKindWipe
+	}
 	if e.dropOpen {
 		return httpsboot.OpenedWindow{}, true, errors.New("connection reset")
 	}
