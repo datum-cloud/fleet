@@ -571,7 +571,7 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 				}
 				return powerOnResend, nil
 			}
-			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), resend); err != nil || begun {
+			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), nil, resend); err != nil || begun {
 				return err
 			}
 			for end := k.now().Add(powerOnObserve); ; {

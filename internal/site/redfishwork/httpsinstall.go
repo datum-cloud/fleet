@@ -1967,12 +1967,6 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 	}
 	busy := false
 	resend := func(ctx context.Context) (powerOnCheck, error) {
-		if !busy {
-			if err := work.Step(ctx, site.Step{Name: name + answeredBusy, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
-				return powerOnWait, err
-			}
-			busy = true
-		}
 		settings, readErr := connection.BMC.BootSettings(ctx, connection.System)
 		if errors.Is(readErr, redfish.ErrIdentity) {
 			return powerOnWait, readErr
@@ -1988,19 +1982,42 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 		switch {
 		case readErr != nil && !redfish.Unrenderable(readErr), readErr == nil && settings.PowerState != "Off":
 			return powerOnWait, nil
-		case readErr == nil && name == k.as().powerOn && (settings.OverrideEnabled != "Once" || !ownedByInstall(settings, k.BootURL, k.armedSecretSHA256(ctx, work, plan))):
+		case readErr == nil && name == k.as().powerOn && !ownedByInstall(settings, k.BootURL, k.armedSecretSHA256(ctx, work, plan)):
 			return powerOnWait, &site.Cause{Message: "the BMC no longer shows this " + k.as().noun + "'s boot override"}
 		case readErr == nil && name != k.as().powerOn && !redfish.Cleared(settings):
 			return powerOnWait, &site.Cause{Message: "a boot override was armed"}
+		case readErr == nil && name == k.as().powerOn && settings.OverrideEnabled != "Once":
+			return powerOnWait, nil
 		}
 		if err := k.confirmWindow(ctx, work, plan, window, name); err != nil {
 			return powerOnWait, err
 		}
 		return powerOnResend, nil
 	}
+	awaitBusy := func(ctx context.Context) (bool, error) {
+		end := payload.SentAt.Add(powerOnBusy)
+		for {
+			power, err := connection.Observe(ctx)
+			if errors.Is(err, redfish.ErrIdentity) || (err == nil && power.State == "On") {
+				return err == nil, err
+			}
+			if delivered, err := fetched(ctx); err != nil || delivered {
+				return delivered, err
+			}
+			if !k.now().Before(end) {
+				return false, err
+			}
+			if err := sleep(ctx, k.poll()); err != nil {
+				return false, err
+			}
+		}
+	}
 	err := work.Step(ctx, site.Step{Name: name, Payload: payload,
 		Send: func(ctx context.Context) error {
-			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), resend); err != nil || begun {
+			if begun, err := sendPowerOn(ctx, work, k.now, k.poll(), func() error {
+				busy = true
+				return work.Step(ctx, site.Step{Name: name + answeredBusy, Idempotent: true, Send: func(context.Context) error { return nil }})
+			}, resend); err != nil || begun {
 				return err
 			}
 			end := k.now().Add(powerOnObserve)
@@ -2033,6 +2050,9 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			}
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
+			if work.Journaled(name + answeredBusy) {
+				return awaitBusy(ctx)
+			}
 			power, err := connection.Observe(ctx)
 			if err != nil {
 				return false, err
@@ -2042,7 +2062,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			}
 			status, found, err := k.endpoint().Window(ctx, plan.key)
 			if err == nil && found && window.holds(status) {
-				if name == k.as().powerOn && ((power.OverrideEnabled != "Once" && !work.Journaled(name+answeredBusy)) || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
+				if name == k.as().powerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
 					return true, nil
 				}
 			}

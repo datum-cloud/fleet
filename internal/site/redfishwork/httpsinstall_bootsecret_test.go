@@ -1,6 +1,7 @@
 package redfishwork
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site"
 )
 
 func (r *installRun) storedURI() string {
@@ -298,6 +300,45 @@ func TestHTTPSInstallAdoptedUndoProvesTheBootURI(t *testing.T) {
 			}
 			if journal := r.journal(t); !slices.Contains(journal, stepInstallRestore) {
 				t.Fatalf("the rerun never tried the restore: %v", journal)
+			}
+		})
+	}
+}
+
+type workProbe struct {
+	site.Kind
+	probe func(context.Context, *site.Work)
+}
+
+func (p workProbe) Run(ctx context.Context, work *site.Work) (any, error) {
+	p.probe(ctx, work)
+	return nil, &site.Cause{Message: "probed"}
+}
+
+func TestArmedSecretComesFromTheWindowRecord(t *testing.T) {
+	short, err := httpsboot.NewBootSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct{ secret, want string }{
+		"short":     {short, httpsboot.SecretSHA256(short)},
+		"long":      {strings.Repeat("ab", 32), httpsboot.SecretSHA256(strings.Repeat("ab", 32))},
+		"malformed": {"AB", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			var got string
+			r.runner.Kinds["DeviceInstallation"] = workProbe{r.worker, func(ctx context.Context, work *site.Work) {
+				if err := work.Store().PutRecord(device, work.Fence, installWindowRecord, work.Key(), installWindow{BootSecret: test.secret}); err != nil {
+					t.Error(err)
+				}
+				got = r.worker.armedSecretSHA256(ctx, work, installPlan{key: r.bmc.key})
+			}}
+			if _, err := r.runner.Run(t.Context(), r.work); err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Fatalf("got %q, want %q", got, test.want)
 			}
 		})
 	}

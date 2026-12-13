@@ -670,7 +670,16 @@ server that is already on stays on. Before each repeat the worker checks:
 
 After a 503, only a server that reads on or a delivery from this window shows
 that the boot began. An override that is gone does not: the BMC may have
-dropped it and left the server off.
+dropped it and left the server off. When the override reads consumed and the
+BMC still stores this install's URL, the server may be starting, so the worker
+sends nothing more and waits for that proof until the 2 minutes end. A worker
+stopped in that wait and resumed goes on waiting until 2 minutes after the
+recorded send, and sends nothing.
+
+A person who powers the server on within those 2 minutes is taken for the
+worker's own power on. If the fetch window then ends with nothing having
+fetched the installer's config, the worker may shut the server down again; see
+[failure, undo and restart](#failure-undo-and-restart).
 
 The power on that applies a firmware setting is repeated only while a read
 shows the server off, with no override and the boot settings the plan read.
@@ -1712,6 +1721,13 @@ flight survives:
 | The same window, and its loader, script or installer reaches the old replica for the script, the kernel, the initrd or the config | The old replica answers 503 and closes the connection. Each asks again on a new connection for 3 minutes 5 seconds of pauses, which a new replica answers |
 | A worker on the new build while no new replica is ready for 45 seconds | The operation is refused before anything is sent to the server, with `the boot endpoint serves another installer than this site's build expects` or the loader's or burn-in image's form of it. Create it again once the endpoint has rolled |
 | A worker on the new build while every replica runs a build from before boot images carried generations | The endpoint has no route to ask which loaders it holds and answers 404. The worker asks again for 45 seconds and then refuses the operation before anything is sent to the server, with `the boot endpoint runs an older build than this site's and cannot say which loaders it holds`. Create it again once the endpoint has rolled |
+
+**Rolling back past short loader URLs: let running installs finish, then roll
+back the sites first and the endpoint after.** An older site does not
+recognise the short URL as its own, so it does not clear the one-time boot
+override of an install it takes over, and later installs on that server are
+refused until a person clears it. An older endpoint answers 404 for a short
+URL, so an install in flight with one fails.
 
 The last two rows are not installs in flight: nothing was sent to the
 server. They are avoided by rolling the endpoint before the sites, which
