@@ -274,6 +274,13 @@ func TestDiskWipeEvidence(t *testing.T) {
 	if err := kind.ProvesSuccess(operation, canonical); err != nil {
 		t.Fatal(err)
 	}
+	for _, outcome := range []ops.BootRootOutcome{ops.BootRootRemoved, ops.BootRootAbsent, ops.BootRootKept} {
+		withRoot := strings.Replace(good, `"powerAfter"`, `"bootRoot":"`+string(outcome)+`","powerAfter"`, 1)
+		canonical, err := kind.Evidence(operation, []byte(withRoot))
+		if err != nil || kind.ProvesSuccess(operation, canonical) != nil || !strings.Contains(string(canonical), `"bootRoot":"`+string(outcome)+`"`) {
+			t.Fatalf("boot root %s: %v %s", outcome, err, canonical)
+		}
+	}
 	two := spec
 	two.Disks = []string{wipeDiskA, wipeDiskB}
 	canonical, err = kind.Evidence(&ops.DeviceDiskWipe{Spec: two}, []byte(partialWipeEvidence(two, now)))
@@ -292,6 +299,7 @@ func TestDiskWipeEvidence(t *testing.T) {
 		"the install target":        func(e *ops.DiskWipeEvidence) { e.Disks[0].Serial = wipeTarget },
 		"a kernel name as device":   func(e *ops.DiskWipeEvidence) { e.Disks[0].Device = "nvme1n1" },
 		"steps out of order":        func(e *ops.DiskWipeEvidence) { e.Steps[0], e.Steps[1] = e.Steps[1], e.Steps[0] },
+		"an unknown boot root":      func(e *ops.DiskWipeEvidence) { e.BootRoot = "Gone" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var evidence ops.DiskWipeEvidence

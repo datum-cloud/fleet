@@ -240,6 +240,8 @@ func validateDiskWipeEvidence(operation ops.Operation, evidence *ops.DiskWipeEvi
 		return errors.New("a disk wipe's evidence names its requester")
 	case len(evidence.Disks) > len(spec.Disks):
 		return errors.New("a disk wipe's evidence lists more disks than the wipe names")
+	case !slices.Contains([]ops.BootRootOutcome{"", ops.BootRootRemoved, ops.BootRootAbsent, ops.BootRootKept}, evidence.BootRoot):
+		return errors.New("a disk wipe's evidence names its boot root outcome as Removed, Absent or Kept")
 	}
 	seen := map[string]bool{}
 	for _, disk := range evidence.Disks {

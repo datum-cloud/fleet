@@ -29,7 +29,16 @@ type DiskWipeEvidence struct {
 	SourceAddress string              `json:"sourceAddress,omitempty"`
 	Disks         []WipedDiskEvidence `json:"disks,omitempty"`
 	PowerAfter    string              `json:"powerAfter,omitempty"`
+	BootRoot      BootRootOutcome     `json:"bootRoot,omitempty"`
 }
+
+type BootRootOutcome string
+
+const (
+	BootRootRemoved BootRootOutcome = "Removed"
+	BootRootAbsent  BootRootOutcome = "Absent"
+	BootRootKept    BootRootOutcome = "Kept"
+)
 
 type WipedDiskEvidence struct {
 	Serial    string   `json:"serial"`

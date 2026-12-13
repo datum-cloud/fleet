@@ -31,6 +31,7 @@ const (
 	stepWipeRecord   = "diskwipe-record"
 	stepWipeWritten  = custody.DiskWipeWritten
 	stepWipeFinalOff = custody.DiskWipeFinalOff
+	stepWipeRemove   = "diskwipe-remove-root"
 	wipeWindowRecord = "httpswipe"
 	wipeEnrollRecord = "httpswipe-enroll"
 	wipeUndoTimeout  = 2 * time.Minute
@@ -38,7 +39,7 @@ const (
 
 var wipeFlow = bootFlow{record: stepWipeRecord, window: custody.DiskWipeWindow, enrollRoot: custody.DiskWipeEnrollRoot, powerOff: custody.DiskWipePowerOff,
 	arm: custody.DiskWipeArm, powerOn: custody.DiskWipePowerOn, restore: custody.DiskWipeRestore, close: custody.DiskWipeClose,
-	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe"}
+	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), removeRoot: stepWipeRemove, noun: "disk wipe", purpose: "a disk wipe"}
 
 type wipePlan struct {
 	spec ops.DeviceDiskWipeSpec
@@ -257,6 +258,9 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	if !strings.EqualFold(strings.TrimSpace(after.SerialNumber), strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])) || !strings.EqualFold(after.UUID, work.Snapshot.SystemUUID) {
 		return nil, &site.Cause{Message: "the BMC reports another serial number or system UUID after the disk wipe than the Device records"}
 	}
+	if err := core.removeRoot(ctx, work); err != nil && ctx.Err() != nil && !site.DeadlinePassed(ctx) {
+		return nil, err
+	}
 	var closeFailedAt time.Time
 	if err := core.closeVerified(ctx, work, plan.boot); err != nil {
 		if ctx.Err() != nil && !site.DeadlinePassed(ctx) {
@@ -268,8 +272,9 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		return nil, err
 	}
 	_ = work.Store().DeleteRecord(work.Device, wipeEnrollRecord, work.Key())
-	evidence, err = k.evidence(work, plan, written, closeFailedAt)
-	if note := joinNotes(core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" && err == nil {
+	root := core.rootOutcome(work)
+	evidence, err = k.evidence(work, plan, written, closeFailedAt, root)
+	if note := joinNotes(core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), core.rootNote(work, root)); note != "" && err == nil {
 		if noted, ok := evidence.(site.Noted); ok {
 			return site.Noted{Evidence: noted.Evidence, Message: note + ". " + noted.Message}, nil
 		}
@@ -494,8 +499,10 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 	return appendCauseOf(wipeFlow.noun, ctx, cause, strings.Join(notes, ", "))
 }
 
-func (k HTTPSWipe) evidence(work *site.Work, plan wipePlan, written wipeWritten, closeFailedAt time.Time) (any, error) {
-	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, SourceAddress: written.Source, PowerAfter: "Off"}
+var bootRootOutcomes = map[string]ops.BootRootOutcome{rootRemoved: ops.BootRootRemoved, rootWasAbsent: ops.BootRootAbsent, rootKept: ops.BootRootKept}
+
+func (k HTTPSWipe) evidence(work *site.Work, plan wipePlan, written wipeWritten, closeFailedAt time.Time, root string) (any, error) {
+	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, SourceAddress: written.Source, PowerAfter: "Off", BootRoot: bootRootOutcomes[root]}
 	for _, step := range custody.DiskWipeSteps {
 		at, ok := work.JournaledAt(step.Name)
 		switch {

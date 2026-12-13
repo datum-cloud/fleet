@@ -1093,7 +1093,7 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	case err != nil:
 		return installRecord{}, err
 	case waiting && enrolled:
-		return installRecord{}, refuse(ReasonUnsupportedTarget, "an earlier install asked the BMC to remove the boot root, and the BMC does that at the server's next boot, which would also drop the boot root "+k.as().purpose+
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "an earlier install or disk wipe asked the BMC to remove the boot root, and the BMC does that at the server's next boot, which would also drop the boot root "+k.as().purpose+
 			" needs. "+bootOnceFirst+", then create "+k.as().purpose+" again")
 	case waiting:
 		_ = work.Store().DeleteRecord(work.Device, rootRemovalRecord, rootRemovalWaiting)

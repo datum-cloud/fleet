@@ -1746,8 +1746,15 @@ settings. It boots the installer once in a wipe window, with the steps the
 burn-in borrows from the install worker under `diskwipe-` names: record,
 window, enroll and power off when needed, arm, power on, the installer's
 written status with the server off, restore, final power off, an identity
-check and close. Any failure undoes as the burn-in does: it clears its own
-boot override, closes the window and forces the server off.
+check, `diskwipe-remove-root` and close. Any failure undoes as the burn-in
+does: it clears its own boot override, closes the window and forces the
+server off, and leaves the boot root.
+
+`diskwipe-remove-root` removes Fleet's boot root, and the site's roots of
+earlier builds, as an install does after its restore. It never fails the
+wipe. The evidence records the outcome as `bootRoot`, `Removed`, `Absent` or
+`Kept`, and a `Kept` success says why in its message. Custody takes evidence
+without `bootRoot` from an older site, and refuses any other value.
 
 The installer, on the wipe config:
 

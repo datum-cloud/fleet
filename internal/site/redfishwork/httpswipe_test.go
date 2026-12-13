@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,50 @@ func TestAFailedWipeReportingOtherDisksRecordsNone(t *testing.T) {
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "none is recorded") {
 		t.Fatalf("result %+v", result)
+	}
+}
+
+func TestAWipeRemovesFleetBootRootsOnceTheServerIsOff(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootRemoved || strings.Contains(result.Message, "boot root") {
+		t.Fatalf("%+v, boot root %q", result, evidence.BootRoot)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(r.bmc.strayDeletes) != 0 || len(r.bmc.removedWith) != 1 || !strings.HasSuffix(r.bmc.removedWith[0], " Off") {
+		t.Fatalf("enrolled %v, left %v, other DELETEs %v, removed with %v", r.bmc.certificate, r.bmc.olderCopies, r.bmc.strayDeletes, r.bmc.removedWith)
+	}
+}
+
+func TestAWipeSaysWhenFleetsBootRootStaysListed(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*diagBMC)
+		why    string
+	}{
+		"refused": {func(d *diagBMC) { d.rejectRemove = http.StatusMethodNotAllowed }, "the BMC refused to delete the boot root"},
+		"applied at the next boot": {func(d *diagBMC) { d.stageRemovals, d.dropBodies, d.booted = true, true, true },
+			"accepted by the BMC, applied at the next boot, not confirmed"},
+		"unreadable": {func(d *diagBMC) {
+			d.afterPatch = func(d *diagBMC, enabled string) {
+				if enabled == "Disabled" {
+					d.failListsFrom, d.failListStatus = 1, http.StatusServiceUnavailable
+				}
+			}
+		}, "check whether it is still there"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWipeTest(t)
+			r.worker.Boot.Now = fastClock()
+			test.change(r.bmc.diagBMC)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || !strings.Contains(result.Message, "boot root could not be shown removed") ||
+				!strings.Contains(result.Message, test.why) {
+				t.Fatalf("%+v, boot root %q", result, evidence.BootRoot)
+			}
+		})
 	}
 }
