@@ -717,22 +717,37 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	if err := work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key()); err != nil {
 		return nil, err
 	}
-	evidence, err = k.evidence(work, closeFailedAt)
+	root := k.rootOutcome(work)
+	evidence, err = k.evidence(work, closeFailedAt, root)
 	if err != nil {
 		return nil, err
 	}
 	// The enrollment's record has served the evidence. It holds no secret,
 	// so one a failed delete leaves behind is harmless.
 	_ = work.Store().DeleteRecord(work.Device, installEnrollRecord, work.Key())
-	if note := joinNotes(k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work)); note != "" {
+	if note := joinNotes(k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work, root)); note != "" {
 		return site.Noted{Evidence: evidence, Message: note}, nil
 	}
 	return evidence, nil
 }
 
-func (k HTTPSInstall) rootNote(work *site.Work) string {
+func (k HTTPSInstall) rootOutcome(work *site.Work) string {
 	name := k.as().removeRoot
-	if _, begun, err := journalEntry(work, name); name == "" || err != nil || (!begun && !work.Journaled(name+removeSlow)) || work.Journaled(name) {
+	if name == "" {
+		return ""
+	}
+	switch entry, begun, err := journalEntry(work, name); {
+	case err != nil:
+	case begun && entry.State == site.StepDone:
+		return rootRemoved
+	case !begun && work.Journaled(name+rootAbsent):
+		return rootWasAbsent
+	}
+	return rootKept
+}
+
+func (k HTTPSInstall) rootNote(work *site.Work, outcome string) string {
+	if outcome != rootKept {
 		return ""
 	}
 	note := "Fleet's boot root could not be shown removed from the server's Boot.Certificates after the " + k.as().noun
@@ -848,9 +863,14 @@ const closeFailedStep = "install-close failed; the window expires on its own"
 
 const rootDroppedAtBoot = "the BMC dropped the boot root at this boot"
 
-const rootKeptStep = stepInstallRestore + " boot-root-kept"
+const (
+	rootRemoved   = " boot-root-removed"
+	rootWasAbsent = " boot-root-absent"
+	rootKept      = " boot-root-kept"
+	rootKeptStep  = stepInstallRestore + rootKept
+)
 
-func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, error) {
+func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, root string) (any, error) {
 	entry, verified, err := journalEntry(work, stepReportVerified)
 	if err != nil {
 		return nil, err
@@ -892,8 +912,8 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, e
 		if !ok {
 			return nil, &site.Cause{Message: "the install journal is incomplete"}
 		}
-		if name == stepInstallRestore && k.rootNote(work) != "" {
-			name = rootKeptStep
+		if name == stepInstallRestore {
+			name += root
 		}
 		evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: name, CompletedAt: metaNow(at)})
 	}
@@ -2635,6 +2655,7 @@ const (
 	removeRefused       = " refused"
 	removeStaged        = " staged"
 	removeSlow          = " time-limit"
+	rootAbsent          = " absent"
 	rootUnidentified    = " unidentified"
 	rootListedAfterBoot = " listed-after-boot"
 )
@@ -2650,6 +2671,7 @@ func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 		return err
 	} else if !begun {
 		if root, err := k.rootListing(limited, work); err == nil && root.Absent() {
+			_ = work.Step(ctx, site.Step{Name: name + rootAbsent, Idempotent: true, Send: func(context.Context) error { return nil }})
 			return nil
 		}
 	}

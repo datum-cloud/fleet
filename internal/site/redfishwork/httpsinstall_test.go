@@ -3399,6 +3399,53 @@ func TestHTTPSInstallNamesTheDiskSharingAFilesystemWithTheTarget(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallNamesTheRootOutcomeInTheRestoreStep(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*installRun)
+		step   string
+		note   bool
+	}{
+		"removed": {func(*installRun) {}, stepInstallRestore + " boot-root-removed", false},
+		"removed at the next boot": {func(r *installRun) {
+			r.bmc.stageRemovals, r.bmc.dropBodies, r.bmc.booted = true, true, true
+		}, stepInstallRestore + " boot-root-removed", false},
+		"absent": {func(r *installRun) {
+			installs := r.bmc.installer
+			r.bmc.installer = func(l *installLab) {
+				l.diagBMC.mu.Lock()
+				l.certificate, l.olderCopies = false, nil
+				l.diagBMC.mu.Unlock()
+				installs(l)
+			}
+		}, stepInstallRestore + " boot-root-absent", false},
+		"kept": {func(r *installRun) { r.bmc.rejectRemove = http.StatusMethodNotAllowed }, stepInstallRestore + " boot-root-kept", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			test.change(r)
+			result, evidence := r.run(t)
+			steps := stepNames(evidence)
+			if result.Phase != ops.PhaseSucceeded || !slices.Contains(steps, test.step) || slices.Contains(steps, stepInstallRestore) || len(steps) > 10 {
+				t.Fatalf("%+v: evidence steps %v", result, steps)
+			}
+			if strings.Contains(result.Message, "could not be shown removed") != test.note {
+				t.Fatalf("message %q", result.Message)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallCountsAnUnreadJournalAsKept(t *testing.T) {
+	var k HTTPSInstall
+	work := &site.Work{}
+	if _, _, err := journalEntry(work, stepInstallRemoveRoot); err == nil {
+		t.Fatal("the journal of a Work with no Device was read")
+	}
+	if outcome := k.rootOutcome(work); outcome != rootKept || !strings.Contains(k.rootNote(work, outcome), "could not be shown removed") {
+		t.Fatalf("outcome %q", outcome)
+	}
+}
+
 func TestHTTPSInstallNotesARootItCouldNotRemove(t *testing.T) {
 	for name, refusal := range map[string]struct {
 		status int
