@@ -235,6 +235,7 @@ func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string
 	if err != nil {
 		return nil, refuse(CodeWipeFailed, err)
 	}
+	diskNode := nodes[0]
 	slices.Reverse(nodes)
 	var removed []string
 	for _, node := range nodes {
@@ -246,7 +247,7 @@ func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string
 			removed = append(removed, match[1])
 		}
 	}
-	device, err := in.openTarget(named)
+	device, err := in.openTargetAt(diskNode, named)
 	if err != nil {
 		return nil, refuse(CodeWipeFailed, err)
 	}
@@ -258,7 +259,7 @@ func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string
 		return nil, refuse(CodeWipeFailed, err)
 	}
 	if err := device.RereadPartitions(); err != nil {
-		return nil, refuse(CodeWipeFailed, fmt.Errorf("reread the partitions of %s: %w", named.Path(), err))
+		return nil, refuse(CodeWipeFailed, fmt.Errorf("reread the partitions of %s: %w", diskNode, err))
 	}
 	return bounded(removed, limit), nil
 }

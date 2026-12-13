@@ -253,6 +253,14 @@ func (h *fakeHost) OpenTarget(path string) (Target, error) {
 	if target, ok := h.targets[path]; ok {
 		return target, nil
 	}
+	if number, ok := strings.CutPrefix(path, "/dev/block/"); ok {
+		for _, target := range h.targets {
+			if target.dev == number {
+				return target, nil
+			}
+		}
+		return nil, fmt.Errorf("no block device %s", number)
+	}
 	return h.target, nil
 }
 func (h *fakeHost) BlockNode(dev string) (string, error) {

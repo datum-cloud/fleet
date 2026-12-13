@@ -71,6 +71,9 @@ func TestAWipedDiskLetsTheNextInstallPassTheDiskMemberCheck(t *testing.T) {
 	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/block/259:5", "/dev/block/259:4"}) {
 		t.Fatalf("erased %v; want the other disk's partition, then the disk", erased)
 	}
+	if last := f.host.opened[len(f.host.opened)-1]; last != "/dev/block/259:4" {
+		t.Fatalf("the partition re-read after the wipe opened %s, not the disk's device number node", last)
+	}
 	if f.host.target.writes != 0 || !bytes0(f.host.target.data) || slices.Contains(f.host.opened, "/dev/nvme0n1") {
 		t.Fatal("the wipe opened or wrote the install target")
 	}
