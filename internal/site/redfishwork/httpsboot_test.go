@@ -143,10 +143,10 @@ type diagBMC struct {
 	earlierPEM                             string
 	dropAtBoot                             bool
 	stageRemovals, keepStaged              bool
-	staged                                 []string
+	staged, pending                        []string
 	stageOnly                              string
 	onRemove                               func()
-	onListStaged                           func()
+	onListStaged, onList                   func()
 	strayDeletes                           []string
 	// resetStatus answers one reset of a type with an HTTP status in place
 	// of 202. resetApplied names the types the BMC applies all the same.
@@ -294,12 +294,16 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				d.booted = true
 				switch {
 				case !d.dropAtBoot || d.keepStaged:
-				case slices.ContainsFunc(d.staged, func(id string) bool { return strings.HasPrefix(id, "earlier-") }):
-					d.certificate = d.certificate && !slices.Contains(d.staged, "2")
-					d.olderCopies = slices.DeleteFunc(d.olderCopies, func(id string) bool { return strings.HasPrefix(id, "earlier-") && slices.Contains(d.staged, id) })
-					d.dropAtBoot = false
-				default:
+				case len(d.pending) == 0:
 					d.certificate, d.olderCopies, d.dropAtBoot = false, nil, false
+				default:
+					gone := map[string]bool{}
+					for _, id := range d.pending {
+						gone[d.memberBody(id)] = true
+					}
+					d.certificate = d.certificate && !gone[d.rootPEM]
+					d.olderCopies = slices.DeleteFunc(d.olderCopies, func(id string) bool { return gone[d.memberBody(id)] })
+					d.pending, d.dropAtBoot = nil, false
 				}
 				d.mu.Unlock()
 			}
@@ -383,6 +387,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		d.dropAtBoot = true
 		d.staged = append(d.staged, strings.TrimPrefix(p, path+"/Boot/Certificates/"))
+		d.pending = append(d.pending, strings.TrimPrefix(p, path+"/Boot/Certificates/"))
 		d.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
@@ -458,8 +463,11 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if d.unidentified {
 			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/unidentified"})
 		}
-		size, incomplete := d.certificatePageSize, d.fw != nil && d.fw.incomplete
+		size, incomplete, listed := d.certificatePageSize, d.fw != nil && d.fw.incomplete, d.onList
 		d.mu.Unlock()
+		if listed != nil {
+			listed()
+		}
 		collection := map[string]any{"@odata.id": path + "/Boot/Certificates", "Members@odata.count": len(members)}
 		if incomplete {
 			collection["@Message.ExtendedInfo"] = []any{map[string]any{"MessageId": "Ami.1.0.CertificateDataIncomplete", "Severity": "Warning"}}
@@ -561,6 +569,13 @@ func (d *diagBMC) counts() (patches int, resets []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return len(d.patches), append([]string(nil), d.resets...)
+}
+
+func (d *diagBMC) memberBody(id string) string {
+	if strings.HasPrefix(id, "earlier-") {
+		return d.earlierPEM
+	}
+	return d.rootPEM
 }
 
 func bodyless(path, certificate string) map[string]any {
@@ -1039,5 +1054,45 @@ func TestHTTPSBootDiagnosticResumesWithoutSecondPowerOn(t *testing.T) {
 	}
 	if patches, resets := r.bmc.counts(); patches != 2 || !slices.Equal(resets, []string{"GracefulShutdown", "On"}) {
 		t.Fatalf("after resume: %d patches, resets %v", patches, resets)
+	}
+}
+
+func TestTheFakeBMCDropsEveryCopyOfAStagedCertificateAtBoot(t *testing.T) {
+	for name, test := range map[string]struct {
+		delete      []string
+		certificate bool
+		left        []string
+	}{
+		"one earlier copy of two":       {[]string{"earlier-2"}, true, []string{"copy-1"}},
+		"an earlier and the current":    {[]string{"earlier-1", "2"}, false, nil},
+		"the current beside an earlier": {[]string{"2"}, false, []string{"earlier-1", "earlier-2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDiagBMC(t)
+			d.stageRemovals, d.earlierPEM, d.olderCopies = true, testRootPEM(t), []string{"earlier-1", "copy-1", "earlier-2"}
+			send := func(method, path, body string) int {
+				request := httptest.NewRequest(method, path, strings.NewReader(body))
+				request.SetBasicAuth("operator", "synthetic-secret")
+				recorder := httptest.NewRecorder()
+				d.ServeHTTP(recorder, request)
+				return recorder.Code
+			}
+			for _, id := range test.delete {
+				if code := send(http.MethodDelete, "/redfish/v1/Systems/A/Boot/Certificates/"+id, ""); code != http.StatusAccepted {
+					t.Fatalf("DELETE %s answered %d", id, code)
+				}
+			}
+			d.mu.Lock()
+			listedBefore := d.certificate && len(d.olderCopies) == 3
+			d.mu.Unlock()
+			if code := send(http.MethodPost, "/redfish/v1/Systems/A/Actions/ComputerSystem.Reset", `{"ResetType":"On"}`); code != http.StatusAccepted {
+				t.Fatalf("reset answered %d", code)
+			}
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if !listedBefore || d.certificate != test.certificate || !slices.Equal(d.olderCopies, test.left) {
+				t.Fatalf("before the boot all listed %v; after it enrolled %v, left %v", listedBefore, d.certificate, d.olderCopies)
+			}
+		})
 	}
 }
