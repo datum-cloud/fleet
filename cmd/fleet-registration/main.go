@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody/creatorwebhook"
@@ -36,6 +37,7 @@ import (
 type options struct {
 	configFile, providers, powerWriter, uuidCompleter string
 	cert, key, clientCA, clients, projectors          string
+	zap                                               zap.Options
 }
 
 func bindFlags(flags *flag.FlagSet) *options {
@@ -49,12 +51,14 @@ func bindFlags(flags *flag.FlagSet) *options {
 	flags.StringVar(&o.clients, "client-identities", "", "required comma-separated subjects of the API-server webhook client certificates; any other certificate is refused")
 	flags.StringVar(&o.projectors, "capacity-projectors", "", "comma-separated usernames of the capacity projector, the only writer of registered capacity status")
 	flags.StringVar(&o.uuidCompleter, "uuid-completer", "", "username of the only identity that may complete a Device system UUID; every other caller is refused, whatever its permissions; empty leaves completion to any caller with the completeuuid permission")
+	o.zap.BindFlags(flags)
 	return o
 }
 
 func main() {
 	o := bindFlags(flag.CommandLine)
 	flag.Parse()
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&o.zap)))
 	if err := run(ctrl.SetupSignalHandler(), o); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

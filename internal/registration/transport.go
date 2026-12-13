@@ -1,8 +1,11 @@
 package registration
 
 import (
+	"context"
 	"net/http"
 
+	"github.com/go-logr/logr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"go.datum.net/fleet/internal/cleaning"
@@ -18,19 +21,49 @@ import (
 // webhook shares it for the same reasons, across every consuming project, and
 // so does the Machine protection webhook.
 func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerwebhook.Handler, protection *machineadmission.Protector) http.Handler {
+	base := handler.Log
+	if base.GetSink() == nil {
+		base = ctrl.Log.WithName("registration")
+	}
 	mux := http.NewServeMux()
-	mux.Handle(customerPreflightPath, &admission.Webhook{Handler: admission.HandlerFunc(handler.customerPreflight)})
-	mux.Handle("/validate-device-uuid", &admission.Webhook{Handler: admission.HandlerFunc(handler.completeUUID)})
-	mux.Handle("/validate-registration", &admission.Webhook{Handler: handler})
-	mux.Handle(ClaimDeletionPath, &admission.Webhook{Handler: admission.HandlerFunc(handler.guardClaimDeletion)})
-	mux.Handle(creatorwebhook.Path, &admission.Webhook{Handler: creator})
-	mux.Handle(powerwebhook.Path, &admission.Webhook{Handler: power})
-	mux.Handle(machineadmission.ProtectPath, &admission.Webhook{Handler: protection})
-	mux.Handle(machineadmission.MutatePath, &admission.Webhook{Handler: machineadmission.Mutator{}})
-	mux.Handle(machineadmission.ValidatePath, &admission.Webhook{Handler: machineadmission.Validator{}})
-	mux.Handle(cleaning.WebhookPath, &admission.Webhook{Handler: cleaning.Webhook{}})
+	serve := func(path string, inner admission.Handler) {
+		log := base.WithValues("webhook", path)
+		mux.Handle(path, &admission.Webhook{Handler: decisions{inner: inner}, LogConstructor: func(_ logr.Logger, request *admission.Request) logr.Logger {
+			return admission.DefaultLogConstructor(log, request)
+		}})
+	}
+	serve(customerPreflightPath, admission.HandlerFunc(handler.customerPreflight))
+	serve("/validate-device-uuid", admission.HandlerFunc(handler.completeUUID))
+	serve("/validate-registration", handler)
+	serve(ClaimDeletionPath, admission.HandlerFunc(handler.guardClaimDeletion))
+	serve(creatorwebhook.Path, creator)
+	serve(powerwebhook.Path, power)
+	serve(machineadmission.ProtectPath, protection)
+	serve(machineadmission.MutatePath, machineadmission.Mutator{})
+	serve(machineadmission.ValidatePath, machineadmission.Validator{})
+	serve(cleaning.WebhookPath, cleaning.Webhook{})
 	mux.HandleFunc("/transportz", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusNoContent)
 	})
 	return mux
+}
+
+type decisions struct {
+	inner admission.Handler
+}
+
+func (d decisions) Handle(ctx context.Context, request admission.Request) admission.Response {
+	response := d.inner.Handle(ctx, request)
+	log := logr.FromContextOrDiscard(ctx).WithValues("kind", request.Kind.Kind, "operation", request.Operation, "subResource", request.SubResource, "userUID", request.UserInfo.UID)
+	if response.Allowed {
+		log.V(1).Info("admission allowed")
+		return response
+	}
+	var code int32
+	var reason string
+	if response.Result != nil {
+		code, reason = response.Result.Code, response.Result.Message
+	}
+	log.Info("admission refused", "code", code, "reason", reason)
+	return response
 }
