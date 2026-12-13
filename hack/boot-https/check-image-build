@@ -1,20 +1,30 @@
 #!/usr/bin/env bash
 # Build the whole HTTPS boot image twice without cache for linux/amd64 and
 # linux/arm64 and fail unless the builds agree exactly: same image digest,
-# one x86-64 loader in every platform, and no earlier generation carried. ROOT_PEM is a public root, the
+# same files, one x86-64 loader in every platform, and no earlier generation
+# carried. With BUILD set to 1 or 2, run only that build and its own checks,
+# and leave the comparison to compare-image-builds once both builds' outputs
+# share one OUT_DIR. ROOT_PEM is a public root, the
 # committed one or a throwaway from fixture-root. The builds run on a
 # builder this script creates and removes, export to OUT_DIR only, and push
-# and tag nothing. Logs are OUT_DIR/build-N.log. Every loader must embed the
+# and tag nothing. Logs are OUT_DIR/build-N.log, and OUT_DIR/fs-N.files lists
+# the SHA-256 of every file build N exported. Every loader must embed the
 # shipped script and carry iPXE's EFI image types, which the installer
 # kernel needs.
 set -euo pipefail
-root=${1:?usage: check-image-build ROOT_PEM BOOT_ADDRESS OUT_DIR}
-address=${2:?usage: check-image-build ROOT_PEM BOOT_ADDRESS OUT_DIR}
-out=${3:?usage: check-image-build ROOT_PEM BOOT_ADDRESS OUT_DIR}
+usage="usage: check-image-build ROOT_PEM BOOT_ADDRESS OUT_DIR [BUILD]"
+root=${1:?$usage}
+address=${2:?$usage}
+out=${3:?$usage}
+builds=${4:-1 2}
 buildkit=moby/buildkit:v0.27.1@sha256:1e110c71d389d6d24f67b9438e2f7b8da749a6ff407b22a1631e025c95599368
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 dockerfile="$repo/build/boot-https.Dockerfile"
 fail() { echo "FAIL: $*" >&2; exit 1; }
+case $builds in
+  "1 2"|1|2) ;;
+  *) fail "BUILD is 1 or 2, not $builds" ;;
+esac
 [ "$("$repo/hack/boot-https/root-present" "$root")" = present=true ] || fail "$root is not a committed-style public root"
 epoch=$(sed -n 's/^ENV SOURCE_DATE_EPOCH=\([0-9]*\) .*/\1/p' "$dockerfile")
 [ -n "$epoch" ] || fail "SOURCE_DATE_EPOCH not found in $dockerfile"
@@ -28,8 +38,8 @@ trap cleanup EXIT
 cp "$root" "$context/root.pem"
 mkdir -p "$out"
 docker buildx create --name "$builder" --driver docker-container --driver-opt image="$buildkit" >/dev/null
-for n in 1 2; do
-  rm -rf "$out/fs-$n" "$out/image-$n.tar" "$out/image-$n.digest"
+for n in $builds; do
+  rm -rf "$out/fs-$n" "$out/fs-$n.files" "$out/image-$n.tar" "$out/image-$n.digest"
   if ! docker buildx build --builder "$builder" --no-cache --progress plain \
     --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
     --build-context bootroot="$context" --build-arg BOOT_ADDRESS="$address" \
@@ -41,10 +51,15 @@ for n in 1 2; do
     fail "build $n failed, see $out/build-$n.log"
   fi
   tar -xOf "$out/image-$n.tar" index.json | grep -o '"digest":"sha256:[0-9a-f]\{64\}"' | head -n 1 | cut -d'"' -f4 > "$out/image-$n.digest"
+  (cd "$out/fs-$n" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256) > "$out/fs-$n.files"
+  [ -s "$out/fs-$n.files" ] || fail "build $n exported no files"
 done
-"$repo/hack/boot-https/compare-image-builds" "$out"
+[ "$builds" != "1 2" ] || "$repo/hack/boot-https/compare-image-builds" "$out"
 sed "s/@BOOT_ADDRESS@/$address/g" "$repo/build/boot-https/diag.ipxe.in" > "$context/diag.ipxe"
-for boot in "$out"/fs-*/*/boot; do
+boots=()
+for n in $builds; do boots+=("$out/fs-$n"/*/boot); done
+checked=0
+for boot in "${boots[@]}"; do
   cmp -s "$boot/diag.ipxe" "$context/diag.ipxe" || fail "$boot/diag.ipxe is not the shipped script"
   grep -qa EFIPE "$boot/ipxe.efi" || fail "$boot/ipxe.efi was built without EFI image support"
   # A build that names no previous image lists its own generation and
@@ -52,5 +67,7 @@ for boot in "$out"/fs-*/*/boot; do
   [ "$(wc -l < "$boot/GENERATIONS" | tr -d ' ')" = 2 ] || fail "$boot/GENERATIONS does not list exactly the build's own generation"
   [ "$(sed -n 2p "$boot/GENERATIONS")" = "sha256:$(shasum -a 256 "$boot/ipxe.efi" | cut -d' ' -f1) sha256:$(shasum -a 256 "$boot/installer/SHA256SUMS" | cut -d' ' -f1) sha256:$(shasum -a 256 "$boot/burnin/SHA256SUMS" | cut -d' ' -f1)" ] || fail "$boot/GENERATIONS does not name the files the image serves"
   [ -d "$boot/previous" ] && [ -z "$(ls -A "$boot/previous")" ] || fail "$boot/previous is not an empty directory: a build without a previous image carried files"
+  checked=$((checked + 1))
 done
+[ "$checked" = "$((2 * $(echo "$builds" | wc -w)))" ] || fail "checked $checked boot trees, want two for each build"
 echo "OK: every loader embeds the shipped script and can start an EFI-stub kernel"

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Compare two exported builds of the HTTPS boot image in OUT_DIR, as written
-# by check-image-build: image-N.digest and fs-N/<platform>/ for N in 1 and 2.
-# Fails unless both builds have the same image index digest, every platform
+# by check-image-build: image-N.digest, fs-N.files and fs-N/<platform>/ for N
+# in 1 and 2. fs-N/ needs only each platform's loader, its SHA256SUMS and
+# TOOLCHAIN, and the server binary. Fails unless both builds have the same
+# image index digest, list the same files with the same digests, every platform
 # carries the same loader, each loader matches its SHA256SUMS and is an x86-64
 # EFI image, and each server binary is built for its platform. With
 # EXPECT_LOADER=sha256:<hex>, the loader must also equal that digest.
@@ -16,6 +18,9 @@ second=$(cat "$out/image-2.digest" 2>/dev/null || true)
 [[ $first == sha256:* && ${#first} == 71 ]] || fail "build 1 recorded no image digest"
 [[ $second == sha256:* && ${#second} == 71 ]] || fail "build 2 recorded no image digest"
 [ "$first" = "$second" ] || fail "image digests differ: $first $second"
+[ -s "$out/fs-1.files" ] || fail "build 1 recorded no file digests"
+[ -s "$out/fs-2.files" ] || fail "build 2 recorded no file digests"
+diff "$out/fs-1.files" "$out/fs-2.files" >&2 || fail "the builds exported different files"
 
 loader=""
 checked=0

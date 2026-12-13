@@ -38,6 +38,7 @@ tree() {
         linux_arm64) elf "$dir/usr/local/bin/fleet-boot-https" '\267\000' ;;
       esac
     done
+    printf '%s  ./linux_amd64/boot/initrd\n' "$(printf '%064d' 5)" > "$out/fs-$n.files"
   done
 }
 case_n=0
@@ -57,6 +58,10 @@ expect fail image-digest-differs "echo sha256:$(printf '%064d' 8) > image-2.dige
 expect fail image-digest-missing 'rm image-1.digest'
 expect fail image-digest-empty ': > image-2.digest'
 expect fail no-platform-trees 'rm -rf fs-1 fs-2'
+expect fail boot-file-differs "printf '%s  ./linux_amd64/boot/initrd\\n' $(printf '%064d' 6) > fs-2.files"
+expect fail boot-file-extra "echo '$(printf '%064d' 6)  ./linux_arm64/boot/extra' >> fs-1.files"
+expect fail file-digests-missing 'rm fs-2.files'
+expect fail file-digests-empty ': > fs-1.files'
 expect fail arm64-tree-missing 'rm -rf fs-2/linux_arm64'
 expect fail loader-differs-across-platforms "printf x >> fs-1/linux_arm64/boot/ipxe.efi; $(resum 1 linux_arm64)"
 expect fail loader-differs-across-builds "printf x >> fs-2/linux_amd64/boot/ipxe.efi; printf x >> fs-2/linux_arm64/boot/ipxe.efi; $(resum 2 linux_amd64); $(resum 2 linux_arm64)"
