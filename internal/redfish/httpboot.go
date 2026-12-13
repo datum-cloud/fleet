@@ -396,17 +396,33 @@ type BootRootListing struct {
 func (l BootRootListing) Absent() bool { return l.Copies == 0 && l.Unidentified == 0 }
 
 func FindBootRoot(certificates []BootCertificate, root string) (BootRootListing, error) {
-	der, err := bootCertificateDER(root)
-	if err != nil {
-		return BootRootListing{}, err
+	return FindBootRoots(certificates, []string{root})
+}
+
+func FindBootRoots(certificates []BootCertificate, roots []string) (BootRootListing, error) {
+	if len(roots) == 0 {
+		return BootRootListing{}, errors.New("redfish: no boot root to find")
+	}
+	ders := make([][]byte, 0, len(roots))
+	for _, root := range roots {
+		der, err := bootCertificateDER(root)
+		if err != nil {
+			return BootRootListing{}, err
+		}
+		ders = append(ders, der)
 	}
 	var listing BootRootListing
 	for _, certificate := range certificates {
-		switch same, known := certificate.is(der); {
-		case !known:
-			listing.Unidentified++
-		case same:
+		matched, unknown := false, false
+		for _, der := range ders {
+			same, known := certificate.is(der)
+			matched, unknown = matched || same, unknown || !known
+		}
+		switch {
+		case matched:
 			listing.Copies++
+		case unknown:
+			listing.Unidentified++
 		}
 	}
 	return listing, nil

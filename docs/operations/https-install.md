@@ -317,6 +317,13 @@ cleared the boot override and the URI, firmware no longer needs it.
 - **Who enrolled it.** A successful install removes a root that matches the
   fingerprint even when a person enrolled it by hand. A failed install
   and a burn-in leave the root for the next install, which removes it.
+- **Roots of earlier builds.** Each publish line has its own root, so a
+  server installed by an earlier build can list a root this site's build
+  does not trust. Put those roots in `earlier-roots.pem` and name it with
+  `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE`, as
+  [Configuring a site](#configuring-a-site) shows. The worker never enrolls
+  one, and removes every copy of each it finds wherever it removes the boot
+  root. A root in neither file is never recognised.
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
   deletes every `Boot.Certificates` member it recognizes as the root, by body
@@ -338,9 +345,9 @@ cleared the boot override and the URI, firmware no longer needs it.
   loader was requested, the worker reads the list again, and says when the BMC
   dropped the root at that boot: create the install again.
 - **When the root stays.** Nothing removes a failed install's root when the
-  server is never installed again, or when the next install runs a build with
-  another root, which recognizes only its own. A burn-in that comes next leaves
-  it as well. Remove the root by hand in these cases.
+  server is never installed again, or when the next install runs a build
+  with another root that the site's earlier roots do not list. A burn-in that
+  comes next leaves it as well. Remove the root by hand in these cases.
 - **When removal fails.** A server that does not read off, a BMC that
   refuses the DELETE or still lists the root after 10 seconds, or a member the
   worker cannot identify, does not fail an install whose first boot was
@@ -877,14 +884,20 @@ offers no install. All of them are optional objects in the Deployment.
 | | `FLEET_HTTPS_BOOT_ROOT_FILE` | `/etc/fleet-https-boot/root.pem` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://203.0.113.10:443` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE` | `/var/run/fleet/https-boot/token` |
+| | `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE`, optional | `/etc/fleet-https-boot/earlier-roots.pem` |
 | ConfigMap `fleet-site-https-boot-root` | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
+| | `earlier-roots.pem`, optional | The boot roots of earlier builds, PEM certificates only and at most 16, mounted at `/etc/fleet-https-boot/earlier-roots.pem` |
 | Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
 | ConfigMap `fleet-site-delivery` | `methods` | `[{"method":"NetworkBoot"}]` |
 
-The four `FLEET_HTTPS_*` keys are all or none. A partial set stops the site at
-start and names the missing keys. None of them is a digest: a published site
-image carries the digests of the loader and the installer its own publish
-run built, and expects the endpoint to serve those. See
+The four required `FLEET_HTTPS_*` keys are all or none. With
+`FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE` set, a file that cannot be read makes
+the site refuse every install and burn-in, and one that holds anything but
+certificates stops the site at start. A partial set of the four stops the
+site at start and names the missing keys. None of them is a
+digest: a published site image carries the digests of the loader and the
+installer its own publish run built, and expects the endpoint to serve
+those. See
 [Following a build](#following-a-build).
 
 Two more keys are optional and belong in no published deployment:

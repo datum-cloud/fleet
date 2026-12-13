@@ -140,6 +140,7 @@ type diagBMC struct {
 	extraCertificates, certificatePageSize int
 	dropBodies, booted, unidentified       bool
 	olderCopies                            []string
+	earlierPEM                             string
 	dropAtBoot                             bool
 	stageRemovals, keepStaged              bool
 	staged                                 []string
@@ -415,6 +416,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.strayDeletes = append(d.strayDeletes, id)
 		}
 		w.WriteHeader(http.StatusNoContent)
+		return
+	case r.Method == http.MethodGet && d.earlierPEM != "" && strings.HasPrefix(p, path+"/Boot/Certificates/earlier-"):
+		json.NewEncoder(w).Encode(bodyless(p, d.earlierPEM))
 		return
 	case r.Method == http.MethodGet && strings.HasPrefix(p, path+"/Boot/Certificates/copy-"):
 		json.NewEncoder(w).Encode(bodyless(p, d.rootPEM))

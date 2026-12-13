@@ -56,9 +56,10 @@ type HTTPSInstall struct {
 	// RootPEM is the boot root. The worker enrolls it in Boot.Certificates
 	// when it is not there, and the installer and the installed OS trust
 	// only it.
-	RootPEM    string
-	RootSHA256 string
-	Endpoint   InstallEndpoint
+	RootPEM         string
+	RootSHA256      string
+	EarlierRootsPEM []string
+	Endpoint        InstallEndpoint
 	// Refuse, when set, is why this site runs no install and no burn-in:
 	// its settings contradict the build it runs, or neither names a
 	// digest. Every run is refused with it before a credential is read,
@@ -1136,12 +1137,24 @@ func (k HTTPSInstall) rootEnrolled(ctx context.Context, work *site.Work) (bool, 
 }
 
 func (k HTTPSInstall) rootListing(ctx context.Context, work *site.Work) (redfish.BootRootListing, error) {
+	return k.listing(ctx, work, []string{k.RootPEM})
+}
+
+func (k HTTPSInstall) fleetRoots() []string {
+	return append([]string{k.RootPEM}, k.EarlierRootsPEM...)
+}
+
+func (k HTTPSInstall) fleetRootListing(ctx context.Context, work *site.Work) (redfish.BootRootListing, error) {
+	return k.listing(ctx, work, k.fleetRoots())
+}
+
+func (k HTTPSInstall) listing(ctx context.Context, work *site.Work, roots []string) (redfish.BootRootListing, error) {
 	connection := conn(work)
 	certificates, err := connection.BMC.BootCertificates(ctx, connection.System)
 	if err != nil {
 		return redfish.BootRootListing{}, err
 	}
-	return redfish.FindBootRoot(certificates, k.RootPEM)
+	return redfish.FindBootRoots(certificates, roots)
 }
 
 const (
@@ -2670,7 +2683,7 @@ func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 	if _, begun, err := journalEntry(work, name); err != nil {
 		return err
 	} else if !begun {
-		if root, err := k.rootListing(limited, work); err == nil && root.Absent() {
+		if root, err := k.fleetRootListing(limited, work); err == nil && root.Absent() {
 			_ = work.Step(ctx, site.Step{Name: name + rootAbsent, Idempotent: true, Send: func(context.Context) error { return nil }})
 			return nil
 		}
@@ -2684,15 +2697,26 @@ func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 			if power, err := connection.Observe(ctx); err != nil || power.State != "Off" {
 				return errors.Join(errRemoveWhileOn, err)
 			}
-			removal, err := connection.BMC.RemoveBootCertificate(ctx, connection.System, k.RootPEM)
-			if errors.Is(err, redfish.ErrDeleteRefused) {
-				err = errors.Join(errRemoveRefused, err)
+			var err, waits error
+			staged := false
+			for index, root := range k.fleetRoots() {
+				removal, removeErr := connection.BMC.RemoveBootCertificate(ctx, connection.System, root)
+				if errors.Is(removeErr, redfish.ErrDeleteRefused) {
+					removeErr = errors.Join(errRemoveRefused, removeErr)
+				}
+				err, staged = errors.Join(err, removeErr), staged || removal.Staged > 0
+				if index == 0 && removal.Staged > 0 {
+					waits = work.Store().PutRecord(work.Device, work.Fence, rootRemovalRecord, rootRemovalWaiting, rootRemoval{RootSHA256: k.RootSHA256})
+				}
+				if ctx.Err() != nil {
+					break
+				}
 			}
-			if removal.Staged > 0 {
-				if root, readErr := k.rootListing(ctx, work); err == nil && readErr == nil && root.Absent() {
+			if staged {
+				if root, readErr := k.fleetRootListing(ctx, work); err == nil && readErr == nil && root.Absent() {
 					return nil
 				}
-				return errors.Join(errRemoveStaged, err, work.Store().PutRecord(work.Device, work.Fence, rootRemovalRecord, rootRemovalWaiting, rootRemoval{RootSHA256: k.RootSHA256}))
+				return errors.Join(errRemoveStaged, err, waits)
 			}
 			if err != nil {
 				return err
@@ -2708,7 +2732,7 @@ func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 
 func (k HTTPSInstall) awaitRootGone(ctx context.Context, work *site.Work) error {
 	for end := k.now().Add(k.enrollWait()); ; {
-		root, err := k.rootListing(ctx, work)
+		root, err := k.fleetRootListing(ctx, work)
 		ended := !k.now().Before(end)
 		switch {
 		case err == nil && root.Absent():

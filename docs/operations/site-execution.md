@@ -279,7 +279,8 @@ UUID come from the Device, and the BMC key from discovery, through the
 The HTTPS install adds three optional objects, which the Pod starts without:
 
 - the ConfigMap `fleet-site-https-boot`, the install's settings only;
-- the ConfigMap `fleet-site-https-boot-root`, the boot root;
+- the ConfigMap `fleet-site-https-boot-root`, the boot root and, optionally,
+  the roots of earlier builds;
 - the Secret `fleet-site-https-boot-token`.
 
 [HTTPS OS install](https-install.md#configuring-a-site) lists their keys.
