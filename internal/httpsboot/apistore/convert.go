@@ -203,7 +203,7 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 			status.Installer.Conflict = &bootv1.DiskConflict{Target: conflict.Target, Device: conflict.Device, Serial: conflict.Serial, UUID: conflict.UUID, Type: conflict.Type}
 		}
 		for _, disk := range window.Installer.Wiped {
-			status.Installer.Wiped = append(status.Installer.Wiped, bootv1.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
+			status.Installer.Wiped = append(status.Installer.Wiped, bootv1.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed), BootEntry: disk.BootEntry})
 		}
 	}
 	if report := window.Report; report != nil {
@@ -305,7 +305,7 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 			window.Installer.Conflict = httpsboot.DiskConflict{Target: conflict.Target, Device: conflict.Device, Serial: conflict.Serial, UUID: conflict.UUID, Type: conflict.Type}
 		}
 		for _, disk := range installer.Wiped {
-			window.Installer.Wiped = append(window.Installer.Wiped, httpsboot.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
+			window.Installer.Wiped = append(window.Installer.Wiped, httpsboot.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed), BootEntry: disk.BootEntry})
 		}
 	}
 	if report := status.Report; report != nil {

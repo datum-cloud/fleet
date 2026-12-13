@@ -69,9 +69,11 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		}
 		checked = append(checked, named)
 	}
+	bootDisk, bootEntry := in.bootDrive(ctx, checked)
+	limit := httpsboot.WipeSignatureLimit(len(checked))
 	found := make([][]string, len(checked))
 	for i, named := range checked {
-		if found[i], err = in.signatures(ctx, named); err != nil {
+		if found[i], err = in.signatures(ctx, named, limit); err != nil {
 			return nil, err
 		}
 	}
@@ -93,16 +95,25 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		if again != named {
 			return stopped(refuse(CodeWipeDiskChanged, fmt.Errorf("disk %s changed from %+v to %+v before its wipe", named.Serial, named, again)))
 		}
-		removed, err := in.erase(ctx, named)
+		removed, err := in.erase(ctx, named, limit)
 		if err != nil {
 			return stopped(err)
 		}
-		if remaining, err := in.signatures(ctx, named); err != nil {
+		if after, err := findDisk(in.Sys, named.Serial); err != nil {
+			return stopped(refuse(CodeWipeFailed, fmt.Errorf("disk %s could not be found again after its wipe: %w", named.Serial, err)))
+		} else if after != named {
+			return stopped(refuse(CodeWipeFailed, fmt.Errorf("disk %s changed from %+v to %+v during its wipe", named.Serial, named, after)))
+		}
+		if remaining, err := in.signatures(ctx, named, limit); err != nil {
 			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s could not be read back: %w", named.Serial, err)))
 		} else if len(remaining) > 0 {
 			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s still carries %s after its wipe", named.Serial, strings.Join(remaining, ", "))))
 		}
-		wiped = append(wiped, httpsboot.WipedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Device: named.Dev, Found: found[i], Removed: removed})
+		wipedDisk := httpsboot.WipedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Device: named.Dev, Found: found[i], Removed: removed}
+		if i == bootDisk {
+			wipedDisk.BootEntry = bootEntry
+		}
+		wiped = append(wiped, wipedDisk)
 		in.logf("wiped %s, serial %s: found %s, removed %s", named.Path(), named.Serial, strings.Join(found[i], " "), strings.Join(removed, " "))
 	}
 	in.Host.Sync()
@@ -154,20 +165,48 @@ func (in *Installer) wipeDisk(ctx context.Context, serial string, target disk) (
 	return named, nil
 }
 
-func (in *Installer) signatures(ctx context.Context, named disk) ([]string, error) {
-	devices, err := targetDevices(in.Sys, named)
+func (in *Installer) nodes(named disk) ([]string, error) {
+	dir := path.Join("sys/dev/block", named.Dev)
+	entries, err := fs.ReadDir(in.Sys, dir)
+	if err != nil {
+		return nil, fmt.Errorf("disk %s, device %s: %w", named.Serial, named.Dev, err)
+	}
+	numbers := []string{named.Dev}
+	for _, entry := range entries {
+		if _, err := fs.Stat(in.Sys, path.Join(dir, entry.Name(), "partition")); err != nil {
+			continue
+		}
+		number, err := readTrimmed(in.Sys, path.Join(dir, entry.Name(), "dev"))
+		if err != nil {
+			return nil, fmt.Errorf("the device number of partition %s of device %s: %w", entry.Name(), named.Dev, err)
+		}
+		numbers = append(numbers, number)
+	}
+	nodes := make([]string, 0, len(numbers))
+	for _, number := range numbers {
+		node, err := in.Host.BlockNode(number)
+		if err != nil {
+			return nil, fmt.Errorf("the node of device %s: %w", number, err)
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, nil
+}
+
+func (in *Installer) signatures(ctx context.Context, named disk, limit int) ([]string, error) {
+	nodes, err := in.nodes(named)
 	if err != nil {
 		return nil, refuse(CodeSignatureUnreadable, err)
 	}
 	var kinds []string
-	for _, name := range devices {
-		out, err := in.Run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", "/dev/"+name)
+	for _, node := range nodes {
+		out, err := in.Run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", node)
 		if err != nil {
 			return nil, refuse(CodeSignatureUnreadable, err)
 		}
 		kinds = append(kinds, strings.Fields(string(out))...)
 	}
-	out, err := in.Run.Run(ctx, "blkid", "-p", "-o", "export", named.Path())
+	out, err := in.Run.Run(ctx, "blkid", "-p", "-o", "export", nodes[0])
 	var exit *ExitError
 	switch {
 	case err == nil:
@@ -184,30 +223,31 @@ func (in *Installer) signatures(ctx context.Context, named disk) ([]string, erro
 		}
 	case errors.As(err, &exit) && exit.Code == 2 && len(strings.TrimSpace(string(out))) == 0:
 	default:
-		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", named.Path(), err))
+		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", nodes[0], err))
 	}
-	return bounded(kinds), nil
+	return bounded(kinds, limit), nil
 }
 
 var erased = regexp.MustCompile(`bytes were erased at offset [0-9a-fx]+ \(([^)]+)\)`)
 
-func (in *Installer) erase(ctx context.Context, named disk) ([]string, error) {
-	devices, err := targetDevices(in.Sys, named)
+func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string, error) {
+	nodes, err := in.nodes(named)
 	if err != nil {
 		return nil, refuse(CodeWipeFailed, err)
 	}
-	slices.Reverse(devices)
+	diskNode := nodes[0]
+	slices.Reverse(nodes)
 	var removed []string
-	for _, name := range devices {
-		out, err := in.Run.Run(ctx, "wipefs", "--all", "/dev/"+name)
+	for _, node := range nodes {
+		out, err := in.Run.Run(ctx, "wipefs", "--all", node)
 		if err != nil {
-			return nil, refuse(CodeWipeFailed, fmt.Errorf("wipefs %s: %w", name, err))
+			return nil, refuse(CodeWipeFailed, fmt.Errorf("wipefs %s: %w", node, err))
 		}
 		for _, match := range erased.FindAllStringSubmatch(string(out), -1) {
 			removed = append(removed, match[1])
 		}
 	}
-	device, err := in.openTarget(named)
+	device, err := in.openTargetAt(diskNode, named)
 	if err != nil {
 		return nil, refuse(CodeWipeFailed, err)
 	}
@@ -219,17 +259,56 @@ func (in *Installer) erase(ctx context.Context, named disk) ([]string, error) {
 		return nil, refuse(CodeWipeFailed, err)
 	}
 	if err := device.RereadPartitions(); err != nil {
-		return nil, refuse(CodeWipeFailed, fmt.Errorf("reread the partitions of %s: %w", named.Path(), err))
+		return nil, refuse(CodeWipeFailed, fmt.Errorf("reread the partitions of %s: %w", diskNode, err))
 	}
-	return bounded(removed), nil
+	return bounded(removed, limit), nil
+}
+
+var bootDisk = regexp.MustCompile(`HD\([0-9]+,GPT,([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})`)
+
+func (in *Installer) bootDrive(ctx context.Context, checked []disk) (int, string) {
+	state, err := in.readEFI(ctx)
+	if err != nil {
+		in.logf("the UEFI boot order could not be read, so no boot entry is recorded: %v", err)
+		return -1, ""
+	}
+	devices, err := probeOthers(ctx, in.Run)
+	if err != nil {
+		in.logf("the partitions could not be listed, so no boot entry is recorded: %v", err)
+		return -1, ""
+	}
+	partitions := map[string]string{}
+	for _, device := range devices {
+		if id := strings.ToLower(device.Values["PARTUUID"]); id != "" {
+			partitions[id] = device.Name
+		}
+	}
+	for _, number := range state.Order {
+		match := bootDisk.FindStringSubmatch(state.Entries[number])
+		if !state.Active[number] || match == nil {
+			continue
+		}
+		name, present := partitions[strings.ToLower(match[1])]
+		if !present {
+			continue
+		}
+		for index, named := range checked {
+			if ownedBy(named, name) {
+				in.logf("disk %s holds %s, which Boot%s, the first disk entry in the UEFI boot order, starts from", named.Serial, name, number)
+				return index, number
+			}
+		}
+		return -1, ""
+	}
+	return -1, ""
 }
 
 var signatureChar = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 
-func bounded(kinds []string) []string {
+func bounded(kinds []string, limit int) []string {
 	var out []string
 	for _, kind := range kinds {
-		if len(out) == httpsboot.MaxWipeSignatures {
+		if len(out) == limit {
 			break
 		}
 		kind = signatureChar.ReplaceAllString(kind, "_")

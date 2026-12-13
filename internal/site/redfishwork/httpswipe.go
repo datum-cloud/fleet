@@ -403,7 +403,7 @@ func (k HTTPSWipe) failed(work *site.Work, plan wipePlan, status httpsboot.Windo
 	}
 	for _, disk := range installer.Wiped {
 		evidence.Disks = append(evidence.Disks, ops.WipedDiskEvidence{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device,
-			Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
+			Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed), BootEntry: disk.BootEntry})
 	}
 	return &site.FailedWith{Err: cause, Evidence: evidence}
 }
@@ -513,7 +513,7 @@ func (k HTTPSWipe) evidence(work *site.Work, plan wipePlan, written wipeWritten,
 	evidence.StartedAt, evidence.CompletedAt = &startedAt, &completedAt
 	for _, disk := range written.Disks {
 		evidence.Disks = append(evidence.Disks, ops.WipedDiskEvidence{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device,
-			Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
+			Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed), BootEntry: disk.BootEntry})
 	}
 	if !closeFailedAt.IsZero() {
 		return site.Noted{Evidence: evidence, Message: "the disks are wiped, but the boot endpoint could not be shown to have closed the wipe window. " +

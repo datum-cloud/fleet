@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -45,6 +47,44 @@ func (LinuxHost) OpenTarget(path string) (Target, error) {
 		return nil, err
 	}
 	return &blockTarget{file: file}, nil
+}
+
+func (LinuxHost) BlockNode(dev string) (string, error) { return blockNode("/dev/block", dev) }
+
+func blockNode(root, dev string) (string, error) {
+	majorText, minorText, ok := strings.Cut(dev, ":")
+	major, majorErr := strconv.ParseUint(majorText, 10, 32)
+	minor, minorErr := strconv.ParseUint(minorText, 10, 32)
+	if !ok || majorErr != nil || minorErr != nil {
+		return "", fmt.Errorf("device number %q is not major:minor", dev)
+	}
+	number := unix.Mkdev(uint32(major), uint32(minor))
+	node := filepath.Join(root, dev)
+	check := func() error {
+		var stat unix.Stat_t
+		if err := unix.Stat(node, &stat); err != nil {
+			return err
+		}
+		if stat.Mode&unix.S_IFMT != unix.S_IFBLK || uint64(stat.Rdev) != number {
+			return fmt.Errorf("%s is not block device %s", node, dev)
+		}
+		return nil
+	}
+	if err := check(); err == nil {
+		return node, nil
+	} else if !errors.Is(err, unix.ENOENT) {
+		return "", err
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	if err := unix.Mknod(node, unix.S_IFBLK|0o600, int(number)); err != nil && !errors.Is(err, unix.EEXIST) {
+		return "", fmt.Errorf("create %s: %w", node, err)
+	}
+	if err := check(); err != nil {
+		return "", err
+	}
+	return node, nil
 }
 
 func (LinuxHost) Sync() { unix.Sync() }
