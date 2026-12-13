@@ -77,6 +77,8 @@ step above that ran: up to 11 here, plus the firmware steps. The evidence
 lists every step above except `install-record` and `install-remove-root`,
 plus one more naming the `BootNext` and `BootOrder` the restore left, as
 `Boot####` names or a digest. That is at most 10, the most custody takes.
+The evidence names `install-restore` with the boot root's outcome, as the
+[evidence of the removal](#removing-the-boot-root) describes.
 
 ### Preparing the firmware
 
@@ -379,11 +381,17 @@ cleared the boot override and the URI, firmware no longer needs it.
   Whether an AMI BMC wants anything else to delete an entry it created with
   an owner GUID is unproven.
 - **Evidence.** A removal adds no evidence step, because custody takes at
-  most 10 and an install that prepared the server already records 10. When
-  the root was not shown removed, the evidence names the restore step
-  `install-restore boot-root-kept` in place of `install-restore`, so the
-  operation's own record shows the server still trusts the boot endpoint.
-  The site journal keeps `install-remove-root`.
+  most 10 and an install that prepared the server already records 10.
+  Instead, the restore step names what became of the root:
+
+  | Restore step | Meaning |
+  |---|---|
+  | `install-restore boot-root-removed` | The worker removed the root and read the list without it, before the disk boot or after it |
+  | `install-restore boot-root-absent` | The list showed no root and no member the worker cannot identify, so nothing was sent |
+  | `install-restore boot-root-kept` | Anything else, a journal the worker could not read included. The `Succeeded` message says the root could not be shown removed |
+
+  So the operation's own record shows whether the server still trusts the
+  boot endpoint. The site journal keeps `install-remove-root`.
 
 **Partly observed on real hardware.** A Supermicro AS-1126HS-TN listed two
 copies of one certificate. It accepted one DELETE with the server off, as
@@ -2172,7 +2180,8 @@ cover:
   at the removal, which is sent no DELETE; and a BMC that refuses the
   DELETE, bare or with an AMI-style Base registry body at 400, 405 or 500,
   which succeeds with a message and `install-restore boot-root-kept` in the
-  evidence;
+  evidence; and each outcome of the removal, named in the restore step, with
+  an unreadable journal counted as kept;
 - a BMC that refuses the root or offers no way to power off, a power-off
   that never shows, an enrollment the read-back never shows or shows late,
   an enrollment that was not sent, a restart after the enrollment was
