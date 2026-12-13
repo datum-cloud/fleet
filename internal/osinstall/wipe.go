@@ -57,7 +57,7 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 	if err := httpsboot.WipeDisks(config.InstallTarget, config.Disks); err != nil {
 		return nil, refuse(CodeWipeInstallTarget, err)
 	}
-	target, err := selectTarget(in.Sys, config.InstallTarget)
+	target, err := findDisk(in.Sys, config.InstallTarget)
 	if err != nil {
 		return nil, refuse(CodeWipeInstallTarget, fmt.Errorf("the install target: %w", err))
 	}
@@ -110,13 +110,18 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 }
 
 func (in *Installer) wipeDisk(ctx context.Context, serial string, target disk) (disk, error) {
-	named, err := selectTarget(in.Sys, serial)
-	if err != nil {
-		var refusal *Refusal
-		if errors.As(err, &refusal) && refusal.Code == CodeDiskAbsent {
-			return disk{}, refuse(CodeWipeDiskAbsent, err)
-		}
+	named, err := findDisk(in.Sys, serial)
+	switch code := RefusalCode(err); {
+	case err == nil:
+	case code == CodeDiskAbsent:
+		return disk{}, refuse(CodeWipeDiskAbsent, err)
+	case code == CodeDiskAmbiguous:
 		return disk{}, refuse(CodeWipeDiskAmbiguous, err)
+	default:
+		return disk{}, refuse(CodeWipeDiskUnreadable, err)
+	}
+	if named.ReadOnly {
+		return disk{}, refuse(CodeWipeDiskReadOnly, fmt.Errorf("disk %s is read-only", serial))
 	}
 	if named.Name == target.Name || named.Dev == target.Dev {
 		return disk{}, refuse(CodeWipeInstallTarget, fmt.Errorf("disk %s is the install target", serial))

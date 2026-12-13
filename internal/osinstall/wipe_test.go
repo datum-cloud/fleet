@@ -118,6 +118,15 @@ func TestWipeRefusesWithoutWiping(t *testing.T) {
 		"refused an exclusive open": {func(f *fixture) {
 			f.host.targets["/dev/nvme1n1"].dev = "259:busy"
 		}, []string{otherSerial}, CodeWipeDiskChanged},
+		"another server's system UUID": {func(f *fixture) {
+			f.sys["sys/class/dmi/id/product_uuid"] = &fstest.MapFile{Data: []byte("11111111-2222-4333-8444-555555555555\n")}
+		}, []string{otherSerial}, CodeWrongServer},
+		"another boot root": {func(f *fixture) {
+			f.config.TrustPEM = string(f.mirror.rootPEM)
+		}, []string{otherSerial}, CodeTrustMismatch},
+		"a read-only disk": {func(f *fixture) {
+			f.sys["sys/block/nvme1n1/ro"] = &fstest.MapFile{Data: []byte("1\n")}
+		}, []string{otherSerial}, CodeWipeDiskReadOnly},
 		"removable media": {func(f *fixture) {
 			f.sys["sys/block/nvme1n1/removable"] = &fstest.MapFile{Data: []byte("1\n")}
 		}, []string{otherSerial}, CodeWipeBootMedia},
@@ -229,5 +238,21 @@ func TestAWipeThatFailsBeforeAnyDiskKeepsItsCode(t *testing.T) {
 	f.wipeConfig(otherSerial)
 	if err := f.run(); RefusalCode(err) != CodeWipeFailed || len(f.statuses) != 2 || len(f.statuses[1].Wiped) != 0 {
 		t.Fatalf("%v, statuses %+v", err, f.statuses)
+	}
+}
+
+func TestAWipeClearsADiskWith4096ByteBlocks(t *testing.T) {
+	f := newFixture(t)
+	f.mirroredOldOS()
+	f.sys["sys/block/nvme1n1/queue/logical_block_size"] = &fstest.MapFile{Data: []byte("4096\n")}
+	f.wipeConfig(otherSerial)
+	if err := f.run(); err != nil {
+		t.Fatalf("wipe: %v\n%s", err, f.log.String())
+	}
+	if len(f.statuses) != 2 || f.statuses[1].State != httpsboot.InstallerWritten || len(f.statuses[1].Wiped) != 1 || f.statuses[1].Wiped[0].Serial != otherSerial {
+		t.Fatalf("statuses %+v", f.statuses)
+	}
+	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/nvme1n1p2", "/dev/nvme1n1"}) {
+		t.Fatalf("erased %v", erased)
 	}
 }

@@ -1752,7 +1752,8 @@ The installer, on the wipe config:
 - checks the boot root and the system UUID, and requires the install target
   on the server;
 - picks each disk by NVMe serial only, so boot media that is not NVMe is
-  never chosen, and refuses removable media, the install target under any
+  never chosen, takes any logical block size, and refuses a read-only
+  disk (`wipe-disk-read-only`), removable media, the install target under any
   serial, a disk mounted or used as swap, a disk with a stacked device or a
   holder, one open in any process, and one the kernel will not open
   exclusively;
