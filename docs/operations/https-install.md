@@ -2042,16 +2042,19 @@ publishes no boot image, no site image and no bundle; see
 ## Following a build
 
 Nothing is filled in by hand when Fleet is built. One publish run builds
-the boot image, reads the digests of what that image serves, builds the
-site image with them, and publishes one bundle that names both images:
+the boot files alone and builds the site image with their digests, while
+it builds the boot image. It then checks that the boot image serves exactly
+those digests, and publishes one bundle that names both images:
 
 | Step of the publish run | Result |
 | --- | --- |
 | `hack/boot-https/publish-inputs` | Picks the boot root and boot address of the publish line, `main` or release tags, and fails the run when either is missing |
+| `hack/boot-https/built-digests` | Builds only the loader, installer and burn-in stages for `linux/amd64`, pushes nothing, and prints their three digests |
+| Build and push the site image | Starts from those three digests, alongside the boot image. They are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
 | Build and push the boot image | The loader, the installer and the burn-in image, each with its `SHA256SUMS` |
 | `hack/boot-https/published-digests` | Resolves the pushed tag to the image's digest once, reads every platform by that digest, checks each file against its `SHA256SUMS`, and prints the three digests. Platforms that differ fail the run |
+| `hack/boot-https/expect-digests` | Fails the run unless the boot image serves exactly the digests the site image was built with. On a mismatch no build record is made and no bundle is published |
 | Record the boot image | A build provenance attestation for that digest, signed for the publish workflow. The next publish of the line carries earlier boot files from this image only after verifying it; see [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image) |
-| Build and push the site image | The three digests are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
 | Publish the bundle | `boot-https` names the boot image by tag and the digest the three were read from; `site/hardware` names the site image by its tag |
 
 The site's digests are fixed when its image is built. A site never asks the

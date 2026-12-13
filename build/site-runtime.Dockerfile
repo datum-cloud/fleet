@@ -2,7 +2,9 @@ FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06
 ARG TARGETOS TARGETARCH
 # The digests of the loader, and of the installer's and the burn-in image's
 # SHA256SUMS, in the boot image the same publish run built. The publish
-# workflow reads them from that image with hack/boot-https/published-digests.
+# workflow reads them from a build of those boot stages alone with
+# hack/boot-https/built-digests, and publishes no bundle unless the boot image
+# serves exactly these.
 # The site expects the endpoint to serve exactly these. A build without them,
 # as a local one is, takes them from the site's settings instead.
 ARG HTTPS_BOOT_LOADER_DIGEST=""
