@@ -35,6 +35,3 @@ spec:
     - fleet.datumapis.com/devicediskwipes.get
     - fleet.datumapis.com/devicediskwipes.list
     - fleet.datumapis.com/devicediskwipes.watch
-    - fleet.datumapis.com/devicediskwipeapprovals.get
-    - fleet.datumapis.com/devicediskwipeapprovals.list
-    - fleet.datumapis.com/devicediskwipeapprovals.watch

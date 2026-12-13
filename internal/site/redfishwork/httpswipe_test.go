@@ -33,7 +33,7 @@ func wipeSpec() ops.DeviceDiskWipeSpec {
 	return ops.DeviceDiskWipeSpec{
 		OperationEnvelope: ops.OperationEnvelope{Creator: ops.Creator{Username: "alice@example.com", UID: "alice"}, DeviceRef: ops.DeviceReference{Name: "server-example-001"},
 			Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "clear an old mirror"}}},
-		Approval: "wipe-approval", ExpectedSystemUUID: uuid, InstallTarget: wipeTarget, Disks: []string{wipeDisk},
+		ExpectedSystemUUID: uuid, InstallTarget: wipeTarget, Disks: []string{wipeDisk},
 	}
 }
 
@@ -77,9 +77,7 @@ func newWipeTest(t *testing.T) *wipeTest {
 func (r *wipeTest) reassign(spec ops.DeviceDiskWipeSpec, extra func(map[string]string)) {
 	r.spec = spec
 	r.work = assignment(r.bmc.lab, "DeviceDiskWipe", "wipe", 1, spec)
-	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeRequester: "alice@example.com", custody.SnapshotWipeRequesterUID: "alice",
-		custody.SnapshotWipeApproval: "wipe-approval", custody.SnapshotWipeApprover: "bob@example.com", custody.SnapshotWipeApproverUID: "bob",
-		custody.SnapshotWipeApprovedAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)}
+	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeRequester: "alice@example.com", custody.SnapshotWipeRequesterUID: "alice"}
 	if extra != nil {
 		extra(r.work.Snapshot.Extra)
 	}
@@ -124,7 +122,7 @@ func (r *wipeTest) operation() *ops.DeviceDiskWipe {
 	return &ops.DeviceDiskWipe{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot, AdmittedAt: &admitted}}
 }
 
-func TestAWipeBootsTheInstallerAndRecordsWhoApprovedWhatWasRemoved(t *testing.T) {
+func TestAWipeBootsTheInstallerAndRecordsWhoOrderedWhatWasRemoved(t *testing.T) {
 	r := newWipeTest(t)
 	result, evidence := r.run(t)
 	if result.Phase != ops.PhaseSucceeded {
@@ -135,7 +133,7 @@ func TestAWipeBootsTheInstallerAndRecordsWhoApprovedWhatWasRemoved(t *testing.T)
 		request.InstallerDigest != installInstaller || request.Config != (httpsboot.InstallConfig{}) || request.RequireDiskBoot {
 		t.Fatalf("window request %+v", request)
 	}
-	if evidence.Requester.Username != "alice@example.com" || evidence.Approver.Username != "bob@example.com" || evidence.Approval != "wipe-approval" || evidence.ApprovedAt.IsZero() {
+	if evidence.Requester.Username != "alice@example.com" || evidence.Requester.UID != "alice" {
 		t.Fatalf("evidence people %+v", evidence)
 	}
 	if len(evidence.Disks) != 1 || evidence.Disks[0].Serial != wipeDisk || evidence.Disks[0].Device != "259:4" || strings.Join(evidence.Disks[0].Found, " ") != "gpt PMBR btrfs" ||
@@ -180,15 +178,11 @@ func TestAWipeRefusesAReportOfOtherDisks(t *testing.T) {
 	}
 }
 
-func TestAWipeWithoutASecondPersonsApprovalSendsNothing(t *testing.T) {
+func TestAWipeWhoseSnapshotDisagreesSendsNothing(t *testing.T) {
 	for name, change := range map[string]func(map[string]string){
-		"no approval":         func(extra map[string]string) { delete(extra, custody.SnapshotWipeApproval) },
-		"another approval":    func(extra map[string]string) { extra[custody.SnapshotWipeApproval] = "other" },
-		"no approver":         func(extra map[string]string) { delete(extra, custody.SnapshotWipeApprover) },
-		"the requester":       func(extra map[string]string) { extra[custody.SnapshotWipeApprover] = "alice@example.com" },
-		"the requester's UID": func(extra map[string]string) { extra[custody.SnapshotWipeApproverUID] = "alice" },
-		"another requester":   func(extra map[string]string) { extra[custody.SnapshotWipeRequester] = "carol@example.com" },
-		"no approval time":    func(extra map[string]string) { delete(extra, custody.SnapshotWipeApprovedAt) },
+		"another requester":     func(extra map[string]string) { extra[custody.SnapshotWipeRequester] = "carol@example.com" },
+		"another requester UID": func(extra map[string]string) { extra[custody.SnapshotWipeRequesterUID] = "carol" },
+		"no requester":          func(extra map[string]string) { delete(extra, custody.SnapshotWipeRequester) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newWipeTest(t)
@@ -232,7 +226,7 @@ func TestAWipeThatStopsAfterADiskRecordsTheWipedDisk(t *testing.T) {
 		t.Fatalf("evidence %s: %v", result.Evidence, err)
 	}
 	if len(evidence.Disks) != 1 || evidence.Disks[0].Serial != wipeDisk || strings.Join(evidence.Disks[0].Removed, " ") != "btrfs gpt PMBR" ||
-		evidence.Approver.Username != "bob@example.com" || evidence.Requester.Username != "alice@example.com" || evidence.StartedAt == nil {
+		evidence.Requester.Username != "alice@example.com" || evidence.StartedAt == nil {
 		t.Fatalf("evidence %+v", evidence)
 	}
 	if _, err := custody.DeviceDiskWipeKind().Evidence(r.operation(), result.Evidence); err != nil {

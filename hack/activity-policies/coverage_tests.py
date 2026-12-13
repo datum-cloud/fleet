@@ -24,7 +24,7 @@ PLURAL = {
     "DevicePowerOperation": "devicepoweroperations", "DeviceWipe": "devicewipes", "DeviceInstallation": "deviceinstallations",
     "DeviceCommissioning": "devicecommissionings", "DeviceCommissioningPlan": "devicecommissioningplans",
     "DeviceCommissioningPlanApproval": "devicecommissioningplanapprovals", "DeviceCustody": "devicecustodies",
-    "DeviceDiskWipe": "devicediskwipes", "DeviceDiskWipeApproval": "devicediskwipeapprovals",
+    "DeviceDiskWipe": "devicediskwipes",
     "CleaningPolicy": "cleaningpolicies", "MachineOffering": "machineofferings",
     "MachineOfferingAssignment": "machineofferingassignments", "MachineProfile": "machineprofiles",
     "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations",
@@ -32,7 +32,7 @@ PLURAL = {
 FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider.metal.datumapis.com"
 for k in ["Device", "DeviceClaim", "Site", "Facility", "Rack", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType", "Cable",
           "DevicePowerOperation", "DeviceWipe", "DeviceInstallation", "DeviceCommissioning", "DeviceCommissioningPlan",
-          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe", "DeviceDiskWipeApproval"]:
+          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe"]:
     GROUP_OF[k] = FLEET
 for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation"]:
     GROUP_OF[k] = METAL
@@ -450,16 +450,6 @@ t("DeviceCommissioningPlanApproval withdrawn", "DeviceCommissioningPlanApproval"
   "delete", "alice@example.com withdrew qualification plan approval burnin-v3-approval")
 t("DeviceCommissioningPlanApproval is immutable", "DeviceCommissioningPlanApproval", audit("DeviceCommissioningPlanApproval", "patch", "burnin-v3-approval"),
   no_match=True)
-t("DeviceDiskWipeApproval created", "DeviceDiskWipeApproval", audit("DeviceDiskWipeApproval", "create", "wipe-approval",
-  user="bob@example.com", resp=obj("DeviceDiskWipeApproval", "wipe-approval", {"requester": {"username": "alice@example.com"}, "deviceRef": {"name": dev}})),
-  "approve", f"bob@example.com approved the disk wipe alice@example.com requested on server {dev}")
-t("DeviceDiskWipeApproval created, metadata level", "DeviceDiskWipeApproval",
-  audit("DeviceDiskWipeApproval", "create", "wipe-approval", user="bob@example.com"),
-  "create", "bob@example.com added disk wipe approval wipe-approval")
-t("DeviceDiskWipeApproval withdrawn", "DeviceDiskWipeApproval", audit("DeviceDiskWipeApproval", "delete", "wipe-approval"),
-  "delete", "alice@example.com withdrew disk wipe approval wipe-approval")
-t("DeviceDiskWipeApproval is immutable", "DeviceDiskWipeApproval", audit("DeviceDiskWipeApproval", "patch", "wipe-approval"),
-  no_match=True)
 t("DeviceCustody created", "DeviceCustody", audit("DeviceCustody", "create", dev, user=COORDINATOR,
   resp=obj("DeviceCustody", dev, {"deviceRef": {"name": dev}})), "create", f"Fleet created the custody record of server {dev}")
 t("DeviceCustody rewritten by the coordinator is not described", "DeviceCustody", audit("DeviceCustody", "update", dev, user=COORDINATOR), no_match=True)
@@ -538,7 +528,6 @@ negatives("Installation", "web-1-install-1")
 # ---- creates with generateName -------------------------------------------
 for kind, word in [("MachineCapacity", "sale settings"), ("MachineAllocation", "allocation"),
                    ("DeviceCommissioningPlan", "qualification plan"), ("DeviceCommissioningPlanApproval", "qualification plan approval"),
-                   ("DeviceDiskWipeApproval", "disk wipe approval"),
                    ("DeviceCustody", "custody record"), ("CleaningPolicy", "cleaning policy"), ("MachineOffering", "offering"),
                    ("MachineOfferingAssignment", "access grant"), ("MachineProfile", "hardware profile"),
                    ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install")]:

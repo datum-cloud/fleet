@@ -11,30 +11,21 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/httpsboot"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
 	DiskWipeDeadline     = 30 * time.Minute
-	DiskWipeApprovalLife = time.Hour
 	diskWipeEvidenceSize = 16 << 10
 )
 
 const (
-	ReasonDiskWipeInputs           = "DiskWipeInputs"
-	ReasonDiskWipeNotApproved      = "DiskWipeNotApproved"
-	ReasonDiskWipeSelfApproved     = "DiskWipeSelfApproved"
-	ReasonDiskWipeApprovalMismatch = "DiskWipeApprovalMismatch"
-	ReasonDiskWipeApprovalExpired  = "DiskWipeApprovalExpired"
-	ReasonDiskWipeApprovalUsed     = "DiskWipeApprovalUsed"
+	ReasonDiskWipeInputs         = "DiskWipeInputs"
+	ReasonDiskWipeTargetMismatch = "DiskWipeTargetMismatch"
+	ReasonDiskWipeDiskUnknown    = "DiskWipeDiskUnknown"
 )
 
 const (
-	SnapshotWipeApproval     = "wipeApproval"
-	SnapshotWipeApprover     = "wipeApprover"
-	SnapshotWipeApproverUID  = "wipeApproverUID"
-	SnapshotWipeApprovedAt   = "wipeApprovedAt"
 	SnapshotWipeRequester    = "wipeRequester"
 	SnapshotWipeRequesterUID = "wipeRequesterUID"
 )
@@ -75,11 +66,8 @@ func DeviceDiskWipeKind() Kind {
 		Check:         checkDiskWipe,
 		Reasons: []Reason{
 			{Name: ReasonDiskWipeInputs, RaisedBy: RaisedByBoth},
-			{Name: ReasonDiskWipeNotApproved, RaisedBy: RaisedByCoordinator},
-			{Name: ReasonDiskWipeSelfApproved, RaisedBy: RaisedByCoordinator},
-			{Name: ReasonDiskWipeApprovalMismatch, RaisedBy: RaisedByCoordinator},
-			{Name: ReasonDiskWipeApprovalExpired, RaisedBy: RaisedByCoordinator},
-			{Name: ReasonDiskWipeApprovalUsed, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonDiskWipeTargetMismatch, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonDiskWipeDiskUnknown, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonSystemUUIDNotRecorded, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonSystemUUIDMismatch, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator},
@@ -97,18 +85,6 @@ func DeviceDiskWipeKind() Kind {
 func DiskWipeRules() []Rule {
 	return []Rule{
 		{Kind: "DeviceDiskWipe", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone}},
-	}
-}
-
-func SamePerson(a, b ops.Creator) bool {
-	return strings.EqualFold(a.Username, b.Username) || (a.UID != "" && a.UID == b.UID)
-}
-
-func NewDiskWipeApproval(wipe *ops.DeviceDiskWipe, name string, approver ops.Creator) *ops.DeviceDiskWipeApproval {
-	return &ops.DeviceDiskWipeApproval{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: wipe.Namespace},
-		Spec: ops.DeviceDiskWipeApprovalSpec{Creator: approver, Requester: wipe.Spec.Creator, DeviceRef: wipe.Spec.DeviceRef,
-			ExpectedSystemUUID: wipe.Spec.ExpectedSystemUUID, InstallTarget: wipe.Spec.InstallTarget, Disks: slices.Clone(wipe.Spec.Disks)},
 	}
 }
 
@@ -131,36 +107,79 @@ func checkDiskWipe(ctx context.Context, admission *Admission) *Refusal {
 	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
 		return refusal
 	}
-	approval := &ops.DeviceDiskWipeApproval{}
-	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: spec.Approval}, approval); err != nil {
-		return refuse(ReasonDiskWipeNotApproved, "approval %s could not be read", spec.Approval)
+	system := discoveredSystem(admission.Device)
+	if system == nil || system.Storage == nil {
+		return refuse(ReasonDiskWipeDiskUnknown, "the Device's hardware record lists no drives for the recorded system, so no disk can be checked")
 	}
-	approver := approval.Spec.Creator
+	if why := recordedDrive(system.Storage, spec.InstallTarget); why != "" {
+		return refuse(ReasonDiskWipeTargetMismatch, "install target %s: %s", spec.InstallTarget, why)
+	}
+	last, found, err := lastInstallTarget(ctx, admission.Reader, admission.Device)
 	switch {
-	case approver.Username == "":
-		return refuse(ReasonDiskWipeNotApproved, "approval %s names no approver", spec.Approval)
-	case SamePerson(approver, spec.Creator) || SamePerson(approver, approval.Spec.Requester):
-		return refuse(ReasonDiskWipeSelfApproved, "%s requested this wipe and cannot approve it; another Fleet admin must", spec.Creator.Username)
-	case approval.Spec.Requester != spec.Creator:
-		return refuse(ReasonDiskWipeApprovalMismatch, "approval %s approves a wipe that %s requested", spec.Approval, approval.Spec.Requester.Username)
-	case approval.Spec.DeviceRef != spec.DeviceRef || !strings.EqualFold(approval.Spec.ExpectedSystemUUID, spec.ExpectedSystemUUID):
-		return refuse(ReasonDiskWipeApprovalMismatch, "approval %s approves a wipe of another server", spec.Approval)
-	case approval.Spec.InstallTarget != spec.InstallTarget || !slices.Equal(approval.Spec.Disks, spec.Disks):
-		return refuse(ReasonDiskWipeApprovalMismatch, "approval %s approves another install target or other disks", spec.Approval)
-	case approval.CreationTimestamp.IsZero() || admission.Now.Sub(approval.CreationTimestamp.Time) > DiskWipeApprovalLife:
-		return refuse(ReasonDiskWipeApprovalExpired, "approval %s is older than %s; approve the wipe again", spec.Approval, DiskWipeApprovalLife)
+	case err != nil:
+		refusal := refuse(ReasonDiskWipeTargetMismatch, "waiting: the Device's installations could not be read: %v", err)
+		refusal.Retry = true
+		return refusal
+	case found && last != spec.InstallTarget:
+		return refuse(ReasonDiskWipeTargetMismatch, "install target %s is not %s, the target of the Device's last install", spec.InstallTarget, last)
 	}
-	wipes := &ops.DeviceDiskWipeList{}
-	if err := admission.Reader.List(ctx, wipes, client.InNamespace(wipe.Namespace)); err != nil {
-		return refuse(ReasonDiskWipeNotApproved, "the wipes that name approval %s could not be read", spec.Approval)
-	}
-	for _, other := range wipes.Items {
-		if other.UID != wipe.UID && other.Spec.Approval == spec.Approval && (other.Status.Admission != nil || other.Status.AdmittedAt != nil) {
-			return refuse(ReasonDiskWipeApprovalUsed, "approval %s was used by wipe %s; approve this wipe again", spec.Approval, other.Name)
+	for _, serial := range spec.Disks {
+		if why := recordedDrive(system.Storage, serial); why != "" {
+			return refuse(ReasonDiskWipeDiskUnknown, "disk %s: %s", serial, why)
 		}
 	}
-	admission.DiskWipeApproval = approval
 	return nil
+}
+
+func recordedDrive(storage *inventory.ObservedStorage, serial string) string {
+	var matched []inventory.ObservedDrive
+	for _, drive := range storage.Drives {
+		if strings.TrimSpace(drive.SerialNumber) == serial {
+			matched = append(matched, drive)
+		}
+	}
+	switch {
+	case len(matched) == 0:
+		return "the Device's hardware record lists no drive with this serial"
+	case len(matched) > 1:
+		return fmt.Sprintf("the Device's hardware record lists %d drives with this serial", len(matched))
+	case matched[0].InVolume:
+		return "the drive backs a RAID volume, so the host does not address it"
+	}
+	return ""
+}
+
+func lastInstallTarget(ctx context.Context, reader client.Reader, device *inventory.Device) (string, bool, error) {
+	if reader == nil {
+		return "", false, errors.New("no reader")
+	}
+	installations := &ops.DeviceInstallationList{}
+	if err := reader.List(ctx, installations, client.InNamespace(device.Namespace)); err != nil {
+		return "", false, err
+	}
+	var latest *ops.DeviceInstallation
+	serial := ""
+	for index := range installations.Items {
+		installation := &installations.Items[index]
+		if installation.Spec.DeviceRef.Name != device.Name || installation.Labels[ops.LabelDeviceUID] != string(device.UID) || installation.Status.Phase != ops.PhaseSucceeded {
+			continue
+		}
+		target, err := ServiceInstallSerial(installation.Spec)
+		if err != nil {
+			continue
+		}
+		if latest == nil || finishedAt(installation).After(finishedAt(latest)) {
+			latest, serial = installation, target
+		}
+	}
+	return serial, latest != nil, nil
+}
+
+func finishedAt(installation *ops.DeviceInstallation) time.Time {
+	if at := installation.Status.FinishedAt; at != nil {
+		return at.Time
+	}
+	return installation.CreationTimestamp.Time
 }
 
 func diskWipeSnapshot(admission *Admission) map[string]string {
@@ -170,11 +189,6 @@ func diskWipeSnapshot(admission *Admission) map[string]string {
 	}
 	wipe := admission.Operation.(*ops.DeviceDiskWipe)
 	extra[SnapshotWipeRequester], extra[SnapshotWipeRequesterUID] = wipe.Spec.Creator.Username, wipe.Spec.Creator.UID
-	if approval := admission.DiskWipeApproval; approval != nil {
-		extra[SnapshotWipeApproval] = approval.Name
-		extra[SnapshotWipeApprover], extra[SnapshotWipeApproverUID] = approval.Spec.Creator.Username, approval.Spec.Creator.UID
-		extra[SnapshotWipeApprovedAt] = approval.CreationTimestamp.UTC().Format(time.RFC3339)
-	}
 	for key, value := range extra {
 		if value == "" {
 			delete(extra, key)
@@ -188,12 +202,6 @@ func validateDiskWipeEvidence(operation ops.Operation, evidence *ops.DiskWipeEvi
 	switch {
 	case evidence.Requester != spec.Creator:
 		return errors.New("a disk wipe's evidence names its requester")
-	case evidence.Approval != spec.Approval:
-		return errors.New("a disk wipe's evidence names its approval")
-	case evidence.Approver.Username == "" || SamePerson(evidence.Approver, evidence.Requester):
-		return errors.New("a disk wipe's evidence names an approver other than its requester")
-	case evidence.ApprovedAt.IsZero():
-		return errors.New("a disk wipe's evidence records when it was approved")
 	case len(evidence.Disks) > len(spec.Disks):
 		return errors.New("a disk wipe's evidence lists more disks than the wipe names")
 	}
@@ -245,8 +253,6 @@ func proveDiskWipe(operation ops.Operation, evidence *ops.DiskWipeEvidence) erro
 		return errors.New("a disk wipe's success records when it started and completed")
 	case evidence.PowerAfter != "Off":
 		return errors.New("a disk wipe's success leaves the server off")
-	case evidence.ApprovedAt.After(evidence.StartedAt.Time):
-		return errors.New("a disk wipe's success was approved before it started")
 	}
 	return nil
 }

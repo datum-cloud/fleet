@@ -41,11 +41,8 @@ var wipeFlow = bootFlow{record: stepWipeRecord, window: custody.DiskWipeWindow, 
 	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe"}
 
 type wipePlan struct {
-	spec       ops.DeviceDiskWipeSpec
-	boot       installPlan
-	approver   ops.Creator
-	approval   string
-	approvedAt time.Time
+	spec ops.DeviceDiskWipeSpec
+	boot installPlan
 }
 
 type wipeWritten struct {
@@ -107,15 +104,8 @@ func (k HTTPSWipe) plan(assignment site.Assignment) (wipePlan, *custody.Refusal)
 	}
 	extra := assignment.Snapshot.Extra
 	requester := ops.Creator{Username: extra[custody.SnapshotWipeRequester], UID: extra[custody.SnapshotWipeRequesterUID]}
-	approver := ops.Creator{Username: extra[custody.SnapshotWipeApprover], UID: extra[custody.SnapshotWipeApproverUID]}
-	approvedAt, err := time.Parse(time.RFC3339, extra[custody.SnapshotWipeApprovedAt])
-	switch {
-	case requester != spec.Creator:
+	if requester != spec.Creator {
 		return wipePlan{}, &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the admission snapshot names another requester than the wipe"}
-	case extra[custody.SnapshotWipeApproval] != spec.Approval || approver.Username == "" || err != nil:
-		return wipePlan{}, &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the admission snapshot records no approval of this wipe"}
-	case custody.SamePerson(approver, requester):
-		return wipePlan{}, &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the admission snapshot records the requester as the approver"}
 	}
 	systemUUID := strings.ToLower(assignment.Snapshot.SystemUUID)
 	if systemUUID == "" || systemUUID != strings.ToLower(spec.ExpectedSystemUUID) {
@@ -129,7 +119,7 @@ func (k HTTPSWipe) plan(assignment site.Assignment) (wipePlan, *custody.Refusal)
 		}
 		bootMAC = canonical
 	}
-	return wipePlan{spec: spec, approver: approver, approval: spec.Approval, approvedAt: approvedAt.UTC(),
+	return wipePlan{spec: spec,
 		boot: installPlan{key: httpsboot.WindowKey(assignment.Key()), systemUUID: systemUUID, bootMAC: bootMAC}}, nil
 }
 
@@ -405,7 +395,7 @@ func (k HTTPSWipe) failed(work *site.Work, plan wipePlan, status httpsboot.Windo
 	if k.wipedSubset(plan, installer.Wiped) != nil {
 		return &site.Cause{Message: cause.Message + "; the disks it reports are not ones the wipe names, so none is recorded"}
 	}
-	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, Approver: plan.approver, Approval: plan.approval, ApprovedAt: metaNow(plan.approvedAt), SourceAddress: status.Source}
+	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, SourceAddress: status.Source}
 	if started, ok := work.JournaledAt(wipeFlow.powerOn); ok {
 		startedAt := metaNow(started)
 		evidence.StartedAt = &startedAt
@@ -505,8 +495,7 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 }
 
 func (k HTTPSWipe) evidence(work *site.Work, plan wipePlan, written wipeWritten, closeFailedAt time.Time) (any, error) {
-	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, Approver: plan.approver, Approval: plan.approval, ApprovedAt: metaNow(plan.approvedAt),
-		SourceAddress: written.Source, PowerAfter: "Off"}
+	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, SourceAddress: written.Source, PowerAfter: "Off"}
 	for _, step := range custody.DiskWipeSteps {
 		at, ok := work.JournaledAt(step.Name)
 		switch {

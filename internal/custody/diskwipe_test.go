@@ -12,27 +12,45 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 const (
 	diskWipeKind  = "DeviceDiskWipe"
-	approverUser  = "approver-example@example.com"
 	wipeTarget    = "S5XXNA0R123456"
 	wipeDiskA     = "S5XXNA0R999999"
 	wipeDiskB     = "S5XXNA0R888888"
+	wipeUnlisted  = "S5XXNA0R777777"
 	wipeRequested = "clear an old mirror before the install"
 )
 
-func diskWipeSpec(device *inventory.Device, approval string) ops.DeviceDiskWipeSpec {
-	return ops.DeviceDiskWipeSpec{OperationEnvelope: envelope(device, staffUser, service(wipeRequested)), Approval: approval,
+func diskWipeSpec(device *inventory.Device) ops.DeviceDiskWipeSpec {
+	return ops.DeviceDiskWipeSpec{OperationEnvelope: envelope(device, staffUser, service(wipeRequested)),
 		ExpectedSystemUUID: device.Spec.Identity.SystemUUID, InstallTarget: wipeTarget, Disks: []string{wipeDiskA}}
 }
 
-func approvalOf(spec ops.DeviceDiskWipeSpec, name, approver string) *ops.DeviceDiskWipeApproval {
-	wipe := &ops.DeviceDiskWipe{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}, Spec: spec}
-	return NewDiskWipeApproval(wipe, name, ops.Creator{Username: approver, UID: approver + "-uid"})
+func wipeDrives(extra ...inventory.ObservedDrive) *inventory.ObservedStorage {
+	storage := &inventory.ObservedStorage{}
+	for index, serial := range []string{wipeTarget, wipeDiskA, wipeDiskB} {
+		storage.Drives = append(storage.Drives, inventory.ObservedDrive{ID: fmt.Sprintf("Storage/1/Drives/%d", index), SerialNumber: serial, Protocol: "NVMe", MediaType: "SSD", CapacityBytes: 1 << 40})
+	}
+	storage.Drives = append(storage.Drives, extra...)
+	return storage
+}
+
+func (e *env) wipeDevice(name, uuid, key string) *inventory.Device {
+	e.t.Helper()
+	device := e.verified(name, uuid, key)
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
+		e.t.Fatal(err)
+	}
+	device.Status.Discovery.Inventory.Systems[0].Storage = wipeDrives()
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	return device
 }
 
 func (e *env) diskWipe(spec ops.DeviceDiskWipeSpec) *ops.DeviceDiskWipe {
@@ -42,10 +60,9 @@ func (e *env) diskWipe(spec ops.DeviceDiskWipeSpec) *ops.DeviceDiskWipe {
 	return operation
 }
 
-func diskWipeEvidence(spec ops.DeviceDiskWipeSpec, approver string, approvedAt, at time.Time) string {
+func diskWipeEvidence(spec ops.DeviceDiskWipeSpec, at time.Time) string {
 	started, completed := metav1.NewTime(at.Add(-2*time.Minute)), metav1.NewTime(at.Add(-time.Minute))
-	evidence := ops.DiskWipeEvidence{Requester: spec.Creator, Approver: ops.Creator{Username: approver, UID: approver + "-uid"}, Approval: spec.Approval,
-		ApprovedAt: metav1.NewTime(approvedAt), StartedAt: &started, CompletedAt: &completed, SourceAddress: "192.0.2.40", PowerAfter: "Off"}
+	evidence := ops.DiskWipeEvidence{Requester: spec.Creator, StartedAt: &started, CompletedAt: &completed, SourceAddress: "192.0.2.40", PowerAfter: "Off"}
 	for _, step := range DiskWipeSteps {
 		if !step.Optional {
 			evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: step.Name, CompletedAt: completed})
@@ -59,58 +76,55 @@ func diskWipeEvidence(spec ops.DeviceDiskWipeSpec, approver string, approvedAt, 
 	return string(data)
 }
 
-func TestDiskWipeNeedsAnotherAdminsApproval(t *testing.T) {
+func partialWipeEvidence(spec ops.DeviceDiskWipeSpec, at time.Time) string {
+	started := metav1.NewTime(at.Add(-time.Minute))
+	evidence := ops.DiskWipeEvidence{Requester: spec.Creator, StartedAt: &started, SourceAddress: "192.0.2.40",
+		Disks: []ops.WipedDiskEvidence{{Serial: spec.Disks[0], SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt"}, Removed: []string{"gpt"}}}}
+	data, _ := json.Marshal(evidence)
+	return string(data)
+}
+
+func TestOneAdminOrdersADiskWipe(t *testing.T) {
 	e := startEnv(t)
 	n := 1500
 	fresh := func(e *env) *inventory.Device {
 		n++
-		key := fmt.Sprintf("%064x", n)
-		return e.verified(fmt.Sprintf("server-wipe-%03d", n), uid(n), key)
+		return e.wipeDevice(fmt.Sprintf("server-wipe-%03d", n), uid(n), fmt.Sprintf("%064x", n))
 	}
 
-	t.Run("an approved wipe is admitted, records who approved it and ends with its evidence", func(t *testing.T) {
+	t.Run("a wipe one admin orders is admitted, records who ordered it and ends with its evidence", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
-		spec := diskWipeSpec(device, device.Name+"-approval")
-		approval := approvalOf(spec, spec.Approval, approverUser)
-		e.create(approval)
+		spec := diskWipeSpec(device)
 		operation := e.diskWipe(spec)
 		e.settle(device.Name)
 		active := e.custody(device.Name).Spec.ActiveOperation
 		if active == nil || active.Kind != diskWipeKind {
 			t.Fatalf("custody = %+v", e.custody(device.Name).Spec)
 		}
-		extra := active.Snapshot.Extra
-		if extra[SnapshotWipeApproval] != spec.Approval || extra[SnapshotWipeApprover] != approverUser || extra[SnapshotWipeRequester] != staffUser || extra[SnapshotWipeApprovedAt] == "" {
+		if extra := active.Snapshot.Extra; extra[SnapshotWipeRequester] != staffUser || extra[SnapshotWipeRequesterUID] != staffUser+"-uid" {
 			t.Fatalf("snapshot = %+v", extra)
 		}
 		e.requirePhase(operation, ops.PhaseAdmitted, "")
-		approvedAt, _ := time.Parse(time.RFC3339, extra[SnapshotWipeApprovedAt])
-		if err := e.result(device.Name, ops.PhaseSucceeded, diskWipeEvidence(spec, approverUser, approvedAt, approvedAt.Add(3*time.Minute))); err != nil {
+		if err := e.result(device.Name, ops.PhaseSucceeded, diskWipeEvidence(spec, e.clock.Now())); err != nil {
 			t.Fatal(err)
 		}
 		e.settle(device.Name)
 		status := e.requirePhase(operation, ops.PhaseSucceeded, "")
 		var evidence ops.DiskWipeEvidence
-		if err := json.Unmarshal(status.Evidence.Raw, &evidence); err != nil || evidence.Approver.Username != approverUser || len(evidence.Disks) != 1 || len(evidence.Disks[0].Removed) != 3 {
+		if err := json.Unmarshal(status.Evidence.Raw, &evidence); err != nil || evidence.Requester.Username != staffUser || len(evidence.Disks) != 1 || len(evidence.Disks[0].Removed) != 3 {
 			t.Fatalf("evidence = %s (%v)", status.Evidence.Raw, err)
 		}
-
-		again := e.diskWipe(spec)
-		e.settle(device.Name)
-		e.requirePhase(again, ops.PhaseFailed, ReasonDiskWipeApprovalUsed)
 	})
 
 	t.Run("a wipe that stopped after a disk ends Failed with that disk in its evidence", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
-		spec := diskWipeSpec(device, device.Name+"-partial")
+		spec := diskWipeSpec(device)
 		spec.Disks = []string{wipeDiskA, wipeDiskB}
-		e.create(approvalOf(spec, spec.Approval, approverUser))
 		operation := e.diskWipe(spec)
 		e.settle(device.Name)
-		approvedAt, _ := time.Parse(time.RFC3339, e.custody(device.Name).Spec.ActiveOperation.Snapshot.Extra[SnapshotWipeApprovedAt])
-		if err := e.result(device.Name, ops.PhaseFailed, partialWipeEvidence(spec, approverUser, approvedAt)); err != nil {
+		if err := e.result(device.Name, ops.PhaseFailed, partialWipeEvidence(spec, e.clock.Now())); err != nil {
 			t.Fatal(err)
 		}
 		e.settle(device.Name)
@@ -121,45 +135,33 @@ func TestDiskWipeNeedsAnotherAdminsApproval(t *testing.T) {
 		}
 	})
 
-	t.Run("the requester's own approval is refused and nothing is admitted", func(t *testing.T) {
+	t.Run("an install target other than the Device's record is refused and nothing is admitted", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
 		before := e.custody(device.Name).Spec
-		spec := diskWipeSpec(device, device.Name+"-self")
-		e.create(approvalOf(spec, spec.Approval, staffUser+".other"))
-		self := approvalOf(spec, device.Name+"-own", staffUser)
-		self.Spec.Creator.UID = staffUser + "-uid"
-		if err := e.admin.Create(e.ctx, self); !apierrors.IsInvalid(err) {
-			t.Fatalf("the API server took an approval by its requester: %v", err)
-		}
-		bypass := approvalOf(spec, device.Name+"-bypass", "Staff-Example@example.com")
-		e.create(bypass)
-		spec.Approval = bypass.Name
+		spec := diskWipeSpec(device)
+		spec.InstallTarget = wipeUnlisted
 		operation := e.diskWipe(spec)
 		e.settle(device.Name)
-		e.requirePhase(operation, ops.PhaseFailed, ReasonDiskWipeSelfApproved)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonDiskWipeTargetMismatch)
 		e.requireCustodyUnchanged(device.Name, before)
 	})
 
-	t.Run("an approval by another person under the requester's UID is refused", func(t *testing.T) {
+	t.Run("a disk the Device's hardware record does not list is refused", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
-		spec := diskWipeSpec(device, device.Name+"-uid")
-		approval := approvalOf(spec, spec.Approval, approverUser)
-		approval.Spec.Creator.UID = spec.Creator.UID
-		if err := e.admin.Create(e.ctx, approval); !apierrors.IsInvalid(err) {
-			t.Fatalf("the API server took an approval under the requester's UID: %v", err)
-		}
+		spec := diskWipeSpec(device)
+		spec.Disks = []string{wipeDiskA, wipeUnlisted}
+		operation := e.diskWipe(spec)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonDiskWipeDiskUnknown)
 	})
 
-	t.Run("the CRDs refuse the install target among the disks", func(t *testing.T) {
+	t.Run("the CRD refuses the install target among the disks and a kernel name", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
-		spec := diskWipeSpec(device, device.Name+"-target")
+		spec := diskWipeSpec(device)
 		spec.Disks = []string{wipeDiskA, wipeTarget}
-		if err := e.admin.Create(e.ctx, approvalOf(spec, spec.Approval, approverUser)); !apierrors.IsInvalid(err) {
-			t.Fatalf("approval: %v", err)
-		}
 		if err := e.admin.Create(e.ctx, &ops.DeviceDiskWipe{ObjectMeta: metav1.ObjectMeta{GenerateName: "w-", Namespace: "default"}, Spec: spec}); !apierrors.IsInvalid(err) {
 			t.Fatalf("wipe: %v", err)
 		}
@@ -172,59 +174,58 @@ func TestDiskWipeNeedsAnotherAdminsApproval(t *testing.T) {
 
 func TestDiskWipeChecks(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-wipe-001", Namespace: "default"},
-		Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "SERIAL-1", SystemUUID: uid(1)}}}
-	base := diskWipeSpec(device, "wipe-approval")
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-wipe-001", Namespace: "default", UID: "device-uid-1"},
+		Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "SERIAL-1", SystemUUID: uid(1)}},
+		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{
+			{ID: "System-1", UUID: uid(1), Storage: wipeDrives(inventory.ObservedDrive{ID: "Storage/1/Drives/9", SerialNumber: "S5XXNA0R666666", InVolume: true},
+				inventory.ObservedDrive{ID: "Storage/1/Drives/10", SerialNumber: "S5XXNA0R555555"}, inventory.ObservedDrive{ID: "Storage/1/Drives/11", SerialNumber: "S5XXNA0R555555"})},
+		}}}}}
+	base := diskWipeSpec(device)
 	base.Disks = []string{wipeDiskA, wipeDiskB}
-	approved := func(mutate func(*ops.DeviceDiskWipeApproval)) *ops.DeviceDiskWipeApproval {
-		approval := approvalOf(base, base.Approval, approverUser)
-		approval.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
-		if mutate != nil {
-			mutate(approval)
-		}
-		return approval
+	installed := func(name, serial string, phase ops.Phase, finished time.Time) *ops.DeviceInstallation {
+		at := metav1.NewTime(finished)
+		installation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
+			Spec:   ops.DeviceInstallationSpec{OperationEnvelope: envelope(device, staffUser, service("install")), TargetDisks: []string{"serial:" + serial}},
+			Status: ops.OperationStatus{Phase: phase, FinishedAt: &at}}
+		return installation
 	}
-	check := func(t *testing.T, spec ops.DeviceDiskWipeSpec, objects ...client.Object) (*Refusal, *Admission) {
+	check := func(t *testing.T, spec ops.DeviceDiskWipeSpec, target *inventory.Device, objects ...client.Object) *Refusal {
 		t.Helper()
 		reader := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objects...).Build()
 		wipe := &ops.DeviceDiskWipe{ObjectMeta: metav1.ObjectMeta{Name: "wipe-1", Namespace: "default", UID: "wipe-1"}, Spec: spec}
-		admission := &Admission{Operation: wipe, Device: device, Reader: reader, Now: now}
-		return checkDiskWipe(context.Background(), admission), admission
+		return checkDiskWipe(context.Background(), &Admission{Operation: wipe, Device: target, Reader: reader, Now: now})
 	}
 
-	refusal, admission := check(t, base, approved(nil))
-	if refusal != nil || admission.DiskWipeApproval == nil || admission.DiskWipeApproval.Spec.Creator.Username != approverUser {
-		t.Fatalf("an approved wipe: %+v", refusal)
+	if refusal := check(t, base, device); refusal != nil {
+		t.Fatalf("a wipe with no earlier install: %+v", refusal)
 	}
-	extra := diskWipeSnapshot(admission)
-	if extra[SnapshotWipeApprover] != approverUser || extra[SnapshotWipeRequester] != staffUser || extra[SnapshotWipeApproval] != base.Approval || extra[SnapshotWipeApprovedAt] != now.Add(-time.Minute).Format(time.RFC3339) {
-		t.Fatalf("snapshot = %v", extra)
+	if refusal := check(t, base, device, installed("old", "S5XXNA0R555555", ops.PhaseSucceeded, now.Add(-2*time.Hour)), installed("new", wipeTarget, ops.PhaseSucceeded, now.Add(-time.Hour)),
+		installed("failed", wipeDiskA, ops.PhaseFailed, now)); refusal != nil {
+		t.Fatalf("a wipe whose target the last install wrote: %+v", refusal)
 	}
 
-	used := &ops.DeviceDiskWipe{ObjectMeta: metav1.ObjectMeta{Name: "wipe-0", Namespace: "default", UID: "wipe-0"}, Spec: base,
-		Status: ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: 2}}}
-	pending := &ops.DeviceDiskWipe{ObjectMeta: metav1.ObjectMeta{Name: "wipe-2", Namespace: "default", UID: "wipe-2"}, Spec: base}
+	other := copyOf(device)
+	other.UID = types.UID("device-uid-2")
+	unrecorded := copyOf(device)
+	unrecorded.Status.Discovery.Inventory.Systems[0].Storage = nil
 	for name, test := range map[string]struct {
 		spec    func(*ops.DeviceDiskWipeSpec)
+		device  *inventory.Device
 		objects []client.Object
 		reason  string
 	}{
-		"no approval":                                  {objects: nil, reason: ReasonDiskWipeNotApproved},
-		"an approval of another name":                  {spec: func(s *ops.DeviceDiskWipeSpec) { s.Approval = "other" }, objects: []client.Object{approved(nil)}, reason: ReasonDiskWipeNotApproved},
-		"the requester approved it":                    {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.Creator = base.Creator })}, reason: ReasonDiskWipeSelfApproved},
-		"the requester under another case":             {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.Creator.Username = strings.ToUpper(staffUser) })}, reason: ReasonDiskWipeSelfApproved},
-		"the requester's UID":                          {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.Creator.UID = base.Creator.UID })}, reason: ReasonDiskWipeSelfApproved},
-		"an approval naming its approver as requester": {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.Requester = a.Spec.Creator })}, reason: ReasonDiskWipeSelfApproved},
-		"another requester's wipe":                     {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.Requester.Username = "carol@example.com" })}, reason: ReasonDiskWipeApprovalMismatch},
-		"another server":                               {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.DeviceRef.Name = "server-wipe-002" })}, reason: ReasonDiskWipeApprovalMismatch},
-		"another system UUID":                          {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.ExpectedSystemUUID = uid(2) })}, reason: ReasonDiskWipeApprovalMismatch},
-		"another install target":                       {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.InstallTarget = "S5XXNA0R777777" })}, reason: ReasonDiskWipeApprovalMismatch},
-		"fewer disks":                                  {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.Spec.Disks = []string{wipeDiskA} })}, reason: ReasonDiskWipeApprovalMismatch},
-		"an approval over an hour old":                 {objects: []client.Object{approved(func(a *ops.DeviceDiskWipeApproval) { a.CreationTimestamp = metav1.NewTime(now.Add(-61 * time.Minute)) })}, reason: ReasonDiskWipeApprovalExpired},
-		"an approval another wipe used":                {objects: []client.Object{approved(nil), used}, reason: ReasonDiskWipeApprovalUsed},
-		"the install target among the disks":           {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = append(s.Disks, wipeTarget) }, objects: []client.Object{approved(nil)}, reason: ReasonDiskWipeInputs},
-		"a kernel name":                                {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{"nvme1n1p2 "} }, objects: []client.Object{approved(nil)}, reason: ReasonDiskWipeInputs},
-		"another expected system UUID":                 {spec: func(s *ops.DeviceDiskWipeSpec) { s.ExpectedSystemUUID = uid(3) }, objects: []client.Object{approved(nil)}, reason: ReasonSystemUUIDMismatch},
+		"an install target the hardware record does not list":   {spec: func(s *ops.DeviceDiskWipeSpec) { s.InstallTarget = wipeUnlisted }, reason: ReasonDiskWipeTargetMismatch},
+		"an install target behind a RAID volume":                {spec: func(s *ops.DeviceDiskWipeSpec) { s.InstallTarget = "S5XXNA0R666666" }, reason: ReasonDiskWipeTargetMismatch},
+		"an install target two drives report":                   {spec: func(s *ops.DeviceDiskWipeSpec) { s.InstallTarget = "S5XXNA0R555555" }, reason: ReasonDiskWipeTargetMismatch},
+		"an install target the last install did not write":      {objects: []client.Object{installed("new", wipeDiskB, ops.PhaseSucceeded, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
+		"the newest install wins":                               {objects: []client.Object{installed("old", wipeTarget, ops.PhaseSucceeded, now.Add(-2*time.Hour)), installed("new", wipeDiskB, ops.PhaseSucceeded, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
+		"a disk the hardware record does not list":              {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA, wipeUnlisted} }, reason: ReasonDiskWipeDiskUnknown},
+		"a disk behind a RAID volume":                           {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{"S5XXNA0R666666"} }, reason: ReasonDiskWipeDiskUnknown},
+		"no hardware record of drives":                          {device: unrecorded, reason: ReasonDiskWipeDiskUnknown},
+		"the install target among the disks":                    {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = append(s.Disks, wipeTarget) }, reason: ReasonDiskWipeInputs},
+		"a kernel name":                                         {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{"nvme1n1p2 "} }, reason: ReasonDiskWipeInputs},
+		"another expected system UUID":                          {spec: func(s *ops.DeviceDiskWipeSpec) { s.ExpectedSystemUUID = uid(3) }, reason: ReasonSystemUUIDMismatch},
+		"an earlier incarnation's install does not count first": {device: other, objects: []client.Object{installed("new", wipeDiskB, ops.PhaseSucceeded, now)}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA, wipeUnlisted} }, reason: ReasonDiskWipeDiskUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := base
@@ -232,24 +233,24 @@ func TestDiskWipeChecks(t *testing.T) {
 			if test.spec != nil {
 				test.spec(&spec)
 			}
-			refusal, admission := check(t, spec, test.objects...)
-			if refusal == nil || refusal.Reason != test.reason || admission.DiskWipeApproval != nil {
+			target := device
+			if test.device != nil {
+				target = test.device
+			}
+			if refusal := check(t, spec, target, test.objects...); refusal == nil || refusal.Reason != test.reason {
 				t.Fatalf("refusal = %+v, want %s", refusal, test.reason)
 			}
 		})
-	}
-	if refusal, _ := check(t, base, approved(nil), pending); refusal != nil {
-		t.Fatalf("a wipe that was never admitted used the approval: %+v", refusal)
 	}
 }
 
 func TestDiskWipeEvidence(t *testing.T) {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-wipe-001"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(1)}}}
-	spec := diskWipeSpec(device, "wipe-approval")
+	spec := diskWipeSpec(device)
 	operation := &ops.DeviceDiskWipe{Spec: spec}
 	kind := DeviceDiskWipeKind()
 	now := time.Now().UTC().Truncate(time.Second)
-	good := diskWipeEvidence(spec, approverUser, now.Add(-time.Hour), now)
+	good := diskWipeEvidence(spec, now)
 	canonical, err := kind.Evidence(operation, []byte(good))
 	if err != nil {
 		t.Fatal(err)
@@ -259,19 +260,18 @@ func TestDiskWipeEvidence(t *testing.T) {
 	}
 	two := spec
 	two.Disks = []string{wipeDiskA, wipeDiskB}
-	partial := partialWipeEvidence(two, approverUser, now.Add(-time.Hour))
-	canonical, err = kind.Evidence(&ops.DeviceDiskWipe{Spec: two}, []byte(partial))
+	canonical, err = kind.Evidence(&ops.DeviceDiskWipe{Spec: two}, []byte(partialWipeEvidence(two, now)))
 	if err != nil {
 		t.Fatalf("custody refuses a stopped wipe's evidence: %v", err)
 	}
 	if kind.ProvesSuccess(&ops.DeviceDiskWipe{Spec: two}, canonical) == nil {
 		t.Fatal("a stopped wipe's evidence proves a success")
 	}
+	if strings.Contains(good, "approv") {
+		t.Fatalf("the evidence names an approval: %s", good)
+	}
 	for name, mutate := range map[string]func(*ops.DiskWipeEvidence){
-		"the requester as approver": func(e *ops.DiskWipeEvidence) { e.Approver = e.Requester },
 		"another requester":         func(e *ops.DiskWipeEvidence) { e.Requester.Username = "carol@example.com" },
-		"another approval":          func(e *ops.DiskWipeEvidence) { e.Approval = "other" },
-		"no approval time":          func(e *ops.DiskWipeEvidence) { e.ApprovedAt = metav1.Time{} },
 		"a disk the wipe names not": func(e *ops.DiskWipeEvidence) { e.Disks[0].Serial = wipeDiskB },
 		"the install target":        func(e *ops.DiskWipeEvidence) { e.Disks[0].Serial = wipeTarget },
 		"a kernel name as device":   func(e *ops.DiskWipeEvidence) { e.Disks[0].Device = "nvme1n1" },
@@ -287,11 +287,13 @@ func TestDiskWipeEvidence(t *testing.T) {
 			}
 		})
 	}
+	if _, err := kind.Evidence(operation, []byte(strings.Replace(good, `"powerAfter"`, `"approver":{"username":"bob@example.com"},"powerAfter"`, 1))); err == nil {
+		t.Fatal("custody took evidence that names an approver")
+	}
 	for name, mutate := range map[string]func(*ops.DiskWipeEvidence){
 		"no disks":                    func(e *ops.DiskWipeEvidence) { e.Disks = nil },
 		"the server left on":          func(e *ops.DiskWipeEvidence) { e.PowerAfter = "On" },
 		"no steps":                    func(e *ops.DiskWipeEvidence) { e.Steps = nil },
-		"approved after it started":   func(e *ops.DiskWipeEvidence) { e.ApprovedAt = metav1.NewTime(now) },
 		"completed before it started": func(e *ops.DiskWipeEvidence) { e.CompletedAt = &metav1.Time{Time: e.StartedAt.Add(-time.Second)} },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -308,13 +310,4 @@ func TestDiskWipeEvidence(t *testing.T) {
 			}
 		})
 	}
-}
-
-func partialWipeEvidence(spec ops.DeviceDiskWipeSpec, approver string, approvedAt time.Time) string {
-	started := metav1.NewTime(approvedAt.Add(time.Minute))
-	evidence := ops.DiskWipeEvidence{Requester: spec.Creator, Approver: ops.Creator{Username: approver, UID: approver + "-uid"}, Approval: spec.Approval,
-		ApprovedAt: metav1.NewTime(approvedAt), StartedAt: &started, SourceAddress: "192.0.2.40",
-		Disks: []ops.WipedDiskEvidence{{Serial: spec.Disks[0], SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt"}, Removed: []string{"gpt"}}}}
-	data, _ := json.Marshal(evidence)
-	return string(data)
 }

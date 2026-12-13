@@ -294,8 +294,7 @@ ops = [
      f"started {{{{ link('qualifying', {R}) }}}} server {OP_SERVER} under plan {{{{ {R}.spec.plan.name }}}}",
      f"{{{{ link('Qualification', {R}) }}}} of server {OP_SERVER}"),
     ("DeviceDiskWipe", "disk wipe",
-     "A DeviceDiskWipe clears the signatures of named disks on a free server. It runs\n"
-     "only once another Fleet admin approves it.",
+     "A DeviceDiskWipe clears the signatures of named disks on a free server.",
      f"asked to {{{{ link('wipe disks', {R}) }}}} on server {OP_SERVER}",
      f"{{{{ link('Disk wipe', {R}) }}}} of server {OP_SERVER}"),
 ]
@@ -332,12 +331,6 @@ policies.append(policy(FLEET, "DeviceCommissioningPlanApproval", "An approval le
          before_create=[rule("approve", [CREATE, MAIN, *OK, BODY],
                              f"{WHO_ANY} approved qualification plan {{{{ {R}.spec.planRef.name }}}}")],
          delete_summary=f"{WHO_ANY} withdrew qualification plan approval {DELETED}")))
-policies.append(policy(FLEET, "DeviceDiskWipeApproval",
-    "An approval lets another person's disk wipe run. It is immutable.",
-    crud("disk wipe approval", update=False,
-         before_create=[rule("approve", [CREATE, MAIN, *OK, BODY],
-                             f"{WHO_ANY} approved the disk wipe {{{{ {R}.spec.requester.username }}}} requested on server {{{{ {R}.spec.deviceRef.name }}}}")],
-         delete_summary=f"{WHO_ANY} withdrew disk wipe approval {DELETED}")))
 policies.append(policy(FLEET, "DeviceCustody",
     "DeviceCustody records who holds a server and has the server's name. The custody\n"
     "coordinator rewrites it for every operation, which the operation kinds already\n"
