@@ -117,7 +117,7 @@ RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
  && : > etc/resolv.conf \
  && test -x init && test -x usr/local/sbin/fleet-install && test -s etc/fleet-install/boot-root.pem \
  && find . -exec touch -h -d "@${INSTALLER_EPOCH}" {} + \
- && find . -mindepth 1 | sort | cpio --quiet --reproducible -o -H newc -R 0:0 | gzip -9 -n > /out/installer.cpio.gz \
+ && find . -mindepth 1 | sort | cpio --quiet --reproducible -o -H newc -R 0:0 | gzip -6 -n > /out/installer.cpio.gz \
  && touch -d "@${INSTALLER_EPOCH}" /out/vmlinuz /out/installer.cpio.gz \
  && cd /out && sha256sum installer.cpio.gz vmlinuz > SHA256SUMS && touch -d "@${INSTALLER_EPOCH}" SHA256SUMS
 
@@ -164,7 +164,7 @@ RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
  && : > etc/resolv.conf \
  && test -x init && test -x usr/local/sbin/fleet-burnin && test -s etc/fleet-burnin/boot-root.pem \
  && find . -exec touch -h -d "@${INSTALLER_EPOCH}" {} + \
- && find . -mindepth 1 | sort | cpio --quiet --reproducible -o -H newc -R 0:0 | gzip -9 -n > /out/burnin.cpio.gz \
+ && find . -mindepth 1 | sort | cpio --quiet --reproducible -o -H newc -R 0:0 | gzip -6 -n > /out/burnin.cpio.gz \
  && check-no-storage /out/burnin.cpio.gz \
  && touch -d "@${INSTALLER_EPOCH}" /out/vmlinuz /out/burnin.cpio.gz \
  && cd /out && sha256sum burnin.cpio.gz vmlinuz > SHA256SUMS && touch -d "@${INSTALLER_EPOCH}" SHA256SUMS
