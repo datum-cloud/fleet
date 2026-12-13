@@ -221,14 +221,62 @@ jobs:
     - run: ./hack/boot-https/check-root-fingerprints
   # Builds the whole HTTPS boot image for both platforms, twice and without
   # cache, against a throwaway root whose key is deleted at once, and fails
-  # unless both builds produce the same image and one x86-64 loader.
-  boot-https-image:
+  # unless both builds produce the same image and one x86-64 loader. The two
+  # builds run at once on separate runners against one root, and
+  # boot-https-image compares the digests and files they record.
+  boot-https-root:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 5
+    outputs:
+      pem: ${{ steps.root.outputs.pem }}
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-    - run: ./hack/boot-https/fixture-root "$RUNNER_TEMP/fixture-root.pem"
-    - run: ./hack/boot-https/check-image-build "$RUNNER_TEMP/fixture-root.pem" 203.0.113.10 "$RUNNER_TEMP/boot-https"
+    - id: root
+      run: ./hack/boot-https/fixture-root "$RUNNER_TEMP/fixture-root.pem" && echo "pem=$(base64 -w0 "$RUNNER_TEMP/fixture-root.pem")" >> "$GITHUB_OUTPUT"
+  boot-https-build:
+    name: boot-https-build (${{ matrix.build }})
+    needs: boot-https-root
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [1, 2]
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - env:
+        ROOT: ${{ needs.boot-https-root.outputs.pem }}
+      run: base64 -d <<<"$ROOT" > "$RUNNER_TEMP/fixture-root.pem"
+    - run: ./hack/boot-https/check-image-build "$RUNNER_TEMP/fixture-root.pem" 203.0.113.10 "$RUNNER_TEMP/boot-https" ${{ matrix.build }}
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      with:
+        name: boot-https-build-${{ matrix.build }}
+        path: |
+          ${{ runner.temp }}/boot-https/image-${{ matrix.build }}.digest
+          ${{ runner.temp }}/boot-https/fs-${{ matrix.build }}.files
+          ${{ runner.temp }}/boot-https/fs-${{ matrix.build }}/*/boot/ipxe.efi
+          ${{ runner.temp }}/boot-https/fs-${{ matrix.build }}/*/boot/SHA256SUMS
+          ${{ runner.temp }}/boot-https/fs-${{ matrix.build }}/*/boot/TOOLCHAIN
+          ${{ runner.temp }}/boot-https/fs-${{ matrix.build }}/*/usr/local/bin/fleet-boot-https
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 7
+  boot-https-image:
+    needs: boot-https-build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - env:
+        BUILDS: ${{ needs.boot-https-build.result }}
+      run: test "$BUILDS" = success || { echo "the boot image builds ended $BUILDS"; exit 1; }
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+      with:
+        pattern: boot-https-build-*
+        merge-multiple: true
+        path: ${{ runner.temp }}/boot-https
+    - run: ./hack/boot-https/compare-image-builds "$RUNNER_TEMP/boot-https"
   standalone-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 35
