@@ -94,12 +94,15 @@ func (r orphans) Reconcile(ctx context.Context, request orphanRequest) (reconcil
 			return reconcile.Result{}, err
 		}
 		var failed error
+		var result reconcile.Result
 		for index := range held.Items {
 			if held.Items[index].Spec.ConsumerRef == tenancy.Project(string(request.Project)) {
-				failed = errors.Join(failed, r.check(ctx, &held.Items[index]))
+				checked, err := r.check(ctx, &held.Items[index])
+				failed = errors.Join(failed, err)
+				result.Requeue = result.Requeue || checked.Requeue
 			}
 		}
-		return reconcile.Result{}, failed
+		return result, failed
 	}
 	held := &fleetv1.MachineAllocation{}
 	if err := r.allocator.Provider.Get(ctx, client.ObjectKey{Namespace: r.allocator.Namespace, Name: request.Allocation}, held); apierrors.IsNotFound(err) {
@@ -107,36 +110,35 @@ func (r orphans) Reconcile(ctx context.Context, request orphanRequest) (reconcil
 	} else if err != nil {
 		return reconcile.Result{}, err
 	}
-	return reconcile.Result{}, r.check(ctx, held)
+	return r.check(ctx, held)
 }
 
 // check hands the allocation's Machine to its project's handler when the
 // project's cache no longer shows it. The handler confirms that with a live
 // read before it releases anything.
-func (r orphans) check(ctx context.Context, held *fleetv1.MachineAllocation) error {
+func (r orphans) check(ctx context.Context, held *fleetv1.MachineAllocation) (reconcile.Result, error) {
 	if held.Status.Phase == fleetv1.AllocationReleased {
-		return nil
+		return reconcile.Result{}, nil
 	}
 	owner := allocation.Owner(held)
 	if !owner.Valid() || owner.Consumer != tenancy.Project(owner.Consumer.Name) {
-		return nil
+		return reconcile.Result{}, nil
 	}
 	// A project that is not engaged cannot say whether the Machine exists,
 	// so nothing is released; its engagement asks again. A project recreated
 	// under the same name cannot speak for the one before it.
 	runtime := r.projects.Get(multicluster.ClusterName(owner.Consumer.Name))
 	if runtime == nil || runtime.Binding.Project.UID != owner.ConsumerUID {
-		return nil
+		return reconcile.Result{}, nil
 	}
 	current := &fleetv1.Machine{}
 	err := runtime.Reader.Get(ctx, client.ObjectKey{Namespace: owner.Namespace, Name: owner.Name}, current)
 	if err == nil && current.UID == owner.UID {
-		return nil
+		return reconcile.Result{}, nil
 	}
 	if client.IgnoreNotFound(err) != nil {
-		return err
+		return reconcile.Result{}, err
 	}
-	_, err = manager.ClusterProjectReconciler{Projects: r.projects, Owner: func(runtime *manager.ProjectRuntime) *manager.LifecycleOwner { return runtime.Machine }}.
+	return manager.ClusterProjectReconciler{Projects: r.projects, Owner: func(runtime *manager.ProjectRuntime) *manager.LifecycleOwner { return runtime.Machine }}.
 		Reconcile(ctx, manager.ProjectRequest{ClusterName: runtime.Binding.ClusterName, AuthorityID: runtime.Binding.Project.AuthorityID, ProjectUID: runtime.Binding.Project.UID, Namespace: owner.Namespace, Name: owner.Name, UID: owner.UID})
-	return err
 }
