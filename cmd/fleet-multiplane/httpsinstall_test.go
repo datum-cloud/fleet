@@ -282,7 +282,7 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	}
 	// The site's handoff controller is the record of begun assignments.
 	runner.Begun = &site.ProcessBeginnings{}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DevicePowerOperation"}) {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceDiskWipe", "DevicePowerOperation"}) {
 		t.Fatalf("kinds without the HTTPS environment = %v", kinds)
 	}
 	// The credential directory is empty, so a refusal for the site's
@@ -308,6 +308,10 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	burnIn, ok := runner.Kinds["DeviceCommissioning"].(redfishwork.HTTPSBurnIn)
 	if !ok || burnIn.Boot == nil || burnIn.Boot.Endpoint == nil || burnIn.Boot.BootURL != install.BootURL || burnIn.Boot.RootSHA256 != install.RootSHA256 {
 		t.Fatalf("the burn-in does not boot over the install's settings: %+v", runner.Kinds["DeviceCommissioning"])
+	}
+	wipe, ok := runner.Kinds["DeviceDiskWipe"].(redfishwork.HTTPSWipe)
+	if !ok || wipe.Boot == nil || wipe.Boot.Endpoint == nil || wipe.Boot.InstallerDigest != install.InstallerDigest || wipe.Boot.RootSHA256 != install.RootSHA256 {
+		t.Fatalf("the disk wipe does not boot the installer over the install's settings: %+v", runner.Kinds["DeviceDiskWipe"])
 	}
 	// With the settings, the same burn-in passes its input check and is
 	// refused only for the credential no file holds.
@@ -340,7 +344,7 @@ func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	}
 	// The site's handoff controller is the record of begun assignments.
 	runner.Begun = &site.ProcessBeginnings{}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceDiskWipe", "DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
 		t.Fatalf("site %s runs %v", runner.Site, kinds)
 	}
 	access := runner.Access.(site.RedfishAccess)

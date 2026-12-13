@@ -291,7 +291,7 @@ func TestInstallerStatusBootstrapDigest(t *testing.T) {
 	status := WindowStatus{Operation: contractOp, Fence: 7, BootSecretSHA256: strings.Repeat("b", 64),
 		Installer: InstallerStatus{State: InstallerWritten, Bootstrap: digest}}
 	data, _ := json.Marshal(status)
-	if decoded, err := DecodeWindowStatus(bytes.NewReader(data)); err != nil || decoded != status {
+	if decoded, err := DecodeWindowStatus(bytes.NewReader(data)); err != nil || !reflect.DeepEqual(decoded, status) {
 		t.Fatalf("the worker cannot read a window status with the installer's digest: %v", err)
 	}
 }

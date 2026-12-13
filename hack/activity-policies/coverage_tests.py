@@ -24,6 +24,7 @@ PLURAL = {
     "DevicePowerOperation": "devicepoweroperations", "DeviceWipe": "devicewipes", "DeviceInstallation": "deviceinstallations",
     "DeviceCommissioning": "devicecommissionings", "DeviceCommissioningPlan": "devicecommissioningplans",
     "DeviceCommissioningPlanApproval": "devicecommissioningplanapprovals", "DeviceCustody": "devicecustodies",
+    "DeviceDiskWipe": "devicediskwipes",
     "CleaningPolicy": "cleaningpolicies", "MachineOffering": "machineofferings",
     "MachineOfferingAssignment": "machineofferingassignments", "MachineProfile": "machineprofiles",
     "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations",
@@ -31,7 +32,7 @@ PLURAL = {
 FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider.metal.datumapis.com"
 for k in ["Device", "DeviceClaim", "Site", "Facility", "Rack", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType", "Cable",
           "DevicePowerOperation", "DeviceWipe", "DeviceInstallation", "DeviceCommissioning", "DeviceCommissioningPlan",
-          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy"]:
+          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe"]:
     GROUP_OF[k] = FLEET
 for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation"]:
     GROUP_OF[k] = METAL
@@ -386,6 +387,8 @@ ops = [
      f"started qualifying server {dev} under plan burnin-v3", "Qualification of server {s} {o}"),
     ("DevicePowerOperation", "power operation", {"deviceRef": {"name": dev}, "action": "ForceOff"},
      f"asked to force off server {dev}", "Force off of server {s} {o}"),
+    ("DeviceDiskWipe", "disk wipe", {"deviceRef": {"name": dev}, "disks": ["SERIAL-EXAMPLE-2"]},
+     f"asked to wipe disks on server {dev}", "Disk wipe of server {s} {o}"),
 ]
 FLEET_USER = "system:fleet-release-controller@fleet.datumapis.com"
 COORDINATOR = "system:fleet-custody-coordinator@fleet.datumapis.com"

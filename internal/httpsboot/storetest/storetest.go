@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -468,7 +469,21 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 		t.Fatal(err)
 	}
 	same(t, "a window that requires no disk boot", w, failed)
-	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "write-failed"}
+	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: httpsboot.DiskConflict{
+		Target: "nvme0n1p2", Device: "mapper/" + strings.Repeat("v", 56), Serial: "SERIAL EXAMPLE-2/" + strings.Repeat("s", 47), UUID: strings.Repeat("0123456789ABCDEF-", 3) + "0123456789abc", Type: "btrfs"}}
+	update(w)
+
+	wipe := Window("w", "default/wiped", "aa:aa:aa:aa:aa:0b")
+	wipe.Kind = httpsboot.WindowKindWipe
+	if w, err = store.Create(ctx, wipe, Secrets("w"), httpsboot.Admission{Now: Now}); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "a wipe window", w, wipe)
+	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
+	w = update(w)
+	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Wiped: []httpsboot.WipedDisk{
+		{Serial: "SERIAL-EXAMPLE-2", SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"gpt", "PMBR", "btrfs"}},
+		{Serial: "SERIAL-EXAMPLE-3", SizeBytes: 1 << 40, Device: "259:8"}}}
 	update(w)
 
 	burnIn := Window("c", "default/three", "aa:aa:aa:aa:aa:04")

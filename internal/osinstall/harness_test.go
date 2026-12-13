@@ -231,6 +231,7 @@ func (m *memTarget) Close() error { m.closed = true; return nil }
 
 type fakeHost struct {
 	opened   []string
+	targets  map[string]*memTarget
 	target   *memTarget
 	openErr  error
 	poweroff int
@@ -242,6 +243,9 @@ func (h *fakeHost) OpenTarget(path string) (Target, error) {
 	if h.openErr != nil {
 		return nil, h.openErr
 	}
+	if target, ok := h.targets[path]; ok {
+		return target, nil
+	}
 	return h.target, nil
 }
 func (h *fakeHost) Sync()           { h.synced++ }
@@ -249,17 +253,18 @@ func (h *fakeHost) PowerOff() error { h.poweroff++; return nil }
 
 // fakeRunner answers the commands the installer runs and records them.
 type fakeRunner struct {
-	calls     [][]string
-	lsblk     map[string]string
-	lsblkFunc func(path string) (string, bool)
-	blkid     string
-	probe     map[string]probeAnswer
-	wipefs    map[string]string
-	efi       efiFake
-	failOn    string
-	fail      func(call []string) bool
-	efiCreate string
-	efiEntry  string
+	calls       [][]string
+	lsblk       map[string]string
+	lsblkFunc   func(path string) (string, bool)
+	blkid       string
+	probe       map[string]probeAnswer
+	wipefs      map[string]string
+	efi         efiFake
+	failOn      string
+	fail        func(call []string) bool
+	efiCreate   string
+	efiEntry    string
+	keepOnErase map[string]string
 }
 
 // probeAnswer is what blkid -p prints for one device and its exit code.
@@ -290,7 +295,11 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 		}
 		return []byte(out), nil
 	case "wipefs":
-		return []byte(r.wipefs[args[len(args)-1]]), nil
+		dev := args[len(args)-1]
+		if args[0] == "--all" {
+			return []byte(r.erase(dev)), nil
+		}
+		return []byte(r.wipefs[dev]), nil
 	case "blkid":
 		if args[0] == "-p" {
 			answer, ok := r.probe[args[len(args)-1]]
@@ -353,12 +362,39 @@ func (r *fakeRunner) efiOutput() string {
 
 // writeCommands are the commands that change a disk, NVRAM or the
 // machine's power.
-var writeCommands = map[string]bool{"sgdisk": true, "dd": true, "efibootmgr --create": true, "efibootmgr --bootnext": true, "efibootmgr --bootnum": true, "efibootmgr --delete-bootnext": true, "poweroff": true}
+var writeCommands = map[string]bool{"wipefs --all": true, "sgdisk": true, "dd": true, "efibootmgr --create": true, "efibootmgr --bootnext": true, "efibootmgr --bootnum": true, "efibootmgr --delete-bootnext": true, "poweroff": true}
+
+func (r *fakeRunner) erase(dev string) string {
+	var out strings.Builder
+	for _, kind := range strings.Fields(r.wipefs[dev]) {
+		fmt.Fprintf(&out, "%s: 8 bytes were erased at offset 0x00000200 (%s): 45 46 49 20 50 41 52 54\n", dev, kind)
+	}
+	if r.keepOnErase[dev] == "" {
+		delete(r.wipefs, dev)
+		delete(r.probe, dev)
+	} else {
+		r.wipefs[dev] = r.keepOnErase[dev]
+	}
+	var kept []string
+	for _, record := range strings.Split(r.blkid, "\n\n") {
+		if !strings.HasPrefix(strings.TrimSpace(record), "DEVNAME="+dev+"\n") && strings.TrimSpace(record) != "" {
+			kept = append(kept, strings.Trim(record, "\n"))
+		}
+	}
+	r.blkid = strings.Join(kept, "\n\n")
+	if r.blkid != "" {
+		r.blkid += "\n"
+	}
+	return out.String()
+}
 
 func (r *fakeRunner) wrote() []string {
 	var out []string
 	for _, call := range r.calls {
 		key := call[0]
+		if key == "wipefs" && len(call) > 1 && call[1] == "--all" {
+			key += " --all"
+		}
 		if key == "efibootmgr" && len(call) > 1 {
 			key += " " + call[1]
 		}
@@ -562,7 +598,13 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		f.windowGets++
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.windowImage))
 	case r.Method == http.MethodPost && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowStatusFile):
-		status, err := httpsboot.DecodeInstallerStatus(r.Body)
+		decode := httpsboot.DecodeInstallerStatus
+		if f.rawConfig != nil {
+			if version, _ := httpsboot.ConfigVersion(f.rawConfig); version == httpsboot.WipeConfigVersion {
+				decode = httpsboot.DecodeWipeStatus
+			}
+		}
+		status, err := decode(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -674,6 +716,9 @@ func (f *fixture) assertFailed(err error, code string) {
 		f.t.Fatalf("refused %s (%v); want %s", got, err, code)
 	}
 	want := []httpsboot.InstallerStatus{{State: httpsboot.InstallerStarted}, {State: httpsboot.InstallerFailed, Code: code}}
+	if len(f.statuses) == 2 && code == CodeDiskMember {
+		want[1].Conflict = f.statuses[1].Conflict
+	}
 	if fmt.Sprint(f.statuses) != fmt.Sprint(want) {
 		f.t.Fatalf("statuses %v; want %v", f.statuses, want)
 	}
@@ -703,7 +748,7 @@ func (m *windowModel) answer(w http.ResponseWriter, status httpsboot.InstallerSt
 	switch {
 	case m.reported:
 		code = http.StatusConflict
-	case final && status == m.state:
+	case final && status.Equal(m.state):
 	case final:
 		code = http.StatusConflict
 	default:

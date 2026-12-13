@@ -307,6 +307,9 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	if burnIn {
 		e.windows[key].Kind, e.windows[key].BurnIn = httpsboot.WindowKindBurnIn, &httpsboot.BurnInStatus{}
 	}
+	if request.Kind == httpsboot.WindowKindWipe {
+		e.windows[key].Kind = httpsboot.WindowKindWipe
+	}
 	if e.dropOpen {
 		return httpsboot.OpenedWindow{}, true, errors.New("connection reset")
 	}
@@ -3364,6 +3367,86 @@ func amiRefusal(messageID string) []byte {
 	body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": messageID, "message": "The request could not be completed.",
 		"@Message.ExtendedInfo": []any{map[string]any{"MessageId": messageID, "Severity": "Critical", "Resolution": "None."}}}})
 	return body
+}
+
+func TestHTTPSInstallNamesTheDiskSharingAFilesystemWithTheTarget(t *testing.T) {
+	valid := httpsboot.DiskConflict{Target: "nvme0n1p2", Device: "nvme1n1p2", Serial: "S5XXNA0R999999", UUID: "5e2f9a10-1111-4222-8333-944455556666", Type: "btrfs"}
+	invalid := valid
+	invalid.Device = "/dev/nvme1n1p2"
+	for name, test := range map[string]struct {
+		conflict httpsboot.DiskConflict
+		want     string
+	}{
+		"named": {valid, "the installer failed before writing the disk: target-disk-member; the disk with serial S5XXNA0R999999, as nvme1n1p2, carries btrfs filesystem UUID " +
+			"5e2f9a10-1111-4222-8333-944455556666, as the target's nvme0n1p2 does, so erasing the target would break a filesystem that spans both disks"},
+		"no serial or type": {httpsboot.DiskConflict{Target: "nvme0n1", Device: "mapper/old-root", UUID: "ABCD-1234"},
+			"target-disk-member; another device, mapper/old-root, carries filesystem UUID ABCD-1234, as the target's nvme0n1 does"},
+		"none":    {httpsboot.DiskConflict{}, ""},
+		"invalid": {invalid, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = func(l *installLab) {
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: test.conflict}
+				})
+			}
+			result, _ := r.run(t)
+			named := strings.Contains(result.Message, " carries ")
+			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the installer failed before writing the disk: target-disk-member") ||
+				!strings.Contains(result.Message, test.want) || named != (test.want != "") || len(result.Message) > 1024 {
+				t.Fatalf("%+v", result)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallNamesTheRootOutcomeInTheRestoreStep(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*installRun)
+		step   string
+		note   bool
+	}{
+		"removed": {func(*installRun) {}, stepInstallRestore + " boot-root-removed", false},
+		"removed at the next boot": {func(r *installRun) {
+			r.bmc.stageRemovals, r.bmc.dropBodies, r.bmc.booted = true, true, true
+		}, stepInstallRestore + " boot-root-removed", false},
+		"absent": {func(r *installRun) {
+			installs := r.bmc.installer
+			r.bmc.installer = func(l *installLab) {
+				l.diagBMC.mu.Lock()
+				l.certificate, l.olderCopies = false, nil
+				l.diagBMC.mu.Unlock()
+				installs(l)
+			}
+		}, stepInstallRestore + " boot-root-absent", false},
+		"kept": {func(r *installRun) { r.bmc.rejectRemove = http.StatusMethodNotAllowed }, stepInstallRestore + " boot-root-kept", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			test.change(r)
+			result, evidence := r.run(t)
+			steps := stepNames(evidence)
+			if result.Phase != ops.PhaseSucceeded || !slices.Contains(steps, test.step) || slices.Contains(steps, stepInstallRestore) || len(steps) > 10 {
+				t.Fatalf("%+v: evidence steps %v", result, steps)
+			}
+			if strings.Contains(result.Message, "could not be shown removed") != test.note {
+				t.Fatalf("message %q", result.Message)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallCountsAnUnreadJournalAsKept(t *testing.T) {
+	var k HTTPSInstall
+	work := &site.Work{}
+	if _, _, err := journalEntry(work, stepInstallRemoveRoot); err == nil {
+		t.Fatal("the journal of a Work with no Device was read")
+	}
+	if outcome := k.rootOutcome(work); outcome != rootKept || !strings.Contains(k.rootNote(work, outcome), "could not be shown removed") {
+		t.Fatalf("outcome %q", outcome)
+	}
 }
 
 func TestHTTPSInstallNotesARootItCouldNotRemove(t *testing.T) {

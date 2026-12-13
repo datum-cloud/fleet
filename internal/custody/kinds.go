@@ -422,12 +422,12 @@ func uncleanableDrive(wipe *ops.DeviceWipe) *Refusal {
 // for them.
 func DefaultRegistry() (*Registry, error) {
 	registry := NewRegistry()
-	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceCommissioningKind()} {
+	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceCommissioningKind(), DeviceDiskWipeKind()} {
 		if err := registry.Register(kind); err != nil {
 			return nil, err
 		}
 	}
-	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules()) {
+	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules(), DiskWipeRules()) {
 		if err := registry.AddRule(rule); err != nil {
 			return nil, err
 		}

@@ -500,6 +500,66 @@ Two constraints bind the later steps:
 }
 ```
 
+A `failed` status for `target-disk-member` may name the other device:
+
+```json
+{
+  "state": "failed",
+  "code": "target-disk-member",
+  "conflict": {
+    "target": "nvme0n1p2",
+    "device": "nvme1n1p2",
+    "serial": "<serial>",
+    "uuid": "<filesystem UUID>",
+    "type": "btrfs"
+  }
+}
+```
+
+It is new in the request body, so only an endpoint that carries the
+installer that sends it receives it, and an earlier installer's body is
+unchanged. The window keeps it, and the site names it in the `Failed`
+message.
+
+### Wipe windows
+
+A [disk wipe](device-custody.md#device-disk-wipes) boots the same installer
+in a window of kind `wipe`. The open names the installer digest and a wipe
+config, and no install config, burn-in config or image digest. The endpoint
+adds the status URL and serves it as `config.json`:
+
+```json
+{
+  "version": "fleet.datumapis.com/wipe-config/v1",
+  "operation": "<window key>",
+  "systemUUID": "<lowercase UUID>",
+  "installTarget": "<serial>",
+  "disks": ["<serial>"],
+  "status": {"url": "https://<endpoint>/boot/v1/w/<capability>/status"},
+  "trustPEM": "<boot root>"
+}
+```
+
+The installer reads the version first and runs the wipe for this version
+only, so an install config is never read as a wipe. Its `written` status
+lists each disk it wiped:
+
+```json
+{
+  "state": "written",
+  "wiped": [{"serial": "<serial>", "sizeBytes": 1099511627776, "device": "259:4",
+             "found": ["gpt", "PMBR", "btrfs"], "removed": ["btrfs", "gpt", "PMBR"]}]
+}
+```
+
+| Field | Rule | Refused with |
+|---|---|---|
+| `disks` | 1 to 8 distinct serials of `[A-Za-z0-9][A-Za-z0-9._-]{0,55}`, so never a kernel path, and never `installTarget` | `a wiped disk serial is not [A-Za-z0-9._-]{1,56}`; `a wipe never names the install target`; `a wipe names each disk once`; `a wipe names 1 to 8 disks` |
+| Installer status `wiped` | In a wipe window only. Required on `written`, and allowed on `failed` with `wipe-refused-after-wipe`, `wipe-failed` or `wipe-signatures-remain`, where it lists the disks wiped before the wipe stopped. `device` is `major:minor`, `sizeBytes` is positive, and `found` and `removed` each hold at most 32 signature kinds of `[A-Za-z0-9_.-]{1,32}` | `only a written status, or a failed wipe that may have changed a disk, lists wiped disks`; `only a wipe window's status lists wiped disks`; `a wiped disk's device number is not major:minor`; at the endpoint, 400 `a wipe's written status lists the disks it wiped` |
+
+A wipe window takes no first-boot report. Its status body is limited to
+8 KiB, and an install or burn-in status that lists wiped disks is refused.
+
 The installer's `written` status may carry the digest it verified on disk:
 
 ```json
@@ -517,6 +577,7 @@ The installer's `written` status may carry the digest it verified on disk:
 | `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
 | `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |
 | Installer status `bootstrap` | `sha256:<64 lowercase hex>`, on `written` only. A burn-in status carries none | `only a written installer status names a bootstrap digest`; `an installer status bootstrap digest is sha256:<hex>`; `a burn-in status names no bootstrap digest` |
+| Installer status `conflict` | Optional, on `failed` with code `target-disk-member` only, the other device behind it. `target` and `device` are kernel names of 1 to 63 characters, `A-Z`, `a-z`, `0-9` and `/_.:-`, starting with a letter or digit. `serial` is optional, 1 to 64 of `A-Z`, `a-z`, `0-9`, space and `._:+/-`. `uuid` is 1 to 64 hex digits and dashes. `type` is optional, `[a-z0-9_]{1,32}`. A burn-in status carries none | `only a failed installer status with code target-disk-member names a disk conflict`; `a disk conflict names its devices by kernel name`; `a disk conflict's serial is 1 to 64 plain characters`; `a disk conflict's UUID is 1 to 64 hex digits and dashes`; `a disk conflict's type is [a-z0-9_]{1,32}`; `a burn-in status names no disk conflict` |
 
 Limits. A body is refused over its limit, never truncated, with `the body is
 over <limit> bytes`:
@@ -525,7 +586,7 @@ over <limit> bytes`:
 |---|---|---|
 | `config.json`, as the installer decodes it and as the contract validates it | 8 KiB (8192) | 192 KiB (196608) |
 | Window open request, as the endpoint reads and decodes it | 16 KiB (16384) | 208 KiB (212992) |
-| Installer status | 256 bytes | 256 bytes |
+| Installer status | 512 bytes | 512 bytes |
 
 The endpoint reads an open request up to 208 KiB, then refuses one with no
 `bootstrap` that is over 16 KiB, so a request without bootstrap data keeps
@@ -823,10 +884,13 @@ The smallest safe option was taken each time.
     by a build with another root. A removal the BMC
     refuses or that never reads back does not fail a verified install: the
     `Succeeded` message says the root could not be shown removed, and the
-    evidence names the restore step `install-restore boot-root-kept` in
-    place of `install-restore`. That keeps the evidence within custody's
-    10 steps, which an install that prepared the server already fills, and
-    needs no API change. The journal keeps the removal as
+    evidence names the restore step `install-restore boot-root-kept`. A
+    removal read back gone names it `install-restore boot-root-removed`, and
+    a list with no root to remove `install-restore boot-root-absent`. A
+    journal the worker cannot read counts as kept. That keeps the evidence
+    within custody's 10 steps, which an install that prepared the server
+    already fills. Custody checks only that a step name has 1 to 63
+    characters, so this needs no API change. The journal keeps the removal as
     `install-remove-root`.
 
 ## Compatibility between generations

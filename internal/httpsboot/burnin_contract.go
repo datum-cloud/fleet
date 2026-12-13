@@ -310,8 +310,11 @@ func (r OpenRequest) kind() string {
 
 // reportToken is the token of the request's one config.
 func (r OpenRequest) reportToken() string {
-	if r.BurnIn != nil {
+	switch {
+	case r.BurnIn != nil:
 		return r.BurnIn.Report.Token
+	case r.Wipe != nil:
+		return ""
 	}
 	return r.Config.Report.Token
 }
@@ -320,8 +323,8 @@ func (r OpenRequest) validateBurnIn(key string) error {
 	switch {
 	case r.BurnIn == nil:
 		return errors.New("httpsboot: a burn-in window carries a burn-in config")
-	case r.Config != (InstallConfig{}) || r.InstallerDigest != "":
-		return errors.New("httpsboot: a burn-in window carries no install config and no installer digest")
+	case r.Config != (InstallConfig{}) || r.InstallerDigest != "" || r.Wipe != nil:
+		return errors.New("httpsboot: a burn-in window carries no install or wipe config and no installer digest")
 	case !validDigest(r.ImageDigest):
 		return errors.New("httpsboot: the window burn-in image digest is not sha256:<hex>")
 	case r.BurnIn.Operation != key:
@@ -414,6 +417,12 @@ func DecodeBurnInConfig(r io.Reader) (BurnInConfig, error) {
 func ValidateBurnInStatus(s InstallerStatus) error {
 	if s.Bootstrap != "" {
 		return errors.New("httpsboot: a burn-in status names no bootstrap digest")
+	}
+	if s.Conflict != (DiskConflict{}) {
+		return errors.New("httpsboot: a burn-in status names no disk conflict")
+	}
+	if len(s.Wiped) > 0 {
+		return errors.New("httpsboot: a burn-in status lists no wiped disks")
 	}
 	switch s.State {
 	case InstallerStarted, BurnInRunning:
@@ -527,7 +536,7 @@ func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error
 
 func (s WindowStatus) validateBurnIn() error {
 	switch {
-	case s.Kind == "" && s.BurnIn == nil:
+	case (s.Kind == "" || s.Kind == WindowKindWipe) && s.BurnIn == nil:
 		return nil
 	case s.Kind != WindowKindBurnIn || s.BurnIn == nil:
 		return errors.New("httpsboot: the window status names a kind without its state")

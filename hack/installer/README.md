@@ -124,7 +124,10 @@ In order, and before anything is written:
    `target-disk-member` when a filesystem `UUID` on the whole disk or any
    partition also appears on a device that is not the target or one of
    its partitions. This runs before the download and again before the
-   write. A single-device btrfs on the target is overwritten.
+   write. A single-device btrfs on the target is overwritten. The failed
+   status names the other device, the serial of the NVMe disk it is on,
+   the UUID and its type, so the operation's message says which disk
+   holds the rest of the filesystem.
 8. Refuse if a partition on another disk carries the image's root or ESP
    filesystem UUID or one of its partition GUIDs. The image's fstab and
    GRUB find root and ESP by partition GUID. The image's disk GUID is

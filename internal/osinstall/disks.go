@@ -89,6 +89,20 @@ func nvmeDisks(sys fs.FS) ([]disk, error) {
 // serial exactly. Two namespaces with the serial, on one controller or two,
 // are ambiguous.
 func selectTarget(sys fs.FS, serial string) (disk, error) {
+	target, err := findDisk(sys, serial)
+	if err != nil {
+		return disk{}, err
+	}
+	switch {
+	case target.ReadOnly:
+		return disk{}, refuse(CodeDiskReadOnly, fmt.Errorf("%s is read-only", target.Name))
+	case target.LogicalBlockBytes != 512:
+		return disk{}, refuse(CodeDiskSectorSize, fmt.Errorf("%s has %d-byte logical blocks; the installer writes only to disks with 512-byte logical blocks, because the image's partition table is laid out for them, so reformat the namespace to 512-byte blocks or choose another disk", target.Name, target.LogicalBlockBytes))
+	}
+	return target, nil
+}
+
+func findDisk(sys fs.FS, serial string) (disk, error) {
 	disks, err := nvmeDisks(sys)
 	if err != nil {
 		return disk{}, refuse(CodeDiskProbe, err)
@@ -109,14 +123,7 @@ func selectTarget(sys fs.FS, serial string) (disk, error) {
 		}
 		return disk{}, refuse(CodeDiskAmbiguous, fmt.Errorf("serial %q is on %s", serial, strings.Join(names, ", ")))
 	}
-	target := matches[0]
-	switch {
-	case target.ReadOnly:
-		return disk{}, refuse(CodeDiskReadOnly, fmt.Errorf("%s is read-only", target.Name))
-	case target.LogicalBlockBytes != 512:
-		return disk{}, refuse(CodeDiskSectorSize, fmt.Errorf("%s has %d-byte logical blocks; the installer writes only to disks with 512-byte logical blocks, because the image's partition table is laid out for them, so reformat the namespace to 512-byte blocks or choose another disk", target.Name, target.LogicalBlockBytes))
-	}
-	return target, nil
+	return matches[0], nil
 }
 
 // block is one lsblk device: the disk and, as children, its partitions and
@@ -185,7 +192,11 @@ func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minB
 	if err != nil {
 		return disk{}, refuse(CodeDiskProbe, err)
 	}
-	if err := checkSharedFilesystems(target, own, others); err != nil {
+	disks, err := nvmeDisks(sys)
+	if err != nil {
+		return disk{}, refuse(CodeDiskProbe, err)
+	}
+	if err := checkSharedFilesystems(target, disks, own, others); err != nil {
 		return disk{}, err
 	}
 	if target.SizeBytes < minBytes {

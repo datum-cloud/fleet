@@ -1079,7 +1079,7 @@ func runInstall(t *testing.T, c *cluster, namespace string, stores []*Store, ser
 	object := c.object(t, namespace, windowKey)
 	status := object.Status
 	if status.Source != serverSource.String() || status.Served != (bootv1.Served{Loader: true, LoaderDigest: "sha256:" + sum(loaderBytes), Script: true, Vmlinuz: true, Initrd: true, Config: true}) || !status.ConfigTaken ||
-		status.Installer == nil || *status.Installer != (bootv1.InstallerStatus{State: bootv1.InstallerWritten}) || status.ReportPhase != bootv1.ReportPhaseDiskBootObserved ||
+		status.Installer == nil || !reflect.DeepEqual(*status.Installer, bootv1.InstallerStatus{State: bootv1.InstallerWritten}) || status.ReportPhase != bootv1.ReportPhaseDiskBootObserved ||
 		status.Report == nil || status.Report.RootDiskSerial != request.Config.TargetDisk.Serial || status.Report.From != serverSource.String() ||
 		status.Duplicates != 0 || status.Rejected != 0 || !status.Closed || status.ClosedAt == nil || status.BurnIn != nil || !status.SecretWritten {
 		t.Fatalf("the window after the install: %+v", status)
