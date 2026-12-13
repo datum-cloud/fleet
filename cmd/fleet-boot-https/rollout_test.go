@@ -567,6 +567,11 @@ func TestRollout(t *testing.T) {
 		wait(t, "the event for the loaded windows", func() bool {
 			return strings.Contains(late.out.String(), `"event":"windows-loaded"`)
 		}, late)
+		for _, want := range []string{`"logger":"boot-window-store"`, "the windows could not be loaded from the API server", "the API server is away", "loaded from the API server after failed attempts"} {
+			if !strings.Contains(late.out.String(), want) {
+				t.Fatalf("the late replica's output lacks %q:\n%s", want, late.out.String())
+			}
+		}
 		if got := late.settled("the loader", http.MethodGet, httpsboot.BootSecretPath(opened.BootSecret), nil, http.StatusOK); string(got) != "synthetic loader" {
 			t.Fatalf("the loader's bytes: %q", got)
 		}
