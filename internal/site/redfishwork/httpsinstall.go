@@ -643,6 +643,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		}
 		// A failure after the worker changed the server says what it did.
 		err = appendCause(ctx, err, k.serverChanges(work, unsent))
+		err = appendCause(ctx, err, k.leftoverNote(work))
 	}()
 	record, adopted, err = k.record(ctx, work, plan, &unsent)
 	if err != nil {
@@ -725,7 +726,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// The enrollment's record has served the evidence. It holds no secret,
 	// so one a failed delete leaves behind is harmless.
 	_ = work.Store().DeleteRecord(work.Device, installEnrollRecord, work.Key())
-	if note := joinNotes(k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work, root)); note != "" {
+	if note := joinNotes(k.leftoverNote(work), k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work, root)); note != "" {
 		return site.Noted{Evidence: evidence, Message: note}, nil
 	}
 	return evidence, nil
