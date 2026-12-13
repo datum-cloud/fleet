@@ -49,7 +49,9 @@ func (LinuxHost) OpenTarget(path string) (Target, error) {
 	return &blockTarget{file: file}, nil
 }
 
-func (LinuxHost) BlockNode(dev string) (string, error) {
+func (LinuxHost) BlockNode(dev string) (string, error) { return blockNode("/dev/block", dev) }
+
+func blockNode(root, dev string) (string, error) {
 	majorText, minorText, ok := strings.Cut(dev, ":")
 	major, majorErr := strconv.ParseUint(majorText, 10, 32)
 	minor, minorErr := strconv.ParseUint(minorText, 10, 32)
@@ -57,7 +59,7 @@ func (LinuxHost) BlockNode(dev string) (string, error) {
 		return "", fmt.Errorf("device number %q is not major:minor", dev)
 	}
 	number := unix.Mkdev(uint32(major), uint32(minor))
-	node := "/dev/block/" + dev
+	node := filepath.Join(root, dev)
 	check := func() error {
 		var stat unix.Stat_t
 		if err := unix.Stat(node, &stat); err != nil {
@@ -73,7 +75,7 @@ func (LinuxHost) BlockNode(dev string) (string, error) {
 	} else if !errors.Is(err, unix.ENOENT) {
 		return "", err
 	}
-	if err := os.MkdirAll("/dev/block", 0o755); err != nil {
+	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
 	if err := unix.Mknod(node, unix.S_IFBLK|0o600, int(number)); err != nil && !errors.Is(err, unix.EEXIST) {
