@@ -69,9 +69,10 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		}
 		checked = append(checked, named)
 	}
+	limit := httpsboot.WipeSignatureLimit(len(checked))
 	found := make([][]string, len(checked))
 	for i, named := range checked {
-		if found[i], err = in.signatures(ctx, named); err != nil {
+		if found[i], err = in.signatures(ctx, named, limit); err != nil {
 			return nil, err
 		}
 	}
@@ -93,11 +94,11 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		if again != named {
 			return stopped(refuse(CodeWipeDiskChanged, fmt.Errorf("disk %s changed from %+v to %+v before its wipe", named.Serial, named, again)))
 		}
-		removed, err := in.erase(ctx, named)
+		removed, err := in.erase(ctx, named, limit)
 		if err != nil {
 			return stopped(err)
 		}
-		if remaining, err := in.signatures(ctx, named); err != nil {
+		if remaining, err := in.signatures(ctx, named, limit); err != nil {
 			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s could not be read back: %w", named.Serial, err)))
 		} else if len(remaining) > 0 {
 			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s still carries %s after its wipe", named.Serial, strings.Join(remaining, ", "))))
@@ -154,7 +155,7 @@ func (in *Installer) wipeDisk(ctx context.Context, serial string, target disk) (
 	return named, nil
 }
 
-func (in *Installer) signatures(ctx context.Context, named disk) ([]string, error) {
+func (in *Installer) signatures(ctx context.Context, named disk, limit int) ([]string, error) {
 	devices, err := targetDevices(in.Sys, named)
 	if err != nil {
 		return nil, refuse(CodeSignatureUnreadable, err)
@@ -186,12 +187,12 @@ func (in *Installer) signatures(ctx context.Context, named disk) ([]string, erro
 	default:
 		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", named.Path(), err))
 	}
-	return bounded(kinds), nil
+	return bounded(kinds, limit), nil
 }
 
 var erased = regexp.MustCompile(`bytes were erased at offset [0-9a-fx]+ \(([^)]+)\)`)
 
-func (in *Installer) erase(ctx context.Context, named disk) ([]string, error) {
+func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string, error) {
 	devices, err := targetDevices(in.Sys, named)
 	if err != nil {
 		return nil, refuse(CodeWipeFailed, err)
@@ -221,15 +222,15 @@ func (in *Installer) erase(ctx context.Context, named disk) ([]string, error) {
 	if err := device.RereadPartitions(); err != nil {
 		return nil, refuse(CodeWipeFailed, fmt.Errorf("reread the partitions of %s: %w", named.Path(), err))
 	}
-	return bounded(removed), nil
+	return bounded(removed, limit), nil
 }
 
 var signatureChar = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 
-func bounded(kinds []string) []string {
+func bounded(kinds []string, limit int) []string {
 	var out []string
 	for _, kind := range kinds {
-		if len(out) == httpsboot.MaxWipeSignatures {
+		if len(out) == limit {
 			break
 		}
 		kind = signatureChar.ReplaceAllString(kind, "_")

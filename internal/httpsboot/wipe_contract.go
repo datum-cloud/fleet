@@ -15,11 +15,12 @@ const (
 	WindowKindWipe    = "wipe"
 	WipeConfigVersion = "fleet.datumapis.com/wipe-config/v1"
 
-	MaxWipeDisks          = 8
-	MaxWipeSignatures     = 32
-	MaxWipeConfigBytes    = 8 << 10
-	MaxWipeStatusBytes    = 8 << 10
-	MaxWipeSignatureChars = 32
+	MaxWipeDisks            = 8
+	MaxWipeSignatures       = 32
+	MaxWipeStatusSignatures = 128
+	MaxWipeConfigBytes      = 8 << 10
+	MaxWipeStatusBytes      = 8 << 10
+	MaxWipeSignatureChars   = 32
 )
 
 type WipeConfig struct {
@@ -79,6 +80,13 @@ func (c WipeConfig) validate(served bool) error {
 		return fmt.Errorf("httpsboot: the wipe config is over %d bytes", MaxWipeConfigBytes)
 	}
 	return nil
+}
+
+func WipeSignatureLimit(disks int) int {
+	if disks < 1 {
+		return MaxWipeSignatures
+	}
+	return min(MaxWipeSignatures, MaxWipeStatusSignatures/(2*disks))
 }
 
 func WipeDisks(installTarget string, disks []string) error {

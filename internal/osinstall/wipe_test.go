@@ -2,6 +2,7 @@ package osinstall
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
@@ -254,5 +255,18 @@ func TestAWipeClearsADiskWith4096ByteBlocks(t *testing.T) {
 	}
 	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/nvme1n1p2", "/dev/nvme1n1"}) {
 		t.Fatalf("erased %v", erased)
+	}
+}
+
+func TestEightDisksShareTheStatusSignatureCap(t *testing.T) {
+	var kinds []string
+	for kind := range httpsboot.MaxWipeSignatures {
+		kinds = append(kinds, fmt.Sprintf("kind%d", kind))
+	}
+	if got := bounded(kinds, httpsboot.WipeSignatureLimit(1)); len(got) != httpsboot.MaxWipeSignatures {
+		t.Fatalf("one disk keeps %d signatures", len(got))
+	}
+	if got := bounded(kinds, httpsboot.WipeSignatureLimit(httpsboot.MaxWipeDisks)); len(got) != httpsboot.MaxWipeStatusSignatures/(2*httpsboot.MaxWipeDisks) {
+		t.Fatalf("each of eight disks keeps %d signatures", len(got))
 	}
 }

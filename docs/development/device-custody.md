@@ -1764,6 +1764,9 @@ The installer, on the wipe config:
 - runs `wipefs --all` on each partition and then the disk, re-reads the
   partition table, and reads the disk back with `wipefs` and `blkid -p`,
   failing `wipe-signatures-remain` when any signature is left.
+- keeps at most `min(32, 128 / (2 × disks))` signature kinds in each disk's
+  `found` and `removed` lists, so its largest status fits the 8 KiB limit and
+  a wipe that succeeded on disk can always be reported.
 
 A refusal before any wipe posts `failed` with a `wipe-` code and changes no
 disk. Once a disk is wiped, a later refusal posts `wipe-refused-after-wipe`
