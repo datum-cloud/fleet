@@ -199,8 +199,10 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w' -o /out/fleet-boot-https ./cmd/fleet-boot-https
+RUN date +%s%N > /out/BUILT
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=server-build /out/fleet-boot-https /usr/local/bin/fleet-boot-https
+COPY --from=server-build /out/BUILT /BUILT
 COPY --from=generations /boot/ /boot/
 ENTRYPOINT ["/usr/local/bin/fleet-boot-https"]
