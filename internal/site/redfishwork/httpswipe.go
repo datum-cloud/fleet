@@ -279,7 +279,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	}
 	_ = work.Store().DeleteRecord(work.Device, wipeEnrollRecord, work.Key())
 	evidence, err = k.evidence(work, plan, written, closeFailedAt)
-	if note := joinNotes(core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" && err == nil {
+	if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" && err == nil {
 		if noted, ok := evidence.(site.Noted); ok {
 			return site.Noted{Evidence: noted.Evidence, Message: note + ". " + noted.Message}, nil
 		}

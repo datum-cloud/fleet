@@ -1,0 +1,79 @@
+package redfishwork
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site"
+)
+
+const clearLeftoverSuffix = "-clear-leftover"
+
+type leftoverPayload struct {
+	URI   string             `json:"uri"`
+	Style redfish.ClearStyle `json:"style"`
+}
+
+func (k HTTPSInstall) leftover(b redfish.BootSettings) bool {
+	_, windowURL := bootURISecret(b.URI, k.BootURL)
+	return b.URIState == redfish.URIValue && windowURL && b.OverrideTarget == "UefiHttp" && ownedOverride(b)
+}
+
+func (k HTTPSInstall) leftoverURI(stored string) string {
+	secret, _ := bootURISecret(stored, k.BootURL)
+	if secret == "" {
+		return ""
+	}
+	return strings.Replace(stored, secret, "redacted", 1)
+}
+
+func (k HTTPSInstall) clearLeftover(ctx context.Context, work *site.Work) error {
+	flow, connection := k.as(), conn(work)
+	name := flow.record + clearLeftoverSuffix
+	_, journaled, err := journalEntry(work, name)
+	if err != nil {
+		return err
+	}
+	var payload leftoverPayload
+	if !journaled {
+		settings, err := connection.BMC.BootSettings(ctx, connection.System)
+		if err != nil {
+			return &site.Cause{Message: "the boot settings could not be read", Err: err}
+		}
+		if !k.leftover(settings) {
+			return nil
+		}
+		payload = leftoverPayload{URI: k.leftoverURI(settings.URI), Style: redfish.HTTPBootURIClearStyle(settings.Manufacturer, settings.Model)}
+	}
+	err = work.Step(ctx, site.Step{Name: name, Payload: payload, Idempotent: true,
+		Send: func(ctx context.Context) error {
+			settings, err := connection.BMC.BootSettings(ctx, connection.System)
+			switch {
+			case err != nil:
+				return err
+			case redfish.Cleared(settings):
+				return nil
+			case !k.leftover(settings):
+				return redfish.ErrBootChanged
+			}
+			return connection.BMC.ClearHTTPBoot(ctx, connection.System, redfish.HTTPBootURIClearStyle(settings.Manufacturer, settings.Model), k.leftover)
+		},
+		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
+			settings, err := connection.BMC.BootSettings(ctx, connection.System)
+			return err == nil && redfish.Cleared(settings), err
+		}})
+	if err != nil {
+		return &site.Cause{Message: "the server holds an HTTP boot override and URI an earlier Fleet run left, and they could not be cleared; nothing else was sent to the server", Err: err}
+	}
+	return nil
+}
+
+func (k HTTPSInstall) leftoverNote(work *site.Work) string {
+	at, cleared := work.JournaledAt(k.as().record + clearLeftoverSuffix)
+	if !cleared {
+		return ""
+	}
+	return "before the " + k.as().noun + " began, Fleet cleared an HTTP boot override and URI an earlier Fleet run had left on the server, at " + at.UTC().Format("2006-01-02T15:04:05Z")
+}
