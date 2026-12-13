@@ -4,6 +4,7 @@ package osinstall
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,6 +24,30 @@ func TestBlockNodeRefusesMalformedDeviceNumbers(t *testing.T) {
 	}
 }
 
+func blockDeviceForTest(t *testing.T, dir string) (string, uint64) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		node := filepath.Join(dir, "device")
+		if err := unix.Mknod(node, unix.S_IFBLK|0o600, int(unix.Mkdev(259, 6))); err != nil {
+			t.Fatal(err)
+		}
+		return node, unix.Mkdev(259, 6)
+	}
+	entries, err := os.ReadDir("/dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		var stat unix.Stat_t
+		node := filepath.Join("/dev", entry.Name())
+		if unix.Stat(node, &stat) == nil && stat.Mode&unix.S_IFMT == unix.S_IFBLK {
+			return node, uint64(stat.Rdev)
+		}
+	}
+	t.Fatal("no block device to test against: run as root or on a host with one in /dev")
+	return "", 0
+}
+
 func TestBlockNodeRefusesANodeThatIsNotTheBlockDevice(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "259:4"), nil, 0o600); err != nil {
@@ -37,25 +62,33 @@ func TestBlockNodeRefusesANodeThatIsNotTheBlockDevice(t *testing.T) {
 	if node, err := blockNode(root, "1:3"); err == nil {
 		t.Errorf("a symlink to a character device was taken as node %s", node)
 	}
-	if err := unix.Mknod(filepath.Join(root, "259:5"), unix.S_IFBLK|0o600, int(unix.Mkdev(259, 6))); err != nil {
-		t.Skipf("this test cannot create block device nodes: %v", err)
+	device, number := blockDeviceForTest(t, t.TempDir())
+	real := fmt.Sprintf("%d:%d", unix.Major(number), unix.Minor(number))
+	other := fmt.Sprintf("%d:%d", unix.Major(number), unix.Minor(number)+1)
+	for _, name := range []string{real, other} {
+		if err := os.Symlink(device, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if node, err := blockNode(root, "259:5"); err == nil {
-		t.Errorf("a node of device 259:6 was taken as node %s", node)
+	if node, err := blockNode(root, real); err != nil || node != filepath.Join(root, real) {
+		t.Errorf("a link to block device %s was refused: %s, %v", real, node, err)
 	}
-	if err := os.Symlink(filepath.Join(root, "259:5"), filepath.Join(root, "259:7")); err != nil {
-		t.Fatal(err)
-	}
-	if node, err := blockNode(root, "259:7"); err == nil {
-		t.Errorf("a symlink to device 259:6 was taken as node %s", node)
+	if node, err := blockNode(root, other); err == nil {
+		t.Errorf("a link to block device %s was taken as node %s", real, node)
 	}
 }
 
-func TestBlockNodeCreatesAMissingNode(t *testing.T) {
+func TestBlockNodeCreatesAMissingNodeOrRefuses(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "dev", "block")
 	node, err := blockNode(root, "259:4")
-	if errors.Is(err, unix.EPERM) {
-		t.Skipf("this test cannot create block device nodes: %v", err)
+	if os.Geteuid() != 0 {
+		if !errors.Is(err, unix.EPERM) {
+			t.Fatalf("without the right to create a node: %s, %v; want EPERM", node, err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, "259:4")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("a refused node was left at the path: %v", statErr)
+		}
+		return
 	}
 	if err != nil {
 		t.Fatal(err)
