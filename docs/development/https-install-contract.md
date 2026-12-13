@@ -823,10 +823,13 @@ The smallest safe option was taken each time.
     by a build with another root. A removal the BMC
     refuses or that never reads back does not fail a verified install: the
     `Succeeded` message says the root could not be shown removed, and the
-    evidence names the restore step `install-restore boot-root-kept` in
-    place of `install-restore`. That keeps the evidence within custody's
-    10 steps, which an install that prepared the server already fills, and
-    needs no API change. The journal keeps the removal as
+    evidence names the restore step `install-restore boot-root-kept`. A
+    removal read back gone names it `install-restore boot-root-removed`, and
+    a list with no root to remove `install-restore boot-root-absent`. A
+    journal the worker cannot read counts as kept. That keeps the evidence
+    within custody's 10 steps, which an install that prepared the server
+    already fills. Custody checks only that a step name has 1 to 63
+    characters, so this needs no API change. The journal keeps the removal as
     `install-remove-root`.
 
 ## Compatibility between generations
