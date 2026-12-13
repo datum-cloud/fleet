@@ -196,7 +196,16 @@ type InstallerStatus struct {
 	Code  string         `json:"code,omitempty"`
 	// Bootstrap is the digest of the bootstrap data a written installer
 	// says it wrote.
-	Bootstrap string `json:"bootstrap,omitempty"`
+	Bootstrap string        `json:"bootstrap,omitempty"`
+	Conflict  *DiskConflict `json:"conflict,omitempty"`
+}
+
+type DiskConflict struct {
+	Target string `json:"target"`
+	Device string `json:"device"`
+	Serial string `json:"serial,omitempty"`
+	UUID   string `json:"uuid"`
+	Type   string `json:"type,omitempty"`
 }
 
 // BurnInState is the last state the burn-in image posted.

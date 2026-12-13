@@ -1167,6 +1167,8 @@ func TestEvidenceClientMapsStatusCodes(t *testing.T) {
 	}
 }
 
+const conflictStatus = `{"state":"failed","code":"target-disk-member","conflict":{"target":"nvme0n1p2","device":"nvme1n1p2","serial":"S5XXNA0R999999","uuid":"5e2f9a10-1111-4222-8333-944455556666","type":"btrfs"}}`
+
 func TestInstallerStatusIsFinal(t *testing.T) {
 	post := func(f *installFixture, cap, body string) int {
 		return call(f.boot, http.MethodPost, WindowPath(cap, WindowStatusFile), installSource, []byte(body), false).code
@@ -1182,6 +1184,8 @@ func TestInstallerStatusIsFinal(t *testing.T) {
 		"failed with other code": {[]string{`{"state":"failed","code":"a"}`, `{"state":"failed","code":"b"}`}, []int{204, 409}, InstallerStatus{State: InstallerFailed, Code: "a"}},
 		"identical repeat":       {[]string{`{"state":"written"}`, `{"state":"written"}`}, []int{204, 204}, InstallerStatus{State: InstallerWritten}},
 		"started repeated":       {[]string{`{"state":"started"}`, `{"state":"started"}`, `{"state":"written"}`}, []int{204, 204, 204}, InstallerStatus{State: InstallerWritten}},
+		"conflict repeated": {[]string{conflictStatus, conflictStatus, `{"state":"failed","code":"target-disk-member"}`}, []int{204, 204, 409},
+			InstallerStatus{State: InstallerFailed, Code: "target-disk-member", Conflict: DiskConflict{Target: "nvme0n1p2", Device: "nvme1n1p2", Serial: "S5XXNA0R999999", UUID: "5e2f9a10-1111-4222-8333-944455556666", Type: "btrfs"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newInstallFixture(t)

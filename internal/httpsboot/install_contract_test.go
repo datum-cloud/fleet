@@ -344,6 +344,39 @@ func TestInstallerStatus(t *testing.T) {
 	}
 }
 
+func TestInstallerStatusDiskConflict(t *testing.T) {
+	conflict := func(fields string) string {
+		return `{"state":"failed","code":"target-disk-member","conflict":{` + fields + `}}`
+	}
+	widest := `{"state":"failed","code":"target-disk-member","conflict":{"target":"` + strings.Repeat("t", 63) + `","device":"` + strings.Repeat("d", 63) +
+		`","serial":"` + strings.Repeat("s", 64) + `","uuid":"` + strings.Repeat("f", 64) + `","type":"` + strings.Repeat("y", 32) + `"}}`
+	if len(widest) > MaxInstallerStatusBytes {
+		t.Fatalf("the widest failed status is %d bytes", len(widest))
+	}
+	for body, ok := range map[string]bool{
+		widest: true,
+		conflict(`"target":"nvme0n1p2","device":"nvme1n1p2","serial":"S5XXNA0R999999","uuid":"5e2f9a10-1111-4222-8333-944455556666","type":"btrfs"`): true,
+		conflict(`"target":"nvme0n1","device":"mapper/old-root","uuid":"ABCD-1234"`):                                                                 true,
+		`{"state":"started","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                                         false,
+		`{"state":"failed","code":"write-failed","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                    false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1"`):                                                                                            false,
+		conflict(`"target":"nvme0n1","uuid":"ab"`):                                                                                                   false,
+		conflict(`"target":"nvme0n1","device":"/dev/nvme1n1","uuid":"ab"`):                                                                           false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"not hex"`):                                                                           false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","serial":"a\nb"`):                                                                false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","serial":"` + strings.Repeat("s", 65) + `"`):                                     false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","type":"Btrfs"`):                                                                 false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","extra":1`):                                                                      false,
+	} {
+		if _, err := DecodeInstallerStatus(strings.NewReader(body)); (err == nil) != ok {
+			t.Errorf("%s: err %v, want ok %v", body, err, ok)
+		}
+	}
+	if err := ValidateBurnInStatus(InstallerStatus{State: InstallerFailed, Code: "memory-failed", Conflict: DiskConflict{Target: "a", Device: "b", UUID: "c"}}); err == nil {
+		t.Error("a burn-in status names a disk conflict")
+	}
+}
+
 func validReport() InstallReport {
 	return InstallReport{Token: contractToken, SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest, BootMode: BootModeUEFI,
 		BootID: "0b6f9a8e-3c1d-4f6e-9a7b-2d5c8e1f4a3b"}

@@ -3,6 +3,8 @@ package osinstall
 import (
 	"strings"
 	"testing"
+
+	"go.datum.net/fleet/internal/httpsboot"
 )
 
 func TestMembersOnlyTheExplicitProbeSeesWriteNothing(t *testing.T) {
@@ -128,8 +130,9 @@ const poolUUID = "5e2f9a10-1111-4222-8333-944455556666"
 
 func TestFilesystemSpanningTheTargetAndAnotherDiskWritesNothing(t *testing.T) {
 	cases := []struct {
-		name  string
-		setup func(*fixture)
+		name     string
+		setup    func(*fixture)
+		conflict httpsboot.DiskConflict
 	}{
 		{"btrfs RAID1 over two whole disks", func(f *fixture) {
 			delete(f.sys, "sys/block/nvme0n1/nvme0n1p1")
@@ -138,26 +141,39 @@ func TestFilesystemSpanningTheTargetAndAnotherDiskWritesNothing(t *testing.T) {
 			f.runner.probe["/dev/nvme0n1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1\nUUID=" + poolUUID + "\nUUID_SUB=0a0a0a0a-1111-4222-8333-944455556666\nTYPE=btrfs\nUSAGE=filesystem\n"}
 			f.runner.blkid = "DEVNAME=/dev/nvme0n1\nUUID=" + poolUUID + "\nUUID_SUB=0a0a0a0a-1111-4222-8333-944455556666\nTYPE=btrfs\n\n" +
 				"DEVNAME=/dev/nvme1n1\nUUID=" + poolUUID + "\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nTYPE=btrfs\n"
-		}},
+		}, httpsboot.DiskConflict{Target: "nvme0n1", Device: "nvme1n1", Serial: otherSerial, UUID: poolUUID, Type: "btrfs"}},
 		{"btrfs RAID0 over a partition on each disk", func(f *fixture) {
 			f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + strings.ToUpper(poolUUID) + "\nUUID_SUB=0a0a0a0a-1111-4222-8333-944455556666\nTYPE=btrfs\n"}
 			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=" + poolUUID + "\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nTYPE=btrfs\n"
-		}},
+		}, httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "nvme1n1p2", Serial: otherSerial, UUID: poolUUID, Type: "btrfs"}},
 		{"bcachefs seen only by the scan of the target", func(f *fixture) {
 			f.runner.blkid += "\nDEVNAME=/dev/nvme0n1p15\nUUID=" + poolUUID + "\nTYPE=bcachefs\n" +
 				"\nDEVNAME=/dev/nvme1n1p1\nUUID=" + poolUUID + "\nTYPE=bcachefs\n"
-		}},
+		}, httpsboot.DiskConflict{Target: "nvme0n1p15", Device: "nvme1n1p1", Serial: otherSerial, UUID: poolUUID, Type: "bcachefs"}},
 		{"a copy of the image on another disk and on the target", func(f *fixture) {
 			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p3\nUUID=" + rootFSUUID + "\nTYPE=ext4\n"
-		}},
+		}, httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "nvme1n1p3", Serial: otherSerial, UUID: rootFSUUID, Type: "ext4"}},
+		{"a device on no NVMe disk, with a type outside the contract", func(f *fixture) {
+			f.runner.blkid += "\nDEVNAME=/dev/mapper/old-root\nUUID=" + rootFSUUID + "\nTYPE=Weird FS\n"
+		}, httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "mapper/old-root", UUID: rootFSUUID}},
+		{"a device name outside the contract", func(f *fixture) {
+			f.runner.blkid += "\nDEVNAME=/dev/odd name\nUUID=" + rootFSUUID + "\nTYPE=ext4\n"
+		}, httpsboot.DiskConflict{}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
 			c.setup(f)
-			f.assertFailed(f.run(), CodeDiskMember)
+			err := f.run()
+			f.assertFailed(err, CodeDiskMember)
 			f.assertNoWrite()
 			f.assertNoDownload()
+			if got := f.statuses[1].Conflict; got != c.conflict || got.Validate() != nil && got != (httpsboot.DiskConflict{}) {
+				t.Fatalf("posted conflict %+v; want %+v", got, c.conflict)
+			}
+			if c.conflict.Serial != "" && !strings.Contains(err.Error(), "disk serial "+c.conflict.Serial) {
+				t.Fatalf("the refusal does not name the other disk's serial: %v", err)
+			}
 		})
 	}
 }

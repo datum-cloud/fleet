@@ -2174,7 +2174,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			case status.Report != nil:
 				return &site.Cause{Message: "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install"}
 			case status.Installer.State == httpsboot.InstallerFailed:
-				return &site.Cause{Message: "the installer failed before writing the disk: " + installerCode(status.Installer.Code)}
+				return &site.Cause{Message: "the installer failed before writing the disk: " + installerCode(status.Installer.Code) + diskConflict(status.Installer.Conflict)}
 			case status.Installer.State == "" && !k.now().Before(window.Request.FetchExpires):
 				if status.Served.Config {
 					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
@@ -2374,6 +2374,22 @@ func orderDigest(order []string) string {
 func superseded(work *site.Work) bool {
 	current, err := work.Store().Current(work.Device)
 	return err != nil || current > work.Fence
+}
+
+func diskConflict(conflict httpsboot.DiskConflict) string {
+	if conflict == (httpsboot.DiskConflict{}) || conflict.Validate() != nil {
+		return ""
+	}
+	other := "another device, " + conflict.Device + ","
+	if conflict.Serial != "" {
+		other = "the disk with serial " + conflict.Serial + ", as " + conflict.Device + ","
+	}
+	kind := "filesystem"
+	if conflict.Type != "" {
+		kind = conflict.Type + " filesystem"
+	}
+	return "; " + other + " carries " + kind + " UUID " + conflict.UUID + ", as the target's " + conflict.Target + " does, " +
+		"so erasing the target would break a filesystem that spans both disks, such as an old OS mirrored across them. Fleet erases no disk but the target"
 }
 
 func installerCode(code string) string {

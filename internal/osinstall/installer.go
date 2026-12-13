@@ -130,7 +130,7 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if err := in.install(ctx, config, bootMAC); err != nil {
 		code := RefusalCode(err)
 		in.logf("operation %s: failed %s: %v", config.Operation, code, err)
-		if postErr := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code}, shortRetry); postErr != nil {
+		if postErr := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code, Conflict: RefusalConflict(err)}, shortRetry); postErr != nil {
 			in.logf("post failed status: %v", postErr)
 		}
 		return err

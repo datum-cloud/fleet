@@ -799,8 +799,19 @@ one-time requirement: see
 
 The installer posts one code with `failed`, and the `Failed` message reads
 `the installer failed before writing the disk: <code>`. The full error,
-which may hold URLs, is printed only on the server's console. The codes
-for the image download:
+which may hold URLs, is printed only on the server's console.
+
+`target-disk-member` for a filesystem the target shares with another device
+also names that device. The installer posts the target's device, the other
+device, the serial of the NVMe disk it is on when it is on one, the shared
+filesystem UUID and its type. The message names each, for example `the disk
+with serial <serial>, as nvme1n1p2, carries btrfs filesystem UUID <uuid>, as
+the target's nvme0n1p2 does`. An old OS mirrored across two disks looks like
+this. Fleet erases no disk but the target, so the other disk's old contents
+stay until someone removes them. A field that does not fit its form is left
+out, and an installer from before this change posts the code alone.
+
+The codes for the image download:
 
 | Code | What failed | Where to look |
 | --- | --- | --- |
