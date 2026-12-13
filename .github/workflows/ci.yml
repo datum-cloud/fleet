@@ -11,8 +11,10 @@ permissions:
 # The checks run as parallel jobs, so wall time is the slowest job rather than
 # their sum. Each job restores its own Go build cache: the race-instrumented
 # test builds and the plain vet and tool builds never share compiled packages,
-# so one shared cache would hold only whichever job saved first. A cache key
-# changes with go.sum; a miss restores the newest older cache for the job.
+# so one shared cache would hold only whichever job saved first. A Go cache
+# key changes with go.sum, not with the commit, and only a push to main
+# saves it, so pull requests restore main's cache rather than fill the quota
+# with their own; a miss restores the newest older cache for the job.
 jobs:
   # Every Go test runs once, with the race detector. No package is excluded
   # from race runs by a build tag. The shards partition `go list ./...`: the
@@ -52,16 +54,16 @@ jobs:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
     - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: false}
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: go-cache
       with:
         path: |
           ~/.cache/go-build
           ~/go/pkg/mod
-        key: go-test-${{ matrix.packages }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
-        restore-keys: |
-          go-test-${{ matrix.packages }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
-          go-test-${{ matrix.packages }}-${{ runner.os }}-
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        key: go-test-${{ matrix.packages }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-test-${{ matrix.packages }}-${{ runner.os }}-
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: envtest-cache
       with:
         path: ~/.local/share/kubebuilder-envtest
         key: envtest-${{ runner.os }}-v0.25.2-1.37.0
@@ -112,6 +114,20 @@ jobs:
           exit "$status"
         fi
         ! grep -qE '^\s*--- SKIP' "$RUNNER_TEMP/go-test.log" || { echo 'a test skipped'; exit 1; }
+    - name: Save the Go build cache
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: ${{ steps.go-cache.outputs.cache-primary-key }}
+    - name: Save the envtest assets
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.envtest-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/kubebuilder-envtest
+        key: ${{ steps.envtest-cache.outputs.cache-primary-key }}
     - name: Upload the whole test log
       if: failure()
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -127,7 +143,8 @@ jobs:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
     - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: false}
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: go-cache
       with:
         path: |
           ~/.cache/go-build
@@ -160,6 +177,14 @@ jobs:
     - run: ./hack/test-standalone-source-id.sh
     - run: ./hack/test-standalone-preflight.sh
     - run: ./hack/test-standalone-build-context.sh
+    - name: Save the Go build cache
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: ${{ steps.go-cache.outputs.cache-primary-key }}
   # Script self-tests, shell lint and documentation links. None of them builds
   # Go code.
   harness:
