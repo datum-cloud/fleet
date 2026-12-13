@@ -189,6 +189,11 @@ func TestDiskWipeChecks(t *testing.T) {
 			Status: ops.OperationStatus{Phase: phase, FinishedAt: &at}}
 		return installation
 	}
+	memberFailure := func(name, serial string, finished time.Time) *ops.DeviceInstallation {
+		installation := installed(name, serial, ops.PhaseFailed, finished)
+		installation.Status.Message = InstallerFailedPrefix + diskMemberCode + "; another device, /dev/sdb, carries filesystem UUID 0f0e"
+		return installation
+	}
 	check := func(t *testing.T, spec ops.DeviceDiskWipeSpec, target *inventory.Device, objects ...client.Object) *Refusal {
 		t.Helper()
 		reader := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objects...).Build()
@@ -204,10 +209,20 @@ func TestDiskWipeChecks(t *testing.T) {
 		t.Fatalf("a wipe whose target the last install wrote: %+v", refusal)
 	}
 
-	other := copyOf(device)
-	other.UID = types.UID("device-uid-2")
+	if refusal := check(t, base, device, installed("old", wipeUnlisted, ops.PhaseSucceeded, now.Add(-time.Hour))); refusal != nil {
+		t.Fatalf("a wipe after the last install's disk was replaced: %+v", refusal)
+	}
+	if refusal := check(t, base, device, installed("old", wipeDiskB, ops.PhaseSucceeded, now.Add(-2*time.Hour)), memberFailure("moved", wipeTarget, now.Add(-time.Hour))); refusal != nil {
+		t.Fatalf("a wipe for the failed install that moved to another disk: %+v", refusal)
+	}
 	unrecorded := copyOf(device)
 	unrecorded.Status.Discovery.Inventory.Systems[0].Storage = nil
+	if refusal := check(t, base, unrecorded); refusal == nil || !strings.Contains(refusal.Message, "the BMC must report the server's drives before a disk wipe") {
+		t.Fatalf("a wipe with no record of drives: %+v", refusal)
+	}
+
+	other := copyOf(device)
+	other.UID = types.UID("device-uid-2")
 	for name, test := range map[string]struct {
 		spec    func(*ops.DeviceDiskWipeSpec)
 		device  *inventory.Device
@@ -219,6 +234,7 @@ func TestDiskWipeChecks(t *testing.T) {
 		"an install target two drives report":                   {spec: func(s *ops.DeviceDiskWipeSpec) { s.InstallTarget = "S5XXNA0R555555" }, reason: ReasonDiskWipeTargetMismatch},
 		"an install target the last install did not write":      {objects: []client.Object{installed("new", wipeDiskB, ops.PhaseSucceeded, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
 		"the newest install wins":                               {objects: []client.Object{installed("old", wipeTarget, ops.PhaseSucceeded, now.Add(-2*time.Hour)), installed("new", wipeDiskB, ops.PhaseSucceeded, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
+		"a failed install that named another target":            {objects: []client.Object{installed("old", wipeTarget, ops.PhaseSucceeded, now.Add(-2*time.Hour)), memberFailure("failed", wipeDiskB, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
 		"a disk the hardware record does not list":              {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA, wipeUnlisted} }, reason: ReasonDiskWipeDiskUnknown},
 		"a disk behind a RAID volume":                           {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{"S5XXNA0R666666"} }, reason: ReasonDiskWipeDiskUnknown},
 		"no hardware record of drives":                          {device: unrecorded, reason: ReasonDiskWipeDiskUnknown},

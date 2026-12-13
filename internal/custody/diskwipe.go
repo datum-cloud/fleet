@@ -26,6 +26,11 @@ const (
 )
 
 const (
+	InstallerFailedPrefix = "the installer failed before writing the disk: "
+	diskMemberCode        = "target-disk-member"
+)
+
+const (
 	SnapshotWipeRequester    = "wipeRequester"
 	SnapshotWipeRequesterUID = "wipeRequesterUID"
 )
@@ -109,19 +114,23 @@ func checkDiskWipe(ctx context.Context, admission *Admission) *Refusal {
 	}
 	system := discoveredSystem(admission.Device)
 	if system == nil || system.Storage == nil {
-		return refuse(ReasonDiskWipeDiskUnknown, "the Device's hardware record lists no drives for the recorded system, so no disk can be checked")
+		return refuse(ReasonDiskWipeDiskUnknown, "the BMC must report the server's drives before a disk wipe: the Device's hardware record lists no drives for the recorded system, so no disk can be checked")
 	}
 	if why := recordedDrive(system.Storage, spec.InstallTarget); why != "" {
 		return refuse(ReasonDiskWipeTargetMismatch, "install target %s: %s", spec.InstallTarget, why)
 	}
-	last, found, err := lastInstallTarget(ctx, admission.Reader, admission.Device)
-	switch {
-	case err != nil:
+	installs, err := deviceInstalls(ctx, admission.Reader, admission.Device)
+	if err != nil {
 		refusal := refuse(ReasonDiskWipeTargetMismatch, "waiting: the Device's installations could not be read: %v", err)
 		refusal.Retry = true
 		return refusal
-	case found && last != spec.InstallTarget:
-		return refuse(ReasonDiskWipeTargetMismatch, "install target %s is not %s, the target of the Device's last install", spec.InstallTarget, last)
+	}
+	if newest := installs.newest; newest != nil && diskMemberFailure(newest.installation) {
+		if newest.target != spec.InstallTarget {
+			return refuse(ReasonDiskWipeTargetMismatch, "install target %s is not %s, the target of the Device's newest install, which failed %s", spec.InstallTarget, newest.target, diskMemberCode)
+		}
+	} else if last := installs.succeeded; last != nil && last.target != spec.InstallTarget && listsDrive(system.Storage, last.target) {
+		return refuse(ReasonDiskWipeTargetMismatch, "install target %s is not %s, the target of the Device's last install, which the hardware record still lists", spec.InstallTarget, last.target)
 	}
 	for _, serial := range spec.Disks {
 		if why := recordedDrive(system.Storage, serial); why != "" {
@@ -129,6 +138,12 @@ func checkDiskWipe(ctx context.Context, admission *Admission) *Refusal {
 		}
 	}
 	return nil
+}
+
+func listsDrive(storage *inventory.ObservedStorage, serial string) bool {
+	return slices.ContainsFunc(storage.Drives, func(drive inventory.ObservedDrive) bool {
+		return strings.TrimSpace(drive.SerialNumber) == serial
+	})
 }
 
 func recordedDrive(storage *inventory.ObservedStorage, serial string) string {
@@ -149,30 +164,42 @@ func recordedDrive(storage *inventory.ObservedStorage, serial string) string {
 	return ""
 }
 
-func lastInstallTarget(ctx context.Context, reader client.Reader, device *inventory.Device) (string, bool, error) {
+type targetedInstall struct {
+	installation *ops.DeviceInstallation
+	target       string
+}
+
+type deviceInstallations struct {
+	newest, succeeded *targetedInstall
+}
+
+func deviceInstalls(ctx context.Context, reader client.Reader, device *inventory.Device) (deviceInstallations, error) {
+	var out deviceInstallations
 	if reader == nil {
-		return "", false, errors.New("no reader")
+		return out, errors.New("no reader")
 	}
 	installations := &ops.DeviceInstallationList{}
 	if err := reader.List(ctx, installations, client.InNamespace(device.Namespace)); err != nil {
-		return "", false, err
+		return out, err
 	}
-	var latest *ops.DeviceInstallation
-	serial := ""
 	for index := range installations.Items {
 		installation := &installations.Items[index]
-		if installation.Spec.DeviceRef.Name != device.Name || installation.Labels[ops.LabelDeviceUID] != string(device.UID) || installation.Status.Phase != ops.PhaseSucceeded {
+		if installation.Spec.DeviceRef.Name != device.Name || installation.Labels[ops.LabelDeviceUID] != string(device.UID) {
 			continue
 		}
 		target, err := ServiceInstallSerial(installation.Spec)
 		if err != nil {
 			continue
 		}
-		if latest == nil || finishedAt(installation).After(finishedAt(latest)) {
-			latest, serial = installation, target
+		this := &targetedInstall{installation: installation, target: target}
+		if out.newest == nil || finishedAt(installation).After(finishedAt(out.newest.installation)) {
+			out.newest = this
+		}
+		if installation.Status.Phase == ops.PhaseSucceeded && (out.succeeded == nil || finishedAt(installation).After(finishedAt(out.succeeded.installation))) {
+			out.succeeded = this
 		}
 	}
-	return serial, latest != nil, nil
+	return out, nil
 }
 
 func finishedAt(installation *ops.DeviceInstallation) time.Time {
@@ -180,6 +207,15 @@ func finishedAt(installation *ops.DeviceInstallation) time.Time {
 		return at.Time
 	}
 	return installation.CreationTimestamp.Time
+}
+
+func diskMemberFailure(installation *ops.DeviceInstallation) bool {
+	message := installation.Status.Message
+	if installation.Status.Phase != ops.PhaseFailed || !strings.HasPrefix(message, InstallerFailedPrefix) {
+		return false
+	}
+	code, _, _ := strings.Cut(strings.TrimPrefix(message, InstallerFailedPrefix), ";")
+	return code == diskMemberCode
 }
 
 func diskWipeSnapshot(admission *Admission) map[string]string {
