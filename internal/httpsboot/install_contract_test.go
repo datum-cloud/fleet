@@ -348,7 +348,7 @@ func TestInstallerStatusDiskConflict(t *testing.T) {
 	conflict := func(fields string) string {
 		return `{"state":"failed","code":"target-disk-member","conflict":{` + fields + `}}`
 	}
-	widest := `{"state":"failed","code":"` + strings.Repeat("a", 32) + `","conflict":{"target":"` + strings.Repeat("t", 63) + `","device":"` + strings.Repeat("d", 63) +
+	widest := `{"state":"failed","code":"target-disk-member","conflict":{"target":"` + strings.Repeat("t", 63) + `","device":"` + strings.Repeat("d", 63) +
 		`","serial":"` + strings.Repeat("s", 64) + `","uuid":"` + strings.Repeat("f", 64) + `","type":"` + strings.Repeat("y", 32) + `"}}`
 	if len(widest) > MaxInstallerStatusBytes {
 		t.Fatalf("the widest failed status is %d bytes", len(widest))
@@ -358,6 +358,7 @@ func TestInstallerStatusDiskConflict(t *testing.T) {
 		conflict(`"target":"nvme0n1p2","device":"nvme1n1p2","serial":"S5XXNA0R999999","uuid":"5e2f9a10-1111-4222-8333-944455556666","type":"btrfs"`): true,
 		conflict(`"target":"nvme0n1","device":"mapper/old-root","uuid":"ABCD-1234"`):                                                                 true,
 		`{"state":"started","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                                         false,
+		`{"state":"failed","code":"write-failed","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                    false,
 		conflict(`"target":"nvme0n1","device":"nvme1n1"`):                                                                                            false,
 		conflict(`"target":"nvme0n1","uuid":"ab"`):                                                                                                   false,
 		conflict(`"target":"nvme0n1","device":"/dev/nvme1n1","uuid":"ab"`):                                                                           false,

@@ -1177,8 +1177,8 @@ func (s InstallerStatus) Validate() error {
 		return errors.New("httpsboot: an installer status bootstrap digest is sha256:<hex>")
 	}
 	if s.Conflict != (DiskConflict{}) {
-		if s.State != InstallerFailed {
-			return errors.New("httpsboot: only a failed installer status names a disk conflict")
+		if s.State != InstallerFailed || s.Code != "target-disk-member" {
+			return errors.New("httpsboot: only a failed installer status with code target-disk-member names a disk conflict")
 		}
 		if err := s.Conflict.Validate(); err != nil {
 			return err
