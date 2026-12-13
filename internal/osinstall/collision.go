@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.datum.net/fleet/internal/httpsboot"
@@ -15,8 +16,9 @@ import (
 
 // probedDevice is one blkid export record.
 type probedDevice struct {
-	Name   string
-	Values map[string]string
+	Name    string
+	Values  map[string]string
+	Members []string
 }
 
 // probeOthers lists every block device blkid sees, bypassing its cache.
@@ -99,16 +101,20 @@ func isMemberType(kind string) bool {
 
 // checkMembers refuses a target disk that blkid shows, on the whole disk
 // or any partition, as a member of a volume, array, pool or encrypted or
-// cached device. Nothing in the installer activates LVM, RAID or ZFS, so
+// cached device, other than a stale member traced wholly onto the target. Nothing in the installer activates LVM, RAID or ZFS, so
 // such a disk looks idle to lsblk and opens exclusively; its signature is
 // the only thing that shows what erasing it would destroy.
-func checkMembers(devices []probedDevice, target disk) error {
+func checkMembers(devices []probedDevice, target disk, stale []staleMember) error {
 	for _, device := range devices {
 		if !ownedBy(target, device.Name) {
 			continue
 		}
 		for _, key := range []string{"TYPE", "SEC_TYPE"} {
-			if kind := device.Values[key]; isMemberType(kind) {
+			kind := device.Values[key]
+			if traceable(kind) && slices.ContainsFunc(stale, func(m staleMember) bool { return m.Device == device.Name }) {
+				continue
+			}
+			if isMemberType(kind) {
 				return memberRefusal(device.Name, kind)
 			}
 		}
@@ -118,6 +124,23 @@ func checkMembers(devices []probedDevice, target disk) error {
 
 func memberRefusal(name, kind string) error {
 	return refuse(CodeDiskMember, fmt.Errorf("%s is a %s; erasing it would damage the volume, array or pool it belongs to", name, kind))
+}
+
+func validConflict(full httpsboot.DiskConflict) httpsboot.DiskConflict {
+	noType, noSerial := full, full
+	noType.Type, noSerial.Serial = "", ""
+	neither := noType
+	neither.Serial = ""
+	noUUID := neither
+	if noUUID.Device == noUUID.Target {
+		noUUID.UUID = ""
+	}
+	for _, conflict := range []httpsboot.DiskConflict{full, noType, noSerial, neither, noUUID} {
+		if conflict.Validate() == nil {
+			return conflict
+		}
+	}
+	return httpsboot.DiskConflict{}
 }
 
 // targetDevices is the target and each partition sysfs lists for it.
@@ -155,27 +178,45 @@ func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) ([
 	}
 	var probed []probedDevice
 	for _, name := range devices {
-		values, err := probeDevice(ctx, sys, run, name)
+		device, err := probeDevice(ctx, sys, run, name)
 		if err != nil {
 			return nil, err
 		}
-		probed = append(probed, probedDevice{Name: name, Values: values})
+		probed = append(probed, device)
 	}
 	return probed, nil
 }
 
-func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (map[string]string, error) {
+func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (probedDevice, error) {
+	values, members, err := probeValues(ctx, sys, run, name)
+	return probedDevice{Name: name, Values: values, Members: members}, err
+}
+
+func addMember(members []string, name, kind string) ([]string, error) {
+	switch {
+	case !isMemberType(kind):
+		return members, nil
+	case !traceable(kind):
+		return nil, memberRefusal(name, kind)
+	case slices.ContainsFunc(members, func(m string) bool { return strings.EqualFold(m, kind) }):
+		return members, nil
+	}
+	return append(members, kind), nil
+}
+
+func probeValues(ctx context.Context, sys fs.FS, run Runner, name string) (map[string]string, []string, error) {
 	dev := "/dev/" + name
 	if _, err := fs.Stat(sys, "dev/"+name); err != nil {
-		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("%s: %w", dev, err))
+		return nil, nil, refuse(CodeSignatureUnreadable, fmt.Errorf("%s: %w", dev, err))
 	}
 	out, err := run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", dev)
 	if err != nil {
-		return nil, refuse(CodeSignatureUnreadable, err)
+		return nil, nil, refuse(CodeSignatureUnreadable, err)
 	}
+	var members []string
 	for _, kind := range strings.Fields(string(out)) {
-		if isMemberType(kind) {
-			return nil, memberRefusal(name, kind)
+		if members, err = addMember(members, name, kind); err != nil {
+			return nil, nil, err
 		}
 	}
 	out, err = run.Run(ctx, "blkid", "-p", "-o", "export", dev)
@@ -184,23 +225,23 @@ func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (map[s
 	case err == nil:
 		records, err := parseExport(out)
 		if err != nil {
-			return nil, refuse(CodeSignatureUnreadable, err)
+			return nil, nil, refuse(CodeSignatureUnreadable, err)
 		}
 		if len(records) != 1 || len(records[0].Values) == 0 {
-			return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s exited 0 with %d records", dev, len(records)))
+			return nil, nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s exited 0 with %d records", dev, len(records)))
 		}
 		for _, key := range []string{"TYPE", "SEC_TYPE"} {
-			if kind := records[0].Values[key]; isMemberType(kind) {
-				return nil, memberRefusal(name, kind)
+			if members, err = addMember(members, name, records[0].Values[key]); err != nil {
+				return nil, nil, err
 			}
 		}
-		return records[0].Values, nil
+		return records[0].Values, members, nil
 	case errors.As(err, &exit) && exit.Code == 2 && len(bytes.TrimSpace(out)) == 0 && strings.TrimSpace(exit.Stderr) == "":
-		return nil, nil
+		return nil, members, nil
 	case errors.As(err, &exit) && exit.Code == 8:
-		return nil, refuse(CodeSignatureAmbiguous, fmt.Errorf("%s carries signatures that contradict each other: %w", dev, err))
+		return nil, nil, refuse(CodeSignatureAmbiguous, fmt.Errorf("%s carries signatures that contradict each other: %w", dev, err))
 	default:
-		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", dev, err))
+		return nil, nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", dev, err))
 	}
 }
 
@@ -248,28 +289,19 @@ func sharedFilesystem(name string, device probedDevice, disks []disk) httpsboot.
 			full.Serial = d.Serial
 		}
 	}
-	noType, noSerial := full, full
-	noType.Type, noSerial.Serial = "", ""
-	neither := noType
-	neither.Serial = ""
-	for _, conflict := range []httpsboot.DiskConflict{full, noType, noSerial, neither} {
-		if conflict.Validate() == nil {
-			return conflict
-		}
-	}
-	return httpsboot.DiskConflict{}
+	return validConflict(full)
 }
 
 // checkCollisions refuses when any other block device carries an
 // identifier the image will put on the target: its root or ESP filesystem
 // UUID, a partition GUID or the disk GUID. The installed OS finds its root
 // and ESP by these, so a duplicate could boot or mount another disk.
-func checkCollisions(ctx context.Context, run Runner, target disk, layout imageLayout) error {
+func checkCollisions(ctx context.Context, run Runner, target disk, layout imageLayout, stale []staleMember) error {
 	devices, err := probeOthers(ctx, run)
 	if err != nil {
 		return refuse(CodeDiskProbe, err)
 	}
-	if err := checkMembers(devices, target); err != nil {
+	if err := checkMembers(devices, target, stale); err != nil {
 		return err
 	}
 	filesystems := map[string]string{strings.ToLower(layout.RootUUID): "root filesystem", strings.ToLower(layout.ESPSerial): "ESP filesystem"}

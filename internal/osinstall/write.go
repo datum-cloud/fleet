@@ -56,7 +56,7 @@ func (in *Installer) reverify(target disk) error {
 // writeImage copies the verified image onto the target, flushes it, reads
 // it back past the buffer cache and compares the digest, re-reads the
 // partition table, and moves the backup GPT to the end of the disk.
-func (in *Installer) writeImage(ctx context.Context, image stagedImage, target disk, digest string) error {
+func (in *Installer) writeImage(ctx context.Context, image stagedImage, target disk, digest string, stale []staleMember) error {
 	source, err := os.Open(image.Path)
 	if err != nil {
 		return refuse(CodeImageStage, err)
@@ -74,6 +74,9 @@ func (in *Installer) writeImage(ctx context.Context, image stagedImage, target d
 	}()
 	if target.SizeBytes < image.Size {
 		return refuse(CodeImageTooLarge, fmt.Errorf("%s is %d bytes; the image is %d", target.Path(), target.SizeBytes, image.Size))
+	}
+	if err := eraseStale(device, target, stale); err != nil {
+		return err
 	}
 	in.logf("writing %d bytes to %s", image.Size, target.Path())
 	buffer := make([]byte, copyChunk)
@@ -162,4 +165,18 @@ func (in *Installer) wipeStarts(target disk, image stagedImage) error {
 		return err
 	}
 	return device.FlushBuffers()
+}
+
+func eraseStale(device Target, target disk, stale []staleMember) error {
+	for _, member := range stale {
+		for _, erase := range member.erase {
+			if erase.offset < 0 || erase.length <= 0 || erase.offset+erase.length > target.SizeBytes {
+				return refuse(CodeWrite, fmt.Errorf("the stale %s on %s lies outside %s", member.Type, member.Device, target.Path()))
+			}
+			if _, err := device.WriteAt(make([]byte, erase.length), erase.offset); err != nil {
+				return refuse(CodeWrite, fmt.Errorf("erase the stale %s on %s: %w", member.Type, member.Device, err))
+			}
+		}
+	}
+	return nil
 }
