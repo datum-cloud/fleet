@@ -1,0 +1,189 @@
+package osinstall
+
+import (
+	"encoding/json"
+	"io/fs"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+func (f *fixture) mirroredOldOS() {
+	f.sys["sys/block/nvme1n1/nvme1n1p2"] = &fstest.MapFile{Mode: 0o755 | fs.ModeDir}
+	f.sys["dev/nvme1n1p2"] = &fstest.MapFile{}
+	f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + poolUUID + "\nTYPE=btrfs\n"}
+	f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=" + poolUUID + "\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nTYPE=btrfs\n"
+	f.runner.wipefs["/dev/nvme1n1"] = "gpt\ngpt\nPMBR\n"
+	f.runner.wipefs["/dev/nvme1n1p2"] = "btrfs\n"
+	f.runner.probe["/dev/nvme1n1"] = probeAnswer{out: "DEVNAME=/dev/nvme1n1\nPTUUID=11111111-2222-3333-4444-555555555555\nPTTYPE=gpt\n"}
+	f.sys["sys/block/nvme1n1/dev"] = &fstest.MapFile{Data: []byte("259:4\n")}
+	other := &memTarget{data: make([]byte, diskBytes), dev: "259:4"}
+	other.onReread = func() {
+		delete(f.sys, "sys/block/nvme1n1/nvme1n1p2")
+		delete(f.sys, "dev/nvme1n1p2")
+	}
+	f.host.targets = map[string]*memTarget{"/dev/nvme1n1": other}
+}
+
+func (f *fixture) wipeConfig(disks ...string) {
+	config := httpsboot.WipeConfig{Version: httpsboot.WipeConfigVersion, Operation: operation, SystemUUID: testUUID, InstallTarget: targetSerial, Disks: disks,
+		Status: f.config.Status, TrustPEM: f.config.TrustPEM}
+	f.rawConfig, _ = json.Marshal(config)
+}
+
+func (f *fixture) erased() []string {
+	var out []string
+	for _, call := range f.runner.calls {
+		if call[0] == "wipefs" && call[1] == "--all" {
+			out = append(out, call[len(call)-1])
+		}
+	}
+	return out
+}
+
+func TestAWipedDiskLetsTheNextInstallPassTheDiskMemberCheck(t *testing.T) {
+	f := newFixture(t)
+	f.mirroredOldOS()
+	f.assertFailed(f.run(), CodeDiskMember)
+
+	f.statuses, f.configGets = nil, 0
+	f.wipeConfig(otherSerial)
+	if err := f.run(); err != nil {
+		t.Fatalf("wipe: %v\n%s", err, f.log.String())
+	}
+	if len(f.statuses) != 2 || f.statuses[1].State != httpsboot.InstallerWritten || len(f.statuses[1].Wiped) != 1 {
+		t.Fatalf("statuses %+v", f.statuses)
+	}
+	wiped := f.statuses[1].Wiped[0]
+	if wiped.Serial != otherSerial || wiped.Device != "259:4" || wiped.SizeBytes != diskBytes ||
+		!slices.Equal(wiped.Found, []string{"gpt", "PMBR", "btrfs"}) || !slices.Equal(wiped.Removed, []string{"btrfs", "gpt", "PMBR"}) {
+		t.Fatalf("wiped %+v", wiped)
+	}
+	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/nvme1n1p2", "/dev/nvme1n1"}) {
+		t.Fatalf("erased %v; want the other disk's partition, then the disk", erased)
+	}
+	if f.host.target.writes != 0 || !bytes0(f.host.target.data) || slices.Contains(f.host.opened, "/dev/nvme0n1") {
+		t.Fatal("the wipe opened or wrote the install target")
+	}
+	if f.host.poweroff != 1 {
+		t.Fatalf("powered off %d times", f.host.poweroff)
+	}
+
+	f.statuses, f.configGets, f.rawConfig, f.host.poweroff = nil, 0, nil, 0
+	if err := f.run(); err != nil {
+		t.Fatalf("the install after the wipe: %v\n%s", err, f.log.String())
+	}
+	if last := f.statuses[len(f.statuses)-1]; last.State != httpsboot.InstallerWritten {
+		t.Fatalf("statuses %+v", f.statuses)
+	}
+}
+
+func bytes0(data []byte) bool {
+	for _, b := range data {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func TestWipeRefusesWithoutWiping(t *testing.T) {
+	for name, test := range map[string]struct {
+		setup func(*fixture)
+		disks []string
+		code  string
+	}{
+		"a disk not on the server": {func(*fixture) {}, []string{"S5XXNA0R000000"}, CodeWipeDiskAbsent},
+		"two disks with the serial": {func(f *fixture) {
+			nvme(f.sys, "nvme2n1", otherSerial, diskBytes/512, 512)
+		}, []string{otherSerial}, CodeWipeDiskAmbiguous},
+		"a mounted partition": {func(f *fixture) {
+			f.runner.lsblk["/dev/nvme1n1"] = lsblkJSON("/dev/nvme1n1", `{"path":"/dev/nvme1n1p2","type":"part","mountpoints":["/mnt"]}`)
+		}, []string{otherSerial}, CodeWipeDiskInUse},
+		"swap": {func(f *fixture) {
+			f.runner.lsblk["/dev/nvme1n1"] = lsblkJSON("/dev/nvme1n1", `{"path":"/dev/nvme1n1p2","type":"part","mountpoints":["[SWAP]"]}`)
+		}, []string{otherSerial}, CodeWipeDiskInUse},
+		"a stacked device": {func(f *fixture) {
+			f.runner.lsblk["/dev/nvme1n1"] = lsblkJSON("/dev/nvme1n1", `{"path":"/dev/nvme1n1p2","type":"part","mountpoints":[null],"children":[{"path":"/dev/md0","type":"raid1","mountpoints":[null]}]}`)
+		}, []string{otherSerial}, CodeWipeDiskInUse},
+		"a holder": {func(f *fixture) {
+			f.sys["sys/block/nvme1n1/holders/dm-0"] = &fstest.MapFile{Mode: 0o755 | fs.ModeDir}
+		}, []string{otherSerial}, CodeWipeDiskInUse},
+		"open in a process": {func(f *fixture) {
+			f.sys["proc/412/fd/3"] = &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("/dev/nvme1n1p2")}
+		}, []string{otherSerial}, CodeWipeDiskInUse},
+		"refused an exclusive open": {func(f *fixture) {
+			f.host.targets["/dev/nvme1n1"].dev = "259:busy"
+		}, []string{otherSerial}, CodeWipeDiskChanged},
+		"removable media": {func(f *fixture) {
+			f.sys["sys/block/nvme1n1/removable"] = &fstest.MapFile{Data: []byte("1\n")}
+		}, []string{otherSerial}, CodeWipeBootMedia},
+		"the install target under another serial": {func(f *fixture) {
+			f.sys["sys/block/nvme1n1/dev"] = &fstest.MapFile{Data: []byte("259:nvme0n1\n")}
+		}, []string{otherSerial}, CodeWipeInstallTarget},
+		"no install target on the server": {func(f *fixture) {
+			delete(f.sys, "sys/block/nvme0n1/device/serial")
+			nvme(f.sys, "nvme0n1", "S5XXNA0R555555", diskBytes/512, 512)
+		}, []string{otherSerial}, CodeWipeInstallTarget},
+		"a disk that changes before its wipe": {func(f *fixture) {
+			f.runner.fail = func(call []string) bool {
+				if call[0] == "wipefs" && call[len(call)-1] == "/dev/nvme1n1p2" {
+					f.sys["sys/block/nvme1n1/size"] = &fstest.MapFile{Data: []byte("4096\n")}
+				}
+				return false
+			}
+		}, []string{otherSerial}, CodeWipeDiskChanged},
+		"the second disk is in use": {func(f *fixture) {
+			nvme(f.sys, "nvme2n1", "S5XXNA0R888888", diskBytes/512, 512)
+			f.runner.lsblk["/dev/nvme2n1"] = lsblkJSON("/dev/nvme2n1", `{"path":"/dev/nvme2n1p1","type":"part","mountpoints":["/"]}`)
+		}, []string{otherSerial, "S5XXNA0R888888"}, CodeWipeDiskInUse},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.mirroredOldOS()
+			test.setup(f)
+			f.wipeConfig(test.disks...)
+			err := f.run()
+			if got := RefusalCode(err); err == nil || got != test.code {
+				t.Fatalf("refused %s (%v); want %s", got, err, test.code)
+			}
+			if erased := f.erased(); len(erased) != 0 {
+				t.Fatalf("erased %v", erased)
+			}
+			if len(f.statuses) != 2 || f.statuses[1].State != httpsboot.InstallerFailed || f.statuses[1].Code != test.code || len(f.statuses[1].Wiped) != 0 {
+				t.Fatalf("statuses %+v", f.statuses)
+			}
+			if f.host.poweroff != 0 || MayHaveWritten(test.code) {
+				t.Fatalf("a refusal before the wipe powered off %d times or counts as written", f.host.poweroff)
+			}
+		})
+	}
+}
+
+func TestWipeFailsWhenSignaturesRemain(t *testing.T) {
+	f := newFixture(t)
+	f.mirroredOldOS()
+	f.runner.keepOnErase = map[string]string{"/dev/nvme1n1": "PMBR\n"}
+	f.wipeConfig(otherSerial)
+	err := f.run()
+	if RefusalCode(err) != CodeWipeRemaining || !strings.Contains(err.Error(), "PMBR") || !MayHaveWritten(CodeWipeRemaining) {
+		t.Fatalf("%v", err)
+	}
+	if len(f.statuses) != 2 || f.statuses[1].Code != CodeWipeRemaining {
+		t.Fatalf("statuses %+v", f.statuses)
+	}
+}
+
+func TestWipeConfigNeverNamesTheInstallTargetOrAKernelName(t *testing.T) {
+	for _, disks := range [][]string{{targetSerial}, {"/dev/nvme1n1"}, {"nvme1n1p2 "}} {
+		f := newFixture(t)
+		f.mirroredOldOS()
+		f.wipeConfig(disks...)
+		if err := f.run(); err == nil || len(f.statuses) != 0 || len(f.erased()) != 0 {
+			t.Fatalf("%v: %v, statuses %+v", disks, err, f.statuses)
+		}
+	}
+}

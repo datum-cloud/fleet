@@ -228,7 +228,7 @@ func TestBurnInWindowLifecycle(t *testing.T) {
 		t.Fatalf("an identical open: %d", again.code)
 	}
 	status, _ := f.status(key)
-	if status.Kind != WindowKindBurnIn || status.BurnIn == nil || !reflect.DeepEqual(*status.BurnIn, BurnInStatus{}) || status.Installer != (InstallerStatus{}) || status.Report != nil || !status.FetchOpen {
+	if status.Kind != WindowKindBurnIn || status.BurnIn == nil || !reflect.DeepEqual(*status.BurnIn, BurnInStatus{}) || !status.Installer.IsZero() || status.Report != nil || !status.FetchOpen {
 		t.Fatalf("a new burn-in window: %+v", status)
 	}
 	if got := call(f.boot, http.MethodGet, NextPath(mac), installSource, nil, false); got.code != http.StatusNotFound {

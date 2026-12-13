@@ -46,6 +46,7 @@ type Purpose string
 const (
 	PurposeInstall Purpose = "Install"
 	PurposeBurnIn  Purpose = "BurnIn"
+	PurposeWipe    Purpose = "Wipe"
 )
 
 // Device reference constants: the only object a window names.
@@ -198,6 +199,15 @@ type InstallerStatus struct {
 	// says it wrote.
 	Bootstrap string        `json:"bootstrap,omitempty"`
 	Conflict  *DiskConflict `json:"conflict,omitempty"`
+	Wiped     []WipedDisk   `json:"wiped,omitempty"`
+}
+
+type WipedDisk struct {
+	Serial    string   `json:"serial"`
+	SizeBytes int64    `json:"sizeBytes"`
+	Device    string   `json:"device"`
+	Found     []string `json:"found,omitempty"`
+	Removed   []string `json:"removed,omitempty"`
 }
 
 type DiskConflict struct {

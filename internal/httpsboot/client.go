@@ -2,6 +2,7 @@ package httpsboot
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -236,7 +237,7 @@ func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request Ope
 	if request.RequireDiskBoot && opened.ReportPhase != ReportPhasePending && opened.ReportPhase != ReportPhaseDiskBoot {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint did not gate first-boot reports on disk boot")
 	}
-	if (opened.Kind == WindowKindBurnIn) != (request.kind() == WindowKindBurnIn) {
+	if got := cmp.Or(opened.Kind, WindowKindInstall); got != request.kind() {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered with a window of another kind")
 	}
 	return opened, nil

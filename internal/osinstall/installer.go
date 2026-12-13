@@ -112,7 +112,14 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if err != nil {
 		return fmt.Errorf("%w: the baked boot root: %w", ErrNoStatus, err)
 	}
-	config, err := in.fetchConfig(ctx, client, configURL)
+	body, err := in.fetchConfigBody(ctx, client, configURL)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNoStatus, err)
+	}
+	if version, err := httpsboot.ConfigVersion(body); err == nil && version == httpsboot.WipeConfigVersion {
+		return in.runWipe(ctx, client, configURL, body)
+	}
+	config, err := installConfig(body, configURL)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
 	}
@@ -124,13 +131,13 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 		}
 	}
 	in.logf("operation %s: started", config.Operation)
-	if err := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}, shortRetry); err != nil {
+	if err := in.postStatus(ctx, client, config.Status.URL, httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}, shortRetry); err != nil {
 		return refuse(CodeStatusUnreachable, err)
 	}
 	if err := in.install(ctx, config, bootMAC); err != nil {
 		code := RefusalCode(err)
 		in.logf("operation %s: failed %s: %v", config.Operation, code, err)
-		if postErr := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code, Conflict: RefusalConflict(err)}, shortRetry); postErr != nil {
+		if postErr := in.postStatus(ctx, client, config.Status.URL, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code, Conflict: RefusalConflict(err)}, shortRetry); postErr != nil {
 			in.logf("post failed status: %v", postErr)
 		}
 		return err
@@ -139,7 +146,7 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if config.Bootstrap != nil {
 		written.Bootstrap = config.Bootstrap.Digest
 	}
-	if err := in.postStatus(ctx, client, config, written, writtenRetry); err != nil {
+	if err := in.postStatus(ctx, client, config.Status.URL, written, writtenRetry); err != nil {
 		if errors.Is(err, errStatusConflict) {
 			in.logf("operation %s: written, but the endpoint already holds a final state or the installed OS's report; leaving the disk as written: %v", config.Operation, err)
 			return refuse(CodeWrittenConflict, err)

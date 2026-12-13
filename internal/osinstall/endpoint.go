@@ -110,7 +110,7 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 	}
 }
 
-// fetchConfig reads the window's config.json. It retries when no response
+// fetchConfigBody reads the window's config.json. It retries when no response
 // arrived, when the response was cut before its body ended, and when the
 // endpoint answered 408, 429 or 5xx: an endpoint process that cannot answer
 // for the window now answers 503 without serving the config, and another
@@ -121,13 +121,13 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 // config answers 410, and once the window's fetch has ended it answers 404,
 // which bounds the fetches by the fetch window. The config's status URL
 // must be on the same endpoint and capability as the config URL.
-func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, configURL string) (httpsboot.InstallConfig, error) {
+func (in *Installer) fetchConfigBody(ctx context.Context, client *http.Client, configURL string) ([]byte, error) {
 	var body []byte
 	pauses := configPauses()
 	for attempt := 1; ; attempt++ {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
 		if err != nil {
-			return httpsboot.InstallConfig{}, err
+			return nil, err
 		}
 		response, err := client.Do(request)
 		if err == nil {
@@ -141,7 +141,7 @@ func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, confi
 			case retry:
 				err = fmt.Errorf("the endpoint answered %s", response.Status)
 			case code != http.StatusOK:
-				return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
+				return nil, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
 			case err != nil:
 				err = fmt.Errorf("the endpoint's answer was cut: %w", err)
 			}
@@ -150,30 +150,43 @@ func (in *Installer) fetchConfig(ctx context.Context, client *http.Client, confi
 			}
 		}
 		if attempt > len(pauses) {
-			return httpsboot.InstallConfig{}, fmt.Errorf("fetch config: %w", err)
+			return nil, fmt.Errorf("fetch config: %w", err)
 		}
 		in.logf("fetch config: %v; retrying", err)
 		if err := in.sleep(ctx, time.Duration(pauses[attempt-1])*time.Second); err != nil {
-			return httpsboot.InstallConfig{}, err
+			return nil, err
 		}
 	}
-	config, err := httpsboot.DecodeInstallConfig(bytes.NewReader(body))
-	if err != nil {
-		return httpsboot.InstallConfig{}, err
-	}
+	return body, nil
+}
+
+func sameWindow(configURL, statusURL string) (*url.URL, error) {
 	configLocation, err := url.Parse(configURL)
 	if err != nil {
-		return httpsboot.InstallConfig{}, err
+		return nil, err
 	}
-	statusLocation, err := url.Parse(config.Status.URL)
+	statusLocation, err := url.Parse(statusURL)
 	if err != nil {
-		return httpsboot.InstallConfig{}, err
+		return nil, err
 	}
 	configCapability, _, okConfig := httpsboot.ParseWindowPath(configLocation.Path)
 	statusCapability, _, okStatus := httpsboot.ParseWindowPath(statusLocation.Path)
 	if !okConfig || !okStatus || configCapability != statusCapability || configLocation.Host != statusLocation.Host {
-		return httpsboot.InstallConfig{}, errors.New("the config's status URL is not this window's on this endpoint")
+		return nil, errors.New("the config's status URL is not this window's on this endpoint")
 	}
+	return configLocation, nil
+}
+
+func installConfig(body []byte, configURL string) (httpsboot.InstallConfig, error) {
+	config, err := httpsboot.DecodeInstallConfig(bytes.NewReader(body))
+	if err != nil {
+		return httpsboot.InstallConfig{}, err
+	}
+	configLocation, err := sameWindow(configURL, config.Status.URL)
+	if err != nil {
+		return httpsboot.InstallConfig{}, err
+	}
+	configCapability, _, _ := httpsboot.ParseWindowPath(configLocation.Path)
 	imageLocation, err := url.Parse(config.Image.URL)
 	if err != nil {
 		return httpsboot.InstallConfig{}, err
@@ -213,7 +226,7 @@ var errStatusConflict = errors.New("the endpoint holds a final state or an accep
 
 // postStatus posts the installer's state under policy. It retries only
 // when no answer arrived or the endpoint answered 408, 429 or 5xx.
-func (in *Installer) postStatus(ctx context.Context, client *http.Client, config httpsboot.InstallConfig, status httpsboot.InstallerStatus, policy retryPolicy) error {
+func (in *Installer) postStatus(ctx context.Context, client *http.Client, statusURL string, status httpsboot.InstallerStatus, policy retryPolicy) error {
 	if err := status.Validate(); err != nil {
 		return err
 	}
@@ -225,7 +238,7 @@ func (in *Installer) postStatus(ctx context.Context, client *http.Client, config
 	defer cancel()
 	var last error
 	for attempt := 1; attempt <= policy.attempts; attempt++ {
-		code, err := postOnce(ctx, client, config.Status.URL, body, policy.perAttempt)
+		code, err := postOnce(ctx, client, statusURL, body, policy.perAttempt)
 		if err == nil {
 			switch {
 			case code >= 200 && code < 300:
