@@ -367,8 +367,11 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 		}
 		// What the store cannot answer a caller with goes to the same stream
 		// as the endpoint's events.
-		ctrllog.SetLogger(funcr.NewJSON(func(line string) { encoder.Encode(json.RawMessage(line)) }, funcr.Options{}))
-		store, err = apistore.New(access, c.storeOptions())
+		logger := funcr.NewJSON(func(line string) { encoder.Encode(json.RawMessage(line)) }, funcr.Options{})
+		ctrllog.SetLogger(logger)
+		storeOptions := c.storeOptions()
+		storeOptions.Log = logger.WithName("boot-window-store")
+		store, err = apistore.New(access, storeOptions)
 		if err != nil {
 			return err
 		}
