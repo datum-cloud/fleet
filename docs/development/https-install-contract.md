@@ -521,6 +521,27 @@ installer that sends it receives it, and an earlier installer's body is
 unchanged. The window keeps it, and the site names it in the `Failed`
 message.
 
+A `written` status lists the stale LVM physical volumes and md RAID members
+the installer erased on the target, each from a volume group or array with
+every member on the target
+([installer step 7](../../hack/installer/README.md#what-the-installer-does)):
+
+```json
+{
+  "state": "written",
+  "overwritten": [
+    {"device": "nvme0n1p3", "type": "LVM2_member", "uuid": "<PV UUID>", "volume": "<VG name>"},
+    {"device": "nvme0n1p4", "type": "linux_raid_member", "uuid": "<array UUID>"}
+  ]
+}
+```
+
+It is new in the request body under the same rule, and the `BootWindow`
+keeps it in `status.installer.overwritten`. Roll out the `BootWindow` CRD,
+then the sites, then the boot endpoint with the installer it carries: an
+earlier CRD prunes the field, and an earlier site's strict window status
+decoder refuses a window that carries it.
+
 ### Wipe windows
 
 A [disk wipe](device-custody.md#device-disk-wipes) boots the same installer
@@ -577,6 +598,7 @@ The installer's `written` status may carry the digest it verified on disk:
 | `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
 | `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |
 | Installer status `bootstrap` | `sha256:<64 lowercase hex>`, on `written` only. A burn-in status carries none | `only a written installer status names a bootstrap digest`; `an installer status bootstrap digest is sha256:<hex>`; `a burn-in status names no bootstrap digest` |
+| Installer status `overwritten` | Optional, on `written` only, in an install window. 1 to 8 entries, each device once. `device` is a kernel name as in `conflict`, `type` is `[A-Za-z0-9_]{1,32}`, `uuid` is `[0-9A-Za-z:-]{1,64}`, and `volume` is optional, `[A-Za-z0-9+_.:-]{1,128}`. A wipe or burn-in status carries none | `only a written installer status lists overwritten members`; `a status lists at most 8 overwritten members`; `a status lists each overwritten device once`; `an overwritten member names its device by kernel name`; `a wipe window's status lists no overwritten members`; `a burn-in status lists no overwritten members` |
 | Installer status `conflict` | Optional, on `failed` with code `target-disk-member` only, the other device behind it. `target` and `device` are kernel names of 1 to 63 characters, `A-Z`, `a-z`, `0-9` and `/_.:-`, starting with a letter or digit. `serial` is optional, 1 to 64 of `A-Z`, `a-z`, `0-9`, space and `._:+/-`. `uuid` is 1 to 64 hex digits and dashes. `type` is optional, `[a-z0-9_]{1,32}`. A burn-in status carries none | `only a failed installer status with code target-disk-member names a disk conflict`; `a disk conflict names its devices by kernel name`; `a disk conflict's serial is 1 to 64 plain characters`; `a disk conflict's UUID is 1 to 64 hex digits and dashes`; `a disk conflict's type is [a-z0-9_]{1,32}`; `a burn-in status names no disk conflict` |
 
 Limits. A body is refused over its limit, never truncated, with `the body is
@@ -586,7 +608,7 @@ over <limit> bytes`:
 |---|---|---|
 | `config.json`, as the installer decodes it and as the contract validates it | 8 KiB (8192) | 192 KiB (196608) |
 | Window open request, as the endpoint reads and decodes it | 16 KiB (16384) | 208 KiB (212992) |
-| Installer status | 512 bytes | 512 bytes |
+| Installer status | 4 KiB (4096); a burn-in status 512 bytes | 4 KiB (4096) |
 
 The endpoint reads an open request up to 208 KiB, then refuses one with no
 `bootstrap` that is over 16 KiB, so a request without bootstrap data keeps

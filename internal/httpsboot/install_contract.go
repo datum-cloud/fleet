@@ -98,6 +98,8 @@ const (
 	MaxInstallConfigBytes   = 8 << 10
 	MaxInstallReportBytes   = 4 << 10
 	MaxInstallerStatusBytes = 512
+	MaxInstallStatusBytes   = 4 << 10
+	MaxOverwrittenMembers   = 8
 	MaxOpenRequestBytes     = 16 << 10
 	MaxWindowStatusBytes    = 16 << 10
 	// MaxBootstrapInstallConfigBytes and MaxBootstrapOpenRequestBytes bound
@@ -327,17 +329,25 @@ type ReportConfig struct {
 // sha256:<hex> digest of the bootstrap data the installer verified on disk,
 // and only written carries it.
 type InstallerStatus struct {
-	State     string       `json:"state"`
-	Code      string       `json:"code,omitempty"`
-	Bootstrap string       `json:"bootstrap,omitempty"`
-	Conflict  DiskConflict `json:"conflict,omitzero"`
-	Wiped     []WipedDisk  `json:"wiped,omitempty"`
+	State       string              `json:"state"`
+	Code        string              `json:"code,omitempty"`
+	Bootstrap   string              `json:"bootstrap,omitempty"`
+	Conflict    DiskConflict        `json:"conflict,omitzero"`
+	Wiped       []WipedDisk         `json:"wiped,omitempty"`
+	Overwritten []OverwrittenMember `json:"overwritten,omitempty"`
+}
+
+type OverwrittenMember struct {
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	UUID   string `json:"uuid"`
+	Volume string `json:"volume,omitempty"`
 }
 
 func (s InstallerStatus) Equal(other InstallerStatus) bool {
 	return s.State == other.State && s.Code == other.Code && s.Bootstrap == other.Bootstrap && s.Conflict == other.Conflict && slices.EqualFunc(s.Wiped, other.Wiped, func(a, b WipedDisk) bool {
 		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Device == b.Device && slices.Equal(a.Found, b.Found) && slices.Equal(a.Removed, b.Removed)
-	})
+	}) && slices.Equal(s.Overwritten, other.Overwritten)
 }
 
 func (s InstallerStatus) IsZero() bool { return s.Equal(InstallerStatus{}) }
@@ -355,7 +365,24 @@ var (
 	conflictSerial = regexp.MustCompile(`^[A-Za-z0-9._:+/ -]{1,64}$`)
 	conflictUUID   = regexp.MustCompile(`^[0-9A-Fa-f-]{1,64}$`)
 	conflictType   = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	memberType     = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
+	memberUUID     = regexp.MustCompile(`^[0-9A-Za-z:-]{1,64}$`)
+	memberVolume   = regexp.MustCompile(`^[A-Za-z0-9+_.:-]{1,128}$`)
 )
+
+func (m OverwrittenMember) Validate() error {
+	switch {
+	case !conflictDevice.MatchString(m.Device):
+		return errors.New("httpsboot: an overwritten member names its device by kernel name")
+	case !memberType.MatchString(m.Type):
+		return errors.New("httpsboot: an overwritten member's type is [A-Za-z0-9_]{1,32}")
+	case !memberUUID.MatchString(m.UUID):
+		return errors.New("httpsboot: an overwritten member's UUID is [0-9A-Za-z:-]{1,64}")
+	case m.Volume != "" && !memberVolume.MatchString(m.Volume):
+		return errors.New("httpsboot: an overwritten member's volume is [A-Za-z0-9+_.:-]{1,128}")
+	}
+	return nil
+}
 
 func (c DiskConflict) Validate() error {
 	switch {
@@ -907,7 +934,7 @@ func DecodeInstallReport(r io.Reader) (InstallReport, error) {
 
 // DecodeInstallerStatus strictly decodes and validates an installer status.
 func DecodeInstallerStatus(r io.Reader) (InstallerStatus, error) {
-	status, err := decodeInstallerStatus(r, MaxInstallerStatusBytes)
+	status, err := decodeInstallerStatus(r, MaxInstallStatusBytes)
 	if err == nil && len(status.Wiped) > 0 {
 		return InstallerStatus{}, errors.New("httpsboot: only a wipe window's status lists wiped disks")
 	}
@@ -918,6 +945,9 @@ func DecodeWipeStatus(r io.Reader) (InstallerStatus, error) {
 	status, err := decodeInstallerStatus(r, MaxWipeStatusBytes)
 	if err == nil && status.Conflict != (DiskConflict{}) {
 		return InstallerStatus{}, errors.New("httpsboot: a wipe window's status names no disk conflict")
+	}
+	if err == nil && len(status.Overwritten) > 0 {
+		return InstallerStatus{}, errors.New("httpsboot: a wipe window's status lists no overwritten members")
 	}
 	return status, err
 }
@@ -1215,6 +1245,24 @@ func (s InstallerStatus) Validate() error {
 		}
 		if err := validWiped(s.Wiped); err != nil {
 			return err
+		}
+	}
+	if len(s.Overwritten) > 0 {
+		if s.State != InstallerWritten {
+			return errors.New("httpsboot: only a written installer status lists overwritten members")
+		}
+		if len(s.Overwritten) > MaxOverwrittenMembers {
+			return fmt.Errorf("httpsboot: a status lists at most %d overwritten members", MaxOverwrittenMembers)
+		}
+		seen := map[string]bool{}
+		for _, member := range s.Overwritten {
+			if err := member.Validate(); err != nil {
+				return err
+			}
+			if seen[member.Device] {
+				return errors.New("httpsboot: a status lists each overwritten device once")
+			}
+			seen[member.Device] = true
 		}
 	}
 	if s.Conflict != (DiskConflict{}) {

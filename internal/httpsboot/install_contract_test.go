@@ -377,6 +377,50 @@ func TestInstallerStatusDiskConflict(t *testing.T) {
 	}
 }
 
+func TestInstallerStatusOverwrittenMembers(t *testing.T) {
+	member := func(fields string) string { return `{` + fields + `}` }
+	lvm := member(`"device":"nvme0n1p3","type":"LVM2_member","uuid":"Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk","volume":"vg0"`)
+	md := member(`"device":"nvme0n1p4","type":"linux_raid_member","uuid":"6b1e2f3a-1111-4222-8333-944455556666"`)
+	written := func(members ...string) string {
+		return `{"state":"written","overwritten":[` + strings.Join(members, ",") + `]}`
+	}
+	widest := make([]string, MaxOverwrittenMembers)
+	for i := range widest {
+		widest[i] = member(`"device":"` + strings.Repeat(string(rune('a'+i)), 63) + `","type":"` + strings.Repeat("T", 32) + `","uuid":"` + strings.Repeat("u", 64) + `","volume":"` + strings.Repeat("v", 128) + `"`)
+	}
+	if body := `{"state":"written","bootstrap":"sha256:` + strings.Repeat("0", 64) + `","overwritten":[` + strings.Join(widest, ",") + `]}`; len(body) > MaxInstallStatusBytes {
+		t.Fatalf("the widest written status is %d bytes", len(body))
+	}
+	for body, ok := range map[string]bool{
+		written(lvm, md):               true,
+		written(widest...):             true,
+		written(append(widest, md)...): false,
+		written(md, md):                false,
+		`{"state":"failed","code":"write-failed","overwritten":[` + md + `]}`:                  false,
+		`{"state":"started","overwritten":[` + md + `]}`:                                       false,
+		written(member(`"device":"/dev/nvme0n1p3","type":"LVM2_member","uuid":"a"`)):           false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2 member","uuid":"a"`)):                false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2_member","uuid":"a b"`)):              false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2_member"`)):                           false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2_member","uuid":"a","volume":"v g"`)): false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2_member","uuid":"a","extra":1`)):      false,
+	} {
+		if _, err := DecodeInstallerStatus(strings.NewReader(body)); (err == nil) != ok {
+			t.Errorf("%s: err %v, want ok %v", body, err, ok)
+		}
+	}
+	if _, err := DecodeWipeStatus(strings.NewReader(written(md))); err == nil {
+		t.Error("a wipe status lists overwritten members")
+	}
+	if err := ValidateBurnInStatus(InstallerStatus{State: InstallerStarted, Overwritten: []OverwrittenMember{{Device: "a", Type: "b", UUID: "c"}}}); err == nil {
+		t.Error("a burn-in status lists overwritten members")
+	}
+	status := InstallerStatus{State: InstallerWritten, Overwritten: []OverwrittenMember{{Device: "a", Type: "b", UUID: "c"}}}
+	if status.Equal(InstallerStatus{State: InstallerWritten}) || !status.Equal(status) {
+		t.Error("Equal ignores the overwritten members")
+	}
+}
+
 func validReport() InstallReport {
 	return InstallReport{Token: contractToken, SystemUUID: "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021", RootDiskSerial: "S5XXNA0R123456", ImageDigest: contractDigest, BootMode: BootModeUEFI,
 		BootID: "0b6f9a8e-3c1d-4f6e-9a7b-2d5c8e1f4a3b"}

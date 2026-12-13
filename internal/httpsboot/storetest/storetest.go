@@ -450,7 +450,9 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 	w = update(w)
 	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
 	w = update(w)
-	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Bootstrap: "sha256:" + httpsboot.SecretSHA256("bootstrap")}
+	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Bootstrap: "sha256:" + httpsboot.SecretSHA256("bootstrap"), Overwritten: []httpsboot.OverwrittenMember{
+		{Device: "nvme0n1p3", Type: "LVM2_member", UUID: "Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk", Volume: "vg0"},
+		{Device: "nvme0n1p4", Type: "linux_raid_member", UUID: "6b1e2f3a-1111-4222-8333-944455556666"}}}
 	w = update(w)
 	w.Rejected = httpsboot.MaxRejectedReports
 	w = update(w)

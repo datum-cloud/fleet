@@ -205,6 +205,9 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 		for _, disk := range window.Installer.Wiped {
 			status.Installer.Wiped = append(status.Installer.Wiped, bootv1.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
 		}
+		for _, member := range window.Installer.Overwritten {
+			status.Installer.Overwritten = append(status.Installer.Overwritten, bootv1.OverwrittenMember{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+		}
 	}
 	if report := window.Report; report != nil {
 		status.Report = &bootv1.AcceptedReport{SystemUUID: report.SystemUUID, RootDiskSerial: report.RootDiskSerial, ImageDigest: report.ImageDigest,
@@ -306,6 +309,9 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 		}
 		for _, disk := range installer.Wiped {
 			window.Installer.Wiped = append(window.Installer.Wiped, httpsboot.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
+		}
+		for _, member := range installer.Overwritten {
+			window.Installer.Overwritten = append(window.Installer.Overwritten, httpsboot.OverwrittenMember{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
 		}
 	}
 	if report := status.Report; report != nil {
