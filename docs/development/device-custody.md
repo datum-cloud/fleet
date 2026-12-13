@@ -1789,6 +1789,25 @@ the `Failed` operation's evidence, which custody checks as it checks a
 success's. The site framework stores evidence with a `Failed` result when a
 worker returns `site.FailedWith`.
 
+### Rolling out the boot entry
+
+Every reader of a wipe's result decodes it strictly, so a component from
+before the boot entry refuses a status or evidence that carries
+`bootEntry`: the site's window status decoder, custody's evidence check and
+the endpoint's status check. A refused written status leaves disks wiped
+with no record of them. Roll out in this order, and run no wipe until the
+last step is done:
+
+1. the CRDs, `DeviceDiskWipe` and `BootWindow`;
+2. the coordinator;
+3. the sites;
+4. the boot endpoint, with the installer it serves.
+
+This change moves the installer, and the endpoint refuses a window from a
+site that expects another installer than it serves. Between steps 3 and 4,
+wipes and installs therefore fail when the window opens, before anything
+reaches a server.
+
 ## Tests
 
 Run `task test:envtest`. It runs these tests with the race detector against
