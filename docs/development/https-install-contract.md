@@ -521,6 +521,45 @@ installer that sends it receives it, and an earlier installer's body is
 unchanged. The window keeps it, and the site names it in the `Failed`
 message.
 
+### Wipe windows
+
+A [disk wipe](device-custody.md#device-disk-wipes) boots the same installer
+in a window of kind `wipe`. The open names the installer digest and a wipe
+config, and no install config, burn-in config or image digest. The endpoint
+adds the status URL and serves it as `config.json`:
+
+```json
+{
+  "version": "fleet.datumapis.com/wipe-config/v1",
+  "operation": "<window key>",
+  "systemUUID": "<lowercase UUID>",
+  "installTarget": "<serial>",
+  "disks": ["<serial>"],
+  "status": {"url": "https://<endpoint>/boot/v1/w/<capability>/status"},
+  "trustPEM": "<boot root>"
+}
+```
+
+The installer reads the version first and runs the wipe for this version
+only, so an install config is never read as a wipe. Its `written` status
+lists each disk it wiped:
+
+```json
+{
+  "state": "written",
+  "wiped": [{"serial": "<serial>", "sizeBytes": 1099511627776, "device": "259:4",
+             "found": ["gpt", "PMBR", "btrfs"], "removed": ["btrfs", "gpt", "PMBR"]}]
+}
+```
+
+| Field | Rule | Refused with |
+|---|---|---|
+| `disks` | 1 to 8 distinct serials of `[A-Za-z0-9][A-Za-z0-9._-]{0,55}`, so never a kernel path, and never `installTarget` | `a wiped disk serial is not [A-Za-z0-9._-]{1,56}`; `a wipe never names the install target`; `a wipe names each disk once`; `a wipe names 1 to 8 disks` |
+| Installer status `wiped` | On `written` in a wipe window only, and required there. `device` is `major:minor`, `sizeBytes` is positive, and `found` and `removed` each hold at most 32 signature kinds of `[A-Za-z0-9_.-]{1,32}` | `only a written installer status lists wiped disks`; `only a wipe window's status lists wiped disks`; `a wiped disk's device number is not major:minor`; at the endpoint, 400 `a wipe's written status lists the disks it wiped` |
+
+A wipe window takes no first-boot report. Its status body is limited to
+8 KiB, and an install or burn-in status that lists wiped disks is refused.
+
 The installer's `written` status may carry the digest it verified on disk:
 
 ```json

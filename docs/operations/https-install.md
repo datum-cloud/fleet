@@ -807,9 +807,11 @@ device, the serial of the NVMe disk it is on when it is on one, the shared
 filesystem UUID and its type. The message names each, for example `the disk
 with serial <serial>, as nvme1n1p2, carries btrfs filesystem UUID <uuid>, as
 the target's nvme0n1p2 does`. An old OS mirrored across two disks looks like
-this. Fleet erases no disk but the target, so the other disk's old contents
-stay until someone removes them. A field that does not fit its form is left
-out, and an installer from before this change posts the code alone.
+this. An install erases no disk but the target, so the other disk's old
+contents stay until a [disk wipe](../development/device-custody.md#device-disk-wipes)
+that another Fleet admin approves clears its signatures. A field that does
+not fit its form is left out, and an installer from before this change posts
+the code alone.
 
 The codes for the image download:
 
