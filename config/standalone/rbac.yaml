@@ -174,7 +174,7 @@ rules:
     resources: [deviceinstallations/status, devicewipes/status, devicepoweroperations/status, devicecommissionings/status, devicediskwipes/status]
     verbs: [get, update]
   - apiGroups: [fleet.datumapis.com]
-    resources: [devicecommissioningplans, devicecommissioningplanapprovals, devicediskwipeapprovals]
+    resources: [devicecommissioningplans, devicecommissioningplanapprovals]
     verbs: [get, list, watch]
   - apiGroups: [metal.datumapis.com]
     resources: [machineallocations]
