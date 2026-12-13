@@ -2,8 +2,7 @@
 #
 # Written by hack/activity-policies/policies.py; do not edit by hand.
 #
-# A DeviceDiskWipe clears the signatures of named disks on a free server. It runs
-# only once another Fleet admin approves it.
+# A DeviceDiskWipe clears the signatures of named disks on a free server.
 # An operation's spec is immutable, so only its request and result are described.
 #
 # Rules are tried in order and the first match wins. The activity processor

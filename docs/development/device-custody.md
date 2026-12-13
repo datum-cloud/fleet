@@ -1721,21 +1721,23 @@ around here.
 An install refuses `target-disk-member` when its target shares a
 filesystem, RAID set or volume group with another disk, and it never erases
 that other disk. `DeviceDiskWipe` clears the signatures of disks staff name
-by serial on one free server, so the next install can pass that check. It
-runs only once a second Fleet admin approves exactly that wipe, as #627
-decided. Release's `DeviceWipe` is unchanged: it cleans an allocation's
+by serial on one free server, so the next install can pass that check. One
+Fleet admin holding the wipe operator role orders it alone, as #632 decided
+in place of the second-person approval #627 chose, and the coordinator
+checks the wipe against Fleet's own record of the server instead. Release's `DeviceWipe` is unchanged: it cleans an allocation's
 disks under a cleaning policy on a network-boot site, and a hardware site
 has no worker for it.
 
 | Piece | Decision |
 | --- | --- |
-| Inputs | `approval`, the `DeviceDiskWipeApproval` to run under; `expectedSystemUUID`, the recorded system UUID; `installTarget`, the serial of the disk the next install writes; and `disks`, 1 to 8 serials. CEL requires `serviceRequest` and refuses `installTarget` among `disks`, and a serial cannot be a kernel path. |
-| Approval | `DeviceDiskWipeApproval` is immutable. Its `creator` is the approver, which the creator webhook sets to the caller as it does for every operation, and it repeats the requester, Device, system UUID, install target and disks. CEL refuses an approval whose approver is its requester by username or UID. |
+| Inputs | `expectedSystemUUID`, the recorded system UUID; `installTarget`, the serial of the disk the next install writes; and `disks`, 1 to 8 serials. CEL requires `serviceRequest` and refuses `installTarget` among `disks`, and a serial cannot be a kernel path. |
+| Requester | The creator webhook sets `creator` to the caller, as it does for every operation, so the wipe records who ordered it. |
 | Rows | Staff, with `serviceRequest`, from holder `None`, under a generated name. |
-| Admission checks | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. `DiskWipeNotApproved` when the approval cannot be read. `DiskWipeSelfApproved` when the approver is the wipe's creator or the approval's requester, by username in any case or by UID. `DiskWipeApprovalMismatch` when the approval names another requester, Device, system UUID, install target or disks. `DiskWipeApprovalExpired` for an approval over an hour old. `DiskWipeApprovalUsed` when another admitted wipe named it, so one approval runs one wipe. Each refusal fails the wipe at once. |
-| Snapshot | `serialNumber`, `systemID`, and the requester, approver, approval and approval time. The worker takes who approved the wipe from here, never from the site. |
-| Evidence | The steps, requester, approver, approval and its time, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, and the power at the end. Typed in the CRD, decoded strictly and required for a success. A success must list every disk, leave the server off and start after its approval. |
-| Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and the **device disk wipe approver** creates `DeviceDiskWipeApproval`. Each inherits the viewer. A person holding both still cannot approve their own wipe. |
+| Admission checks | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. The hardware record is the drives BMC discovery records for the Device's System. `DiskWipeTargetMismatch` when that record does not list `installTarget` as exactly one drive outside a RAID volume. It is also raised when `installTarget` is not the target of the install the wipe unblocks: the Device's newest installation of this incarnation, in any phase, when it failed `target-disk-member`; otherwise its newest succeeded installation, while the record still lists the disk that install wrote, since staff may have replaced that disk. `DiskWipeDiskUnknown` when the record lists no drives, or does not list a named disk as exactly one drive outside a RAID volume. Each refusal fails the wipe at once. |
+| Prerequisite | The BMC must report the server's drives, so BMC discovery records them, before a wipe is admitted. With one person ordering it, that record is the only check on the disks named, so a server whose BMC reports no storage cannot be wiped. An install does not need the record: it checks its target against the record only when the BMC reports drives. |
+| Snapshot | `serialNumber`, `systemID`, and the requester's username and UID. The worker takes who ordered the wipe from here, never from the site. |
+| Evidence | The steps, requester, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, and the power at the end. Typed in the CRD, decoded strictly and required for a success. A success must list every disk and leave the server off. |
+| Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and inherits the viewer. `DeviceDiskWipeApproval` and the approver role, which v0.0.13 shipped as alpha, are removed. |
 
 ### The disk wipe worker
 

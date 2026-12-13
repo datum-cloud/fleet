@@ -24,7 +24,7 @@ var (
 	operationKinds = []string{"DeviceInstallation", "DeviceWipe", "DevicePowerOperation", "DeviceCommissioning", "DeviceDiskWipe"}
 	// planKinds are staff records, not operations: an immutable spec with a
 	// creator, and no status.
-	planKinds = []string{"DeviceCommissioningPlan", "DeviceCommissioningPlanApproval", "DeviceDiskWipeApproval"}
+	planKinds = []string{"DeviceCommissioningPlan", "DeviceCommissioningPlanApproval"}
 )
 
 func decodeAll[T any](t *testing.T, path string) []T {
@@ -255,7 +255,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-cleaning-policy-admin": p(group+"cleaningpolicies", "create", "get", "list", "watch", "delete"),
 		"fleet.datumapis.com-device-operations-viewer": slices.Concat(p(group+"cleaningpolicies", read...), p(group+"devicecustodies", read...), p(group+"deviceinstallations", read...), p(group+"devicewipes", read...), p(group+"devicepoweroperations", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...),
-			p(group+"devicediskwipes", read...), p(group+"devicediskwipeapprovals", read...)),
+			p(group+"devicediskwipes", read...)),
 		"fleet.datumapis.com-device-commissioning-operator":      p(group+"devicecommissionings", "create"),
 		"fleet.datumapis.com-device-commissioning-plan-author":   p(group+"devicecommissioningplans", "create", "delete"),
 		"fleet.datumapis.com-device-commissioning-plan-approver": p(group+"devicecommissioningplanapprovals", "create", "delete"),
@@ -267,13 +267,12 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-device-wipe-requester":     slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 		"fleet.datumapis.com-device-disk-wipe-operator": p(group+"devicediskwipes", "create"),
-		"fleet.datumapis.com-device-disk-wipe-approver": p(group+"devicediskwipeapprovals", "create"),
 	}
 	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{secretRead}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
 	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "updateStatus"), []string{group + plural + "/status.update"})
 	}
-	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...), p(group+"devicediskwipeapprovals", read...))
+	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...))
 	want["fleet.datumapis.com-device-coordinator"] = slices.Concat(coordinator, p(group+"sites", "list"), p(group+"deviceclaims", "get"), p(group+"facilities", "get"), p(group+"racks", "get"))
 	if len(roles) != len(want) {
 		t.Fatalf("roles = %v", roles)
@@ -332,7 +331,6 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-commissioning-plan-author":   group + "devicecommissioningplans.create",
 		"fleet.datumapis.com-device-commissioning-plan-approver": group + "devicecommissioningplanapprovals.create",
 		"fleet.datumapis.com-device-disk-wipe-operator":          group + "devicediskwipes.create",
-		"fleet.datumapis.com-device-disk-wipe-approver":          group + "devicediskwipeapprovals.create",
 	} {
 		permissions := slices.Clone(roles[staff].Spec.Included)
 		for _, inherited := range roles[staff].Spec.Inherited {
