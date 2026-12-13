@@ -453,8 +453,9 @@ type WindowStatus struct {
 	// any other source is answered as an unknown path and not counted.
 	Duplicates int `json:"duplicates"`
 	Rejected   int `json:"rejected"`
-	// Kind is WindowKindBurnIn for a burn-in window and empty for an install
-	// window. BurnIn is set exactly when Kind is.
+	// Kind is WindowKindBurnIn for a burn-in window, WindowKindWipe for a
+	// wipe window and empty for an install window. BurnIn is set exactly
+	// when Kind is WindowKindBurnIn.
 	Kind   string        `json:"kind,omitempty"`
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
 }
