@@ -101,6 +101,26 @@ func TestDiskWipeNeedsAnotherAdminsApproval(t *testing.T) {
 		e.requirePhase(again, ops.PhaseFailed, ReasonDiskWipeApprovalUsed)
 	})
 
+	t.Run("a wipe that stopped after a disk ends Failed with that disk in its evidence", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		spec := diskWipeSpec(device, device.Name+"-partial")
+		spec.Disks = []string{wipeDiskA, wipeDiskB}
+		e.create(approvalOf(spec, spec.Approval, approverUser))
+		operation := e.diskWipe(spec)
+		e.settle(device.Name)
+		approvedAt, _ := time.Parse(time.RFC3339, e.custody(device.Name).Spec.ActiveOperation.Snapshot.Extra[SnapshotWipeApprovedAt])
+		if err := e.result(device.Name, ops.PhaseFailed, partialWipeEvidence(spec, approverUser, approvedAt)); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		status := e.requirePhase(operation, ops.PhaseFailed, "")
+		var evidence ops.DiskWipeEvidence
+		if status.Evidence == nil || json.Unmarshal(status.Evidence.Raw, &evidence) != nil || len(evidence.Disks) != 1 || evidence.Disks[0].Serial != wipeDiskA {
+			t.Fatalf("status = %+v", status)
+		}
+	})
+
 	t.Run("the requester's own approval is refused and nothing is admitted", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
@@ -237,6 +257,16 @@ func TestDiskWipeEvidence(t *testing.T) {
 	if err := kind.ProvesSuccess(operation, canonical); err != nil {
 		t.Fatal(err)
 	}
+	two := spec
+	two.Disks = []string{wipeDiskA, wipeDiskB}
+	partial := partialWipeEvidence(two, approverUser, now.Add(-time.Hour))
+	canonical, err = kind.Evidence(&ops.DeviceDiskWipe{Spec: two}, []byte(partial))
+	if err != nil {
+		t.Fatalf("custody refuses a stopped wipe's evidence: %v", err)
+	}
+	if kind.ProvesSuccess(&ops.DeviceDiskWipe{Spec: two}, canonical) == nil {
+		t.Fatal("a stopped wipe's evidence proves a success")
+	}
 	for name, mutate := range map[string]func(*ops.DiskWipeEvidence){
 		"the requester as approver": func(e *ops.DiskWipeEvidence) { e.Approver = e.Requester },
 		"another requester":         func(e *ops.DiskWipeEvidence) { e.Requester.Username = "carol@example.com" },
@@ -278,4 +308,13 @@ func TestDiskWipeEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func partialWipeEvidence(spec ops.DeviceDiskWipeSpec, approver string, approvedAt time.Time) string {
+	started := metav1.NewTime(approvedAt.Add(time.Minute))
+	evidence := ops.DiskWipeEvidence{Requester: spec.Creator, Approver: ops.Creator{Username: approver, UID: approver + "-uid"}, Approval: spec.Approval,
+		ApprovedAt: metav1.NewTime(approvedAt), StartedAt: &started, SourceAddress: "192.0.2.40",
+		Disks: []ops.WipedDiskEvidence{{Serial: spec.Disks[0], SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt"}, Removed: []string{"gpt"}}}}
+	data, _ := json.Marshal(evidence)
+	return string(data)
 }

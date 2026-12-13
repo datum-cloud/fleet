@@ -153,7 +153,7 @@ func TestAWipeBootsTheInstallerAndRecordsWhoApprovedWhatWasRemoved(t *testing.T)
 func TestAFailedWipeUndoesAndSaysWhetherADiskChanged(t *testing.T) {
 	for code, want := range map[string]string{
 		"wipe-disk-in-use":       "no disk was changed",
-		"wipe-signatures-remain": "a disk may have been partly wiped",
+		"wipe-signatures-remain": "disks may have been wiped, and one may be partly wiped",
 	} {
 		t.Run(code, func(t *testing.T) {
 			r := newWipeTest(t)
@@ -213,5 +213,43 @@ func TestAWipeWithoutASecondPersonsApprovalSendsNothing(t *testing.T) {
 				t.Fatalf("result %+v", result)
 			}
 		})
+	}
+}
+
+func TestAWipeThatStopsAfterADiskRecordsTheWipedDisk(t *testing.T) {
+	r := newWipeTest(t)
+	spec := wipeSpec()
+	spec.Disks = []string{wipeDisk, "S5XXNA0R888888"}
+	r.reassign(spec, nil)
+	r.bmc.installer = r.installer(httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: httpsboot.WipeCodeRefusedAfterWipe, Wiped: wipedReport()})
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, httpsboot.WipeCodeRefusedAfterWipe) || !strings.Contains(result.Message, "disks may have been wiped") ||
+		!strings.Contains(result.Message, wipeDisk) || strings.Contains(result.Message, "no disk was changed") {
+		t.Fatalf("result %+v", result)
+	}
+	var evidence ops.DiskWipeEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
+		t.Fatalf("evidence %s: %v", result.Evidence, err)
+	}
+	if len(evidence.Disks) != 1 || evidence.Disks[0].Serial != wipeDisk || strings.Join(evidence.Disks[0].Removed, " ") != "btrfs gpt PMBR" ||
+		evidence.Approver.Username != "bob@example.com" || evidence.Requester.Username != "alice@example.com" || evidence.StartedAt == nil {
+		t.Fatalf("evidence %+v", evidence)
+	}
+	if _, err := custody.DeviceDiskWipeKind().Evidence(r.operation(), result.Evidence); err != nil {
+		t.Fatalf("custody rejects the failed wipe's evidence: %v", err)
+	}
+	if r.bmc.power() != "Off" {
+		t.Fatalf("power %s", r.bmc.power())
+	}
+}
+
+func TestAFailedWipeReportingOtherDisksRecordsNone(t *testing.T) {
+	r := newWipeTest(t)
+	other := wipedReport()
+	other[0].Serial = "S5XXNA0R777777"
+	r.bmc.installer = r.installer(httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: httpsboot.WipeCodeFailed, Wiped: other})
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "none is recorded") {
+		t.Fatalf("result %+v", result)
 	}
 }

@@ -187,3 +187,47 @@ func TestWipeConfigNeverNamesTheInstallTargetOrAKernelName(t *testing.T) {
 		}
 	}
 }
+
+func TestADiskThatTurnsBusyAfterAnotherIsWipedReportsTheWipedDisk(t *testing.T) {
+	f := newFixture(t)
+	f.mirroredOldOS()
+	const second = "S5XXNA0R888888"
+	nvme(f.sys, "nvme2n1", second, diskBytes/512, 512)
+	f.runner.lsblk["/dev/nvme2n1"] = lsblkJSON("/dev/nvme2n1")
+	f.host.targets["/dev/nvme2n1"] = &memTarget{data: make([]byte, diskBytes), dev: "259:nvme2n1"}
+	f.runner.fail = func(call []string) bool {
+		if call[0] == "wipefs" && call[1] == "--all" && call[len(call)-1] == "/dev/nvme1n1" {
+			f.runner.lsblk["/dev/nvme2n1"] = lsblkJSON("/dev/nvme2n1", `{"path":"/dev/nvme2n1p1","type":"part","mountpoints":["/mnt"]}`)
+		}
+		return false
+	}
+	f.wipeConfig(otherSerial, second)
+	err := f.run()
+	if RefusalCode(err) != CodeWipeRefusedAfterWipe || !MayHaveWritten(CodeWipeRefusedAfterWipe) {
+		t.Fatalf("refused %s (%v); want %s", RefusalCode(err), err, CodeWipeRefusedAfterWipe)
+	}
+	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/nvme1n1p2", "/dev/nvme1n1"}) {
+		t.Fatalf("erased %v; want only the first disk", erased)
+	}
+	if len(f.statuses) != 2 {
+		t.Fatalf("statuses %+v", f.statuses)
+	}
+	failed := f.statuses[1]
+	if failed.State != httpsboot.InstallerFailed || failed.Code != CodeWipeRefusedAfterWipe || len(failed.Wiped) != 1 || failed.Wiped[0].Serial != otherSerial ||
+		!slices.Equal(failed.Wiped[0].Removed, []string{"btrfs", "gpt", "PMBR"}) {
+		t.Fatalf("failed status %+v", failed)
+	}
+	if f.host.poweroff != 0 {
+		t.Fatalf("powered off %d times", f.host.poweroff)
+	}
+}
+
+func TestAWipeThatFailsBeforeAnyDiskKeepsItsCode(t *testing.T) {
+	f := newFixture(t)
+	f.mirroredOldOS()
+	f.runner.fail = func(call []string) bool { return call[0] == "wipefs" && call[1] == "--all" }
+	f.wipeConfig(otherSerial)
+	if err := f.run(); RefusalCode(err) != CodeWipeFailed || len(f.statuses) != 2 || len(f.statuses[1].Wiped) != 0 {
+		t.Fatalf("%v, statuses %+v", err, f.statuses)
+	}
+}

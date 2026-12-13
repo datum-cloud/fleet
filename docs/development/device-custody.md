@@ -1763,8 +1763,13 @@ The installer, on the wipe config:
   failing `wipe-signatures-remain` when any signature is left.
 
 A refusal before any wipe posts `failed` with a `wipe-` code and changes no
-disk. `wipe-failed` and `wipe-signatures-remain` may leave a disk partly
-wiped, and the site says which in the `Failed` message.
+disk. Once a disk is wiped, a later refusal posts `wipe-refused-after-wipe`
+instead. That code, `wipe-failed` and `wipe-signatures-remain` may leave
+disks wiped or one partly wiped, and the `Failed` message says so. Their
+`failed` status lists the disks wiped so far, and the site records them in
+the `Failed` operation's evidence, which custody checks as it checks a
+success's. The site framework stores evidence with a `Failed` result when a
+worker returns `site.FailedWith`.
 
 ## Tests
 

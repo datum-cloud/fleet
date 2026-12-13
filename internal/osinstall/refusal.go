@@ -56,8 +56,9 @@ const (
 	CodeWipeDiskInUse     = "wipe-disk-in-use"
 	CodeWipeDiskChanged   = "wipe-disk-changed"
 
-	CodeWipeFailed    = "wipe-failed"
-	CodeWipeRemaining = "wipe-signatures-remain"
+	CodeWipeFailed           = httpsboot.WipeCodeFailed
+	CodeWipeRemaining        = httpsboot.WipeCodeSignaturesRemain
+	CodeWipeRefusedAfterWipe = httpsboot.WipeCodeRefusedAfterWipe
 
 	CodeWrite              = "write-failed"
 	CodeReadback           = "readback-mismatch"
@@ -140,8 +141,9 @@ var mayHaveWritten = map[string]bool{
 	CodeWipeDiskInUse:     false,
 	CodeWipeDiskChanged:   false,
 
-	CodeWipeFailed:    true,
-	CodeWipeRemaining: true,
+	CodeWipeFailed:           true,
+	CodeWipeRemaining:        true,
+	CodeWipeRefusedAfterWipe: true,
 
 	CodeWrite:              true,
 	CodeReadback:           true,

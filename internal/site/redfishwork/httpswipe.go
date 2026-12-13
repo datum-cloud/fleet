@@ -349,7 +349,7 @@ func (k HTTPSWipe) awaitWiped(ctx context.Context, work *site.Work, core HTTPSIn
 			case status.Closed:
 				return wipeWritten{}, &site.Cause{Message: "the wipe window closed before the installer reported the wipe"}
 			case installer.State == httpsboot.InstallerFailed:
-				return wipeWritten{}, &site.Cause{Message: "the installer refused or failed the wipe: " + installerCode(installer.Code) + wipeOutcome(installer.Code)}
+				return wipeWritten{}, k.failed(work, plan, status)
 			case installer.State == "" && !core.now().Before(window.Request.FetchExpires):
 				if status.Served.Config {
 					return wipeWritten{}, &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it; nothing was wiped"}
@@ -382,21 +382,56 @@ func (k HTTPSWipe) awaitWiped(ctx context.Context, work *site.Work, core HTTPSIn
 	}
 }
 
-func wipeOutcome(code string) string {
-	if strings.HasPrefix(code, "wipe-") && code != "wipe-failed" && code != "wipe-signatures-remain" {
+func wipeOutcome(code string, wiped []httpsboot.WipedDisk) string {
+	if len(wiped) == 0 && strings.HasPrefix(code, "wipe-") && !httpsboot.WipeMayHaveChanged(code) {
 		return "; it refused before wiping, so no disk was changed"
 	}
-	return "; a disk may have been partly wiped"
+	if len(wiped) == 0 {
+		return "; disks may have been wiped, and one may be partly wiped"
+	}
+	serials := make([]string, 0, len(wiped))
+	for _, disk := range wiped {
+		serials = append(serials, disk.Serial)
+	}
+	return "; disks may have been wiped: it reports " + strings.Join(serials, ", ") + " wiped before it stopped, and a later disk may be partly wiped"
 }
 
-func (k HTTPSWipe) wiped(plan wipePlan, disks []httpsboot.WipedDisk) error {
-	if len(disks) != len(plan.spec.Disks) {
-		return &site.Cause{Message: "the installer reported another set of wiped disks than the wipe names; which disks were wiped is unknown"}
+func (k HTTPSWipe) failed(work *site.Work, plan wipePlan, status httpsboot.WindowStatus) error {
+	installer := status.Installer
+	cause := &site.Cause{Message: "the installer refused or failed the wipe: " + installerCode(installer.Code) + wipeOutcome(installer.Code, installer.Wiped)}
+	if len(installer.Wiped) == 0 {
+		return cause
+	}
+	if k.wipedSubset(plan, installer.Wiped) != nil {
+		return &site.Cause{Message: cause.Message + "; the disks it reports are not ones the wipe names, so none is recorded"}
+	}
+	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, Approver: plan.approver, Approval: plan.approval, ApprovedAt: metaNow(plan.approvedAt), SourceAddress: status.Source}
+	if started, ok := work.JournaledAt(wipeFlow.powerOn); ok {
+		startedAt := metaNow(started)
+		evidence.StartedAt = &startedAt
+	}
+	for _, disk := range installer.Wiped {
+		evidence.Disks = append(evidence.Disks, ops.WipedDiskEvidence{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device,
+			Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)})
+	}
+	return &site.FailedWith{Err: cause, Evidence: evidence}
+}
+
+func (k HTTPSWipe) wipedSubset(plan wipePlan, disks []httpsboot.WipedDisk) error {
+	if len(disks) > len(plan.spec.Disks) {
+		return errors.New("more disks than the wipe names")
 	}
 	for index, disk := range disks {
 		if disk.Serial != plan.spec.Disks[index] || disk.Validate() != nil {
-			return &site.Cause{Message: "the installer reported another set of wiped disks than the wipe names; which disks were wiped is unknown"}
+			return errors.New("another disk than the wipe names")
 		}
+	}
+	return nil
+}
+
+func (k HTTPSWipe) wiped(plan wipePlan, disks []httpsboot.WipedDisk) error {
+	if len(disks) != len(plan.spec.Disks) || k.wipedSubset(plan, disks) != nil {
+		return &site.Cause{Message: "the installer reported another set of wiped disks than the wipe names; which disks were wiped is unknown"}
 	}
 	return nil
 }

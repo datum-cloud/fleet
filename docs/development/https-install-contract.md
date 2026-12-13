@@ -555,7 +555,7 @@ lists each disk it wiped:
 | Field | Rule | Refused with |
 |---|---|---|
 | `disks` | 1 to 8 distinct serials of `[A-Za-z0-9][A-Za-z0-9._-]{0,55}`, so never a kernel path, and never `installTarget` | `a wiped disk serial is not [A-Za-z0-9._-]{1,56}`; `a wipe never names the install target`; `a wipe names each disk once`; `a wipe names 1 to 8 disks` |
-| Installer status `wiped` | On `written` in a wipe window only, and required there. `device` is `major:minor`, `sizeBytes` is positive, and `found` and `removed` each hold at most 32 signature kinds of `[A-Za-z0-9_.-]{1,32}` | `only a written installer status lists wiped disks`; `only a wipe window's status lists wiped disks`; `a wiped disk's device number is not major:minor`; at the endpoint, 400 `a wipe's written status lists the disks it wiped` |
+| Installer status `wiped` | In a wipe window only. Required on `written`, and allowed on `failed` with `wipe-refused-after-wipe`, `wipe-failed` or `wipe-signatures-remain`, where it lists the disks wiped before the wipe stopped. `device` is `major:minor`, `sizeBytes` is positive, and `found` and `removed` each hold at most 32 signature kinds of `[A-Za-z0-9_.-]{1,32}` | `only a written status, or a failed wipe that may have changed a disk, lists wiped disks`; `only a wipe window's status lists wiped disks`; `a wiped disk's device number is not major:minor`; at the endpoint, 400 `a wipe's written status lists the disks it wiped` |
 
 A wipe window takes no first-boot report. Its status body is limited to
 8 KiB, and an install or burn-in status that lists wiped disks is refused.

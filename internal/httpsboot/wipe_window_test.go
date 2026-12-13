@@ -102,12 +102,13 @@ func TestWipeWindowRequests(t *testing.T) {
 
 func TestWipeStatusContract(t *testing.T) {
 	for name, change := range map[string]func(*InstallerStatus){
-		"on a started status": func(s *InstallerStatus) { s.State = InstallerStarted },
-		"a size of zero":      func(s *InstallerStatus) { s.Wiped[0].SizeBytes = 0 },
-		"a kernel name":       func(s *InstallerStatus) { s.Wiped[0].Device = "nvme1n1" },
-		"a signature with ;":  func(s *InstallerStatus) { s.Wiped[0].Found = []string{"a;b"} },
-		"a disk twice":        func(s *InstallerStatus) { s.Wiped = append(s.Wiped, s.Wiped[0]) },
-		"a bad serial":        func(s *InstallerStatus) { s.Wiped[0].Serial = "/dev/nvme0n1" },
+		"on a started status":          func(s *InstallerStatus) { s.State = InstallerStarted },
+		"on a refusal before any wipe": func(s *InstallerStatus) { s.State, s.Code = InstallerFailed, "wipe-disk-in-use" },
+		"a size of zero":               func(s *InstallerStatus) { s.Wiped[0].SizeBytes = 0 },
+		"a kernel name":                func(s *InstallerStatus) { s.Wiped[0].Device = "nvme1n1" },
+		"a signature with ;":           func(s *InstallerStatus) { s.Wiped[0].Found = []string{"a;b"} },
+		"a disk twice":                 func(s *InstallerStatus) { s.Wiped = append(s.Wiped, s.Wiped[0]) },
+		"a bad serial":                 func(s *InstallerStatus) { s.Wiped[0].Serial = "/dev/nvme0n1" },
 		"too many signatures": func(s *InstallerStatus) {
 			s.Wiped[0].Found = strings.Split(strings.Repeat("x ", MaxWipeSignatures+1), " ")[:MaxWipeSignatures+1]
 		},
@@ -131,5 +132,37 @@ func TestWipeStatusContract(t *testing.T) {
 	}
 	if _, err := DecodeWipeStatus(strings.NewReader(string(data))); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAFailedWipeKeepsTheDisksItWiped(t *testing.T) {
+	for _, code := range []string{WipeCodeRefusedAfterWipe, WipeCodeFailed, WipeCodeSignaturesRemain} {
+		status := wipedStatus()
+		status.State, status.Code = InstallerFailed, code
+		data, _ := json.Marshal(status)
+		if _, err := DecodeWipeStatus(strings.NewReader(string(data))); err != nil {
+			t.Fatalf("%s: %v", code, err)
+		}
+		if _, err := DecodeInstallerStatus(strings.NewReader(string(data))); err == nil {
+			t.Fatalf("%s: an install window took wiped disks", code)
+		}
+	}
+	f := newInstallFixture(t)
+	request := f.wipeRequest()
+	if opened := f.open(request); opened.code != http.StatusOK {
+		t.Fatalf("open: %d %s", opened.code, opened.body)
+	}
+	f.pin(request, installSource)
+	capability := f.capability(installSource, request.MACs[0])
+	call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false)
+	failed := wipedStatus()
+	failed.State, failed.Code = InstallerFailed, WipeCodeRefusedAfterWipe
+	data, _ := json.Marshal(failed)
+	if got := call(f.boot, http.MethodPost, WindowPath(capability, WindowStatusFile), installSource, data, false); got.code != http.StatusNoContent {
+		t.Fatalf("failed: %d %s", got.code, got.body)
+	}
+	status, _ := f.status(WindowKey(wipeOp))
+	if !status.Installer.Equal(failed) {
+		t.Fatalf("window kept %+v", status.Installer)
 	}
 }

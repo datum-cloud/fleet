@@ -152,6 +152,16 @@ func (d WipedDisk) Validate() error {
 	return nil
 }
 
+const (
+	WipeCodeFailed           = "wipe-failed"
+	WipeCodeSignaturesRemain = "wipe-signatures-remain"
+	WipeCodeRefusedAfterWipe = "wipe-refused-after-wipe"
+)
+
+func WipeMayHaveChanged(code string) bool {
+	return code == WipeCodeFailed || code == WipeCodeSignaturesRemain || code == WipeCodeRefusedAfterWipe
+}
+
 func validWiped(wiped []WipedDisk) error {
 	if len(wiped) > MaxWipeDisks {
 		return fmt.Errorf("httpsboot: a status lists at most %d wiped disks", MaxWipeDisks)

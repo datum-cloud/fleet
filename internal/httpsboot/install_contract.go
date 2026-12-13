@@ -1210,8 +1210,8 @@ func (s InstallerStatus) Validate() error {
 		return errors.New("httpsboot: an installer status bootstrap digest is sha256:<hex>")
 	}
 	if len(s.Wiped) > 0 {
-		if s.State != InstallerWritten {
-			return errors.New("httpsboot: only a written installer status lists wiped disks")
+		if s.State != InstallerWritten && (s.State != InstallerFailed || !WipeMayHaveChanged(s.Code)) {
+			return errors.New("httpsboot: only a written status, or a failed wipe that may have changed a disk, lists wiped disks")
 		}
 		if err := validWiped(s.Wiped); err != nil {
 			return err

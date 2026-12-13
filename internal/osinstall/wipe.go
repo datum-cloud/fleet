@@ -30,7 +30,7 @@ func (in *Installer) runWipe(ctx context.Context, client *http.Client, configURL
 	if err != nil {
 		code := RefusalCode(err)
 		in.logf("operation %s: wipe failed %s: %v", config.Operation, code, err)
-		if postErr := in.postStatus(ctx, client, config.Status.URL, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code}, shortRetry); postErr != nil {
+		if postErr := in.postStatus(ctx, client, config.Status.URL, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code, Wiped: wiped}, shortRetry); postErr != nil {
 			in.logf("post failed status: %v", postErr)
 		}
 		return err
@@ -76,22 +76,31 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		}
 	}
 	wiped := make([]httpsboot.WipedDisk, 0, len(checked))
+	stopped := func(err error) ([]httpsboot.WipedDisk, error) {
+		if len(wiped) == 0 {
+			return nil, err
+		}
+		if !MayHaveWritten(RefusalCode(err)) {
+			err = refuse(CodeWipeRefusedAfterWipe, err)
+		}
+		return wiped, err
+	}
 	for i, named := range checked {
 		again, err := in.wipeDisk(ctx, named.Serial, target)
 		if err != nil {
-			return nil, err
+			return stopped(err)
 		}
 		if again != named {
-			return nil, refuse(CodeWipeDiskChanged, fmt.Errorf("disk %s changed from %+v to %+v before its wipe", named.Serial, named, again))
+			return stopped(refuse(CodeWipeDiskChanged, fmt.Errorf("disk %s changed from %+v to %+v before its wipe", named.Serial, named, again)))
 		}
 		removed, err := in.erase(ctx, named)
 		if err != nil {
-			return nil, err
+			return stopped(err)
 		}
 		if remaining, err := in.signatures(ctx, named); err != nil {
-			return nil, refuse(CodeWipeRemaining, fmt.Errorf("disk %s could not be read back: %w", named.Serial, err))
+			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s could not be read back: %w", named.Serial, err)))
 		} else if len(remaining) > 0 {
-			return nil, refuse(CodeWipeRemaining, fmt.Errorf("disk %s still carries %s after its wipe", named.Serial, strings.Join(remaining, ", ")))
+			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s still carries %s after its wipe", named.Serial, strings.Join(remaining, ", "))))
 		}
 		wiped = append(wiped, httpsboot.WipedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Device: named.Dev, Found: found[i], Removed: removed})
 		in.logf("wiped %s, serial %s: found %s, removed %s", named.Path(), named.Serial, strings.Join(found[i], " "), strings.Join(removed, " "))
