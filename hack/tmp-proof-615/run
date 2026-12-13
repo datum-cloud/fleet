@@ -5,6 +5,7 @@ context=$(mktemp -d)
 git fetch -q --depth 1 origin main || { echo "fetch failed"; exit 1; }
 git show FETCH_HEAD:build/boot-https.Dockerfile > "$context/before.Dockerfile"
 cp build/boot-https.Dockerfile "$context/after.Dockerfile"
+for name in before after; do cp build/boot-https.Dockerfile.dockerignore "$context/$name.Dockerfile.dockerignore"; done
 for name in before after before after; do
   docker buildx prune --all --force >/dev/null 2>&1 || true
   start=$SECONDS
