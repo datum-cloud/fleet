@@ -388,12 +388,14 @@ Rosetta, a newer qemu or an amd64 host.
 
 `hack/boot-https/check-image-build <root> <address> <dir>` builds the whole
 image for both platforms twice without cache and fails unless both builds
-have the same image digest, every platform carries the same loader and no
-earlier generation is carried. CI
+have the same image digest and the same files, every platform carries the
+same loader and no earlier generation is carried. CI
 runs it on every change against a throwaway root from
 `hack/boot-https/fixture-root`, whose key is deleted as it is made. That root
 is never a boot root and its loader is never served. CI builds it for the
-documentation address `203.0.113.10`.
+documentation address `203.0.113.10`. CI runs the two builds at once on
+separate runners, each with a build number as a fourth argument, and
+`hack/boot-https/compare-image-builds <dir>` then compares what both recorded.
 
 ### Boot files of earlier builds
 

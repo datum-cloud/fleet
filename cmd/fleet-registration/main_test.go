@@ -128,6 +128,17 @@ func TestFlagsReachTheHandler(t *testing.T) {
 	}
 }
 
+func TestLogFlagsAreBound(t *testing.T) {
+	flags := flag.NewFlagSet("fleet-registration", flag.ContinueOnError)
+	o := bindFlags(flags)
+	if err := flags.Parse([]string{"--zap-log-level=debug", "--zap-encoder=json"}); err != nil {
+		t.Fatal(err)
+	}
+	if o.zap.Level == nil || !o.zap.Level.Enabled(-1) || o.zap.Development {
+		t.Fatalf("log options: level %v, development %t", o.zap.Level, o.zap.Development)
+	}
+}
+
 func TestRunRefusesASharedCompleterIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("{apiVersion: "+projectdiscovery.ConfigAPIVersion+", kind: "+projectdiscovery.ConfigKind+", authorityID: milo, discovery: {mode: single, project: project-a, discoveryKubeconfigPath: /absent}}"), 0600); err != nil {

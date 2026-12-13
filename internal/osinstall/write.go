@@ -17,9 +17,13 @@ const copyChunk = 4 << 20
 // openTarget opens the target exclusively and refuses unless the opened
 // device is the one whose number and size were checked in sysfs.
 func (in *Installer) openTarget(target disk) (Target, error) {
-	device, err := in.Host.OpenTarget(target.Path())
+	return in.openTargetAt(target.Path(), target)
+}
+
+func (in *Installer) openTargetAt(path string, target disk) (Target, error) {
+	device, err := in.Host.OpenTarget(path)
 	if err != nil {
-		return nil, refuse(CodeDiskInUse, fmt.Errorf("open %s exclusively: %w", target.Path(), err))
+		return nil, refuse(CodeDiskInUse, fmt.Errorf("open %s exclusively: %w", path, err))
 	}
 	number, err := device.Device()
 	if err != nil {
@@ -28,7 +32,7 @@ func (in *Installer) openTarget(target disk) (Target, error) {
 	}
 	if number != target.Dev {
 		device.Close()
-		return nil, refuse(CodeDiskChanged, fmt.Errorf("%s opened as device %s; the checked disk is %s", target.Path(), number, target.Dev))
+		return nil, refuse(CodeDiskChanged, fmt.Errorf("%s opened as device %s; the checked disk is %s", path, number, target.Dev))
 	}
 	size, err := device.Size()
 	if err != nil {
@@ -37,7 +41,7 @@ func (in *Installer) openTarget(target disk) (Target, error) {
 	}
 	if size != target.SizeBytes {
 		device.Close()
-		return nil, refuse(CodeDiskChanged, fmt.Errorf("%s is %d bytes; sysfs said %d", target.Path(), size, target.SizeBytes))
+		return nil, refuse(CodeDiskChanged, fmt.Errorf("%s is %d bytes; sysfs said %d", path, size, target.SizeBytes))
 	}
 	return device, nil
 }

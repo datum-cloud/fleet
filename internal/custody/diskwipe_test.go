@@ -335,6 +335,13 @@ func TestDiskWipeEvidence(t *testing.T) {
 	if kind.ProvesSuccess(&ops.DeviceDiskWipe{Spec: two}, canonical) == nil {
 		t.Fatal("a stopped wipe's evidence proves a success")
 	}
+	var booted ops.DiskWipeEvidence
+	_ = json.Unmarshal([]byte(good), &booted)
+	booted.Disks[0].BootEntry = "0003"
+	data, _ := json.Marshal(booted)
+	if canonical, err = kind.Evidence(operation, data); err != nil || kind.ProvesSuccess(operation, canonical) != nil {
+		t.Fatalf("custody refuses a wipe that records the old boot entry: %v", err)
+	}
 	if strings.Contains(good, "approv") {
 		t.Fatalf("the evidence names an approval: %s", good)
 	}
@@ -344,6 +351,7 @@ func TestDiskWipeEvidence(t *testing.T) {
 		"the install target":        func(e *ops.DiskWipeEvidence) { e.Disks[0].Serial = wipeTarget },
 		"a kernel name as device":   func(e *ops.DiskWipeEvidence) { e.Disks[0].Device = "nvme1n1" },
 		"steps out of order":        func(e *ops.DiskWipeEvidence) { e.Steps[0], e.Steps[1] = e.Steps[1], e.Steps[0] },
+		"a boot entry not in hex":   func(e *ops.DiskWipeEvidence) { e.Disks[0].BootEntry = "Boot0003" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var evidence ops.DiskWipeEvidence

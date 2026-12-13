@@ -38,7 +38,7 @@ func wipeSpec() ops.DeviceDiskWipeSpec {
 }
 
 func wipedReport() []httpsboot.WipedDisk {
-	return []httpsboot.WipedDisk{{Serial: wipeDisk, SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"btrfs", "gpt", "PMBR"}}}
+	return []httpsboot.WipedDisk{{Serial: wipeDisk, SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"btrfs", "gpt", "PMBR"}, BootEntry: "0003"}}
 }
 
 func (r *wipeTest) installer(status httpsboot.InstallerStatus) func(*installLab) {
@@ -137,7 +137,7 @@ func TestAWipeBootsTheInstallerAndRecordsWhoOrderedWhatWasRemoved(t *testing.T) 
 		t.Fatalf("evidence people %+v", evidence)
 	}
 	if len(evidence.Disks) != 1 || evidence.Disks[0].Serial != wipeDisk || evidence.Disks[0].Device != "259:4" || strings.Join(evidence.Disks[0].Found, " ") != "gpt PMBR btrfs" ||
-		strings.Join(evidence.Disks[0].Removed, " ") != "btrfs gpt PMBR" {
+		strings.Join(evidence.Disks[0].Removed, " ") != "btrfs gpt PMBR" || evidence.Disks[0].BootEntry != "0003" {
 		t.Fatalf("evidence disks %+v", evidence.Disks)
 	}
 	if evidence.StartedAt == nil || evidence.CompletedAt == nil || evidence.PowerAfter != "Off" || r.bmc.power() != "Off" {

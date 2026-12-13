@@ -73,6 +73,10 @@ done
 grep -q '^        run: ./hack/boot-https/publish-inputs "\$GITHUB_REF" >> "\$GITHUB_OUTPUT"$' "$workflow" || fail "the publish workflow does not take the boot inputs from publish-inputs"
 grep -q '^        BOOT_ROOT=\${{ needs.boot-https-root.outputs.root }}$' "$workflow" || fail "the boot image is not built with the line's root"
 grep -q '^        BOOT_ADDRESS=\${{ needs.boot-https-root.outputs.address }}$' "$workflow" || fail "the boot image is not built with the line's address"
+files=$(awk '/^  [a-z-]+:$/{ on = ($1 == "boot-https-files:") } on' "$workflow")
+grep -q '^          ROOT: \${{ needs.boot-https-root.outputs.root }}$' <<< "$files" || fail "the boot stages the site image starts from are not built with the line's root"
+grep -q '^          ADDRESS: \${{ needs.boot-https-root.outputs.address }}$' <<< "$files" || fail "the boot stages the site image starts from are not built with the line's address"
+grep -q '^        run: ./hack/boot-https/built-digests "\$ROOT" "\$ADDRESS" ' <<< "$files" || fail "the boot stages the site image starts from are not built by built-digests"
 [ "$(grep -c 'BOOT_ROOT=' "$workflow")" = 1 ] || fail "the publish workflow names a boot root of its own"
 [ "$(grep -c 'BOOT_ADDRESS=' "$workflow")" = 1 ] || fail "the publish workflow names a boot address of its own"
 # No job has a condition, so a job runs only when every job it needs

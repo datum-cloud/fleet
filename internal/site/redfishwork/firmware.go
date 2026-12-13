@@ -181,6 +181,9 @@ func settingsDigest(b redfish.BootSettings) string {
 // the firmware preparation and that is refused before anything is sent.
 // A worker that finds the preparation journaled resumes it.
 func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan installPlan, least time.Duration, unsent *unsentWrites) (installRecord, error) {
+	if err := k.clearLeftover(ctx, work); err != nil {
+		return installRecord{}, err
+	}
 	flow := k.as()
 	entry, planned, err := journalEntry(work, flow.firmware.plan)
 	if err != nil {
