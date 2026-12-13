@@ -79,6 +79,12 @@ EXPECT_LOADER="sha256:$loader" "$compare" "$out" >/dev/null || fail "expected lo
 if EXPECT_LOADER="sha256:$(printf '%064d' 9)" "$compare" "$out" >/dev/null 2>&1; then fail "a different expected loader was accepted"; fi
 case_n=$((case_n + 2))
 
+for bad in 0 3 "1 2 3" x; do
+  if msg=$("$here/check-image-build" "$work/none.pem" 203.0.113.10 "$work/build-guard" "$bad" 2>&1); then fail "BUILD $bad was accepted"; fi
+  grep -q "BUILD is 1 or 2" <<<"$msg" || fail "BUILD $bad was refused for another reason: $msg"
+  case_n=$((case_n + 1))
+done
+
 "$here/fixture-root" "$work/fixture.pem" >/dev/null
 [ "$("$here/root-present" "$work/fixture.pem")" = present=true ] || fail "the fixture root is not a public root"
 openssl x509 -in "$work/fixture.pem" -noout -subject | grep -q 'not a boot root' || fail "the fixture root does not name itself a fixture"
