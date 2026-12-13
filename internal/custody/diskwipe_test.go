@@ -102,7 +102,7 @@ func TestOneAdminOrdersADiskWipe(t *testing.T) {
 		if active == nil || active.Kind != diskWipeKind {
 			t.Fatalf("custody = %+v", e.custody(device.Name).Spec)
 		}
-		if extra := active.Snapshot.Extra; extra[SnapshotWipeRequester] != staffUser || extra[SnapshotWipeRequesterUID] != staffUser+"-uid" {
+		if extra := active.Snapshot.Extra; extra[SnapshotWipeRequester] != staffUser || extra[SnapshotWipeRequesterUID] != staffUser+"-uid" || extra[SnapshotWipeBootRoot] != WipeBootRootAccepted {
 			t.Fatalf("snapshot = %+v", extra)
 		}
 		e.requirePhase(operation, ops.PhaseAdmitted, "")

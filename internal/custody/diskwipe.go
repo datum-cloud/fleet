@@ -34,6 +34,8 @@ const (
 const (
 	SnapshotWipeRequester    = "wipeRequester"
 	SnapshotWipeRequesterUID = "wipeRequesterUID"
+	SnapshotWipeBootRoot     = "wipeEvidenceBootRoot"
+	WipeBootRootAccepted     = "accepted"
 )
 
 const (
@@ -226,6 +228,7 @@ func diskWipeSnapshot(admission *Admission) map[string]string {
 	}
 	wipe := admission.Operation.(*ops.DeviceDiskWipe)
 	extra[SnapshotWipeRequester], extra[SnapshotWipeRequesterUID] = wipe.Spec.Creator.Username, wipe.Spec.Creator.UID
+	extra[SnapshotWipeBootRoot] = WipeBootRootAccepted
 	for key, value := range extra {
 		if value == "" {
 			delete(extra, key)

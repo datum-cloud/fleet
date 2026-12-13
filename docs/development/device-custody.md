@@ -1761,8 +1761,11 @@ after it as `bootRoot`, `Removed`, `Absent` or `Kept`, and `bootRootReason`
 when it is `Kept`: `left for the install that follows` for the current
 root, and the reason when an earlier root may stay, a member cannot be
 identified, or the list cannot be read. Those other reasons are also in the
-`Succeeded` message. Custody takes evidence without `bootRoot` from an
-older site, a reason only with `Kept` and at most 512 bytes of it.
+`Succeeded` message. The site sends `bootRoot` and `bootRootReason` only
+when the admitted snapshot sets `wipeEvidenceBootRoot` to `accepted`, which
+this build's coordinator always does, because an earlier coordinator refuses
+evidence with fields it does not know. Custody takes evidence without
+`bootRoot`, a reason only with `Kept` and at most 512 bytes of it.
 
 The installer, on the wipe config:
 

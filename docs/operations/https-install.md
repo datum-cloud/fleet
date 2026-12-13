@@ -332,7 +332,9 @@ cleared the boot override and the URI, firmware no longer needs it.
   evidence: `bootRoot` is `Removed`, `Absent` or `Kept`, and `bootRootReason`
   says why a root is kept. A root kept only for the install reads
   `left for the install that follows`; any other reason is also in the
-  `Succeeded` message.
+  `Succeeded` message. The site sends `bootRoot` and `bootRootReason` only
+  when the manager asks for them; see
+  [Rolling onto the build that records a wipe's boot root](#rolling-onto-the-build-that-records-a-wipes-boot-root).
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
   deletes every `Boot.Certificates` member it recognizes as the root, by body
@@ -2113,6 +2115,24 @@ file does, so most builds change nothing here. When one does:
 | The site's loader | `TargetUnsupported`: `the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create a staff installation again once both run the same build` |
 | The site's installer | `MediaWindowRefused`: `the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create the installation again once both run the same build` |
 | The burn-in image a plan pins | `MediaWindowRefused`: `the site's boot endpoint serves another burn-in image than the plan pins; …` |
+
+### Rolling onto the build that records a wipe's boot root
+
+This build adds `bootRoot` and `bootRootReason` to a disk wipe's evidence.
+A manager from an earlier build refuses evidence with a field it does not
+know, so a wipe that sent them to it would wipe its disks and then end
+`Failed` with `InvalidEvidence`.
+
+- **Roll the manager before the sites.** Then every wipe is admitted by a
+  manager that takes the fields.
+- **A site sends the fields only when the admission asks for them.** A
+  manager from this build sets `wipeEvidenceBootRoot: accepted` in a disk
+  wipe's admitted snapshot, and a site from this build leaves both fields
+  out of the evidence when the snapshot lacks it. A site that rolls first,
+  or runs a wipe an earlier manager admitted, still records the outcome in
+  the `Succeeded` message when a root may stay.
+- **Do not roll the manager back while a wipe it admitted is running.** That
+  wipe's evidence carries the fields, and the earlier manager refuses it.
 
 ### Rolling onto the build that removed the installer pin
 

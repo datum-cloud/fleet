@@ -79,7 +79,8 @@ func newWipeTest(t *testing.T) *wipeTest {
 func (r *wipeTest) reassign(spec ops.DeviceDiskWipeSpec, extra func(map[string]string)) {
 	r.spec = spec
 	r.work = assignment(r.bmc.lab, "DeviceDiskWipe", "wipe", 1, spec)
-	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeRequester: "alice@example.com", custody.SnapshotWipeRequesterUID: "alice"}
+	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeRequester: "alice@example.com", custody.SnapshotWipeRequesterUID: "alice",
+		custody.SnapshotWipeBootRoot: custody.WipeBootRootAccepted}
 	if extra != nil {
 		extra(r.work.Snapshot.Extra)
 	}
@@ -390,5 +391,23 @@ func TestAWipeCountsAStagedRemovalAsKeptEvenWhenTheListDropsIt(t *testing.T) {
 	defer r.bmc.diagBMC.mu.Unlock()
 	if !slices.Equal(r.bmc.staged, []string{"earlier-1"}) {
 		t.Fatalf("staged %v", r.bmc.staged)
+	}
+}
+
+func TestAWipeAdmittedByAnOlderManagerSendsNoBootRootFields(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.stageRemovals = true
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	delete(r.work.Snapshot.Extra, custody.SnapshotWipeBootRoot)
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || strings.Contains(string(result.Evidence), "bootRoot") || evidence.BootRoot != "" || !strings.Contains(result.Message, rootRemovedAtNextBoot) {
+		t.Fatalf("%+v", result)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if !r.bmc.certificate || !slices.Equal(r.bmc.staged, []string{"earlier-1"}) {
+		t.Fatalf("enrolled %v, staged %v", r.bmc.certificate, r.bmc.staged)
 	}
 }

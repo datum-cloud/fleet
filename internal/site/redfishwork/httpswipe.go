@@ -582,7 +582,10 @@ func (k HTTPSWipe) earlierRoots(ctx context.Context, work *site.Work, core HTTPS
 }
 
 func (k HTTPSWipe) evidence(work *site.Work, plan wipePlan, written wipeWritten, closeFailedAt time.Time, root wipeRoots) (any, error) {
-	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, SourceAddress: written.Source, PowerAfter: "Off", BootRoot: root.outcome, BootRootReason: root.reason()}
+	evidence := ops.DiskWipeEvidence{Requester: plan.spec.Creator, SourceAddress: written.Source, PowerAfter: "Off"}
+	if work.Snapshot.Extra[custody.SnapshotWipeBootRoot] == custody.WipeBootRootAccepted {
+		evidence.BootRoot, evidence.BootRootReason = root.outcome, root.reason()
+	}
 	for _, step := range custody.DiskWipeSteps {
 		at, ok := work.JournaledAt(step.Name)
 		switch {
