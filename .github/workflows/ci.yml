@@ -17,10 +17,10 @@ jobs:
   # Every Go test runs once, with the race detector. No package is excluded
   # from race runs by a build tag. The shards partition `go list ./...`: the
   # rest shard takes every package the others do not name, so a new package
-  # is always tested. The custody, allocation and staging packages run their
-  # envtest-backed tests one after another, so their tests are dealt
+  # is always tested. The custody, allocation, staging and redfishwork
+  # packages run their tests one after another, so their tests are dealt
   # round-robin across shards: three for custody, four for allocation and two
-  # for staging. The redfishwork package has a shard of its own.
+  # each for staging and redfishwork.
   # Allocation's tests take about 19 minutes together, so each of its four
   # shards takes up to about five and a half, well inside go test's
   # ten-minute package timeout. Add a shard before one comes near it.
@@ -44,7 +44,8 @@ jobs:
         - {shard: allocation-4, packages: allocation, part: 4, parts: 4}
         - {shard: staging-1, packages: staging, part: 1, parts: 2}
         - {shard: staging-2, packages: staging, part: 2, parts: 2}
-        - {shard: redfishwork, packages: redfishwork, part: 1, parts: 1}
+        - {shard: redfishwork-1, packages: redfishwork, part: 1, parts: 2}
+        - {shard: redfishwork-2, packages: redfishwork, part: 2, parts: 2}
         - {shard: api, packages: api, part: 1, parts: 1}
         - {shard: rest, packages: rest, part: 1, parts: 1}
     steps:
