@@ -193,6 +193,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(wipeFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
+		err = appendCauseOf(wipeFlow.noun, ctx, err, core.leftoverNote(work))
 	}()
 	entry, begun, err := journalEntry(work, wipeFlow.record)
 	if err != nil {

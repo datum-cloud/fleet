@@ -55,8 +55,6 @@ func (k HTTPSInstall) clearLeftover(ctx context.Context, work *site.Work) error 
 				return err
 			case redfish.Cleared(settings):
 				return nil
-			case !k.leftover(settings):
-				return redfish.ErrBootChanged
 			}
 			return connection.BMC.ClearHTTPBoot(ctx, connection.System, redfish.HTTPBootURIClearStyle(settings.Manufacturer, settings.Model), k.leftover)
 		},

@@ -288,6 +288,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(burnInFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
+		err = appendCauseOf(burnInFlow.noun, ctx, err, core.leftoverNote(work))
 	}()
 	// A run that finds its own journal follows one that was stopped. Nothing
 	// is resumed: its outcome is unknown, and the undo leaves the server off

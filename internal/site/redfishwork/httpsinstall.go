@@ -643,6 +643,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		}
 		// A failure after the worker changed the server says what it did.
 		err = appendCause(ctx, err, k.serverChanges(work, unsent))
+		err = appendCause(ctx, err, k.leftoverNote(work))
 	}()
 	record, adopted, err = k.record(ctx, work, plan, &unsent)
 	if err != nil {
