@@ -339,3 +339,25 @@ func TestDiskWipeEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestTheWipeAndTheInstallCheckATargetAgainstTheSameDrives(t *testing.T) {
+	const chassisOnly = "S5XXNA0R444444"
+	mixed := &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{
+		{ID: "Storage/1/Drives/0", SerialNumber: wipeTarget},
+		{ID: "Storage/1/Drives/1", SerialNumber: "S5XXNA0R666666", InVolume: true},
+		{ID: "Storage/1/Drives/2", SerialNumber: "S5XXNA0R555555"},
+		{ID: "Storage/1/Drives/3", SerialNumber: "S5XXNA0R555555"},
+	}}
+	device := &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(1)}},
+		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(1), Storage: mixed}}}}}}
+	for _, serial := range []string{wipeTarget, chassisOnly, "S5XXNA0R666666", "S5XXNA0R555555"} {
+		installs := checkTargetSerial(device, serial) == nil
+		wipes := recordedDrive(mixed, serial) == ""
+		if installs != wipes {
+			t.Errorf("drive %s: the install admits it %t, the wipe %t", serial, installs, wipes)
+		}
+		if serial == chassisOnly && (installs || wipes) {
+			t.Errorf("drive %s, which a BMC lists only under its Chassis while its Storage lists others, is admitted", serial)
+		}
+	}
+}
