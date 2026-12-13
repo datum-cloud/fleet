@@ -428,17 +428,20 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, custody.BoundMessage(message), evidence
 		return r.Results.Put(assignment.Device, result)
 	}
-	// fail stores a Failed result and logs it at the site. The stored
+	// failWith stores a Failed result and logs it at the site. The stored
 	// message never quotes a BMC response or endpoint; cause, the error
 	// behind it, goes only to the site's own log.
-	fail := func(reason, message string, cause error) (custody.SiteResult, error) {
+	failWith := func(reason, message string, cause error, evidence []byte) (custody.SiteResult, error) {
 		attrs := []any{"device", assignment.Device, "kind", assignment.Operation.Kind, "operation", assignment.Operation.Name,
 			"fence", assignment.Fence, "reason", reason, "message", message}
 		if cause != nil {
 			attrs = append(attrs, "error", cause.Error())
 		}
 		r.logger().ErrorContext(ctx, "site operation failed", attrs...)
-		return finish(ops.PhaseFailed, reason, message, nil)
+		return finish(ops.PhaseFailed, reason, message, evidence)
+	}
+	fail := func(reason, message string, cause error) (custody.SiteResult, error) {
+		return failWith(reason, message, cause, nil)
 	}
 	lock, err := r.acquire(ctx, assignment)
 	switch {
@@ -572,6 +575,12 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		if errors.As(err, &refusal) {
 			return fail(refusal.Reason, refusal.Message, err)
 		}
+		var failed *FailedWith
+		if errors.As(err, &failed) && failed.Evidence != nil {
+			if data, encodeErr := json.Marshal(failed.Evidence); encodeErr == nil {
+				return failWith(outcomeReason(ctx, err), sanitize(err), err, data)
+			}
+		}
 		return fail(outcomeReason(ctx, err), sanitize(err), err)
 	}
 	message := ""
@@ -596,6 +605,14 @@ type Noted struct {
 	Evidence any
 	Message  string
 }
+
+type FailedWith struct {
+	Err      error
+	Evidence any
+}
+
+func (f *FailedWith) Error() string { return f.Err.Error() }
+func (f *FailedWith) Unwrap() error { return f.Err }
 
 var errDeadline = errors.New("the operation's deadline passed")
 

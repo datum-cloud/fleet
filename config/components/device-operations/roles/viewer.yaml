@@ -32,3 +32,6 @@ spec:
     - fleet.datumapis.com/devicecommissioningplanapprovals.get
     - fleet.datumapis.com/devicecommissioningplanapprovals.list
     - fleet.datumapis.com/devicecommissioningplanapprovals.watch
+    - fleet.datumapis.com/devicediskwipes.get
+    - fleet.datumapis.com/devicediskwipes.list
+    - fleet.datumapis.com/devicediskwipes.watch

@@ -90,7 +90,7 @@ func TestEveryEnumValueRoundTrips(t *testing.T) {
 		t.Helper()
 		check(what, wire, e.kindString, e.wireString, crdEnum(t, path...))
 	}
-	pair("window kind", []string{httpsboot.WindowKindInstall, httpsboot.WindowKindBurnIn}, purposes, "spec", "purpose")
+	pair("window kind", []string{httpsboot.WindowKindInstall, httpsboot.WindowKindBurnIn, httpsboot.WindowKindWipe}, purposes, "spec", "purpose")
 	pair("installer state", []string{httpsboot.InstallerStarted, httpsboot.InstallerWritten, httpsboot.InstallerFailed}, installerStates, "status", "installer", "state")
 	pair("burn-in state", []string{httpsboot.InstallerStarted, httpsboot.BurnInRunning, httpsboot.InstallerFailed}, burnInStates, "status", "burnIn", "state")
 	pair("burn-in result", []string{httpsboot.BurnInPassed, httpsboot.BurnInFailed}, burnInResults, "status", "burnIn", "report", "result")
@@ -112,7 +112,7 @@ func TestStatusLeavesOutWhatNothingRecorded(t *testing.T) {
 	}
 	// Read back, the burn-in window still has its burn-in status.
 	back, err := fromObject(object)
-	if err != nil || back.BurnIn == nil || *back.BurnIn != (httpsboot.BurnInStatus{}) || back.Installer != (httpsboot.InstallerStatus{}) {
+	if err != nil || back.BurnIn == nil || *back.BurnIn != (httpsboot.BurnInStatus{}) || !back.Installer.IsZero() {
 		t.Fatalf("read back: %+v %v", back, err)
 	}
 
@@ -155,6 +155,24 @@ func TestStatusLeavesOutWhatNothingRecorded(t *testing.T) {
 // The kind holds whole seconds. An expiry is rounded up, so a stored window
 // never ends before the one that was asked for and never at or before the
 // second it opened in; every other time is cut down.
+func TestInstallerConflictRoundTrips(t *testing.T) {
+	conflict := httpsboot.DiskConflict{Target: "nvme0n1p2", Device: "nvme1n1p2", Serial: "S5XXNA0R999999", UUID: "5e2f9a10-1111-4222-8333-944455556666", Type: "btrfs"}
+	for _, installer := range []httpsboot.InstallerStatus{
+		{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: conflict},
+		{State: httpsboot.InstallerFailed, Code: "target-disk-member"},
+	} {
+		window := storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01")
+		window.Installer = installer
+		object, err := toObject("windows", window)
+		if err != nil || (object.Status.Installer.Conflict == nil) != (installer.Conflict == httpsboot.DiskConflict{}) {
+			t.Fatalf("%+v %v", object.Status.Installer, err)
+		}
+		if back, err := fromObject(object); err != nil || !back.Installer.Equal(installer) {
+			t.Fatalf("read back %+v: %v", back.Installer, err)
+		}
+	}
+}
+
 func TestTimesKeepTheirBounds(t *testing.T) {
 	second := storetest.Now
 	for name, test := range map[string]struct {

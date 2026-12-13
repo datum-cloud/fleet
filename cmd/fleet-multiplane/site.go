@@ -418,6 +418,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		// settings and takes none of its own. A site without them refuses
 		// one before it reads a credential.
 		runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}
+		runner.Kinds["DeviceDiskWipe"] = redfishwork.HTTPSWipe{Boot: install}
 		return runner, hardwareLabProbe(options.labStoreProbe, store, results), nil
 	}
 	runner := &site.Runner{Site: options.cell, Store: store, Results: results}

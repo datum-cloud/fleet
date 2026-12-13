@@ -717,22 +717,37 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	if err := work.Store().DeleteRecord(work.Device, installWindowRecord, work.Key()); err != nil {
 		return nil, err
 	}
-	evidence, err = k.evidence(work, closeFailedAt)
+	root := k.rootOutcome(work)
+	evidence, err = k.evidence(work, closeFailedAt, root)
 	if err != nil {
 		return nil, err
 	}
 	// The enrollment's record has served the evidence. It holds no secret,
 	// so one a failed delete leaves behind is harmless.
 	_ = work.Store().DeleteRecord(work.Device, installEnrollRecord, work.Key())
-	if note := joinNotes(k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work)); note != "" {
+	if note := joinNotes(k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work, root)); note != "" {
 		return site.Noted{Evidence: evidence, Message: note}, nil
 	}
 	return evidence, nil
 }
 
-func (k HTTPSInstall) rootNote(work *site.Work) string {
+func (k HTTPSInstall) rootOutcome(work *site.Work) string {
 	name := k.as().removeRoot
-	if _, begun, err := journalEntry(work, name); name == "" || err != nil || (!begun && !work.Journaled(name+removeSlow)) || work.Journaled(name) {
+	if name == "" {
+		return ""
+	}
+	switch entry, begun, err := journalEntry(work, name); {
+	case err != nil:
+	case begun && entry.State == site.StepDone:
+		return rootRemoved
+	case !begun && work.Journaled(name+rootAbsent):
+		return rootWasAbsent
+	}
+	return rootKept
+}
+
+func (k HTTPSInstall) rootNote(work *site.Work, outcome string) string {
+	if outcome != rootKept {
 		return ""
 	}
 	note := "Fleet's boot root could not be shown removed from the server's Boot.Certificates after the " + k.as().noun
@@ -848,9 +863,14 @@ const closeFailedStep = "install-close failed; the window expires on its own"
 
 const rootDroppedAtBoot = "the BMC dropped the boot root at this boot"
 
-const rootKeptStep = stepInstallRestore + " boot-root-kept"
+const (
+	rootRemoved   = " boot-root-removed"
+	rootWasAbsent = " boot-root-absent"
+	rootKept      = " boot-root-kept"
+	rootKeptStep  = stepInstallRestore + rootKept
+)
 
-func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, error) {
+func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, root string) (any, error) {
 	entry, verified, err := journalEntry(work, stepReportVerified)
 	if err != nil {
 		return nil, err
@@ -892,8 +912,8 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time) (any, e
 		if !ok {
 			return nil, &site.Cause{Message: "the install journal is incomplete"}
 		}
-		if name == stepInstallRestore && k.rootNote(work) != "" {
-			name = rootKeptStep
+		if name == stepInstallRestore {
+			name += root
 		}
 		evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: name, CompletedAt: metaNow(at)})
 	}
@@ -2154,7 +2174,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			case status.Report != nil:
 				return &site.Cause{Message: "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install"}
 			case status.Installer.State == httpsboot.InstallerFailed:
-				return &site.Cause{Message: "the installer failed before writing the disk: " + installerCode(status.Installer.Code)}
+				return &site.Cause{Message: custody.InstallerFailedPrefix + installerCode(status.Installer.Code) + diskConflict(status.Installer.Conflict)}
 			case status.Installer.State == "" && !k.now().Before(window.Request.FetchExpires):
 				if status.Served.Config {
 					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
@@ -2354,6 +2374,22 @@ func orderDigest(order []string) string {
 func superseded(work *site.Work) bool {
 	current, err := work.Store().Current(work.Device)
 	return err != nil || current > work.Fence
+}
+
+func diskConflict(conflict httpsboot.DiskConflict) string {
+	if conflict == (httpsboot.DiskConflict{}) || conflict.Validate() != nil {
+		return ""
+	}
+	other := "another device, " + conflict.Device + ","
+	if conflict.Serial != "" {
+		other = "the disk with serial " + conflict.Serial + ", as " + conflict.Device + ","
+	}
+	kind := "filesystem"
+	if conflict.Type != "" {
+		kind = conflict.Type + " filesystem"
+	}
+	return "; " + other + " carries " + kind + " UUID " + conflict.UUID + ", as the target's " + conflict.Target + " does, " +
+		"so erasing the target would break a filesystem that spans both disks, such as an old OS mirrored across them. Fleet erases no disk but the target"
 }
 
 func installerCode(code string) string {
@@ -2619,6 +2655,7 @@ const (
 	removeRefused       = " refused"
 	removeStaged        = " staged"
 	removeSlow          = " time-limit"
+	rootAbsent          = " absent"
 	rootUnidentified    = " unidentified"
 	rootListedAfterBoot = " listed-after-boot"
 )
@@ -2634,6 +2671,7 @@ func (k HTTPSInstall) removeRoot(ctx context.Context, work *site.Work) error {
 		return err
 	} else if !begun {
 		if root, err := k.rootListing(limited, work); err == nil && root.Absent() {
+			_ = work.Step(ctx, site.Step{Name: name + rootAbsent, Idempotent: true, Send: func(context.Context) error { return nil }})
 			return nil
 		}
 	}

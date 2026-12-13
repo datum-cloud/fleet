@@ -514,6 +514,9 @@ func (i *installs) status(w Window, now time.Time) WindowStatus {
 	if w.BurnIn != nil {
 		status.Kind, status.BurnIn = WindowKindBurnIn, w.BurnIn
 	}
+	if w.Kind == WindowKindWipe {
+		status.Kind = WindowKindWipe
+	}
 	return status
 }
 
@@ -788,7 +791,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 		_ = i.evict(ctx, now)
 		event := map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10),
 			"fetchExpires": request.FetchExpires.UTC().Format(time.RFC3339), "reportExpires": request.ReportExpires.UTC().Format(time.RFC3339)}
-		if kind == WindowKindBurnIn {
+		if kind != WindowKindInstall {
 			event["kind"] = kind
 		}
 		emitted.add(event)
@@ -814,6 +817,9 @@ func refuseOtherOpen(w http.ResponseWriter, refusal, message string) {
 // what this process cannot open, answers the refusal and returns false.
 func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key string, digest [sha256.Size]byte, now time.Time, shortBoot bool) (Window, WindowSecrets, bool) {
 	kind, wanted, trust := request.kind(), request.InstallerDigest, request.Config.TrustPEM
+	if kind == WindowKindWipe {
+		trust = request.Wipe.TrustPEM
+	}
 	if kind == WindowKindBurnIn {
 		if wanted, trust = request.ImageDigest, request.BurnIn.TrustPEM; i.options.BurnIn == nil {
 			w.Header().Set(RefusalHeader, RefusalNoBurnInImage)
@@ -859,8 +865,11 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		return Window{}, WindowSecrets{}, false
 	}
 	var served interface{ Validate() error } = request.Config.WithStatus(i.options.BootAddress, capability)
-	if kind == WindowKindBurnIn {
+	switch kind {
+	case WindowKindBurnIn:
 		served = request.BurnIn.WithStatus(i.options.BootAddress, capability)
+	case WindowKindWipe:
+		served = request.Wipe.WithStatus(i.options.BootAddress, capability)
 	}
 	if err := served.Validate(); err != nil {
 		http.Error(w, "the window config does not name this endpoint", http.StatusBadRequest)
@@ -1448,7 +1457,7 @@ type statusAnswer struct {
 // every post once the installed OS has reported.
 func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arrived time.Time, from netip.Addr, capability string) (Delivery, bool) {
 	ctx := r.Context()
-	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxInstallerStatusBytes+1))
+	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxWipeStatusBytes+1))
 	now := i.server.now()
 	if err := i.sweep(ctx, now); err != nil {
 		return bootStoreFailed(w, from)
@@ -1498,13 +1507,19 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arriv
 // decideInstallerStatus answers an installer's status against a window and
 // records it in the window when it reports true.
 func decideInstallerStatus(found *Window, body []byte, readErr error, _ time.Time) (statusAnswer, bool) {
-	status, decodeErr := DecodeInstallerStatus(bytes.NewReader(body))
+	decode := DecodeInstallerStatus
+	if found.Kind == WindowKindWipe {
+		decode = DecodeWipeStatus
+	}
+	status, decodeErr := decode(bytes.NewReader(body))
 	switch {
 	case readErr != nil || decodeErr != nil:
 		return statusAnswer{code: http.StatusBadRequest, message: "the status does not validate"}, false
+	case found.Kind == WindowKindWipe && status.State == InstallerWritten && len(status.Wiped) == 0:
+		return statusAnswer{code: http.StatusBadRequest, message: "a wipe's written status lists the disks it wiped"}, false
 	case found.Report != nil:
 		return statusAnswer{code: http.StatusConflict, message: "the installed OS has already reported"}, false
-	case terminal(found.Installer.State) && status == found.Installer:
+	case terminal(found.Installer.State) && status.Equal(found.Installer):
 		return statusAnswer{code: http.StatusNoContent}, false
 	case terminal(found.Installer.State):
 		return statusAnswer{code: http.StatusConflict, message: "the installer's state is final"}, false
@@ -1593,7 +1608,7 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, arrived time.T
 			write = counted
 		}
 		switch {
-		case invalid != nil || subtle.ConstantTimeCompare([]byte(SecretSHA256(token)), []byte(found.TokenSHA256)) != 1:
+		case invalid != nil || found.Kind == WindowKindWipe || subtle.ConstantTimeCompare([]byte(SecretSHA256(token)), []byte(found.TokenSHA256)) != 1:
 			outcome, code = ReportRejectedToken, http.StatusForbidden
 			reject()
 		case !found.ReportOpen(now):
@@ -1641,7 +1656,7 @@ func decideBurnInStatus(found *Window, body []byte, readErr error, now time.Time
 		return statusAnswer{code: http.StatusBadRequest, message: "the status does not validate"}, false
 	case burnIn.Report != nil:
 		return statusAnswer{code: http.StatusConflict, message: "the burn-in has already reported"}, false
-	case last.State == InstallerFailed && status == last:
+	case last.State == InstallerFailed && status.Equal(last):
 		return statusAnswer{code: http.StatusNoContent}, false
 	case last.State == InstallerFailed:
 		return statusAnswer{code: http.StatusConflict, message: "the burn-in's state is final"}, false
@@ -1653,7 +1668,7 @@ func decideBurnInStatus(found *Window, body []byte, readErr error, now time.Time
 		burnIn.RunStartedAt = stamp(now)
 	}
 	answer := statusAnswer{code: http.StatusNoContent}
-	if status != last {
+	if !status.Equal(last) {
 		answer.event = map[string]string{"event": "burnin-status", "window": found.Key, "state": status.State}
 		if status.Code != "" {
 			answer.event["code"] = status.Code

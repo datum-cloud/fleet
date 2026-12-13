@@ -293,6 +293,10 @@ ops = [
      "A DeviceCommissioning qualifies a server under an approved plan. Staff say\n\"qualify\"; the API says \"commission\".",
      f"started {{{{ link('qualifying', {R}) }}}} server {OP_SERVER} under plan {{{{ {R}.spec.plan.name }}}}",
      f"{{{{ link('Qualification', {R}) }}}} of server {OP_SERVER}"),
+    ("DeviceDiskWipe", "disk wipe",
+     "A DeviceDiskWipe clears the signatures of named disks on a free server.",
+     f"asked to {{{{ link('wipe disks', {R}) }}}} on server {OP_SERVER}",
+     f"{{{{ link('Disk wipe', {R}) }}}} of server {OP_SERVER}"),
 ]
 PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 for kind, word, comment, request, result in ops:
