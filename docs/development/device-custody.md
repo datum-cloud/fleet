@@ -1739,6 +1739,29 @@ has no worker for it.
 | Evidence | The steps, requester, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, and the power at the end. Typed in the CRD, decoded strictly and required for a success. A success must list every disk and leave the server off. |
 | Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and inherits the viewer. `DeviceDiskWipeApproval` and the approver role, which v0.0.13 shipped as alpha, are removed. |
 
+### Identity limits
+
+The wipe records the authenticated caller as its requester, and no second
+person reviews it. The record names a person only as well as the role
+bindings do:
+
+- Bind the wipe operator role to personal accounts, one per person. A wipe
+  ordered from a shared or service account names that account, not who
+  ordered it.
+- Anyone allowed to impersonate a holder of the role can order a wipe that
+  records the holder as requester. The API server's audit log keeps the real
+  caller beside the impersonated one. Grant impersonation only to those who
+  may order wipes.
+- A person with two accounts that both hold the role orders wipes under
+  either name. Each wipe still names the account that ordered it.
+
+### Upgrading from v0.0.13
+
+A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
+Fleet upgrades no longer matches its admitted spec digest, because its spec
+named an approval, and it is refused. Let running wipes finish, or delete
+them, before upgrading, and order them again after.
+
 ### The disk wipe worker
 
 A hardware site registers `HTTPSWipe` under the HTTPS install's boot
