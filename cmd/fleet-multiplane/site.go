@@ -781,5 +781,5 @@ func httpsBootConfig(getenv func(string) string) (*redfishwork.HTTPSBoot, error)
 	if device == "" {
 		return nil, errors.New("FLEET_HTTPS_BOOT_DEVICE must name the one Device the diagnostic serves")
 	}
-	return &redfishwork.HTTPSBoot{Device: device, BootURL: bootURL, LoaderDigest: digest, RootSHA256: fingerprint, Trust: trust, Source: source, Evidence: evidence}, nil
+	return &redfishwork.HTTPSBoot{Device: device, BootURL: bootURL, LoaderDigest: digest, RootPEM: string(root), RootSHA256: fingerprint, Trust: trust, Source: source, Evidence: evidence}, nil
 }

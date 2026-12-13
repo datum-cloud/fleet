@@ -810,15 +810,17 @@ The smallest safe option was taken each time.
 22. **Fleet's boot root leaves the firmware with the install.** Once the
     restore shows the boot override and URI cleared, and a read of power
     shows the server off, the worker deletes every `Boot.Certificates` member
-    whose fingerprint is the boot root's and reads the collection until it
-    no longer lists one, before the disk power on. A server that does not
+    that is the boot root, by its body or by the fingerprint the BMC gives,
+    and reads the collection until it lists neither the root nor a member it
+    cannot identify, before the disk power on. A server that does not
     read off is sent no DELETE. A successful install removes the root
     whoever enrolled it, a person included: the firmware needs it only for
     the HTTPS boot the restore just ended, and the next install or burn-in
-    enrolls it again. A failed install removes the root only when its own
-    enrollment was read back, the window is shown closed and the server
-    reads off, so it spares a root it did not enroll. Burn-in removes
-    nothing and leaves the root for the next install. A removal the BMC
+    enrolls it again. A failed install and a burn-in remove nothing and leave
+    the root for the next install: some BMCs apply a removal only at the
+    next boot, which would take the root away from that install. So the root
+    stays on a server that is never installed again, or that is next installed
+    by a build with another root. A removal the BMC
     refuses or that never reads back does not fail a verified install: the
     `Succeeded` message says the root could not be shown removed, and the
     evidence names the restore step `install-restore boot-root-kept` in

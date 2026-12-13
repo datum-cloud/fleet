@@ -2,7 +2,10 @@ package redfish
 
 import (
 	"context"
+	"crypto"
+	_ "crypto/sha1"
 	"crypto/sha256"
+	_ "crypto/sha512"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -379,6 +382,81 @@ type BootCertificate struct {
 	ID string `json:"id"`
 	// SHA256 is the hex SHA-256 of the certificate's DER encoding.
 	SHA256 string `json:"sha256"`
+
+	bundle      []string
+	fingerprint string
+	hash        crypto.Hash
+}
+
+type BootRootListing struct {
+	Copies       int
+	Unidentified int
+}
+
+func (l BootRootListing) Absent() bool { return l.Copies == 0 && l.Unidentified == 0 }
+
+func FindBootRoot(certificates []BootCertificate, root string) (BootRootListing, error) {
+	der, err := bootCertificateDER(root)
+	if err != nil {
+		return BootRootListing{}, err
+	}
+	var listing BootRootListing
+	for _, certificate := range certificates {
+		switch same, known := certificate.is(der); {
+		case !known:
+			listing.Unidentified++
+		case same:
+			listing.Copies++
+		}
+	}
+	return listing, nil
+}
+
+func (b BootCertificate) is(der []byte) (same, known bool) {
+	switch {
+	case b.SHA256 != "":
+		return b.SHA256 == hexDigest(crypto.SHA256, der), true
+	case len(b.bundle) > 0:
+		return false, !slices.Contains(b.bundle, hexDigest(crypto.SHA256, der))
+	case b.fingerprint != "":
+		return b.fingerprint == hexDigest(b.hash, der), true
+	}
+	return false, false
+}
+
+func hexDigest(hash crypto.Hash, der []byte) string {
+	sum := hash.New()
+	sum.Write(der)
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+func certificateFingerprint(value, algorithm string) (string, crypto.Hash) {
+	name := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(algorithm)), "TPM_ALG_")
+	hash, ok := map[string]crypto.Hash{"SHA1": crypto.SHA1, "SHA256": crypto.SHA256, "SHA384": crypto.SHA384, "SHA512": crypto.SHA512}[strings.NewReplacer("-", "", "_", "").Replace(name)]
+	if !ok {
+		return "", 0
+	}
+	raw, err := hex.DecodeString(strings.ReplaceAll(strings.TrimSpace(value), ":", ""))
+	if err != nil || len(raw) != hash.Size() {
+		return "", 0
+	}
+	return hex.EncodeToString(raw), hash
+}
+
+func bundledCertificates(body string) []string {
+	var out []string
+	rest := []byte(strings.TrimSpace(body))
+	for len(rest) > 0 {
+		block, after := pem.Decode(rest)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return nil
+		}
+		out, rest = append(out, hexDigest(crypto.SHA256, block.Bytes)), []byte(strings.TrimSpace(string(after)))
+	}
+	return out
 }
 
 // The bounds of one Boot.Certificates read.
@@ -389,11 +467,10 @@ const (
 
 // BootCertificates lists the System's Boot.Certificates with GETs only,
 // following Members@odata.nextLink within the collection. A member that is
-// not exactly one PEM certificate, as a vendor's bundle may be, is left out:
-// it can never match a fingerprint, so it is never taken for a certificate
-// Fleet enrolled. A member that cannot be read, or a collection past its
-// bounds, fails the whole read, so a certificate the read did not reach is
-// never reported absent.
+// not exactly one PEM certificate has no SHA256: some BMCs drop the body and
+// keep a Fingerprint once firmware has taken the certificate. A member that
+// cannot be read, or a collection past its bounds, fails the whole read, so a
+// certificate the read did not reach is never reported absent.
 func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertificate, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -412,7 +489,7 @@ func (c *Client) BootCertificates(ctx context.Context, sys System) ([]BootCertif
 
 type bootCertificateMember struct {
 	BootCertificate
-	path string
+	path, etag string
 }
 
 func bootCertificateMembers(api *gofish.APIClient, sys System) ([]bootCertificateMember, error) {
@@ -434,56 +511,160 @@ func bootCertificateMembers(api *gofish.APIClient, sys System) ([]bootCertificat
 	}
 	var out []bootCertificateMember
 	for _, path := range paths {
-		var doc struct {
-			ID     string `json:"Id"`
-			String string `json:"CertificateString"`
-		}
-		if err := getJSON(api, path, &doc); err != nil {
+		member, err := readBootCertificate(api, path)
+		if err != nil {
 			return nil, err
 		}
-		if fingerprint, err := BootCertificateSHA256(doc.String); err == nil {
-			out = append(out, bootCertificateMember{BootCertificate: BootCertificate{ID: clipID(doc.ID), SHA256: fingerprint}, path: path})
-		}
+		out = append(out, member)
 	}
 	return out, nil
 }
 
-func (c *Client) RemoveBootCertificate(ctx context.Context, sys System, fingerprint string) (removed int, err error) {
+func readBootCertificate(api *gofish.APIClient, path string) (bootCertificateMember, error) {
+	resp, err := api.Get(path)
+	var doc struct {
+		ETag        string `json:"@odata.etag"`
+		ID          string `json:"Id"`
+		Type        string `json:"CertificateType"`
+		String      string `json:"CertificateString"`
+		Fingerprint string `json:"Fingerprint"`
+		Algorithm   string `json:"FingerprintHashAlgorithm"`
+	}
+	if err == nil {
+		err = json.NewDecoder(resp.Body).Decode(&doc)
+	}
+	if resp != nil && doc.ETag == "" {
+		doc.ETag = resp.Header.Get("ETag")
+	}
+	schemas.DeferredCleanupHTTPResponse(resp)
+	if err != nil {
+		return bootCertificateMember{}, readAt("member", classify(err))
+	}
+	member := bootCertificateMember{BootCertificate: BootCertificate{ID: clipID(doc.ID)}, path: path, etag: doc.ETag}
+	if strings.TrimSpace(doc.String) == "" {
+		if doc.Type == "" || strings.EqualFold(doc.Type, "PEM") {
+			member.fingerprint, member.hash = certificateFingerprint(doc.Fingerprint, doc.Algorithm)
+		}
+		return member, nil
+	}
+	if sum, err := BootCertificateSHA256(doc.String); err == nil {
+		member.SHA256 = sum
+	} else {
+		member.bundle = bundledCertificates(doc.String)
+	}
+	return member, nil
+}
+
+var ErrDeleteRefused = errors.New("redfish: the BMC refused to delete the certificate")
+
+type BootRootRemoval struct {
+	Deleted int
+	Staged  int
+}
+
+func (c *Client) RemoveBootCertificate(ctx context.Context, sys System, certificate string) (BootRootRemoval, error) {
+	var removal BootRootRemoval
 	unsent := func(err error) error { return fmt.Errorf("%w: %w", ErrNotSent, err) }
+	der, err := bootCertificateDER(certificate)
+	if err != nil {
+		return removal, unsent(err)
+	}
 	api, err := c.connect(ctx)
 	if err != nil {
-		return 0, unsent(err)
+		return removal, unsent(err)
 	}
-	members, err := bootCertificateMembers(api, sys)
-	if err != nil {
-		return 0, unsent(err)
-	}
-	for _, member := range members {
-		if member.SHA256 != fingerprint {
+	var failed, doubt error
+	var last string
+	before, settled := 0, map[string]bool{}
+	for round := 0; round <= 2*maxBootCertificates; round++ {
+		members, err := bootCertificateMembers(api, sys)
+		if err != nil && round == 0 {
+			return removal, unsent(err)
+		}
+		if err != nil {
+			return removal, errors.Join(failed, doubt, err)
+		}
+		members = slices.DeleteFunc(members, func(m bootCertificateMember) bool { same, _ := m.is(der); return !same })
+		if last != "" && len(members) >= before && slices.ContainsFunc(members, func(m bootCertificateMember) bool { return m.path == last }) {
+			settled[last], failed = true, errors.Join(failed, doubt)
+		}
+		last, doubt, before = "", nil, len(members)
+		members = slices.DeleteFunc(members, func(m bootCertificateMember) bool { return settled[m.path] })
+		if len(members) == 0 {
+			return removal, failed
+		}
+		last = members[len(members)-1].path
+		member, err := readBootCertificate(api, last)
+		if err != nil {
+			doubt = err
 			continue
 		}
-		resp, err := api.Delete(member.path)
-		schemas.DeferredCleanupHTTPResponse(resp)
-		if err := classify(err); err != nil {
-			return removed, err
+		if same, _ := member.is(der); !same {
+			continue
 		}
-		removed++
+		staged, err := deleteBootCertificate(api, member)
+		var status Status
+		switch {
+		case staged:
+			removal.Staged++
+			settled[last], last = true, ""
+		case err == nil:
+			removal.Deleted++
+		case errors.Is(err, ErrPrecondition):
+			doubt = err
+		case errors.As(err, &status):
+			doubt = fmt.Errorf("%w: %w", ErrDeleteRefused, err)
+		default:
+			return removal, errors.Join(failed, err)
+		}
 	}
-	return removed, nil
+	return removal, errors.Join(failed, doubt, errors.New("redfish: the boot certificates kept changing"))
+}
+
+func deleteBootCertificate(api *gofish.APIClient, member bootCertificateMember) (staged bool, err error) {
+	headers := map[string]string{}
+	if member.etag != "" {
+		headers["If-Match"] = member.etag
+	}
+	resp, err := api.RunRawRequestWithHeaders(http.MethodDelete, member.path, nil, "", headers)
+	defer schemas.DeferredCleanupHTTPResponse(resp)
+	if err != nil {
+		return resetRequired(err), classify(err)
+	}
+	var answer any
+	_ = json.NewDecoder(resp.Body).Decode(&answer)
+	return resp.StatusCode == http.StatusAccepted || carriesMessage(answer, "ResetRequired", 0), nil
+}
+
+func resetRequired(err error) bool {
+	var refused *schemas.Error
+	if !errors.As(err, &refused) || refused.HTTPReturnedStatusCode < 400 || refused.HTTPReturnedStatusCode >= 500 {
+		return false
+	}
+	return strings.HasSuffix(refused.Code, ".ResetRequired") ||
+		slices.ContainsFunc(refused.ExtendedInfos, func(info schemas.ErrExtendedInfo) bool { return strings.HasSuffix(info.MessageID, ".ResetRequired") })
 }
 
 // BootCertificateSHA256 is the hex SHA-256 of the DER encoding of a body
 // that is exactly one PEM certificate.
 func BootCertificateSHA256(certificate string) (string, error) {
+	der, err := bootCertificateDER(certificate)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func bootCertificateDER(certificate string) ([]byte, error) {
 	block, rest := pem.Decode([]byte(strings.TrimSpace(certificate)))
 	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
-		return "", errors.New("redfish: a boot certificate is one PEM certificate")
+		return nil, errors.New("redfish: a boot certificate is one PEM certificate")
 	}
 	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-		return "", errors.New("redfish: boot certificate does not parse")
+		return nil, errors.New("redfish: boot certificate does not parse")
 	}
-	sum := sha256.Sum256(block.Bytes)
-	return hex.EncodeToString(sum[:]), nil
+	return block.Bytes, nil
 }
 
 // ErrNotSent marks a failure of a write that is known to have sent no

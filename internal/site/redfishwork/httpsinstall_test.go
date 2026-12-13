@@ -679,7 +679,24 @@ type installRun struct {
 	spec     ops.DeviceInstallationSpec
 	work     site.Assignment
 	// clock, when set, is the site store's clock, kept across a restart.
-	clock func() time.Time
+	clock    func() time.Time
+	rootLeft bool
+}
+
+const rootStays = "the boot root was in the server's Boot.Certificates before the install and is still there"
+
+func (r *installRun) again(t *testing.T, name string, fence int64) custody.SiteResult {
+	t.Helper()
+	now := time.Now
+	if r.worker.Now != nil {
+		now = r.worker.Now
+	}
+	snapshot := r.work.Snapshot
+	r.work = assignment(r.bmc.lab, "DeviceInstallation", name, fence, r.spec)
+	r.work.Snapshot, r.work.Deadline = snapshot, now().Add(custody.ServiceInstallationDeadline)
+	r.bmc.key = httpsboot.WindowKey(r.work.Key())
+	result, _ := r.run(t)
+	return result
 }
 
 func staffInstallSpec() ops.DeviceInstallationSpec {
@@ -750,6 +767,8 @@ func (r *installRun) runWith(ctx context.Context) (custody.SiteResult, error) {
 	defer cancel()
 	r.bmc.untrusted = func() { stop(errUntrustedBoot) }
 	result, err := r.runner.Run(ctx, r.work)
+	r.rootLeft = strings.Contains(result.Message, rootStays)
+	result.Message = strings.ReplaceAll(strings.ReplaceAll(result.Message, "; "+rootStays, ""), ", and "+rootStays, "")
 	if cause := context.Cause(ctx); errors.Is(cause, errUntrustedBoot) || errors.Is(cause, errRunUnbounded) {
 		return result, cause
 	}
@@ -1686,7 +1705,7 @@ func TestHTTPSInstallReturnsTheBootOrderAnArmChanged(t *testing.T) {
 const (
 	orderUnknown        = `{"error":{"code":"Base.1.10.GeneralError","@Message.ExtendedInfo":[{"MessageId":"Base.1.10.PropertyUnknown","MessageArgs":["BootOrder"],"RelatedProperties":["BootOrder"]}]}}`
 	orderRefusedMessage = "this BMC refused to let Fleet change the boot order, so the HTTP boot entry may stay first. " +
-		"Boots are slower while it does, but an OS on the disk should still start, and a successful install puts the OS first again"
+		"Boots are slower while it does, but an OS on the disk should still start, and a later boot or a successful install may put the OS first again"
 )
 
 func TestHTTPSInstallSendsARefusedBootOrderOnce(t *testing.T) {
@@ -2815,7 +2834,7 @@ func TestHTTPSInstallFailureLeavesThePreparedServerAlone(t *testing.T) {
 			r := newInstallRun(t)
 			r.worker.ShutdownWait = 50 * time.Millisecond
 			r.bmc.certificate, r.bmc.lab.power = false, "On"
-			want, posts, power, removals := []string{"GracefulShutdown"}, 1, "Off", 1
+			want, posts, power, removals := []string{"GracefulShutdown"}, 1, "Off", 0
 			switch scenario {
 			case "window-refused":
 				r.endpoint.openErr = httpsboot.ErrWindowConflict
@@ -3368,7 +3387,7 @@ func notesARootItCouldNotRemove(t *testing.T, status int, body []byte) {
 	if result.Phase != ops.PhaseSucceeded || evidence.FirstBoot == nil {
 		t.Fatalf("%+v", result)
 	}
-	if !strings.Contains(result.Message, "boot root could not be shown removed") {
+	if !strings.Contains(result.Message, "boot root could not be shown removed") || !strings.Contains(result.Message, "the BMC refused to delete the boot root") {
 		t.Fatalf("message %q", result.Message)
 	}
 	if steps := stepNames(evidence); !slices.Contains(steps, rootKeptStep) || slices.Contains(steps, stepInstallRestore) || len(steps) > 10 {
@@ -3384,8 +3403,323 @@ func notesARootItCouldNotRemove(t *testing.T, status int, body []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if journal := r.journal(t); !slices.Equal(journal, HTTPSInstallSteps) || slices.ContainsFunc(entries, func(e site.Entry) bool { return e.Step == stepInstallRemoveRoot && e.State == site.StepDone }) {
+	journaled := slices.Clone(HTTPSInstallSteps)
+	at := slices.Index(journaled, stepInstallRemoveRoot) + 1
+	journaled = slices.Insert(journaled, at, stepInstallRemoveRoot+removeRefused)
+	if journal := r.journal(t); !slices.Equal(journal, journaled) || slices.ContainsFunc(entries, func(e site.Entry) bool { return e.Step == stepInstallRemoveRoot && e.State == site.StepDone }) {
 		t.Fatalf("journal %v", journal)
+	}
+}
+
+func TestHTTPSInstallOnABMCThatDropsCertificateBodies(t *testing.T) {
+	for name, test := range map[string]struct {
+		change          func(*diagBMC)
+		posts, removals int
+		kept            string
+	}{
+		"enrolled by this install":   {func(d *diagBMC) { d.certificate = false }, 1, 1, ""},
+		"left by an earlier install": {func(d *diagBMC) { d.booted = true }, 0, 1, ""},
+		"two copies without a body":  {func(d *diagBMC) { d.booted, d.olderCopies = true, []string{"copy-1"} }, 0, 2, ""},
+		"one copy with a body":       {func(d *diagBMC) { d.olderCopies = []string{"copy-1"} }, 0, 2, ""},
+		"unidentified":               {func(d *diagBMC) { d.certificate, d.unidentified = false, true }, 1, 1, "a boot certificate Fleet cannot identify, which may be or contain the boot root"},
+		"only an unidentified entry at the removal": {func(d *diagBMC) {
+			d.unidentified = true
+			d.afterPatch = func(d *diagBMC, enabled string) {
+				if enabled == "Disabled" {
+					d.certificate = false
+				}
+			}
+		}, 0, 0, "a boot certificate Fleet cannot identify, which may be or contain the boot root"},
+		"unidentified beside the root": {func(d *diagBMC) { d.booted, d.unidentified = true, true }, 0, 1, "a boot certificate Fleet cannot identify, which may be or contain the boot root"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.dropBodies = true
+			test.change(r.bmc.diagBMC)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			r.bmc.diagBMC.mu.Lock()
+			defer r.bmc.diagBMC.mu.Unlock()
+			if len(r.bmc.diagBMC.enrollments) != test.posts || r.bmc.removals != test.removals || r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(r.bmc.strayDeletes) != 0 {
+				t.Fatalf("%d POSTs, %d DELETEs, enrolled %v beside %v, other DELETEs %v", len(r.bmc.diagBMC.enrollments), r.bmc.removals, r.bmc.certificate, r.bmc.olderCopies, r.bmc.strayDeletes)
+			}
+			kept := slices.Contains(stepNames(evidence), rootKeptStep)
+			if kept != (test.kept != "") || strings.Contains(result.Message, "could not be shown removed") != kept || !strings.Contains(result.Message, test.kept) {
+				t.Fatalf("message %q, evidence %v", result.Message, stepNames(evidence))
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallRemovalTheBMCStagesUntilTheNextBoot(t *testing.T) {
+	const kept = "could not be shown removed"
+	for name, test := range map[string]struct {
+		change func(*diagBMC)
+		copies int
+		why    string
+	}{
+		"applied by the disk boot": {func(*diagBMC) {}, 0, ""},
+		"still listed after it":    {func(d *diagBMC) { d.keepStaged = true }, 2, "accepted the removal of the boot root and still lists it after the next boot"},
+		"cannot be read after it": {func(d *diagBMC) {
+			d.onReset = func(string) {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				if len(d.staged) > 0 {
+					d.failListsFrom, d.failListStatus = 1, http.StatusServiceUnavailable
+				}
+			}
+		}, 0, "accepted by the BMC, applied at the next boot, not confirmed"},
+		"an unidentified entry beside it": {func(d *diagBMC) { d.unidentified = true }, 0, "a boot certificate Fleet cannot identify"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.dropBodies, r.bmc.booted, r.bmc.stageRemovals, r.bmc.olderCopies = true, true, true, []string{"copy-1"}
+			test.change(r.bmc.diagBMC)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			r.bmc.diagBMC.mu.Lock()
+			defer r.bmc.diagBMC.mu.Unlock()
+			copies := len(r.bmc.olderCopies)
+			if r.bmc.certificate {
+				copies++
+			}
+			if !slices.Equal(r.bmc.staged, []string{"copy-1", "2"}) || copies != test.copies {
+				t.Fatalf("DELETEs %v left %d copies", r.bmc.staged, copies)
+			}
+			if strings.Contains(result.Message, kept) != (test.why != "") || !strings.Contains(result.Message, test.why) || strings.Contains(result.Message, "refused") ||
+				slices.Contains(stepNames(evidence), rootKeptStep) != (test.why != "") {
+				t.Fatalf("message %q, evidence %v", result.Message, stepNames(evidence))
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallWaitsOutARemovalTheBMCHasNotApplied(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.stageRemovals, r.bmc.dropBodies, r.bmc.booted = true, true, true
+	r.bmc.onReset = func(kind string) {
+		r.bmc.diagBMC.mu.Lock()
+		defer r.bmc.diagBMC.mu.Unlock()
+		r.bmc.resetStatus = map[string]int{"On": http.StatusForbidden}
+	}
+	again := func(name string, fence int64) custody.SiteResult { t.Helper(); return r.again(t, name, fence) }
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the removal of the boot root was accepted by the BMC, applied at the next boot, not confirmed") || len(r.bmc.staged) != 1 {
+		t.Fatalf("%+v after DELETEs %v", result, r.bmc.staged)
+	}
+	r.bmc.onReset, r.bmc.resetStatus = nil, nil
+	patches, resets := r.bootRequests()
+	result = again("second", 2)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, "Boot the server once") {
+		t.Fatalf("%+v", result)
+	}
+	if patched, reset := r.bootRequests(); len(patched) != len(patches) || len(reset) != len(resets) || len(r.enrollments()) != 0 || len(r.bmc.staged) != 1 {
+		t.Fatal("a refused install changed the server")
+	}
+	r.bmc.diagBMC.mu.Lock()
+	r.bmc.certificate, r.bmc.dropAtBoot = false, false
+	r.bmc.diagBMC.mu.Unlock()
+	r.bmc.rejectArm = true
+	if result = again("third", 3); result.Phase != ops.PhaseFailed || len(r.enrollments()) != 1 || !strings.Contains(result.Message, "rejected the HTTP boot override") {
+		t.Fatalf("%+v after %d POSTs", result, len(r.enrollments()))
+	}
+	r.bmc.rejectArm = false
+	if result = again("fourth", 4); result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 || strings.Contains(result.Message, "could not be shown removed") {
+		t.Fatalf("%+v after %d POSTs", result, len(r.enrollments()))
+	}
+	r.bmc.diagBMC.mu.Lock()
+	r.bmc.certificate = true
+	r.bmc.diagBMC.mu.Unlock()
+	if result = again("fifth", 5); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+}
+
+func TestHTTPSInstallForgetsARemovalOnceTheServerBooted(t *testing.T) {
+	const minute = time.Minute
+	type attempt struct {
+		at    time.Duration
+		power string
+		runs  bool
+	}
+	for name, test := range map[string]struct {
+		diskBoot bool
+		attempts []attempt
+	}{
+		"seen on for a quarter hour":   {false, []attempt{{0, "Off", false}, {20 * minute, "On", false}, {21 * minute, "On", false}, {36 * minute, "On", true}}},
+		"off in between":               {false, []attempt{{0, "On", false}, {10 * minute, "Off", false}, {20 * minute, "On", false}, {36 * minute, "On", true}}},
+		"on since its own disk boot":   {true, []attempt{{20 * minute, "On", true}}},
+		"soon after its own disk boot": {true, []attempt{{minute, "On", false}}},
+		"off after its own disk boot":  {true, []attempt{{20 * minute, "Off", false}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			var offset time.Duration
+			r.worker.Now = func() time.Time { return time.Now().Add(offset) }
+			r.bmc.stageRemovals, r.bmc.keepStaged = true, true
+			if test.diskBoot {
+				disk := r.bmc.disk
+				r.bmc.disk = func(l *installLab) {
+					l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.Closed = true })
+				}
+				defer func() { r.bmc.disk = disk }()
+			} else {
+				r.bmc.onReset = func(string) {
+					r.bmc.diagBMC.mu.Lock()
+					defer r.bmc.diagBMC.mu.Unlock()
+					r.bmc.resetStatus = map[string]int{"On": http.StatusForbidden}
+				}
+			}
+			if result, _ := r.run(t); result.Phase != ops.PhaseFailed || len(r.bmc.staged) != 1 {
+				t.Fatalf("%+v after DELETEs %v", result, r.bmc.staged)
+			}
+			r.bmc.onReset, r.bmc.resetStatus, r.bmc.disk = nil, nil, firstBootReport(nil)
+			for i, next := range test.attempts {
+				offset = next.at
+				r.bmc.lab.mu.Lock()
+				r.bmc.lab.power = next.power
+				r.bmc.lab.mu.Unlock()
+				result := r.again(t, "attempt-"+strconv.Itoa(i), int64(i+2))
+				if refused := strings.Contains(result.Message, "Boot the server once"); refused == next.runs || (result.Phase == ops.PhaseSucceeded) != next.runs {
+					t.Fatalf("attempt at %v: %+v", next.at, result)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallIgnoresAWaitingRemovalOfAnotherRoot(t *testing.T) {
+	r := newInstallRun(t)
+	if err := r.runner.Store.PutRecord(device, 0, rootRemovalRecord, rootRemovalWaiting, rootRemoval{RootSHA256: strings.Repeat("0", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+}
+
+func TestHTTPSInstallResumedAfterAStagedRemovalSendsNoSecond(t *testing.T) {
+	r := newInstallRun(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.bmc.stageRemovals, r.bmc.onListStaged = true, cancel
+	if _, err := r.runWith(ctx); err == nil {
+		t.Fatal("a stopped worker stored a result")
+	}
+	if len(r.bmc.staged) != 1 || slices.Contains(r.journal(t), stepDiskPowerOn) {
+		t.Fatalf("stopped after DELETEs %v, journal %v", r.bmc.staged, r.journal(t))
+	}
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || len(r.bmc.staged) != 1 {
+		t.Fatalf("%+v after DELETEs %v", result, r.bmc.staged)
+	}
+}
+
+func TestHTTPSInstallNamesARootDroppedAtItsBoot(t *testing.T) {
+	for dropped, name := range map[bool]string{true: "dropped", false: "kept"} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer, r.bmc.dropAtBoot = nil, dropped
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || strings.Contains(result.Message, "the BMC dropped the boot root at this boot; create the install again") != dropped || r.rootLeft == dropped {
+				t.Fatalf("%+v, root named %v", result, r.rootLeft)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallBoundsTheRemoval(t *testing.T) {
+	for name, test := range map[string]struct {
+		within time.Duration
+		most   int
+	}{
+		"before the first DELETE": {time.Nanosecond, 0},
+		"during a DELETE":         {2 * time.Second, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.RemoveWithin = test.within
+			r.bmc.stageRemovals = true
+			r.bmc.onRemove = func() { time.Sleep(test.within + 500*time.Millisecond) }
+			for i := range 20 {
+				r.bmc.olderCopies = append(r.bmc.olderCopies, "copy-"+strconv.Itoa(i))
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || !strings.Contains(result.Message, "could not be shown removed") || !strings.Contains(result.Message, "reached its time limit") || !slices.Contains(stepNames(evidence), rootKeptStep) {
+				t.Fatalf("%+v", result)
+			}
+			if n := len(r.bmc.staged); n > test.most {
+				t.Fatalf("%d DELETEs past the limit", n)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallNamesARefusalBesideAStagedRemoval(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*diagBMC)
+		why    string
+	}{
+		"not confirmed": {func(d *diagBMC) {
+			d.onReset = func(string) {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				if len(d.staged) > 0 {
+					d.failListsFrom, d.failListStatus = 1, http.StatusServiceUnavailable
+				}
+			}
+		}, "accepted by the BMC, applied at the next boot, not confirmed, and the BMC refused to delete another copy"},
+		"still listed": {func(d *diagBMC) { d.keepStaged = true }, "still lists it after the next boot, and the BMC refused to delete another copy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.stageRemovals, r.bmc.stageOnly, r.bmc.olderCopies = true, "copy-1", []string{"copy-1"}
+			test.change(r.bmc.diagBMC)
+			if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded || !strings.Contains(result.Message, test.why) {
+				t.Fatalf("%+v", result)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallAfterOneThatFailedBesideItsRoot(t *testing.T) {
+	r := newInstallRun(t)
+	r.bmc.certificate, r.bmc.rejectArm, r.bmc.stageRemovals = false, true, true
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "enrolled the boot root before failing, and that is not undone") || len(r.bmc.staged) != 0 {
+		t.Fatalf("%+v after DELETEs %v", result, r.bmc.staged)
+	}
+	if r.rootLeft {
+		t.Fatal("the message says the root this install enrolled was there before it")
+	}
+	if result = r.again(t, "again", 2); result.Phase != ops.PhaseFailed || !r.rootLeft || strings.Contains(result.Message, "enrolled the boot root") || len(r.enrollments()) != 1 {
+		t.Fatalf("%+v, root named %v", result, r.rootLeft)
+	}
+	r.bmc.rejectArm = false
+	if result = r.again(t, "third", 3); r.rootLeft || result.Phase != ops.PhaseSucceeded || len(r.enrollments()) != 1 || r.bmc.certificate {
+		t.Fatalf("%+v after %d POSTs", result, len(r.enrollments()))
+	}
+}
+
+func TestHTTPSInstallDoesNotWaitOnAnUnidentifiedCertificate(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.EnrollObserve = time.Hour
+	r.bmc.unidentified = true
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := r.runWith(ctx); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := r.runner.Store.Journal(device)
+	if err != nil || !slices.ContainsFunc(entries, func(e site.Entry) bool { return e.Step == stepReportVerified && e.State == site.StepDone }) {
+		t.Fatalf("journal %v, %v", r.journal(t), err)
 	}
 }
 
@@ -3401,21 +3735,6 @@ func TestHTTPSInstallFailureKeepsARootItFoundEnrolled(t *testing.T) {
 	r.bmc.diagBMC.mu.Unlock()
 	if !enrolled || removals != 0 || slices.Contains(r.journal(t), stepInstallRemoveRoot) {
 		t.Fatalf("root enrolled %v after %d DELETEs, journal %v", enrolled, removals, r.journal(t))
-	}
-}
-
-func TestHTTPSInstallFailureKeepsARootItCouldNotRemove(t *testing.T) {
-	r := newInstallRun(t)
-	r.bmc.certificate, r.bmc.rejectArm, r.bmc.rejectRemove = false, true, http.StatusMethodNotAllowed
-	result, _ := r.run(t)
-	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the worker enrolled the boot root before failing, and that is not undone") {
-		t.Fatalf("%+v", result)
-	}
-	r.bmc.diagBMC.mu.Lock()
-	enrolled, removals := r.bmc.certificate, r.bmc.removals
-	r.bmc.diagBMC.mu.Unlock()
-	if !enrolled || removals != 1 {
-		t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
 	}
 }
 

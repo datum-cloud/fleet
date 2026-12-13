@@ -44,6 +44,7 @@ type HTTPSBoot struct {
 	Device       string
 	BootURL      httpsboot.BootURL
 	LoaderDigest string
+	RootPEM      string
 	RootSHA256   string
 	Trust        FirmwareTrust
 	// Source is the address the Device's firmware reaches the endpoint
@@ -172,9 +173,20 @@ func (k Commissioning) prepareHTTPSBoot(ctx context.Context, work *site.Work, ev
 	if err != nil {
 		return diagRecord{}, fmt.Errorf("the firmware boot certificates could not be read: %w", err)
 	}
-	enrolled := slices.ContainsFunc(certificates, func(c redfish.BootCertificate) bool { return c.SHA256 == boot.RootSHA256 })
-	if enrolled != (boot.Trust == TrustEnrolled) {
+	root, err := redfish.FindBootRoot(certificates, boot.RootPEM)
+	if err != nil {
+		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the site's boot root is not one PEM certificate")
+	}
+	if (boot.Trust == TrustEnrolled && root.Copies == 0) || (boot.Trust == TrustUnenrolledControl && !root.Absent()) {
 		return diagRecord{}, refuse(ReasonUnsupportedTarget, "the firmware boot certificates do not match the configured trust")
+	}
+	if boot.Trust == TrustEnrolled {
+		switch waiting, err := rootRemovalWaits(work, boot.RootSHA256, settings.PowerState, k.now); {
+		case err != nil:
+			return diagRecord{}, err
+		case waiting:
+			return diagRecord{}, refuse(ReasonUnsupportedTarget, "an earlier install asked the BMC to remove the boot root, and the BMC does that at the server's next boot. "+bootOnceFirst+", then enroll the boot root if it is gone and run the diagnostic again")
+		}
 	}
 	digest, err := boot.Evidence.LoaderDigest(ctx)
 	if err != nil {
@@ -306,6 +318,12 @@ func (k Commissioning) runHTTPSBoot(ctx context.Context, work *site.Work, spec o
 		result, completedAt, mismatch = ops.BurnInPassed, correlation.MarkerAt, "diagnostic only: the HTTPS boot was delivered and the settings restored; this is not a commissioning"
 	} else if !correlation.LoaderAt.IsZero() {
 		mismatch = "the loader was delivered but its marker never arrived within the bound"
+	} else if k.HTTPSBoot.Trust == TrustEnrolled {
+		if certificates, err := conn(work).BMC.BootCertificates(restoreCtx, conn(work).System); err == nil {
+			if root, err := redfish.FindBootRoot(certificates, k.HTTPSBoot.RootPEM); err == nil && root.Absent() {
+				mismatch += "; " + rootDroppedAtBoot + "; enroll it and run the diagnostic again"
+			}
+		}
 	}
 	report := &ops.HTTPSBootEvidence{BootURI: k.HTTPSBoot.BootURL.URL, SourceAddress: k.HTTPSBoot.Source.String(), LoaderBytes: correlation.LoaderBytes, MarkerMAC: correlation.MarkerMAC,
 		OriginalURI: string(record.URIState), RestoredURI: string(restored.URIState), Restored: true, OverrideConsumed: consumed,
