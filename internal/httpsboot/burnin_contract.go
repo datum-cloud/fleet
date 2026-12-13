@@ -415,6 +415,9 @@ func ValidateBurnInStatus(s InstallerStatus) error {
 	if s.Bootstrap != "" {
 		return errors.New("httpsboot: a burn-in status names no bootstrap digest")
 	}
+	if s.Conflict != (DiskConflict{}) {
+		return errors.New("httpsboot: a burn-in status names no disk conflict")
+	}
 	switch s.State {
 	case InstallerStarted, BurnInRunning:
 		if s.Code != "" {

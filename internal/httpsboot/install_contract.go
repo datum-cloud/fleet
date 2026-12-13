@@ -96,7 +96,7 @@ const InstallConfigVersion = "fleet.datumapis.com/install-config/v1"
 const (
 	MaxInstallConfigBytes   = 8 << 10
 	MaxInstallReportBytes   = 4 << 10
-	MaxInstallerStatusBytes = 256
+	MaxInstallerStatusBytes = 512
 	MaxOpenRequestBytes     = 16 << 10
 	MaxWindowStatusBytes    = 16 << 10
 	// MaxBootstrapInstallConfigBytes and MaxBootstrapOpenRequestBytes bound
@@ -324,9 +324,39 @@ type ReportConfig struct {
 // sha256:<hex> digest of the bootstrap data the installer verified on disk,
 // and only written carries it.
 type InstallerStatus struct {
-	State     string `json:"state"`
-	Code      string `json:"code,omitempty"`
-	Bootstrap string `json:"bootstrap,omitempty"`
+	State     string       `json:"state"`
+	Code      string       `json:"code,omitempty"`
+	Bootstrap string       `json:"bootstrap,omitempty"`
+	Conflict  DiskConflict `json:"conflict,omitzero"`
+}
+
+type DiskConflict struct {
+	Target string `json:"target"`
+	Device string `json:"device"`
+	Serial string `json:"serial,omitempty"`
+	UUID   string `json:"uuid"`
+	Type   string `json:"type,omitempty"`
+}
+
+var (
+	conflictDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$`)
+	conflictSerial = regexp.MustCompile(`^[A-Za-z0-9._:+/ -]{1,64}$`)
+	conflictUUID   = regexp.MustCompile(`^[0-9A-Fa-f-]{1,64}$`)
+	conflictType   = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+)
+
+func (c DiskConflict) Validate() error {
+	switch {
+	case !conflictDevice.MatchString(c.Target) || !conflictDevice.MatchString(c.Device):
+		return errors.New("httpsboot: a disk conflict names its devices by kernel name")
+	case c.Serial != "" && !conflictSerial.MatchString(c.Serial):
+		return errors.New("httpsboot: a disk conflict's serial is 1 to 64 plain characters")
+	case !conflictUUID.MatchString(c.UUID):
+		return errors.New("httpsboot: a disk conflict's UUID is 1 to 64 hex digits and dashes")
+	case c.Type != "" && !conflictType.MatchString(c.Type):
+		return errors.New("httpsboot: a disk conflict's type is [a-z0-9_]{1,32}")
+	}
+	return nil
 }
 
 // InstallReport is the body the installed OS POSTs at first boot.
@@ -1145,6 +1175,14 @@ func (s InstallerStatus) Validate() error {
 		return errors.New("httpsboot: only a written installer status names a bootstrap digest")
 	case s.Bootstrap != "" && !validDigest(s.Bootstrap):
 		return errors.New("httpsboot: an installer status bootstrap digest is sha256:<hex>")
+	}
+	if s.Conflict != (DiskConflict{}) {
+		if s.State != InstallerFailed {
+			return errors.New("httpsboot: only a failed installer status names a disk conflict")
+		}
+		if err := s.Conflict.Validate(); err != nil {
+			return err
+		}
 	}
 	switch s.State {
 	case InstallerStarted, InstallerWritten:

@@ -9,6 +9,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"go.datum.net/fleet/internal/httpsboot"
 )
 
 // probedDevice is one blkid export record.
@@ -207,7 +209,7 @@ func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (map[s
 // carries. A btrfs or bcachefs filesystem spanning several devices shows
 // the same UUID on each, as a plain filesystem type; erasing one device
 // breaks the filesystem on the rest.
-func checkSharedFilesystems(target disk, own, others []probedDevice) error {
+func checkSharedFilesystems(target disk, disks []disk, own, others []probedDevice) error {
 	mine := map[string]string{}
 	for _, device := range own {
 		if uuid := strings.ToLower(device.Values["UUID"]); uuid != "" {
@@ -227,11 +229,35 @@ func checkSharedFilesystems(target disk, own, others []probedDevice) error {
 		}
 		uuid := strings.ToLower(device.Values["UUID"])
 		if name, shared := mine[uuid]; shared && uuid != "" {
-			kind := device.Values["TYPE"]
-			return refuse(CodeDiskMember, fmt.Errorf("%s and %s both carry %s filesystem UUID %s; erasing %s would break the filesystem that spans them", name, device.Name, kind, device.Values["UUID"], name))
+			conflict := sharedFilesystem(name, device, disks)
+			other := device.Name
+			if conflict.Serial != "" {
+				other += " (disk serial " + conflict.Serial + ")"
+			}
+			return &Refusal{Code: CodeDiskMember, Conflict: conflict,
+				Err: fmt.Errorf("%s and %s both carry %s filesystem UUID %s; erasing %s would break the filesystem that spans them", name, other, device.Values["TYPE"], device.Values["UUID"], name)}
 		}
 	}
 	return nil
+}
+
+func sharedFilesystem(name string, device probedDevice, disks []disk) httpsboot.DiskConflict {
+	full := httpsboot.DiskConflict{Target: name, Device: device.Name, UUID: device.Values["UUID"], Type: device.Values["TYPE"]}
+	for _, d := range disks {
+		if ownedBy(d, device.Name) {
+			full.Serial = d.Serial
+		}
+	}
+	noType, noSerial := full, full
+	noType.Type, noSerial.Serial = "", ""
+	neither := noType
+	neither.Serial = ""
+	for _, conflict := range []httpsboot.DiskConflict{full, noType, noSerial, neither} {
+		if conflict.Validate() == nil {
+			return conflict
+		}
+	}
+	return httpsboot.DiskConflict{}
 }
 
 // checkCollisions refuses when any other block device carries an

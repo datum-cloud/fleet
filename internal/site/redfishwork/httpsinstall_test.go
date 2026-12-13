@@ -3366,6 +3366,39 @@ func amiRefusal(messageID string) []byte {
 	return body
 }
 
+func TestHTTPSInstallNamesTheDiskSharingAFilesystemWithTheTarget(t *testing.T) {
+	valid := httpsboot.DiskConflict{Target: "nvme0n1p2", Device: "nvme1n1p2", Serial: "S5XXNA0R999999", UUID: "5e2f9a10-1111-4222-8333-944455556666", Type: "btrfs"}
+	invalid := valid
+	invalid.Device = "/dev/nvme1n1p2"
+	for name, test := range map[string]struct {
+		conflict httpsboot.DiskConflict
+		want     string
+	}{
+		"named": {valid, "the installer failed before writing the disk: target-disk-member; the disk with serial S5XXNA0R999999, as nvme1n1p2, carries btrfs filesystem UUID " +
+			"5e2f9a10-1111-4222-8333-944455556666, as the target's nvme0n1p2 does, so erasing the target would break a filesystem that spans both disks"},
+		"no serial or type": {httpsboot.DiskConflict{Target: "nvme0n1", Device: "mapper/old-root", UUID: "ABCD-1234"},
+			"target-disk-member; another device, mapper/old-root, carries filesystem UUID ABCD-1234, as the target's nvme0n1 does"},
+		"none":    {httpsboot.DiskConflict{}, ""},
+		"invalid": {invalid, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = func(l *installLab) {
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: test.conflict}
+				})
+			}
+			result, _ := r.run(t)
+			named := strings.Contains(result.Message, " carries ")
+			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the installer failed before writing the disk: target-disk-member") ||
+				!strings.Contains(result.Message, test.want) || named != (test.want != "") || len(result.Message) > 1024 {
+				t.Fatalf("%+v", result)
+			}
+		})
+	}
+}
+
 func TestHTTPSInstallNotesARootItCouldNotRemove(t *testing.T) {
 	for name, refusal := range map[string]struct {
 		status int

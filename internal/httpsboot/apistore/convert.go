@@ -198,6 +198,9 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 			return bootv1.BootWindowStatus{}, err
 		}
 		status.Installer = &bootv1.InstallerStatus{State: state, Code: window.Installer.Code, Bootstrap: window.Installer.Bootstrap}
+		if conflict := window.Installer.Conflict; conflict != (httpsboot.DiskConflict{}) {
+			status.Installer.Conflict = &bootv1.DiskConflict{Target: conflict.Target, Device: conflict.Device, Serial: conflict.Serial, UUID: conflict.UUID, Type: conflict.Type}
+		}
 	}
 	if report := window.Report; report != nil {
 		status.Report = &bootv1.AcceptedReport{SystemUUID: report.SystemUUID, RootDiskSerial: report.RootDiskSerial, ImageDigest: report.ImageDigest,
@@ -294,6 +297,9 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 			return httpsboot.Window{}, err
 		}
 		window.Installer = httpsboot.InstallerStatus{State: state, Code: installer.Code, Bootstrap: installer.Bootstrap}
+		if conflict := installer.Conflict; conflict != nil {
+			window.Installer.Conflict = httpsboot.DiskConflict{Target: conflict.Target, Device: conflict.Device, Serial: conflict.Serial, UUID: conflict.UUID, Type: conflict.Type}
+		}
 	}
 	if report := status.Report; report != nil {
 		window.Report = &httpsboot.ReceivedReport{SystemUUID: report.SystemUUID, RootDiskSerial: report.RootDiskSerial, ImageDigest: report.ImageDigest,

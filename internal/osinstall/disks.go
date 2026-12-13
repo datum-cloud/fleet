@@ -185,7 +185,11 @@ func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minB
 	if err != nil {
 		return disk{}, refuse(CodeDiskProbe, err)
 	}
-	if err := checkSharedFilesystems(target, own, others); err != nil {
+	disks, err := nvmeDisks(sys)
+	if err != nil {
+		return disk{}, refuse(CodeDiskProbe, err)
+	}
+	if err := checkSharedFilesystems(target, disks, own, others); err != nil {
 		return disk{}, err
 	}
 	if target.SizeBytes < minBytes {

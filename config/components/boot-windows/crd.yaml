@@ -152,6 +152,15 @@ spec:
                   state: {type: string, enum: [Started, Written, Failed]}
                   code: {type: string, pattern: '^[a-z-]{1,32}$'}
                   bootstrap: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                  conflict:
+                    type: object
+                    required: [target, device, uuid]
+                    properties:
+                      target: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$'}
+                      device: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$'}
+                      serial: {type: string, pattern: '^[A-Za-z0-9._:+/ -]{1,64}$'}
+                      uuid: {type: string, pattern: '^[0-9A-Fa-f-]{1,64}$'}
+                      type: {type: string, pattern: '^[a-z0-9_]{1,32}$'}
               burnIn:
                 type: object
                 properties:
