@@ -203,7 +203,10 @@ RUN collect-licenses /in /out
 # was, and the earlier generations under /boot/previous in directories named
 # by their digest, with /boot/GENERATIONS listing them newest first.
 # hack/boot-https/carry-generations checks every carried file against the
-# digest it is named by and fails the build on a mismatch. Like the loader
+# digest it is named by and fails the build on a mismatch. It carries each
+# earlier generation's license folder with it, and
+# hack/boot-https/check-boot-notices fails the build when a served boot
+# file has no notices and source. Like the loader
 # it runs as linux/amd64 whatever the target platform, so every platform of
 # the image carries the same files.
 FROM --platform=linux/amd64 docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS generations
@@ -211,12 +214,15 @@ ARG BOOT_ADDRESS
 ARG BOOT_GENERATIONS=3
 ARG INSTALLER_EPOCH=1772812135
 COPY --chmod=755 hack/boot-https/carry-generations /usr/local/bin/carry-generations
+COPY --chmod=755 hack/boot-https/check-boot-notices /usr/local/bin/check-boot-notices
 COPY --from=loader-build /out/ /boot/
 COPY --from=installer-build /out/ /boot/installer/
 COPY --from=burnin-build /out/ /boot/burnin/
+COPY --from=licenses /out/ /notices/
 RUN --mount=type=bind,from=previous,source=/,target=/previous \
-    carry-generations /previous/boot /boot "$BOOT_ADDRESS" "$BOOT_GENERATIONS" \
- && find /boot/previous /boot/GENERATIONS -exec touch -h -d "@${INSTALLER_EPOCH}" {} +
+    carry-generations /previous/boot /boot "$BOOT_ADDRESS" "$BOOT_GENERATIONS" /previous/usr/share/doc/fleet-boot-https /notices \
+ && check-boot-notices /boot /notices \
+ && find /boot/previous /boot/GENERATIONS /notices/previous /notices/BOOT-FILES.tsv -exec touch -h -d "@${INSTALLER_EPOCH}" {} +
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS server-build
 ARG TARGETOS TARGETARCH
@@ -231,5 +237,5 @@ RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod --mount=type=cache,id=
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=server-build /out/fleet-boot-https /usr/local/bin/fleet-boot-https
 COPY --from=generations /boot/ /boot/
-COPY --from=licenses /out/ /usr/share/doc/fleet-boot-https/
+COPY --from=generations /notices/ /usr/share/doc/fleet-boot-https/
 ENTRYPOINT ["/usr/local/bin/fleet-boot-https"]

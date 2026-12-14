@@ -6,16 +6,31 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-carry="$here/carry-generations"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 case_n=0
+carry() { "$here/carry-generations" "$1" "$2" "$3" "$4" "$1.doc" "$2.doc"; }
 
+notices() {
+  local doc=$1 n=$2
+  rm -rf "$doc"
+  mkdir -p "$doc/ipxe" "$doc/debian/copyright"
+  printf 'component\tversion\tsource\tsource_version\tships_in\tlicenses\tnotice\n' > "$doc/COMPONENTS.tsv"
+  printf 'ipxe\tv%s\tipxe\tv%s\t/boot/ipxe.efi\tGPL2_OR_LATER\tipxe/COPYING\n' "$n" "$n" >> "$doc/COMPONENTS.tsv"
+  printf 'busybox\t%s\tbusybox\t%s\t/boot/installer, /boot/burnin\tGPL-2\tdebian/copyright/busybox\n' "$n" "$n" >> "$doc/COMPONENTS.tsv"
+  printf 'ipxe licence %s' "$n" > "$doc/ipxe/COPYING"
+  printf 'ipxe source %s' "$n" > "$doc/ipxe/ipxe-v$n.tar.gz"
+  printf 'busybox copyright %s' "$n" > "$doc/debian/copyright/busybox"
+  printf 'source\tversion\tsnapshot_url\nbusybox\t%s\thttps://snapshot.debian.org/package/busybox/%s/\n' "$n" "$n" > "$doc/debian/SOURCES.tsv"
+  printf 'offer %s' "$n" > "$doc/SOURCE-OFFER"
+  printf 'notice %s' "$n" > "$doc/NOTICE"
+}
 # own DIR N [ROOT] writes a boot tree whose own generation is made of N.
 own() {
   local boot=$1 n=$2 root=${3:-root}
+  notices "$boot.doc" "$n"
   mkdir -p "$boot/installer" "$boot/burnin"
   printf 'loader %s' "$n" > "$boot/ipxe.efi"
   printf '%s' "$root" > "$boot/root.pem"
@@ -33,7 +48,7 @@ snapshot() { (cd "$1" && find . -path ./previous -prune -o -type f ! -name GENER
 # publish N PREVIOUS [LIMIT [ADDRESS [ROOT]]] builds image N on PREVIOUS.
 publish() {
   own "$work/image-$1" "$1" "${5:-root}"
-  "$carry" "$2" "$work/image-$1" "${4:-203.0.113.10}" "${3:-3}" >/dev/null 2>"$work/stderr"
+  carry "$2" "$work/image-$1" "${4:-203.0.113.10}" "${3:-3}" >/dev/null 2>"$work/stderr"
 }
 refuses() {
   local name=$1 says=$2 out
@@ -87,7 +102,7 @@ publish 5 "$work/image-4" 2
 case_n=$((case_n + 3))
 
 # A publish that changes no boot file adds no generation and loses none.
-cp -R "$work/image-4" "$work/published-4"
+cp -R "$work/image-4" "$work/published-4"; cp -R "$work/image-4.doc" "$work/published-4.doc"
 publish 4 "$work/published-4"
 [ "$(listed "$work/image-4")" = "$(line "$work/image-4")
 $(line "$work/image-3")
@@ -97,11 +112,27 @@ $(line "$work/image-2")" ] || fail "a rebuild of the same generation lists: $(li
 own "$work/image-6" 4
 printf 'installer 6' > "$work/image-6/installer/installer.cpio.gz"
 (cd "$work/image-6/installer" && shasum -a 256 installer.cpio.gz vmlinuz > SHA256SUMS)
-"$carry" "$work/image-4" "$work/image-6" 203.0.113.10 3 >/dev/null 2>&1
+carry "$work/image-4" "$work/image-6" 203.0.113.10 3 >/dev/null 2>&1
 [ "$(listed "$work/image-6" | sed -n 2p)" = "$(line "$work/image-4")" ] || fail "the generation before an installer change is not listed"
 [ ! -e "$work/image-6/previous/loader/$(sha "$work/image-4/ipxe.efi")" ] || fail "the loader both generations share was stored twice"
 [ -d "$work/image-6/previous/installer/$(sha "$work/image-4/installer/SHA256SUMS")" ] || fail "the earlier installer was not carried"
 case_n=$((case_n + 2))
+
+# Each earlier generation keeps the license folder of the image that built
+# it, and every served file is indexed with the folder that covers it.
+read -r l3 i3 b3 <<< "$(line "$work/image-3" | sed 's/sha256://g')"
+read -r l2 i2 b2 <<< "$(line "$work/image-2" | sed 's/sha256://g')"
+diff -r -x previous -x BOOT-FILES.tsv "$work/image-3.doc" "$work/image-4.doc/previous/$l3/$i3/$b3" >&2 || fail "the previous image's own license folder was not carried"
+diff -r -x previous -x BOOT-FILES.tsv "$work/image-2.doc" "$work/image-4.doc/previous/$l2/$i2/$b2" >&2 || fail "a license folder the previous image carried was not carried on"
+[ "$(ls "$work/image-4.doc/previous" | wc -l | tr -d ' ')" = 2 ] || fail "the fourth build holds license folders past the limit"
+grep -qxF "$(printf '/boot/previous/installer/%s/vmlinuz\t%s\tprevious/%s/%s/%s' "$i3" "$(sha "$work/image-4/previous/installer/$i3/vmlinuz")" "$l3" "$i3" "$b3")" "$work/image-4.doc/BOOT-FILES.tsv" || fail "a carried kernel is not indexed with its generation's license folder"
+grep -qxF "$(printf '/boot/ipxe.efi\t%s\t.' "$(sha "$work/image-4/ipxe.efi")")" "$work/image-4.doc/BOOT-FILES.tsv" || fail "the image's own loader is not indexed with its own notices"
+if grep -q GENERATIONS "$work/image-4.doc/BOOT-FILES.tsv"; then fail "GENERATIONS is indexed as a boot file"; fi
+"$here/check-boot-notices" "$work/image-4" "$work/image-4.doc" >/dev/null || fail "a carried image does not pass check-boot-notices"
+"$here/check-boot-notices" "$work/image-6" "$work/image-6.doc" >/dev/null || fail "an image sharing a loader does not pass check-boot-notices"
+if grep -q "^/boot/previous/loader/$(sha "$work/image-4/ipxe.efi")/" "$work/image-6.doc/BOOT-FILES.tsv"; then fail "a loader the image serves as its own is indexed as carried"; fi
+"$here/check-boot-notices" "$work/image-1" "$work/image-1.doc" >/dev/null || fail "a first build does not pass check-boot-notices"
+case_n=$((case_n + 4))
 
 # Another boot address or another root carries nothing: the earlier loaders
 # call or trust another endpoint.
@@ -113,40 +144,46 @@ case_n=$((case_n + 2))
 
 # A carried file that does not have the digest it is named by stops the
 # build, whether or not its generation would be kept.
-tampered() { rm -rf "$work/tampered" "$work/next"; cp -R "$work/image-4" "$work/tampered"; own "$work/next" 8; }
-read -r l3 i3 b3 <<< "$(line "$work/image-3" | sed 's/sha256://g')"
-read -r _ i2 b2 <<< "$(line "$work/image-2" | sed 's/sha256://g')"
+tampered() { rm -rf "$work/tampered" "$work/tampered.doc" "$work/next"; cp -R "$work/image-4" "$work/tampered"; cp -R "$work/image-4.doc" "$work/tampered.doc"; own "$work/next" 8; }
 tampered; printf x >> "$work/tampered/previous/loader/$l3/ipxe.efi"
-refuses "a changed earlier loader" "has the digest" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "a changed earlier loader" "has the digest" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; printf x >> "$work/tampered/previous/installer/$i3/vmlinuz"
-refuses "a changed earlier kernel" "does not match its SHA256SUMS" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "a changed earlier kernel" "does not match its SHA256SUMS" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; printf x >> "$work/tampered/previous/burnin/$b3/burnin.cpio.gz"
-refuses "a changed earlier burn-in initrd" "does not match its SHA256SUMS" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "a changed earlier burn-in initrd" "does not match its SHA256SUMS" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; (cd "$work/tampered/previous/installer/$i3" && printf 'other' > installer.cpio.gz && shasum -a 256 installer.cpio.gz vmlinuz > SHA256SUMS)
-refuses "an earlier installer under another digest's name" "has the digest" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "an earlier installer under another digest's name" "has the digest" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; printf x >> "$work/tampered/previous/installer/$i2/installer.cpio.gz"
-refuses "a changed file of the generation the limit drops" "does not match its SHA256SUMS" "$carry" "$work/tampered" "$work/next" 203.0.113.10 2
+refuses "a changed file of the generation the limit drops" "does not match its SHA256SUMS" carry "$work/tampered" "$work/next" 203.0.113.10 2
 tampered; (cd "$work/tampered/previous/installer/$i3" && printf 'other' > installer.cpio.gz && shasum -a 256 installer.cpio.gz vmlinuz > SHA256SUMS)
-refuses "an installer of the generation the limit drops under another digest's name" "has the digest" "$carry" "$work/tampered" "$work/next" 203.0.113.10 2
+refuses "an installer of the generation the limit drops under another digest's name" "has the digest" carry "$work/tampered" "$work/next" 203.0.113.10 2
 tampered; rm -r "$work/tampered/previous/burnin/$b2"
-refuses "a listed generation that is not held" "does not hold it" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "a listed generation that is not held" "does not hold it" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; printf x >> "$work/tampered/installer/vmlinuz"
-refuses "a changed file of the previous image's own generation" "does not match its SHA256SUMS" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "a changed file of the previous image's own generation" "does not match its SHA256SUMS" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; sed -i.bak '2d' "$work/tampered/GENERATIONS"
-refuses "an index that does not list the previous image's own generation" "does not list the generation it serves" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "an index that does not list the previous image's own generation" "does not list the generation it serves" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; echo "sha256:short sha256:$i2 sha256:$b2" >> "$work/tampered/GENERATIONS"
-refuses "a malformed index line" "is malformed" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "a malformed index line" "is malformed" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; sed -i.bak '1s/.*/generations/' "$work/tampered/GENERATIONS"
-refuses "an index without its scope" "does not start with its scope" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "an index without its scope" "does not start with its scope" carry "$work/tampered" "$work/next" 203.0.113.10 3
 tampered; sed -i.bak '2,$d' "$work/tampered/GENERATIONS"
-refuses "an index that lists nothing" "lists no generation" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "an index that lists nothing" "lists no generation" carry "$work/tampered" "$work/next" 203.0.113.10 3
+tampered; rm "$work/tampered.doc/COMPONENTS.tsv"
+refuses "a previous image without its own license folder" "holds no license folder for it" carry "$work/tampered" "$work/next" 203.0.113.10 3
+tampered; rm -r "$work/tampered.doc/previous/$l2/$i2/$b2"
+refuses "a carried generation without its license folder" "holds no license folder for it" carry "$work/tampered" "$work/next" 203.0.113.10 3
+tampered; rm -r "$work/tampered.doc/previous/$l2/$i2/$b2"
+refuses "a generation the limit drops without its license folder" "holds no license folder for it" carry "$work/tampered" "$work/next" 203.0.113.10 2
+tampered; rm "$work/next.doc/COMPONENTS.tsv"
+refuses "a new image without its own notices" "holds no notices of the image's own generation" carry "$work/tampered" "$work/next" 203.0.113.10 3
 # A refused build leaves the new image's own generation to check again.
 tampered
-refuses "a limit of zero" "LIMIT must be" "$carry" "$work/tampered" "$work/next" 203.0.113.10 0
-refuses "a limit that is no number" "LIMIT must be" "$carry" "$work/tampered" "$work/next" 203.0.113.10 many
-refuses "no address" "ADDRESS must be" "$carry" "$work/tampered" "$work/next" boot.example 3
+refuses "a limit of zero" "LIMIT must be" carry "$work/tampered" "$work/next" 203.0.113.10 0
+refuses "a limit that is no number" "LIMIT must be" carry "$work/tampered" "$work/next" 203.0.113.10 many
+refuses "no address" "ADDRESS must be" carry "$work/tampered" "$work/next" boot.example 3
 printf x >> "$work/next/burnin/vmlinuz"
-refuses "a new image whose own files do not match" "does not match its SHA256SUMS" "$carry" "$work/tampered" "$work/next" 203.0.113.10 3
+refuses "a new image whose own files do not match" "does not match its SHA256SUMS" carry "$work/tampered" "$work/next" 203.0.113.10 3
 
 # previous-image: which image a publish line carries from, and that it names
 # one only after its build record is verified.
@@ -325,8 +362,13 @@ grep -q '^ARG PREVIOUS_IMAGE=scratch$' "$dockerfile" || fail "a build that names
 grep -q '^FROM --platform=linux/amd64 ${PREVIOUS_IMAGE} AS previous$' "$dockerfile" || fail "the previous image is not read for one platform, so platforms could carry different files"
 grep -q '^ARG BOOT_GENERATIONS=3$' "$dockerfile" || fail "an image holds three generations unless a build says otherwise"
 grep -q '^RUN --mount=type=bind,from=previous,source=/,target=/previous \\$' "$dockerfile" || fail "the carry does not read the previous image"
-grep -q '^    carry-generations /previous/boot /boot "$BOOT_ADDRESS" "$BOOT_GENERATIONS" \\$' "$dockerfile" || fail "the image build does not run carry-generations"
+grep -q '^    carry-generations /previous/boot /boot "$BOOT_ADDRESS" "$BOOT_GENERATIONS" /previous/usr/share/doc/fleet-boot-https /notices \\$' "$dockerfile" || fail "the image build does not run carry-generations"
+grep -q '^COPY --from=licenses /out/ /notices/$' "$dockerfile" || fail "the carry does not start from this build's own notices"
+grep -q '^ && check-boot-notices /boot /notices \\$' "$dockerfile" || fail "the image build does not check that every served boot file has notices"
 grep -q '^COPY --from=generations /boot/ /boot/$' "$dockerfile" || fail "the image does not ship what carry-generations wrote"
+grep -q '^COPY --from=generations /notices/ /usr/share/doc/fleet-boot-https/$' "$dockerfile" || fail "the image does not ship the notices carry-generations wrote"
+[ "$(grep -c '/usr/share/doc/fleet-boot-https/$' "$dockerfile")" = 1 ] || fail "another stage writes the image's license folder"
+grep -q '!hack/boot-https/check-boot-notices' "$repo/build/boot-https.Dockerfile.dockerignore" || fail "the build context leaves check-boot-notices out"
 if grep -nE '^COPY --from=(loader|installer|burnin)-build .* /boot' "$dockerfile" | grep -v -A0 -E ':(COPY --from=loader-build /out/ /boot/|COPY --from=installer-build /out/ /boot/installer/|COPY --from=burnin-build /out/ /boot/burnin/)$'; then fail "a stage copies boot files past the carry"; fi
 for stage in loader-build installer-go installer-root installer-build burnin-go burnin-root burnin-build; do
   body=$(awk -v stage="$stage" '/^FROM /{ on = ($NF == stage) } on' "$dockerfile")

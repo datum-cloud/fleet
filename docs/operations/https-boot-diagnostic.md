@@ -438,7 +438,22 @@ previous image mounted read-only. It:
   another root or address trusts or calls another endpoint, so it is never
   served;
 - keeps the newest generations up to `BOOT_GENERATIONS`, drops the rest,
-  and stores each distinct loader, installer and burn-in image once.
+  and stores each distinct loader, installer and burn-in image once;
+- carries the license folder of every generation it keeps, as the image
+  that built that generation shipped it, into
+  `/usr/share/doc/fleet-boot-https/previous/<loader>/<installer>/<burnin>/`,
+  and fails the build when the previous image lacks the folder of any
+  generation it lists;
+- writes `/usr/share/doc/fleet-boot-https/BOOT-FILES.tsv`, which lists
+  every file under `/boot` with its SHA-256 and the license folder that
+  covers it.
+
+`hack/boot-https/check-boot-notices` then fails the build when a file
+under `/boot` has no entry in `BOOT-FILES.tsv`, its SHA-256 differs, or
+its license folder lacks a notice it lists, its source offer, the
+iPXE source for a loader or the Debian source list for an installer or
+burn-in image. `check-image-build` runs it again on the exported image.
+`hack/boot-https/test-check-boot-notices.sh` covers it.
 
 The carried files are copied byte for byte with fixed times, so two builds
 of one commit against one previous image have the same digest.
@@ -563,6 +578,11 @@ change carries nothing, and so does every run after it until one of them
 pushes an image of the new history. Nothing more is needed when that
 first run fails or is superseded: the next run finds the image of the old
 history still under the tag and carries nothing from it either.
+
+History 2 started when images began to carry the license folder of each
+earlier generation. Images of history 1 hold no such folders for what they
+carry, so no publish carries from them, and the first image of history 2
+on each line lists its own generation only.
 
 `hack/boot-https/test-carry-generations.sh` covers `previous-image` with a
 stand-in registry and a stand-in `gh`: an image with a record is named, an

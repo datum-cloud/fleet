@@ -908,6 +908,15 @@ A copyright file that names a license text Debian never shipped goes in
 the stage also fails on an entry no copyright file needs.
 `hack/boot-https/test-collect-licenses.sh` tests these checks.
 
+An image also serves the boot files of earlier builds under
+`/boot/previous`, and carries each one's license folder from the image
+that built it under `previous/` in the same notices folder.
+`BOOT-FILES.tsv` there lists every file under `/boot` with the license
+folder that covers it, and `hack/boot-https/check-boot-notices` fails the
+build when a served boot file has no entry or its folder lacks its notices
+or source. See
+[boot files of earlier builds](../operations/https-boot-diagnostic.md#boot-files-of-earlier-builds).
+
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
 

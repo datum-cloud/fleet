@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Carry the boot files of earlier generations into a new boot image.
 #
-#   carry-generations PREVIOUS_BOOT BOOT ADDRESS LIMIT
+#   carry-generations PREVIOUS_BOOT BOOT ADDRESS LIMIT PREVIOUS_NOTICES NOTICES
 #
 # BOOT is the new image's /boot with its own generation in place: ipxe.efi,
 # root.pem, installer/ and burnin/. PREVIOUS_BOOT is /boot of the image
 # published before it on the same line, or a path that does not exist.
 # ADDRESS is the boot address the new loader is built for and LIMIT is how
-# many generations the new image holds, its own included.
+# many generations the new image holds, its own included. NOTICES is the new
+# image's license folder with the notices of its own generation in place, as
+# collect-licenses writes them, and PREVIOUS_NOTICES is the license folder of
+# the image PREVIOUS_BOOT comes from.
 #
 # A generation is one loader, one installer and one burn-in image, each
 # named by its digest: sha256 of ipxe.efi, and of the SHA256SUMS that lists
@@ -21,6 +24,13 @@
 #   BOOT/previous/installer/<hex>/{vmlinuz,installer.cpio.gz,SHA256SUMS}
 #   BOOT/previous/burnin/<hex>/{vmlinuz,burnin.cpio.gz,SHA256SUMS}
 #
+#   NOTICES/previous/<loader>/<installer>/<burnin>/
+#                             the license folder of each earlier generation,
+#                             as the image that built it shipped it
+#   NOTICES/BOOT-FILES.tsv    every file under BOOT but GENERATIONS, with its
+#                             sha256 and the license folder that covers it,
+#                             relative to NOTICES
+#
 # BOOT/previous holds what the earlier generations name and the image's own
 # generation does not, so a file two generations share is stored once.
 # Nothing of the image's own generation is read from PREVIOUS_BOOT or changed
@@ -31,13 +41,16 @@
 # image was built for another root or boot address: its loaders trust or
 # call another endpoint. Otherwise every generation the previous image
 # lists is checked: its files must be there and must have the digests they
-# are named by. One that does not stops the build.
+# are named by, and the previous image must hold the license folder of each.
+# One that does not stops the build.
 set -euo pipefail
-usage="usage: carry-generations PREVIOUS_BOOT BOOT ADDRESS LIMIT"
+usage="usage: carry-generations PREVIOUS_BOOT BOOT ADDRESS LIMIT PREVIOUS_NOTICES NOTICES"
 previous=${1:?$usage}
 boot=${2:?$usage}
 address=${3:?$usage}
 limit=${4:?$usage}
+previous_notices=${5:?$usage}
+notices=${6:?$usage}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if command -v sha256sum >/dev/null 2>&1; then
   sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -79,11 +92,12 @@ digest() {
 }
 
 [ -s "$boot/root.pem" ] || fail "$boot/root.pem is missing"
+[ -s "$notices/COMPONENTS.tsv" ] || fail "$notices holds no notices of the image's own generation"
 own=$(generation "$boot")
 read -r -a own_digests <<< "$own"
 scope="scope $(sha "$boot/root.pem") $address"
-rm -rf "$boot/previous" "$boot/GENERATIONS"
-mkdir -p "$boot/previous"
+rm -rf "$boot/previous" "$boot/GENERATIONS" "$notices/previous" "$notices/BOOT-FILES.tsv"
+mkdir -p "$boot/previous" "$notices/previous"
 kept=("$own")
 if [ ! -e "$previous/GENERATIONS" ]; then
   echo "carried nothing: the previous image lists no generations" >&2
@@ -112,6 +126,12 @@ else
       [ "${found[*]}" = "$theirs" ] || fail "the previous image's GENERATIONS does not list the generation it serves as its own"
     fi
     # Every generation the previous image lists is checked, kept or not.
+    if [ "$line" = 2 ]; then
+      held_notices=$previous_notices
+    else
+      held_notices="$previous_notices/previous/${found[0]}/${found[1]}/${found[2]}"
+    fi
+    [ -s "$held_notices/COMPONENTS.tsv" ] || fail "the previous image lists the generation ${found[*]} and holds no license folder for it"
     for n in 0 1 2; do
       from=$(held "$n" "${found[$n]}")
       [ -d "$from" ] || fail "the previous image lists the ${kinds[$n]} ${found[$n]} and does not hold it"
@@ -122,6 +142,15 @@ else
     for have in "${kept[@]}"; do [ "$have" != "${found[*]}" ] || duplicate=true; done
     if $duplicate || [ "${#kept[@]}" -ge "$limit" ]; then continue; fi
     kept+=("${found[*]}")
+    to="$notices/previous/${found[0]}/${found[1]}/${found[2]}"
+    mkdir -p "$to"
+    for item in "$held_notices"/* "$held_notices"/.[!.]*; do
+      [ -e "$item" ] || continue
+      if [ "$line" = 2 ]; then
+        case ${item##*/} in previous|BOOT-FILES.tsv) continue ;; esac
+      fi
+      cp -R "$item" "$to/"
+    done
     for n in 0 1 2; do
       to="$boot/previous/${kinds[$n]}/${found[$n]}"
       if [ "${found[$n]}" = "${own_digests[$n]}" ] || [ -d "$to" ]; then continue; fi
@@ -143,7 +172,23 @@ fi
     echo "sha256:$loader sha256:$installer sha256:$burnin"
   done
 } > "$boot/GENERATIONS"
-find "$boot/previous" -type d -exec chmod 755 {} +
-find "$boot/previous" -type f -exec chmod 644 {} +
-chmod 644 "$boot/GENERATIONS"
+{
+  printf 'file\tsha256\tnotices\n'
+  (cd "$boot" && find . -path ./previous -prune -o -type f ! -name GENERATIONS -print | sed 's#^\./##' | LC_ALL=C sort) |
+    while IFS= read -r file; do printf '/boot/%s\t%s\t.\n' "$file" "$(sha "$boot/$file")"; done
+  indexed=" "
+  for entry in "${kept[@]:1}"; do
+    read -r -a digests <<< "$entry"
+    for n in 0 1 2; do
+      dir="previous/${kinds[$n]}/${digests[$n]}"
+      if [ "${digests[$n]}" = "${own_digests[$n]}" ] || [[ $indexed == *" $dir "* ]]; then continue; fi
+      indexed="$indexed$dir "
+      (cd "$boot/$dir" && find . -type f | sed 's#^\./##' | LC_ALL=C sort) |
+        while IFS= read -r file; do printf '/boot/%s/%s\t%s\tprevious/%s/%s/%s\n' "$dir" "$file" "$(sha "$boot/$dir/$file")" "${digests[0]}" "${digests[1]}" "${digests[2]}"; done
+    done
+  done
+} > "$notices/BOOT-FILES.tsv"
+find "$boot/previous" "$notices/previous" -type d -exec chmod 755 {} +
+find "$boot/previous" "$notices/previous" -type f -exec chmod 644 {} +
+chmod 644 "$boot/GENERATIONS" "$notices/BOOT-FILES.tsv"
 echo "generations=${#kept[@]}"
