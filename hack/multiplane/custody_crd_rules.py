@@ -20,7 +20,7 @@ namespace = 'fleet-rules'
 objects = (('devicecustody', 'server-example-001'), ('devicecommissioning', 'rules-commissioning'),
            ('devicecommissioningplanapproval', 'rules-plan-0123456789abcdef'), ('devicecommissioningplan', 'rules-plan'))
 names = ('devicecustodies', 'deviceinstallations', 'devicewipes', 'devicepoweroperations', 'devicecommissionings', 'devicecommissioningplans',
-         'devicecommissioningplanapprovals', 'devicediskwipes')
+         'devicecommissioningplanapprovals', 'devicediskwipes', 'devicemanagementsessions')
 DIGEST = 'sha256:' + '0' * 64
 
 

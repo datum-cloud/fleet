@@ -121,7 +121,7 @@ func startStack(t *testing.T) *stack {
 	runner := &site.Runner{Begun: &site.ProcessBeginnings{}, Site: siteName, Store: store, Results: site.NewResults(store), Access: fixture.Access{Enrollment: enrollment},
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{}}, Poll: 20 * time.Millisecond}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(siteapi.Handler(dispatcher, store, runner.Results, custody.NetworkBootOnly, func() (string, error) { return siteToken, nil }))
+	server := httptest.NewServer(siteapi.Handler(dispatcher, store, runner.Results, custody.NetworkBootOnly, "", func() (string, error) { return siteToken, nil }))
 	t.Cleanup(func() { cancel(); server.Close(); dispatcher.Wait() })
 	remote, err := siteapi.NewClient(server.URL, func() (string, error) { return siteToken, nil }, server.Client())
 	if err != nil {

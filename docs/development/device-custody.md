@@ -21,6 +21,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
 | Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
+| Management sessions: custody | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, and the site's relay endpoint. See [Device management sessions](#device-management-sessions). | **Implemented and inert.** Verified by unit tests and tests against a real API server. No site runs a session worker, and nothing creates sessions yet. |
 
 ## What Increment A adds
 
@@ -154,6 +155,16 @@ journal that outlives the process.
 - **Older-worker stop.** One worker runs per Device. A newer assignment raises
   the fence, then waits for the run lock. The older worker sees the higher
   fence within a second, stops, and releases the lock.
+- **Stops.** A stop assignment carries the fence of the run it stops. It
+  raises the fence like any newer assignment, which stops the run's worker,
+  and never starts the kind. Once the run has stopped, the framework observes
+  each step the run journaled and did not mark done, and stores the kind's
+  evidence at the stop's fence. See [Stopping an
+  operation](#stopping-an-operation).
+- **Long workers.** A worker may run until its deadline. A kind that serves
+  traffic, such as a management session, returns its evidence once
+  `site.DeadlinePassed` reports the deadline was reached, and the result is
+  stored as for any other run.
 - **The journal.** Each step is journaled before it is sent and marked done
   after. The journal refuses any step below the stored fence. A step found
   journaled but not done is observed instead of sent again. If the observation
@@ -947,10 +958,12 @@ no sealed store call, no snapshot field and no status field.
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
 | `DeviceWipe` | 40 minutes, the Redfish executor's cleanup bound |
 | `DevicePowerOperation` | 8 minutes: two minutes for delivery and the site's checks, four BMC requests of at most 30 seconds, the three-minute observation, and a minute of margin |
+| `DeviceManagementSession` | Its `ttl`, at most one hour. A stop keeps the deadline. |
 
 The worker stops at the deadline exactly (Increment B). The coordinator
 ends the operation `Failed` with `DeadlineExceeded` only after the deadline
-plus a two-minute skew margin. A staff operation that is not admitted within five minutes expires.
+plus a two-minute skew margin. A staff operation that is not admitted within five minutes expires,
+and so does a management session.
 Each value is configurable.
 
 ### Failed operations
@@ -1584,7 +1597,14 @@ four seams. It needs no change to the coordinator. The test-only kinds in
      neither shared nor declared is recorded as `UndeclaredReason`;
    - `SnapshotExtra`, for bounded fields the kind adds to the snapshot, such
      as the reset types discovery offered. The worker sees what admission
-     saw.
+     saw;
+   - `Stoppable`, if the requester or a holder change may end a running
+     operation early. Its Go type then implements `ops.Stoppable`: a
+     `stopRequested` spec field and `InputSpec`, the spec without it, which
+     is what the digest and the site see. See [Stopping an
+     operation](#stopping-an-operation);
+   - `AdmitWithin`, if a pending operation expires when it is not admitted
+     in time, as a session does.
 
    Embed `OperationEnvelope` inline in the spec, and use `OperationStatus` as
    the status. Add the CRD with the same envelope, the immutable-spec rule and
@@ -1602,7 +1622,11 @@ four seams. It needs no change to the coordinator. The test-only kinds in
    payload to show whether the step took effect, for a resumed worker or
    a lost response. Mark a step `Idempotent` only if sending it twice is
    harmless. Implement `site.Recoverer` if the kind must not run a second
-   time once a site process began it. Return the
+   time once a site process began it. A stoppable kind implements
+   `site.Stopper`: `ObserveStep` shows whether one journaled step took
+   effect, and `Stopped` builds the evidence from the settled steps. The
+   framework never runs a stoppable kind again once an earlier process began
+   it. Return the
    typed evidence. The framework owns the fence, the journal, the credential
    lookup, the TLS pin and identity checks, the deadline, and result delivery,
    and a kind never implements them. A Redfish kind reads its connection from
@@ -1715,6 +1739,107 @@ around here.
   shared reason. #173 names this refusal `SystemUUIDMismatch` at the worker.
   Power raises `SystemUUIDMismatch` only for a swap after the framework's
   check.
+
+## Device management sessions
+
+A `DeviceManagementSession` lets a customer reach their server's BMC for a
+bounded time, through a site gateway and a session relay that other work
+adds. This section covers the custody half: the kind, the stop rule it needs,
+the site's handling of a stop, and where the site reports its relay. Nothing
+creates sessions yet, and no site registers a session worker, so the kind is
+**implemented and inert**.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `profile` is `Observe`, `Power` or `Boot`. `clientPublicKey` is the client's Ed25519 key, `ed25519:` and the standard base64 of its 32 bytes. `ttl` is more than zero and at most one hour. `sequence` numbers the allocation's sessions. `stopRequested` is the stop request. CEL enforces each, and the spec holds no object UID and no project name. |
+| Names | `<allocation>-session-<sequence>`, so its allocation name is at most 200 characters. |
+| Rows | The Fleet provider for Metal, with `allocationRef`, from holder `Allocation`, queued, like provider power. There is no staff row. |
+| Deadline | Admission time plus `ttl`. A session that is not admitted within five minutes is cancelled with `Expired`. |
+| Inputs the site sees | The spec without `stopRequested`. The digest covers the same, so asking to stop changes neither. |
+| Evidence | The commands the session sent: each command, when it was sent, and whether its effect was proven. At most 64, in time order, each allowed by the profile. `Observe` allows none, `Power` allows `On`, `ForceOff`, `ForceRestart` and `PowerCycle`, and `Boot` adds `BootOncePxe` and `BootOnceHdd`. A success needs evidence, and every command in it proven. |
+| Roles | The **device session requester** is the Fleet provider for Metal's role: it creates, reads and stops sessions, and reads custody. The viewer and coordinator cover the new kind. |
+| Who may stop | Only the creator, matched by username, may change a session's spec, so only the creator asks to stop. The creator webhook enforces it in Milo, and standalone's creator policy on a plain cluster. |
+
+### Stopping an operation
+
+A kind marked `Stoppable` can be ended before its deadline. Only
+`DeviceManagementSession` is stoppable. The coordinator stops a running
+operation when:
+
+- the requester asks, by setting `spec.stopRequested` to `true`. CEL lets it
+  change only from `false` to `true`, never back, and keeps the rest of the
+  spec immutable. Deleting an operation that was delivered also asks; or
+- the holder no longer matches the operation's authority, as when
+  `BeginRelease` moves an allocation's Device to `Release`.
+
+A pending operation whose requester asks to stop is cancelled with `Stopped`.
+A running one is stopped in this order:
+
+1. In one custody update, the coordinator records the stop on the active
+   operation, with its reason, `Requested` or `HolderChanged`, and raises
+   custody's fence. The active operation keeps its admission fence, inputs
+   and deadline; the stop records the new fence. The operation's status
+   reads `Stopping`. A stop is recorded once and never changed or withdrawn
+   while the operation is active; CEL enforces it.
+2. The Courier delivers a stop assignment through either transport, the site
+   API or the handoff. It is the run's assignment at the stop's fence, naming
+   the run's fence.
+3. The site's run lock raises the stored fence first, and the running
+   worker sees it and stops. A cell that is draining still starts a stop.
+4. The site never starts the kind for a stop. It observes each step the run
+   journaled and did not mark done, records each proven step as done at the
+   stop's fence, and stores the result at the stop's fence.
+5. The coordinator accepts only a result at the stop's fence. The stopped
+   worker's own result, at the admission fence, is refused as stale. A
+   success becomes `Succeeded` with `Stopped`; evidence that does not prove
+   every command ends `Failed` with `InvalidEvidence`.
+
+While an operation is stopping, it still holds custody, so a release's wipe
+waits in `Pending` behind it and is admitted once the stop's result is in.
+
+The stop can't prove what an earlier site process sent:
+
+- A run no site process began sent nothing, so the stop succeeds with empty
+  evidence. So does a run this process began that journaled no step.
+- A run an earlier site process began, whose journal is lost, ends `Failed`
+  with the outcome unknown. The site never runs a stoppable kind again in
+  that case, because its evidence could not cover what was sent before.
+- A step whose effect cannot be observed ends the stop `Failed`.
+- A site that never answers leaves the operation `Failed` with
+  `DeadlineExceeded` at the deadline plus the skew margin, as for any kind.
+
+Each of these frees custody. Nothing about a stop is stored outside the site's
+memory and the API objects.
+
+### The relay endpoint
+
+Each site may report one relay endpoint, the `https` origin where a session's
+client reaches the site's gateway through the relay. It has a host, an
+optional port, and no user, path, query or fragment. Over the site API it is
+`GET /v1/relay-endpoint`; over the handoff it is on the Device's report
+handoff, beside the delivery declaration. The coordinator side reads it per
+Device from the serving site and keeps no copy. A site that reports no
+endpoint reports none, as does a site API that answers 404 because it was
+built before the endpoint existed, and a handoff with a missing or invalid
+endpoint. The site API client refuses an invalid endpoint with an error. The
+site processes do not set one yet.
+
+### A draining site
+
+A session can serve for up to an hour, which is longer than the site's
+default drain limit. A drain starts no new run, but starts a stop. A session
+still serving when the drain limit passes is cancelled and stores no result.
+The next site process finds it begun with no journal, so it never serves it
+again. A stop of it ends `Failed` with the outcome unknown, and the deadline
+ends it if nothing stops it.
+
+### Left to later work
+
+- The session gateway worker, which implements `site.Stopper`.
+- The session relay and the customer's connector.
+- The Metal API that creates sessions and copies the relay endpoint to
+  them.
+- A flag that sets a cell's relay endpoint.
 
 ## Device disk wipes
 
@@ -1872,6 +1997,9 @@ a real API server:
 | Customer power: an unset `powerState` leaving power unmanaged after an install until the Machine asks for `Off`, power under an allocation, waiting behind an installation, a newer request replacing a pending one, a request waiting through a discovery lapse | `TestCustomerPower` |
 | Power worker: one reset per action and its proof, sending nothing when already in the requested state, each refusal with nothing sent, a lost response, a request never applied, an unprovable restart, a swap after the command, a resumed worker, two workers for one assignment | `go test ./internal/site/powerwork` |
 | The BMC's reset time and the lab's power faults | `TestObserveReadsTheLastResetTime`; the lab adapter self-test |
+| Sessions: admission with the `ttl` as the deadline and the stop request outside the inputs, naming, waiting behind power, a pending session stopped or expired, a running session stopped on request and on release, a result at the old fence refused, the release's wipe waiting behind a stopping session, a silent site ending `Failed` at the deadline plus the skew margin, a deleted session stopped, evidence per profile, and the CEL rules | `TestManagementSessions`, `TestSessionInputs` |
+| Only the creator may stop a session, matched by username | `TestOnlyTheCreatorStopsASession`, `TestStandaloneCreatorPolicyAgainstAPIServer` |
+| A stop's assignment and inputs, and the relay endpoint from the serving site only | `go test ./internal/delivery` |
 
 Increment A has no site, so "nothing was sent" means custody admitted nothing
 and the fence did not rise. Increment D's phases prove it end to end, with the
@@ -1894,6 +2022,8 @@ Increment B's site tests run with `go test -race ./internal/site/...`:
 | Per-Device credentials, the fence report | `TestSecretCredentialsGetOnlyTheDevicesOwnSecret`, `TestReportGivesTheCoordinatorTheFenceSeen` |
 | Step payloads, identity separate from capabilities, a resumed worker that cannot reach the BMC | `TestAStepPayloadIsJournaledAndReadBack`, `TestIdentityIsSeparateFromInstallCapabilities`, `TestAResumedWorkerThatCannotReachTheBMCFails` |
 | The begun record: confirmed before the first effect and nothing sent without it; no record runs however old and ends `Stale` past the deadline; a record with no journal is recovered and never `Stale`; a stopped run resumes; a kind that may run twice runs again | `TestTheBegunRecordIsConfirmedBeforeTheFirstEffect`, `TestANeverBegunAssignmentRunsHoweverOld`, `TestABegunAssignmentWithNoJournalIsRecoveredNotRun`, `TestAStoppedRunResumesWhateverTheRecordSays`, `TestABegunKindThatMayRunTwiceRunsAgain` |
+| Stops: the run stopped and its journal settled, an unproven step, a run no process began, a run an earlier process began, a lost run of a stoppable kind never run again, a kind that cannot stop, a worker serving until its deadline, stop validation | `go test ./internal/site -run 'Stop|Serving|Lost'` |
+| Stops over each transport, a drain that still starts a stop, and the relay endpoint on the site API and the report handoff | `go test ./internal/site/siteapi`, `go test ./internal/coordination -run 'Stop|Drain|Relay'` |
 | The record on the handoff: written before the kind runs and kept by later writes; an unconfirmed write or a lost answer; another fence, operation, digest or cell ignored; a stopping or draining site; an operation created during a drain run by the next site; a begun one recovered by the next site; a site that lost its Lease | `go test ./internal/coordination -run 'Begun|Record|Drain|Lease|EarlierSite'` |
 | Install and wipe against a simulated BMC, one power-on per phase after an interruption in either phase, the power-off bound, fenced boot admission, bootstrap data the installer verifies on disk, bootstrap refused without a payload | `TestAWorkerInterruptedInTheDiskPhaseResumes`, `TestAServerThatNeverPowersOffEndsTheStep`, `TestInstallationRunsBothPhasesWithOneOnEach`, `TestWipeChecksTheEnrolledDisk`, `TestAnInterruptedWorkerResumesWithoutASecondOn`, `TestOnlyTheCurrentFenceHasAnOpenBootAdmission`, `TestTheInstallerVerifiesBootstrapDataOverRedfish`, `TestBootstrapWithoutAPayloadSendsNothing` |
 

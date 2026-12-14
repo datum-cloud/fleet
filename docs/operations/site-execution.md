@@ -96,8 +96,8 @@ controller, for the cell's handoffs.
   `fleet-site.fleet.datumapis.com` in its own namespace before its
   controller runs, and releases it when it stops.
 - **Shutdown.** On a termination signal the site drains. It starts no new
-  worker, lets the workers that run finish, and writes each result to its
-  handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
+  worker except a stop, lets the workers that run finish, and writes each
+  result to its handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
   left it exits. After `--drain-timeout`, 30 minutes unless set, it cancels
   the workers still running, waits up to 150 seconds for each to return,
   and exits. A cancelled worker stores no result. See
@@ -502,6 +502,9 @@ sent a termination signal and drains:
   ended it first. Both are safe: create the operation again. A rollout
   that waits for nothing takes seconds; one waits this long only while an
   install or a burn-in is running.
+- A stop assignment delivered during the drain is started. It sends
+  nothing, and it ends a worker that could serve until its deadline, such
+  as a management session, which can last up to an hour.
 - The drain lasts at most `--drain-timeout`, 30 minutes unless set. At the
   limit the site cancels what still runs. A cancelled burn-in undoes its
   run before it returns. A cancelled install does not: the next site

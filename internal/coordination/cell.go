@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -51,7 +52,7 @@ var ErrNotServing = errors.New("coordination: the site process is stopping or do
 // ErrResultPublished means the handoff already carries the assignment's
 // result, which the site's cache has not shown yet. The worker sends nothing
 // and the result stands.
-var ErrResultPublished = errors.New("coordination: the handoff already carries the assignment's result")
+var ErrResultPublished = fmt.Errorf("coordination: the handoff already carries the assignment's result (%w)", site.ErrBegun)
 
 // ErrBegunElsewhere means the handoff carries a begun record this process
 // did not write: another site process began the assignment. The worker stops
@@ -113,6 +114,10 @@ type SiteReconciler struct {
 	// Delivery reads the site enrollment's delivery declaration. An error
 	// publishes no declaration.
 	Delivery func() ([]custody.OfferedMethod, error)
+	// Relay reads the site's relay endpoint, where a management session's
+	// client reaches the site's gateway. Nil, "" or an error reports none;
+	// an endpoint that is not valid is not reported.
+	Relay func() (string, error)
 	// ConfigFiles are the files Dispatch and Delivery read. A change in
 	// one of their directories reconciles every handoff, so a new
 	// declaration is published and a held assignment starts without a
@@ -271,7 +276,8 @@ func (r *SiteReconciler) overwritten(object client.Object) bool {
 // they store no result.
 //
 // A worker that waits for a retry, for dispatch or for its payload is not
-// running, and is not started: the next site process starts it.
+// running, and is not started: the next site process starts it. A stop
+// assignment is the exception: it is started, and the drain waits for it.
 func (r *SiteReconciler) Drain(ctx context.Context) error {
 	r.init()
 	r.mu.Lock()
@@ -651,10 +657,30 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 		log.FromContext(ctx).Info("the site publishes no delivery declaration", "reason", err.Error())
 	}
 	observation.Delivery = declared
+	relay, err := r.relay()
+	if err != nil {
+		log.FromContext(ctx).Info("the site publishes no relay endpoint", "reason", err.Error())
+	}
+	observation.Relay = relay
 	if current := handoff.Status.Observation; current != nil {
 		observation.Holds = slices.Clone(current.Holds)
 	}
 	return reconcile.Result{}, r.publish(ctx, handoff, spec.Device, observation)
+}
+
+// relay reads the relay endpoint, or nil when the site reports none.
+func (r *SiteReconciler) relay() (*RelayDeclaration, error) {
+	if r.Relay == nil {
+		return nil, nil
+	}
+	endpoint, err := r.Relay()
+	if err != nil || endpoint == "" {
+		return nil, err
+	}
+	if err := site.ValidRelayEndpoint(endpoint); err != nil {
+		return nil, err
+	}
+	return &RelayDeclaration{Endpoint: endpoint}, nil
 }
 
 func (r *SiteReconciler) report(ctx context.Context, device string) (*MachineAllocationHandoff, error) {
@@ -714,8 +740,13 @@ func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change 
 		observation := Observation{Cell: r.Cell}
 		if current := handoff.Status.Observation; current != nil {
 			observation = *current.deepCopy()
-		} else if declared, err := r.declaration(); err == nil {
-			observation.Delivery = declared
+		} else {
+			if declared, err := r.declaration(); err == nil {
+				observation.Delivery = declared
+			}
+			if relay, err := r.relay(); err == nil {
+				observation.Relay = relay
+			}
 		}
 		holds := change(slices.Clone(observation.Holds))
 		if len(holds) == 0 {
@@ -812,7 +843,9 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 	dispatching := r.Dispatch == nil || r.Dispatch()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped || r.draining || r.running[name] {
+	// A drain still starts a stop: it sends nothing, and it ends a worker
+	// that may otherwise serve until its deadline, past the drain's limit.
+	if r.stopped || (r.draining && assignment.Stop == nil) || r.running[name] {
 		return 0
 	}
 	if refused, ok := r.rejected[name]; ok && refused == uid {

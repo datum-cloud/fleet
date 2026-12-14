@@ -128,6 +128,33 @@ func TestStandaloneCreatorPolicyAgainstAPIServer(t *testing.T) {
 		})
 	}
 
+	// Only a session's creator, matched by username, may change its spec,
+	// which the CRD lets change only by a stop request.
+	sessionCreator := ops.Creator{Username: "staff-example", UID: "staff-example-uid"}
+	created := &ops.DeviceManagementSession{ObjectMeta: metav1.ObjectMeta{Name: "alloc-example-session-1", Namespace: "default"}, Spec: ops.DeviceManagementSessionSpec{
+		OperationEnvelope: ops.OperationEnvelope{Creator: sessionCreator, DeviceRef: ops.DeviceReference{Name: "server-example-001"}, Authority: ops.Authority{AllocationRef: &ops.LocalReference{Name: "alloc-example"}}},
+		Sequence:          1, Profile: ops.ProfilePower, ClientPublicKey: "ed25519:" + strings.Repeat("A", 43) + "=", TTL: metav1.Duration{Duration: time.Hour},
+	}}
+	if err := staff.Create(ctx, created); err != nil {
+		t.Fatal(err)
+	}
+	stopBy := func(caller client.Client) error {
+		stopping := created.DeepCopyObject().(*ops.DeviceManagementSession)
+		stopping.Spec.StopRequested = true
+		return caller.Update(ctx, stopping, client.DryRunAll)
+	}
+	if err := stopBy(service); !apierrors.IsInvalid(err) {
+		t.Fatalf("another caller's stop request was not refused by the policy: %v", err)
+	}
+	if err := stopBy(actor("staff-example", "a-new-token-uid")); err != nil {
+		t.Fatalf("the creator's stop request under another UID was refused: %v", err)
+	}
+	labelled := created.DeepCopyObject().(*ops.DeviceManagementSession)
+	labelled.Labels = map[string]string{"example.test/touched": "true"}
+	if err := service.Update(ctx, labelled, client.DryRunAll); err != nil {
+		t.Fatalf("another caller's update that keeps the spec was refused: %v", err)
+	}
+
 	// An installation that names a bootstrap Secret needs get on every
 	// Secret in its namespace, as the webhook's review asks.
 	grant := func(name string, rule rbacv1.PolicyRule, subjects ...rbacv1.Subject) {

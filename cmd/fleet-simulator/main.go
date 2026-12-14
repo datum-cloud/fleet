@@ -72,7 +72,7 @@ func main() {
 	// The simulator's installs and wipes are simulated, so its declaration
 	// keeps the lifecycle it always had: it starts no DHCP, claims no boot
 	// address and attaches no boot NIC, and offers no virtual media.
-	server := newServer(address, siteapi.Handler(dispatcher, store, results, custody.NetworkBootOnly, func() (string, error) { return readToken(tokenPath) }), logger)
+	server := newServer(address, siteapi.Handler(dispatcher, store, results, custody.NetworkBootOnly, "", func() (string, error) { return readToken(tokenPath) }), logger)
 	if discover {
 		api, err := discoveryClient()
 		if err != nil {
