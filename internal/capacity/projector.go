@@ -202,14 +202,14 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	if in.Duplicate, err = Duplicate(ctx, p.Reader, device); err != nil {
 		return in, err
 	}
-	if in.AdoptedAt, err = adoptedAt(ctx, p.Reader, device); err != nil {
-		// Only adopted servers need the allocations. A projector whose
-		// role does not read them yet, such as while a role rolls out
-		// behind the manager, still projects every other capacity.
-		if capacity.Spec.Adoption != nil || !apierrors.IsForbidden(err) {
-			return in, err
-		}
-		in.AdoptedAt = nil
+	if in.AdoptedAt, err = adoptedAt(ctx, p.Reader, device); apierrors.IsForbidden(err) {
+		// Whether an allocation adopted the server is unknown, and an
+		// adopted server must not re-pool on an older commissioning, so
+		// no capacity is Prepared until the role grants the read. The
+		// other conditions and the status still write.
+		in.AdoptedAt, in.AllocationsUnreadable = nil, true
+	} else if err != nil {
+		return in, err
 	}
 	return in, nil
 }

@@ -1527,10 +1527,14 @@ inputs, and nothing else writes them.
   allocation adopted, in any phase, is not `Prepared` (`Adopted`) until a
   commissioning that finished after that allocation was created passes;
   see [Adopted capacity](#adopted-capacity). The projector's role reads
-  MachineAllocations for this. For capacity with no adoption, a list the
-  role does not allow yet is ignored, so a role that lags the manager never
-  stops ordinary capacity from projecting; adopted capacity reports the
-  error.
+  MachineAllocations for this. A list the role does not allow yet
+  (Forbidden) leaves every capacity not `Prepared`
+  (`AllocationsUnreadable`), adopted or not, because the marker may already
+  be cleared and an earlier commissioning must not re-pool a released
+  adopted server. The other conditions and the status still write, and
+  nothing is offered. Any other list error is returned. Projection resumes
+  once the role grants the read.
+  `TestAnUnreadableAllocationListNeverPreparesCapacity` pins this.
 - **Hardware ID.** A Device without a hardware ID never backs capacity
   ([#131](https://github.com/datum-cloud/fleet/issues/131)). The projector
   calls `inventory.CapacityBackingError` on the Device it reads and, when it
