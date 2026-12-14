@@ -207,7 +207,10 @@ An install that overwrote stale LVM or md members also records them in the
 evidence as `overwrittenMembers`, each with `device`, `type`, `uuid` and an
 optional `volume`, under the installer status's `overwritten` bounds: at
 most 8, each device once. The evidence limit is 8 KiB because 8 of the
-widest members come to about 2.7 KiB on top of the rest. The site copies them from the installer's written
+widest members come to about 2.7 KiB on top of the rest. Rolling the coordinator back to an earlier
+build brings back its 4 KiB limit, which refuses up to 8 KiB of evidence
+from an installation this build admitted and that is still in flight, so
+let in-flight installations finish before rolling the coordinator back. The site copies them from the installer's written
 status when it intends the disk boot, keeps them in a site record rather
 than the journal's 1 KiB step payload, and sends the field only when the
 admitted snapshot sets `installEvidenceOverwritten` to `accepted`. This
