@@ -1384,7 +1384,10 @@ inputs, and nothing else writes them.
   in Milo, a `fleet-capacity-projector` ServiceAccount in standalone, the
   `--synthetic-projector-client-cert-dir` client certificate in synthetic staging, and a
   `projector` token in the multi-plane run. The Metal controller role no
-  longer holds `machinecapacities.updateStatus`.
+  longer holds `machinecapacities.updateStatus`. The projector role holds it
+  and `machinecapacities/status.update`, which the MachineCapacity
+  ProtectedResource declares, because a Milo with subresource authorization
+  enabled checks a status write against the subresource permission.
 - **The allocator does not read conditions.** It asks the projector to
   evaluate each candidate from live inputs (`Offer`), matches the profile
   against the hardware that evaluation returns, and pins that hardware on the

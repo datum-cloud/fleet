@@ -263,7 +263,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-power-requester":             slices.Concat(p(group+"devicepoweroperations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 		"fleet.datumapis.com-device-installation-requester": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"sealedpayloads", "create"), p(group+"deviceinstallations", "create", "get", "list", "watch"), p(group+"devicecustodies", read...),
 			p(group+"devices", read...), p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
-		"fleet.datumapis.com-capacity-projector": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"deviceclaims", "get"), p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), p(group+"devices", read...), p(group+"devicecustodies", read...),
+		"fleet.datumapis.com-capacity-projector": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"deviceclaims", "get"), p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), []string{"metal.datumapis.com/machinecapacities/status.update"}, p(group+"devices", read...), p(group+"devicecustodies", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-device-wipe-requester":     slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 		"fleet.datumapis.com-device-disk-wipe-operator": p(group+"devicediskwipes", "create"),
@@ -301,7 +301,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			resource, verb := parts[0], parts[1]
 			// Only the coordinator writes custody or operation status; the
 			// projector writes only capacity status.
-			if name == "fleet.datumapis.com-capacity-projector" && strings.HasPrefix(permission, "metal.datumapis.com/machinecapacities.") {
+			if name == "fleet.datumapis.com-capacity-projector" && (strings.HasPrefix(permission, "metal.datumapis.com/machinecapacities.") || permission == "metal.datumapis.com/machinecapacities/status.update") {
 				continue
 			}
 			if name != "fleet.datumapis.com-device-coordinator" && (strings.Contains(permission, "/status.") || strings.HasSuffix(permission, ".updateStatus") || (resource == "devicecustodies" && !slices.Contains(read, verb))) {
