@@ -440,7 +440,10 @@ Still deferred to #63:
 - Trust roots, qualification profiles, enrollment challenges, technician and
   collector attestation, and evidence freshness.
 - Component incarnations and lineage, maintenance, moves, a retirement
-  workflow beyond the recorded Device lifecycle, and adopted custody.
+  workflow beyond the recorded Device lifecycle, and adopted custody beyond
+  [adopted capacity](../development/device-custody.md#adopted-capacity),
+  which binds a server already in use to its project's Machine with no
+  hardware effect and is implemented and tested but not yet run on hardware.
 - The `Accepted`, `Bound`, `IdentityVerified`, `PlacementVerified`,
   `NetworkPathVerified`, and `PowerPathVerified` predicates and any eligibility
   publication.
