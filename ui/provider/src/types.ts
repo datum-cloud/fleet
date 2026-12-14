@@ -138,7 +138,8 @@ function cpuSummary(cpu: NonNullable<NonNullable<RawMachineCapacity['status']>['
 
 export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
   const conditions = raw.status?.conditions ?? [];
-  const hw = raw.status?.hardware ?? raw.spec.adoption?.hardware;
+  // The allocator matches an adopted server only by the hardware staff declared, so show that, not what discovery reports.
+  const hw = raw.spec.adoption ? raw.spec.adoption.hardware : raw.status?.hardware;
   return {
     name: raw.metadata.name,
     ...(raw.metadata.annotations?.['fleet.datumapis.com/registration-operation'] && { registrationProtected: true }),

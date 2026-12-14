@@ -99,6 +99,18 @@ describe('machineTarget and stepProfile', () => {
     expect(machineTarget({ ...adopted, name: 's1', reservedFor: PROJECT, reservedForRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT }, label: 'Server 1' }, [offering], PROFILES)).toMatchObject({ project: PROJECT, offering: RESERVED, profile: PROFILES[0].name });
   });
 
+  it('uses the declared hardware of an adopted server, not what discovery reports', () => {
+    const raw = FIXTURE_CAPACITIES[0];
+    const reported = raw.status?.hardware;
+    if (!reported) throw new Error('the fixture server has no hardware');
+    const declared = { cpu: { architecture: 'amd64', cores: 3 }, memory: { capacity: '7Gi' } };
+    const adopted = toMachineCapacity({ ...raw, spec: { ...raw.spec, adoption: { hardware: declared } }, status: { ...raw.status, hardware: reported } });
+    expect(adopted.hardware).toEqual(declared);
+    expect(adopted.cpu).toBe('3 cores · amd64');
+    expect(adopted.memory).toBe('7Gi');
+    expect(toMachineCapacity(raw).hardware).toEqual(reported);
+  });
+
   it('targets nothing when the server is unreserved, bound, unknown or not yet usable', () => {
     expect(machineTarget({ ...server('s1', { reservedFor: undefined, reservedForRef: undefined }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
     expect(machineTarget({ ...server('s1', { machine: 'web-01' }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
