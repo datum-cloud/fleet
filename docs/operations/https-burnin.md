@@ -195,7 +195,8 @@ burn-in does not overwrite that disk. The power on follows the server's own
 boot order, so one that puts a network entry first may boot whatever the
 site's network serves it. A setting that did not apply is held as an
 install holds it: no later install or burn-in powers the server on for it
-again until its BIOS settings change, as
+again until its BIOS settings change or a person removes the hold, across
+site restarts, as
 [Preparing the firmware](https-install.md#preparing-the-firmware) says. A
 worker stopped from outside, by a site shutdown or a newer operation, skips
 the undo, so a server it powered on may stay on until the

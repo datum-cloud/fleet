@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -216,6 +217,56 @@ func TestASiteThatLostItsLeaseWritesNoRecord(t *testing.T) {
 	}
 	// Leave no foreign holder for the tests that follow.
 	if err := s.admin.Delete(s.ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAHoldOutlivesTheSiteProcessOnTheDevicesReport(t *testing.T) {
+	first := startSite(t, nil, nil)
+	report := ReportName(device)
+	first.create(report, RoleReport, Spec{Cell: cellName, Device: device})
+	eventually(t, "the site reports the Device", func() bool { return first.handoff(report).Status.Observation != nil })
+	hold := site.Hold{Name: "httpboot-firmware", Setting: "NWSK006", Digest: "digest-a", Message: "held", Since: time.Now().UTC().Truncate(time.Second)}
+	if err := first.reconciler.Hold(first.ctx, device, hold); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if holds := first.handoff(report).Status.Observation.Holds; len(holds) != 1 || !holds[0].Since.Equal(hold.Since) || holds[0].Digest != hold.Digest {
+		t.Fatalf("the report carries %+v", holds)
+	}
+
+	second := startSite(t, nil, nil)
+	second.label(report, "example.com/wake", "1")
+	got, found, err := second.runner.Holds.Held(second.ctx, device, hold.Name)
+	if err != nil || !found || got.Digest != hold.Digest || got.Setting != hold.Setting || got.Message != hold.Message {
+		t.Fatalf("the next site process read %+v %v: %v", got, found, err)
+	}
+	eventually(t, "the next site reconciles the report", func() bool {
+		observation := second.handoff(report).Status.Observation
+		return observation != nil && observation.Delivery != nil && len(observation.Holds) == 1
+	})
+	if err := second.runner.Holds.Release(second.ctx, device, hold.Name); err != nil {
+		t.Fatal(err)
+	}
+	if holds := second.handoff(report).Status.Observation.Holds; len(holds) != 0 {
+		t.Fatalf("a released hold stayed: %+v", holds)
+	}
+	if _, found, err := second.runner.Holds.Held(second.ctx, device, hold.Name); err != nil || found {
+		t.Fatalf("a released hold is still read: %v", err)
+	}
+}
+
+func TestAHoldWithNoReportIsRefused(t *testing.T) {
+	s := startSite(t, nil, nil)
+	if err := s.reconciler.Hold(s.ctx, device, site.Hold{Name: "httpboot-firmware"}); !apierrors.IsNotFound(err) {
+		t.Fatalf("a hold with no report handoff returned %v", err)
+	}
+	if _, found, err := s.reconciler.Held(s.ctx, device, "httpboot-firmware"); err != nil || found {
+		t.Fatalf("held %v: %v", found, err)
+	}
+	if err := s.reconciler.Release(s.ctx, device, "httpboot-firmware"); err != nil {
 		t.Fatal(err)
 	}
 }

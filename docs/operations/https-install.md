@@ -158,18 +158,45 @@ the next operation finds it: every current attribute and every pending
 change. A later install or burn-in that finds the same setting still needed
 and the same digest refuses with nothing sent, and its message says Fleet
 powers the server on for the setting again only once the BIOS settings
-change. To clear it, a person does one of these, then creates the install
-again:
+change or a person removes the site's hold. To clear it, a person does one
+of these, then creates the install again:
 
 - turns the setting on in the BIOS setup by hand, which also lists the HTTP
   boot option, so no preparation is needed;
 - discards the pending BIOS change on the BMC, or changes another BIOS
-  setting the failure may depend on, such as the network stack, so the
-  next preparation writes and powers on once more.
+  setting the failure may depend on, such as the network stack, or updates
+  the firmware in a way that changes the BIOS settings, so the next
+  preparation writes and powers on once more;
+- removes the hold from the Device's report handoff, below, so the next
+  preparation powers the server on once more with the same settings.
 
-A preparation that succeeds removes the record. The site keeps it in its
-store, in memory, so a site restart or rollout forgets it and allows one more
-try. When the read after the undo fails, or the server does not read off
+**The hold outlives the site process.** The site writes it to the status of
+the Device's report handoff, the `MachineAllocationHandoff` named
+`fence-` and the first 40 hex digits of the SHA-256 of `<namespace>/<name>`
+in the cell's `fleet-coordination` namespace, as `status.observation.holds`,
+and Karmada reflects it to the hub's copy. Each hold names
+`httpboot-firmware`, the BIOS attribute, the digest, when it was recorded
+and a message saying why. A site restart or rollout keeps it. To list every
+held server on a cell:
+
+```sh
+kubectl get machineallocationhandoffs -n fleet-coordination -o json \
+  | jq '.items[] | select(.status.observation.holds) | {device: .spec.device, holds: .status.observation.holds}'
+```
+
+To remove a hold, on the cell, not the hub:
+
+```sh
+kubectl patch machineallocationhandoff <report> -n fleet-coordination \
+  --subresource=status --type=json -p '[{"op":"remove","path":"/status/observation/holds"}]'
+```
+
+A preparation that succeeds removes the hold, and so does an install or
+burn-in that finds no preparation needed, as after a person turned the
+setting on by hand, or that finds BIOS settings other than the held digest.
+A site without a report handoff for the Device records no hold, and the
+next operation tries again; the coordinator creates the report before it
+admits any operation for the Device. When the read after the undo fails, or the server does not read off
 then, the failure is not held: the undo left it on, as for a person's setup override or a power
 off that was not shown, and a read taken while it is on may not match the
 next operation's read with it off.

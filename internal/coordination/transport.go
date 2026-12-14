@@ -89,6 +89,7 @@ type Observation struct {
 	// Delivery is the site enrollment's delivery declaration, on a report
 	// handoff. Nil means the site could not read a valid one.
 	Delivery *DeliveryDeclaration `json:"delivery,omitempty"`
+	Holds    []site.Hold          `json:"holds,omitempty"`
 }
 
 // Began is the site's record that it began one assignment: the operation and
