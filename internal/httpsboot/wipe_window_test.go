@@ -1,7 +1,10 @@
 package httpsboot
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -108,7 +111,12 @@ func TestWipeStatusContract(t *testing.T) {
 		"a kernel name":                func(s *InstallerStatus) { s.Wiped[0].Device = "nvme1n1" },
 		"a signature with ;":           func(s *InstallerStatus) { s.Wiped[0].Found = []string{"a;b"} },
 		"a disk twice":                 func(s *InstallerStatus) { s.Wiped = append(s.Wiped, s.Wiped[0]) },
-		"a bad serial":                 func(s *InstallerStatus) { s.Wiped[0].Serial = "/dev/nvme0n1" },
+		"a lowercase boot entry":       func(s *InstallerStatus) { s.Wiped[0].BootEntry = "000a" },
+		"two disks with a boot entry": func(s *InstallerStatus) {
+			s.Wiped[0].BootEntry = "0003"
+			s.Wiped = append(s.Wiped, WipedDisk{Serial: "S5XXNA0R888888", SizeBytes: 1 << 40, Device: "259:8", BootEntry: "0004"})
+		},
+		"a bad serial": func(s *InstallerStatus) { s.Wiped[0].Serial = "/dev/nvme0n1" },
 		"too many signatures": func(s *InstallerStatus) {
 			s.Wiped[0].Found = strings.Split(strings.Repeat("x ", MaxWipeSignatures+1), " ")[:MaxWipeSignatures+1]
 		},
@@ -164,5 +172,40 @@ func TestAFailedWipeKeepsTheDisksItWiped(t *testing.T) {
 	status, _ := f.status(WindowKey(wipeOp))
 	if !status.Installer.Equal(failed) {
 		t.Fatalf("window kept %+v", status.Installer)
+	}
+}
+
+func TestTheLargestWipeStatusFitsItsCap(t *testing.T) {
+	largest := func(perList int) []byte {
+		status := InstallerStatus{State: InstallerFailed, Code: WipeCodeRefusedAfterWipe}
+		for disk := range MaxWipeDisks {
+			wiped := WipedDisk{Serial: fmt.Sprintf("%056d", disk), SizeBytes: math.MaxInt64, Device: fmt.Sprintf("9999:%07d", disk)}
+			for kind := range perList {
+				wiped.Found = append(wiped.Found, fmt.Sprintf("f%031d", kind))
+				wiped.Removed = append(wiped.Removed, fmt.Sprintf("r%031d", kind))
+			}
+			status.Wiped = append(status.Wiped, wiped)
+		}
+		status.Wiped[0].BootEntry = "FFFF"
+		data, err := json.Marshal(status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if data := largest(MaxWipeSignatures); len(data) <= MaxWipeStatusBytes {
+		t.Fatalf("eight disks at %d signatures each encode to %d bytes, which no longer shows the cap is needed", MaxWipeSignatures, len(data))
+	}
+	data := largest(WipeSignatureLimit(MaxWipeDisks))
+	if len(data) > MaxWipeStatusBytes {
+		t.Fatalf("the largest capped wipe status is %d bytes, over %d", len(data), MaxWipeStatusBytes)
+	}
+	if _, err := DecodeWipeStatus(bytes.NewReader(data)); err != nil {
+		t.Fatalf("the largest capped wipe status does not decode: %v", err)
+	}
+	for disks := 1; disks <= MaxWipeDisks; disks++ {
+		if limit := WipeSignatureLimit(disks); limit < 1 || limit > MaxWipeSignatures || 2*disks*limit > MaxWipeStatusSignatures {
+			t.Errorf("%d disks get %d signatures a list", disks, limit)
+		}
 	}
 }

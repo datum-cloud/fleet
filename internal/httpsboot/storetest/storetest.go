@@ -495,7 +495,7 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
 	w = update(w)
 	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Wiped: []httpsboot.WipedDisk{
-		{Serial: "SERIAL-EXAMPLE-2", SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"gpt", "PMBR", "btrfs"}},
+		{Serial: "SERIAL-EXAMPLE-2", SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"gpt", "PMBR", "btrfs"}, BootEntry: "0003"},
 		{Serial: "SERIAL-EXAMPLE-3", SizeBytes: 1 << 40, Device: "259:8"}}}
 	update(w)
 
