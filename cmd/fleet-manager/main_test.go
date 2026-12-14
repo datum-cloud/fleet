@@ -42,6 +42,36 @@ func TestHardwareTelemetryFlagIsExplicitOptIn(t *testing.T) {
 	}
 }
 
+func TestMetricsServeOnTheDeclaredPortByDefault(t *testing.T) {
+	flags := flag.NewFlagSet("fleet-manager", flag.ContinueOnError)
+	options := bindFlags(flags)
+	if options.metricsAddress != ":8080" {
+		t.Fatalf("default metrics address = %q, want :8080", options.metricsAddress)
+	}
+	if err := flags.Parse([]string{"--metrics-bind-address=0"}); err != nil {
+		t.Fatal(err)
+	}
+	if options.metricsAddress != "0" {
+		t.Fatal("metrics address flag ignored")
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "base", "manager", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deployment appsv1.Deployment
+	if err := yaml.Unmarshal(raw, &deployment); err != nil {
+		t.Fatal(err)
+	}
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		for _, port := range container.Ports {
+			if port.Name == "metrics" && port.ContainerPort == 8080 {
+				return
+			}
+		}
+	}
+	t.Fatal("the manager Deployment declares no metrics port 8080")
+}
+
 func TestDefaultConfigurationHasNoSyntheticIntegration(t *testing.T) {
 	if err := parse(t, required...); err != nil {
 		t.Fatal(err)

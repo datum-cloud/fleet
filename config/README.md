@@ -753,6 +753,23 @@ gates a project's deletion, and it does not confirm platform suspension (it
 drops the consumer library's `Paused` status patch, because Fleet implements no
 suspension).
 
+## Manager metrics
+
+The manager serves controller-runtime metrics over plain HTTP on port `metrics`
+(8080), at `/metrics`. `--metrics-bind-address` moves the port, and `0` turns
+metrics off. A deployment can alert on these series:
+
+| Series | Shows |
+| --- | --- |
+| `controller_runtime_reconcile_total{controller, result}` | Reconciles per controller, by result (`success`, `error`, `requeue`, `requeue_after`) |
+| `controller_runtime_reconcile_errors_total{controller}` | Reconciles that returned an error |
+| `workqueue_depth{name}` | Keys waiting in each controller's queue |
+| `workqueue_longest_running_processor_seconds{name}` | How long the oldest running reconcile has run, so a stuck reconcile shows here |
+| `workqueue_unfinished_work_seconds{name}` | Work in progress that has not finished |
+
+Only the elected leader runs controllers, so a standby replica reports no
+reconciles.
+
 ## Current readiness boundary
 
 `/readyz` on port `health` (8081) reports discovery and cache health, not
