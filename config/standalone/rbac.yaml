@@ -282,6 +282,11 @@ rules:
   - apiGroups: [metal.datumapis.com]
     resources: [machinecapacities]
     verbs: [get, list]
+  # An adopted allocation, in any phase, keeps its server un-Prepared until a
+  # later commissioning passes.
+  - apiGroups: [metal.datumapis.com]
+    resources: [machineallocations]
+    verbs: [get, list]
   - apiGroups: [metal.datumapis.com]
     resources: [machinecapacities/status]
     verbs: [get, update]

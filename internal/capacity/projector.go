@@ -202,7 +202,32 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	if in.Duplicate, err = Duplicate(ctx, p.Reader, device); err != nil {
 		return in, err
 	}
+	if in.AdoptedAt, err = adoptedAt(ctx, p.Reader, device); err != nil {
+		return in, err
+	}
 	return in, nil
+}
+
+// adoptedAt returns when the latest allocation that adopted this Device
+// incarnation was created, in any phase, or nil when none did. A released
+// allocation keeps its record, so the server stays un-Prepared after its
+// release until a commissioning passes.
+func adoptedAt(ctx context.Context, reader client.Reader, device *inventory.Device) (*time.Time, error) {
+	var allocations metal.MachineAllocationList
+	if err := reader.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
+		return nil, err
+	}
+	var latest *time.Time
+	for index := range allocations.Items {
+		allocation := &allocations.Items[index]
+		if !allocation.Spec.Adopted() || allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[metal.LabelDeviceUID] != string(device.UID) {
+			continue
+		}
+		if created := allocation.CreationTimestamp.Time; latest == nil || created.After(*latest) {
+			latest = &created
+		}
+	}
+	return latest, nil
 }
 
 // latestCommissioning returns the Device's latest finished commissioning:

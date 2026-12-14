@@ -18,7 +18,7 @@ import (
 
 // TestAPassListsEachKindOnce evaluates many capacities in one pass and
 // checks that the pass lists each kind once, rather than once per
-// capacity, and that every capacity still sees its own Device's inputs.
+// capacity, allocations included for the adoption fence, and that every capacity still sees its own Device's inputs.
 func TestAPassListsEachKindOnce(t *testing.T) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
@@ -60,7 +60,7 @@ func TestAPassListsEachKindOnce(t *testing.T) {
 			t.Fatalf("the pass listed %s %d times; want once: %v", kind, count, lists)
 		}
 	}
-	if len(lists) != 3 || lists[fmt.Sprintf("%T", &ops.DeviceCommissioningPlanApprovalList{})] != 0 {
-		t.Fatalf("the pass listed %v; want Devices, plans and commissionings", lists)
+	if len(lists) != 4 || lists[fmt.Sprintf("%T", &ops.DeviceCommissioningPlanApprovalList{})] != 0 || lists[fmt.Sprintf("%T", &metal.MachineAllocationList{})] != 1 {
+		t.Fatalf("the pass listed %v; want Devices, plans, commissionings and allocations", lists)
 	}
 }
