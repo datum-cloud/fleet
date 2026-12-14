@@ -556,14 +556,22 @@ device names do not fit.
 
 The widened `uuid` and `type` and the member and collision conflicts are new
 values in a strict contract. An earlier site's window status decoder, an
-earlier endpoint and an earlier `BootWindow` CRD refuse them. Roll out in
-this order: the CRDs, then the coordinator, then the sites, then the boot
-endpoint with the installer it carries. The sites must roll before the
-endpoint, or with it: an earlier site that reads a window status it cannot
-decode retries it as an unreachable endpoint until the install's deadline. A
-site from this change on fails the install at once instead, with a message
-that names the build skew, and clears its boot override. An earlier
-installer's body is unchanged, and the endpoint keeps accepting it.
+earlier endpoint and an earlier `BootWindow` CRD refuse them. Roll the CRDs
+first; the coordinator is unaffected.
+
+A new endpoint before the sites is safe for a published site image. Such a
+site names the installer its own build carries: a digest setting that
+disagrees with the build keeps the build's digest and refuses every install
+(`expectedDigest` in `cmd/fleet-multiplane/httpsinstall.go`). The endpoint
+serves only the installer a window names, refusing an open whose installer
+it does not hold with `RefusalOtherInstaller`. So an earlier site's window
+runs the earlier installer, which posts only the values that site reads; a
+release's boot image carries the two releases before it. Only an
+unpublished site image whose digest setting names a newer installer can
+read a status it cannot decode. A site from this change on fails such an
+install at once, with a message that names the build skew, and clears its
+boot override, instead of retrying it as an unreachable endpoint. An
+earlier installer's body is unchanged, and the endpoint keeps accepting it.
 
 Rolling the endpoint back past this change is not safe while a window holds
 a member conflict with no UUID: an earlier endpoint writes the stored
