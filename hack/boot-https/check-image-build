@@ -38,7 +38,10 @@ trap cleanup EXIT
 cp "$root" "$context/root.pem"
 mkdir -p "$out"
 docker buildx create --name "$builder" --driver docker-container --driver-opt image="$buildkit" >/dev/null
+built=
 for n in $builds; do
+  [ -z "$built" ] || docker buildx prune --builder "$builder" --all --force >/dev/null
+  built=1
   rm -rf "$out/fs-$n" "$out/fs-$n.files" "$out/fs-$n.list" "$out/image-$n.tar" "$out/image-$n.digest"
   if ! docker buildx build --builder "$builder" --no-cache --progress plain \
     --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \

@@ -82,10 +82,11 @@ COPY --from=loader-build /out/ /
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS installer-go
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o /out/fleet-install ./cmd/fleet-install
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod --mount=type=cache,id=fleet-go-build,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o /out/fleet-install ./cmd/fleet-install
 
 FROM --platform=linux/amd64 docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS installer-root
 ARG INSTALLER_DEBIAN_SNAPSHOT=20251117T000000Z
@@ -144,7 +145,8 @@ COPY --from=installer-build /out/ /
 # These stages only read the installer's stages, so the installer's files
 # stay as they were.
 FROM installer-go AS burnin-go
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o /out/fleet-burnin ./cmd/fleet-burnin
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod --mount=type=cache,id=fleet-go-build,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o /out/fleet-burnin ./cmd/fleet-burnin
 
 FROM installer-root AS burnin-root
 RUN kernel=$(ls /lib/modules) && test "$(echo "$kernel" | wc -w)" = 1 \
@@ -220,10 +222,11 @@ FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w' -o /out/fleet-boot-https ./cmd/fleet-boot-https
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod --mount=type=cache,id=fleet-go-build,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w' -o /out/fleet-boot-https ./cmd/fleet-boot-https
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=server-build /out/fleet-boot-https /usr/local/bin/fleet-boot-https

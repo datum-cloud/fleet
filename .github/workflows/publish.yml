@@ -66,11 +66,13 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.0
     with:
       cache-export: false
       image-name: fleet
       dockerfile-path: build/manager.Dockerfile
+      cache-mounts: '{"fleet-go-mod": "/go/pkg/mod", "fleet-go-build": "/root/.cache/go-build"}'
+      cache-mounts-key-files: go.sum
       platforms: linux/amd64,linux/arm64
     secrets: inherit
 
@@ -137,11 +139,13 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.0
     with:
       cache-export: false
       image-name: fleet-boot-https
       dockerfile-path: build/boot-https.Dockerfile
+      cache-mounts: '{"fleet-go-mod": "/go/pkg/mod", "fleet-go-build": "/root/.cache/go-build"}'
+      cache-mounts-key-files: go.sum
       platforms: linux/amd64,linux/arm64
       extra-build-args: |
         BOOT_ROOT=${{ needs.boot-https-root.outputs.root }}
@@ -245,11 +249,13 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.0
     with:
       cache-export: false
       image-name: fleet-site-runtime
       dockerfile-path: build/site-runtime.Dockerfile
+      cache-mounts: '{"fleet-go-mod": "/go/pkg/mod", "fleet-go-build": "/root/.cache/go-build"}'
+      cache-mounts-key-files: go.sum
       platforms: linux/amd64,linux/arm64
       extra-build-args: |
         HTTPS_BOOT_LOADER_DIGEST=${{ needs.boot-https-files.outputs.loader_digest }}
@@ -265,7 +271,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.0
     with:
       cache-export: false
       image-name: fleet-consumer-ui-plugin
@@ -280,7 +286,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.0
     with:
       cache-export: false
       image-name: fleet-hardware-telemetry
@@ -294,7 +300,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.0
     with:
       cache-export: false
       image-name: fleet-provider-ui-plugin
@@ -319,7 +325,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.32.0
+    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.33.0
     with:
       bundle-name: ghcr.io/datum-cloud/fleet-kustomize
       bundle-path: config
