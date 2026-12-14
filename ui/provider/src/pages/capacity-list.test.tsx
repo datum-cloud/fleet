@@ -159,15 +159,22 @@ beforeEach(() => {
 });
 
 describe('CapacityList', () => {
-  it('heads the page "Servers", with Register server at the end of the heading row', () => {
+  it('draws no visible page heading, with Register server at the end of the tab line', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    // The host's breadcrumb names the page; the heading stays for screen readers only.
+    expect(screen.getByRole('heading', { level: 1, name: 'Servers' })).toHaveClass('sr-only');
+    expect(screen.getByTestId('fleet-plugin-capacity-list').querySelector('.fleet-page-head')).toBeNull();
+    expect(screen.queryByText(/Provider resources in/)).toBeNull();
+    const row = screen.getByTestId('fleet-plugin-servers-head');
+    expect(within(row).getByTestId('fleet-plugin-servers-tabs')).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: 'Register server' })).toBeInTheDocument();
+  });
+
+  it('keeps Register server on the tab line while there are no tabs', () => {
     mockResult({ data: [] });
     renderPage();
-    const heading = screen.getByRole('heading', { level: 1, name: 'Servers' });
-    expect(heading).not.toHaveClass('sr-only');
-    expect(screen.queryByText(/Provider resources in/)).toBeNull();
-    const row = heading.closest('.fleet-page-head') as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(within(row).getByRole('button', { name: 'Register server' })).toBeDisabled();
+    expect(within(screen.getByTestId('fleet-plugin-servers-head')).getByRole('button', { name: 'Register server' })).toBeDisabled();
   });
 
   it('draws no More menu: the host rail is the navigation; its tabs are Overview / All servers and the built-in views', () => {

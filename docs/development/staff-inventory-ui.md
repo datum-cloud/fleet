@@ -1697,13 +1697,15 @@ right end:
 
 | Page | Heading | Action |
 | --- | --- | --- |
-| Servers | Servers | Register server |
+| Servers | Its own: a visually hidden "Servers" heading; the host's breadcrumb names the page | Register server, at the end of the Overview / All servers / Operations tab line |
 | Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
 | Offerings | Offerings, with tabs Offerings, Access grants and Hardware profiles (`?tab=`) | Create offering, or Create hardware profile on the Hardware profiles tab |
 | Inventory | Its own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar |
 | Create task | Its own record header ("Create device", …) | Back to inventory |
 
-Inventory pages pass no title, so the frame does not double their heading. The
+Inventory and Servers pass no title, so the frame does not double their heading.
+The Servers Overview's layout (totals line, control row, site cards) is
+described in the [provider plugin README](../../ui/provider/README.md). The
 row's styles (`.fleet-page-head`, `.fleet-page-actions`) are plain CSS in the
 plugin's stylesheet; `production-bundle.test.ts` checks that each exposed page
 ships them and ships no tab or menu styles.

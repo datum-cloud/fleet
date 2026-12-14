@@ -32,7 +32,7 @@ import type { MachineCapacity, MachineOffering } from '../types';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
-import { FleetOverview, type OverviewRows, type OverviewView } from '../components/fleet-overview';
+import { FleetOverview, FleetTotals, OVERVIEW_SORTS, OVERVIEW_STATUSES, type OverviewChoice } from '../components/fleet-overview';
 import { BulkBar, BulkDialog, BulkResults, useBulkRun, type BulkGroup } from '../components/bulk-actions';
 import { capacityRowKey, OperationsContext } from '../components/capacity-table';
 import { OperationsTab, type OperationServer } from '../components/operations';
@@ -48,6 +48,19 @@ import { useQueryClient } from '@tanstack/react-query';
 const FILTER_KEYS = ['q', 'project', 'pool', 'planned', 'server'] as const;
 /** Every parameter that belongs to All servers: an address with one opens that tab. */
 const LIST_KEYS: string[] = [...FILTER_KEYS, 'namespace', 'view', 'group', 'select', ...FACET_KEYS];
+/** The tab and the overview's own controls: links to another tab leave them behind. */
+const OVERVIEW_KEYS = ['tab', 'overview', 'by', 'sort', 'status', 'site'];
+
+/** The overview's control choices the address names; unknown values read as the default. */
+function readOverviewChoice(params: URLSearchParams): OverviewChoice {
+  return {
+    view: params.get('overview') === 'table' ? 'table' : 'cards',
+    rows: (['facility', 'model', 'offering'] as const).find((key) => key === params.get('by')) ?? 'facility',
+    sort: OVERVIEW_SORTS.find((key) => key === params.get('sort')) ?? 'code',
+    status: OVERVIEW_STATUSES.find((key) => key === params.get('status')) ?? 'all',
+    site: params.get('site') ?? '',
+  };
+}
 
 export default function CapacityList() {
   const { data: all, isLoading, error, refetch } = useMachineCapacities();
@@ -260,12 +273,12 @@ export default function CapacityList() {
   // Overview is the first tab (decision D14). An address that names a list filter, a view or a grouping opens All servers.
   const { pathname } = useLocation();
   const tab: 'overview' | 'all' | 'operations' = params.get('tab') === 'operations' ? 'operations' : params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
-  const overviewView: OverviewView = params.get('overview') === 'table' ? 'table' : 'cards';
-  const overviewRows: OverviewRows = (['facility', 'model', 'offering'] as const).find((key) => key === params.get('by')) ?? 'facility';
+  // The overview's controls, in the address so a copied link keeps them. Defaults are left out.
+  const overviewChoice = useMemo(() => readOverviewChoice(params), [params]);
   // Other parameters (the preview's fixture choice, for one) ride along on every link.
   const carried = useCallback(() => {
     const next = new URLSearchParams(params);
-    for (const key of [...LIST_KEYS, 'tab', 'overview', 'by']) next.delete(key);
+    for (const key of [...LIST_KEYS, ...OVERVIEW_KEYS]) next.delete(key);
     return next;
   }, [params]);
   const tabHref = useCallback((to: 'overview' | 'all') => {
@@ -296,21 +309,43 @@ export default function CapacityList() {
     next.set('tab', 'all');
     return `${pathname}?${writeServerQuery(next, { view: 'all', facets, group })}`;
   }, [carried, pathname]);
-  const overviewHref = useCallback((change: { view?: OverviewView; rows?: OverviewRows }) => {
-    const next = new URLSearchParams(params);
-    const view = change.view ?? overviewView;
-    const by = change.rows ?? overviewRows;
-    if (view === 'table') next.set('overview', 'table'); else next.delete('overview');
-    if (view === 'table' && by !== 'facility') next.set('by', by); else next.delete('by');
-    const query = next.toString();
-    return query ? `${pathname}?${query}` : pathname;
-  }, [params, pathname, overviewView, overviewRows]);
+  const chooseOverview = useCallback((change: Partial<OverviewChoice>) => setParams((previous) => {
+    const next = new URLSearchParams(previous);
+    // From the address being changed, not this render's copy, so two changes in one tick both land.
+    const choice = { ...readOverviewChoice(previous), ...change };
+    const write = (key: string, value: string, fallback: string) => { if (value === fallback) next.delete(key); else next.set(key, value); };
+    write('overview', choice.view, 'cards');
+    write('by', choice.view === 'table' ? choice.rows : 'facility', 'facility');
+    write('sort', choice.sort, 'code');
+    write('status', choice.status, 'all');
+    write('site', choice.site.trim(), '');
+    return next;
+  }, { replace: true }), [setParams]);
   const overviewItems = useMemo(() => rows?.flatMap((row) => (row.verdict && row.facets ? [{ verdict: row.verdict, values: row.facets, placement: row.placement }] : [])) ?? [], [rows]);
   const fromRecords = overviewItems.some((item) => item.verdict.fromRecords);
   const updated = summaries.dataUpdatedAt > 0 ? SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt)) : undefined;
 
   return (
-    <FleetPage title="Servers" testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} />}>
+    <FleetPage testId="fleet-plugin-capacity-list">
+      {/* No visible heading: the host's breadcrumb and rail name the page (Kevin, 2026-12-14). Screen readers still get one. */}
+      <h1 className="sr-only">Servers</h1>
+      {/* The fleet totals first, just under the breadcrumb, as the reference's totals line. */}
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}
+
+      {/* The tabs, with Register server at the end of the same line. */}
+      <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-servers-head">
+        {!isLoading && !error && rows && rows.length > 0 && (
+          <Tabs value={tab} activationMode="manual">
+            <TabsList aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
+              <TabsLinkTrigger value="overview" href={tabHref('overview')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.overview}</TabsLinkTrigger>
+              <TabsLinkTrigger value="all" href={tabHref('all')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.all}</TabsLinkTrigger>
+              <TabsLinkTrigger value="operations" href={operationsHref} linkComponent={Link} aria-controls={undefined} data-testid="fleet-plugin-operations-tab">{OPERATIONS_WORDS.tab}{running.failed ? <span className="inventory-count" title={OPERATIONS_WORDS.unknown}> ?</span> : runningCount > 0 && <span className="inventory-count"> {runningCount}</span>}</TabsLinkTrigger>
+            </TabsList>
+          </Tabs>
+        )}
+        <span className="ml-auto"><CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} /></span>
+      </div>
+
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (
@@ -336,7 +371,7 @@ export default function CapacityList() {
       )}
 
       {isEmpty && (
-        // One line; Register server, beside the heading above, is the action.
+        // One line; Register server, at the end of the tab line above, is the action.
         <p className="fleet-empty-line" data-testid="fleet-plugin-capacity-empty">{namespace ? 'No servers in this pool' : 'No servers registered yet'}</p>
       )}
 
@@ -346,22 +381,12 @@ export default function CapacityList() {
         </Alert>
       )}
 
-      {!isLoading && !error && rows && rows.length > 0 && (
-        <Tabs value={tab} activationMode="manual">
-          <TabsList aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
-            <TabsLinkTrigger value="overview" href={tabHref('overview')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.overview}</TabsLinkTrigger>
-            <TabsLinkTrigger value="all" href={tabHref('all')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.all}</TabsLinkTrigger>
-            <TabsLinkTrigger value="operations" href={operationsHref} linkComponent={Link} aria-controls={undefined} data-testid="fleet-plugin-operations-tab">{OPERATIONS_WORDS.tab}{running.failed ? <span className="inventory-count" title={OPERATIONS_WORDS.unknown}> ?</span> : runningCount > 0 && <span className="inventory-count"> {runningCount}</span>}</TabsLinkTrigger>
-          </TabsList>
-        </Tabs>
-      )}
-
       {!isLoading && !error && rows && rows.length > 0 && tab === 'operations' && (
         <OperationsTab read={operations.data} serverOf={serverOf} allServersHref={tabHref('all')} />
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && (
-        <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} overviewHref={overviewHref} view={overviewView} rows={overviewRows} updated={updated} fromRecords={fromRecords} />
+        <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} choice={overviewChoice} onChoose={chooseOverview} fromRecords={fromRecords} />
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (

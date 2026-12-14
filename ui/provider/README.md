@@ -14,9 +14,11 @@ Hardware profiles are a tab on Offerings. Each page keeps its own route, so
 links and deep links reach it directly; the old **Catalog** (`catalog`) and
 **Profiles** (`profiles`) paths stay mounted and redirect to
 `inventory?kind=Manufacturer` (keeping a given `kind`, record and filters) and
-`offerings?tab=profiles`. Servers, Offerings and Machines show their name as a
-visible page heading with the page's action at the right end of the same row;
-Inventory keeps its own category heading and category switcher. Page copy
+`offerings?tab=profiles`. Offerings and Machines show their name as a
+visible page heading with the page's action at the right end of the same row.
+Servers keeps its heading for screen readers only, since the host's breadcrumb
+names it, and puts Register server at the end of its tab line. Inventory keeps
+its own category heading and category switcher. Page copy
 follows the staff vocabulary in the asset-clarity proposal (§2): Planned slot,
 Site, Hardware model, Hardware profile, Access grant, Qualify, Put up for sale
 and Deliver a machine.
@@ -86,7 +88,7 @@ Machine reads **In use**; API phase names stay in popovers.
   line), written as a merge patch guarded by the `resourceVersion` read. The
   Device page's Location fact opens the same dialog as Change. With no server
   registered yet the page shows one line, "No servers registered yet", under
-  the heading row whose **Register server** is the action. A table that scrolls
+  the tab line whose **Register server** is the action. A table that scrolls
   sideways fades its right edge into the card colour only while columns are
   off screen. Row menus, state marks and select options are at least 36px
   targets (44px on a coarse pointer). A verified host session can
@@ -240,15 +242,25 @@ Machine reads **In use**; API phase names stay in popovers.
   `fleet-ui.css` carries that one rule.
 - **Servers › Overview** (slice P2; decision D14) is the first tab of Servers,
   beside **All servers**. An address that names a list filter, a view or a
-  grouping (or `tab=all`) opens All servers; a bare one opens Overview. It
-  shows fleet totals, a Needs attention queue grouped by reason with its
-  sites and next step, the lifecycle as a proportional stage bar with a
-  health row, capacity by site as facility cards (or, with `overview=table`,
-  a table by site, hardware model or offering, `by=model|offering`), and
-  what is running now. Every number is a link to All servers with a facet
-  filter, and each count is worked out by that same filter
-  (`applyServerQuery`), so the link always opens exactly that many rows; the
-  fleet-scale page test follows every link to check it. Two facets serve it:
+  grouping (or `tab=all`) opens All servers; a bare one opens Overview. The
+  Servers page draws no visible heading (the host's breadcrumb names it; an
+  `sr-only` h1 stays for screen readers), and **Register server** sits at the
+  end of the tab line. Overview puts the fleet totals first, as one line just
+  under the breadcrumb, then a control row (View, Sort, Status and a site
+  search, kept in the address as `overview`, `by`, `sort`, `status` and
+  `site`), then capacity by site as a grid of compact cards, three to a row
+  on wide screens (or, with `overview=table`, a table by site, hardware
+  model or offering, `by=model|offering`), and what is running now. A card's
+  head is the site code, name and status; a power line follows; then one row
+  per fact: servers by stage, sale state, health, hardware models, offerings
+  (where a server has one), racks with and without servers, running work, and
+  how its servers were placed when some were inferred; then links to All
+  servers, Elevations and Power feeds. Every number that links is a link to
+  All servers with a facet filter, and each count is worked out by that same
+  filter (`applyServerQuery`), so the link always opens exactly that many
+  rows; the fleet-scale page test follows every link to check it. Rack
+  counts are not server counts, so they do not link; the row's chevron opens
+  the servers grouped by rack. Two facets serve it:
   **Capacity** (Free, Reserved, In use, Not ready, Retired; Not ready is
   Received through Qualified plus Releasing) and **Running now** (the
   operation holding a server). A facility card reads the facility's site,
@@ -258,14 +270,18 @@ Machine reads **In use**; API phase names stay in popovers.
   devices by role, PDU and switch state, bandwidth) is one "Not yet
   tracked" line under the cards. A server's facility comes from the first
   of: its reported rack or facility, its installation plan, the sale
-  record's Location, its pool, then the Device's name or labels; a card says
-  how many it placed that way, servers nothing places get an **Unplaced**
+  record's Location, its pool, then the Device's name or labels; a card's
+  Placed by row, shown only when some of its servers were inferred, counts
+  each way, servers nothing places get an **Unplaced**
   card, and facilities without servers are one line, never a card that reads
-  0. A card's health pill comes from its servers: none without servers,
-  Unknown unless every one is OK. Without a current server summary, stages
-  and holders come from the same records the Server page falls back to
-  (`recordView`), marked "from records"; health stays Unknown, and Needs
-  attention leaves those servers out of the queue with one note under it.
+  0. A card's status comes from its servers: none without servers, Needs
+  action if any server needs action, OK only when every one is OK, Unknown
+  otherwise; the Status control filters on the same test. Without a current
+  server summary, stages and holders come from the same records the Server
+  page falls back to (`recordView`), marked "from records", and health stays
+  Unknown. The 2026-12-14 review removed the Needs attention and Lifecycle
+  panels: the All servers tab's Needs attention view and the cards' rows
+  carry the same facts.
   A server's rack and unit are its reported ones, else its installation
   plan's, as the rack elevation draws it.
 - **History** (slice P5). The Server page's History tab is one timeline of the

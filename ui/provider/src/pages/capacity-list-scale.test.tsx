@@ -189,9 +189,9 @@ describe('Servers list at fleet scale', () => {
 describe('Servers › Overview at fleet scale', () => {
   /** Every number on the overview, as the link it is and the count it shows. */
   function overviewNumbers(): { href: string; count: number }[] {
-    const overview = screen.getByTestId('fleet-plugin-overview');
     const out = new Map<string, number>();
-    for (const link of overview.querySelectorAll('a')) {
+    const links = [screen.getByTestId('fleet-plugin-overview-totals'), screen.getByTestId('fleet-plugin-overview')].flatMap((part) => [...part.querySelectorAll('a')]);
+    for (const link of links) {
       const marked = link.matches('[data-count]') ? link : link.querySelector('[data-count]');
       if (!marked) continue;
       out.set(link.getAttribute('href')!, Number(marked.getAttribute('data-count')));
@@ -208,7 +208,7 @@ describe('Servers › Overview at fleet scale', () => {
     expect(screen.queryAllByTestId('fleet-plugin-future')).toHaveLength(0);
     expect(screen.getAllByTestId('fleet-plugin-not-tracked')).toHaveLength(1);
     const numbers = overviewNumbers();
-    // Totals, reasons and their sites, stages, health, and each facility card's servers, health and running chips.
+    // Totals, and each facility card's servers, stages, sale state, health, models, offerings and running chips.
     expect(numbers.length).toBeGreaterThan(40);
     for (const { href, count } of numbers) {
       await act(() => view.router.navigate(href));
@@ -217,6 +217,50 @@ describe('Servers › Overview at fleet scale', () => {
       await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview')).toBeInTheDocument());
     }
   }, 240_000);
+
+  it('puts the totals first, draws no Needs attention or Lifecycle panel, and lays the site cards out under one control row', async () => {
+    renderAt(BASE);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card')).toHaveLength(5), { timeout: 5000 });
+    const page = screen.getByTestId('fleet-plugin-capacity-list');
+    // The totals line comes before the tab line, which ends with Register server.
+    const totals = screen.getByTestId('fleet-plugin-overview-totals');
+    const head = screen.getByTestId('fleet-plugin-servers-head');
+    expect(totals.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(page.querySelector('[data-testid="fleet-plugin-overview-attention"], [data-testid="fleet-plugin-overview-lifecycle"]')).toBeNull();
+    const controls = screen.getByTestId('fleet-plugin-overview-controls');
+    expect(within(controls).getAllByRole('combobox').map((box) => box.getAttribute('aria-label'))).toEqual(['View', 'Sort', 'Status']);
+    expect(within(controls).getByRole('searchbox', { name: 'Search sites' })).toBeInTheDocument();
+    // A card: header with its status, a power line, rows of facts, footer links.
+    const card = screen.getAllByTestId('fleet-plugin-facility-card')[0];
+    expect([...card.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'))).toEqual(expect.arrayContaining(['Servers', 'Sale', 'Health', 'Models', 'Racks']));
+    expect(within(card).getByText('Status:')).toBeInTheDocument();
+    expect(within(card).getByText('Power:')).toBeInTheDocument();
+    expect(within(card).getByRole('link', { name: 'Elevations' })).toBeInTheDocument();
+  }, 60_000);
+
+  it('sorts, filters by status and searches the site cards from the address', async () => {
+    const view = renderAt(`${BASE}?site=yul`);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-yul3']), { timeout: 5000 });
+    expect(screen.getByRole('searchbox', { name: 'Search sites' })).toHaveValue('yul');
+    // Most servers first; Unplaced stays last.
+    await act(() => view.router.navigate(`${BASE}?sort=servers`));
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').at(-1)!.dataset.facility).toBe('-'), { timeout: 5000 });
+    const sizes = screen.getAllByTestId('fleet-plugin-facility-card').slice(0, -1).map((card) => Number(card.querySelector('[data-row="Servers"] [data-count]')!.getAttribute('data-count')));
+    expect(sizes).toEqual([...sizes].sort((a, b) => b - a));
+    // Each status keeps only the cards whose status pill says it; together they cover every card.
+    const pills: Record<string, RegExp> = { 'needs-action': /need action$/, ok: /^OK$/, unknown: /^Unknown$/ };
+    let seen = 0;
+    for (const [status, pill] of Object.entries(pills)) {
+      await act(() => view.router.navigate(`${BASE}?status=${status}`));
+      await waitFor(() => expect(screen.queryByTestId('fleet-plugin-facility-none') ?? screen.queryByTestId('fleet-plugin-facility-cards')).not.toBeNull(), { timeout: 5000 });
+      const shown = screen.queryAllByTestId('fleet-plugin-facility-health').map((p) => p.textContent ?? '');
+      for (const text of shown) expect(text).toMatch(pill);
+      seen += shown.length;
+    }
+    expect(seen).toBe(5);
+    // The controls' parameters never open All servers.
+    expect(screen.getByTestId('fleet-plugin-overview')).toBeInTheDocument();
+  }, 60_000);
 
   it('lists capacity by site, model and offering in a table, every cell a link to its rows', async () => {
     const view = renderAt(`${BASE}?overview=table&by=model`);
@@ -234,17 +278,11 @@ describe('Servers › Overview at fleet scale', () => {
     fetcher.mockImplementation(async (input, init) => (String(input).includes('/serverstatuses?') ? Response.json({ error: 'not found' }, { status: 404 }) : base(input, init)));
     renderAt(BASE);
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-from-records')).toBeInTheDocument(), { timeout: 5000 });
-    // Stages the records prove (Offered, In use…), never only Unknown.
-    await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-lifecycle').querySelector('[data-stage="in-use"]')).not.toBeNull(), { timeout: 5000 });
-    expect(screen.getByTestId('fleet-plugin-overview-lifecycle').querySelector('[data-stage="offered"]')).not.toBeNull();
+    // Stages the records prove (Offered, In use…) on the cards' Servers rows, never only Unknown.
+    const stageChips = () => [...screen.getByTestId('fleet-plugin-facility-cards').querySelectorAll('[data-row="Servers"] [data-testid="fleet-plugin-count-chip"]')].map((c) => c.getAttribute('data-key'));
+    await waitFor(() => expect(stageChips()).toContain('in-use'), { timeout: 5000 });
+    expect(stageChips()).toContain('offered');
     expect(screen.getAllByTestId('fleet-plugin-overview-from-records')).toHaveLength(1);
-    // A missing summary is our gap, not a staff action: it is a note under the queue, never a queue row.
-    const queue = screen.getByTestId('fleet-plugin-overview-attention');
-    expect(queue.querySelector('[data-reason="SummaryMissing"]')).toBeNull();
-    expect(within(queue).getByTestId('fleet-plugin-overview-no-summary')).toHaveTextContent('2,000 without a current summary');
-    // One message: no lime "Nothing needs attention" pill beside servers whose health is Unknown.
-    expect(within(queue).getByTestId('fleet-plugin-overview-no-summary')).toHaveTextContent(/^Nothing needs action\. 2,000 without a current summary/);
-    expect(within(queue).queryByText('Nothing needs attention.')).toBeNull();
     // Health counted from servers whose health is unknown reads Unknown, never OK.
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-health').map((pill) => pill.textContent)).toEqual(Array(5).fill('Unknown')), { timeout: 5000 });
   }, 60_000);
