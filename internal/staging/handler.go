@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -148,6 +149,11 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if errors.Is(err, allocation.ErrInsufficientCapacity) {
 		// A more specific reason when the project's reservation is on a
 		// server not yet delivered or on sale. It only explains the wait.
+		if reasons := allocation.AdoptionWaits(err); len(reasons) > 0 {
+			// The project's adopted server is not ready to bind. The
+			// Machine waits for it, not for another server.
+			return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("The server adopted for this project in Location %q cannot be bound yet: %s.", claim.Spec.LocationRef.Name, strings.Join(reasons, "; ")), nil)
+		}
 		waiting, waitErr := h.Allocator.AwaitingDelivery(ctx, allocate)
 		if waitErr != nil {
 			return manager.Outcome{RetryError: waitErr}

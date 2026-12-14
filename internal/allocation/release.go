@@ -77,6 +77,23 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		switch {
 		case allocation.Status.Phase != fleetv1.AllocationActive && allocation.Status.Phase != fleetv1.AllocationReleasing:
 			// The allocation never held the Device: nothing ran under it.
+			// An adopted allocation that never held its server is deleted
+			// instead of Released: a Released adopted allocation is the
+			// record that the server was adopted and wiped, and it would
+			// block adopting a server that was never touched.
+			if allocation.Spec.Adopted() {
+				if err := a.releaseQuota(ctx, allocation, machine); err != nil {
+					return false, err
+				}
+				if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
+					return false, err
+				}
+				uid := allocation.UID
+				if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+					return false, err
+				}
+				return true, nil
+			}
 		case allocation.Status.Phase == fleetv1.AllocationReleasing:
 			// Custody returned the Device after every gate closed.
 		default:

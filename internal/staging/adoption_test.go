@@ -1,9 +1,11 @@
 package staging
 
 import (
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -66,5 +68,39 @@ func TestAReservedMachineBindsAnAdoptedServerAndReportsAdopted(t *testing.T) {
 	var wipes ops.DeviceWipeList
 	if err := s.admin.List(s.ctx, &wipes, client.InNamespace(providerNamespace)); err != nil || len(wipes.Items) == 0 || wipes.Items[0].Status.Phase != ops.PhaseSucceeded {
 		t.Fatalf("wipes = %+v, %v; the release wipes the adopted server", wipes.Items, err)
+	}
+}
+
+// TestAMachineWaitsForItsAdoptedServerAndSaysWhy blocks the adopted server
+// for now by holding its custody. The Machine stays pending with the
+// reason in its condition message, and takes no other server.
+func TestAMachineWaitsForItsAdoptedServerAndSaysWhy(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	device := s.server(1)
+	other := s.server(2)
+	s.adopt(device.Name, consumerProject.RouteName)
+	reference := tenancy.Project(consumerProject.RouteName)
+	reserved := s.capacity(other.Name)
+	reserved.Spec.ReservedFor = &reference
+	if err := s.admin.Update(s.ctx, reserved); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.allocator.Custody.Claim(s.ctx, device.Name, device.UID, "squatter"); err != nil {
+		t.Fatal(err)
+	}
+	s.publish(s.public, consumerProject)
+
+	handler := s.handler()
+	claim := dedicatedClaim("waiting")
+	s.createIn(s.public, claim)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	got := s.get(claim)
+	assertCondition(t, got, "Bound", metav1.ConditionFalse, "InsufficientCapacity")
+	if message := apiMeta.FindStatusCondition(got.Status.Conditions, "Bound").Message; !strings.Contains(message, "adopted for this project") || !strings.Contains(message, "custody is not free") || strings.Contains(message, "capacity-") {
+		t.Fatalf("message = %q", message)
+	}
+	if holder := s.custody(other.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("the Machine bound the other server: %+v", holder)
 	}
 }

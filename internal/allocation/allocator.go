@@ -340,6 +340,12 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 		if err != nil {
 			return nil, err
 		}
+		if candidate == nil && len(AdoptionWaits(adoptionSkipped)) > 0 {
+			// The project's adopted server is only temporarily blocked.
+			// The Machine waits for it rather than binding another
+			// reserved server in its place.
+			return nil, fmt.Errorf("%w; skipped: %w", ErrInsufficientCapacity, errors.Join(uncovered, adoptionSkipped))
+		}
 		if candidate == nil {
 			candidate, device, hardware, err = a.candidate(ctx, request, tried)
 			if skipped := errors.Join(uncovered, adoptionSkipped); errors.Is(err, ErrInsufficientCapacity) && skipped != nil {

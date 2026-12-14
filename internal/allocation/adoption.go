@@ -30,6 +30,43 @@ var (
 	ErrAdopted = fmt.Errorf("%w: the allocation adopted a running server", ErrUnsupported)
 )
 
+// adoptionBlock is why adopted capacity cannot bind the Machine now. It is
+// transient when the cause clears without staff acting.
+type adoptionBlock struct {
+	capacity, reason string
+	transient        bool
+}
+
+func (b *adoptionBlock) Error() string {
+	return fmt.Sprintf("%s: capacity %s: %s", ErrAdoptionBlocked, b.capacity, b.reason)
+}
+
+func (b *adoptionBlock) Is(target error) bool { return target == ErrAdoptionBlocked }
+
+// AdoptionWaits returns the reasons, without capacity names, that adopted
+// capacity is only temporarily unable to bind, from an error of Allocate.
+func AdoptionWaits(err error) []string {
+	var reasons []string
+	var walk func(error)
+	walk = func(err error) {
+		switch wrapped := err.(type) {
+		case nil:
+		case *adoptionBlock:
+			if wrapped.transient {
+				reasons = append(reasons, wrapped.reason)
+			}
+		case interface{ Unwrap() []error }:
+			for _, inner := range wrapped.Unwrap() {
+				walk(inner)
+			}
+		case interface{ Unwrap() error }:
+			walk(wrapped.Unwrap())
+		}
+	}
+	walk(err)
+	return reasons
+}
+
 // adoptedCandidate returns the first adopted capacity, by name, that a
 // reserved-only Machine may bind: in its offering's pool and Location and
 // reserved for its consumer. Only a reserved-only Machine of that consumer
@@ -79,12 +116,17 @@ func (a *Allocator) adoptedCandidate(ctx context.Context, request Request, tried
 // never adopted again: it rejoins the pool only through commissioning.
 func (a *Allocator) adoptable(ctx context.Context, request Request, machine *fleetv1.MachineCapacity) (*inventory.Device, fleetv1.Hardware, error) {
 	blocked := func(format string, args ...any) error {
-		return fmt.Errorf("%w: capacity %s: %s", ErrAdoptionBlocked, machine.Name, fmt.Sprintf(format, args...))
+		return &adoptionBlock{capacity: machine.Name, reason: fmt.Sprintf(format, args...)}
+	}
+	// A wait ends without staff acting: the Device is delivered, becomes
+	// Active, or its custody frees.
+	waiting := func(format string, args ...any) error {
+		return &adoptionBlock{capacity: machine.Name, reason: fmt.Sprintf(format, args...), transient: true}
 	}
 	none := fleetv1.Hardware{}
 	switch {
 	case !machine.Spec.HasSlot() || !machine.Spec.HasDevice():
-		return nil, none, blocked("no Device is attached")
+		return nil, none, waiting("no Device is attached")
 	case !machine.DeletionTimestamp.IsZero():
 		return nil, none, blocked("it is being deleted")
 	case !reservedFor(machine, request.Machine.Consumer, true):
@@ -105,31 +147,31 @@ func (a *Allocator) adoptable(ctx context.Context, request Request, machine *fle
 	}
 	device := &inventory.Device{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: machine.Spec.DeviceName()}, device); apierrors.IsNotFound(err) {
-		return nil, none, blocked("its Device does not exist")
+		return nil, none, waiting("its Device does not exist")
 	} else if err != nil {
 		return nil, none, err
 	}
 	switch {
 	case inventory.CapacityBackingError(device) != nil:
-		return nil, none, blocked("its Device has no hardware ID")
+		return nil, none, waiting("its Device has no hardware ID")
 	case !registeredFor(machine, device):
-		return nil, none, blocked("its Device is another incarnation than the one registered")
+		return nil, none, waiting("its Device is another incarnation than the one registered")
 	case inventory.LifecycleOf(device) != inventory.DeviceActive || !device.DeletionTimestamp.IsZero():
-		return nil, none, blocked("its Device is not Active")
+		return nil, none, waiting("its Device is not Active")
 	}
 	state := &ops.DeviceCustody{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device.Name}, state); apierrors.IsNotFound(err) {
-		return nil, none, blocked("its Device has no custody yet")
+		return nil, none, waiting("its Device has no custody yet")
 	} else if err != nil {
 		return nil, none, err
 	}
 	if !Free(state, device) {
-		return nil, none, blocked("custody is not free")
+		return nil, none, waiting("custody is not free")
 	}
 	if occupant, err := custody.Occupant(ctx, a.Provider, device); err != nil {
 		return nil, none, err
 	} else if occupant != "" {
-		return nil, none, blocked("allocation %s still names its Device", occupant)
+		return nil, none, waiting("allocation %s still names its Device", occupant)
 	}
 	if earlier, err := a.adoptedBefore(ctx, device, Name(request.Machine)); err != nil {
 		return nil, none, err

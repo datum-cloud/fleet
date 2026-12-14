@@ -295,7 +295,7 @@ func TestAManagerRestartMidAdoptionConverges(t *testing.T) {
 }
 
 // TestWhileAdoptedStaffOperationsAreRefused binds an adopted server and
-// asks, as staff, to commission, power and disk-wipe it. Custody holds the
+// asks, as staff, to commission, power, disk-wipe, wipe and install it. Custody holds the
 // server for the allocation, so each ends without being admitted and
 // nothing runs.
 func TestWhileAdoptedStaffOperationsAreRefused(t *testing.T) {
@@ -322,6 +322,14 @@ func TestWhileAdoptedStaffOperationsAreRefused(t *testing.T) {
 			Spec: ops.DevicePowerOperationSpec{OperationEnvelope: envelope, Action: ops.PowerForceOff, ExpectedSystemUUID: device.Spec.Identity.SystemUUID}},
 		&ops.DeviceDiskWipe{ObjectMeta: metav1.ObjectMeta{GenerateName: "staff-wipe-", Namespace: namespace, Labels: labels},
 			Spec: ops.DeviceDiskWipeSpec{OperationEnvelope: envelope, ExpectedSystemUUID: device.Spec.Identity.SystemUUID, InstallTarget: "serial-disk-target", Disks: []string{"serial-disk-a"}}},
+		&ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{GenerateName: "staff-install-", Namespace: namespace, Labels: labels},
+			Spec: ops.DeviceInstallationSpec{OperationEnvelope: envelope, Image: ops.ImageInput{Name: imageName, Digest: imageDigest}, BootInterface: "primary", TargetDisks: []string{"disk-0"}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}}},
+		// No row lets staff create the release controller's kind.
+		&ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: custody.WipeName("staff-request", 1), Namespace: namespace, Labels: labels},
+			Spec: ops.DeviceWipeSpec{OperationEnvelope: envelope, Step: 1, BootInterface: "primary", Assurance: ops.AssuranceClear,
+				Policy: ops.CleaningPolicyReference{Name: "example-cleaning", Generation: 1, Digest: imageDigest},
+				Drives: []ops.PlannedDrive{{ManifestDrive: ops.ManifestDrive{Name: "disk-0", SerialNumber: "EXAMPLE-SN-0001", Model: "EXAMPLE-NVME", Firmware: "EX1", Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD, CapacityBytes: 2 << 30, Rule: "nvme-ssd"},
+					Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: &ops.VerifySpec{Mode: ops.VerifyFull}}}}},
 	}
 	for _, operation := range staffOperations {
 		e.create(operation)
@@ -339,8 +347,12 @@ func TestWhileAdoptedStaffOperationsAreRefused(t *testing.T) {
 	})
 	for _, operation := range staffOperations {
 		status := operation.OperationStatus()
-		if status.Admission != nil || status.Phase == ops.PhaseSucceeded || status.Reason != custody.ReasonHolderMismatch {
-			t.Fatalf("%T %s = %+v, want refused for the holder", operation, operation.GetName(), status)
+		want := custody.ReasonHolderMismatch
+		if _, release := operation.(*ops.DeviceWipe); release {
+			want = custody.ReasonCreatorNotPermitted
+		}
+		if status.Admission != nil || status.Phase == ops.PhaseSucceeded || status.Reason != want {
+			t.Fatalf("%T %s = %+v, want refused with %s", operation, operation.GetName(), status, want)
 		}
 	}
 	if state := e.custody(device.Name); state.Spec.Fence != fence || state.Spec.ActiveOperation != nil || state.Spec.Holder.AllocationRef.Name != bound.Name {
@@ -402,3 +414,83 @@ func TestAnAdoptedReleaseAlwaysWipesAndNeedsCommissioning(t *testing.T) {
 // refusingNetwork is a network owner that admits nothing. An adopted
 // allocation is refused before it is asked.
 type refusingNetwork struct{ Networks }
+
+// TestAnAdoptedMachineDeletedBeforeTheClaimDoesNotBlockReadoption deletes a
+// Machine after its adopted allocation was created and before the
+// allocation claimed custody. Nothing touched the server, so the allocation
+// is deleted, not Released, custody stays as it was, and another Machine
+// still adopts the server.
+func TestAnAdoptedMachineDeletedBeforeTheClaimDoesNotBlockReadoption(t *testing.T) {
+	e := startEnv(t)
+	device := e.inUse(1)
+	owner := e.reservedOnly(1)
+	e.adopt(device.Name, owner.Machine.Consumer)
+	pending, err := e.allocator.newAllocation(e.ctx, owner, e.capacity(device.Name), e.device(device.Name), declared(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.create(pending)
+	before := e.custody(device.Name)
+
+	if released, err := e.allocator.ReleaseMachine(e.ctx, owner.Machine); err != nil || !released {
+		t.Fatalf("release = %v, %v", released, err)
+	}
+	if !e.withdrawn(pending) {
+		t.Fatal("the adopted allocation that never held the server was kept")
+	}
+	if after := e.custody(device.Name); after.ResourceVersion != before.ResourceVersion {
+		t.Fatalf("custody changed: %+v", after.Spec)
+	}
+	if prepared := e.projectedPrepared(device.Name); prepared == nil || prepared.Reason == custody.ReasonAdopted {
+		t.Fatalf("Prepared = %+v, want the server never counted as adopted", prepared)
+	}
+
+	next := e.reservedOnly(1)
+	next.Machine.UID, next.Machine.Name = "00000000-0000-4000-8000-000000000996", "next"
+	bound, err := e.allocator.Allocate(e.ctx, next)
+	if err != nil || bound.Spec.DeviceRef.Name != device.Name || !bound.Spec.Adopted() {
+		t.Fatalf("readoption = %+v, %v", bound, err)
+	}
+}
+
+// projectedPrepared is the Prepared condition the projector computes for
+// the Device's capacity now.
+func (e *env) projectedPrepared(device string) *metav1.Condition {
+	e.t.Helper()
+	projection, err := e.projector.Evaluate(e.ctx, e.capacity(device))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return apiMeta.FindStatusCondition(projection.Conditions, custody.ConditionPrepared)
+}
+
+// TestAnAdoptedServerThatIsBlockedForNowIsWaitedFor holds the adopted
+// server's custody for another allocation while the project's ordinary
+// reserved server is free. The reserved-only Machine waits with the reason
+// and does not bind the ordinary server in its place; once custody frees it
+// binds the adopted one.
+func TestAnAdoptedServerThatIsBlockedForNowIsWaitedFor(t *testing.T) {
+	e := startEnv(t)
+	adopted := e.inUse(1)
+	ordinary := e.server(2)
+	owner := e.reservedOnly(1)
+	e.adopt(adopted.Name, owner.Machine.Consumer)
+	e.reserve(ordinary.Name, &owner.Machine.Consumer)
+	if err := e.allocator.Custody.Claim(e.ctx, adopted.Name, adopted.UID, "squatter"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := e.allocator.Allocate(e.ctx, owner)
+	if !errors.Is(err, ErrInsufficientCapacity) || !errors.Is(err, ErrAdoptionBlocked) {
+		t.Fatalf("allocate = %v, want insufficient capacity naming the blocked adoption", err)
+	}
+	if waits := AdoptionWaits(err); len(waits) != 1 || waits[0] != "custody is not free" {
+		t.Fatalf("waits = %q", waits)
+	}
+	if holder := e.custody(ordinary.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("the Machine bound the ordinary server: %+v", holder)
+	}
+	if existing, err := e.allocator.Get(e.ctx, owner.Machine); err != nil || existing != nil {
+		t.Fatalf("allocation = %+v, %v", existing, err)
+	}
+}
