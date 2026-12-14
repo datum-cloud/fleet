@@ -66,7 +66,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@36567a213797182a540de7b4ef5b331a5fb88b7b
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
       cache-export: false
       image-name: fleet
@@ -137,7 +137,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@36567a213797182a540de7b4ef5b331a5fb88b7b
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
       cache-export: false
       image-name: fleet-boot-https
@@ -245,7 +245,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@36567a213797182a540de7b4ef5b331a5fb88b7b
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
       cache-export: false
       image-name: fleet-site-runtime
@@ -265,7 +265,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@36567a213797182a540de7b4ef5b331a5fb88b7b
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
       cache-export: false
       image-name: fleet-consumer-ui-plugin
@@ -280,7 +280,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@36567a213797182a540de7b4ef5b331a5fb88b7b
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
       cache-export: false
       image-name: fleet-hardware-telemetry
@@ -294,7 +294,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@36567a213797182a540de7b4ef5b331a5fb88b7b
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
       cache-export: false
       image-name: fleet-provider-ui-plugin
