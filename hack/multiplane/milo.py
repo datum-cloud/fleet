@@ -203,10 +203,10 @@ for role in roles:
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations','devicewipes','devicepoweroperations','devicecommissionings','devicediskwipes','devicemanagementsessions'],'verbs':['get','list','watch','delete']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations/status','devicewipes/status','devicepoweroperations/status','devicecommissionings/status','devicediskwipes/status','devicemanagementsessions/status'],'verbs':['get','update']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']},
-                  {'apiGroups':['metal.datumapis.com'],'resources':['machineallocations'],'verbs':['get','list','watch']}]+([{'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get']}] if with_ipam else []),
+                  {'apiGroups':['metal.datumapis.com'],'resources':['machineallocations','machinecapacities'],'verbs':['get','list','watch']}]+([{'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get']}] if with_ipam else []),
    'release':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicewipes'],'verbs':['get','create']}]+([claims,allocations,{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies'],'verbs':['get']}] if with_ipam else []),
    # The capacity projector is the only writer of capacity status.
-   'projector':[{'apiGroups':['fleet.datumapis.com'],'resources':['cleaningpolicies','deviceclaims'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities'],'verbs':['get','list','watch']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities/status'],'verbs':['get','update']},
+   'projector':[{'apiGroups':['fleet.datumapis.com'],'resources':['cleaningpolicies','deviceclaims'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities'],'verbs':['get','list','watch']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities/status'],'verbs':['get','update']},{'apiGroups':['metal.datumapis.com'],'resources':['machineallocations'],'verbs':['get','list','watch']},
                 {'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies','devicecommissionings','devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']}],
    # Three people commission a server: one writes the plan, another approves
    # it, and an operator commissions the Device.

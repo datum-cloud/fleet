@@ -203,7 +203,13 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 		return in, err
 	}
 	if in.AdoptedAt, err = adoptedAt(ctx, p.Reader, device); err != nil {
-		return in, err
+		// Only adopted servers need the allocations. A projector whose
+		// role does not read them yet, such as while a role rolls out
+		// behind the manager, still projects every other capacity.
+		if capacity.Spec.Adoption != nil || !apierrors.IsForbidden(err) {
+			return in, err
+		}
+		in.AdoptedAt = nil
 	}
 	return in, nil
 }
@@ -211,7 +217,16 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 // adoptedAt returns when the latest allocation that adopted this Device
 // incarnation was created, in any phase, or nil when none did. A released
 // allocation keeps its record, so the server stays un-Prepared after its
-// release until a commissioning passes.
+// release until a commissioning passes. That record is the evidence: it must
+// not be deleted while the server is not commissioned again.
+//
+// The time is the API server's clock at creation, and the commissioning's
+// FinishedAt is the coordinator's clock, so the comparison assumes the two
+// agree to within the one-second precision both carry. A commissioning
+// cannot run while the server is adopted, since custody admits no staff
+// operation then, so skew can only matter for a run that was in flight when
+// the adoption began. A custody fence would order them without clocks, but
+// binding takes custody without raising the fence, so there is none to compare.
 func adoptedAt(ctx context.Context, reader client.Reader, device *inventory.Device) (*time.Time, error) {
 	var allocations metal.MachineAllocationList
 	if err := reader.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {

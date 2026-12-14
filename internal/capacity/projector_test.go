@@ -3,6 +3,7 @@ package capacity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -10,9 +11,11 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -290,5 +293,41 @@ func TestAFailedCommissioningTakesTheServerOutOfThePool(t *testing.T) {
 	}
 	if found := latest(passed, late, refused, again); found.Failed != "" || found.Evidence.Result != ops.CommissioningPassed || !found.FinishedAt.Equal(start.Add(3*time.Hour)) {
 		t.Fatalf("a newer passed run did not replace the failure: %+v", found)
+	}
+}
+
+// forbidAllocations answers every MachineAllocation list as forbidden, as a
+// projector role that does not grant it yet does.
+type forbidAllocations struct{ client.Client }
+
+func (c forbidAllocations) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*metal.MachineAllocationList); ok {
+		return apierrors.NewForbidden(schema.GroupResource{Group: metal.GroupVersion.Group, Resource: "machineallocations"}, "", errors.New("example: not granted"))
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+// TestALaggingRoleBreaksOnlyAdoptedCapacity projects capacity through a
+// reader that may not list MachineAllocations. Ordinary capacity still
+// projects; capacity that carries an adoption reports the error rather than
+// guessing that no allocation adopted its server.
+func TestALaggingRoleBreaksOnlyAdoptedCapacity(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-one"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Model: "example", Serial: "SERIAL-1", SystemUUID: "00000000-0000-4000-8000-000000000001"}}}
+	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}}}
+	projector := &Projector{Reader: forbidAllocations{fake.NewClientBuilder().WithScheme(scheme).WithObjects(device).Build()}}
+
+	if _, err := projector.Evaluate(context.Background(), capacity); err != nil {
+		t.Fatalf("ordinary capacity: %v", err)
+	}
+	adopted := capacity.DeepCopyObject().(*metal.MachineCapacity)
+	adopted.Spec.Adoption = &metal.MachineAdoption{Hardware: metal.Hardware{CPU: metal.HardwareCPU{Architecture: "amd64", Cores: 2}, Memory: metal.HardwareMemory{Capacity: "2Gi"}}}
+	if _, err := projector.Evaluate(context.Background(), adopted); !apierrors.IsForbidden(err) {
+		t.Fatalf("adopted capacity: %v, want the forbidden error", err)
 	}
 }

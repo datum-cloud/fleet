@@ -179,6 +179,11 @@ rules:
   - apiGroups: [metal.datumapis.com]
     resources: [machineallocations]
     verbs: [get, list, watch]
+  # A staff operation on a Device whose capacity adopts a running server is
+  # refused, so admission reads the capacity.
+  - apiGroups: [metal.datumapis.com]
+    resources: [machinecapacities]
+    verbs: [get, list, watch]
   # The only reader of the sealed store: it checks, delivers and deletes.
   - apiGroups: [fleet.datumapis.com]
     resources: [sealedpayloads]
@@ -286,7 +291,7 @@ rules:
   # later commissioning passes.
   - apiGroups: [metal.datumapis.com]
     resources: [machineallocations]
-    verbs: [get, list]
+    verbs: [get, list, watch]
   - apiGroups: [metal.datumapis.com]
     resources: [machinecapacities/status]
     verbs: [get, update]
