@@ -84,6 +84,9 @@ spec:
             - name: FLEET_BMC_PROXY
               valueFrom:
                 configMapKeyRef: {name: fleet-site-bmc-proxy, key: url, optional: true}
+            - name: FLEET_BMC_CONTROLLER_RESET
+              valueFrom:
+                configMapKeyRef: {name: fleet-site-bmc-controller-reset, key: mode, optional: true}
           # The HTTPS install's settings. Absent, the site registers no
           # installation worker. Every key becomes a variable, so this
           # ConfigMap holds nothing else.

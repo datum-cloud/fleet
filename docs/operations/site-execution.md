@@ -396,6 +396,53 @@ that is cancelled or runs out of time while the proxy is still answering the
 The proxy and whatever network path it uses belong to the environment. This repository ships none. No proxy has run against a real
 BMC network.
 
+### A management controller that stops answering
+
+Some BMCs stop answering for the System after a host boot while the rest of
+the Redfish service keeps working: the System answers HTTP 5xx for hours, and
+the service root and the `Managers` collection still answer. A reset of the
+BMC's manager recovers it within minutes and leaves the host running.
+
+**Detection.** When the site cannot read the System because it answers 5xx,
+it reads the service root and the one Manager. If they answer, the operation
+fails with reason `BMCSystemUnanswered` and says so, instead of
+`BMCUnavailable`. When a running operation fails and the System then answers
+5xx while the Manager answers, the result's message says the same, beside the
+operation's own reason.
+
+**Recovery.** It is off by default. A site sets `FLEET_BMC_CONTROLLER_RESET`
+to `Enabled`, from key `mode` of the optional ConfigMap
+`fleet-site-bmc-controller-reset`; any value other than `Enabled` or
+`Disabled` stops the site at start. With it enabled, the site resets the
+manager before an operation starts, then runs the operation once the System
+answers. An operator recovers a controller by submitting the operation again.
+The site sends one `Manager.Reset`, `GracefulRestart` if the Manager
+advertises it and `ForceRestart` otherwise, only when all of these hold:
+
+- no site process began the operation: a resumed, recovered or stopping
+  operation never resets the BMC;
+- the service has exactly one Manager, of type `BMC`, serving the enrolled
+  System alone, and it advertises one of the two reset types;
+- the Manager's virtual media shows nothing inserted, and the update service
+  and task service, where the service root lists them, show nothing running.
+  One that cannot be read counts as busy;
+- the operation's deadline leaves twice the recovery wait;
+- the site has reset this Device's BMC fewer than 2 times in the last 24
+  hours, and not in the last hour.
+
+The site then waits up to 5 minutes for the System to answer. A recovered
+operation succeeds or fails on its own, and its result's message says the
+site reset the BMC, with which reset type and how long the System took to
+answer. A BMC that refuses the reset, or whose System still does not answer,
+fails the operation with `BMCSystemUnanswered` and a message that names what
+a person must do. Once the limit is reached, the message says the site gives
+up and the BMC needs a reset out of band. The site logs every reset it sends.
+
+The count of resets lives in the site process's memory, so a restarted site
+may reset a BMC again sooner. Fleet does not reset a BMC whose service root
+or Manager does not answer, nor one that answers 401: those faults need a
+person or IPMI.
+
 ### Commissioning at a hardware cell
 
 A hardware cell runs a `DeviceCommissioning` whose plan names the
