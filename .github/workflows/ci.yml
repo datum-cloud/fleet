@@ -216,6 +216,7 @@ jobs:
     - run: ./hack/boot-https/test-carry-generations.sh
     - run: ./hack/boot-https/test-published-digests.sh
     - run: ./hack/boot-https/test-publish-inputs.sh
+    - run: ./hack/boot-https/test-collect-licenses.sh
     - run: shellcheck -S warning hack/validate-workflows.sh hack/test-validate-workflows.sh
     - run: ./hack/test-validate-workflows.sh
     - run: ./hack/boot-https/check-root-fingerprints

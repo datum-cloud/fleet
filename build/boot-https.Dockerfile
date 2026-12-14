@@ -61,6 +61,14 @@ RUN sed "s/@BOOT_ADDRESS@/${BOOT_ADDRESS}/g" /work/diag.ipxe.in > /work/diag.ipx
  && cp /work/diag.ipxe /out/diag.ipxe \
  && cp /toolchain /out/TOOLCHAIN \
  && cd /out && sha256sum ipxe.efi root.pem diag.ipxe TOOLCHAIN > SHA256SUMS
+RUN mkdir -p /licenses/ipxe \
+ && git -C /ipxe rev-parse HEAD > /licenses/ipxe/COMMIT \
+ && nm bin-x86_64-efi/snponly.efi.tmp | awk '$3 ~ /^__licence__/ { sub(/^__licence__/, "", $3); sub(/__.*/, "", $3); print $3 }' | sort -u > /licenses/ipxe/LICENCES \
+ && test -s /licenses/ipxe/LICENCES \
+ && cp /ipxe/COPYING /ipxe/COPYING.GPLv2 /ipxe/COPYING.UBDL /licenses/ipxe/ \
+ && git -C /ipxe archive --format=tar --prefix="ipxe-${IPXE_COMMIT}/" -o /tmp/ipxe.tar HEAD \
+ && gzip -9n < /tmp/ipxe.tar > "/licenses/ipxe/ipxe-${IPXE_COMMIT}.tar.gz" \
+ && rm /tmp/ipxe.tar
 
 FROM scratch AS loader
 COPY --from=loader-build /out/ /
@@ -95,8 +103,11 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
  && rm -f /vmlinuz /vmlinuz.old /initrd.img /initrd.img.old \
  && cp "/boot/vmlinuz-$kernel" /vmlinuz \
  && dpkg-query -W -f '${Package}=${Version}\n' > /usr/share/fleet-install-packages \
+ && mv /usr/share/doc /debian-licenses \
+ && dpkg-query -W -f '${Package}\t${Version}\t${source:Package}\t${source:Version}\t${Built-Using}\n' > /debian-licenses/PACKAGES \
+ && echo "$INSTALLER_DEBIAN_SNAPSHOT" > /debian-licenses/SNAPSHOT \
  && rm -rf /boot/* /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/cache/ldconfig/aux-cache /var/lib/dpkg/*-old \
-    /var/lib/initramfs-tools /var/log/* /usr/share/doc /usr/share/man /usr/share/info /usr/share/locale /usr/share/lintian
+    /var/lib/initramfs-tools /var/log/* /usr/share/man /usr/share/info /usr/share/locale /usr/share/lintian
 COPY --chmod=755 build/installer/init /init
 COPY --chmod=755 build/installer/udhcpc /usr/share/fleet-install/udhcpc
 COPY --chmod=755 --from=installer-go /out/fleet-install /usr/local/sbin/fleet-install
@@ -113,7 +124,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=installer-root / /rootfs/
 RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
- && cd /rootfs && rm -rf dev/* proc/* sys/* run/* tmp/* etc/hostname etc/hosts etc/resolv.conf \
+ && cd /rootfs && rm -rf dev/* proc/* sys/* run/* tmp/* etc/hostname etc/hosts etc/resolv.conf debian-licenses \
  && : > etc/resolv.conf \
  && test -x init && test -x usr/local/sbin/fleet-install && test -s etc/fleet-install/boot-root.pem \
  && find . -exec touch -h -d "@${INSTALLER_EPOCH}" {} + \
@@ -160,7 +171,7 @@ RUN rm -rf /rootfs /out
 COPY --from=burnin-root / /rootfs/
 COPY --chmod=755 hack/burnin/check-no-storage /usr/local/bin/check-no-storage
 RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
- && cd /rootfs && rm -rf dev/* proc/* sys/* run/* tmp/* etc/hostname etc/hosts etc/resolv.conf \
+ && cd /rootfs && rm -rf dev/* proc/* sys/* run/* tmp/* etc/hostname etc/hosts etc/resolv.conf debian-licenses \
  && : > etc/resolv.conf \
  && test -x init && test -x usr/local/sbin/fleet-burnin && test -s etc/fleet-burnin/boot-root.pem \
  && find . -exec touch -h -d "@${INSTALLER_EPOCH}" {} + \
@@ -171,6 +182,20 @@ RUN mkdir -p /out && mv /rootfs/vmlinuz /out/vmlinuz \
 
 FROM scratch AS burnin
 COPY --from=burnin-build /out/ /
+
+FROM --platform=linux/amd64 docker.io/library/debian:bookworm-20251117-slim@sha256:b4aa902587c2e61ce789849cb54c332b0400fe27b1ee33af4669e1f7e7c3e22f AS licenses
+COPY --chmod=755 hack/boot-https/collect-licenses /usr/local/bin/collect-licenses
+COPY --from=loader-build /licenses/ipxe/ /in/ipxe/
+COPY --from=loader-build /out/diag.ipxe /out/root.pem /out/TOOLCHAIN /in/ipxe/build/
+COPY build/boot-https/general.h build/boot-https/crypto.h build/boot-https.Dockerfile /in/ipxe/build/
+COPY --from=installer-root /debian-licenses/SNAPSHOT /debian-licenses/PACKAGES /in/debian/
+COPY --from=installer-root /debian-licenses/ /in/debian/doc/
+COPY --from=installer-root /usr/share/common-licenses/ /in/debian/common-licenses/
+COPY --from=installer-root /usr/share/fleet-install-packages /in/debian/installer-packages
+COPY --from=burnin-root /usr/share/fleet-burnin-packages /in/debian/burnin-packages
+COPY build/boot-https/license-reference-exceptions /in/reference-exceptions
+COPY NOTICE /in/NOTICE
+RUN collect-licenses /in /out
 
 # /boot as the image ships it: this build's own generation where it always
 # was, and the earlier generations under /boot/previous in directories named
@@ -203,4 +228,5 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpat
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=server-build /out/fleet-boot-https /usr/local/bin/fleet-boot-https
 COPY --from=generations /boot/ /boot/
+COPY --from=licenses /out/ /usr/share/doc/fleet-boot-https/
 ENTRYPOINT ["/usr/local/bin/fleet-boot-https"]
