@@ -125,11 +125,18 @@ func checkDiskWipe(ctx context.Context, admission *Admission) *Refusal {
 		refusal.Retry = true
 		return refusal
 	}
-	if newest := installs.newest; newest != nil && diskMemberFailure(newest.installation) {
+	switch newest, last := installs.newest, installs.succeeded; {
+	case newest == nil:
+	case newest.target == "":
+		return refuse(ReasonDiskWipeTargetMismatch, "the Device's newest install, %s, names its disk another way than one drive serial, so the disk holding the installed OS is unknown", newest.installation.Name)
+	case diskMemberFailure(newest.installation):
 		if newest.target != spec.InstallTarget {
 			return refuse(ReasonDiskWipeTargetMismatch, "install target %s is not %s, the target of the Device's newest install, which failed %s", spec.InstallTarget, newest.target, diskMemberCode)
 		}
-	} else if last := installs.succeeded; last != nil && last.target != spec.InstallTarget && listsDrive(system.Storage, last.target) {
+	case last == nil:
+	case last.target == "":
+		return refuse(ReasonDiskWipeTargetMismatch, "the Device's last succeeded install, %s, names its disk another way than one drive serial, so the disk holding the installed OS is unknown", last.installation.Name)
+	case last.target != spec.InstallTarget && listsDrive(system.Storage, last.target):
 		return refuse(ReasonDiskWipeTargetMismatch, "install target %s is not %s, the target of the Device's last install, which the hardware record still lists", spec.InstallTarget, last.target)
 	}
 	for _, serial := range spec.Disks {
@@ -184,22 +191,34 @@ func deviceInstalls(ctx context.Context, reader client.Reader, device *inventory
 	}
 	for index := range installations.Items {
 		installation := &installations.Items[index]
-		if installation.Spec.DeviceRef.Name != device.Name || installation.Labels[ops.LabelDeviceUID] != string(device.UID) {
+		if installation.Spec.DeviceRef.Name != device.Name || installation.Labels[ops.LabelDeviceUID] != string(device.UID) || !ran(installation) {
 			continue
 		}
-		target, err := ServiceInstallSerial(installation.Spec)
-		if err != nil {
-			continue
-		}
+		target, _ := ServiceInstallSerial(installation.Spec)
 		this := &targetedInstall{installation: installation, target: target}
-		if out.newest == nil || finishedAt(installation).After(finishedAt(out.newest.installation)) {
+		if out.newest == nil || newer(installation, out.newest.installation) {
 			out.newest = this
 		}
-		if installation.Status.Phase == ops.PhaseSucceeded && (out.succeeded == nil || finishedAt(installation).After(finishedAt(out.succeeded.installation))) {
+		if installation.Status.Phase == ops.PhaseSucceeded && (out.succeeded == nil || newer(installation, out.succeeded.installation)) {
 			out.succeeded = this
 		}
 	}
 	return out, nil
+}
+
+func ran(installation *ops.DeviceInstallation) bool {
+	phase := installation.Status.Phase
+	return installation.Status.AdmittedAt != nil && (phase == ops.PhaseSucceeded || phase == ops.PhaseFailed)
+}
+
+func newer(a, b *ops.DeviceInstallation) bool {
+	if at, bt := finishedAt(a), finishedAt(b); !at.Equal(bt) {
+		return at.After(bt)
+	}
+	if ac, bc := a.CreationTimestamp.Time, b.CreationTimestamp.Time; !ac.Equal(bc) {
+		return ac.After(bc)
+	}
+	return a.Name > b.Name
 }
 
 func finishedAt(installation *ops.DeviceInstallation) time.Time {

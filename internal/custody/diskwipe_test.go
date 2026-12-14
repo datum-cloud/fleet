@@ -186,7 +186,7 @@ func TestDiskWipeChecks(t *testing.T) {
 		at := metav1.NewTime(finished)
 		installation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
 			Spec:   ops.DeviceInstallationSpec{OperationEnvelope: envelope(device, staffUser, service("install")), TargetDisks: []string{"serial:" + serial}},
-			Status: ops.OperationStatus{Phase: phase, FinishedAt: &at}}
+			Status: ops.OperationStatus{Phase: phase, AdmittedAt: &at, FinishedAt: &at}}
 		return installation
 	}
 	memberFailure := func(name, serial string, finished time.Time) *ops.DeviceInstallation {
@@ -215,6 +215,57 @@ func TestDiskWipeChecks(t *testing.T) {
 	if refusal := check(t, base, device, installed("old", wipeDiskB, ops.PhaseSucceeded, now.Add(-2*time.Hour)), memberFailure("moved", wipeTarget, now.Add(-time.Hour))); refusal != nil {
 		t.Fatalf("a wipe for the failed install that moved to another disk: %+v", refusal)
 	}
+	byPath := func(name string, phase ops.Phase, finished time.Time) *ops.DeviceInstallation {
+		installation := installed(name, wipeTarget, phase, finished)
+		installation.Spec.TargetDisks = []string{"/dev/nvme0n1"}
+		return installation
+	}
+	multiDisk := func(name string, finished time.Time) *ops.DeviceInstallation {
+		installation := installed(name, wipeTarget, ops.PhaseSucceeded, finished)
+		installation.Spec.TargetDisks = []string{"serial:" + wipeTarget, "serial:" + wipeDiskB}
+		return installation
+	}
+	customer := func(name string, finished time.Time) *ops.DeviceInstallation {
+		installation := installed(name, wipeTarget, ops.PhaseSucceeded, finished)
+		installation.Spec.Authority = ops.Authority{AllocationRef: &ops.LocalReference{Name: "allocation-1"}}
+		installation.Spec.TargetDisks = []string{"Storage/1/Drives/0"}
+		return installation
+	}
+	notRun := func(name string, phase ops.Phase, admitted bool, finished time.Time) *ops.DeviceInstallation {
+		installation := byPath(name, phase, finished)
+		if !admitted {
+			installation.Status.AdmittedAt = nil
+			installation.Status.Reason = ReasonTargetDisks
+		}
+		return installation
+	}
+	if refusal := check(t, base, device, memberFailure("failed", wipeTarget, now.Add(-2*time.Hour)), notRun("pending", ops.PhasePending, false, now.Add(-time.Hour)),
+		notRun("cancelled", ops.PhaseCancelled, true, now.Add(-time.Hour)), notRun("refused", ops.PhaseFailed, false, now)); refusal != nil {
+		t.Fatalf("an install that never ran displaced the target-disk-member binding: %+v", refusal)
+	}
+	tied := func(name, serial string, created time.Time) *ops.DeviceInstallation {
+		installation := installed(name, serial, ops.PhaseSucceeded, now.Add(-time.Hour))
+		installation.CreationTimestamp = metav1.NewTime(created)
+		return installation
+	}
+	if refusal := check(t, base, device, tied("a", wipeDiskB, now.Add(-3*time.Hour)), tied("b", wipeTarget, now.Add(-2*time.Hour))); refusal != nil {
+		t.Fatalf("a finish-time tie is not broken by the later creation: %+v", refusal)
+	}
+	if refusal := check(t, base, device, tied("a", wipeDiskB, now.Add(-2*time.Hour)), tied("b", wipeTarget, now.Add(-2*time.Hour))); refusal != nil {
+		t.Fatalf("a finish and creation tie is not broken by the name: %+v", refusal)
+	}
+	unknown := func(t *testing.T, objects ...client.Object) {
+		t.Helper()
+		refusal := check(t, base, device, objects...)
+		if refusal == nil || refusal.Reason != ReasonDiskWipeTargetMismatch || !strings.Contains(refusal.Message, "the disk holding the installed OS is unknown") {
+			t.Fatalf("refusal = %+v, want the installed OS's disk unknown", refusal)
+		}
+	}
+	unknown(t, installed("old", wipeTarget, ops.PhaseSucceeded, now.Add(-2*time.Hour)), byPath("new", ops.PhaseSucceeded, now.Add(-time.Hour)))
+	unknown(t, installed("old", wipeTarget, ops.PhaseSucceeded, now.Add(-2*time.Hour)), multiDisk("new", now.Add(-time.Hour)))
+	unknown(t, installed("old", wipeTarget, ops.PhaseSucceeded, now.Add(-2*time.Hour)), customer("new", now.Add(-time.Hour)))
+	unknown(t, memberFailure("failed", wipeTarget, now.Add(-2*time.Hour)), byPath("new", ops.PhaseFailed, now.Add(-time.Hour)))
+	unknown(t, byPath("old", ops.PhaseSucceeded, now.Add(-2*time.Hour)), installed("failed", wipeTarget, ops.PhaseFailed, now.Add(-time.Hour)))
 	unrecorded := copyOf(device)
 	unrecorded.Status.Discovery.Inventory.Systems[0].Storage = nil
 	if refusal := check(t, base, unrecorded); refusal == nil || !strings.Contains(refusal.Message, "the BMC must report the server's drives before a disk wipe") {
@@ -233,6 +284,7 @@ func TestDiskWipeChecks(t *testing.T) {
 		"an install target behind a RAID volume":                {spec: func(s *ops.DeviceDiskWipeSpec) { s.InstallTarget = "S5XXNA0R666666" }, reason: ReasonDiskWipeTargetMismatch},
 		"an install target two drives report":                   {spec: func(s *ops.DeviceDiskWipeSpec) { s.InstallTarget = "S5XXNA0R555555" }, reason: ReasonDiskWipeTargetMismatch},
 		"an install target the last install did not write":      {objects: []client.Object{installed("new", wipeDiskB, ops.PhaseSucceeded, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
+		"a serial install newer than one by path":               {objects: []client.Object{byPath("path", ops.PhaseSucceeded, now.Add(-2*time.Hour)), installed("new", wipeDiskB, ops.PhaseSucceeded, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
 		"the newest install wins":                               {objects: []client.Object{installed("old", wipeTarget, ops.PhaseSucceeded, now.Add(-2*time.Hour)), installed("new", wipeDiskB, ops.PhaseSucceeded, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
 		"a failed install that named another target":            {objects: []client.Object{installed("old", wipeTarget, ops.PhaseSucceeded, now.Add(-2*time.Hour)), memberFailure("failed", wipeDiskB, now.Add(-time.Hour))}, spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA} }, reason: ReasonDiskWipeTargetMismatch},
 		"a disk the hardware record does not list":              {spec: func(s *ops.DeviceDiskWipeSpec) { s.Disks = []string{wipeDiskA, wipeUnlisted} }, reason: ReasonDiskWipeDiskUnknown},
@@ -333,5 +385,27 @@ func TestDiskWipeEvidence(t *testing.T) {
 				t.Fatal("the evidence proves the wipe")
 			}
 		})
+	}
+}
+
+func TestTheWipeAndTheInstallCheckATargetAgainstTheSameDrives(t *testing.T) {
+	const chassisOnly = "S5XXNA0R444444"
+	mixed := &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{
+		{ID: "Storage/1/Drives/0", SerialNumber: wipeTarget},
+		{ID: "Storage/1/Drives/1", SerialNumber: "S5XXNA0R666666", InVolume: true},
+		{ID: "Storage/1/Drives/2", SerialNumber: "S5XXNA0R555555"},
+		{ID: "Storage/1/Drives/3", SerialNumber: "S5XXNA0R555555"},
+	}}
+	device := &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(1)}},
+		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(1), Storage: mixed}}}}}}
+	for _, serial := range []string{wipeTarget, chassisOnly, "S5XXNA0R666666", "S5XXNA0R555555"} {
+		installs := checkTargetSerial(device, serial) == nil
+		wipes := recordedDrive(mixed, serial) == ""
+		if installs != wipes {
+			t.Errorf("drive %s: the install admits it %t, the wipe %t", serial, installs, wipes)
+		}
+		if serial == chassisOnly && (installs || wipes) {
+			t.Errorf("drive %s, which a BMC lists only under its Chassis while its Storage lists others, is admitted", serial)
+		}
 	}
 }
