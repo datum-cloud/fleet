@@ -23,6 +23,8 @@ import (
 // SessionGateway is where a connector meets an admitted session's gateway,
 // as the site reports it.
 type SessionGateway struct {
+	// Fence is the operation fence the site served this gateway at.
+	Fence      int64
 	Connection fleetv1.SessionConnection
 }
 
@@ -30,6 +32,11 @@ type SessionGateway struct {
 // DeviceManagementSession it is serving. It returns false until the site
 // has reported them. The site's gateway worker publishes them; this reader
 // is how the Fleet provider for Metal finds them.
+//
+// A report belongs to the operation's current fence and the route that
+// fence listens on. A reader must never return the gateway or route of an
+// earlier fence of the same operation, such as one a stopped worker left;
+// the handler refuses a report whose Fence is not the operation's.
 type SessionGateways interface {
 	Gateway(ctx context.Context, operation *ops.DeviceManagementSession) (SessionGateway, bool, error)
 }
@@ -161,7 +168,17 @@ func (h SessionHandler) ReconcileEvent(ctx context.Context, request manager.Proj
 // session.
 func (h SessionHandler) open(ctx context.Context, session *fleetv1.MachineManagementSession) (*ops.DeviceManagementSession, string, error) {
 	machine := &fleetv1.Machine{}
-	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: session.Spec.MachineRef.Name}, machine); apierrors.IsNotFound(err) {
+	key := client.ObjectKey{Namespace: session.Namespace, Name: session.Spec.MachineRef.Name}
+	if err := h.Public.Get(ctx, key, machine); apierrors.IsNotFound(err) {
+		// Public reads through a cache, which may not hold a Machine
+		// created just before the session. Only the live read is final.
+		if h.Live != nil {
+			if err := h.Live.Get(ctx, key, &fleetv1.Machine{}); err == nil {
+				return nil, "", manager.InProgressError{Reason: "the Machine cache is behind the API server"}
+			} else if !apierrors.IsNotFound(err) {
+				return nil, "", err
+			}
+		}
 		return nil, SessionReasonMachineNotFound, nil
 	} else if err != nil {
 		return nil, "", err
@@ -171,7 +188,11 @@ func (h SessionHandler) open(ctx context.Context, session *fleetv1.MachineManage
 	}
 	owner := h.machine(machine)
 	held, err := h.Allocator.Get(ctx, owner)
-	if errors.Is(err, allocation.ErrConflict) || (err == nil && held == nil) {
+	if errors.Is(err, allocation.ErrConflict) {
+		// The Machine and its allocation disagree on identity. A cache
+		// that lags either one looks the same, so retry rather than end.
+		return nil, "", manager.InProgressError{Reason: err.Error()}
+	} else if err == nil && held == nil {
 		return nil, SessionReasonMachineNotAllocated, nil
 	} else if err != nil {
 		return nil, "", err
@@ -180,7 +201,9 @@ func (h SessionHandler) open(ctx context.Context, session *fleetv1.MachineManage
 	switch {
 	case err == nil:
 		return operation, "", nil
-	case errors.Is(err, allocation.ErrReleased), errors.Is(err, allocation.ErrConflict):
+	case errors.Is(err, allocation.ErrConflict):
+		return nil, "", manager.InProgressError{Reason: err.Error()}
+	case errors.Is(err, allocation.ErrReleased):
 		return nil, SessionReasonMachineNotAllocated, nil
 	case errors.Is(err, allocation.ErrAllocationOnly):
 		return nil, SessionReasonUnsupported, nil
@@ -215,7 +238,7 @@ func (h SessionHandler) report(ctx context.Context, session *fleetv1.MachineMana
 		if err != nil {
 			return status, err
 		}
-		if ok {
+		if ok && gateway.Fence != 0 && gateway.Fence == state.Fence {
 			connection := gateway.Connection
 			connection.RelayURLs = slices.Clone(connection.RelayURLs)
 			status.Phase, status.Connection, reason = fleetv1.SessionReady, &connection, SessionReasonConnectable

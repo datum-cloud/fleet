@@ -3,6 +3,7 @@ package staging
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,11 +15,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -64,7 +67,7 @@ func (reportedGateways) Gateway(_ context.Context, operation *ops.DeviceManageme
 	if operation.Status.AdmittedAt == nil {
 		return SessionGateway{}, false, nil
 	}
-	return SessionGateway{Connection: exampleConnection}, true, nil
+	return SessionGateway{Fence: operation.Status.Fence, Connection: exampleConnection}, true, nil
 }
 
 // sessions is one consumer project that opens management sessions. Its
@@ -561,5 +564,102 @@ func TestSessionAdmissionRefusals(t *testing.T) {
 	held, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, full))
 	if err != nil || operation == nil || operation.Name != custody.SessionName(held.Name, 2) || operation.Spec.Sequence != 2 {
 		t.Fatalf("next operation = %+v, %v", operation, err)
+	}
+}
+
+// staleGateways reports a gateway served at an earlier fence.
+type staleGateways struct{}
+
+func (staleGateways) Gateway(_ context.Context, operation *ops.DeviceManagementSession) (SessionGateway, bool, error) {
+	return SessionGateway{Fence: operation.Status.Fence - 1, Connection: exampleConnection}, true, nil
+}
+
+func TestAGatewayOfAnotherFenceDoesNotMakeASessionReady(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	x := s.sessioner(everyProfile)
+	machine := x.bound("web-1")
+	session := x.open(machine.Name, ops.ProfileObserve, time.Hour)
+	x.handler.Gateways = staleGateways{}
+	s.until("the operation is admitted", func() bool {
+		x.reconcile(session)
+		operation := x.operation(session)
+		return operation != nil && operation.Status.AdmittedAt != nil
+	})
+	x.reconcile(session)
+	got := x.current(session)
+	if got.Status.Phase != fleetv1.SessionPending || got.Status.Connection != nil || readyReason(t, got) != SessionReasonAwaitingGateway {
+		t.Fatalf("a stale gateway report changed the session: %+v", got.Status)
+	}
+	x.handler.Gateways = reportedGateways{}
+	if ready := x.until(session, fleetv1.SessionReady); ready.Status.Connection == nil {
+		t.Fatalf("the current gateway did not make the session ready: %+v", ready.Status)
+	}
+}
+
+func TestASessionWaitsOutAnIdentityMismatchBeforeRefusing(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	x := s.sessioner(everyProfile)
+	machine := x.bound("web-1")
+	allocationName := allocation.Name(machineIdentity(consumerProject, machine))
+	setUID := func(value string) {
+		t.Helper()
+		held := &fleetv1.MachineAllocation{}
+		if err := s.admin.Get(s.ctx, client.ObjectKey{Namespace: providerNamespace, Name: allocationName}, held); err != nil {
+			t.Fatal(err)
+		}
+		held.Labels[fleetv1.LabelMachineUID] = value
+		if err := s.admin.Update(s.ctx, held); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, machine))
+	if err != nil || held == nil {
+		t.Fatalf("allocation = %v, %v", held, err)
+	}
+	original := held.Labels[fleetv1.LabelMachineUID]
+	session := x.open(machine.Name, ops.ProfileObserve, time.Hour)
+	setUID("another-incarnation")
+	out := x.handler.ReconcileEvent(s.ctx, x.request(session))
+	var progress manager.InProgressError
+	if !errors.As(out.RetryError, &progress) {
+		t.Fatalf("a mismatched allocation returned %v, want a retry", out.RetryError)
+	}
+	if got := x.current(session); got.Status.Phase == fleetv1.SessionEnded || len(x.operations()) != 0 {
+		t.Fatalf("a mismatch ended or served the session: %+v", got.Status)
+	}
+	setUID(original)
+	x.reconcile(session)
+	if x.operation(session) == nil {
+		t.Fatal("the session was not admitted once the identities agreed")
+	}
+}
+
+// lagging answers Machine reads as if its cache had not seen them yet.
+type lagging struct{ client.Client }
+
+func (c lagging) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if _, ok := object.(*fleetv1.Machine); ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: "metal.datumapis.com", Resource: "machines"}, key.Name)
+	}
+	return c.Client.Get(ctx, key, object, opts...)
+}
+
+func TestAMachineMissingFromTheCacheIsRefusedOnlyWhenGone(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	x := s.sessioner(everyProfile)
+	machine := x.bound("web-1")
+	session := x.open(machine.Name, ops.ProfileObserve, time.Hour)
+	live := x.handler
+	live.Public = lagging{x.public}
+	out := live.ReconcileEvent(s.ctx, x.request(session))
+	var progress manager.InProgressError
+	if !errors.As(out.RetryError, &progress) {
+		t.Fatalf("a Machine the cache lacks returned %v, want a retry", out.RetryError)
+	}
+	if got := x.current(session); got.Status.Phase == fleetv1.SessionEnded {
+		t.Fatalf("a cache lag ended the session: %+v", got.Status)
 	}
 }
