@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,13 @@ const SessionAdmitWithin = 5 * time.Minute
 const ReasonSessionInputs = "SessionInputsInvalid"
 
 const sessionEvidenceLimit = 8 << 10
+
+// sessionRoute and sessionPin bound a session's published connection: the
+// relay's route ID and the gateway certificate's SHA-256.
+var (
+	sessionRoute = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+	sessionPin   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 // sessionKeyPrefix starts a client public key.
 const sessionKeyPrefix = "ed25519:"
@@ -113,6 +121,16 @@ func validateSessionEvidence(operation ops.Operation, evidence *ops.SessionEvide
 	if len(evidence.Commands) > ops.MaxSessionCommands {
 		return fmt.Errorf("a session lists at most %d commands", ops.MaxSessionCommands)
 	}
+	if connection := evidence.Connection; connection != nil {
+		switch {
+		case !sessionRoute.MatchString(connection.Route):
+			return errors.New("connection.route is 16 to 128 of A-Z, a-z, 0-9, _ and -")
+		case !sessionPin.MatchString(connection.GatewayPin):
+			return errors.New("connection.gatewayPin is 64 lowercase hex digits")
+		case len(evidence.Commands) != 0:
+			return errors.New("a session's connection is published before it sends any command")
+		}
+	}
 	for index, command := range evidence.Commands {
 		switch {
 		case !session.Spec.Profile.Allows(command.Command):
@@ -127,8 +145,12 @@ func validateSessionEvidence(operation ops.Operation, evidence *ops.SessionEvide
 }
 
 // proveSessionSuccess accepts a Succeeded session only when every command
-// it sent was proven, or it sent none.
+// it sent was proven, or it sent none. A success never carries the
+// connection, which only progress publishes.
 func proveSessionSuccess(_ ops.Operation, evidence *ops.SessionEvidence) error {
+	if evidence.Connection != nil {
+		return errors.New("a final result does not carry the connection")
+	}
 	for _, command := range evidence.Commands {
 		if !command.Proven {
 			return fmt.Errorf("the %s command sent at %s was not proven", command.Command, command.SentAt.UTC().Format(time.RFC3339))

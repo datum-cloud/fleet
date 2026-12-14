@@ -190,6 +190,10 @@ func (r *SiteReconciler) init() {
 				r.wake(ReportName(assignment.Device))
 			}
 		}
+		// A worker's progress is published on its handoff while it runs.
+		if r.Runner != nil && r.Runner.Progressed == nil {
+			r.Runner.Progressed = func(assignment site.Assignment) { r.wake(AssignmentName(assignment)) }
+		}
 	})
 }
 
@@ -449,6 +453,17 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 			return reconcile.Result{}, err
 		}
 		observation.Result = &stored
+	}
+	// A running worker's progress stays on the handoff until its final
+	// result replaces it.
+	if observation.Result == nil && !answered {
+		progress, found, err := r.Runner.Results.Progressed(assignment.Device, assignment.Operation, assignment.Fence)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if found {
+			observation.Progress = &progress
+		}
 	}
 	if err := r.publish(ctx, handoff, assignment.Device, observation); err != nil {
 		return reconcile.Result{}, err

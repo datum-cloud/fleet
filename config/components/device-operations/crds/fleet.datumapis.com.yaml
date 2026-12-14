@@ -179,6 +179,12 @@ spec:
                     - fence
                     - reason
                     - at
+                  # The evidence of the site's latest progress result while
+                  # the operation runs, such as where a management session
+                  # is served. The final result replaces it.
+                  progress:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
                 required:
                 - kind
                 - name
@@ -1400,6 +1406,20 @@ spec:
                       - command
                       - sentAt
                       - proven
+                  # Where the session is served, which the site publishes as
+                  # progress while it runs. The final result has none.
+                  connection:
+                    type: object
+                    properties:
+                      route:
+                        type: string
+                        pattern: '^[A-Za-z0-9_-]{16,128}$'
+                      gatewayPin:
+                        type: string
+                        pattern: '^[0-9a-f]{64}$'
+                    required:
+                    - route
+                    - gatewayPin
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final

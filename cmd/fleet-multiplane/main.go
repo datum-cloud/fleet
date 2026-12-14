@@ -21,6 +21,7 @@ import (
 
 	"go.datum.net/fleet/internal/multiplane"
 	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site/sessionwork"
 )
 
 func main() {
@@ -74,6 +75,10 @@ func run() error {
 	relays := fs.String("relays", "", "comma-separated prefixes of the report relays trusted to name a report's source (media-service)")
 	upstream := fs.String("upstream", "", "the media service's PROXY listener, IP:port (report-relay)")
 	clientCA := fs.String("client-ca", "", "CA that signs the site workers' client certificates (media-service)")
+	sessionRelay := fs.String("bmc-session-relay", "", "the BMC session relay's host:port, which the site dials out to; set it to serve management sessions (site, Redfish or hardware provider)")
+	sessionRelayCA := fs.String("bmc-session-relay-ca", "", "PEM roots that trust the BMC session relay's certificate; default the system roots (site)")
+	sessionRelayToken := fs.String("bmc-session-relay-token-file", "", "file holding the site's relay token, read on each registration; the relay knows the site by its -cell name (site)")
+	sessionRelayEndpoint := fs.String("bmc-session-relay-endpoint", "", "the relay's public https URL, which the site reports for customers' connectors (site)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
 	}
@@ -175,6 +180,8 @@ func run() error {
 		labStoreProbe:     *labStoreProbe,
 		bootstrapPayloads: *bootstrapPayloads,
 		drainTimeout:      *drainTimeout,
+		relay: sessionwork.RelayConfig{Address: *sessionRelay, CAFile: *sessionRelayCA, Site: *cell,
+			TokenFile: *sessionRelayToken, Endpoint: *sessionRelayEndpoint},
 	})
 }
 

@@ -919,3 +919,60 @@ func TestTheHubReadsTheSiteRelayEndpoint(t *testing.T) {
 		t.Fatal("a relay endpoint declared delivery methods")
 	}
 }
+
+// TestProgressReachesTheHubUntilTheFinalResult: a running worker's progress
+// is reported on its handoff, is never answered, is never adopted as a
+// result by a restarted site, and gives way to the final result.
+func TestProgressReachesTheHubUntilTheFinalResult(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000309")
+	if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	progress := custody.SiteResult{Site: cellName, Device: "server-example-001", Operation: assignment.Operation, Fence: 3, Phase: ops.PhaseDispatched, Evidence: json.RawMessage(`{"progress":1}`)}
+	if err := f.results.Progress(device, progress); err != nil {
+		t.Fatal(err)
+	}
+	f.observe()
+	reported, err := f.hub.Results(f.ctx)
+	if err != nil || len(reported) != 1 || reported[0].Result.Phase != ops.PhaseDispatched || string(reported[0].Result.Evidence) != `{"progress":1}` {
+		t.Fatalf("results = %+v, %v", reported, err)
+	}
+	if err := f.hub.Forget(f.ctx, reported[0]); err != nil {
+		t.Fatal(err)
+	}
+	if answered := f.handoff(AssignmentName(assignment)).Labels[AnsweredLabel]; answered != "" {
+		t.Fatal("progress answered the assignment")
+	}
+
+	// A site that lost its store does not take the progress for a result.
+	store := site.NewStore(nil)
+	results := site.NewResults(store)
+	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: f.runner.Access, Kinds: f.runner.Kinds, Poll: 10 * time.Millisecond}
+	restarted := &SiteReconciler{BootstrapPayloads: true, Client: f.cell.Client, Reader: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }}
+	previous := f.cell
+	f.cell = restarted
+	f.observe()
+	if _, found, _ := results.Get(device, assignment.Operation, 3); found {
+		t.Fatal("a restarted site adopted progress as the result")
+	}
+	f.cell = previous
+
+	final := progress
+	final.Phase, final.Evidence = ops.PhaseFailed, nil
+	if _, err := f.results.Put(device, final); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := f.results.Progressed(device, assignment.Operation, 3); found {
+		t.Fatal("the final result left the progress behind")
+	}
+	f.observe()
+	reported, err = f.hub.Results(f.ctx)
+	if err != nil || len(reported) != 1 || reported[0].Result.Phase != ops.PhaseFailed {
+		t.Fatalf("results = %+v, %v", reported, err)
+	}
+	if observation := f.handoff(AssignmentName(assignment)).Status.Observation; observation == nil || observation.Progress != nil {
+		t.Fatalf("observation = %+v", observation)
+	}
+}

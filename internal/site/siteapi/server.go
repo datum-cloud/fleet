@@ -162,8 +162,15 @@ func Handler(dispatcher *Dispatcher, store *site.Store, results *site.Results, m
 			http.Error(w, "the result could not be decoded", http.StatusBadRequest)
 			return
 		}
-		if err := results.Forget(stored.Device, custody.SiteResult{Operation: stored.Result.Operation, Fence: stored.Result.Fence}); err != nil {
+		forgotten := custody.SiteResult{Operation: stored.Result.Operation, Fence: stored.Result.Fence, Phase: stored.Result.Phase}
+		if err := results.Forget(stored.Device, forgotten); err != nil {
 			http.Error(w, "the result could not be deleted", http.StatusInternalServerError)
+			return
+		}
+		// A progress result's operation still runs, and may still read its
+		// payload.
+		if site.Progressing(forgotten.Phase) {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		// An answered operation never runs again, so a payload a late

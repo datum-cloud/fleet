@@ -2,6 +2,7 @@ package custody
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -88,6 +89,69 @@ func TestManagementSessions(t *testing.T) {
 			t.Fatalf("digest %s, stripped %s, with a stop request %s", active.InputDigest, digest, other)
 		}
 		e.requirePhase(session, ops.PhaseAdmitted, "")
+	})
+
+	t.Run("the site's progress publishes the session's connection in its status until the final result", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-progress"
+		device := e.claimed(next(), allocation)
+		session := e.session(device, allocation, 1, ops.ProfileBoot, 10*time.Minute)
+		e.settle(device.Name)
+		fence := e.custody(device.Name).Spec.ActiveOperation.Fence
+		pin := strings.Repeat("ab", 32)
+		if err := e.siteResult(device.Name, session, fence, ops.PhaseDispatched, `{"connection":{"route":"route-0123456789abcdef","gatewayPin":"`+pin+`"}}`); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		status := e.requirePhase(session, ops.PhaseDispatched, "")
+		var progress ops.SessionEvidence
+		if status.Evidence == nil || json.Unmarshal(status.Evidence.Raw, &progress) != nil || progress.Connection == nil ||
+			progress.Connection.Route != "route-0123456789abcdef" || progress.Connection.GatewayPin != pin {
+			t.Fatalf("status evidence = %v", status.Evidence)
+		}
+		// The same progress again changes nothing.
+		if err := e.siteResult(device.Name, session, fence, ops.PhaseDispatched, `{"connection":{"route":"route-other-0123456789","gatewayPin":"`+pin+`"}}`); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.custody(device.Name).Spec.ActiveOperation.Progress; got == nil || !strings.Contains(string(got.Raw), "route-0123456789abcdef") {
+			t.Fatalf("progress = %v", got)
+		}
+		if err := e.siteResult(device.Name, session, fence, ops.PhaseSucceeded, sessionEvidence(e.clock.Now(), true)); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		status = e.requirePhase(session, ops.PhaseSucceeded, "")
+		if status.Evidence == nil || strings.Contains(string(status.Evidence.Raw), "connection") {
+			t.Fatalf("final evidence = %v", status.Evidence)
+		}
+	})
+
+	t.Run("progress evidence the kind refuses ends the session", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-bad-progress"
+		device := e.claimed(next(), allocation)
+		session := e.session(device, allocation, 1, ops.ProfilePower, 10*time.Minute)
+		e.settle(device.Name)
+		fence := e.custody(device.Name).Spec.ActiveOperation.Fence
+		if err := e.siteResult(device.Name, session, fence, ops.PhaseDispatched, `{"connection":{"route":"short","gatewayPin":"x"}}`); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(session, ops.PhaseFailed, ReasonInvalidEvidence)
+	})
+
+	t.Run("a final result that carries the connection is not a success", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-final-connection"
+		device := e.claimed(next(), allocation)
+		session := e.session(device, allocation, 1, ops.ProfilePower, 10*time.Minute)
+		e.settle(device.Name)
+		fence := e.custody(device.Name).Spec.ActiveOperation.Fence
+		if err := e.siteResult(device.Name, session, fence, ops.PhaseSucceeded, `{"connection":{"route":"route-0123456789abcdef","gatewayPin":"`+strings.Repeat("ab", 32)+`"}}`); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(session, ops.PhaseFailed, ReasonInvalidEvidence)
 	})
 
 	t.Run("a session that is not its allocation's name is refused", func(t *testing.T) {

@@ -172,6 +172,23 @@ type guard struct {
 	next             http.RoundTripper
 }
 
+// CloseIdleConnections closes the transport's idle connections, so the
+// next request opens a new one and checks the pin again.
+func (g guard) CloseIdleConnections() {
+	if closer, ok := g.next.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+// CloseIdleConnections closes the client's idle connections. A long-lived
+// caller that replaces the client calls it on the old one, so no connection
+// to the BMC stays open behind it.
+func (c *Client) CloseIdleConnections() {
+	if c.config.HTTPClient != nil {
+		c.config.HTTPClient.CloseIdleConnections()
+	}
+}
+
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	u := r.URL
 	allowed, _ := r.Context().Value(registryFetch{}).(bool)

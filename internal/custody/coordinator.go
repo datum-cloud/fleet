@@ -433,6 +433,10 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 	snapshot := active.Snapshot
 	admitted, deadline := active.AdmittedAt, active.Deadline
 	status := ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: active.Fence}, Phase: active.Phase, Fence: active.Fence, AdmittedAt: &admitted, Deadline: &deadline, InputDigest: active.InputDigest, Snapshot: &snapshot}
+	// The site's progress evidence, such as where a session is served.
+	if active.Progress != nil {
+		status.Evidence = active.Progress.DeepCopy()
+	}
 	if active.Stop != nil {
 		status.Reason, status.Message = ReasonStopping, stopMessage(active.Stop.Reason)
 	}

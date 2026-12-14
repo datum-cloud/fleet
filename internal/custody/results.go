@@ -15,6 +15,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -140,6 +141,21 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		case ops.PhaseDispatched, ops.PhaseVerifying:
 			if progressRank(result.Phase) <= progressRank(active.Phase) {
 				return errNoChange
+			}
+			// Progress evidence is checked as a final result's is. Evidence
+			// the coordinator cannot accept ends the operation, so a
+			// requester never reads what the kind's check refused.
+			if len(result.Evidence) != 0 {
+				if kind.Evidence == nil || operation == nil {
+					c.failActive(custody, *active, ReasonInvalidEvidence, "the site sent progress evidence that cannot be checked")
+					return nil
+				}
+				canonical, err := kind.Evidence(operation, result.Evidence)
+				if err != nil {
+					c.failActive(custody, *active, ReasonInvalidEvidence, "the progress evidence is invalid: "+err.Error())
+					return nil
+				}
+				active.Progress = &runtime.RawExtension{Raw: canonical}
 			}
 			active.Phase = result.Phase
 			return nil

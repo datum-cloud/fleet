@@ -55,8 +55,9 @@ smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 The [power kind's control plane](device-custody.md#device-power-operations)
 is implemented on the same custody, and nothing creates power operations yet.
 [Management sessions](device-custody.md#device-management-sessions) are
-implemented and inert on the same custody: the kind, the stop rule for
-stoppable kinds and the site's relay endpoint, with no session worker yet.
+implemented on the same custody: the kind, the stop rule for stoppable kinds,
+the site's relay endpoint, the site worker, and progress results that publish
+a session's connection. Nothing creates sessions yet.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
@@ -83,9 +84,10 @@ production manager does not use them.
 
 The [BMC session data path](bmc-session-datapath.md) is **implemented and
 tested in process**: the customer's connector, the session relay, the site
-gateway, and the virtual Redfish service it serves. Nothing runs it yet. No site
-worker starts a gateway, the session API does not exist, and no root packages
-the relay.
+gateway, and the virtual Redfish service it serves. A site with its
+[relay flags](../operations/bmc-session-relay.md) set runs it for each session,
+and `config/components/bmc-session-relay` packages the relay. The session API
+does not exist, so nothing creates sessions yet.
 
 Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated

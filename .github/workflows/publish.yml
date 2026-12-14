@@ -327,6 +327,7 @@ jobs:
         - { path: config/base/manager, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
         - { path: config/base/registration, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
         - { path: config/base/bmc-discovery, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
+        - { path: config/components/bmc-session-relay, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
         - { path: config/overlays/synthetic-staging, name: ghcr.io/datum-cloud/fleet, tag: "${{ needs.publish-container-image.outputs.tag }}" }
         - { path: config/site/hardware, name: ghcr.io/datum-cloud/fleet-site-runtime, tag: "${{ needs.publish-site-runtime-image.outputs.tag }}" }
         - { path: config/boot-https, name: ghcr.io/datum-cloud/fleet-boot-https, tag: "${{ needs.boot-https-digests.outputs.image_tag }}" }

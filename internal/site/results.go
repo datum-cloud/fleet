@@ -71,9 +71,52 @@ func (r *Results) Pending() ([]Stored, error) {
 	return out, nil
 }
 
+// Progress stores a running operation's progress result: phase Dispatched
+// or Verifying, with the evidence the kind publishes while it runs, such as
+// a management session's connection details. It replaces the operation's
+// earlier progress, and stores nothing once the final result is stored,
+// which deletes it. Pending offers it until then, so it reaches the
+// coordinator on the same path as a final result.
+func (r *Results) Progress(device string, result custody.SiteResult) error {
+	if !Progressing(result.Phase) {
+		return errors.New("site: a progress result is Dispatched or Verifying")
+	}
+	data, err := json.Marshal(Stored{Device: device, Result: result})
+	if err != nil {
+		return err
+	}
+	r.store.backing.putProgress(device, resultName(result), data)
+	return nil
+}
+
+// Progressed returns the stored progress result for an operation and
+// fence, which exists only until its final result is stored.
+func (r *Results) Progressed(device string, operation ops.OperationReference, fence int64) (custody.SiteResult, bool, error) {
+	data, found := r.store.backing.progressOf(device, resultName(custody.SiteResult{Operation: operation, Fence: fence}))
+	if !found {
+		return custody.SiteResult{}, false, nil
+	}
+	var stored Stored
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return custody.SiteResult{}, false, errors.New("site: a stored result is unreadable")
+	}
+	return stored.Result, true, nil
+}
+
+// Progressing reports whether a site result of this phase is progress,
+// not a final result.
+func Progressing(phase ops.Phase) bool {
+	return phase == ops.PhaseDispatched || phase == ops.PhaseVerifying
+}
+
 // Forget deletes the site's copy of a result after the coordinator accepted
-// it or rejected it for a stale fence.
+// it or rejected it for a stale fence. Forgetting a progress result deletes
+// only the progress; forgetting a final result deletes both.
 func (r *Results) Forget(device string, result custody.SiteResult) error {
+	if Progressing(result.Phase) {
+		r.store.backing.forgetProgress(device, resultName(result))
+		return nil
+	}
 	r.store.backing.forgetResult(device, resultName(result))
 	return nil
 }

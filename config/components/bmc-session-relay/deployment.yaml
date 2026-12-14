@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-bmc-session-relay
+spec:
+  # Exactly one replica: routes live in the relay's memory, so a site and
+  # its customer's connector must reach the same process. Recreate keeps a
+  # rollout from running two. On a stop the relay releases every waiting
+  # route, and each site registers it again with the new process.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: fleet-bmc-session-relay}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: fleet-bmc-session-relay}
+    spec:
+      automountServiceAccountToken: false
+      # Streams already spliced get --shutdown-timeout to end.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: relay
+          image: ghcr.io/datum-cloud/fleet:latest
+          command: [/fleet-bmc-relay]
+          args:
+            - --listen=:7443
+            - --tls-cert=/etc/fleet/bmc-relay/tls/tls.crt
+            - --tls-key=/etc/fleet/bmc-relay/tls/tls.key
+            - --site-tokens=/etc/fleet/bmc-relay/site-tokens
+            - --shutdown-timeout=30s
+          ports:
+            - {name: relay, containerPort: 7443}
+          readinessProbe:
+            tcpSocket: {port: relay}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: relay}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          # Whole directories, never one file: the relay reloads its
+          # certificate when it changes, and reads a site's token on each
+          # registration, so a rotation needs no restart.
+          volumeMounts:
+            - {name: tls, mountPath: /etc/fleet/bmc-relay/tls, readOnly: true}
+            - {name: site-tokens, mountPath: /etc/fleet/bmc-relay/site-tokens, readOnly: true}
+      volumes:
+        - name: tls
+          secret:
+            secretName: fleet-bmc-session-relay-tls
+            defaultMode: 0400
+            items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+        - name: site-tokens
+          secret:
+            secretName: fleet-bmc-session-relay-site-tokens
+            defaultMode: 0400

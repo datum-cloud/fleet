@@ -18,9 +18,12 @@ customer Redfish tool ── HTTPS, local credentials ──> connector (loopbac
 ```
 
 **Status:** the packages and both binaries are implemented and tested in
-process, end to end, against a fake BMC connection. Nothing runs them yet. No
-site worker starts a gateway, the `MachineManagementSession` API does not
-exist, and no Kustomize root or image packages the relay.
+process, end to end, against a fake BMC connection. The site worker that
+starts a gateway for each `DeviceManagementSession` is implemented; see
+[the site worker](device-custody.md#the-site-worker). The `fleet` image
+carries the relay, and `config/components/bmc-session-relay` packages it. The
+`MachineManagementSession` API does not exist, so nothing creates sessions
+yet.
 
 ## Packages
 
@@ -133,8 +136,9 @@ the state it read. The command's task records the same message.
 
 ## What the site worker wires
 
-The site worker runs the session as a Device operation kind. It owns the
-journal, the fence and the deadline. The data path packages hold none of them.
+The site worker, `internal/site/sessionwork`, runs the session as a Device
+operation kind. It owns the journal, the fence and the deadline. The data path
+packages hold none of them. In outline:
 
 ```go
 conn := work.Connection.(*site.RedfishConnection)
@@ -158,10 +162,15 @@ err := gateway.Serve(ctx, relayClient, route, view, gateway.Config{
 ```
 
 Ending `ctx` closes the stream at once. `Serve` then waits for a command that is
-still running before it returns. `view.Commands()` lists each command and its
-outcome for the session's result.
+still running before it returns. The worker builds the session's evidence from
+its journal rather than `view.Commands()`, so a stop settles the same record.
+`Ready` publishes the route and pin as the operation's progress; see
+[Publishing the connection](device-custody.md#publishing-the-connection).
 
 ## Relay deployment contract
+
+The [relay runbook](../operations/bmc-session-relay.md) covers deploying it
+and configuring sites.
 
 - **Replicas:** one. Routes live in memory, and a site and its connector must
   reach the same replica.
@@ -201,7 +210,7 @@ outcome for the session's result.
 ## Commands
 
 ```sh
-go test -race ./internal/bmcsession/... ./cmd/fleet-bmc-relay ./cmd/datumctl-metal-bmc
+go test -race ./internal/bmcsession/... ./internal/site/sessionwork ./cmd/fleet-bmc-relay ./cmd/datumctl-metal-bmc
 go build -o bin/fleet-bmc-relay ./cmd/fleet-bmc-relay
 go build -o bin/datumctl-metal-bmc ./cmd/datumctl-metal-bmc
 ```

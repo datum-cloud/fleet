@@ -122,6 +122,28 @@ type Work struct {
 	holds      Holds
 	sent       bool
 	payload    *Payload
+	// progress stores a progress result for the assignment. Only a run of
+	// an assignment has one, never a stop.
+	progress func(phase ops.Phase, evidence any) error
+}
+
+// ErrNoProgress means a progress result could not be published: the work
+// is a stop, or a newer fence passed the assignment.
+var ErrNoProgress = errors.New("site: no progress can be published for the assignment")
+
+// Publish stores a progress result for the running assignment, phase
+// Dispatched or Verifying, with the kind's typed evidence. It reaches the
+// coordinator on the same path as the final result, which replaces it. The
+// coordinator records it on the active operation and copies the evidence to
+// the operation's status, so a kind can tell the requester something only
+// the site knows while it runs, such as where a management session is
+// served. The evidence must pass the kind's evidence check, as a final
+// result's must.
+func (w *Work) Publish(phase ops.Phase, evidence any) error {
+	if w.progress == nil {
+		return ErrNoProgress
+	}
+	return w.progress(phase, evidence)
 }
 
 // Kind is the site worker contract for one operation kind.
@@ -384,6 +406,10 @@ type Runner struct {
 	// its Device, before the worker waits for the run lock. The site uses
 	// it to report the new fence while the worker runs.
 	Raised func(Assignment)
+	// Progressed, when set, is called once a worker stored a progress
+	// result through Work.Publish, so the site reports it while the worker
+	// runs.
+	Progressed func(Assignment)
 	// Logger receives one record for each Failed result the runner stores,
 	// with the error the result's message leaves out. It defaults to
 	// slog.Default().
@@ -553,6 +579,26 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return r.settle(ctx, assignment, finish, failWith)
 	}
 	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds}
+	work.progress = func(phase ops.Phase, evidence any) error {
+		if fence, err := r.Store.Current(assignment.Device); err != nil {
+			return err
+		} else if fence != assignment.Fence {
+			return ErrNoProgress
+		}
+		data, err := json.Marshal(evidence)
+		if err != nil {
+			return err
+		}
+		progress := result
+		progress.Phase, progress.Evidence = phase, data
+		if err := r.Results.Progress(assignment.Device, progress); err != nil {
+			return err
+		}
+		if r.Progressed != nil {
+			r.Progressed(assignment)
+		}
+		return nil
+	}
 	// An earlier run of this same assignment, stopped from outside, may have
 	// journaled steps in this process.
 	journal, err := r.Store.Journal(assignment.Device)
@@ -666,17 +712,20 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return custody.SiteResult{}, context.Cause(parent)
 	}
 	if err != nil {
-		var refusal *custody.Refusal
-		if errors.As(err, &refusal) {
-			return fail(refusal.Reason, refusal.Message, err)
-		}
+		// A failure keeps the evidence the kind returned with it, such as
+		// the commands a session sent before a refusal ended it.
+		var evidence []byte
 		var failed *FailedWith
 		if errors.As(err, &failed) && failed.Evidence != nil {
 			if data, encodeErr := json.Marshal(failed.Evidence); encodeErr == nil {
-				return failWith(outcomeReason(ctx, err), sanitize(err), err, data)
+				evidence = data
 			}
 		}
-		return fail(outcomeReason(ctx, err), sanitize(err), err)
+		var refusal *custody.Refusal
+		if errors.As(err, &refusal) {
+			return failWith(refusal.Reason, refusal.Message, err, evidence)
+		}
+		return failWith(outcomeReason(ctx, err), sanitize(err), err, evidence)
 	}
 	message := ""
 	if noted, ok := evidence.(Noted); ok {

@@ -123,6 +123,11 @@ type ActiveOperation struct {
 	// Stop is set once the coordinator stops the operation. It is set once
 	// and never removed while the operation is active.
 	Stop *OperationStop `json:"stop,omitempty"`
+	// Progress is the canonical evidence of the site's latest progress
+	// result, Dispatched or Verifying, while the operation runs. The
+	// coordinator copies it to the operation's status evidence, and the
+	// final result replaces it.
+	Progress *runtime.RawExtension `json:"progress,omitempty"`
 }
 
 // CurrentFence is the fence the active operation's assignment and its
