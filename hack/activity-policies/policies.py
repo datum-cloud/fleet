@@ -4,7 +4,7 @@
 
 Usage: hack/activity-policies/policies.py <output directory>
 
-The 27 policies share a handful of guards and phrases. Writing them from one
+The policies share a handful of guards and phrases. Writing them from one
 place keeps those identical; the YAML in config/milo/activity/policies is what
 ships and what reviewers read. hack/validate-activity-policies.sh fails when
 the YAML differs from this script's output. See
@@ -49,9 +49,10 @@ DEVICE_UID = [f"has({R}.metadata.labels)", f"'fleet.datumapis.com/device-uid' in
 
 def touches(field):
     """The request itself sets spec.<field>: a merge or apply patch names it,
-    or a JSON Patch operation's path starts with it."""
+    or a mutating JSON Patch targets it or a child."""
     return (f"(type({Q}) == map ? has({Q}.spec) && has({Q}.spec.{field})"
-            f" : {Q}.exists(op, op.path.startsWith('/spec/{field}')))")
+            f" : type({Q}) == list && {Q}.exists(op, op.op != 'test' && "
+            f"(op.path == '/spec/{field}' || op.path.startsWith('/spec/{field}/'))))")
 
 
 # ---- summary fragments ---------------------------------------------------
@@ -63,7 +64,8 @@ NAME = "{{ link(audit.objectRef.name, audit.objectRef) }}"
 DELETED = "{{ audit.objectRef.name }}"
 REASON_KEY = "fleet.datumapis.com/change-reason"
 _ann = f"{Q}.metadata.annotations"
-REASON = (f"{{{{ type({Q}) == map && has({Q}.metadata) && has({_ann}) && '{REASON_KEY}' in {_ann}"
+REASON = (f"{{{{ type({Q}) == map && has({Q}.metadata) && has({_ann}) && type({_ann}) == map"
+          f" && '{REASON_KEY}' in {_ann} && type({_ann}['{REASON_KEY}']) == string"
           f" ? ': ' + {_ann}['{REASON_KEY}'] : '' }}}}")
 L = f"{R}.metadata.labels"
 A = f"{R}.metadata.annotations"
@@ -82,6 +84,8 @@ def device(name, uid=False):
 
 
 def rule(name, match, summary, comment=None):
+    if WRITE in match or PATCH in match or DELETE in match:
+        match = [*match, NAMED]
     # A refused request's response is a Status: it has metadata, but no spec
     # and no labels, so a rule that requires either never matches one and
     # needs no status code check.
@@ -122,7 +126,7 @@ def crud(word, *, create=True, update=True, specific=(), before_create=(), creat
     rules = list(specific) + [dict(r, match=r["match"] + [NAMED]) for r in before_create]
     if create:
         rules.append(rule("create", [CREATE, MAIN, *OK, NAMED], create_summary or f"{WHO_ANY} added {word} {name}{REASON}"))
-        rules.append(rule("create-generated", [CREATE, MAIN, *OK, f"has({R}.metadata)"],
+        rules.append(rule("create-generated", [CREATE, MAIN, *OK, f"has({R}.metadata)", f"has({R}.metadata.name)"],
                           f"{WHO_ANY} added {word} {generated_display(kind is not None)}{REASON}",
                           "A create with generateName is named only in the response."))
     rules.append(rule("delete", [DELETE, MAIN, *OK], delete_summary or f"{WHO_ANY} deleted {word} {DELETED}"))
@@ -135,25 +139,27 @@ def crud(word, *, create=True, update=True, specific=(), before_create=(), creat
 
 def imported(word, kind):
     name = display()
+    created = [IMPORTER, "audit.verb in ['create', 'patch', 'update']", MAIN, NAMED, "audit.responseStatus.code == 201", OK[1]]
+    changed = [IMPORTER, WRITE, MAIN, *OK]
     return [
-        rule("import-create", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1], *SOURCED],
+        rule("import-create", [*created, *SOURCED],
              f"netbox-provider imported {word} {name} from NetBox{SOURCE}",
              "netbox-provider writes by server-side apply, so its create is a patch\n"
              "answered 201. Its rules require its authenticated identity, so another\n"
              "caller's write falls through to the rules that name that caller."),
-        rule("import-create-without-body", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1]],
+        rule("import-create-without-body", created,
              f"netbox-provider imported {word} {name} from NetBox"),
-        rule("import-update", [IMPORTER, MAIN, *OK, *SOURCED, f"{R}.metadata.generation > 1"],
+        rule("import-update", [*changed, *SOURCED, f"has({R}.metadata.generation)", f"{R}.metadata.generation > 1"],
              f"netbox-provider updated {word} {name} from NetBox{SOURCE}",
              "After a create, netbox-provider writes once more to record its digest. The\n"
              "generation is still 1 then, so that write is not described. The API server\n"
              "sets generation on every object."),
-        rule("release", [IMPORTER, MAIN, *OK, f"has({R}.metadata)",
+        rule("release", [*changed, f"has({R}.metadata)",
                          f"!(has({R}.metadata.labels) && 'netbox.miloapis.com/id' in {R}.metadata.labels)"],
              f"netbox-provider released its fields on {word} {name}",
              "When another writer created the record first, netbox-provider applies an\n"
              "empty configuration to give up its fields, which removes its labels."),
-        rule("import-update-without-body", [IMPORTER, MAIN, *OK, f"!has({R}.metadata)"],
+        rule("import-update-without-body", [*changed, f"!has({R}.metadata)"],
              f"netbox-provider updated {word} {NAME} from NetBox"),
     ]
 
@@ -401,9 +407,11 @@ policies.append(policy(METAL, "Machine",
     "these sentences use customer words only.",
     crud("machine",
          specific=[
-             rule("turn-off", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY, f"{R}.spec.powerState == 'Off'"],
+             rule("turn-off", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY,
+                               f"has({R}.spec.powerState)", f"{R}.spec.powerState == 'Off'"],
                   f"{WHO} turned machine {NAME} off{REASON}"),
-             rule("turn-on", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY, f"{R}.spec.powerState == 'On'"],
+             rule("turn-on", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY,
+                              f"has({R}.spec.powerState)", f"{R}.spec.powerState == 'On'"],
                   f"{WHO} turned machine {NAME} on{REASON}"),
          ],
          before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
@@ -557,7 +565,7 @@ HEADER = """\
 # its type check. Fleet's controllers authenticate as
 # system:<name>@fleet.datumapis.com and read as "Fleet".
 #
-# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
 # links carry the Device's UID so the History tab can find them, and map
 # lookups turn an action or phase into words.

@@ -171,6 +171,28 @@ for kind, word, name, display, nbtype in inventory:
     shown = {"displayName": display}
     labels = {"netbox.miloapis.com/source": "example-source", "netbox.miloapis.com/type": nbtype, "netbox.miloapis.com/id": "42"}
     ann = {"netbox.miloapis.com/mapping-revision": "r1"}
+    sourced = obj(kind, name, shown, labels=labels, annotations=ann, generation=2)
+    for verb in ("list", "watch", "deletecollection"):
+        t(f"{kind} importer {verb} without a name", kind, audit(kind, verb, user=NB_USER), no_match=True)
+    t(f"{kind} importer list with a body", kind, audit(kind, "list", user=NB_USER,
+      resp={"kind": kind + "List", "metadata": {}, "items": [sourced]}), no_match=True)
+    for shape, response in [("metadata only", None), ("sourced", sourced), ("unsourced", obj(kind, name, shown))]:
+        t(f"{kind} importer get, {shape}", kind, audit(kind, "get", name, user=NB_USER, resp=response), no_match=True)
+        t(f"{kind} importer delete, {shape}", kind, audit(kind, "delete", name, user=NB_USER, resp=response),
+          "delete", f"{NB_USER} deleted {word} {name}")
+    t(f"{kind} importer create", kind, audit(kind, "create", name, user=NB_USER),
+      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+    t(f"{kind} importer update", kind, audit(kind, "update", name, user=NB_USER, resp=sourced),
+      "import-update", f"netbox-provider updated {word} {display} from NetBox ({nbtype} #42, mapping r1)")
+    t(f"{kind} importer generateName without a body", kind, audit(kind, "create", user=NB_USER), no_match=True)
+    t(f"{kind} importer generateName without a returned name", kind, audit(kind, "create", user=NB_USER,
+      resp={"metadata": {"generateName": "item-"}}), no_match=True)
+    t(f"{kind} importer patch without generation", kind, audit(kind, "patch", name, user=NB_USER,
+      resp=obj(kind, name, shown, labels=labels, annotations=ann)), no_match=True)
+    t(f"{kind} importer generateName with a body", kind, audit(kind, "create", user=NB_USER, resp=sourced),
+      "create-generated", f"{NB_USER} added {word} {display}")
+    for verb in ("patch", "update"):
+        t(f"{kind} unnamed importer {verb}", kind, audit(kind, verb, user=NB_USER), no_match=True)
     t(f"{kind} imported", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
       resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=1)),
       "import-create", f"netbox-provider imported {word} {display} from NetBox ({nbtype} #42, mapping r1)")
@@ -550,6 +572,20 @@ mspec = {"machineClassRef": {"name": "general-purpose"}, "machineProfileRef": {"
 t("Machine created by a customer", "Machine", audit("Machine", "create", "web-1", user=CUST, resp=obj("Machine", "web-1", mspec)),
   "create-with-body", f"{CUST} created machine web-1 in us-central-1")
 t("Machine created, metadata level", "Machine", audit("Machine", "create", "web-1", user=CUST), "create", f"{CUST} created machine web-1")
+for label, patch in [
+    ("clears annotations", {"metadata": {"annotations": None}}),
+    ("clears reason", {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": None}}}),
+    ("tests power", [{"op": "test", "path": "/spec/powerState", "value": "Off"}]),
+    ("changes a sibling", [{"op": "add", "path": "/spec/powerStateOther", "value": "Off"}]),
+]:
+    t(f"Machine patch {label}", "Machine", audit("Machine", "patch", "web-1", user=CUST, req=patch,
+      resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "update", f"{CUST} changed machine web-1")
+t("Machine clears optional power state", "Machine", audit("Machine", "patch", "web-1", user=CUST,
+  req=[{"op": "remove", "path": "/spec/powerState"}], resp=obj("Machine", "web-1", mspec)),
+  "update", f"{CUST} changed machine web-1")
+t("Machine tested then turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST,
+  req=[{"op": "test", "path": "/spec/powerState", "value": "On"}, {"op": "replace", "path": "/spec/powerState", "value": "Off"}],
+  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
 t("Machine turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "Off"}},
   resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
 t("Machine turned on", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "On"}},
@@ -579,6 +615,11 @@ for kind, word in [("MachineCapacity", "sale settings"), ("MachineAllocation", "
     t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, "generated-x7k2p", {})),
       "create-generated", f"alice@example.com added {word} generated-x7k2p")
     t(f"{kind} created with generateName, metadata level", kind, audit(kind, "create", None), no_match=True)
+
+
+for kind in PLURAL:
+    for verb in ("patch", "update", "delete"):
+        t(f"{kind} unnamed {verb}", kind, audit(kind, verb), no_match=True)
 
 
 # ---- emit YAML ----------------------------------------------------------
