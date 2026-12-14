@@ -4,7 +4,7 @@ metadata:
   name: metal.datumapis.com-viewer
   annotations:
     kubernetes.io/display-name: Fleet Viewer
-    kubernetes.io/description: View project-local Fleet offerings and allocation results
+    kubernetes.io/description: View project-local Fleet offerings and allocation results. Viewers can read a management session's connection (route and gateway pin) and client public key. That is safe only because the connector's private key never leaves the customer.
 spec:
   launchStage: Alpha
   includedPermissions:
