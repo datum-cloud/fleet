@@ -62,6 +62,12 @@ func lvmPVBytes(pv, text string) []byte {
 	return device
 }
 
+func mdMemberAt(uuid string, raidDisks, role int, events uint64) []byte {
+	device := mdMemberBytes(uuid, raidDisks, role)
+	binary.LittleEndian.PutUint64(device[4096+200:], events)
+	return device
+}
+
 func mdMemberBytes(uuid string, raidDisks, role int) []byte {
 	device := make([]byte, partBytes)
 	sb := device[4096:]
@@ -84,8 +90,11 @@ func mdMemberBytes(uuid string, raidDisks, role int) []byte {
 }
 
 func (f *fixture) targetPartition(n int, kind, uuid string, data []byte) string {
+	return f.partitionAt(n, staleStart+(n-3)*(partBytes/sectorBytes), kind, uuid, data)
+}
+
+func (f *fixture) partitionAt(n, start int, kind, uuid string, data []byte) string {
 	name := "nvme0n1p" + strconv.Itoa(n)
-	start := staleStart + (n-3)*(partBytes/sectorBytes)
 	f.sys["sys/block/nvme0n1/"+name+"/start"] = &fstest.MapFile{Data: []byte(strconv.Itoa(start) + "\n")}
 	f.sys["dev/"+name] = &fstest.MapFile{Data: data}
 	f.runner.wipefs["/dev/"+name] = kind + "\n"
@@ -305,6 +314,66 @@ func TestArrayReachingAnotherDiskIsRefused(t *testing.T) {
 	})
 }
 
+func TestStaleArrayIsOverwrittenOnlyWhenOneGenerationHoldsEveryRole(t *testing.T) {
+	t.Run("an older member fills the missing role", func(t *testing.T) {
+		f := newFixture(t)
+		f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 2, 0, 40))
+		f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 2, 1, 12))
+		err := f.run()
+		f.assertFailed(err, CodeDiskMember)
+		f.assertNoWrite()
+		f.assertNoDownload()
+		if !strings.Contains(err.Error(), "only 1 of its 2 members on the target are from its newest generation, event count 40") {
+			t.Fatalf("%v does not say the roles come from two generations", err)
+		}
+	})
+	t.Run("the newest generation is complete beside an older member", func(t *testing.T) {
+		f := newFixture(t)
+		p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 2, 0, 40))
+		p4 := f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 2, 1, 12))
+		p5 := f.targetPartition(5, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 2, 1, 40))
+		f.seedTarget(p3, p4, p5)
+		if err := f.run(); err != nil {
+			t.Fatalf("install: %v", err)
+		}
+		f.assertWrittenWith([]httpsboot.OverwrittenMember{
+			{Device: p3, Type: "linux_raid_member", UUID: arrayUUID},
+			{Device: p4, Type: "linux_raid_member", UUID: arrayUUID},
+			{Device: p5, Type: "linux_raid_member", UUID: arrayUUID},
+		})
+		for _, name := range []string{p3, p4, p5} {
+			f.assertErased(name, 4096, mdSuperBytes)
+		}
+	})
+}
+
+func TestEraseOutsideTheTargetWritesNothing(t *testing.T) {
+	for name, start := range map[string]int{
+		"past the end":        diskBytes / sectorBytes,
+		"across the end":      diskBytes/sectorBytes - 12,
+		"just inside the end": diskBytes/sectorBytes - 16,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.partitionAt(3, start, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 1, 0))
+			err := f.run()
+			if name == "just inside the end" {
+				if err != nil {
+					t.Fatalf("install: %v", err)
+				}
+				return
+			}
+			f.assertFailed(err, CodeWrite)
+			if f.host.target.writes != 0 || !bytes.Equal(f.host.target.data, make([]byte, diskBytes)) {
+				t.Fatalf("wrote %d times to a target whose stale member lies outside it", f.host.target.writes)
+			}
+			if !strings.Contains(err.Error(), "lies outside") {
+				t.Fatalf("%v does not say the member lies outside the target", err)
+			}
+		})
+	}
+}
+
 func mdWithPV(uuid string, raidDisks, role int, pv []byte) []byte {
 	device := mdMemberBytes(uuid, raidDisks, role)
 	binary.LittleEndian.PutUint64(device[4096+128:], 16)
@@ -403,6 +472,10 @@ func TestMDSuperblockFormats(t *testing.T) {
 	if err != nil || member == nil || member.uuid != arrayUUID || member.role != 1 || member.raidDisks != 2 || member.offset != 4096 {
 		t.Fatalf("1.2: %+v, %v", member, err)
 	}
+	member, err = parseMD(int64(len(v12)), readerOf(mdMemberAt(arrayUUID, 2, 1, 1<<33+7)))
+	if err != nil || member == nil || member.events != 1<<33+7 {
+		t.Fatalf("1.2 events: %+v, %v", member, err)
+	}
 	v10 := make([]byte, partBytes)
 	at := (int64(len(v10)) - 8192) &^ 4095
 	copy(v10[at:], v12[4096:8192])
@@ -422,8 +495,10 @@ func TestMDSuperblockFormats(t *testing.T) {
 	binary.LittleEndian.PutUint32(sb[40:44], 2)
 	binary.LittleEndian.PutUint32(sb[3968+12:], 1)
 	binary.LittleEndian.PutUint32(sb[3968+16:], 6)
+	binary.LittleEndian.PutUint32(sb[156:], 7)
+	binary.LittleEndian.PutUint32(sb[160:], 2)
 	member, err = parseMD(int64(len(v090)), readerOf(v090))
-	if err != nil || member == nil || member.uuid != arrayUUID || member.role != 1 || member.offset != at {
+	if err != nil || member == nil || member.uuid != arrayUUID || member.role != 1 || member.offset != at || member.events != 2<<32+7 {
 		t.Fatalf("0.90: %+v, %v", member, err)
 	}
 	both := bytes.Clone(v10)

@@ -896,6 +896,28 @@ disk it can see. A `written` install lists the members it overwrote in the
 evidence as `overwrittenMembers`; see
 [installer step 7](../../hack/installer/README.md#what-the-installer-does).
 
+To prove that every member is on the target, the installer reads the LVM
+and md metadata of every other block device and partition the server
+shows, and it fails closed. If any one of them cannot be opened or read,
+or holds LVM or md metadata the installer cannot parse, the install is
+refused `disk-probe-failed` before anything is written, even when that
+device has nothing to do with the target's volume. A flaky BMC virtual USB drive or
+virtual CD with media inserted is enough. A device that reports a size of
+zero, such as an empty virtual CD drive, is skipped. This happens only
+when the target holds an LVM or md member; a target with none never reads
+another device. The server's console names the device and the read error,
+for example `trace the LVM and md members of sdb: read /dev/sdb at 0:
+input/output error`. Eject the virtual media or fix the device, then run
+the install again.
+
+An md member counts toward its array only if it is from the array's newest
+generation: its event count must be the highest of the members on the
+target. An old superblock left on another partition of the target, such as
+a mirror leg that was failed and replaced, does not fill a role that only
+a disk the installer cannot see holds. The install is refused
+`target-disk-member` and the message says `only 1 of its 2 members on the
+target are from its newest generation`.
+
 The codes for the image download:
 
 | Code | What failed | Where to look |
