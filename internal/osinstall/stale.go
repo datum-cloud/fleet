@@ -56,6 +56,7 @@ type mdMember struct {
 	uuid      string
 	raidDisks int
 	role      int
+	events    uint64
 	offset    int64
 	data      int64
 }
@@ -352,7 +353,7 @@ func parseMDv1(read func(int64, int) ([]byte, error), offset int64) (*mdMember, 
 	if binary.LittleEndian.Uint64(sb[144:152]) != uint64(offset/sectorBytes) {
 		return nil, nil
 	}
-	member := &mdMember{uuid: formatUUID(sb[16:32]), raidDisks: int(binary.LittleEndian.Uint32(sb[92:96])), role: -1, offset: offset, data: int64(binary.LittleEndian.Uint64(sb[128:136])) * sectorBytes}
+	member := &mdMember{uuid: formatUUID(sb[16:32]), raidDisks: int(binary.LittleEndian.Uint32(sb[92:96])), role: -1, events: binary.LittleEndian.Uint64(sb[200:208]), offset: offset, data: int64(binary.LittleEndian.Uint64(sb[128:136])) * sectorBytes}
 	number := int(binary.LittleEndian.Uint32(sb[160:164]))
 	maxDev := int(binary.LittleEndian.Uint32(sb[220:224]))
 	if number < maxDev && 256+2*number+2 <= len(sb) {
@@ -372,7 +373,7 @@ func parseMD090(read func(int64, int) ([]byte, error), offset int64) (*mdMember,
 		return nil, nil
 	}
 	uuid := slices.Concat(sb[20:24], sb[52:64])
-	member := &mdMember{uuid: formatUUID(uuid), raidDisks: int(binary.LittleEndian.Uint32(sb[40:44])), role: -1, offset: offset}
+	member := &mdMember{uuid: formatUUID(uuid), raidDisks: int(binary.LittleEndian.Uint32(sb[40:44])), role: -1, events: binary.LittleEndian.Uint64(sb[156:164]), offset: offset}
 	this := sb[3968:]
 	role := int(binary.LittleEndian.Uint32(this[12:16]))
 	state := binary.LittleEndian.Uint32(this[16:20])
@@ -610,6 +611,8 @@ func (p *stalePlan) traceLVM() error {
 func (p *stalePlan) traceMD() error {
 	type array struct {
 		raidDisks int
+		events    uint64
+		mixed     bool
 		roles     map[int]bool
 		members   []traced
 	}
@@ -620,14 +623,21 @@ func (p *stalePlan) traceMD() error {
 		}
 		a, ok := arrays[found.md.uuid]
 		if !ok {
-			a = &array{raidDisks: found.md.raidDisks, roles: map[int]bool{}}
+			a = &array{raidDisks: found.md.raidDisks, events: found.md.events}
 			arrays[found.md.uuid] = a
 		}
 		a.raidDisks = max(a.raidDisks, found.md.raidDisks)
-		if found.md.role >= 0 {
-			a.roles[found.md.role] = true
-		}
+		a.mixed = a.mixed || found.md.events != a.events
+		a.events = max(a.events, found.md.events)
 		a.members = append(a.members, found)
+	}
+	for _, a := range arrays {
+		a.roles = map[int]bool{}
+		for _, member := range a.members {
+			if member.md.role >= 0 && member.md.events == a.events {
+				a.roles[member.md.role] = true
+			}
+		}
 	}
 	for _, uuid := range slices.Sorted(maps.Keys(arrays)) {
 		a := arrays[uuid]
@@ -644,7 +654,11 @@ func (p *stalePlan) traceMD() error {
 			}
 		}
 		if a.raidDisks <= 0 || active < a.raidDisks {
-			return p.incomplete(first, typeMD, uuid, "md array "+uuid, fmt.Sprintf("%d of its %d members are on the target, and the rest are", active, a.raidDisks))
+			counted := fmt.Sprintf("%d of its %d members are on the target", active, a.raidDisks)
+			if a.mixed {
+				counted = fmt.Sprintf("only %d of its %d members on the target are from its newest generation, event count %d", active, a.raidDisks, a.events)
+			}
+			return p.incomplete(first, typeMD, uuid, "md array "+uuid, counted+", and the rest are")
 		}
 		for _, member := range a.members {
 			start, err := partitionStart(p.sys, p.target, member.name)
