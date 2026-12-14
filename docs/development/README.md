@@ -634,6 +634,16 @@ availability and observation timestamps supplied to the library must come from a
 trusted, authenticated provider-status path; this increment does not establish
 that path.
 
+[Adopted capacity](device-custody.md#adopted-capacity) is **implemented and
+verified** by tests against a real API server with the simulator site, and by
+admission and CRD validation tests. A server already running a customer's
+workload is marked with `MachineCapacity.spec.adoption` and bound by a
+reserved-only Machine of its project, with no commissioning and no hardware
+effect; its release always wipes, and it returns to the pool only through a
+commissioning that passes afterwards. No run at a site or on hardware has
+exercised it, and with two adopted servers in one project which Machine binds
+which server is not pinned.
+
 ## Network lifecycle adapter
 
 Status: **implemented and inert**. The allocation library on Device custody does

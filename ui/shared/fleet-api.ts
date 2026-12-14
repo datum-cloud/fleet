@@ -206,6 +206,8 @@ export interface MachineCapacity {
     reservedFor?: { apiGroup?: string; kind: string; name: string };
     /** Defaults to Retain: the bound Machine keeps the server. Reclaim releases it from the Machine once the reservation no longer names its project. */
     reservationReleasePolicy?: ReservationReleasePolicy;
+    /** The server already runs its project's workload: a reserved-only Machine of the project binds it with no hardware effect. The hardware is declared, not inspected. */
+    adoption?: { hardware: Hardware };
   };
   status?: {
     hardware?: Hardware;

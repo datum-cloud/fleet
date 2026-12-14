@@ -474,6 +474,100 @@ simulator site. Only synthetic staging runs the reclaimer.
   handler reads it from the allocation before it checks any grant. Deleting
   the Machine then completes at once.
 
+### Adopted capacity
+
+**Implemented and verified** by tests against a real API server with the
+simulator site. No run at a site or on hardware exercises it yet.
+
+Adoption brings a server that already runs a customer's workload, installed
+by another tool and never commissioned by Fleet, under a Machine of that
+customer's project, with no hardware effect. It adds no kind: it is a marker
+on the capacity, and the reserve flow's Machine binds it.
+
+- **The marker.** `MachineCapacity.spec.adoption` is `{hardware}`: the CPU
+  architecture and cores and the memory capacity staff declare, with any
+  other hardware detail. BMC discovery records no CPU or memory and Fleet
+  has inspected nothing, so the declaration is what a profile is matched
+  against and what the Machine reports. Registration admission accepts it
+  only by an update of attached capacity that is `Disabled`, reserved for a
+  Project, with the `Retain` reservation release policy and a cleaning
+  policy that resolves, while no allocation that is not `Released` names the
+  capacity and no allocation ever adopted that Device incarnation. While it
+  is set the capacity stays `Disabled` and `Retain`. It cannot be set,
+  changed or cleared while an allocation holds the capacity; the
+  reservation can still be cleared or moved, and the bound Machine keeps
+  its server.
+- **Who binds it.** Only a Machine of a reserved-only offering of the
+  project in `reservedFor`. The allocator looks for such a Machine's adopted
+  capacity first, by name, in its offering's pool and Location, and binds it
+  without an offer: no `Prepared`, `Healthy`, `Available` or `Enabled`. It
+  keeps every other check a candidate passes: an `Active`, identified
+  Device of the registered incarnation, custody with no holder and no
+  active operation, no allocation still naming the Device, no shared
+  identity, and the declared hardware matching the Machine's profile. The
+  normal search never offers adopted capacity, ordinary Machines of the
+  project included, and another project's Machine never binds it. The
+  quota claim is taken as for any Machine.
+- **What the allocation pins.** The allocation records `adoption`, a copy
+  of the capacity's, so later capacity edits cannot change how it is
+  treated. It pins the cleaning policy, the drive manifest from discovery
+  (at least one drive) and the boot interface the release wipes through,
+  and no target disks or HTTPS install target. Under
+  `--physical-customer-lifecycle` the boot interface comes from
+  `spec.httpsInstall`, so adopted capacity without one is not bound; a
+  Device the synthetic site does not enroll is not bound either. Adopted
+  capacity that cannot be bound is skipped and the reasons are kept with
+  the `InsufficientCapacity` error. A block that clears by itself, such as
+  custody not yet free or the Device not yet `Active`, makes the Machine
+  wait for its adopted server: it does not search on, so it never binds an
+  ordinary reserved server in its place, and the reason is in the Machine's
+  pending condition. A block that needs staff, such as a declaration that
+  does not match the profile, is skipped and the search goes on.
+- **No effect while bound.** Custody claims the Device for the allocation
+  with the ordinary `Claim`, which needs no commissioning evidence. The
+  allocator refuses to install on, power or attach the interfaces of an
+  adopted allocation (`ErrAdopted`), and the holder `Allocation` refuses
+  staff commissioning, power, wipes and installations. Binding creates no
+  operation, boot claim or network attachment. The Machine reports `Bound`
+  true and `Ready` false with reason `Adopted`, with the declared hardware.
+  A Machine that requests interfaces still passes the network check before
+  it binds; nothing is attached on the adopted server.
+- **Before the Machine binds.** From the moment staff set the marker until
+  a Machine binds the server, custody has no holder, which would admit staff
+  commissioning, power, disk wipe and installation and destroy the workload
+  the marker protects. The custody coordinator therefore refuses every staff
+  operation on a Device whose capacity carries `spec.adoption`, with reason
+  `AdoptedDevice`, until a `Released` allocation that adopted the Device
+  incarnation exists, since its release wiped the server. To work on the
+  server first, staff clear the marker. The coordinator reads MachineCapacity
+  for this and waits when it cannot read it, so its role needs get, list and
+  watch on `machinecapacities`. A marker set between the check and the write
+  of custody is not caught; the window is one reconcile.
+- **Release always wipes.** An adopted allocation is never allocation-only
+  and never takes the release without a wipe: it runs the ordinary gated
+  release, and its `Cleaning` gate closes only after a `DeviceWipe` under
+  the pinned policy succeeds. A plan that covers no drive does not close it.
+- **Back to the pool only through commissioning.** Commissioning evidence
+  older than the adoption says nothing about the server. The capacity
+  projector reads every allocation that adopted the Device incarnation, in
+  any phase, and keeps `Prepared` `False` with reason `Adopted` until a
+  commissioning that finished after the latest one passes. The adoption is
+  fenced against binding again: a Device incarnation that was adopted once
+  is never adopted again, by the allocator or by admission. Staff clear the
+  marker, commission the server and put it on sale. A Released adopted
+  allocation is the only evidence of the adoption, so it must not be
+  deleted: removing it frees the server for adoption again and lets the
+  commissioning that predates the adoption prepare it. An adopted allocation
+  that never held the server, because its Machine was deleted before custody
+  was claimed, is deleted by its release instead of Released, so it blocks
+  nothing. The projector compares the allocation's creation time, from the
+  API server, with the commissioning's finish time, from the coordinator,
+  so it assumes the two clocks agree to within a second.
+- **Two adopted servers in one project.** Adoption does not pin a Machine
+  to a server. With two adopted servers reserved for one project, which
+  reserved-only Machine binds which server is not fixed: each Machine takes
+  the first adopted server, by capacity name, that it may bind.
+
 ### Machine deletion and protection
 
 **Implemented and verified** by tests against a real API server. Not verified
@@ -1428,6 +1522,19 @@ inputs, and nothing else writes them.
   Device's UID is the one registration recorded when it created the
   capacity. Capacity behind a Device recreated under the same name is not
   `Prepared` (`DeviceReplaced`), so the allocator never offers it.
+- **Adoption.** The projector also lists the provider project's
+  MachineAllocations, once per pass. Capacity whose Device incarnation an
+  allocation adopted, in any phase, is not `Prepared` (`Adopted`) until a
+  commissioning that finished after that allocation was created passes;
+  see [Adopted capacity](#adopted-capacity). The projector's role reads
+  MachineAllocations for this. A list the role does not allow yet
+  (Forbidden) leaves every capacity not `Prepared`
+  (`AllocationsUnreadable`), adopted or not, because the marker may already
+  be cleared and an earlier commissioning must not re-pool a released
+  adopted server. The other conditions and the status still write, and
+  nothing is offered. Any other list error is returned. Projection resumes
+  once the role grants the read.
+  `TestAnUnreadableAllocationListNeverPreparesCapacity` pins this.
 - **Hardware ID.** A Device without a hardware ID never backs capacity
   ([#131](https://github.com/datum-cloud/fleet/issues/131)). The projector
   calls `inventory.CapacityBackingError` on the Device it reads and, when it

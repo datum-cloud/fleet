@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -132,7 +133,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		}
 		return manager.Outcome{}
 	}
-	// Interfaces are checked before any capacity is reserved.
+	// Interfaces are checked before any capacity is reserved. A Machine
+	// that binds adopted capacity is checked too, though nothing attaches
+	// there: the search may still give it an ordinary server.
 	if existing == nil {
 		if err := h.Allocator.CheckNetwork(ctx, &claim, authority.Principal); err != nil {
 			network := allocation.NetworkCondition(&claim, false, err)
@@ -146,6 +149,11 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if errors.Is(err, allocation.ErrInsufficientCapacity) {
 		// A more specific reason when the project's reservation is on a
 		// server not yet delivered or on sale. It only explains the wait.
+		if reasons := allocation.AdoptionWaits(err); len(reasons) > 0 {
+			// The project's adopted server is not ready to bind. The
+			// Machine waits for it, not for another server.
+			return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("The server adopted for this project in Location %q cannot be bound yet: %s.", claim.Spec.LocationRef.Name, strings.Join(reasons, "; ")), nil)
+		}
 		waiting, waitErr := h.Allocator.AwaitingDelivery(ctx, allocate)
 		if waitErr != nil {
 			return manager.Outcome{RetryError: waitErr}
@@ -164,7 +172,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		return manager.Outcome{RetryError: err}
 	}
 	now := h.Now().UTC()
-	if record.Spec.AllocationOnly {
+	if record.Spec.AllocationOnly || record.Spec.Adopted() {
 		return h.allocationOnly(ctx, &claim, record, now)
 	}
 	networkStatus, networkReady, networkErr := h.Allocator.Attach(ctx, record, &claim)
@@ -387,10 +395,14 @@ func publishedPair(class *fleetv1.MachineClass, offered *providerv1.MachineOffer
 	return false
 }
 
-// allocationOnly reports a Machine bound to a server Fleet does no work on:
-// it is Bound, and it is not Ready, because nothing powers, installs or
-// attaches it.
+// allocationOnly reports a Machine bound to a server Fleet does no work on,
+// allocation-only or adopted: it is Bound, and it is not Ready, because
+// nothing powers, installs or attaches it.
 func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time) manager.Outcome {
+	ready := condition("Ready", metav1.ConditionFalse, claim.Generation, "AllocationOnly", "The server is bound. Fleet does not power it, install it or attach its network.")
+	if record.Spec.Adopted() {
+		ready = condition("Ready", metav1.ConditionFalse, claim.Generation, ReasonAdopted, "The server is bound with the workload it already runs. Fleet does not power it, install it or attach its network.")
+	}
 	observed := metav1.NewTime(now)
 	if claim.Status.AllocatedHardware != nil && claim.Status.AllocatedHardware.ObservedAt != nil {
 		observed = *claim.Status.AllocatedHardware.ObservedAt
@@ -402,7 +414,7 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 		Conditions: []metav1.Condition{
 			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
 			condition("Bound", metav1.ConditionTrue, claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
-			condition("Ready", metav1.ConditionFalse, claim.Generation, "AllocationOnly", "The server is bound. Fleet does not power it, install it or attach its network."),
+			ready,
 		},
 	}
 	status = preserveRequest(claim.Status, status)
@@ -412,6 +424,9 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 	claim.Status = status
 	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}
 }
+
+// ReasonAdopted is the Ready reason of a Machine bound to an adopted server.
+const ReasonAdopted = "Adopted"
 
 // Messages of a Machine whose server the provider reclaimed.
 const (

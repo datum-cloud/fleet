@@ -202,7 +202,47 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	if in.Duplicate, err = Duplicate(ctx, p.Reader, device); err != nil {
 		return in, err
 	}
+	if in.AdoptedAt, err = adoptedAt(ctx, p.Reader, device); apierrors.IsForbidden(err) {
+		// Whether an allocation adopted the server is unknown, and an
+		// adopted server must not re-pool on an older commissioning, so
+		// no capacity is Prepared until the role grants the read. The
+		// other conditions and the status still write.
+		in.AdoptedAt, in.AllocationsUnreadable = nil, true
+	} else if err != nil {
+		return in, err
+	}
 	return in, nil
+}
+
+// adoptedAt returns when the latest allocation that adopted this Device
+// incarnation was created, in any phase, or nil when none did. A released
+// allocation keeps its record, so the server stays un-Prepared after its
+// release until a commissioning passes. That record is the evidence: it must
+// not be deleted while the server is not commissioned again.
+//
+// The time is the API server's clock at creation, and the commissioning's
+// FinishedAt is the coordinator's clock, so the comparison assumes the two
+// agree to within the one-second precision both carry. A commissioning
+// cannot run while the server is adopted, since custody admits no staff
+// operation then, so skew can only matter for a run that was in flight when
+// the adoption began. A custody fence would order them without clocks, but
+// binding takes custody without raising the fence, so there is none to compare.
+func adoptedAt(ctx context.Context, reader client.Reader, device *inventory.Device) (*time.Time, error) {
+	var allocations metal.MachineAllocationList
+	if err := reader.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
+		return nil, err
+	}
+	var latest *time.Time
+	for index := range allocations.Items {
+		allocation := &allocations.Items[index]
+		if !allocation.Spec.Adopted() || allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[metal.LabelDeviceUID] != string(device.UID) {
+			continue
+		}
+		if created := allocation.CreationTimestamp.Time; latest == nil || created.After(*latest) {
+			latest = &created
+		}
+	}
+	return latest, nil
 }
 
 // latestCommissioning returns the Device's latest finished commissioning:

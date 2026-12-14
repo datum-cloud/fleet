@@ -270,6 +270,7 @@ conflict, and a retry is refused because the Device is already attached.
 | `cleaningPolicyRef`, pool label | freely | unchanged | stage 2 rules |
 | `locationRef`, `reservedFor`, `reservationReleasePolicy` | freely | unchanged | freely |
 | `httpsInstall` | must be unset | unchanged | freely |
+| `adoption` | must be unset | unchanged | [adoption rules](#adoption); never while an allocation holds the capacity |
 | `expectedMachineProfileRef` | changes to an existing profile; never cleared | unchanged | never |
 | `expectedDelivery` | freely | unchanged | never |
 
@@ -277,6 +278,25 @@ Reserving planned capacity is the same write as reserving installed capacity;
 the CRD checks the tenant kind. Planned capacity is deleted under the delete
 rules: it is always `Disabled` and has no Device to read, so it is removed
 whenever no allocation names it, reserved or not.
+
+### Adoption
+
+`spec.adoption` marks a reserved server that already runs its project's
+workload; see [Adopted capacity](device-custody.md#adopted-capacity). It is
+never set at registration or by the attach update. On attached capacity:
+
+- While it is set, the capacity is `Disabled` and its reservation release
+  policy is `Retain`. The CRD and the webhook both check this, so adopted
+  capacity cannot be put on sale.
+- Setting or changing it, or moving the reservation of capacity that has
+  it, needs `reservedFor` to name a Project, declared CPU architecture,
+  cores and memory, a cleaning policy that resolves, the caller's update
+  permission on the capacity and read permission on its Device, the
+  registered Device incarnation `Active` with complete identity, and no
+  allocation that ever adopted that Device incarnation.
+- Setting, changing or clearing it is refused while an allocation that is
+  not `Released` names the capacity. Clearing or moving the reservation is
+  still admitted then: the bound Machine keeps its server.
 
 ### DeviceClaim deletion
 
