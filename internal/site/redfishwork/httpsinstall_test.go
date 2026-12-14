@@ -971,7 +971,10 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 }
 
 func TestHTTPSInstallRecordsTheOverwrittenMembersOnlyWhenAccepted(t *testing.T) {
-	members := []httpsboot.OverwrittenMember{{Device: "nvme0n1p3", Type: "LVM2_member", UUID: "Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk", Volume: "vg0"}}
+	var members []httpsboot.OverwrittenMember
+	for i := range httpsboot.MaxOverwrittenMembers {
+		members = append(members, httpsboot.OverwrittenMember{Device: strings.Repeat(string(rune('a'+i)), 63), Type: strings.Repeat("T", 32), UUID: strings.Repeat("u", 64), Volume: strings.Repeat("v", 128)})
+	}
 	for _, accepted := range []bool{true, false} {
 		t.Run(fmt.Sprint("accepted ", accepted), func(t *testing.T) {
 			r := newInstallRun(t)
@@ -996,7 +999,9 @@ func TestHTTPSInstallRecordsTheOverwrittenMembersOnlyWhenAccepted(t *testing.T) 
 			}
 			want := []ops.OverwrittenMemberEvidence(nil)
 			if accepted {
-				want = []ops.OverwrittenMemberEvidence{{Device: "nvme0n1p3", Type: "LVM2_member", UUID: members[0].UUID, Volume: "vg0"}}
+				for _, member := range members {
+					want = append(want, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+				}
 			}
 			if !slices.Equal(evidence.OverwrittenMembers, want) {
 				t.Fatalf("overwritten members %+v; want %+v", evidence.OverwrittenMembers, want)

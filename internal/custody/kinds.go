@@ -171,6 +171,8 @@ func checkAddressClaim(ctx context.Context, admission *Admission, kind string, n
 
 const evidenceLimit = 4096
 
+const installationEvidenceLimit = 8 << 10
+
 var gv = ops.GroupVersion
 
 // InstallationName is the only name a DeviceInstallation may have: its
@@ -292,7 +294,7 @@ func DeviceInstallationKind() Kind {
 			return extra
 		},
 		Reasons: installationReasons(),
-		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
+		Evidence: StrictEvidence(installationEvidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
 			if err := validateVerifiedBootstrap(operation.(*ops.DeviceInstallation), evidence.InstallerVerifiedBootstrap); err != nil {
 				return err
 			}

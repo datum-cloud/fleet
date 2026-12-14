@@ -200,14 +200,16 @@ the operation's `status`, which a status writer could change. Evidence of
 every kind that records evidence.
 
 The evidence also keeps its existing bounds: at most 10 steps, no
-`installerVerifiedBootstrap`, 4 KiB in all, no unknown field. No CRD changes:
+`installerVerifiedBootstrap`, 8 KiB in all, no unknown field. No CRD changes:
 the status `evidence` field already preserves unknown fields.
 
 An install that overwrote stale LVM or md members also records them in the
 evidence as `overwrittenMembers`, each with `device`, `type`, `uuid` and an
 optional `volume`, under the installer status's `overwritten` bounds: at
-most 8, each device once. The site copies them from the installer's written
-status when it intends the disk boot, and sends the field only when the
+most 8, each device once. The evidence limit is 8 KiB because 8 of the
+widest members come to about 2.7 KiB on top of the rest. The site copies them from the installer's written
+status when it intends the disk boot, keeps them in a site record rather
+than the journal's 1 KiB step payload, and sends the field only when the
 admitted snapshot sets `installEvidenceOverwritten` to `accepted`. This
 build's coordinator always sets it, because an earlier coordinator refuses
 evidence with a field it does not know. If the endpoint cannot be read at

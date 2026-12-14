@@ -127,9 +127,10 @@ const (
 	orderRefused           = " refused"
 	installWindowRecord    = "httpsinstall"
 	// installEnrollRecord is the store record of how the root was enrolled.
-	installEnrollRecord = "httpsinstall-enroll"
-	rootRemovalRecord   = "boot-root-removal"
-	rootRemovalWaiting  = "waiting"
+	installEnrollRecord      = "httpsinstall-enroll"
+	installOverwrittenRecord = "httpsinstall-overwritten"
+	rootRemovalRecord        = "boot-root-removal"
+	rootRemovalWaiting       = "waiting"
 )
 
 // The evidence names the enrollment by the POST the BMC took: the standard
@@ -728,6 +729,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// The enrollment's record has served the evidence. It holds no secret,
 	// so one a failed delete leaves behind is harmless.
 	_ = work.Store().DeleteRecord(work.Device, installEnrollRecord, work.Key())
+	_ = work.Store().DeleteRecord(work.Device, installOverwrittenRecord, work.Key())
 	if note := joinNotes(k.leftoverNote(work), k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work, root)); note != "" {
 		return site.Noted{Evidence: evidence, Message: note}, nil
 	}
@@ -931,7 +933,11 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, root st
 	}
 	evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: restoredBootStep(boot.BootNext, boot.BootOrder), CompletedAt: metaNow(restoredAt)})
 	evidence.InstallerVerifiedBootstrap = boot.InstallerBootstrap
-	for _, member := range boot.Overwritten {
+	var overwritten []httpsboot.OverwrittenMember
+	if _, err := work.Store().GetRecord(work.Device, installOverwrittenRecord, work.Key(), &overwritten); err != nil {
+		return nil, err
+	}
+	for _, member := range overwritten {
 		evidence.OverwrittenMembers = append(evidence.OverwrittenMembers, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
 	}
 	return evidence, nil
@@ -1704,6 +1710,11 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	if err != nil {
 		return err
 	}
+	if len(written.Overwritten) > 0 {
+		if err := work.Store().PutRecord(work.Device, work.Fence, installOverwrittenRecord, work.Key(), written.Overwritten); err != nil {
+			return err
+		}
+	}
 	if err := k.powerOn(ctx, work, stepDiskPowerOn, plan, window, restored, written); err != nil {
 		return err
 	}
@@ -1956,11 +1967,10 @@ func (k HTTPSInstall) provenArm(ctx context.Context, work *site.Work, plan insta
 // bootstrap digest the installer reported in its written status. The
 // evidence takes that digest from here, never from the site's payload.
 type installPowerPayload struct {
-	SentAt             time.Time                     `json:"sentAt"`
-	BootNext           string                        `json:"bootNext,omitempty"`
-	BootOrder          []string                      `json:"bootOrder,omitempty"`
-	InstallerBootstrap string                        `json:"installerBootstrap,omitempty"`
-	Overwritten        []httpsboot.OverwrittenMember `json:"overwritten,omitempty"`
+	SentAt             time.Time `json:"sentAt"`
+	BootNext           string    `json:"bootNext,omitempty"`
+	BootOrder          []string  `json:"bootOrder,omitempty"`
+	InstallerBootstrap string    `json:"installerBootstrap,omitempty"`
 }
 
 // powerOn confirms the window, sends one power on and reads it back for up
@@ -1973,7 +1983,7 @@ type installPowerPayload struct {
 // proves nothing.
 func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string, plan installPlan, window installWindow, restored redfish.BootSettings, written httpsboot.InstallerStatus) error {
 	connection := conn(work)
-	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder, InstallerBootstrap: written.Bootstrap, Overwritten: written.Overwritten}
+	payload := installPowerPayload{SentAt: k.now().UTC(), BootNext: restored.BootNext, BootOrder: restored.BootOrder, InstallerBootstrap: written.Bootstrap}
 	if entry, intended, err := journalEntry(work, name); err != nil {
 		return err
 	} else if intended {
