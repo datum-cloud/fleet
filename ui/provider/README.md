@@ -246,41 +246,53 @@ Machine reads **In use**; API phase names stay in popovers.
   Servers page draws no visible heading (the host's breadcrumb names it; an
   `sr-only` h1 stays for screen readers), and **Register server** sits at the
   end of the tab line. Overview puts the fleet totals first, as one line just
-  under the breadcrumb, then a control row (View, Sort, Status and a site
-  search, kept in the address as `overview`, `by`, `sort`, `status` and
-  `site`), then capacity by site as a grid of compact cards, three to a row
-  on wide screens (or, with `overview=table`, a table by site, hardware
-  model or offering, `by=model|offering`), and what is running now. A card's
-  head is the site code, name and status; a power line follows; then one row
-  per fact: servers by stage, sale state, health, hardware models, offerings
-  (where a server has one), racks with and without servers, running work, and
-  how its servers were placed when some were inferred; then links to All
-  servers, Elevations and Power feeds. Every number that links is a link to
-  All servers with a facet filter, and each count is worked out by that same
-  filter (`applyServerQuery`), so the link always opens exactly that many
-  rows; the fleet-scale page test follows every link to check it. Rack
-  counts are not server counts, so they do not link; the row's chevron opens
-  the servers grouped by rack. Two facets serve it:
+  under the breadcrumb, then one control row: View, Sort and Status as compact
+  selects and a plain datum-ui search input, kept in the address as
+  `overview`, `by`, `sort`, `status` and `site`. Then comes capacity by site
+  as a grid of compact cards (or, with `overview=table`, a table by site,
+  hardware model or offering, `by=model|offering`), and what is running now.
+  The row and the grid are laid out in `fleet-overview.css`, which ships with
+  the page, because the host lacks the plugin's responsive utilities: the
+  controls are 32 px high (datum-ui's Select and Input have no size) and wrap
+  only on a narrow screen, and the grid has three cards to a row when the
+  content area is at least 1040 px wide, two from 600 px, else one; a long
+  chip ends in an ellipsis inside its card. It follows the content width (a
+  container query), not the window, so it reflows beside the host's
+  navigation. A card's head is the site code, name and status; a power line
+  follows; then one row per fact: servers by stage, sale state, health,
+  hardware models, offerings (where a server has one), racks with and without
+  servers, running work, and how its servers were placed when some were
+  inferred; then links to All servers, Elevations and Power feeds. Every
+  number that links is a link to All servers with a facet filter, and each
+  count is worked out by that same filter (`applyServerQuery`), so the link
+  always opens exactly that many rows; the fleet-scale page test follows every
+  link to check it. Rack counts are not server counts, so they do not link;
+  the row's chevron opens the servers grouped by rack. Two facets serve it:
   **Capacity** (Free, Reserved, In use, Not ready, Retired; Not ready is
   Received through Qualified plus Releasing) and **Running now** (the
   operation holding a server). A facility card reads the facility's site,
   racks and recorded power feeds, with rated power at the 80% continuous
   limit; a facility whose feeds carry no rating says "Rating not recorded",
-  never 0. What Fleet does not track yet (address, PUE, measured draw,
-  devices by role, PDU and switch state, bandwidth) is one "Not yet
-  tracked" line under the cards. A server's facility comes from the first
-  of: its reported rack or facility, its installation plan, the sale
-  record's Location, its pool, then the Device's name or labels; a card's
-  Placed by row, shown only when some of its servers were inferred, counts
-  each way, servers nothing places get an **Unplaced**
-  card, and facilities without servers are one line, never a card that reads
-  0. A card's status comes from its servers: none without servers, Needs
-  action if any server needs action, OK only when every one is OK, Unknown
-  otherwise; the Status control filters on the same test. Without a current
-  server summary, stages and holders come from the same records the Server
-  page falls back to (`recordView`), marked "from records", and health stays
-  Unknown. The 2026-12-14 review removed the Needs attention and Lifecycle
-  panels: the All servers tab's Needs attention view and the cards' rows
+  never 0. Nothing is printed under the cards: what Fleet does not track yet
+  (address, PUE, measured draw, devices by role, PDU and switch state,
+  bandwidth) is simply absent. A server's facility comes from the first of:
+  its reported rack or facility, its installation plan, the sale record's
+  Location, its pool, then the Device's name or labels; a card's Placed by
+  row, shown only when some of its servers were inferred, counts each way,
+  servers nothing places get an **Unplaced** card, and a facility without
+  servers gets a card only to fill a spare slot in the last row of three. It
+  shows only while the grid has three columns (or, all of them, when a search
+  finds nothing else), goes before Unplaced, comes first by code, never shows
+  under a Status filter (it has no status), and has no status and no links
+  that read 0. A card's status comes from its servers: none without servers,
+  Needs action if any server needs action, OK only when every one is OK,
+  Unknown otherwise; the Status control filters on the same test. Without a
+  current server summary, stages and holders come from the same records the
+  Server page falls back to (`recordView`), and health stays Unknown; the
+  card's Unknown health chip says so in its tooltip (and to screen readers),
+  not as page text. The 2026-12-14 review removed the Needs attention and
+  Lifecycle panels, and the second pass that day removed the footnotes under
+  the cards: the All servers tab's Needs attention view and the cards' rows
   carry the same facts.
   A server's rack and unit are its reported ones, else its installation
   plan's, as the rack elevation draws it.

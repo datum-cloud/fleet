@@ -48,6 +48,8 @@ export interface Count {
   tone: Tone;
   /** Opens the list filtered to exactly these rows. */
   to?: string;
+  /** A caveat on hover, also read to screen readers. Without one, the tooltip is the chip's full text, for a chip cut short. */
+  hint?: string;
 }
 
 const CHIP_TYPE: Record<Tone, { type: 'tertiary' | 'warning' | 'danger' | 'info' | 'muted'; theme: 'solid' | 'light'; className?: string }> = {
@@ -63,8 +65,9 @@ const CHIP_TYPE: Record<Tone, { type: 'tertiary' | 'warning' | 'danger' | 'info'
 export function CountChip({ item }: { item: Count }) {
   const style = CHIP_TYPE[item.tone];
   const chip = (
-    <Badge type={style.type} theme={style.theme} data-tone={item.tone} data-testid="fleet-plugin-count-chip" data-key={item.key} data-count={item.count} className={`${CHIP} ${style.className ?? ''}`}>
+    <Badge type={style.type} theme={style.theme} data-tone={item.tone} data-testid="fleet-plugin-count-chip" data-key={item.key} data-count={item.count} title={item.hint ?? `${item.count.toLocaleString('en-US')} ${item.word}`} className={`${CHIP} ${style.className ?? ''}`}>
       {item.count.toLocaleString('en-US')} {item.word}
+      {item.hint && <span className="sr-only">: {item.hint}</span>}
     </Badge>
   );
   return item.to ? <Link to={item.to} className="no-underline">{chip}</Link> : chip;

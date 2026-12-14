@@ -8,11 +8,11 @@
 // in one quiet line, never shown as 0.
 
 import { Card } from '@datum-cloud/datum-ui/card';
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@datum-cloud/datum-ui/input-group';
+import { Input } from '@datum-cloud/datum-ui/input';
 import { Separator } from '@datum-cloud/datum-ui/separator';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { ChevronRight, Search } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { Fragment, useMemo, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import { pluginBase } from './device-usage';
@@ -21,6 +21,7 @@ import { CAPACITY_ORDER, CAPACITY_WORDS, FACET_NONE_WORDS, FLEET_OVERVIEW_WORDS 
 import { applyServerQuery, NO_SALE_RECORD, NONE_KEY, type Faceted, type ServerQuery } from '../lib/server-facets';
 import type { FacilitySummary, ServerPlacement } from '../lib/server-placement';
 import { useSearchDraft } from '../lib/use-search-draft';
+import './fleet-overview.css';
 import { CountChipGroup, Panel, Pill, stageKeyTone, type Count, type Tone } from './fleet-ui';
 
 type Facets = ServerQuery['facets'];
@@ -119,7 +120,6 @@ export function FleetOverview({
   listHref,
   choice,
   onChoose,
-  fromRecords,
 }: {
   items: OverviewItem[];
   facilities: Map<string, FacilitySummary>;
@@ -128,8 +128,6 @@ export function FleetOverview({
   choice: OverviewChoice;
   /** Writes a control's choice to the address. */
   onChoose: (change: Partial<OverviewChoice>) => void;
-  /** Some stages come from records because the summaries are not current. */
-  fromRecords: boolean;
 }) {
   const linked = useLinker(items, listHref);
   const operations = useMemo(() => operationsOf(items), [items]);
@@ -137,7 +135,6 @@ export function FleetOverview({
     <div className="flex flex-col gap-3" data-testid="fleet-plugin-overview">
       <Capacity items={items} facilities={facilities} linked={linked} choice={choice} onChoose={onChoose} />
       {operations.length > 0 && <RunningNow operations={operations} linked={linked} />}
-      {fromRecords && <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-overview-from-records">{W.fromRecords}</Text>}
     </div>
   );
 }
@@ -154,7 +151,7 @@ const chip = (key: string, word: string, tone: Tone, value: Linked): Count => ({
 /** A labelled select in the control row: "View  Cards". */
 function Choice<K extends string>({ label, value, options, onChange }: { label: string; value: K; options: { value: K; label: string }[]; onChange: (value: K) => void }) {
   return (
-    <label className="inline-flex items-center gap-1.5">
+    <label className="inline-flex items-center gap-1">
       <Text size="sm" textColor="muted">{label}</Text>
       <FieldSelect aria-label={label} value={value} onValueChange={(next) => onChange(next as K)} options={options} />
     </label>
@@ -164,22 +161,19 @@ function Choice<K extends string>({ label, value, options, onChange }: { label: 
 function SiteSearch({ site, onSearch }: { site: string; onSearch: (value: string) => void }) {
   const { draft, change, flush } = useSearchDraft(site, onSearch);
   return (
-    // datum-ui's InputGroup puts the search icon inside the box.
-    <InputGroup className="w-full sm:ml-auto sm:w-64">
-      <InputGroupAddon align="inline-start"><Search size={16} aria-hidden="true" /></InputGroupAddon>
-      <InputGroupInput type="search" aria-label={W.searchSites} placeholder={`${W.searchSites}…`} value={draft} onChange={(event) => change(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') flush(); }} data-testid="fleet-plugin-overview-search" />
-    </InputGroup>
+    // datum-ui's plain search input; its width and height are in fleet-overview.css.
+    <Input type="search" className="fleet-overview-search" aria-label={W.searchSites} placeholder={`${W.searchSites}…`} value={draft} onChange={(event) => change(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') flush(); }} data-testid="fleet-plugin-overview-search" />
   );
 }
 
 function Capacity({ items, facilities, linked, choice, onChoose }: { items: OverviewItem[]; facilities: Map<string, FacilitySummary>; linked: Linker; choice: OverviewChoice; onChoose: (change: Partial<OverviewChoice>) => void }) {
   const cards = choice.view === 'cards';
   return (
-    <section className="flex flex-col gap-3" aria-labelledby="fleet-plugin-overview-capacity-heading" data-testid="fleet-plugin-overview-capacity">
+    <section className="fleet-overview-capacity flex flex-col gap-3" aria-labelledby="fleet-plugin-overview-capacity-heading" data-testid="fleet-plugin-overview-capacity">
       {/* Between the page's h1 and the cards' h3s; the cards need no visible title over them. */}
       <h2 id="fleet-plugin-overview-capacity-heading" className="sr-only">{W.capacity}</h2>
       {/* View, Sort, Status and a search, as the reference's control row. Sort, Status and search choose cards; the table picks its rows. */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="fleet-plugin-overview-controls">
+      <div className="fleet-overview-controls" data-testid="fleet-plugin-overview-controls">
         <Choice label={W.view} value={choice.view} options={[{ value: 'cards', label: W.cards }, { value: 'table', label: W.table }]} onChange={(view) => onChoose({ view })} />
         {cards ? <>
           <Choice label={W.sort} value={choice.sort} options={OVERVIEW_SORTS.map((key) => ({ value: key, label: W.sortBy[key] }))} onChange={(sort) => onChoose({ sort })} />
@@ -295,7 +289,7 @@ interface SiteCard {
 
 function FacilityCards({ items, facilities, linked, choice }: { items: OverviewItem[]; facilities: Map<string, FacilitySummary>; linked: Linker; choice: OverviewChoice }) {
   // A card for each facility that has servers, then one for servers nothing places.
-  // Facilities without servers are one line, never a card that reads 0.
+  // A facility without servers gets a card only to fill the last row of three.
   const counted = new Map<string, number>();
   for (const item of items) {
     const key = item.values.facility?.key ?? NONE_KEY;
@@ -318,18 +312,25 @@ function FacilityCards({ items, facilities, linked, choice }: { items: OverviewI
     .filter((card) => choice.status === 'all' || siteStatus(linked, scopeOf(card)) === choice.status)
     // Unplaced last whatever the sort; ties by site code.
     .sort((a, b) => Number(a.key === NONE_KEY) - Number(b.key === NONE_KEY) || by[choice.sort](a) - by[choice.sort](b) || (a.facility?.code ?? '').localeCompare(b.facility?.code ?? ''));
-  const empty = [...facilities.values()].filter((facility) => !counted.has(facility.name)).map((facility) => facility.code).sort();
+  // Empty facilities have no status, so a status filter leaves them out.
+  // The spare slots in the last row; every match when no other card shows (a search that finds only empty facilities).
+  const open = shown.length ? (ROW - (shown.length % ROW)) % ROW : Infinity;
+  const empty = choice.status !== 'all' ? [] : [...facilities.values()]
+    .filter((facility) => !counted.has(facility.name))
+    .map((facility) => ({ key: facility.name, facility, text: [facility.code, facility.title, facility.site?.label, facility.name].filter(Boolean).join(' ') }))
+    .filter((card) => !needle || card.text.toLowerCase().includes(needle))
+    .sort((a, b) => a.facility.code.localeCompare(b.facility.code))
+    .slice(0, open);
+  // Unplaced stays last: the empty cards go before it.
+  const unplaced = shown.at(-1)?.key === NONE_KEY ? shown.slice(-1) : [];
+  const placed = unplaced.length ? shown.slice(0, -1) : shown;
+  if (!shown.length && !empty.length) return <Text as="p" size="sm" textColor="muted" data-testid="fleet-plugin-facility-none">{W.noSiteMatches}</Text>;
   return (
-    <div className="flex flex-col gap-2">
-      {shown.length
-        ? (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3" data-testid="fleet-plugin-facility-cards">
-            {shown.map((card) => (card.facility ? <FacilityCard key={card.key} facility={card.facility} items={items} linked={linked} /> : <UnplacedCard key={card.key} items={items} linked={linked} />))}
-          </div>
-        )
-        : <Text as="p" size="sm" textColor="muted" data-testid="fleet-plugin-facility-none">{W.noSiteMatches}</Text>}
-      {empty.length > 0 && <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-facility-empty">{W.emptyFacilities(empty.join(', '))}</Text>}
-      <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-not-tracked">{W.notTracked}</Text>
+    <div className="fleet-overview-cards" data-testid="fleet-plugin-facility-cards">
+      {placed.map((card) => <FacilityCard key={card.key} facility={card.facility!} items={items} linked={linked} />)}
+      {/* A filler shows only while the grid has three columns (fleet-overview.css); found by a search alone, always. */}
+      {empty.map((card) => <EmptyFacilityCard key={card.key} facility={card.facility} filler={shown.length > 0} />)}
+      {unplaced.map((card) => <UnplacedCard key={card.key} items={items} linked={linked} />)}
     </div>
   );
 }
@@ -344,6 +345,9 @@ function CardRow({ label, value, children, to, site }: { label: string; value?: 
     </div>
   );
 }
+
+/** Cards per row on a wide screen. */
+const ROW = 3;
 
 /** A card shows this many models or offerings before "+N more". */
 const TOP = 3;
@@ -372,11 +376,14 @@ function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; sco
   const models = facetChips(items, 'model', scope, linked);
   const offerings = facetChips(items, 'offering', scope, linked);
   const operations = operationsOf(items);
+  // Servers whose stage comes from records have no current summary, so their health is Unknown: the chip says why.
+  const fromRecords = items.filter((item) => item.verdict.fromRecords && item.verdict.health === 'unknown').length;
+  const health = HEALTH_KEYS.map((key) => ({ ...chip(key, HEALTH_WORDS[key].staff, HEALTH_TONE[key], linked({ ...scope, health: [key] })), ...(key === 'unknown' && fromRecords > 0 && { hint: W.card.unknownFromRecords(fromRecords) }) }));
   const moreWord = (more: number) => more > 0 && <Text size="xs" textColor="muted" className="ml-1">{W.card.more(more)}</Text>;
   return <>
     <CardRow site={site} label={W.card.servers} value={<Num value={all} />} to={all.to}><CountChipGroup items={stages} /></CardRow>
     <CardRow site={site} label={W.card.sale} to={linked(scope, 'stage').to}><CountChipGroup items={sale} /></CardRow>
-    <CardRow site={site} label={W.card.health} to={all.to}><CountChipGroup items={HEALTH_KEYS.map((key) => chip(key, HEALTH_WORDS[key].staff, HEALTH_TONE[key], linked({ ...scope, health: [key] })))} keepZero={['needs-action']} /></CardRow>
+    <CardRow site={site} label={W.card.health} to={all.to}><CountChipGroup items={health} keepZero={['needs-action']} /></CardRow>
     <CardRow site={site} label={W.card.models} value={fmt(models.distinct)} to={all.to}><CountChipGroup items={models.chips} />{moreWord(models.more)}</CardRow>
     {/* Offerings only where a server has one: a row of "No offering" alone says nothing the Sale row does not. */}
     {offerings.chips.some((c) => c.key !== NONE_KEY) && (
@@ -400,15 +407,18 @@ function PlacedByRow({ items, site }: { items: OverviewItem[]; site: string }) {
   return <CardRow site={site} label={W.card.placedBy}><CountChipGroup items={chips} /></CardRow>;
 }
 
-function CardHead({ title, tooltip, scope, linked, children }: { title: string; tooltip?: string; scope: Facets; linked: Linker; children: ReactNode }) {
+/** A card's head. With no scope (no servers) there is no status to show. */
+function CardHead({ title, tooltip, scope, linked, children }: { title: string; tooltip?: string; scope?: Facets; linked?: Linker; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-0.5 border-b px-3 py-1.5">
       <div className="flex items-center gap-2">
         <Text as="h3" weight="semibold" className="min-w-0 truncate" title={tooltip}>{title}</Text>
-        <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-          <Text size="xs" textColor="muted">{W.card.status}:</Text>
-          <StatusPill linked={linked} scope={scope} />
-        </span>
+        {scope && linked && (
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+            <Text size="xs" textColor="muted">{W.card.status}:</Text>
+            <StatusPill linked={linked} scope={scope} />
+          </span>
+        )}
       </div>
       {children}
     </div>
@@ -430,13 +440,7 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
   return (
     <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
       {/* "YUL3 · Example YUL": a facility recorded with no code reads by its site's code; one line, the rest in the tooltip. */}
-      <CardHead title={cardTitle(facility)} tooltip={[facility.site?.label, facility.code, facility.title].filter(Boolean).join(' · ')} scope={scope} linked={linked}>
-        <div className="flex flex-wrap items-center gap-x-2 text-sm">
-          <Text size="sm" textColor="muted">{W.card.power}:</Text>
-          <PowerWords facility={facility} />
-          {facility.feeds > 0 && <Text size="sm" textColor="muted">· {W.card.feeds(facility.feeds)}</Text>}
-        </div>
-      </CardHead>
+      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} scope={scope} linked={linked}><PowerLine facility={facility} /></CardHead>
       <div className="flex flex-col px-3">
         <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
         <CardRow site={facility.code} label={W.card.racks} value={fmt(racks)} to={racks ? linked(scope, 'rack').to : undefined}>
@@ -444,11 +448,47 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
         </CardRow>
         <PlacedByRow items={placed} site={facility.code} />
       </div>
-      <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-1 text-sm">
-        <Link to={all.to} className="fleet-link">{W.card.allServers}</Link>
-        <Link to={`${base}/inventory?kind=Rack`} className="fleet-link">{W.card.elevations}</Link>
-        <Link to={`${base}/inventory?kind=PowerFeed`} className="fleet-link">{W.card.feedsLink}</Link>
+      <CardFoot allTo={all.to} base={base} />
+    </Card>
+  );
+}
+
+const cardTooltip = (facility: FacilitySummary) => [facility.site?.label, facility.code, facility.title].filter(Boolean).join(' · ');
+
+function PowerLine({ facility }: { facility: FacilitySummary }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 text-sm">
+      <Text size="sm" textColor="muted">{W.card.power}:</Text>
+      <PowerWords facility={facility} />
+      {facility.feeds > 0 && <Text size="sm" textColor="muted">· {W.card.feeds(facility.feeds)}</Text>}
+    </div>
+  );
+}
+
+/** Footer links: the card's servers (when it has any), the rack elevations and the power feeds. */
+function CardFoot({ allTo, base }: { allTo?: string; base: string }) {
+  return (
+    <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-1 text-sm">
+      {allTo && <Link to={allTo} className="fleet-link">{W.card.allServers}</Link>}
+      <Link to={`${base}/inventory?kind=Rack`} className="fleet-link">{W.card.elevations}</Link>
+      <Link to={`${base}/inventory?kind=PowerFeed`} className="fleet-link">{W.card.feedsLink}</Link>
+    </div>
+  );
+}
+
+/** A facility with no servers, shown only in a spare slot of the last row. No status, no counts that read 0 as links. */
+function EmptyFacilityCard({ facility, filler }: { facility: FacilitySummary; filler: boolean }) {
+  const base = pluginBase(useLocation().pathname);
+  return (
+    <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name} data-empty="true" data-filler={filler || undefined}>
+      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)}><PowerLine facility={facility} /></CardHead>
+      <div className="flex flex-col px-3">
+        <CardRow site={facility.code} label={W.card.servers} value="0"><Text size="sm" textColor="muted">{W.card.noServersHere}</Text></CardRow>
+        <CardRow site={facility.code} label={W.card.racks} value={fmt(facility.racks.length)}>
+          {facility.racks.length > 0 ? <CountChipGroup items={[{ key: 'no-servers', word: W.card.noServers, tone: 'unknown', count: facility.racks.length }]} /> : <Text size="sm" textColor="muted">{W.card.noRacks}</Text>}
+        </CardRow>
       </div>
+      <CardFoot base={base} />
     </Card>
   );
 }

@@ -101,6 +101,22 @@ describe('federated page CSS', () => {
     expect(css).toMatch(/\.fleet-dialog \[data-slot="dialog-footer"\] \{[^}]*flex-direction:row/);
   }, 240_000);
 
+  it('ships the Overview control row and the reflowing card grid with the Servers page', async () => {
+    const { outDir } = await productionBundle();
+    const manifest = JSON.parse(await readFile(join(outDir, 'mf-manifest.json'), 'utf8')) as { exposes: { name: string; assets: { css: { sync: string[] } } }[] };
+    const page = manifest.exposes.find(expose => expose.name === 'CapacityList');
+    const css = (await Promise.all(page!.assets.css.sync.map(file => readFile(join(outDir, file), 'utf8')))).join('\n');
+    // One line of compact controls; the search sits at the right and goes full width only on a narrow screen.
+    expect(css).toMatch(/\.fleet-overview-controls \{[^}]*flex-wrap:wrap/);
+    expect(css).toMatch(/\.fleet-overview-controls \[data-slot="select-trigger"\] \{[^}]*height:32px/);
+    expect(css).toMatch(/\.fleet-overview-search \{[^}]*width:14rem[^}]*margin-left:auto/);
+    // The card grid follows the content width, not the window, so it reflows beside the host's navigation.
+    expect(css).toMatch(/\.fleet-overview-capacity \{[^}]*container-type:inline-size/);
+    expect(css).toMatch(/@container \(min-width:1040px\) \{\s*\.fleet-overview-cards \{[^}]*repeat\(3,minmax\(0,1fr\)\)/);
+    // An empty facility filling a spare slot shows only in a row of three.
+    expect(css).toMatch(/\.fleet-overview-cards > \[data-filler\] \{\s*display:none/);
+  }, 240_000);
+
   it('ships the page heading row with every provider page, and 36 px offering actions', async () => {
     const { outDir } = await productionBundle();
     const manifest = JSON.parse(await readFile(join(outDir, 'mf-manifest.json'), 'utf8')) as { exposes: { name: string; assets: { css: { sync: string[] } } }[] };

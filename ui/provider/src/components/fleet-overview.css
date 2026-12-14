@@ -1,0 +1,27 @@
+/* Servers › Overview layout. The host ships only the Tailwind utilities it uses itself (see the
+   README's federated-page note), so responsive and sizing utilities set in the plugin do not reach
+   the portal: the control row and the card grid are laid out here, where they ship with the page.
+   datum-ui's Select and Input have no size, so the compact 32px height is set here too. */
+
+/* View, Sort, Status and the search on one line; the search wraps under them only on a narrow screen. */
+.fleet-overview-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+.fleet-overview-controls [data-slot="select-trigger"] { height:32px; min-height:32px; width:auto; gap:6px; padding:4px 10px; }
+.fleet-overview-search { height:32px; width:14rem; max-width:100%; margin-left:auto; }
+@media (max-width:639px) { .fleet-overview-search { width:100%; margin-left:0; } }
+
+/* Cards three to a row when the page has room for them (1040px, so a card stays about 330px wide), then two, then one: sized by the
+   content width beside the host's navigation, not the window, so a card never runs off the right. */
+.fleet-overview-capacity { container-type:inline-size; }
+.fleet-overview-cards { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); }
+@container (min-width:600px) { .fleet-overview-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+/* A facility without servers fills a spare slot of a row of three; with fewer columns there is no such slot. */
+.fleet-overview-cards > [data-filler] { display:none; }
+@container (min-width:1040px) {
+  .fleet-overview-cards { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .fleet-overview-cards > [data-filler] { display:flex; }
+}
+
+/* A long model or offering name ends in an ellipsis inside its card rather than running past the chevron. */
+.fleet-overview-cards [data-row] > span:nth-child(2) > span { max-width:100%; }
+.fleet-overview-cards [data-row] a:has(> [data-testid="fleet-plugin-count-chip"]) { display:inline-flex; max-width:100%; min-width:0; }
+.fleet-overview-cards [data-testid="fleet-plugin-count-chip"] { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

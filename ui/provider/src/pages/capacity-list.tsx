@@ -322,7 +322,6 @@ export default function CapacityList() {
     return next;
   }, { replace: true }), [setParams]);
   const overviewItems = useMemo(() => rows?.flatMap((row) => (row.verdict && row.facets ? [{ verdict: row.verdict, values: row.facets, placement: row.placement }] : [])) ?? [], [rows]);
-  const fromRecords = overviewItems.some((item) => item.verdict.fromRecords);
   const updated = summaries.dataUpdatedAt > 0 ? SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt)) : undefined;
 
   return (
@@ -386,7 +385,7 @@ export default function CapacityList() {
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && (
-        <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} choice={overviewChoice} onChoose={chooseOverview} fromRecords={fromRecords} />
+        <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} choice={overviewChoice} onChoose={chooseOverview} />
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (

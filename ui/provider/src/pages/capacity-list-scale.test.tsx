@@ -204,9 +204,10 @@ describe('Servers › Overview at fleet scale', () => {
     // Four facilities, then the servers still on the dock that nothing places.
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-ams2', 'example-dfw3', 'example-dfw4', 'example-yul3', '-']), { timeout: 5000 });
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-totals')).toHaveTextContent('Servers: 2,000'), { timeout: 5000 });
-    // What Fleet does not track yet is one line, not a placeholder on every card.
+    // No placeholders and no footnotes under the cards.
     expect(screen.queryAllByTestId('fleet-plugin-future')).toHaveLength(0);
-    expect(screen.getAllByTestId('fleet-plugin-not-tracked')).toHaveLength(1);
+    expect(screen.queryAllByTestId('fleet-plugin-not-tracked')).toHaveLength(0);
+    expect(screen.queryAllByTestId('fleet-plugin-facility-empty')).toHaveLength(0);
     const numbers = overviewNumbers();
     // Totals, and each facility card's servers, stages, sale state, health, models, offerings and running chips.
     expect(numbers.length).toBeGreaterThan(40);
@@ -273,16 +274,44 @@ describe('Servers › Overview at fleet scale', () => {
     }
   }, 120_000);
 
-  it('never reads as a wall of Unknown without summaries: stages come from records, and it says so once', async () => {
+  it('gives a facility with no servers a card only in a spare slot of the last row, before Unplaced', async () => {
+    const base = fetcher.getMockImplementation()!;
+    const empty = (name: string, code: string) => ({ kind: 'Facility', metadata: { name, namespace: 'default' }, spec: { displayName: `Empty ${code}`, identifiers: [{ provider: 'example-colo', type: 'PremisesCode', value: code }] } });
+    fetcher.mockImplementation(async (input, init) => {
+      if (!String(input).includes('/facilities?')) return base(input, init);
+      const { data } = await (await base(input, init)).json();
+      return Response.json({ data: { items: [...data.items, empty('example-zz9', 'ZZ9'), empty('example-aa0', 'AA0')] } });
+    });
+    const view = renderAt(BASE);
+    // Five cards leave one slot in the second row of three: the first empty facility by code takes it.
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-ams2', 'example-dfw3', 'example-dfw4', 'example-yul3', 'example-aa0', '-']), { timeout: 5000 });
+    const card = screen.getAllByTestId('fleet-plugin-facility-card').find((c) => c.dataset.facility === 'example-aa0')!;
+    expect(card).toHaveAttribute('data-empty', 'true');
+    // No status, no links to an empty list.
+    expect(within(card).queryByTestId('fleet-plugin-facility-health')).toBeNull();
+    expect(within(card).queryAllByTestId('fleet-plugin-overview-number')).toHaveLength(0);
+    expect(within(card).queryByRole('link', { name: 'All servers »' })).toBeNull();
+    // A status filter leaves empty facilities out; a search can still find one.
+    await act(() => view.router.navigate(`${BASE}?status=unknown`));
+    await waitFor(() => expect(screen.queryAllByTestId('fleet-plugin-facility-card').filter((c) => c.dataset.empty)).toHaveLength(0));
+    await act(() => view.router.navigate(`${BASE}?site=zz9`));
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((c) => c.dataset.facility)).toEqual(['example-zz9']));
+  }, 60_000);
+
+  it('never reads as a wall of Unknown without summaries: stages come from records, and the Unknown chip says why', async () => {
     const base = fetcher.getMockImplementation()!;
     fetcher.mockImplementation(async (input, init) => (String(input).includes('/serverstatuses?') ? Response.json({ error: 'not found' }, { status: 404 }) : base(input, init)));
     renderAt(BASE);
-    await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-from-records')).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card')).toHaveLength(5), { timeout: 5000 });
     // Stages the records prove (Offered, In use…) on the cards' Servers rows, never only Unknown.
     const stageChips = () => [...screen.getByTestId('fleet-plugin-facility-cards').querySelectorAll('[data-row="Servers"] [data-testid="fleet-plugin-count-chip"]')].map((c) => c.getAttribute('data-key'));
     await waitFor(() => expect(stageChips()).toContain('in-use'), { timeout: 5000 });
     expect(stageChips()).toContain('offered');
-    expect(screen.getAllByTestId('fleet-plugin-overview-from-records')).toHaveLength(1);
+    // The caveat is on each card's Unknown health chip, not page text.
+    expect(screen.queryByTestId('fleet-plugin-overview-from-records')).toBeNull();
+    const unknown = [...screen.getByTestId('fleet-plugin-facility-cards').querySelectorAll('[data-row="Health"] [data-key="unknown"]')];
+    expect(unknown).toHaveLength(5);
+    for (const chip of unknown) expect(chip.getAttribute('title')).toMatch(/no current Fleet summary, so the stage comes from records/);
     // Health counted from servers whose health is unknown reads Unknown, never OK.
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-health').map((pill) => pill.textContent)).toEqual(Array(5).fill('Unknown')), { timeout: 5000 });
   }, 60_000);

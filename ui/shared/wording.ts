@@ -482,13 +482,11 @@ export const FLEET_OVERVIEW_WORDS = {
     elevations: 'Elevations',
     feedsLink: 'Power feeds',
     unplaced: 'Unplaced',
+    noServersHere: 'No servers placed here',
+    unknownFromRecords: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'server has' : 'servers have'} no current Fleet summary, so the stage comes from records and health reads Unknown.`,
     unplacedHint: 'No rack, facility, Location, pool or name points at a facility. Record a placement to put them on a card.',
   },
-  /** One quiet line under the cards for what Fleet does not track yet. */
-  notTracked: 'Not yet tracked: street address, PUE, measured draw, devices by role, PDU and switch state, bandwidth.',
-  emptyFacilities: (codes: string) => `No servers: ${codes}`,
   noPlacement: 'Unplaced',
-  fromRecords: 'Stages come from records until Fleet’s server summary is current; health reads Unknown.',
 } as const;
 
 /** Group by: the choices above the table. */
