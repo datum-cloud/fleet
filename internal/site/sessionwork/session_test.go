@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -185,6 +186,7 @@ type world struct {
 	runner      *site.Runner
 	relayAddr   string
 	roots       *x509.CertPool
+	caFile      string
 	progressed  chan site.Assignment
 }
 
@@ -210,8 +212,9 @@ func newWorld(t *testing.T) *world {
 		}
 		return file
 	}
+	caFile := write("ca.pem", caPEM)
 	listen, err := sessionwork.RelayConfig{
-		Address: listener.Addr().String(), CAFile: write("ca.pem", caPEM), Site: siteName,
+		Address: listener.Addr().String(), CAFile: caFile, Site: siteName,
 		TokenFile: write("token", siteToken+"\n"), Endpoint: "https://relay.example.invalid",
 	}.Listener()
 	if err != nil {
@@ -225,7 +228,7 @@ func newWorld(t *testing.T) *world {
 		Dial: func(endpoint, username, password, pin string) (*redfish.Client, error) {
 			return redfish.NewPinnedClient(endpoint, username, password, pin, 300*time.Millisecond)
 		}}
-	w := &world{t: t, bmc: b, credentials: creds, relayAddr: listener.Addr().String(), roots: roots, progressed: make(chan site.Assignment, 8)}
+	w := &world{t: t, bmc: b, credentials: creds, relayAddr: listener.Addr().String(), roots: roots, caFile: caFile, progressed: make(chan site.Assignment, 8)}
 	w.runner = &site.Runner{
 		Site: siteName, Store: store, Results: site.NewResults(store), Begun: &site.ProcessBeginnings{}, Access: access,
 		Kinds: map[string]site.Kind{sessionwork.Kind: sessionwork.Session{Access: access, Relay: listen,
@@ -678,5 +681,35 @@ func TestSimulatedBMCServesASession(t *testing.T) {
 	}
 	if len(w.bmc.sent()) != 0 {
 		t.Fatal("the simulator session reached the Redfish BMC")
+	}
+}
+
+// TestRelayRefusalIsLogged: a site whose relay refuses its token ends the
+// session, and the site's log says why. The status keeps fixed words.
+func TestRelayRefusalIsLogged(t *testing.T) {
+	w := newWorld(t)
+	var logged bytes.Buffer
+	w.runner.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	wrong := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(wrong, []byte("synthetic-wrong-token-0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listen, err := sessionwork.RelayConfig{
+		Address: w.relayAddr, CAFile: w.caFile, Site: siteName,
+		TokenFile: wrong, Endpoint: "https://relay.example.invalid",
+	}.Listener()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := w.runner.Kinds[sessionwork.Kind].(sessionwork.Session)
+	session.Relay = listen
+	w.runner.Kinds[sessionwork.Kind] = session
+	public, _ := keys(t)
+	result := wait(t, w.start(w.assignment(spec(ops.ProfilePower, public), time.Second)))
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "never held") || strings.Contains(result.Message, "relay refused") {
+		t.Fatalf("result = %+v", result)
+	}
+	if !strings.Contains(logged.String(), "relay refused") {
+		t.Fatalf("the site log does not say why: %s", logged.String())
 	}
 }

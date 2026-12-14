@@ -374,12 +374,17 @@ func (s Session) Run(ctx context.Context, work *site.Work) (any, error) {
 		published = true
 	}
 	served := run.endAfterReply(view)
+	// lastServe keeps why the relay last refused or dropped the route. It
+	// goes to the site's log with the failure, not to the status.
+	var lastServe error
 	for {
 		connected := false
-		_ = gateway.Serve(serving, s.Relay, route, served, gateway.Config{
+		if err := gateway.Serve(serving, s.Relay, route, served, gateway.Config{
 			Certificate: certificate, ClientKey: key, Ready: ready, Now: s.Now,
 			Connected: func() { connected = true },
-		})
+		}); err != nil && serving.Err() == nil {
+			lastServe = err
+		}
 		// The customer's connector consumed the route and left: the
 		// session is over. A route the relay dropped, or one a connection
 		// took without completing the gateway's handshake, is registered
@@ -416,7 +421,7 @@ func (s Session) Run(ctx context.Context, work *site.Work) (any, error) {
 	case cause != nil && ctx.Err() == nil:
 		return nil, &site.FailedWith{Err: cause, Evidence: evidence}
 	case !published:
-		return nil, &site.Cause{Message: "the relay never held the session's route, so no connector could reach it"}
+		return nil, &site.Cause{Message: "the relay never held the session's route, so no connector could reach it", Err: lastServe}
 	case !proven:
 		return nil, &site.FailedWith{Err: &site.Cause{Message: "the session sent a command whose effect was not shown"}, Evidence: evidence}
 	}
