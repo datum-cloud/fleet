@@ -340,7 +340,7 @@ func (r *Runner) request(ctx context.Context, index int) (*request, error) {
 		Machine: allocation.MachineOf(consumer, &m),
 		Class:   &localClass, Offering: &offered, Profile: &profile, Location: m.Spec.LocationRef.Name,
 		Authority:         fleet.AllocationAuthority{Principal: "local-fixture:" + p.Identity.RouteName, Decision: "local-fixture:" + m.Namespace + "/" + m.Name},
-		MachineGeneration: m.Generation, RestartRequest: m.Spec.RestartRequest,
+		MachineGeneration: m.Generation, RestartRequest: m.Spec.RestartRequest, PowerState: m.Spec.PowerState,
 	}}, nil
 }
 

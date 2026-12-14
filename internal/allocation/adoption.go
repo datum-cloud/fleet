@@ -30,6 +30,11 @@ var (
 	// writer of them. Fleet attaches once that tool hands the ports over.
 	// See AttachesAdopted.
 	ErrAdopted = fmt.Errorf("%w: Fleet does not attach the network of an adopted server", ErrUnsupported)
+	// ErrAdoptedNoTarget means staff declared no install target for an
+	// adopted server. A reinstall on it writes only to a disk staff declared
+	// for that server and checked against discovery, and never to the
+	// disks the allocator names for servers Fleet provisioned.
+	ErrAdoptedNoTarget = fmt.Errorf("%w: no install target is declared for this adopted server; staff must declare its HTTPS install target disk before it can be reinstalled", ErrUnsupported)
 )
 
 // AttachesAdopted reports whether Fleet attaches the interfaces of an
@@ -40,8 +45,8 @@ const AttachesAdopted = false
 
 var (
 	// errAdoptedGeneration means the caller did not say which Machine
-	// generation it read, so the bind could not tell the Machine's earlier
-	// power requests from its later ones.
+	// generation it read, so the allocation could not record the point the
+	// bind was made at.
 	errAdoptedGeneration = errors.New("allocation: binding adopted capacity needs the Machine generation the caller read")
 )
 

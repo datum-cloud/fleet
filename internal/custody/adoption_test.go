@@ -57,9 +57,10 @@ func TestStaffOperationsAreRefusedOnAdoptedCapacityUntilItsReleaseWiped(t *testi
 }
 
 // adoptedSpec makes an allocation fixture the adopted kind: the
-// capacity's declaration and the Machine generation it was bound at.
+// capacity's declaration, the Machine generation it was bound at, and no
+// install target.
 func adoptedSpec(capacity *metal.MachineCapacity) func(*metal.MachineAllocationSpec) {
 	return func(spec *metal.MachineAllocationSpec) {
-		spec.Adoption, spec.MachineGeneration = capacity.Spec.Adoption, 1
+		spec.Adoption, spec.MachineGeneration, spec.TargetDisks = capacity.Spec.Adoption, 1, nil
 	}
 }

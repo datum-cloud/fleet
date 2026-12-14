@@ -23,10 +23,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/allocation"
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/controller"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/offering"
 	"go.datum.net/fleet/internal/tenancy"
@@ -115,7 +117,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		return h.reclaimed(ctx, &claim, existing)
 	}
 	allocate := allocation.Request{Machine: h.machine(&claim), Location: claim.Spec.LocationRef.Name, Authority: authority,
-		MachineGeneration: claim.Generation, RestartRequest: claim.Spec.RestartRequest}
+		MachineGeneration: claim.Generation, RestartRequest: claim.Spec.RestartRequest, PowerState: claim.Spec.PowerState}
 	if existing == nil {
 		// A new allocation is a new acquisition: it is checked against the
 		// catalog and the project's current grants. An existing allocation
@@ -415,21 +417,49 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 }
 
 // adopted reports a Machine bound to an adopted server. Its owner powers,
-// restarts and installs it as any bound Machine's owner does, so it is
-// Ready as a bound Machine with no interfaces is, with reason Adopted: Fleet
-// did not install the workload the server runs and does not vouch for it.
-// Fleet does not attach an adopted server's network, so a Machine that
-// requests interfaces reports NetworkReady False, and is not Ready.
+// restarts and installs it as any bound Machine's owner does. Fleet did not
+// install the workload the server runs and does not vouch for it, so the
+// Machine is Ready with reason Adopted only while BMC discovery is current
+// and matched the server's identity, and Ready is Unknown with reason
+// AdoptedUnobserved otherwise. Fleet does not attach an adopted server's
+// network, so a Machine that requests interfaces reports NetworkReady
+// False, and is not Ready.
 func (h Handler) adopted(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time) manager.Outcome {
-	if len(claim.Spec.NetworkInterfaces) == 0 {
-		network := condition("NetworkReady", metav1.ConditionTrue, claim.Generation, "NoAttachmentsRequired", "No network interfaces were requested.")
+	if len(claim.Spec.NetworkInterfaces) > 0 {
+		message := "Fleet does not attach the interfaces of an adopted server; another tool owns its switch ports."
+		network := condition("NetworkReady", metav1.ConditionFalse, claim.Generation, ReasonAdoptedNetwork, message)
+		ready := condition("Ready", metav1.ConditionFalse, claim.Generation, ReasonAdoptedNetwork, message)
+		return h.boundWithoutNetwork(ctx, claim, record, now, "Pending", &network, ready)
+	}
+	observed, err := h.observed(ctx, record, now)
+	if err != nil {
+		return manager.Outcome{RetryError: err}
+	}
+	network := condition("NetworkReady", metav1.ConditionTrue, claim.Generation, "NoAttachmentsRequired", "No network interfaces were requested.")
+	if observed {
 		ready := condition("Ready", metav1.ConditionTrue, claim.Generation, ReasonAdopted, "The server is bound to this Machine with the workload it already ran. Fleet did not install that workload.")
 		return h.boundWithoutNetwork(ctx, claim, record, now, "Ready", &network, ready)
 	}
-	message := "Fleet does not attach the interfaces of an adopted server; another tool owns its switch ports."
-	network := condition("NetworkReady", metav1.ConditionFalse, claim.Generation, ReasonAdoptedNetwork, message)
-	ready := condition("Ready", metav1.ConditionFalse, claim.Generation, ReasonAdoptedNetwork, message)
-	return h.boundWithoutNetwork(ctx, claim, record, now, "Pending", &network, ready)
+	ready := condition("Ready", metav1.ConditionUnknown, claim.Generation, ReasonAdoptedUnobserved, "Fleet has no current read of this server's BMC that matches its identity.")
+	outcome := h.boundWithoutNetwork(ctx, claim, record, now, "Pending", &network, ready)
+	if outcome.RetryError == nil {
+		// Nothing else wakes this Machine when discovery recovers.
+		outcome.RetryError = manager.InProgressError{Reason: "the adopted server's BMC discovery is not current"}
+	}
+	return outcome
+}
+
+// observed reports whether BMC discovery of the allocation's Device is
+// current and matched the Device's recorded identity.
+func (h Handler) observed(ctx context.Context, record *fleetv1.MachineAllocation, now time.Time) (bool, error) {
+	device := &inventory.Device{}
+	switch err := h.Provider.Get(ctx, client.ObjectKey{Namespace: h.Allocator.Namespace, Name: record.Spec.DeviceRef.Name}, device); {
+	case apierrors.IsNotFound(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return string(device.UID) == record.Labels[fleetv1.LabelDeviceUID] && custody.DiscoveryCurrent(device, now, custody.DefaultDiscoveryMaxAge), nil
 }
 
 // boundWithoutNetwork writes the status of a bound Machine whose network
@@ -462,6 +492,11 @@ func (h Handler) boundWithoutNetwork(ctx context.Context, claim *fleetv1.Machine
 
 // ReasonAdopted is the Ready reason of a Machine bound to an adopted server.
 const ReasonAdopted = "Adopted"
+
+// ReasonAdoptedUnobserved is the Ready reason of a Machine bound to an
+// adopted server whose BMC discovery is not current or did not match the
+// server's identity.
+const ReasonAdoptedUnobserved = "AdoptedUnobserved"
 
 // ReasonAdoptedNetwork is the NetworkReady and Ready reason of a Machine
 // that requests interfaces on an adopted server, which Fleet does not

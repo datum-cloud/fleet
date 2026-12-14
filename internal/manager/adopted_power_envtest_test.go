@@ -3,9 +3,11 @@ package manager
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -57,7 +59,7 @@ func (e *env) allocateAdopted(n int, state, restart string) *powered {
 	offered := e.offering.DeepCopyObject().(*providerv1.MachineOffering)
 	offered.Spec.Capacity.ReservedOnly = true
 	request.Offering = offered
-	request.MachineGeneration, request.RestartRequest = object.Generation, object.Spec.RestartRequest
+	request.MachineGeneration, request.RestartRequest, request.PowerState = object.Generation, object.Spec.RestartRequest, object.Spec.PowerState
 	bound, err := e.allocator.Allocate(e.ctx, request)
 	if err != nil {
 		e.t.Fatal(err)
@@ -151,9 +153,10 @@ func keys(operations map[string]*ops.DevicePowerOperation) []string {
 // TestAdoptedMachinePower binds a server that is on and runs a workload to
 // a Machine created asking for Off and carrying a restart request. Binding
 // changes nothing on the server: no operation of any kind, however many
-// events and passes run. After the bind the customer's power changes, a
-// restart and a reinstall each run once. Attaching the network is still
-// refused, and the release wipes the server.
+// events and passes run. After the bind the customer's power changes and a
+// restart each run once. A reinstall is refused, because staff declared no
+// install target for the server. Attaching the network is still refused,
+// and the release wipes the server.
 func TestAdoptedMachinePower(t *testing.T) {
 	e := startEnv(t)
 	p := e.allocateAdopted(61, "Off", "restart-at-create")
@@ -236,13 +239,10 @@ func TestAdoptedMachinePower(t *testing.T) {
 	p.settle()
 	p.requireOperations(off, on, restart)
 
-	// The customer reinstalls: the installation runs on the pinned target.
-	install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(61, "debian-12", ""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if phase := e.ended(install); phase != ops.PhaseSucceeded {
-		t.Fatalf("installation ended %s: %s", phase, install.Status.Message)
+	// The customer asks to reinstall. No install target was declared for
+	// this server, so Fleet refuses and writes to no disk.
+	if _, err := e.allocator.Install(e.ctx, p.allocation, e.installation(61, "debian-12", "")); !errors.Is(err, allocation.ErrAdoptedNoTarget) {
+		t.Fatalf("install = %v, want %v", err, allocation.ErrAdoptedNoTarget)
 	}
 
 	// Fleet still does not attach the adopted server's network.
@@ -259,6 +259,37 @@ func TestAdoptedMachinePower(t *testing.T) {
 	wipe := &ops.DeviceWipe{}
 	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(p.allocation.Name, 1)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseSucceeded {
 		t.Fatalf("release wipe = %+v, %v", wipe.Status, err)
+	}
+}
+
+// TestARestartNeverTurnsTheBindTimePowerStateIntoARequest binds a server that
+// is on to a Machine created asking for Off. The customer sets a restart
+// request and clears it again. The restart runs once, and no power-off
+// operation is ever created, however many events follow: the Off was carried
+// at the bind, and nobody asked for it afterwards.
+func TestARestartNeverTurnsTheBindTimePowerStateIntoARequest(t *testing.T) {
+	e := startEnv(t)
+	p := e.allocateAdopted(64, "Off", "")
+	p.settle()
+	p.requireOperations()
+
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-1" })
+	p.event()
+	restart := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(restart)
+	if operation := p.operations()[restart]; operation.Spec.RestartRequest != "restart-1" || !operation.Spec.Action.Resets() || e.ended(operation) != ops.PhaseSucceeded {
+		t.Fatalf("restart = %+v %+v", operation.Spec, operation.Status)
+	}
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "" })
+	p.settle()
+	p.requireOperations(restart)
+	for _, operation := range p.operations() {
+		if operation.Spec.Action == ops.PowerForceOff {
+			t.Fatalf("Fleet sent a power-off nobody asked for: %+v", operation.Spec)
+		}
+	}
+	if simwork.State(p.server()) != ops.PowerStateOn {
+		t.Fatalf("server = %+v", p.server())
 	}
 }
 
@@ -305,17 +336,24 @@ func TestCustomerRestart(t *testing.T) {
 	p.settle()
 	p.requireOperations(restart, refused)
 
-	// A restart request and a power change in one update: the restart runs,
-	// and the power change waits for the generation after it.
-	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState, spec.RestartRequest = "On", "restart-3" })
+	// A restart request and a power change in one update are refused, so the
+	// power change is never dropped. Asked separately, each runs.
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(p.machine), p.machine); err != nil {
+		t.Fatal(err)
+	}
+	p.machine.Spec.PowerState, p.machine.Spec.RestartRequest = "On", "restart-3"
+	if err := e.admin.Update(e.ctx, p.machine); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "separate updates") {
+		t.Fatalf("a restart request with a power change = %v", err)
+	}
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-3" })
 	p.event()
-	both := custody.PowerName(p.allocation.Name, p.machine.Generation)
-	p.requireOperations(restart, refused, both)
-	if operation := p.operations()[both]; operation.Spec.RestartRequest != "restart-3" {
+	third := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(restart, refused, third)
+	if operation := p.operations()[third]; operation.Spec.RestartRequest != "restart-3" {
 		t.Fatalf("operation = %+v", operation.Spec)
 	}
 	p.settle()
-	p.requireOperations(restart, refused, both)
+	p.requireOperations(restart, refused, third)
 
 	// A Machine bound with a restart request: that request asks for
 	// nothing.

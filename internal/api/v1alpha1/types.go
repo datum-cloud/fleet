@@ -669,18 +669,21 @@ type MachineAllocationSpec struct {
 	// pinned at allocation, so later capacity edits cannot change how it is
 	// treated. An adopted allocation pins the cleaning policy, the drive
 	// manifest and a boot interface, so its release always wipes, and it
-	// pins the install target like any allocation, and no clean handoff:
-	// the disks hold its own consumer's workload. Fleet runs nothing on its
-	// server that the Machine's owner did not ask for after the bind, and
-	// does not attach its network.
+	// pins an install target only when staff declared an HTTPS install
+	// target for the server, and no clean handoff: the disks hold its own
+	// consumer's workload. Fleet runs nothing on its server that the
+	// Machine's owner did not ask for after the bind, and does not attach
+	// its network.
 	Adoption *MachineAdoption `json:"adoption,omitempty"`
 	// MachineGeneration is the Machine's generation when Fleet made the
-	// allocation, and InitialRestartRequest its spec.restartRequest then.
-	// That restart request asks for nothing. An adopted allocation serves
-	// only power requests of a later generation, so binding a server that
-	// runs a workload changes nothing on it.
+	// allocation, InitialRestartRequest its spec.restartRequest then, and
+	// InitialPowerState its spec.powerState. Those values ask for nothing.
+	// An adopted allocation serves powerState only once the Machine's owner
+	// changes it from InitialPowerState, so binding a server that runs a
+	// workload changes nothing on it.
 	MachineGeneration     int64  `json:"machineGeneration,omitempty"`
 	InitialRestartRequest string `json:"initialRestartRequest,omitempty"`
+	InitialPowerState     string `json:"initialPowerState,omitempty"`
 }
 
 // Adopted reports whether the allocation adopted a server that runs a
@@ -759,6 +762,17 @@ const (
 
 type MachineAllocationStatus struct {
 	Phase string `json:"phase,omitempty"`
+	// FirstSeenPowerState is the powerState a Machine carried when Fleet
+	// first read an adopted allocation that records no bind-time value,
+	// which only an allocation made before the Machine generation was
+	// recorded lacks. It stands in for that value. Empty means the Machine
+	// asked for no power state then.
+	FirstSeenPowerState *string `json:"firstSeenPowerState,omitempty"`
+	// PowerStateChanged is set once Fleet reads an adopted allocation's
+	// Machine with a powerState other than the bind-time value. From then on
+	// the Machine's powerState is the owner's request, whatever value it
+	// takes, so setting it back to the bind-time value asks for that state.
+	PowerStateChanged bool `json:"powerStateChanged,omitempty"`
 	// Wipe is the latest DeviceWipe the release created.
 	Wipe *WipeReference `json:"wipe,omitempty"`
 	// BootClaims are the boot claims the allocator made for its

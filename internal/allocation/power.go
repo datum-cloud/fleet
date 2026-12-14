@@ -55,9 +55,11 @@ func PowerAction(state string) (ops.PowerAction, error) {
 // generation changes. A power operation that failed is not repeated either:
 // the Machine's owner changes powerState to ask again.
 //
-// An adopted allocation serves powerState only from a generation after the
-// one it was made at, so the powerState a Machine carried when it bound a
-// server that runs a workload changes nothing on that server.
+// An adopted allocation serves powerState only once the Machine's owner has
+// changed it from the value it carried at the bind, so a server that runs a
+// workload is never powered to match a value nobody asked for after the
+// bind. A restart, or any later generation that leaves powerState alone,
+// does not make that value a request.
 func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAllocation, owner Machine, machine *fleetv1.Machine) (*ops.DevicePowerOperation, error) {
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, ErrReleased
@@ -87,8 +89,11 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 	if machine.Spec.PowerState == "" {
 		return nil, nil
 	}
-	if allocation.Spec.Adopted() && machine.Generation <= allocation.Spec.MachineGeneration {
-		return nil, nil
+	if allocation.Spec.Adopted() {
+		asked, err := a.adoptedPowerAsked(ctx, allocation, machine)
+		if err != nil || !asked {
+			return nil, err
+		}
 	}
 	action, err := PowerAction(machine.Spec.PowerState)
 	if err != nil {
@@ -114,6 +119,38 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 		}
 	}
 	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DevicePowerOperation{})
+}
+
+// adoptedPowerAsked reports whether the Machine's powerState is a request
+// of its owner rather than a value it carried at the bind. It is a request
+// once Fleet has read it differing from the bind-time value. That is
+// recorded on the allocation's status, so the owner who set a different
+// value and then the bind-time one again asks for that state, and Fleet
+// never reads a request into a restart or any other update that leaves
+// powerState alone.
+//
+// An adopted allocation made before the bind-time value was recorded has
+// none. The first value Fleet reads from its Machine stands in for it, is
+// written to the status, and asks for nothing.
+func (a *Allocator) adoptedPowerAsked(ctx context.Context, allocation *fleetv1.MachineAllocation, machine *fleetv1.Machine) (bool, error) {
+	if allocation.Status.PowerStateChanged {
+		return true, nil
+	}
+	initial := allocation.Spec.InitialPowerState
+	record := allocation.DeepCopyObject().(*fleetv1.MachineAllocation)
+	if allocation.Spec.MachineGeneration == 0 {
+		if allocation.Status.FirstSeenPowerState == nil {
+			value := machine.Spec.PowerState
+			record.Status.FirstSeenPowerState = &value
+			return false, a.Provider.Status().Patch(ctx, record, client.MergeFrom(allocation))
+		}
+		initial = *allocation.Status.FirstSeenPowerState
+	}
+	if machine.Spec.PowerState == initial {
+		return false, nil
+	}
+	record.Status.PowerStateChanged = true
+	return true, a.Provider.Status().Patch(ctx, record, client.MergeFrom(allocation))
 }
 
 // RestartAction is the action a customer restart sends to a server: a

@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,8 +11,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/tenancy"
 )
 
@@ -158,11 +162,11 @@ func (s *stack) requireNoNewOperations(device string, before map[string]bool) {
 	}
 }
 
-// TestAnAdoptedMachineInstallsWhenItsCustomerAsks binds an adopted server
-// and finds nothing ran on it. Its customer then asks for an Installation,
-// which is admitted, runs through the simulator and names the Machine's
-// current installation, like any bound Machine's.
-func TestAnAdoptedMachineInstallsWhenItsCustomerAsks(t *testing.T) {
+// TestAnAdoptedMachineIsNotReinstalledWithoutADeclaredTarget binds an
+// adopted server and finds nothing ran on it. Its customer asks for an
+// Installation. Staff declared no install target for the server, so the
+// Installation is refused with that reason and nothing is created.
+func TestAnAdoptedMachineIsNotReinstalledWithoutADeclaredTarget(t *testing.T) {
 	s := startStack(t)
 	s.dedicatedOffering()
 	device := s.server(1)
@@ -184,16 +188,73 @@ func TestAnAdoptedMachineInstallsWhenItsCustomerAsks(t *testing.T) {
 
 	installation := i.ask(bound, imageName, "")
 	i.reconcile(installation)
-	i.reconcile(installation)
-	if created := i.operations(); len(created) != 1 {
-		t.Fatalf("operations = %d, want 1", len(created))
+	got := i.current(installation)
+	assertInstallation(t, got, InstallationFailed, "UnsupportedInstallation", "UnsupportedInstallation", metav1.ConditionFalse)
+	if condition := apiMeta.FindStatusCondition(got.Status.Conditions, "Accepted"); !strings.Contains(condition.Message, "no install target is declared") {
+		t.Fatalf("the refusal does not say why: %q", condition.Message)
 	}
-	s.until("the Installation is Ready", func() bool {
-		i.reconcile(installation)
-		return i.current(installation).Status.Phase == InstallationReady
-	})
-	assertInstallation(t, i.current(installation), InstallationReady, "InstallationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
-	if ref := s.getIn(i.public, machine).Status.CurrentInstallationRef; ref == nil || ref.Name != installation.Name {
-		t.Fatalf("currentInstallationRef = %v", ref)
+	if created := i.operations(); len(created) != 0 {
+		t.Fatalf("operations = %d, want none", len(created))
 	}
+	s.requireNoNewOperations(device.Name, before)
+}
+
+// TestAnAdoptedMachineIsReadyOnlyWhileItsServerIsObserved reports Ready True
+// with reason Adopted while BMC discovery of the server is current and
+// matched its identity, and Ready Unknown with reason AdoptedUnobserved, with
+// the Machine retried, once discovery is old or no longer matches.
+func TestAnAdoptedMachineIsReadyOnlyWhileItsServerIsObserved(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	device := s.server(1)
+	s.adopt(device.Name, consumerProject.RouteName)
+	s.publish(s.public, consumerProject)
+	handler := s.handler()
+	claim := dedicatedClaim("adopted")
+	s.createIn(s.public, claim)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	assertCondition(t, s.get(claim), "Ready", metav1.ConditionTrue, ReasonAdopted)
+
+	record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
+	if err != nil || record == nil {
+		t.Fatalf("allocation = %v, %v", record, err)
+	}
+	machine := s.get(claim)
+	for name, now := range map[string]time.Time{"discovery is old": time.Now().Add(3 * custody.DefaultDiscoveryMaxAge)} {
+		outcome := handler.adopted(s.ctx, machine, record, now)
+		var waiting manager.InProgressError
+		if !errors.As(outcome.RetryError, &waiting) {
+			t.Fatalf("%s: retry = %v", name, outcome.RetryError)
+		}
+		got := s.get(claim)
+		assertCondition(t, got, "Ready", metav1.ConditionUnknown, ReasonAdoptedUnobserved)
+		assertCondition(t, got, "Bound", metav1.ConditionTrue, "MachineAllocationActive")
+		if got.Status.Phase != "Pending" {
+			t.Fatalf("%s: phase = %q", name, got.Status.Phase)
+		}
+	}
+
+	// The identity condition no longer holds at the Device's generation.
+	current := &inventory.Device{}
+	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(device), current); err != nil {
+		t.Fatal(err)
+	}
+	apiMeta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: inventory.ConditionIdentityMatched, Status: metav1.ConditionFalse, Reason: "Mismatch", ObservedGeneration: current.Generation})
+	if err := s.admin.Status().Update(s.ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if outcome := handler.adopted(s.ctx, s.get(claim), record, time.Now()); outcome.RetryError == nil {
+		t.Fatal("a Device whose identity did not match is observed")
+	}
+	assertCondition(t, s.get(claim), "Ready", metav1.ConditionUnknown, ReasonAdoptedUnobserved)
+
+	// The condition returns and the Machine is Ready again.
+	apiMeta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: inventory.ConditionIdentityMatched, Status: metav1.ConditionTrue, Reason: "Match", ObservedGeneration: current.Generation})
+	if err := s.admin.Status().Update(s.ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if outcome := handler.adopted(s.ctx, s.get(claim), record, time.Now()); outcome.RetryError != nil {
+		t.Fatal(outcome.RetryError)
+	}
+	assertCondition(t, s.get(claim), "Ready", metav1.ConditionTrue, ReasonAdopted)
 }

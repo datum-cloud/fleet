@@ -158,13 +158,15 @@ type Request struct {
 	// server stays with its Machine when its capacity's Location changes.
 	Location  string
 	Authority fleetv1.AllocationAuthority
-	// MachineGeneration and RestartRequest are the Machine's generation and
-	// spec.restartRequest as the caller read it. A new allocation records
-	// both, so the power and restart requests the Machine already carried
-	// when it was bound cause nothing on an adopted server. Adopted
-	// capacity binds only a request that names the generation.
+	// MachineGeneration, RestartRequest and PowerState are the Machine's
+	// generation, spec.restartRequest and spec.powerState as the caller read
+	// them. A new allocation records them, so the restart and power requests
+	// the Machine already carried when it was bound cause nothing on an
+	// adopted server. Adopted capacity binds only a request that names the
+	// generation.
 	MachineGeneration int64
 	RestartRequest    string
+	PowerState        string
 }
 
 func (r Request) accepted() bool {
@@ -672,8 +674,10 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 	drives := []ops.ManifestDrive{}
 	// An adopted allocation is never allocation-only: it pins the cleaning
 	// policy, the drive manifest and a boot interface, so its release
-	// always wipes, and the install target, so its consumer may install a
-	// new OS on it. It pins no clean handoff.
+	// always wipes. It pins an install target only from the HTTPS install
+	// target staff declared for the server, never from the allocator's
+	// global target disks, which name disks of servers Fleet provisioned.
+	// It pins no clean handoff.
 	var adoption *fleetv1.MachineAdoption
 	if capacity.Spec.Adoption != nil {
 		pinned := *capacity.Spec.Adoption
@@ -694,6 +698,7 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 		if bootInterface, err = a.adoptedBoot(capacity); err != nil {
 			return nil, err
 		}
+		targetDisks = nil
 	case allocationOnly:
 		bootInterface, targetDisks = "", nil
 	default:
@@ -744,6 +749,12 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 	}
 	labels := request.Machine.labels()
 	labels[fleetv1.LabelDeviceUID] = string(device.UID)
+	// Only an adopted server may already run what the Machine's powerState
+	// would change.
+	initialPower := ""
+	if adoption != nil {
+		initialPower = request.PowerState
+	}
 	allocation := &fleetv1.MachineAllocation{
 		ObjectMeta: metav1.ObjectMeta{Name: Name(request.Machine), Namespace: a.Namespace, Labels: labels},
 		Spec: fleetv1.MachineAllocationSpec{
@@ -773,6 +784,7 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			// server serves only what it asks for afterwards.
 			MachineGeneration:     request.MachineGeneration,
 			InitialRestartRequest: request.RestartRequest,
+			InitialPowerState:     initialPower,
 			// Recorded so that the claim checks the reservation again from
 			// the allocation alone, whatever the offering says by then.
 			ReservedOnly: request.Offering.Spec.Capacity.ReservedOnly,
@@ -814,6 +826,9 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	installation := request.Installation
 	if allocation.Spec.AllocationOnly {
 		return nil, ErrAllocationOnly
+	}
+	if allocation.Spec.Adopted() && len(allocation.Spec.TargetDisks) == 0 {
+		return nil, ErrAdoptedNoTarget
 	}
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, ErrReleased

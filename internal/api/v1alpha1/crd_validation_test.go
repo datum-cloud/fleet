@@ -683,25 +683,77 @@ func TestMachineRestartRequestIsAMutableToken(t *testing.T) {
 	}
 }
 
-// TestAnAdoptedAllocationPinsAnInstallTargetAndItsGeneration requires an
-// adopted allocation to pin target disks, so its consumer can install on
-// it, and the Machine generation it was bound at, and never a clean
-// handoff.
-func TestAnAdoptedAllocationPinsAnInstallTargetAndItsGeneration(t *testing.T) {
+// TestARestartRequestAndAPowerStateChangeNeedSeparateUpdates refuses an
+// update that asks for a restart and changes powerState at once, because the
+// restart takes the update's one power operation and the power change would
+// be dropped. Each alone, and a power change with an unchanged or cleared
+// token, are admitted.
+func TestARestartRequestAndAPowerStateChangeNeedSeparateUpdates(t *testing.T) {
+	crd := loadCRDs(t)["machines.metal.datumapis.com"]
+	with := func(token, power string) map[string]any {
+		machine := machineWithStatus(map[string]any{})
+		spec := machine["spec"].(map[string]any)
+		if token != "" {
+			spec["restartRequest"] = token
+		}
+		if power != "" {
+			spec["powerState"] = power
+		}
+		return machine
+	}
+	for _, test := range []struct {
+		name       string
+		next, old  map[string]any
+		admissible bool
+	}{
+		{"restart alone", with("restart-1", ""), with("", ""), true},
+		{"restart alone, power unchanged", with("restart-2", "On"), with("restart-1", "On"), true},
+		{"power alone", with("", "Off"), with("", "On"), true},
+		{"power with the same token", with("restart-1", "Off"), with("restart-1", "On"), true},
+		{"power with the token cleared", with("", "Off"), with("restart-1", "On"), true},
+		{"restart and power at once", with("restart-1", "Off"), with("", "On"), false},
+		{"new token and power at once", with("restart-2", "Off"), with("restart-1", "On"), false},
+		{"restart and power first set at once", with("restart-1", "On"), with("", ""), false},
+		{"restart while power is cleared", with("restart-1", ""), with("", "On"), false},
+	} {
+		errs := validateObject(t, crd, test.next, test.old)
+		if (len(errs) == 0) != test.admissible {
+			t.Errorf("%s: admitted = %v, errors: %v", test.name, len(errs) == 0, errs)
+		}
+		if !test.admissible && !strings.Contains(errs.ToAggregate().Error(), "separate updates") {
+			t.Errorf("%s: the refusal does not say to use separate updates: %v", test.name, errs)
+		}
+	}
+}
+
+// TestAnAdoptedAllocationPinsItsGenerationAndAnInstallTargetOnlyWhenStaffDeclaredOne
+// requires an adopted allocation to pin the Machine generation it was bound
+// at and never a clean handoff, and to pin target disks exactly when it pins
+// the HTTPS install target staff declared for its server.
+func TestAnAdoptedAllocationPinsItsGenerationAndAnInstallTargetOnlyWhenStaffDeclaredOne(t *testing.T) {
 	crd := loadCRDs(t)["machineallocations.metal.datumapis.com"]
 	for _, test := range []struct {
 		name       string
 		mutate     func(spec map[string]any)
 		admissible bool
 	}{
-		{"adopted", func(map[string]any) {}, true},
-		{"physical", func(spec map[string]any) {
+		{"adopted without a declared target", func(spec map[string]any) { delete(spec, "targetDisks") }, true},
+		{"adopted with a declared target", func(spec map[string]any) {
 			spec["httpsInstall"] = map[string]any{"bootMACAddress": "02:00:00:00:00:01"}
 		}, true},
-		{"no target disks", func(spec map[string]any) { delete(spec, "targetDisks") }, false},
-		{"no generation", func(spec map[string]any) { delete(spec, "machineGeneration") }, false},
-		{"clean handoff", func(spec map[string]any) { spec["cleanHandoff"] = map[string]any{"wipe": "wipe-1", "fence": int64(1)} }, false},
-		{"no drives", func(spec map[string]any) { spec["drives"] = []any{} }, false},
+		{"target disks from the global list", func(map[string]any) {}, false},
+		{"an HTTPS install target and no disks", func(spec map[string]any) {
+			delete(spec, "targetDisks")
+			spec["httpsInstall"] = map[string]any{"bootMACAddress": "02:00:00:00:00:01"}
+		}, false},
+		{"an initial power state", func(spec map[string]any) { delete(spec, "targetDisks"); spec["initialPowerState"] = "Off" }, true},
+		{"another initial power state", func(spec map[string]any) { delete(spec, "targetDisks"); spec["initialPowerState"] = "Restart" }, false},
+		{"no generation", func(spec map[string]any) { delete(spec, "targetDisks"); delete(spec, "machineGeneration") }, false},
+		{"clean handoff", func(spec map[string]any) {
+			delete(spec, "targetDisks")
+			spec["cleanHandoff"] = map[string]any{"wipe": "wipe-1", "fence": int64(1)}
+		}, false},
+		{"no drives", func(spec map[string]any) { delete(spec, "targetDisks"); spec["drives"] = []any{} }, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			drive := map[string]any{"name": "disk-0", "serialNumber": "EXAMPLE-SN-0001", "model": "EXAMPLE", "firmware": "EX1", "protocol": "NVMe", "mediaType": "SSD", "capacityBytes": int64(1 << 31), "rule": "nvme-ssd"}
@@ -726,7 +778,7 @@ func TestAnAdoptedAllocationPinsAnInstallTargetAndItsGeneration(t *testing.T) {
 			// generation and the handoff are under test.
 			var errs field.ErrorList
 			for _, err := range validateObject(t, crd, object, nil) {
-				if strings.Contains(err.Error(), "adopted") || strings.Contains(err.Error(), "target disks") {
+				if strings.Contains(err.Error(), "adopted") || strings.Contains(err.Error(), "target disks") || strings.Contains(err.Error(), "initialPowerState") {
 					errs = append(errs, err)
 				}
 			}
