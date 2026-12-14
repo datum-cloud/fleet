@@ -33,6 +33,7 @@ import (
 	"go.datum.net/fleet/internal/site/hardware"
 	"go.datum.net/fleet/internal/site/powerwork"
 	"go.datum.net/fleet/internal/site/redfishwork"
+	"go.datum.net/fleet/internal/site/sessionwork"
 	"go.datum.net/fleet/internal/site/vmwork"
 )
 
@@ -238,6 +239,9 @@ type siteOptions struct {
 	// drainTimeout is how long a site asked to stop lets running operations
 	// finish before it cancels them.
 	drainTimeout time.Duration
+	// relay is the BMC session relay. Set, a Redfish or hardware site serves
+	// management sessions and reports the relay's public endpoint.
+	relay sessionwork.RelayConfig
 }
 
 // siteStopGrace is how long the manager waits, once it stops, for workers
@@ -289,6 +293,10 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	if err != nil {
 		return err
 	}
+	relayEndpoint, err := serveSessions(runner, options.relay)
+	if err != nil {
+		return err
+	}
 	// The site may get a payload by name and may not list or watch
 	// payloads, so it reads them from the API server, never a cache.
 	runner.Payloads = coordination.HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell}
@@ -302,6 +310,9 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 			}
 			return custody.ParseOffered(data)
 		},
+	}
+	if relayEndpoint != "" {
+		reconciler.Relay = func() (string, error) { return relayEndpoint, nil }
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err
@@ -464,7 +475,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if options.syncToken != "" || os.Getenv("FLEET_REDFISH_ENROLLMENT") != "" {
 			return nil, nil, errors.New("a Redfish site with an enrollment or a DHCP feed needs FLEET_BOOT_ORIGIN")
 		}
-		access.Snapshot = site.SnapshotKinds("DevicePowerOperation")
+		access.Snapshot = site.SnapshotKinds("DevicePowerOperation", sessionwork.Kind)
 		runner.Access = access
 		runner.Kinds = map[string]site.Kind{"DevicePowerOperation": powerwork.Power{}}
 		return runner, nil, nil
@@ -520,6 +531,25 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		})
 	}
 	return runner, servers, nil
+}
+
+// serveSessions registers the management session worker on a site that
+// reaches its servers over Redfish, when the relay is configured, and
+// returns the relay endpoint the site reports. The worker checks each server
+// again through the site's own Access before every command.
+func serveSessions(runner *site.Runner, config sessionwork.RelayConfig) (string, error) {
+	if !config.Enabled() {
+		return "", nil
+	}
+	if _, redfishSite := runner.Access.(site.RedfishAccess); !redfishSite {
+		return "", errors.New("only a Redfish or hardware site serves BMC management sessions")
+	}
+	listener, err := config.Listener()
+	if err != nil {
+		return "", err
+	}
+	runner.Kinds[sessionwork.Kind] = sessionwork.Session{Access: runner.Access, Relay: listener}
+	return config.Endpoint, nil
 }
 
 // enrolledAccess is a Redfish site's access with its enrollment. The HTTPS

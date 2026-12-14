@@ -38,6 +38,9 @@ type Server struct {
 	// Unresponsive is a test fault: the server ignores power resets, so a
 	// power operation cannot prove its outcome.
 	Unresponsive bool `json:"unresponsive,omitempty"`
+	// BootOnce is the armed one-time boot override target, such as Pxe,
+	// or empty when none is armed.
+	BootOnce string `json:"bootOnce,omitempty"`
 }
 
 const serverRecords = "simulator"

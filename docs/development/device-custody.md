@@ -21,7 +21,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
 | Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
-| Management sessions: custody | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, and the site's relay endpoint. See [Device management sessions](#device-management-sessions). | **Implemented and inert.** Verified by unit tests and tests against a real API server. No site runs a session worker, and nothing creates sessions yet. |
+| Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented; nothing creates sessions yet.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Metal API that creates sessions does not exist. |
 
 ## What Increment A adds
 
@@ -1746,11 +1746,12 @@ around here.
 ## Device management sessions
 
 A `DeviceManagementSession` lets a customer reach their server's BMC for a
-bounded time, through a site gateway and a session relay that other work
-adds. This section covers the custody half: the kind, the stop rule it needs,
-the site's handling of a stop, and where the site reports its relay. Nothing
-creates sessions yet, and no site registers a session worker, so the kind is
-**implemented and inert**.
+bounded time, through the site's gateway and the session relay described in
+the [BMC session data path](bmc-session-datapath.md). This section covers the
+kind, the stop rule it needs, the site's handling of a stop, where the site
+reports its relay, the site worker, and how the session's connection reaches
+the requester. Nothing creates sessions yet: the Metal API that does is
+separate work.
 
 | Piece | Decision |
 | --- | --- |
@@ -1759,7 +1760,7 @@ creates sessions yet, and no site registers a session worker, so the kind is
 | Rows | The Fleet provider for Metal, with `allocationRef`, from holder `Allocation`, queued, like provider power. There is no staff row. |
 | Deadline | Admission time plus `ttl`. A session that is not admitted within five minutes is cancelled with `Expired`. |
 | Inputs the site sees | The spec without `stopRequested`. The digest covers the same, so asking to stop changes neither. |
-| Evidence | The commands the session sent: each command, when it was sent, and whether its effect was proven. At most 64, in time order, each allowed by the profile. `Observe` allows none, `Power` allows `On`, `ForceOff`, `ForceRestart` and `PowerCycle`, and `Boot` adds `BootOncePxe` and `BootOnceHdd`. A success needs evidence, and every command in it proven. |
+| Evidence | The commands the session sent: each command, when it was sent, and whether its effect was proven. At most 64, in time order, each allowed by the profile. `Observe` allows none, `Power` allows `On`, `ForceOff`, `ForceRestart` and `PowerCycle`, and `Boot` adds `BootOncePxe` and `BootOnceHdd`. A success needs evidence, and every command in it proven. While the session runs, its status evidence holds only `connection`: see [Publishing the connection](#publishing-the-connection). A final result never carries it. |
 | Roles | The **device session requester** is the Fleet provider for Metal's role: it creates, reads and stops sessions, and reads custody. The viewer and coordinator cover the new kind. |
 | Who may stop | Only the creator, matched by username, may change a session's spec, so only the creator asks to stop. The creator webhook enforces it in Milo, and standalone's creator policy on a plain cluster. |
 
@@ -1824,8 +1825,74 @@ handoff, beside the delivery declaration. The coordinator side reads it per
 Device from the serving site and keeps no copy. A site that reports no
 endpoint reports none, as does a site API that answers 404 because it was
 built before the endpoint existed, and a handoff with a missing or invalid
-endpoint. The site API client refuses an invalid endpoint with an error. The
-site processes do not set one yet.
+endpoint. The site API client refuses an invalid endpoint with an error. A
+site reports the URL its `--bmc-session-relay-endpoint` flag names; see the
+[relay runbook](../operations/bmc-session-relay.md).
+
+### The site worker
+
+A site registers the session worker when its relay flags are set. A Redfish
+or hardware site reaches the real BMC; the simulator reaches its simulated
+server's record in the site store. The worker:
+
+1. Builds the virtual Redfish service on the connection the site's Access
+   prepared, with the System's reset types and boot targets and the session's
+   profile.
+2. Makes a certificate for the session and a random route, registers the
+   route with the relay as the site, and publishes the route and the
+   certificate's pin once the relay holds it.
+3. Serves the one connector that completes the gateway's handshake. A
+   connection that takes the route without completing it, or a relay that
+   drops the route, leads the worker to register the same route again.
+4. Runs each command as a journaled step. Before it journals one, it prepares
+   the server again through the site's Access: the operator's approved key,
+   a new TLS handshake pinned to it, and the System's identity. It then sends
+   the command and reads the server until it shows the effect, for up to 90
+   seconds and never past the deadline. Only then is the step done. A
+   response that is lost or refused is never sent again: the read decides
+   it.
+5. Ends at the deadline, when the customer's connector disconnects, or when
+   a stop or a newer fence cancels it. Ending closes the stream.
+
+| Outcome | Result |
+| --- | --- |
+| Deadline or disconnect, every command proven | `Succeeded`, with the commands. |
+| A command whose effect was not shown | `Failed` with `StepFailed`, with every command and which were proven. |
+| The server is no longer the admitted System, or its key is no longer the approved one | The command is not sent. The reply says the session ended and closes the stream. `Failed` with `DeviceIdentityMismatch`, `PublicKeyMismatch` or the Access refusal, with the commands sent before. |
+| Stop | The run's own result is stale. The stop settles the journal: a step journaled done was proven, and one not done is read once. |
+| The relay never held the route | `Failed`; nothing was sent. |
+| The worker started again in the same process | `Failed`, with what the earlier run sent: a session does not resume. |
+
+A transient Access refusal, such as an unreachable BMC, refuses that one
+command and keeps the session.
+
+### Publishing the connection
+
+The customer's connector needs the relay endpoint, the route and the gateway
+certificate's pin. The site reports the endpoint per Device. The route and
+pin exist only once the site's gateway made them, so the site publishes them
+as the operation's progress, on the path its final result takes. The hub
+never writes to the site, and the site never writes to the customer's
+project.
+
+1. The worker calls `Work.Publish` with phase `Dispatched` and evidence that
+   holds only `connection`: `route` and `gatewayPin`. The site stores it as a
+   progress result for the assignment, apart from its final result.
+2. Over the site API, `GET /v1/results` offers it beside final results.
+   Forgetting it deletes only the progress. Over the handoff, the cell writes
+   it to the assignment handoff's `observation.progress`. The hub reads it
+   from there and never answers it, and a site that lost its store never
+   adopts it as a result.
+3. The coordinator checks it with the kind's evidence check and records it
+   on the active operation as `activeOperation.progress`. Evidence it
+   refuses ends the operation `Failed` with `InvalidEvidence`.
+4. Custody's copy to status puts it in the operation's `status.evidence`
+   while it runs. The final result replaces it, and storing the final
+   result at the site deletes the progress.
+
+A later progress result of the same phase changes nothing. The Fleet
+provider for Metal reads `status.evidence.connection` and the site's relay
+endpoint to give the customer the session's connection details.
 
 ### A draining site
 

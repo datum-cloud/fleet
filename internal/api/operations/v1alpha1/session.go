@@ -106,8 +106,28 @@ const MaxSessionCommands = 64
 // SessionEvidence is the result evidence of a DeviceManagementSession. It
 // lists every power or boot command the session sent, in the order sent,
 // and never carries a credential, an address or a Redfish body.
+//
+// While the session runs, the site publishes it with phase Dispatched and
+// only Connection set, once the relay holds the session's route. The
+// operation's status evidence then carries it until the final result.
 type SessionEvidence struct {
 	Commands []SessionCommandEvidence `json:"commands,omitempty"`
+	// Connection is where the session is served: the relay route and the
+	// gateway certificate pin. The relay's address is the site's relay
+	// endpoint, which the site reports per Device. Only progress carries
+	// it; the final result does not.
+	Connection *SessionConnection `json:"connection,omitempty"`
+}
+
+// SessionConnection is what a connector needs, beside the site's relay
+// endpoint and its own private key, to reach the session's gateway.
+type SessionConnection struct {
+	// Route is the relay route the gateway holds for the session.
+	Route string `json:"route"`
+	// GatewayPin is the lowercase hex SHA-256 of the gateway certificate's
+	// DER. The connector accepts only that certificate, and signs each
+	// request for it.
+	GatewayPin string `json:"gatewayPin"`
 }
 
 // SessionCommandEvidence is one command the session sent.

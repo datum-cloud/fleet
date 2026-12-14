@@ -1,0 +1,11 @@
+# Sites and connectors both reach this port, over TLS 1.3 with the relay's
+# ALPN. The deploying environment exposes it, such as with a TCP load
+# balancer that passes TLS through.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fleet-bmc-session-relay
+spec:
+  selector: {app.kubernetes.io/name: fleet-bmc-session-relay}
+  ports:
+    - {name: relay, port: 7443, targetPort: relay, protocol: TCP}

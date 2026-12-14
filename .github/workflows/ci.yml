@@ -164,6 +164,8 @@ jobs:
     - run: kustomize build config/overlays/synthetic-staging >/dev/null
     - run: kustomize build config/overlays/physical-catalog-staging >/dev/null
     - run: kustomize build config/inventory >/dev/null
+    - run: kustomize build config/components/bmc-session-relay >/dev/null
+    - run: kustomize build config/site/bmc-session-relay/example >/dev/null
     - run: ./hack/validate-synthetic-staging-render.sh
     - run: ./hack/validate-overlay-isolation.sh
     - run: ./hack/test-overlay-isolation.sh
