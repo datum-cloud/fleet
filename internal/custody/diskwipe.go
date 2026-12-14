@@ -17,6 +17,7 @@ import (
 const (
 	DiskWipeDeadline     = 30 * time.Minute
 	diskWipeEvidenceSize = 16 << 10
+	maxBootRootReason    = 512
 )
 
 const (
@@ -33,6 +34,8 @@ const (
 const (
 	SnapshotWipeRequester    = "wipeRequester"
 	SnapshotWipeRequesterUID = "wipeRequesterUID"
+	SnapshotWipeBootRoot     = "wipeEvidenceBootRoot"
+	WipeBootRootAccepted     = "accepted"
 )
 
 const (
@@ -244,6 +247,7 @@ func diskWipeSnapshot(admission *Admission) map[string]string {
 	}
 	wipe := admission.Operation.(*ops.DeviceDiskWipe)
 	extra[SnapshotWipeRequester], extra[SnapshotWipeRequesterUID] = wipe.Spec.Creator.Username, wipe.Spec.Creator.UID
+	extra[SnapshotWipeBootRoot] = WipeBootRootAccepted
 	for key, value := range extra {
 		if value == "" {
 			delete(extra, key)
@@ -259,6 +263,12 @@ func validateDiskWipeEvidence(operation ops.Operation, evidence *ops.DiskWipeEvi
 		return errors.New("a disk wipe's evidence names its requester")
 	case len(evidence.Disks) > len(spec.Disks):
 		return errors.New("a disk wipe's evidence lists more disks than the wipe names")
+	case !slices.Contains([]ops.BootRootOutcome{"", ops.BootRootRemoved, ops.BootRootAbsent, ops.BootRootKept}, evidence.BootRoot):
+		return errors.New("a disk wipe's evidence names its boot root outcome as Removed, Absent or Kept")
+	case evidence.BootRootReason != "" && evidence.BootRoot != ops.BootRootKept:
+		return errors.New("a disk wipe's evidence gives a boot root reason only when the root is kept")
+	case len(evidence.BootRootReason) > maxBootRootReason:
+		return fmt.Errorf("a disk wipe's boot root reason is at most %d bytes", maxBootRootReason)
 	}
 	seen, booted := map[string]bool{}, false
 	for _, disk := range evidence.Disks {

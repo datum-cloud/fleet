@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site/redfishwork"
 )
 
@@ -33,6 +35,7 @@ var httpsInstallEnv = []string{"FLEET_HTTPS_BOOT_URL", "FLEET_HTTPS_BOOT_ROOT_FI
 const (
 	loaderDigestEnv    = "FLEET_HTTPS_BOOT_LOADER_DIGEST"
 	installerDigestEnv = "FLEET_HTTPS_INSTALL_INSTALLER_DIGEST"
+	earlierRootsEnv    = "FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE"
 )
 
 // buildDigests are the digests this binary was published with.
@@ -88,6 +91,10 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 	if err != nil {
 		return nil, err
 	}
+	earlier, earlierRefusal, err := earlierRoots(getenv(earlierRootsEnv), fingerprint)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkEvidenceToken(getenv("FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE")); errors.Is(err, errTokenUnreadable) {
 		return &redfishwork.HTTPSInstall{Refuse: "this site's evidence token is unreadable, so the site runs no HTTPS install and no burn-in: FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE names a file that cannot be read; create key " + evidenceTokenKey + " in Secret " + evidenceTokenSecret + " and restart the site"}, nil
 	} else if err != nil {
@@ -108,8 +115,41 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 	if len(unknown) != 0 {
 		noDigests = "this site's image carries no boot digests and " + strings.Join(unknown, " and ") + map[bool]string{false: " is", true: " are"}[len(unknown) > 1] + " not set, so the site runs no HTTPS install and no burn-in; run a site image published together with its boot image, or set the digests of the build the boot endpoint serves"
 	}
-	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, Endpoint: endpoint,
-		Refuse: strings.Join(slices.DeleteFunc([]string{noDigests, loaderRefusal, installerRefusal}, func(refusal string) bool { return refusal == "" }), "; ")}, nil
+	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, EarlierRootsPEM: earlier, Endpoint: endpoint,
+		Refuse: strings.Join(slices.DeleteFunc([]string{noDigests, loaderRefusal, installerRefusal, earlierRefusal}, func(refusal string) bool { return refusal == "" }), "; ")}, nil
+}
+
+const maxEarlierRoots = 16
+
+func earlierRoots(path, current string) (roots []string, refusal string, err error) {
+	if path == "" {
+		return nil, "", nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "this site's earlier boot roots are unreadable, so the site runs no HTTPS install and no burn-in: " + earlierRootsEnv + " names a file that cannot be read; create key " + earlierRootsKey + " in ConfigMap " + bootRootConfigMap + " or remove the setting, and restart the site", nil
+	}
+	seen := map[string]bool{current: true}
+	for rest := []byte(strings.TrimSpace(string(data))); len(rest) > 0; {
+		block, after := pem.Decode(rest)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil, "", errors.New(earlierRootsEnv + " must hold only PEM certificates")
+		}
+		certificate := string(pem.EncodeToMemory(block))
+		fingerprint, err := redfish.BootCertificateSHA256(certificate)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s: %w", earlierRootsEnv, err)
+		}
+		if !seen[fingerprint] {
+			seen[fingerprint] = true
+			roots = append(roots, certificate)
+		}
+		if len(roots) > maxEarlierRoots {
+			return nil, "", fmt.Errorf("%s holds more than %d boot roots", earlierRootsEnv, maxEarlierRoots)
+		}
+		rest = []byte(strings.TrimSpace(string(after)))
+	}
+	return roots, "", nil
 }
 
 // expectedDigest is the digest the site expects the endpoint to serve: the
@@ -142,6 +182,7 @@ func expectedDigest(key, configured, built string) (digest, refusal string, err 
 const (
 	bootRootConfigMap   = "fleet-site-https-boot-root"
 	bootRootKey         = "root.pem"
+	earlierRootsKey     = "earlier-roots.pem"
 	evidenceTokenSecret = "fleet-site-https-boot-token"
 	evidenceTokenKey    = "token"
 	maxEvidenceToken    = 4096

@@ -317,6 +317,24 @@ cleared the boot override and the URI, firmware no longer needs it.
 - **Who enrolled it.** A successful install removes a root that matches the
   fingerprint even when a person enrolled it by hand. A failed install
   and a burn-in leave the root for the next install, which removes it.
+- **Roots of earlier builds.** Each publish line has its own root, so a
+  server installed by an earlier build can list a root this site's build
+  does not trust. Put those roots in `earlier-roots.pem` and name it with
+  `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE`, as
+  [Configuring a site](#configuring-a-site) shows. The worker never enrolls
+  one, and removes every copy of each it finds wherever it removes the boot
+  root. A root in neither file is never recognised.
+- **A disk wipe.** A
+  [disk wipe](../development/device-custody.md#the-disk-wipe-worker) clears
+  the way for the install that follows it, which needs the boot root, so the
+  wipe leaves the root. It removes only the earlier roots, never marks a
+  removal as waiting for a boot, and records what the list shows in its
+  evidence: `bootRoot` is `Removed`, `Absent` or `Kept`, and `bootRootReason`
+  says why a root is kept. A root kept only for the install reads
+  `left for the install that follows`; any other reason is also in the
+  `Succeeded` message. The site sends `bootRoot` and `bootRootReason` only
+  when the manager asks for them; see
+  [Rolling onto the build that records a wipe's boot root](#rolling-onto-the-build-that-records-a-wipes-boot-root).
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
   deletes every `Boot.Certificates` member it recognizes as the root, by body
@@ -338,9 +356,10 @@ cleared the boot override and the URI, firmware no longer needs it.
   loader was requested, the worker reads the list again, and says when the BMC
   dropped the root at that boot: create the install again.
 - **When the root stays.** Nothing removes a failed install's root when the
-  server is never installed again, or when the next install runs a build with
-  another root, which recognizes only its own. A burn-in that comes next leaves
-  it as well. Remove the root by hand in these cases.
+  server is never installed again, or when the next install runs a build
+  with another root that the site's earlier roots do not list. A burn-in or
+  a disk wipe that comes next leaves it as well. Remove the root by hand in
+  these cases.
 - **When removal fails.** A server that does not read off, a BMC that
   refuses the DELETE or still lists the root after 10 seconds, or a member the
   worker cannot identify, does not fail an install whose first boot was
@@ -902,12 +921,17 @@ offers no install. All of them are optional objects in the Deployment.
 | | `FLEET_HTTPS_BOOT_ROOT_FILE` | `/etc/fleet-https-boot/root.pem` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://203.0.113.10:443` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE` | `/var/run/fleet/https-boot/token` |
+| | `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE`, optional | `/etc/fleet-https-boot/earlier-roots.pem` |
 | ConfigMap `fleet-site-https-boot-root` | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
+| | `earlier-roots.pem`, optional | The boot roots of earlier builds, PEM certificates only and at most 16, mounted at `/etc/fleet-https-boot/earlier-roots.pem` |
 | Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
 | ConfigMap `fleet-site-delivery` | `methods` | `[{"method":"NetworkBoot"}]` |
 
-The four `FLEET_HTTPS_*` keys are all or none. A partial set stops the site at
-start and names the missing keys. None of them is a digest: a published site
+The four required `FLEET_HTTPS_*` keys are all or none. With
+`FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE` set, a file that cannot be read makes
+the site refuse every install and burn-in, and one that holds anything but
+certificates stops the site at start. A partial set of the four stops the
+site at start and names the missing keys. None of them is a digest: a published site
 image carries the digests of the loader and the installer its own publish
 run built, and expects the endpoint to serve those. See
 [Following a build](#following-a-build).
@@ -2116,6 +2140,24 @@ file does, so most builds change nothing here. When one does:
 | The site's loader | `TargetUnsupported`: `the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create a staff installation again once both run the same build` |
 | The site's installer | `MediaWindowRefused`: `the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create the installation again once both run the same build` |
 | The burn-in image a plan pins | `MediaWindowRefused`: `the site's boot endpoint serves another burn-in image than the plan pins; …` |
+
+### Rolling onto the build that records a wipe's boot root
+
+This build adds `bootRoot` and `bootRootReason` to a disk wipe's evidence.
+A manager from an earlier build refuses evidence with a field it does not
+know, so a wipe that sent them to it would wipe its disks and then end
+`Failed` with `InvalidEvidence`.
+
+- **Roll the manager before the sites.** Then every wipe is admitted by a
+  manager that takes the fields.
+- **A site sends the fields only when the admission asks for them.** A
+  manager from this build sets `wipeEvidenceBootRoot: accepted` in a disk
+  wipe's admitted snapshot, and a site from this build leaves both fields
+  out of the evidence when the snapshot lacks it. A site that rolls first,
+  or runs a wipe an earlier manager admitted, still records the outcome in
+  the `Succeeded` message when a root may stay.
+- **Do not roll the manager back while a wipe it admitted is running.** That
+  wipe's evidence carries the fields, and the earlier manager refuses it.
 
 ### Rolling onto the build that removed the installer pin
 

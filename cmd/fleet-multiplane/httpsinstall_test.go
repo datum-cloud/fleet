@@ -496,3 +496,52 @@ func TestAHardwareSiteExpectsItsBuildsDigests(t *testing.T) {
 		t.Error("a malformed build digest was accepted")
 	}
 }
+
+func TestAHardwareSiteTakesTheBootRootsOfEarlierBuilds(t *testing.T) {
+	withWindowClient(t)
+	read := func(path string) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	values := installEnv(t)
+	if install, err := hardwareHTTPSInstall(lookup(values)); err != nil || install.EarlierRootsPEM != nil {
+		t.Fatalf("without the setting = %+v, %v", install, err)
+	}
+	first, second := read(syntheticRoot(t)), read(syntheticRoot(t))
+	values[earlierRootsEnv] = tokenFile(t, first+read(values["FLEET_HTTPS_BOOT_ROOT_FILE"])+second+first)
+	install, err := hardwareHTTPSInstall(lookup(values))
+	if err != nil || install.Refuse != "" || len(install.EarlierRootsPEM) != 2 || install.EarlierRootsPEM[0] != first || install.EarlierRootsPEM[1] != second {
+		t.Fatalf("with two earlier roots, the current one and a repeat = %+v, %v", install, err)
+	}
+	values[earlierRootsEnv] = filepath.Join(t.TempDir(), "absent")
+	if install, err := hardwareHTTPSInstall(lookup(values)); err != nil || !strings.Contains(install.Refuse, "earlier boot roots are unreadable") || !strings.Contains(install.Refuse, "key earlier-roots.pem in ConfigMap fleet-site-https-boot-root") {
+		t.Fatalf("with an unreadable file = %+v, %v", install, err)
+	}
+	for name, body := range map[string]string{
+		"not a certificate": "not a certificate",
+		"a key":             first + "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+		"a broken one":      "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+		"too many":          first + manyRoots(t, maxEarlierRoots),
+	} {
+		values[earlierRootsEnv] = tokenFile(t, body)
+		if _, err := hardwareHTTPSInstall(lookup(values)); err == nil || !strings.Contains(err.Error(), earlierRootsEnv) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func manyRoots(t *testing.T, count int) string {
+	t.Helper()
+	var roots strings.Builder
+	for range count {
+		data, err := os.ReadFile(syntheticRoot(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots.Write(data)
+	}
+	return roots.String()
+}

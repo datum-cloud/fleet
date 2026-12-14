@@ -3845,6 +3845,29 @@ func TestHTTPSInstallRemovesNoRootFromAServerThatIsOn(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallRemovesAnEarlierBuildsBootRoot(t *testing.T) {
+	for name, configured := range map[string]bool{"configured": true, "not configured": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			earlier := testRootPEM(t)
+			r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+			if configured {
+				r.worker.EarlierRootsPEM = []string{earlier}
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || !slices.Contains(stepNames(evidence), stepInstallRestore+rootRemoved) {
+				t.Fatalf("%+v: evidence steps %v", result, stepNames(evidence))
+			}
+			r.bmc.diagBMC.mu.Lock()
+			defer r.bmc.diagBMC.mu.Unlock()
+			if r.bmc.certificate || len(r.bmc.strayDeletes) != 0 || (len(r.bmc.olderCopies) == 0) != configured {
+				t.Fatalf("enrolled %v, left %v, other DELETEs %v", r.bmc.certificate, r.bmc.olderCopies, r.bmc.strayDeletes)
+			}
+		})
+	}
+}
+
 func TestHTTPSInstallCarriesTheInstallersRefusalDetailToTheMessage(t *testing.T) {
 	posted, err := os.ReadFile(filepath.Join("..", "..", "httpsboot", "testdata", "target-disk-member-status.json"))
 	if err != nil {

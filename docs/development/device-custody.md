@@ -1770,8 +1770,26 @@ settings. It boots the installer once in a wipe window, with the steps the
 burn-in borrows from the install worker under `diskwipe-` names: record,
 window, enroll and power off when needed, arm, power on, the installer's
 written status with the server off, restore, final power off, an identity
-check and close. Any failure undoes as the burn-in does: it clears its own
-boot override, closes the window and forces the server off.
+check, `diskwipe-remove-earlier-roots` when the site names earlier roots
+and the list holds one, and close. Any failure undoes as the burn-in does:
+it clears its own boot override, closes the window and forces the server
+off, and leaves the boot root.
+
+The wipe unblocks the install that runs after it, so it never removes the
+current boot root: on a BMC that applies a DELETE at the next boot, that
+would drop the root at the install's own boot. It removes the site's roots
+of earlier builds, with the server shown off, and never records a removal
+as waiting for a boot, since one DELETE drops only identical copies. The
+removal never fails the wipe. The evidence records what the list shows
+after it as `bootRoot`, `Removed`, `Absent` or `Kept`, and `bootRootReason`
+when it is `Kept`: `left for the install that follows` for the current
+root, and the reason when an earlier root may stay, a member cannot be
+identified, or the list cannot be read. Those other reasons are also in the
+`Succeeded` message. The site sends `bootRoot` and `bootRootReason` only
+when the admitted snapshot sets `wipeEvidenceBootRoot` to `accepted`, which
+this build's coordinator always does, because an earlier coordinator refuses
+evidence with fields it does not know. Custody takes evidence without
+`bootRoot`, a reason only with `Kept` and at most 512 bytes of it.
 
 The installer, on the wipe config:
 

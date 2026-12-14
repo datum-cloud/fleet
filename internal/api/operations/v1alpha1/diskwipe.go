@@ -22,14 +22,24 @@ type DeviceDiskWipeSpec struct {
 }
 
 type DiskWipeEvidence struct {
-	Steps         []StepEvidence      `json:"steps,omitempty"`
-	Requester     Creator             `json:"requester"`
-	StartedAt     *metav1.Time        `json:"startedAt,omitempty"`
-	CompletedAt   *metav1.Time        `json:"completedAt,omitempty"`
-	SourceAddress string              `json:"sourceAddress,omitempty"`
-	Disks         []WipedDiskEvidence `json:"disks,omitempty"`
-	PowerAfter    string              `json:"powerAfter,omitempty"`
+	Steps          []StepEvidence      `json:"steps,omitempty"`
+	Requester      Creator             `json:"requester"`
+	StartedAt      *metav1.Time        `json:"startedAt,omitempty"`
+	CompletedAt    *metav1.Time        `json:"completedAt,omitempty"`
+	SourceAddress  string              `json:"sourceAddress,omitempty"`
+	Disks          []WipedDiskEvidence `json:"disks,omitempty"`
+	PowerAfter     string              `json:"powerAfter,omitempty"`
+	BootRoot       BootRootOutcome     `json:"bootRoot,omitempty"`
+	BootRootReason string              `json:"bootRootReason,omitempty"`
 }
+
+type BootRootOutcome string
+
+const (
+	BootRootRemoved BootRootOutcome = "Removed"
+	BootRootAbsent  BootRootOutcome = "Absent"
+	BootRootKept    BootRootOutcome = "Kept"
+)
 
 type WipedDiskEvidence struct {
 	Serial    string   `json:"serial"`

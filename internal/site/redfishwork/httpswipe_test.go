@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +79,8 @@ func newWipeTest(t *testing.T) *wipeTest {
 func (r *wipeTest) reassign(spec ops.DeviceDiskWipeSpec, extra func(map[string]string)) {
 	r.spec = spec
 	r.work = assignment(r.bmc.lab, "DeviceDiskWipe", "wipe", 1, spec)
-	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeRequester: "alice@example.com", custody.SnapshotWipeRequesterUID: "alice"}
+	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeRequester: "alice@example.com", custody.SnapshotWipeRequesterUID: "alice",
+		custody.SnapshotWipeBootRoot: custody.WipeBootRootAccepted}
 	if extra != nil {
 		extra(r.work.Snapshot.Extra)
 	}
@@ -245,5 +248,166 @@ func TestAFailedWipeReportingOtherDisksRecordsNone(t *testing.T) {
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "none is recorded") {
 		t.Fatalf("result %+v", result)
+	}
+}
+
+func TestAWipeLeavesTheBootRootForTheInstallAndRemovesEarlierRoots(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || evidence.BootRootReason != rootLeftForInstall || strings.Contains(result.Message, "boot root") {
+		t.Fatalf("%+v, boot root %q %q", result, evidence.BootRoot, evidence.BootRootReason)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if !r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(r.bmc.strayDeletes) != 0 || len(r.bmc.removedWith) != 0 {
+		t.Fatalf("enrolled %v, left %v, other DELETEs %v, removed with %v", r.bmc.certificate, r.bmc.olderCopies, r.bmc.strayDeletes, r.bmc.removedWith)
+	}
+}
+
+func TestAWipeSaysWhenAnEarlierRootMayStay(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*diagBMC)
+		why    string
+	}{
+		"applied at the next boot": {func(d *diagBMC) { d.stageRemovals, d.dropBodies, d.booted = true, true, true },
+			rootRemovedAtNextBoot},
+		"unreadable": {func(d *diagBMC) {
+			d.afterPatch = func(d *diagBMC, enabled string) {
+				if enabled == "Disabled" {
+					d.failListsFrom, d.failListStatus = 1, http.StatusServiceUnavailable
+				}
+			}
+		}, "the boot certificates could not be read"},
+		"unidentified": {func(d *diagBMC) { d.unidentified = true }, "a boot certificate Fleet cannot identify"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWipeTest(t)
+			earlier := testRootPEM(t)
+			r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+			r.worker.Boot.EarlierRootsPEM = []string{earlier}
+			test.change(r.bmc.diagBMC)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || !strings.Contains(evidence.BootRootReason, test.why) ||
+				!strings.Contains(result.Message, "boot roots could not be shown gone") || !strings.Contains(result.Message, test.why) {
+				t.Fatalf("%+v, boot root %q %q", result, evidence.BootRoot, evidence.BootRootReason)
+			}
+			r.bmc.diagBMC.mu.Lock()
+			defer r.bmc.diagBMC.mu.Unlock()
+			if len(r.bmc.removedWith) != 0 || slices.Contains(r.bmc.staged, "2") {
+				t.Fatalf("the current root was deleted: %v %v", r.bmc.removedWith, r.bmc.staged)
+			}
+		})
+	}
+}
+
+func TestAnInstallRightAfterAWipeOnAStagingBMCNeedsNoBootBetween(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.stageRemovals, r.bmc.dropBodies, r.bmc.booted = true, true, true
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	wiped, evidence := r.run(t)
+	if wiped.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept {
+		t.Fatalf("wipe %+v, boot root %q", wiped, evidence.BootRoot)
+	}
+	install := &installRun{bmc: r.bmc, endpoint: r.endpoint, runner: r.runner, worker: *r.worker.Boot, spec: staffInstallSpec()}
+	install.worker.Now = fastClock()
+	install.work = assignment(r.bmc.lab, "DeviceInstallation", "staff", 2, install.spec)
+	install.work.Snapshot.Extra = map[string]string{custody.ExtraDeliveryMethod: string(ops.DeliveryNetworkBoot)}
+	install.work.Deadline = time.Now().Add(custody.ServiceInstallationDeadline)
+	r.bmc.diagBMC.mu.Lock()
+	r.bmc.key, r.bmc.installer, r.bmc.disk = httpsboot.WindowKey(install.work.Key()), installs, firstBootReport(nil)
+	var trustedAtBoots []bool
+	r.bmc.onReset = func(kind string) {
+		if kind == "On" {
+			r.bmc.diagBMC.mu.Lock()
+			trustedAtBoots = append(trustedAtBoots, r.bmc.certificate)
+			r.bmc.diagBMC.mu.Unlock()
+		}
+	}
+	r.bmc.diagBMC.mu.Unlock()
+	r.bmc.restoring = func() bool {
+		entries, _ := install.runner.Store.Journal(device)
+		for _, entry := range entries {
+			if entry.Step == stepInstallRestore && entry.State == site.StepIntended {
+				return true
+			}
+		}
+		return false
+	}
+	result, installed := install.run(t)
+	if result.Phase != ops.PhaseSucceeded || !slices.Contains(stepNames(installed), stepInstallRestore+rootRemoved) || strings.Contains(result.Message, "could not be shown removed") {
+		t.Fatalf("install after the wipe %+v, evidence %v", result, stepNames(installed))
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if len(r.bmc.diagBMC.enrollments) != 0 || r.bmc.certificate || len(r.bmc.olderCopies) != 0 || len(trustedAtBoots) == 0 || !trustedAtBoots[0] {
+		t.Fatalf("%d POSTs, enrolled %v beside %v, root listed at each boot %v", len(r.bmc.diagBMC.enrollments), r.bmc.certificate, r.bmc.olderCopies, trustedAtBoots)
+	}
+}
+
+func TestAWipeSendsNoDeleteWhileTheServerReadsOn(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	r.bmc.onList = func() {
+		entries, _ := r.runner.Store.Journal(device)
+		for _, entry := range entries {
+			if entry.Step == stepWipeFinalOff && entry.State == site.StepDone {
+				r.bmc.lab.mu.Lock()
+				r.bmc.lab.power = "On"
+				r.bmc.lab.mu.Unlock()
+			}
+		}
+	}
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || !strings.Contains(evidence.BootRootReason, "an earlier build's boot root is still listed") {
+		t.Fatalf("%+v, boot root %q %q", result, evidence.BootRoot, evidence.BootRootReason)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if !slices.Equal(r.bmc.olderCopies, []string{"earlier-1"}) || len(r.bmc.strayDeletes) != 0 || len(r.bmc.staged) != 0 || len(r.bmc.removedWith) != 0 {
+		t.Fatalf("DELETEs sent while on: left %v, other %v, staged %v", r.bmc.olderCopies, r.bmc.strayDeletes, r.bmc.staged)
+	}
+}
+
+func TestAWipeCountsAStagedRemovalAsKeptEvenWhenTheListDropsIt(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.stageRemovals = true
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	r.bmc.onRemove = func() { r.bmc.olderCopies = nil }
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || evidence.BootRoot != ops.BootRootKept || !strings.Contains(evidence.BootRootReason, rootRemovedAtNextBoot) ||
+		!strings.Contains(result.Message, rootRemovedAtNextBoot) {
+		t.Fatalf("%+v, boot root %q %q", result, evidence.BootRoot, evidence.BootRootReason)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if !slices.Equal(r.bmc.staged, []string{"earlier-1"}) {
+		t.Fatalf("staged %v", r.bmc.staged)
+	}
+}
+
+func TestAWipeAdmittedByAnOlderManagerSendsNoBootRootFields(t *testing.T) {
+	r := newWipeTest(t)
+	earlier := testRootPEM(t)
+	r.bmc.stageRemovals = true
+	r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+	r.worker.Boot.EarlierRootsPEM = []string{earlier}
+	delete(r.work.Snapshot.Extra, custody.SnapshotWipeBootRoot)
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || strings.Contains(string(result.Evidence), "bootRoot") || evidence.BootRoot != "" || !strings.Contains(result.Message, rootRemovedAtNextBoot) {
+		t.Fatalf("%+v", result)
+	}
+	r.bmc.diagBMC.mu.Lock()
+	defer r.bmc.diagBMC.mu.Unlock()
+	if !r.bmc.certificate || !slices.Equal(r.bmc.staged, []string{"earlier-1"}) {
+		t.Fatalf("enrolled %v, staged %v", r.bmc.certificate, r.bmc.staged)
 	}
 }
