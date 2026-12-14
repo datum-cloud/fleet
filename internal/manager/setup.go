@@ -178,7 +178,9 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 	}
 	installationRoutes := mcbuilder.TypedControllerManagedBy[RouteRequest](mgr).
 		Named("fleet-installation-routes").
-		Watches(&fleetv1.Machine{}, routeHandler(projects, RouteMachine), watchOptions(PrimaryPredicate())...)
+		Watches(&fleetv1.Machine{}, routeHandler(projects, RouteMachine), watchOptions(PrimaryPredicate())...).
+		Watches(&fleetv1.MachineImage{}, routeHandler(projects, RouteImage), watchOptions(DependencyPredicate())...).
+		Watches(&fleetv1.Installation{}, routeHandler(projects, RoutePredecessor), watchOptions(DependencyPredicate())...)
 	return installationRoutes.Complete(ClusterRouteReconciler{Projects: projects, Owner: installationOwner})
 }
 
