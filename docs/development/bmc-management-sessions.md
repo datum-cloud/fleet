@@ -29,7 +29,6 @@ connection details, so an admitted session stays `Pending` with
 | `spec.clientPublicKey` | The connector's Ed25519 key, `ed25519:` and the standard base64 of its 32 bytes. |
 | `spec.ttl` | How long the session may serve once admitted. Default 15 minutes, at least one minute, at most one hour. |
 | `status.phase` | `Pending`, `Ready`, `Ending` or `Ended`. |
-| `status.connectBefore` | When the gateway stops waiting for the connector. |
 | `status.expiresAt` | When the session ends. |
 | `status.connection` | The relay URLs, the route ID and the gateway certificate's SHA-256 pin. Set only while `Ready`. |
 | `status.result` | The outcome (`Succeeded`, `Failed` or `Cancelled`), its reason and message, when it ended, and the commands the session sent. |

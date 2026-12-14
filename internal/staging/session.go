@@ -24,9 +24,6 @@ import (
 // as the site reports it.
 type SessionGateway struct {
 	Connection fleetv1.SessionConnection
-	// ConnectBefore is when the gateway stops waiting for the connector.
-	// Nil when the site reports none.
-	ConnectBefore *metav1.Time
 }
 
 // SessionGateways reads the connection details the site reported for a
@@ -221,7 +218,7 @@ func (h SessionHandler) report(ctx context.Context, session *fleetv1.MachineMana
 		if ok {
 			connection := gateway.Connection
 			connection.RelayURLs = slices.Clone(connection.RelayURLs)
-			status.Phase, status.Connection, status.ConnectBefore, reason = fleetv1.SessionReady, &connection, gateway.ConnectBefore, SessionReasonConnectable
+			status.Phase, status.Connection, reason = fleetv1.SessionReady, &connection, SessionReasonConnectable
 		}
 	}
 	ready := metav1.ConditionFalse

@@ -86,8 +86,6 @@ const LabelSessionUID = "fleet.datumapis.com/session-uid"
 
 type MachineManagementSessionStatus struct {
 	Phase string `json:"phase,omitempty"`
-	// ConnectBefore is when the gateway stops waiting for the connector.
-	ConnectBefore *metav1.Time `json:"connectBefore,omitempty"`
 	// ExpiresAt is the session's deadline: admission time plus its TTL.
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 	// Connection is where the connector meets the site's gateway. It is set

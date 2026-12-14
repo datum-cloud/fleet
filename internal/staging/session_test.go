@@ -64,8 +64,7 @@ func (reportedGateways) Gateway(_ context.Context, operation *ops.DeviceManageme
 	if operation.Status.AdmittedAt == nil {
 		return SessionGateway{}, false, nil
 	}
-	before := metav1.NewTime(operation.Status.AdmittedAt.Add(time.Minute))
-	return SessionGateway{Connection: exampleConnection, ConnectBefore: &before}, true, nil
+	return SessionGateway{Connection: exampleConnection}, true, nil
 }
 
 // sessions is one consumer project that opens management sessions. Its
@@ -283,8 +282,8 @@ func TestSessionMirrorsItsOperation(t *testing.T) {
 		!slices.Equal(ready.Status.Connection.RelayURLs, exampleConnection.RelayURLs) {
 		t.Fatalf("connection = %+v", ready.Status.Connection)
 	}
-	if ready.Status.ExpiresAt == nil || !ready.Status.ExpiresAt.Equal(admitted.Status.Deadline) || ready.Status.ConnectBefore == nil {
-		t.Fatalf("expiresAt %v, deadline %v, connectBefore %v", ready.Status.ExpiresAt, admitted.Status.Deadline, ready.Status.ConnectBefore)
+	if ready.Status.ExpiresAt == nil || !ready.Status.ExpiresAt.Equal(admitted.Status.Deadline) {
+		t.Fatalf("expiresAt %v, deadline %v", ready.Status.ExpiresAt, admitted.Status.Deadline)
 	}
 	if readyReason(t, ready) != SessionReasonConnectable {
 		t.Fatalf("Ready = %+v", ready.Status.Conditions)

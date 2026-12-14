@@ -903,7 +903,6 @@ spec:
             type: object
             properties:
               phase: {type: string, enum: [Pending, Ready, Ending, Ended]}
-              connectBefore: {type: string, format: date-time}
               expiresAt: {type: string, format: date-time}
               connection:
                 type: object
