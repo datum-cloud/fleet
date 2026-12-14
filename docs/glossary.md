@@ -24,9 +24,9 @@ uses `Site` for a different, unimplemented placement policy. See
 [Sites and Facilities](development/site-facility-relationship.md).
 
 **Location.** A Milo platform resource that names a geography, such as a
-region. A Machine requests one in `spec.locationRef`, and capacity is chosen
-only in that Location when the Location is `Ready` and a Fleet
-`ServiceAvailability` names it as available.
+region. A Machine requests one in `spec.locationRef`, and the allocator
+chooses capacity whose `locationRef` has the same name. It does not check the
+Location's readiness or a Fleet `ServiceAvailability`.
 
 ## Supply
 
@@ -57,7 +57,9 @@ before it is offered. A `DeviceCommissioning` runs under a
 `Healthy` and `Available`. Burn-in is one plan content type.
 
 **Cleaning policy.** A `CleaningPolicy` states how a drive is wiped and what
-assurance the wipe must reach. Release and capacity registration read it.
+assurance the wipe must reach. Capacity registration and the capacity
+projector read it. The allocator pins a copy in the MachineAllocation, and
+release reads that pin.
 
 ## Customer request
 

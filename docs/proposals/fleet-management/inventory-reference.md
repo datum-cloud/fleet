@@ -6,7 +6,8 @@ latest-milestone: "v0.1"
 
 # Fleet inventory reference appendix
 
-> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> **Provenance.** This page is a pinned design proposal, kept as imported
+> apart from the changes in the [migration record](MIGRATION.md). The
 > implementation can differ, and the code wins. For current behavior see [physical inventory](../../operations/physical-inventory.md).
 
 Technical detail supporting the [Fleet inventory product proposal](inventory.md).

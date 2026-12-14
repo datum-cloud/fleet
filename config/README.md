@@ -18,7 +18,7 @@ target different API servers and must be reconciled independently.
 | `config/milo-synthetic` | A separate non-production Milo control plane | The same kinds, ProtectedResources and roles, with the Device custody kinds but without the creator webhook and the capacity-registration webhook |
 | `config/overlays/management-plane` | Fleet management cluster | Fleet CRDs, manager and registration workloads and RBAC, and admission fences. It holds no private records. |
 | `config/overlays/synthetic-staging` | Fleet management cluster (non-production only) | Management-plane resources plus an explicit synthetic allocator/provider integration |
-| `config/overlays/physical-catalog-staging` | Fleet management cluster (non-production only) | The synthetic-staging overlay with the physical flags: it publishes a physical provider's catalog, serves customer Machines and Installations on its servers, and carries bootstrap payloads, through a hub handoff to a cell site. It is the one root `hack/validate-unverified-handoff.sh` lets set `--physical-unverified-handoff` |
+| `config/overlays/physical-catalog-staging` | Fleet management cluster (non-production only) | The synthetic-staging overlay with the physical flags: it publishes a physical provider's catalog, and serves customer Machines and Installations on its servers through a hub handoff to a cell site. It carries no bootstrap payload: it does not set `--bootstrap-payloads`, so the coordinator refuses every bootstrap Secret and seed with `BootstrapUnsupported`. It is the one root `hack/validate-unverified-handoff.sh` lets set `--physical-unverified-handoff` |
 
 `config/milo/activity/policies` holds Fleet's ActivityPolicies, which turn
 audited changes to Fleet's records into Activity sentences. It is a separate root
@@ -235,11 +235,13 @@ protected copy of each granted profile into every engaged consumer, and a new
 allocation is admitted only while an Active assignment grants the project that
 offering and profile. Each allocation records both project lifetimes and the
 accepted offering. Provider events wake the Machines of every engaged consumer
-directly; no polling resync is enabled.
+directly, with no resync of the handlers.
 
 The simulator is a site. It runs in a separate `fleet-synthetic-provider`
 Deployment behind a ClusterIP Service. The manager runs the custody coordinator
-loop, and reaches the site through Service DNS with the site API bearer token.
+loop, which makes a pass every second, writes fixture discovery for the
+simulator's Devices every minute, and reaches the site through Service DNS with
+the site API bearer token.
 The environment must supply the `fleet-system/fleet-synthetic-provider-auth`
 Secret with a `token` key; the environment generates it, for example through
 External Secrets with `CreatedOnce`. The provider has its own service account with token

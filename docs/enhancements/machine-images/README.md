@@ -39,11 +39,16 @@ that staff cannot read, and delivers it only to the site that runs the install.
 **Status.** Implemented: the `MachineImage` catalog with publication,
 admission-time resolution to a pinned digest and the architecture and firmware
 mode checks, and the sealed store for bootstrap data with delivery to the
-site that runs the install. The [implementation
+site that runs the install. The sealed store serves two callers today: a staff
+installation that names a cloud-init Secret, which the coordinator reads and
+seals, and the standalone smoke run. The manager refuses an Installation that
+sets `bootstrapConfigRef` with `UnsupportedInstallation`, so a customer cannot
+supply bootstrap data yet. The [implementation
 status](../../development/machine-images.md) records what each part has been
-verified against. Not implemented: the validating webhook for image writes, the
-Milo image-use check, mirroring of artifacts by digest, encryption at rest for
-sealed payloads, and customer network-boot seed transport. Private OS images
+verified against. Not implemented: customer bootstrap data on the managed path,
+the validating webhook for image writes, the Milo image-use check, mirroring of
+artifacts by digest, encryption at rest for sealed payloads, and customer
+network-boot seed transport. Private OS images
 for the HTTPS install are served by the boot endpoint; see the [HTTPS install
 contract](../../development/https-install-contract.md#private-os-images).
 
@@ -241,7 +246,8 @@ status:
 ```
 
 `status.resolvedImage` reports the digest Fleet admitted. Status never shows
-bootstrap data or its digest.
+bootstrap data or its digest. The managed path does not accept
+`bootstrapConfigRef` yet; see the [Summary](#summary).
 
 #### DeviceInstallation inputs
 
@@ -300,8 +306,7 @@ before the next one runs:
    - if the Installation has bootstrap data, it lists a bootstrap format.
 5. The caller can read the bootstrap Secret, and its contents are valid.
 6. The sealed copy is written. See [Retention and crash recovery](#retention-and-crash-recovery).
-7. The DeviceInstallation is created, within 10 minutes of the sealed write.
-   Past that, Fleet writes a new sealed copy first.
+7. The DeviceInstallation is created.
 
 The allocation's hardware snapshot would gain the server's firmware mode. This
 field is proposed, and its source is an [open
@@ -406,13 +411,12 @@ The coordinator deletes a SealedPayload, with its UID as a precondition, only
 when one of these holds:
 
 - its operation has ended as `Succeeded`, `Failed` or `Cancelled`;
-- its operation exists and references another payload;
-- no operation has its name, and its allocation is no longer `Active`; or
-- no operation has its name 10 minutes after the payload was written.
+- its operation exists and references another payload; or
+- no operation has its name, and its allocation is gone or no longer `Active`.
 
-An allocation that is not `Active` cannot admit an install, and Fleet never
-creates an operation more than 10 minutes after its sealed write, so neither
-rule removes a payload that admission still needs. If a payload is gone
+An allocation that is not `Active` cannot admit an install, so neither rule
+removes a payload that admission still needs. A payload whose operation was
+never created stays while its allocation is `Active`. If a payload is gone
 anyway, the coordinator refuses the operation with `BootstrapUnavailable`, and
 nothing is sent. Fleet does not retry an
 install: a [failed installation](../device-operations/README.md#operations-that-do-not-prove-their-result)
@@ -511,8 +515,8 @@ These tests are required and not implemented:
   withdrawn before it restarts. Re-evaluation stops at the first step, and the
   running install is never refused.
 - A payload is written, and its Installation is deleted before the operation
-  is created. The payload is deleted 10 minutes after it was written, while
-  the allocation is still `Active`.
+  is created. The payload stays while the allocation is `Active`, and is
+  deleted once the allocation is gone or no longer `Active`.
 - A boot service identity for one site cannot accept or serve a boot
   admission for another site's operation, and cannot read SealedPayload.
 - The first-boot service cannot read a payload without a matching fetch

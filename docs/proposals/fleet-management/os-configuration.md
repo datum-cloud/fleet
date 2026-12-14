@@ -7,7 +7,8 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Operating system configuration
 
-> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> **Provenance.** This page is a pinned design proposal, kept as imported
+> apart from the changes in the [migration record](MIGRATION.md). The
 > implementation can differ, and the code wins. For current behavior see the [OS images enhancement](../../enhancements/machine-images/README.md).
 
 Part of the [Fleet infrastructure management service](README.md). The OS subsystem
@@ -74,7 +75,8 @@ architecture, platform, and supported extension set. This Talos example shows
 one provider integration within the OS catalogue:
 
 ```yaml
-# PROPOSED KIND: there is no MachineImage CRD in this repository.
+# PROPOSED SHAPE: the MachineImage CRD in this repository is in
+# metal.datumapis.com and has another shape; see the OS images enhancement.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: MachineImage
 metadata:
@@ -159,7 +161,8 @@ spec:
   machineRef: {name: cluster-a-compute-0-hardware-01}
   expectedPredecessor: {type: None}
   imageRef: {name: talos-1.13.7}
-  bootstrapConfigRef: {name: cluster-a-compute-0-bootstrap-01}
+  # The design names bootstrap data here with bootstrapConfigRef. Fleet's
+  # manager refuses an Installation that sets it (UnsupportedInstallation).
 status:
   phase: Ready
   resolvedImage:

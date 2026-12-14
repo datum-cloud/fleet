@@ -53,18 +53,46 @@ Image selection, sealed bootstrap data, power, and the custody fence are the
 same for both methods. Each method prepares delivery, proves what the server
 booted, and proves that the delivery path closed afterwards.
 
-**Status.** Implemented: the `NetworkBoot` and `VirtualMedia` delivery input
-on installation, wipe and commissioning operations, the virtual media worker,
-the boot network and the DHCP synchronization that network boot uses, and the
-HTTPS boot endpoint that serves physical installs and burn-ins. The
-[boot network operations guide](../../operations/boot-network.md) and the
-[HTTPS install guide](../../operations/https-install.md) document the
-implemented behavior. Not implemented: the acceptance tests below as a full
-suite and the controls under the production readiness review. An operation
-that sent a step and cannot prove its result ends `Failed`, never
-`Succeeded`. Custody has no recovery hold, so the next operation starts by
-powering the server off and ejecting every medium; see [Device
-custody](../../development/device-custody.md).
+**Status.** Partial.
+
+Built:
+
+- Network boot: the boot network, the DHCP synchronization it uses, and the
+  HTTPS boot endpoint that serves physical installs and burn-ins. The [boot
+  network guide](../../operations/boot-network.md) and the [HTTPS install
+  guide](../../operations/https-install.md) describe them.
+- A delivery method input on installations only. Admission checks that every
+  site serving the server offers the method, that the server is qualified for
+  it, and that the method matches the other inputs.
+- The site declaration, in the shape shown under [Site
+  declaration](#site-declaration).
+- Virtual media installs, as a prototype that runs only in the Redfish lab
+  against the lab image: the worker, and a central media service that opens
+  windows under the custody fence, serves both media, takes the first-boot
+  report, and sweeps expired config media. The worker ejects every medium
+  before it inserts its own and proves release before success.
+
+Not built:
+
+- A delivery input on wipes and commissionings. A wipe, and a commissioning's
+  network burn-in, boot from the network only, and admission refuses them at a
+  site that does not offer network boot.
+- Qualification by commissioning. An annotation on the Device stands in for
+  it, and a server without one is qualified for network boot only.
+- A method list on the machine class, and the `DeliveryMethodNotAllowed`
+  refusal.
+- The `NoDeliveryMethod` and `MediaInserted` capacity checks.
+- The fallback mode for BMCs that do not verify the media certificate (such an
+  install is refused), BMCs with one media device, static addresses, and
+  virtual media wipes, burn-ins and probes with a provider address.
+- A first-boot service separate from the media service.
+- The acceptance tests below as a full suite, and the controls under the
+  production readiness review.
+
+An operation that sent a step and cannot prove its result ends `Failed`, never
+`Succeeded`. Custody has no recovery hold. Only a virtual media install ejects
+media left by an earlier operation; a network boot install or wipe ejects
+nothing. See [Device custody](../../development/device-custody.md).
 
 ## Motivation
 
@@ -122,8 +150,8 @@ and evidence handling are the same for every method.
 - A provider offers a machine class only on virtual media. Fleet allocates a
   customer only a server whose BMC qualified for virtual media.
 - A BMC accepts a mount but never reports it ejected. The operation ends
-  `Failed` and says the media is unproven, and the next operation ejects every
-  medium before it prepares its own delivery.
+  `Failed` and says the media is unproven, and the next virtual media install
+  ejects every medium before it prepares its own delivery.
 
 ### Relationship to other proposals
 
@@ -134,8 +162,7 @@ and evidence handling are the same for every method.
     input;
   - admission gains kind checks of that input, through custody's existing rule
     for checks of a kind's own inputs; and
-  - a failed operation frees custody and raises the fence, so the next
-    operation's worker closes and ejects whatever a failed one left.
+  - the next operation's worker closes and ejects whatever a failed one left.
 - **[Boot network reservations](../boot-network/README.md) and [host
   networking](../host-network/README.md):** become the network boot method. Their
   evidence gates are its verify and release steps. Two changes: a site can
@@ -209,11 +236,14 @@ must reach the artifact source or a mirror.
 
 #### After a failed operation
 
-A failed operation frees custody and raises the fence, as [Device
-custody](../../development/device-custody.md) describes. Each method proves
-release only for itself, so the next operation's worker powers the server off
-and ejects every medium before it prepares its own delivery, and its release
-proof covers every delivery the site ever prepared for the Device. A site whose
+A failed operation frees a staff holder but keeps an allocation or release
+holder. The fence rises when the coordinator ends the operation itself, at its
+own expiry or on invalid evidence, and otherwise at the next admission, as
+[Device custody](../../development/device-custody.md) describes. Each method
+proves release only for itself, so the next operation's worker powers the
+server off and ejects every medium before it prepares its own delivery, and its
+release proof covers every delivery the site ever prepared for the Device.
+Today only a virtual media install ejects media. A site whose
 WAN link is down cannot prove release for network boot until the link returns.
 
 ### Network boot
@@ -409,16 +439,24 @@ config media.
 
 #### Site declaration
 
-A site's enrollment lists the methods it offers, in order of preference, with
-what each method needs:
+A site's enrollment lists the methods it offers, in order of preference, as a
+list of offers. Each method appears once. Network boot carries nothing else.
+Virtual media names its address mode, which today must be `DataNetwork`, and
+the central media service as `https://` with an IPv4 address and a port. It may
+replace the default media and first-boot phases with `fetchWindow` and
+`reportWindow`:
 
-```yaml
-site: site-example-1
-deliveryMethods:
-  - method: NetworkBoot
-  - method: VirtualMedia
-    addresses: Static          # Static | DataNetwork
-    deadlines: {media: 15m, firstBoot: 30m}
+```json
+[
+  {"method": "NetworkBoot"},
+  {
+    "method": "VirtualMedia",
+    "addresses": "DataNetwork",
+    "mediaService": "https://192.0.2.10:8443",
+    "fetchWindow": "15m",
+    "reportWindow": "30m"
+  }
+]
 ```
 
 The site's enrollment is the only place a site declares its methods. The
@@ -433,7 +471,7 @@ reports. A site whose DHCP is configured outside Fleet, the static mode in
 
 #### Machine class
 
-A provider machine class definition can list the methods its servers may use.
+Not built. A provider machine class definition can list the methods its servers may use.
 Without a list, every method the site offers is allowed. The allocator matches
 a class only to capacity qualified for at least one allowed method, so a server
 that cannot use the class's method is never allocated to it.
@@ -448,23 +486,24 @@ them.
 
 A commissioning is the exception, because it qualifies methods. It lists every
 method the site offers, in the site's order, and admission checks only that
-the site offers each one.
+the site offers each one. Not built: today a commissioning and a wipe record
+no method.
 
 Admission checks the recorded method again under the custody update, and
 refuses an operation whose method:
 
 - the site does not offer, with `DeliveryMethodNotOffered`;
-- the class does not allow, with `DeliveryMethodNotAllowed`;
+- the class does not allow, with `DeliveryMethodNotAllowed` (not built);
 - the server is not qualified for, with `DeliveryMethodUnqualified`; or
 - does not match the operation's other inputs, for example a virtual media
-  operation with a boot network input.
+  operation with a boot network input, with `DeliveryInputsMismatch`.
 
 Each refusal sends nothing. The method never changes after admission. A
 reinstall selects again.
 
 ### Commissioning checks
 
-The commissioning in [device operations](../device-operations/README.md) gains a delivery phase after the
+Not built. The commissioning in [device operations](../device-operations/README.md) gains a delivery phase after the
 firmware check. It checks every method the site offers.
 
 For virtual media, the worker reads the BMC's virtual media devices and

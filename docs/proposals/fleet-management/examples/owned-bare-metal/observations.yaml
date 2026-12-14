@@ -43,7 +43,7 @@ status:
   conditions:
     - {type: Ready, status: "True", reason: TenantAttachmentVerified}
 ---
-# After the controller has written the pinned image and qualified bootstrap data,
+# After the controller has written the pinned image,
 # confirmed disk boot configuration, and completed platform handoff.
 apiVersion: metal.datumapis.com/v1alpha1
 kind: Installation

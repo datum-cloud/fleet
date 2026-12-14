@@ -24,18 +24,23 @@ This is the one place that states what is safe to run. Other pages link here.
   nothing and calls no provider. `fleet-registration` serves admission only.
 - **Flags turn on real effects.** `--synthetic-staging` serves networkless
   synthetic servers from a simulator site. `--physical-catalog-publication`,
-  `--physical-customer-lifecycle`, `--physical-unverified-handoff`,
-  `--physical-site-config` and `--bootstrap-payloads` install the physical
-  handlers: they bind a Machine to granted capacity, power it and install an OS
-  on a real server through a hub handoff to a cell site. Only
-  `config/overlays/physical-catalog-staging` sets them, and
-  `hack/validate-unverified-handoff.sh` keeps `--physical-unverified-handoff`
-  out of the production roots.
+  `--physical-customer-lifecycle`, `--physical-unverified-handoff` and
+  `--physical-site-config` install the physical handlers: they bind a Machine
+  to granted capacity, power it and install an OS on a real server through a
+  hub handoff to a cell site. Only `config/overlays/physical-catalog-staging`
+  sets them, and `hack/validate-unverified-handoff.sh` keeps
+  `--physical-unverified-handoff` out of the production roots.
+- **Bootstrap payloads are off in every root.** `--bootstrap-payloads` installs
+  no handler: it carries payloads through the hub and admits installations that
+  name a bootstrap Secret. It needs `--bootstrap-digest-key-file` on the
+  manager and `--bootstrap-payloads` on the cell's site. Without it, the
+  coordinator refuses every bootstrap Secret and seed with
+  `BootstrapUnsupported`.
 - **Physical paths are built and lab-tested. They are not qualified for
   production allocation.** An Installation's accepted create is its only
-  authorization, no packaged mode configures a Milo quota client, image use is
-  checked by a fixture authorizer, and the site speaks bearer-token HTTP, not
-  mTLS.
+  authorization, no packaged mode configures a Milo quota client, the physical
+  path allows every image a publication grants without an image-use check, and
+  the site speaks bearer-token HTTP, not mTLS.
 - **Hardware telemetry** is optional. Setting `--hardware-telemetry-config`
   turns on the reconciler that renders exporter configuration. It polls on a
   timer rather than watching; see [Explicit gaps](#explicit-gaps).
@@ -53,7 +58,7 @@ Verified by: `unit`, `envtest` (real API server), `smoke` (standalone smoke),
 
 | Subsystem | State | Verified by | Known gaps | Docs |
 | --- | --- | --- | --- | --- |
-| API types and CRDs, six groups | Implemented | unit, envtest | Alpha; Metal Service stays Draft | [API boundaries](../architecture/README.md#api-boundaries) |
+| API types and CRDs, five groups | Implemented | unit, envtest | Alpha; Metal Service stays Draft | [API boundaries](../architecture/README.md#api-boundaries) |
 | Device custody and operations | Implemented | unit, envtest, smoke, multiplane | Failed operations are not tracked as unknown; recovery holds removed for now | [Device custody](device-custody.md) |
 | Allocation, installation and release | Implemented | unit, envtest, smoke, multiplane | No caller-preserving production admission; no quota in any packaged mode | [Device custody](device-custody.md#allocation-and-release), [Manager](manager.md#allocation-and-quota) |
 | Machine power | Implemented | unit, envtest, smoke | Allocation creates `DevicePowerOperation` from `Machine.spec.powerState` under `--physical-customer-lifecycle`; no run on a physical site | [Device custody](device-custody.md#device-power-operations) |
@@ -71,7 +76,7 @@ Verified by: `unit`, `envtest` (real API server), `smoke` (standalone smoke),
 | Simulator site | Implemented | unit, smoke | Test only | [Test harnesses](test-harnesses.md#simulator-site) |
 | HTTPS boot endpoint, install and burn-in | Implemented | unit, envtest, lab | Not run behind a real load balancer or on hardware | [HTTPS install](../operations/https-install.md), [contract](https-install-contract.md), [burn-in contract](https-burnin-contract.md) |
 | Network boot (DHCP reservations) | Implemented | unit, envtest, lab (Kea) | Not exercised at a site | [Boot network](../operations/boot-network.md) |
-| OS images and bootstrap data | Partial | unit, envtest, multiplane | Image use checked by a fixture authorizer; seed delivery runs only in isolated tests | [Machine images](machine-images.md) |
+| OS images and bootstrap data | Partial | unit, envtest, multiplane | No image-use check: the physical path allows every published image; seed delivery runs only in isolated tests | [Machine images](machine-images.md) |
 | Cell handoff (coordination group) | Implemented, opt-in | multiplane | No production overlay installs it | [Multi-plane](../operations/multiplane.md) |
 | Hardware telemetry | Partial | unit, envtest | Dynamic delivery not verified live; key pin enforced locally, upstream contribution open; the optional publisher is not deployed | [Hardware telemetry](../enhancements/hardware-telemetry/README.md) |
 | Activity policies | Implemented | unit | Milo does not apply them yet | [Activity policies](activity-policies.md) |
@@ -109,6 +114,7 @@ Package and tool READMEs: [HTTPS boot endpoint](../../internal/httpsboot/README.
 [telemetry reconciler](../../internal/hardwaretelemetrycontroller/README.md),
 [device hardware publisher](../../internal/devicehardwarepublisher/README.md),
 [device hardware projection](../../internal/devicehardwaremetrics/README.md),
+[consumer hardware metric projection](../../internal/hardwaremetrics/README.md),
 [telemetry rendering](../../internal/hardwaretelemetryrender/README.md),
 [hardware telemetry exporter overlay](../../third_party/idrac_exporter/README.md),
 [resource metrics policies](../../config/components/resource-metrics/README.md),
@@ -131,7 +137,8 @@ git diff --check
 ```
 
 CI runs every Go test once with the race detector, split across parallel jobs
-by package and, for the custody package, by test. A skipped test fails its job,
+by package and, for the custody, allocation, staging and redfishwork
+packages, by test. A skipped test fails its job,
 because each skip here means a missing tool or envtest assets. Render,
 kustomize and script checks run in their own jobs, and the `hack/validate-*`
 and `hack/test-*` scripts run there too. A pull request builds every published
@@ -230,11 +237,12 @@ Remove the token and enrollment files when the run is complete.
 - No packaged mode holds a Milo quota claim. Milo supplies neither a custody
   anchor nor a release acknowledgment for one, so Fleet's own finalizer stands
   in for both.
-- Image use is checked by a fixture authorizer. The Milo image-use check is
-  not implemented.
+- No image-use check runs. The physical path allows every image a
+  publication grants; the Milo image-use check is not implemented.
 - Live Milo project, IAM, catalog and quota event adapters are not implemented.
-  Fleet uses watches, not polling, except the hardware telemetry reconciler
-  below.
+  Fleet's controllers use watches. Three loops poll instead: the hardware
+  telemetry reconciler, the custody coordinator loop and synthetic staging's
+  fixture discovery, each described below.
 - Two writers emit the Device hardware families
   `datum_fleet_device_hardware_{fan_speed_rpm,temperature_celsius}`: the
   Collector rename path the manager configures, and the
@@ -244,6 +252,11 @@ Remove the token and enrollment files when the run is complete.
   `reconcileIntervalSeconds` and lists Devices on each pass instead of watching
   them, which departs from the controller-runtime watch direction the rest of
   Fleet follows.
+- The custody coordinator loop polls. It makes a pass every second, and each
+  pass lists every Device and DeviceCustody in the provider namespace through
+  to the API server, not from a cache.
+- Synthetic staging's fixture discovery polls. The manager writes fixture
+  discovery for the synthetic site's Devices every minute.
 - The packaged exporter template lacks the admission store volume, the 9349 and
   9350 listeners and the TLS Secrets the current exporter needs. See the
   [template README](../../config/hardware-telemetry/README.md#what-an-operator-must-add).

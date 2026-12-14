@@ -116,7 +116,7 @@ this order counts each machine once.
 | `Cleaning` | The allocation ended and release gates are open. | Custody holder `Release`, open gates | Every gate has evidence, including a wipe that meets the pinned cleaning policy. |
 | `Held` | Staff blocked the capacity from supply. | Supply hold block on the capacity | Every check on the block has evidence. |
 | `Withdrawn` | Allocation policy is `Disabled`. | Capacity spec | An operator offers it again. |
-| `Commissioning` | The server is not `Prepared` or `Healthy`: never commissioned, commissioning running or failed, plan changed, or evidence expired. A withdrawn machine that was never commissioned shows `Withdrawn`, because that state is evaluated first. | Commissioning result, discovery | A commissioning under the current plan succeeds. |
+| `Commissioning` | The server is not `Prepared` or `Healthy`: never commissioned, commissioning running or failed, plan changed, or discovery missing or old. A withdrawn machine that was never commissioned shows `Withdrawn`, because that state is evaluated first. | Commissioning result, discovery | A commissioning under the current plan succeeds. |
 | `Unknown` | Evidence is missing, such as an unreachable cleaning policy owner. | The capacity's `Available` condition | The evidence returns. |
 | `Available` | The capacity's `Available` condition is true. | Capacity conditions | Not applicable. |
 
@@ -128,7 +128,7 @@ block or withdrawal, so the operator sees that the machine will not return to
 supply on release.
 
 Every state has a reason code drawn from the existing capacity condition
-reasons (for example `NotCommissioned`, `PlanChanged`, `EvidenceExpired`,
+reasons (for example `NotCommissioned`, `PlanChanged`, `DiscoveryNotCurrent`,
 `DeviceReplaced`, `CommissioningFailed`), plus the open release gates and supply hold
 checks. The state never contains customer identity.
 
@@ -348,7 +348,7 @@ status:
     Unknown: 0
   reasons:
     Cleaning: {ReleaseGateOpen: 2}
-    Commissioning: {NotCommissioned: 1, EvidenceExpired: 1}
+    Commissioning: {NotCommissioned: 1, DiscoveryNotCurrent: 1}
 ```
 
 Rules for the summary:

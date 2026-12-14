@@ -7,7 +7,8 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Publishing machine classes across projects
 
-> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> **Provenance.** This page is a pinned design proposal, kept as imported
+> apart from the changes in the [migration record](MIGRATION.md). The
 > implementation can differ, and the code wins. For current behavior see [provider offerings and consumer access](../../development/provider-offerings.md).
 
 Part of the [Fleet infrastructure management service](README.md) and its

@@ -381,7 +381,8 @@ recorded after the operation's admission was published. It also waits at least
 45 seconds after that, so the rate limit cannot hide a replica that is still
 polling. Stopping an instance before removing it is therefore enforced for any
 instance whose synchronizer still runs: its operations do not complete until it
-stops: they wait for withdrawal and end `Failed` at their deadline, and later operations pass.
+stops: they wait for withdrawal and end `Failed` when the ten-minute
+withdrawal wait runs out, and later operations pass.
 
 **Known limit:** the feed cannot see Pods, so a replica whose synchronizer
 stopped while its Kea keeps serving is not detected. Making sure Kea no longer
@@ -392,18 +393,26 @@ site's admitted operations at the Device's stored fence, and every report
 names its instance and the exact feed it applied. A WAN outage between the
 site and the central cluster makes the instances silent: an operation waiting
 to power on does not, and one waiting for withdrawal does not complete until every
-expected instance reports it withdrawn, or the set shrinks, and ends `Failed` at its deadline.
+expected instance reports it withdrawn, or the set shrinks, and ends `Failed` when the
+ten-minute withdrawal wait runs out.
 An instance that cannot reach the feed keeps its last applied configuration,
 which its last report shows.
 
 ## Feed and reports
 
-The site process serves the feed (`fleet-multiplane site --sync-token-file …
---tls-cert … --tls-key …`) when all three flags are set. It listens with TLS
-on `:8081`, never on the firmware-facing boot listener. It reads the
-site store read-only and writes only `dhcp-applied.log` in the boot-evidence
-directory. It reads the expected set from the site's synced enrollment, and
-refuses to start without one. Every request needs `Authorization: Bearer
+The site process serves the feed when `fleet-multiplane site` is given
+`--sync-token-file`. That flag alone turns the feed on, and the site process
+then stops at start, or when the feed's listener fails, unless it also has:
+
+- `--delivery-methods`, the enrollment's delivery declaration, which must
+  declare network boot;
+- the site enrollment (`FLEET_REDFISH_ENROLLMENT`) with synced DHCP, from
+  which the feed reads the expected set; and
+- `--tls-cert` and `--tls-key`.
+
+The feed listens with TLS on `:8081`, never on the firmware-facing boot
+listener. It reads the site store read-only and writes only
+`dhcp-applied.log` in the boot-evidence directory. Every request needs `Authorization: Bearer
 <token>`; the token is at least 32 characters.
 
 - `GET /dhcp/v1/reservations` needs `X-Fleet-DHCP-Instance: <name>` naming an

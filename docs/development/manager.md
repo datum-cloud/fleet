@@ -62,7 +62,7 @@ enables no effect.
 
 ## What the manager registers
 
-All controllers are event-driven. There is no periodic resync.
+The controllers in this table are event-driven, with no periodic resync.
 
 | Controller | Watches | Wakes |
 | --- | --- | --- |
@@ -84,6 +84,10 @@ requested location, so a Location or ServiceAvailability change reaches every
 affected Machine. The manager also runs the hardware telemetry reconciler when
 `--hardware-telemetry-config` is set, and, when a provider site is configured,
 the custody coordinator loop and capacity projector under the leader lease.
+These poll: the hardware telemetry reconciler requeues on its configured
+interval, the custody coordinator loop makes a pass every second, and
+synthetic staging writes fixture discovery every minute. See
+[Explicit gaps](README.md#explicit-gaps).
 
 ### Handlers
 
@@ -117,9 +121,11 @@ with the exact CPU and memory. See
 
 ## Location authority
 
-`internal/location` resolves a requested Location only when the project's
-Location has `Ready=True` and exactly one Fleet `ServiceAvailability` names it
-with `Available=True`. Missing, deleting, unavailable or ambiguous inputs fail
+No handler calls `internal/location` yet. The allocator matches capacity to a
+Machine's `spec.locationRef` by name only, so a Location that is not `Ready`
+still receives Machines. The resolver resolves a requested Location only when
+the project's Location has `Ready=True` and exactly one Fleet
+`ServiceAvailability` names it with `Available=True`. Missing, deleting, unavailable or ambiguous inputs fail
 closed. Milo omits `observedGeneration` from mirrored Location conditions, so
 it is not compared. The Milo bundle declares a Draft `ServiceConfiguration`
 supporting the platform `datum-managed` location class; an environment promotes

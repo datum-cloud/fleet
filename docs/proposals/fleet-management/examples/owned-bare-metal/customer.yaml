@@ -33,9 +33,12 @@ spec:
   machineRef: {name: db-01}
   expectedPredecessor: {type: None}
   imageRef: {name: linux-lts-v1}
-  bootstrapConfigRef: {name: db-01-bootstrap}
+  # The design names the Secret below with bootstrapConfigRef. Fleet's manager
+  # refuses an Installation that sets it (UnsupportedInstallation), so this one
+  # sets none.
 ---
 # CUSTOMER: native input for this example's qualified cloud-init image.
+# PROPOSED: no Installation can name this Secret on the managed path yet.
 # Replace the placeholder with an actual public key before any implementation use.
 # The OS adapter resolves network configuration from the authorized attachment.
 apiVersion: v1

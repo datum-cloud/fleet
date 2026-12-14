@@ -62,7 +62,8 @@ to a keyed digest recorded on the installation, delivery of the payload to a
 physical site, the installer's write and read-back of the user-data, the
 disk-boot gate on the installer-verified digest, and the hostname from the
 Device's name. A staff installation that names a Secret works when the manager
-and the site both run with `--bootstrap-payloads`. The
+runs with `--bootstrap-digest-key-file` and the manager and the site both run
+with `--bootstrap-payloads`. The
 [HTTPS install contract](../../development/https-install-contract.md#fields-for-cloud-init-configuration)
 documents the implemented part. Not implemented: the split of the first-boot
 report into two units, the cloud-init result report and the failure and
@@ -264,7 +265,9 @@ Rules:
   installation sets at most one of the two, and a staff installation never
   carries `spec.bootstrap`.
 
-What to avoid in user-data:
+What to avoid in user-data. The outcomes named here depend on the cloud-init
+result report, which is not implemented; today the installation ends
+`Succeeded` on the first-boot report.
 
 - **Do not restart the server before cloud-init ends.** A `reboot` or
   `shutdown` in a script, and `package_reboot_if_required: true`, end the
@@ -327,9 +330,10 @@ If the Secret's content at admission has another digest, the installation ends
 | The site cannot receive bootstrap data, or was not delivered the payload | `Failed`, nothing sent | `BootstrapUnsupported`, `InputMismatch` |
 | The installer posted a failure code | `Failed` | The installer's code, such as `bootstrap-readback-mismatch` |
 | The installer did not verify the admitted bytes on disk | `Failed` | `BootstrapUnverified` |
-| First-boot report, then cloud-init result `done` | `Succeeded` | |
-| First-boot report, then result `error` | `Failed` | `BootstrapFailed`: the OS is installed and reported its first boot; cloud-init ended with errors |
-| First-boot report, then the server restarted before cloud-init finished, or cloud-init reported nothing before the deadline | `Failed` | `BootstrapUnconfirmed` |
+| First-boot report | `Succeeded` | Today, whatever cloud-init does next |
+| Not implemented: first-boot report, then cloud-init result `done` | `Succeeded` | |
+| Not implemented: first-boot report, then result `error` | `Failed` | `BootstrapFailed`: the OS is installed and reported its first boot; cloud-init ended with errors |
+| Not implemented: first-boot report, then the server restarted before cloud-init finished, or cloud-init reported nothing before the deadline | `Failed` | `BootstrapUnconfirmed` |
 
 Every message says what to change and quotes no content of the Secret. A
 refusal after the server boots keeps the first-boot evidence, so the reader can
@@ -566,6 +570,9 @@ enabled on it.
 
 ### cloud-init warnings
 
+Not implemented: nothing counts cloud-init's warnings or errors, and no
+`CloudInitWarning` event is emitted.
+
 A warning from cloud-init does not fail the installation. It is shown as an
 event on the installation and counted in its status by severity and stage,
 never as text.
@@ -621,22 +628,24 @@ list, not yet confirmed on a physical server:
 ### How is the feature enabled or disabled?
 
 Per environment, by the hub and cell setting (`--bootstrap-payloads`) that
-carries bootstrap payloads, which must be set on both. With it off, admission
-refuses `BootstrapUnsupported` and nothing is sent. An installation with no
+carries bootstrap payloads, which must be set on both, and the manager's
+bootstrap digest key (`--bootstrap-digest-key-file`). With either off,
+admission refuses `BootstrapUnsupported` and nothing is sent. An installation with no
 `bootstrapSecretRef` behaves as it does without the feature, apart from the
 hostname and the datasource file.
 
 ### What must operators monitor?
 
-- Installations ending `BootstrapNotFound`, `BootstrapInvalid`,
-  `BootstrapFailed`, `BootstrapUnconfirmed` or `BootstrapUnverified`.
+- Installations ending `BootstrapNotFound`, `BootstrapInvalid` or
+  `BootstrapUnverified`. `BootstrapFailed` and `BootstrapUnconfirmed` are not
+  implemented.
 - Sealed payload and transport payload counts returning to zero when no
   installation runs.
 
 ### How are failures recovered?
 
-Fix the Secret and create a new installation. A server left running after
-`BootstrapFailed` can be repaired by hand or reinstalled.
+Fix the Secret and create a new installation. A server whose configuration
+did not apply can be repaired by hand or reinstalled.
 
 ### What must upgrades preserve?
 

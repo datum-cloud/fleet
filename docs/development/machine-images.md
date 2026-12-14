@@ -13,8 +13,8 @@ proposal's API names are provisional. Each piece below is marked
 | Increment | What it covers | Status |
 | --- | --- | --- |
 | 1: image catalog | `MachineImage` and `MachineImagePublication` kinds, publication, admission-time resolution to a pinned digest, architecture and firmware mode checks, the worker's firmware mode check, and IAM | **Implemented and verified.** The CRD rules are checked with the API server's own schema validator, resolution and publication with a fake API server, and installs of a resolved image against a real API server and in the standalone smoke. The multi-plane runs are not yet verified. |
-| 2: sealed bootstrap store | `SealedPayload`, the coordinator's check and sweep, delivery to the operation's worker, deletion at the site, IAM | **Implemented and verified** through the simulator site, by unit tests, tests against a real API server, and the standalone smoke. Admission refuses bootstrap data for a Device served through federation, which the local VM and Redfish labs use. |
-| 3: federation and network-boot seed prototype | Per-operation payload transport, worker authorization, installer readback and scrubbing | **Partly implemented.** `--bootstrap-payloads` on `fleet-manager` and on `fleet-multiplane site` (both must set it) enables payload delivery through the hub to a physical cell and admits installations that name a `bootstrapSecretRef`. Staff HTTPS installations on a physical site use it; the installer writes the seed and the worker gates the disk boot on the installer-verified digest. Customer network-boot seed transport is not implemented. |
+| 2: sealed bootstrap store | `SealedPayload`, the coordinator's check and sweep, delivery to the operation's worker, deletion at the site, IAM | **Implemented and verified** through the simulator site, by unit tests, tests against a real API server, and the standalone smoke. Admission refuses bootstrap data for a Device served through federation, which the local VM and Redfish labs use, unless `--bootstrap-payloads` is set on the manager and the site. Only the standalone run seals a customer Installation's `bootstrapConfigRef`; the manager refuses an Installation that sets it with `UnsupportedInstallation`. |
+| 3: federation and network-boot seed prototype | Per-operation payload transport, worker authorization, installer readback and scrubbing | **Partly implemented.** `--bootstrap-payloads` on `fleet-manager` and on `fleet-multiplane site` (both must set it) enables payload delivery through the hub to a physical cell and admits installations that name a `bootstrapSecretRef`; the manager also needs `--bootstrap-digest-key-file`. Staff HTTPS installations on a physical site use it; the installer writes the seed and the worker gates the disk boot on the installer-verified digest. Customer network-boot seed transport is not implemented. |
 
 ## What increment 1 adds
 
@@ -222,8 +222,8 @@ package tests.
 - The validating webhook that rejects image writes from anyone but the
   publisher, and definitions outside provider projects. IAM alone keeps
   customers from writing images today.
-- A Milo IAM image-use check. The standalone and multi-plane compositions use a
-  fixture authorizer that allows every creator.
+- A Milo IAM image-use check. The manager's physical path and the standalone
+  and multi-plane runs allow every image their publication grants.
 - Artifact mirroring by digest from a provider registry. Each lab site holds
   one pinned image and serves only that one.
 - Firmware mode from BMC discovery. Lab fixtures write it on the capacity.

@@ -52,8 +52,11 @@ enhancement](../device-operations/README.md) owns that contract.
 API-authored references are names. Exact object incarnations live in the
 allocation's name and labels, never in a spec. The allocator, the installation
 path and release are the same in every mode: synthetic staging, the standalone
-smoke run and the multi-plane runs. The implemented subset and its gaps are
-recorded in the [implementation status](../../development/README.md).
+smoke run and the multi-plane runs. Only the manager writes Machine and
+Installation status as the [status contract](#status-contract) describes; the
+standalone and multi-plane runners write their own phases and reasons. The
+implemented subset and its gaps are recorded in the [implementation
+status](../../development/README.md).
 
 ### Implementation status
 
@@ -62,7 +65,8 @@ recorded in the [implementation status](../../development/README.md).
 | The public kinds, exact CPU and memory matching, and the pinned requested-hardware snapshot | Implemented |
 | Offerings, assignments, and publication of classes and profiles into consumer projects | Implemented |
 | Allocation on custody, with one winner per server and recovery after a lost response | Implemented |
-| Installation of a managed image with an optional bootstrap payload, as one `DeviceInstallation` | Implemented |
+| Installation of a managed image, as one `DeviceInstallation` | Implemented |
+| A consumer bootstrap payload, `spec.bootstrapConfigRef` | Partial: the manager refuses an Installation that sets it with `UnsupportedInstallation`; only the standalone smoke run reads it |
 | Release through the access, network, address, operations, cleaning and quota gates | Implemented |
 | Machine `Ready`: bound, with the network ready | Implemented |
 | Milo quota claim | Implemented, and unused: no packaged mode configures a quota client |
@@ -302,7 +306,8 @@ DeviceClaim.
 | --- | --- |
 | `deviceClaimRef` | Required and immutable: the DeviceClaim for the slot. The capacity takes its name, so a slot has at most one capacity |
 | `deviceRef` | The Device attached to the slot. Optional: a capacity without one is planned, is never available supply, and stays `Disabled`. Set once, then never changed or cleared |
-| `expectedMachineProfileRef`, `expectedDelivery` | What a planned slot is expected to hold; required while no Device is attached |
+| `expectedMachineProfileRef` | The profile a planned slot is expected to satisfy; required while no Device is attached |
+| `expectedDelivery` | Optional date a planned slot's server is expected; staff information, never shown to a consumer |
 | `allocationPolicy` | `Enabled` or `Disabled`. Registration creates `Disabled` capacity so importing a record cannot expose occupied hardware |
 | `cleaningPolicyRef`, `reclaimPolicy` | The cleaning policy each allocation pins, and `Retain`, the only reclaim policy |
 | `locationRef`, `reservedFor`, `reservationReleasePolicy` | Placement and an optional reservation for one project |
@@ -344,7 +349,7 @@ The [complete example](api-examples.md#machine) shows every field.
 | `status.network` | Per-interface assignments and conditions from the network owner |
 | `status.power` | Observed power, `On`, `Off` or `Unknown`, independent of `spec.powerState` |
 | `status.currentInstallationRef` | The Installation that last succeeded. Absent before the first success. A failed installation leaves it naming the previous Installation |
-| `status.phase`, `conditions` | `Ready` or `Pending`, and the conditions in the [status contract](#status-contract) |
+| `status.phase`, `conditions` | `Ready` or `Pending`, and the conditions in the [status contract](#status-contract). The multi-plane runner also writes `Bound` and `Released` |
 
 Machine creation captures the caller without reserving capacity. Missing
 dependencies leave the Machine pending with a reason such as
@@ -451,7 +456,7 @@ failure.
 | `spec.machineRef` | The Machine to install |
 | `spec.expectedPredecessor` | Required. `type: None` for a Machine with no current installation, or `type: Installation` with the name of the Machine's `status.currentInstallationRef` |
 | `spec.imageRef` | A `MachineImage` in the consumer project. Fleet resolves it through its publication record, checks it against the server's architecture and firmware mode, and retains its digest |
-| `spec.bootstrapConfigRef` | Optional bootstrap data, read under the creator's authority and sealed for the operation |
+| `spec.bootstrapConfigRef` | Optional bootstrap data. The manager refuses an Installation that sets it with `UnsupportedInstallation`. Only the standalone smoke run reads the Secret, under its own identity, and seals it for the operation |
 | `spec.creator` | The authenticated caller, recorded by the admission webhooks |
 | `status.phase` | `Pending`, `Installing`, `Ready` or `Failed` |
 | `status.resolvedImage`, `completedAt` | The admitted image and digest, and when the operation ended |
@@ -483,11 +488,13 @@ Installation:
   installation is admitted.
 - Any other request is refused with `PredecessorMismatch` and causes no effects.
 
-Fleet sets `status.currentInstallationRef` only when an Installation succeeds.
-The write comes before the Installation reports `Ready`, so a retry after either
-write failed repeats both. Several code paths write it, one for each way an
-Installation can run: the managed handler, the standalone runner, and the
-multi-plane runner and its media path. They do not share one writer.
+Fleet sets `status.currentInstallationRef` when an Installation succeeds.
+Several paths write it, one for each way an Installation can run: the manager,
+the standalone runner, and the multi-plane runner and its media path. They do
+not share one writer. The manager writes the reference before the Installation
+reports `Ready`, so a retry after either write failed repeats both; the runners
+write the Installation first. The multi-plane runner also clears the reference
+when it releases the Machine.
 
 An installation that fails, including one that ends with its effect on the disk
 unproven, leaves the reference naming the previous Installation. A later
@@ -516,7 +523,9 @@ and its fence history remain in the provider project.
 
 #### Status contract
 
-Every condition uses this structure; resource examples abbreviate it:
+The manager writes Machine and Installation status to this contract. The
+standalone and multi-plane runners write their own phases and reasons. Every
+condition uses this structure; resource examples abbreviate it:
 
 ```yaml
 conditions:
@@ -863,7 +872,7 @@ adoption selector.
 
 NSO's current attachment modes cover containers and hypervisors. Physical
 attachment mechanics remain outside this enhancement, and the [implementation
-status](../../development/README.md#network-lifecycle-adapter) records what the
+status](../../development/manager.md#network) records what the
 adapter does today.
 
 
@@ -1030,7 +1039,7 @@ the existing test that covers it, or says there is none. Envtest, the standalone
 smoke run and both multi-plane runs cover allocation, installation, release and
 failure recovery on a persistent simulator. Real Milo tenancy, IAM, entitlement
 and quota integrations are not covered; the [Milo acceptance
-harness](../../development/README.md#milo-acceptance-harness) stops at a blocked
+harness](../../development/test-harnesses.md#milo-acceptance-harness) stops at a blocked
 result.
 
 The [source review](../../proposals/fleet-management/machine-lifecycle-source-review.md)

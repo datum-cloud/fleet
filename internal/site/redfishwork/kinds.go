@@ -1,7 +1,8 @@
 // Package redfishwork holds the Redfish workers that run behind the site worker
-// contract: the network boot and virtual media DeviceInstallation and
-// DeviceWipe, the HTTPS boot install, burn-in and DeviceDiskWipe, and
-// DeviceCommissioning. The network boot install and wipe follow these phases:
+// contract: the network boot and virtual media DeviceInstallation, the
+// network boot DeviceWipe, the HTTPS boot install, burn-in and
+// DeviceDiskWipe, and DeviceCommissioning. A DeviceWipe boots from the
+// network only; there is no virtual media wipe. The network boot install and wipe follow these phases:
 // power off, arm a one-time boot, power on once, then observe the console
 // receipt and, for a network boot, the boot server's delivery evidence. Each
 // effect is a journaled step, and the framework owns the fence, journal,

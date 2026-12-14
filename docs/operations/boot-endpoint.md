@@ -3,8 +3,8 @@
 [Operations guide](README.md) · [HTTPS OS install](https-install.md) · [Burn-in](https-burnin.md) · [HTTPS boot diagnostic](https-boot-diagnostic.md)
 
 `fleet-boot-https` is the central service that serves the installer and
-burn-in loaders, kernels, initrds and configs to one server at a time, and
-takes back the installer's status, the installed OS's first-boot report and
+burn-in loaders, kernels, initrds and configs to the servers whose windows
+are open, up to `-max-windows` at once, and takes back the installer's status, the installed OS's first-boot report and
 the burn-in verdict. This guide covers its flags, how it stores windows,
 how to deploy and redeploy it, and how it behaves while it rolls. The site
 side of an install is in [HTTPS OS install](https-install.md), and the
@@ -125,11 +125,6 @@ with the client address preserved, for example a pass-through load balancer
 or a Service with `externalTrafficPolicy: Local`, and check that
 `firstBoot.from` on a first result is the server's own egress address.
 
-Upgrade the endpoint and the site workers together. A worker and an
-endpoint on different sides of this change refuse each other at the window
-step with "the install window was requested and its outcome is unknown",
-before anything is sent to a BMC.
-
 ## Boot windows in the API
 
 The endpoint keeps each window as an object in the API of the cluster it
@@ -166,9 +161,8 @@ a stopping replica is fetched again by the rendered script from the other
 one. An open is repeated and made across two replicas with different
 installers. Writes whose answers are lost, an API server that does not
 answer, and a process whose cache is behind are each tested against the
-handlers. Not run: the lab acceptance suites since this change, a rollout
-on real hardware, and a rollout behind a real load balancer, so the 75
-second delay is a default and not a measurement.
+handlers. Not run: a rollout on real hardware, and a rollout behind a real
+load balancer, so the 75 second delay is a default and not a measurement.
 
 ### Namespaces and access
 
@@ -590,6 +584,8 @@ installer or the burn-in image refuses to start, where the endpoint would
 otherwise start, report Ready and serve only the loader. It asserts no
 digest.
 
+### What the environment provides
+
 The bundle carries the workload and nothing that names an environment. The
 environment supplies the rest:
 
@@ -599,23 +595,31 @@ environment supplies the rest:
 | ConfigMap `fleet-boot-https`, key `boot-address` | The IPv4 address firmware is armed with |
 | Secret `fleet-boot-https-serving`, keys `tls.crt` and `tls.key` | A leaf for the boot address that chains to the boot root the image was built with |
 | Secret `fleet-boot-https-evidence-token`, key `token` | The bearer token site workers present |
-| A load balancer in front of port `boot` | It must keep the client address, see above, and spread new connections over the ready replicas |
-| A Service that sends only to ready Pods | The default. See [redeploying the endpoint](#redeploying-the-endpoint) |
+| A load balancer in front of port `boot` | It keeps the client address (see above), sends to ready replicas only, and spreads new connections over them, so the retry of a request can reach the other replica. If it takes longer than 75 seconds to stop sending to a Pod that turned unready, raise `FLEET_BOOT_SHUTDOWN_DELAY` to cover it |
+| A Service that does not publish not-ready addresses | The default, so a stopping replica leaves it. See [redeploying the endpoint](#redeploying-the-endpoint) |
 | At least two nodes the endpoint can be scheduled on | With one, both replicas share it and a node drain or loss stops the endpoint |
 | NetworkPolicy, the certificate's issuer, node placement | The environment's choices. A NetworkPolicy must let the endpoint reach the cluster's API server |
-| Patches to a `FLEET_BOOT_` variable such as `FLEET_BOOT_MAX_WINDOWS` | Only if the environment needs them |
+| The right to create a CRD, a Namespace and an admission policy | Whoever applies the bundle needs it |
+| Patches to a `FLEET_BOOT_` variable such as `FLEET_BOOT_MAX_WINDOWS` | Only if the environment needs them. A patch to `FLEET_BOOT_SHUTDOWN_DELAY` or `FLEET_BOOT_SHUTDOWN_TIMEOUT` also sets the termination grace period to their sum plus at least 15 seconds |
+| Site workers | Roll the endpoint before them; see [a rollout to another image](#a-rollout-to-another-image) |
 
-[What the environment provides](#what-the-environment-provides) lists the
-rest.
+The bundle sets the rest. Do not patch the Deployment strategy, replica
+count, termination grace period (except as above) or mounted ServiceAccount
+token; `FLEET_BOOT_PREVIOUS_DIR`, `FLEET_BOOT_INSTALLER_DIR` or
+`FLEET_BOOT_BURNIN_DIR`; or the `BootWindow` CRD, the window namespace, the
+`fleet-boot-https` ServiceAccount, its Role and RoleBinding in the window
+namespace, the writer policy or the PodDisruptionBudget. A replica that
+starts without the CRD, the namespace, the ServiceAccount, the Role and
+RoleBinding or the admission policy never turns ready.
 
-The Pod does not start until the ConfigMap and both Secrets exist. The
-bundle also carries what the endpoint needs to keep its windows in the
-cluster's API: the `BootWindow` CRD, the window namespace, the
-`fleet-boot-https` ServiceAccount with its token mounted, its Role and
-RoleBinding in the window namespace, the writer policy, and a
-PodDisruptionBudget. The Deployment runs two replicas. Applying the bundle
-needs the right to create a CRD, a Namespace and an admission policy.
+The Pod does not start until the ConfigMap and both Secrets exist.
 `hack/validate-boot-https-render.sh` checks the render.
+
+Every published bundle names a boot image its own publish run built. That
+image trusts the boot root and calls the boot address of one publish line,
+`main` or release tags, so apply a bundle only in the environment that line
+was built for. The Deployment sets `FLEET_BOOT_PREVIOUS_DIR` to the image's
+own directory, so the boot files of earlier builds need no setting.
 
 ## Redeploying the endpoint
 
@@ -801,9 +805,14 @@ override of an install it takes over, and later installs on that server are
 refused until a person clears it. An older endpoint answers 404 for a short
 URL, so an install in flight with one fails.
 
-The last two rows are not installs in flight: nothing was sent to the
-server. They are avoided by rolling the endpoint before the sites, which
-the bundle order does not enforce.
+**Roll the endpoint before the sites.** This is the one rollout order for
+the endpoint and the site workers. An endpoint ahead of a site serves the
+site's build while the site is at most two boot-file changes behind. A site
+ahead of the endpoint has its operations refused, as in the last two rows:
+nothing is sent to the server, and the operation can be created again once
+the endpoint has rolled. The bundle does not enforce the order. A change that
+adds a field to a wipe's result is the exception; see
+[rolling out a wipe change](../development/device-custody.md#rolling-out-a-wipe-change).
 
 ### The loader a window is served
 
@@ -1012,34 +1021,3 @@ To run a diagnostic that means something, scale the Deployment to one
 replica for its length and back afterwards. Installs and burn-ins in flight
 are not affected: their windows are in the API and the replica that is left
 serves them.
-
-## What the environment provides
-
-The endpoint needs these from the cluster it runs in:
-
-- The `BootWindow` CRD, the window namespace, the ServiceAccount, the Role
-  and RoleBinding, and the admission policy, all in the bundle. Whoever
-  applies them needs the right to create a CRD, a Namespace and an
-  admission policy. A replica that starts without them never turns ready.
-- Access to the cluster's API server in any NetworkPolicy that selects it.
-- The bundle's Deployment strategy, replica count, termination grace period
-  and mounted ServiceAccount token. An environment that changes
-  `FLEET_BOOT_SHUTDOWN_DELAY` or `FLEET_BOOT_SHUTDOWN_TIMEOUT` sets the
-  grace period to their sum plus at least 15 seconds.
-- A Service that does not publish not-ready addresses, so a stopping
-  replica leaves it.
-- A load balancer in front of the boot port that keeps the client address,
-  sends to ready replicas only, and spreads new connections over them, so
-  the retry of a request can reach the other replica. If it takes longer
-  than 75 seconds to stop sending to a Pod that turned unready, raise
-  `FLEET_BOOT_SHUTDOWN_DELAY` to cover it.
-- At least two nodes the endpoint can be scheduled on.
-- Site workers on the same bundle. A worker that does not name a loader
-  when it opens a window is refused, and every install and burn-in is
-  refused before anything is sent to a server.
-
-Every published bundle names a boot image its own publish run built. That
-image trusts the boot root and calls the boot address of one publish line,
-`main` or release tags, so apply a bundle only in the environment that line
-was built for. The Deployment sets `FLEET_BOOT_PREVIOUS_DIR` to the image's
-own directory, so the boot files of earlier builds need no setting.

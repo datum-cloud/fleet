@@ -44,8 +44,9 @@ intent and the reasons. Where the two differ, this page and the code win.
 Fault tracking is deliberately small. There is no unknown outcome, no recovery
 hold, no recovery operation, no custody rebuild and no retention sweep. An
 operation whose deadline passes, whose evidence is invalid or whose result is
-lost ends `Failed`. Custody is freed, the fence rises, and the caller creates a
-new operation. See [Failed operations](#failed-operations).
+lost ends `Failed`, and the caller creates a new operation. A `Service` holder
+is freed; an `Allocation` or `Release` holder stays. See [Failed
+operations](#failed-operations).
 
 ## Overview
 
@@ -245,8 +246,11 @@ margin. Each value is configurable.
   `Service` holder returns to `None`. An `Allocation` or `Release` holder stays,
   so a failed installation does not drop the allocation and a failed wipe leaves
   the `Cleaning` gate open.
-- A passed deadline or invalid evidence also raises the fence, so a late result
-  or a worker still running under the old fence is refused.
+- When the coordinator ends the operation itself, at its own expiry (the
+  deadline plus the skew margin) or on invalid evidence, it also raises the
+  fence, so a late result or a worker still running under the old fence is
+  refused. A `Failed` result the site reports, including one at the deadline,
+  leaves the fence where it is; the next admission raises it.
 - A failed installation leaves `Machine.status.currentInstallationRef` naming
   the previous Installation, even when its outcome on the disk is not proven, so
   a successor that names it is admitted. Withholding a usable predecessor after
@@ -321,7 +325,10 @@ stored.
   record for an operation an earlier process began.
 - **Lease.** A draining process keeps its Lease and writes records and results
   until the drain ends. A process that lost its Lease stops its workers and
-  writes no record.
+  writes no record. A lease does not stop a stalled old leader, so it can
+  still write a handoff result after a new one starts, and the result write
+  carries no version check
+  ([fleet#572](https://github.com/datum-cloud/fleet/issues/572)).
 
 What a worker does when it starts:
 
@@ -471,7 +478,7 @@ A `DeviceInstallation` may name a Secret in its own namespace in
 `spec.bootstrapSecretRef`, with a required `name` and an optional `digest`. The
 CRD checks the name's form and the digest's (`sha256:` and 64 lowercase hex
 digits) and keeps the reference immutable. See the [cloud-init install
-enhancement](../enhancements/install-cloud-init/README.md#implementation-plan).
+enhancement](../enhancements/install-cloud-init/README.md#the-api-a-user-sees).
 
 - **The create check.** For a create that sets the field, the creator webhook
   runs a SubjectAccessReview for the caller's username, UID, groups and extras:
@@ -591,9 +598,9 @@ fixture discovery reports one simulated drive per enrolled disk.
   continues when discovery reports a drive the plan covers.
 - **Sites.** Sites match planned drives to their enrolled disks by name, and
   fixture drives' serial numbers sort in enrollment order so the names agree.
-- **Evidence.** A wipe's success counts only with evidence that names the pinned
-  policy's digest, at least one step, and each planned drive by name. Without
-  that proof it ends `Failed` with `InvalidEvidence` and the release starts the
+- **Evidence.** Custody accepts a wipe's success only with evidence that names
+  the pinned policy's digest, at least one step, and each planned drive by
+  name. Without that proof it ends `Failed` with `InvalidEvidence` and the release starts the
   next step, and the clean handoff makes the same check. The release does not
   read the evidence again, because it trusts the `Succeeded` phase that carries
   the proof, and each worker echoes the plan's drive names, so the proof is by
@@ -616,7 +623,7 @@ hardware site has no worker for it.
 | Piece | Rule |
 | --- | --- |
 | Inputs | `expectedSystemUUID`, `installTarget` (the serial of the disk the next install writes) and `disks` (1 to 8 serials). CEL requires `serviceRequest`, refuses `installTarget` among `disks`, and refuses a kernel path as a serial. |
-| Requester | The creator webhook sets `creator` to the caller, so the wipe records who ordered it. The snapshot keeps the requester's username and UID, and the worker takes who ordered the wipe from there, never from the site. |
+| Requester | The creator webhook sets `creator` to the caller, so the wipe records who ordered it. The snapshot keeps the Device's `serialNumber` and `systemID` and the requester's username and UID, and the worker takes who ordered the wipe from there, never from the site. |
 | Rows | Staff, with `serviceRequest`, from holder `None`, under a generated name. |
 | Admission | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. Each refusal fails the wipe at once. |
 | Drive record | The record is the drives BMC discovery recorded for the Device's System, so a server whose BMC reports no storage cannot be wiped. `DiskWipeDiskUnknown` when the record lists no drives, or lists a named disk other than as exactly one drive outside a RAID volume. `DiskWipeTargetMismatch` when it does not list `installTarget` that way, or when `installTarget` is not the target of the install the wipe unblocks. |
@@ -692,16 +699,18 @@ which custody checks as it checks a success's (`site.FailedWith`).
 
 ### Rolling out a wipe change
 
-Every reader of a wipe's result decodes it strictly, so a component older than
-the `bootEntry` and boot root fields refuses a status or evidence that carries
-them: the site's window status decoder, custody's evidence check and the
-endpoint's status check. A refused written status leaves disks wiped with no
-record of them. Roll out in this order and run no wipe until the last step is
-done: the CRDs (`DeviceDiskWipe` and `BootWindow`), the coordinator, the sites,
-then the boot endpoint with the installer it serves. The endpoint refuses a
-window from a site that expects another installer than it serves, so between the
-sites and the endpoint, wipes and installs fail when the window opens, before
-anything reaches a server.
+Every reader of a wipe's result decodes it strictly: the site's window status
+decoder, custody's evidence check and the endpoint's status check. A component
+older than a field the result carries refuses it, and a refused written status
+leaves disks wiped with no record of them. A change that adds a field to the
+wipe result is therefore the one exception to
+[rolling the endpoint before the sites](../operations/boot-endpoint.md#a-rollout-to-another-image).
+Roll it out in this order and run no wipe until the last step is done: the CRDs
+(`DeviceDiskWipe` and `BootWindow`), the coordinator, the sites, then the boot
+endpoint with the installer it serves. Between the sites and the endpoint,
+wipes and installs fail when the window opens, before anything reaches a
+server, because the endpoint refuses a window from a site that expects another
+installer than it serves.
 
 ## Device power operations
 
@@ -934,10 +943,10 @@ retry finds the same allocation by its name.
   owner keeps a claim until it detached the port; see [Network
   attachment](../operations/network-attachment.md). Operations closes when no
   installation of the allocation is active or unended. Cleaning creates a
-  `DeviceWipe`, step 1, and a wipe that ended `Failed`, which does not prove a
-  clean disk, gets a new step, up to step 3, then the release stops with
-  `ErrWipeFailed` and the gate stays open. A
-  release stops after 16 steps in all. Quota deletes the claim and observes it
+  `DeviceWipe`, step 1. A wipe that ended `Failed` or `Cancelled`, which does
+  not prove a clean disk, gets a new step. After three such wipes, not counting
+  `PlanMismatch` refusals, the release stops with `ErrWipeFailed` and the gate
+  stays open. A release stops after 16 steps in all. Quota deletes the claim and observes it
   gone.
 - **Done.** Custody returns the Device to `None` only when no gate or operation
   remains. Then the allocation becomes `Released`.

@@ -79,8 +79,11 @@ The evidence records the settle reads, the power state at their end, and
 Secure Boot before and after. A host that was `Off` before the cycle ends
 `On`, booted from its disk.
 
-Some boards refuse `HttpBootUri: null`. Fleet clears with an empty string on
-a board whose original URI was already an empty string. When the BMC refuses
+Some boards refuse `HttpBootUri: null`. Fleet clears with an empty string
+first on a board whose original URI was already an empty string, and on the
+one board model named in
+[`HTTPBootURIClearStyle`](../../internal/redfish/httpboot.go), whose BMC
+refuses a null; every other board gets `null` first. When the BMC refuses
 a clear with HTTP 400, Fleet reads the settings again and, if they are still
 the operation's own, sends the clear once more in the other form. If the second read no longer shows the operation's settings, for
 example because the BMC applied part of the refused clear, Fleet sends
@@ -137,8 +140,10 @@ and passes. The request helper and admission enforce this:
 }
 ```
 
-`httpBootURI` is `Empty`, `Null` or `Absent`. `httpBootAttribute` is
-the BIOS attribute that enables IPv4 HTTP boot. `bootOrder` and `bootNext` are what the After checks
+`httpBootURI` is `Empty`, `Null` or `Absent`. `httpBootAttribute` is the
+state of the BIOS attribute that enables IPv4 HTTP boot, and must be
+`Enabled`; any other value, such as the attribute's name, gets the record
+refused. `bootOrder` and `bootNext` are what the After checks
 compare against.
 
 | Check | Before | After |

@@ -25,12 +25,16 @@ side: what the worker does, what the site needs, and how failures end.
 The worker, its refusals and its undo are built and unit tested against a
 fake BMC and a fake boot endpoint. A simulated acceptance run (`https-install`)
 installs a pinned image on a lab server behind a lab BMC, with negative
-cases. Behaviour that depends on a vendor's BMC or firmware, such as how a
-BMC stores boot certificates, whether it applies a BIOS setting on the first
+cases. The install has not run on real hardware; the
+[implementation status](../development/README.md#subsystem-status) records what has.
+Behaviour that depends on a vendor's BMC or firmware, such as how a BMC
+stores boot certificates, whether it applies a BIOS setting on the first
 power on, or whether it offers a graceful shutdown, varies by platform. Check
-each platform in a lab before relying on it. The worker never assumes: it
-reads back each change it makes and fails the install when it cannot show the
-change took effect.
+each platform in a lab before relying on it. The worker reads back each change
+it makes and fails the install when it cannot show the change took effect,
+with one exception: a boot root removal it cannot show leaves the install
+running, and the restore step's evidence and the message name the root as
+kept (see [Removing the boot root](#removing-the-boot-root)).
 
 ## The sequence
 
@@ -39,10 +43,13 @@ journal before its effect. A site process that resumes a step it finds
 journaled but not done reads the server to see whether the step took effect,
 and does not send it again. A [power on answered with HTTP
 503](#a-power-on-the-bmc-answers-with-http-503) is sent again, within its
-step, by the worker that sent it. Four steps are the exception and are sent
-again, because sending them twice is safe: `install-power-off`,
-`install-restore`, `install-remove-root` and `install-close`. A precondition
-that fails stops the step before it sends anything.
+step, by the worker that sent it. The steps that are safe to send twice are
+the exception and are sent again: the power offs (`install-power-off`,
+`install-firmware-power-off`, and the undo's `install-power-return` and
+`install-firmware-undo-off`), `install-restore`, the undo's
+`install-order-return`, `install-remove-root`, `confirm-disk-boot` and
+`install-close`. A precondition that fails stops the step before it sends
+anything.
 
 Everything that can refuse the install is checked before the first write to
 the server. When the firmware needs preparing, that comes first, before the
@@ -73,10 +80,13 @@ opens.
 The server ends powered on, running the installed OS.
 
 The journal and the evidence count steps differently. The journal holds every
-step that ran. The evidence lists every step except `install-record` and
-`install-remove-root`, plus one naming the `BootNext` and `BootOrder` the
-restore left, as `Boot####` names or a digest. That is at most 10, the most
-custody takes. The restore step names what became of the boot root; see
+step that ran. The evidence lists `install-window`, the two preparation steps
+when they ran, `install-arm`, `install-power-on`, `install-restore`,
+`disk-power-on`, `install-report-verified` and `install-close`, plus one
+naming the `BootNext` and `BootOrder` the restore left, as `Boot####` names
+or a digest: at most 10 steps, the most custody takes. It has no
+`install-record`, `install-remove-root`, `confirm-disk-boot`,
+`install-power-return`, `install-order-return` or firmware step. The restore step names what became of the boot root; see
 [Removing the boot root](#removing-the-boot-root).
 
 ### Preparing the firmware
@@ -184,9 +194,12 @@ BMC call at its 30-second timeout.
 
 - **The boot root.** The worker posts the root to the System's
   `Boot.Certificates` as `{"CertificateString": <PEM>, "CertificateType":
-  "PEM"}`. If the BMC answers 400 with `PropertyMissing` for an OEM owner
-  property, in its error code or its extended information, the worker posts
-  once more with Fleet's owner GUID. No other refusal is retried. A root
+  "PEM"}`. If the BMC answers 400 with `PropertyMissing` for
+  `Oem/Ami/OwnerGuid`, in its error code or its extended information, the
+  worker posts once more with that property set to Fleet's owner GUID,
+  [`BootCertificateOwner`](../../internal/redfish/httpboot.go). That is the
+  only OEM owner property the worker knows; no other refusal is retried, so a
+  BMC that wants another owner property fails the install. A root
   already present is left alone. The evidence names which POST the BMC took:
   `install-enroll-root`, `install-enroll-root owner-guid`, or
   `install-enroll-root owner-guid-unknown` when a resumed worker found the root
@@ -240,8 +253,8 @@ cleared the boot override and the URI, firmware no longer needs it.
   leaves the root. It removes only the earlier roots, never marks a removal as
   waiting for a boot, and records what the list shows in its evidence:
   `bootRoot` is `Removed`, `Absent` or `Kept`, and `bootRootReason` says why a
-  root is kept. See [Rolling onto the build that records a wipe's boot
-  root](#rolling-onto-the-build-that-records-a-wipes-boot-root).
+  root is kept. See [Rolling out a wipe's boot root
+  evidence](#rolling-out-a-wipes-boot-root-evidence).
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
   deletes every `Boot.Certificates` member it recognizes as the root, by body
@@ -400,8 +413,11 @@ by naming what the worker did and did not undo.
 A step whose outcome the worker could not see is named as "may have".
 
 - the BMC refuses the worker's POST of the boot root with a 4xx other than the
-  missing owner property, or stopped offering `Boot.Certificates` after the
-  read. Nothing was enrolled; enroll the root by hand;
+  missing `Oem/Ami/OwnerGuid` property, or stopped offering
+  `Boot.Certificates` after the read. Nothing was enrolled; enroll the root by
+  hand, with the owner GUID in
+  [`BootCertificateOwner`](../../internal/redfish/httpboot.go) when the BMC
+  asks for one;
 - the boot settings changed or the server powered on between the read and the
   arm. The arm was not sent;
 - the BMC reports no ETag, or refuses the conditional arm although nothing
@@ -772,7 +788,11 @@ does. When one does:
 - **The site is ahead of the endpoint.** The endpoint does not hold the site's
   files. A run is refused before the first write to the BMC, after the worker
   asked for 45 seconds, and the next run passes once the endpoint has rolled.
-  Roll the endpoint before the sites.
+
+Roll in the order the [boot endpoint guide](boot-endpoint.md#a-rollout-to-another-image)
+gives: the endpoint before the sites. A change that adds a field to a wipe's
+result rolls the other way; see
+[rolling out a wipe change](../development/device-custody.md#rolling-out-a-wipe-change).
 
 | What the endpoint does not hold | Refused with |
 | --- | --- |
@@ -782,23 +802,18 @@ does. When one does:
 
 Create the installation again once both run the same build.
 
-### Rolling onto the build that records a wipe's boot root
+### Rolling out a wipe's boot root evidence
 
-This build adds `bootRoot` and `bootRootReason` to a disk wipe's evidence. A
-manager from an earlier build refuses evidence with a field it does not know,
-so a wipe that sent them to it would wipe its disks and then end `Failed` with
-`InvalidEvidence`.
+A disk wipe's evidence can carry `bootRoot` and `bootRootReason`. A manager
+that does not know the fields refuses that evidence, and the wipe, which has
+already wiped its disks, ends `Failed` with `InvalidEvidence`.
 
-- **Roll the manager before the sites.** Then every wipe is admitted by a
-  manager that takes the fields.
-- **A site sends the fields only when the admission asks for them.** A manager
-  from this build sets `wipeEvidenceBootRoot: accepted` in a disk wipe's
-  admitted snapshot, and a site from this build leaves both fields out of the
-  evidence when the snapshot lacks it. A site that rolls first, or runs a wipe
-  an earlier manager admitted, still records the outcome in the `Succeeded`
-  message when a root may stay.
-- **Do not roll the manager back while a wipe it admitted is running.** That
-  wipe's evidence carries the fields, and the earlier manager refuses it.
+- **Roll the manager before the sites.** A site sends the fields only when
+  the wipe's admitted snapshot sets `wipeEvidenceBootRoot: accepted`, which
+  only a manager that takes them sets. Otherwise the site leaves them out and
+  records the outcome in the `Succeeded` message when a root may stay.
+- **Do not roll the manager back to one without the fields while a wipe it
+  admitted is running.** That wipe's evidence carries them.
 
 Run no wipe until the [whole wipe rollout](../development/device-custody.md#rolling-out-a-wipe-change)
 is done.

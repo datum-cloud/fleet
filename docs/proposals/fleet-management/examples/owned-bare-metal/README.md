@@ -1,6 +1,7 @@
 # One owned server, from rack to customer
 
-> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> **Provenance.** This page is a pinned design proposal, kept as imported
+> apart from the changes in the [migration record](../../MIGRATION.md). The
 > implementation can differ, and the code wins. For current behavior see the [machine lifecycle enhancement](../../../../enhancements/machine-lifecycle/README.md).
 
 Part of the [Fleet infrastructure management enhancement](../../README.md). Inventory, allocation, and bare-metal provisioning below are Fleet subsystems; networking retains its own configuration authority.

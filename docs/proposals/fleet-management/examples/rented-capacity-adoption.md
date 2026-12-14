@@ -1,7 +1,8 @@
 <!-- omit from toc -->
 # Example: region-1 and region-1-cluster-a
 
-> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> **Provenance.** This page is a pinned design proposal, kept as imported
+> apart from the changes in the [migration record](../MIGRATION.md). The
 > implementation can differ, and the code wins. For current behavior see the [machine lifecycle enhancement](../../../enhancements/machine-lifecycle/README.md); rented-capacity adoption is not implemented.
 
 This example applies the [Fleet subsystem model](../README.md) to the rented
@@ -154,7 +155,8 @@ spec:
     publisherRef: {apiGroup: resourcemanager.miloapis.com, kind: Project, name: example-provider}
     machineOfferingRef: {name: datum-provider-a-compute-2u}
 ---
-# PROPOSED KIND: there is no MachineImage CRD in this repository.
+# PROPOSED SHAPE: the MachineImage CRD in this repository is in
+# metal.datumapis.com and has another shape; see the OS images enhancement.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: MachineImage
 metadata:

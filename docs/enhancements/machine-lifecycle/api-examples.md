@@ -419,7 +419,9 @@ status:
 ## Installation
 
 An Installation shares its Machine's project and namespace. The whole spec is
-immutable. The first Installation for a Machine names predecessor `None`.
+immutable. The first Installation for a Machine names predecessor `None`. It
+sets no `bootstrapConfigRef`: the manager refuses an Installation that sets one
+with `UnsupportedInstallation`.
 
 ```yaml
 apiVersion: metal.datumapis.com/v1alpha1
@@ -434,8 +436,6 @@ spec:
     type: None
   imageRef:
     name: qualified-linux
-  bootstrapConfigRef:
-    name: example-bootstrap
 # The projector reports the installation's result, not guest health.
 status:
   phase: Ready

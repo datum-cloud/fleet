@@ -7,7 +7,8 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Machine allocation and hardware providers
 
-> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> **Provenance.** This page is a pinned design proposal, kept as imported
+> apart from the changes in the [migration record](MIGRATION.md). The
 > implementation can differ, and the code wins. For current behavior see the [machine lifecycle enhancement](../../enhancements/machine-lifecycle/README.md).
 
 Part of the [Fleet infrastructure management service](README.md). This subsystem
