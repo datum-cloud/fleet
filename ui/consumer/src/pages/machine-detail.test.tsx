@@ -13,11 +13,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
-  return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn(), useCatalog: vi.fn(), useSetMachinePower: vi.fn() };
+  return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn(), useCatalog: vi.fn(), useSetMachinePower: vi.fn(), useRestartMachine: vi.fn() };
 });
 
 const powerMock = vi.fn<(input: { name: string; state: 'On' | 'Off' }) => Promise<void>>();
 const useSetPowerMock = vi.mocked(api.useSetMachinePower);
+const restartMock = vi.fn<(name: string) => Promise<void>>();
+const useRestartMock = vi.mocked(api.useRestartMachine);
 const useCatalogMock = vi.mocked(api.useCatalog);
 const CATALOG = toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES);
 
@@ -56,6 +58,8 @@ beforeEach(() => {
   useReleaseMock.mockReturnValue({ mutateAsync: releaseMock } as never);
   powerMock.mockReset();
   useSetPowerMock.mockReturnValue({ mutateAsync: powerMock } as never);
+  restartMock.mockReset();
+  useRestartMock.mockReturnValue({ mutateAsync: restartMock } as never);
   useCatalogMock.mockReturnValue({ data: CATALOG } as never);
 });
 
@@ -164,6 +168,26 @@ describe('MachineDetail power', () => {
       mockResult({ data: toMachineDetail(raw) });
       const { unmount } = renderPage(name);
       expect(screen.queryByTestId('fleet-plugin-power-button')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('restarts a machine that is on, once, after its name is typed', async () => {
+    restartMock.mockResolvedValue();
+    mockResult({ data: toMachineDetail(withPower('On', 'On')) });
+    renderPage();
+    await typeAndConfirm('Restart', 'example');
+    expect(useRestartMock).toHaveBeenCalledWith('p1');
+    expect(restartMock).toHaveBeenCalledTimes(1);
+    expect(restartMock).toHaveBeenLastCalledWith('example');
+    expect(toast.success).toHaveBeenCalledWith('Requested a restart of example');
+  });
+
+  it('offers no restart for a machine that is off or whose power is unknown', () => {
+    for (const observed of ['Off', 'Unknown'] as const) {
+      mockResult({ data: toMachineDetail(withPower(undefined, observed)) });
+      const { unmount } = renderPage();
+      expect(screen.queryByTestId('fleet-plugin-restart-button')).toBeNull();
       unmount();
     }
   });

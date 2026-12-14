@@ -18,10 +18,13 @@ const fixtures = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 const OPERATIONS = `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/devicepoweroperations`;
 const CUSTODIES = `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/devicecustodies`;
 
-/** Every action, in the order the menu lists them (ops.PowerActions). */
+/**
+ * The staff menu's actions, in its order (ops.PowerActions). GracefulRestart
+ * is only a customer restart's, so the menu never offers it.
+ */
 export const POWER_ACTIONS: PowerAction[] = ['On', 'ForceOff', 'ForceRestart', 'PowerCycle'];
 
-export const ACTION_WORDS: Record<PowerAction, string> = { On: 'Power on', ForceOff: 'Force off', ForceRestart: 'Force restart', PowerCycle: 'Power cycle' };
+export const ACTION_WORDS: Record<PowerAction, string> = { On: 'Power on', ForceOff: 'Force off', ForceRestart: 'Force restart', PowerCycle: 'Power cycle', GracefulRestart: 'Graceful restart' };
 
 /** Actions that stop or reset a running server, and so need a confirmation naming it. */
 export const destructive = (action: PowerAction) => action !== 'On';

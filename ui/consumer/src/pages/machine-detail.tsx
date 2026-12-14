@@ -1,7 +1,7 @@
 import { Fact, Facts } from '../components/fact';
 import { Dot, MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
-import { PowerButtons, PowerDialog, PowerRequestNote } from '../components/power-dialog';
+import { PowerButtons, PowerDialog, PowerRequestNote, RestartButton, RestartDialog } from '../components/power-dialog';
 import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { ApiError, useCatalog, useMachine } from '../lib/api';
@@ -297,6 +297,7 @@ export default function MachineDetail() {
   const [releasing, setReleasing] = useState(false);
   // The state the open power dialog asks for, fixed when it opens.
   const [powering, setPowering] = useState<PowerState>();
+  const [restarting, setRestarting] = useState(false);
   const notFound = error instanceof ApiError && error.status === 404;
 
   return (
@@ -329,6 +330,9 @@ export default function MachineDetail() {
           <div className="flex items-center gap-2">
             {canPower(machine, offerings) && (
               <PowerButtons machine={machine} onPower={setPowering} />
+            )}
+            {canPower(machine, offerings) && machine.powerObserved === 'On' && (
+              <RestartButton onClick={() => setRestarting(true)} />
             )}
             <Button
               type="danger"
@@ -371,6 +375,7 @@ export default function MachineDetail() {
       )}
 
       <ReleaseDialog name={releasing ? machine?.name : undefined} onOpenChange={setReleasing} />
+      <RestartDialog name={restarting ? machine?.name : undefined} onOpenChange={setRestarting} />
       <PowerDialog
         name={powering ? machine?.name : undefined}
         state={powering ?? 'On'}

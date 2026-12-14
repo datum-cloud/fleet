@@ -265,8 +265,10 @@ export interface Machine {
     locationRef: LocalReference;
     initialInstallationRef?: LocalReference;
     networkInterfaces?: NetworkInterfaceRequest[];
-    /** Defaults to Off. */
+    /** Unset leaves the server's power unmanaged. */
     powerState?: PowerState;
+    /** Each new value asks for one restart of the server. */
+    restartRequest?: string;
   };
   status?: {
     /** Free-form; the controllers write Pending and Ready so far. */
@@ -549,7 +551,7 @@ export interface DeviceCustody {
 }
 
 /** One command; each value is the Redfish ComputerSystem.Reset type of the same name. */
-export type PowerAction = 'On' | 'ForceOff' | 'ForceRestart' | 'PowerCycle';
+export type PowerAction = 'On' | 'ForceOff' | 'ForceRestart' | 'PowerCycle' | 'GracefulRestart';
 export type ObservedPowerState = 'On' | 'Off' | 'PoweringOn' | 'PoweringOff' | 'Paused';
 
 /** Power result evidence. It never carries a credential or BMC response content. */
