@@ -250,6 +250,17 @@ func TestVolumeGroupReachingAnotherDiskIsRefused(t *testing.T) {
 	}
 }
 
+func TestHiddenNVMePathsAreNotProbed(t *testing.T) {
+	f := newFixture(t)
+	f.sys["sys/block/nvme0c0n1/size"] = &fstest.MapFile{Data: []byte(strconv.Itoa(diskBytes/512) + "\n")}
+	f.sys["sys/block/nvme1c1n1/size"] = &fstest.MapFile{Data: []byte(strconv.Itoa(diskBytes/512) + "\n")}
+	p3 := f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA)))
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	f.assertWrittenWith([]httpsboot.OverwrittenMember{{Device: p3, Type: "LVM2_member", UUID: dashedPV(pvA), Volume: "vg0"}})
+}
+
 func TestStaleArrayWhollyOnTheTargetIsOverwritten(t *testing.T) {
 	f := newFixture(t)
 	p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))

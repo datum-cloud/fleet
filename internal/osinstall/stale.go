@@ -394,7 +394,10 @@ func dashedPV(id string) string {
 	return id[0:6] + "-" + id[6:10] + "-" + id[10:14] + "-" + id[14:18] + "-" + id[18:22] + "-" + id[22:26] + "-" + id[26:32]
 }
 
-var otherPartition = regexp.MustCompile(`^p?[0-9]+$`)
+var (
+	otherPartition = regexp.MustCompile(`^p?[0-9]+$`)
+	hiddenNVMePath = regexp.MustCompile(`^nvme[0-9]+c[0-9]+n[0-9]+$`)
+)
 
 func otherDevices(sys fs.FS, target disk) ([]string, error) {
 	entries, err := fs.ReadDir(sys, "sys/block")
@@ -404,7 +407,7 @@ func otherDevices(sys fs.FS, target disk) ([]string, error) {
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == target.Name {
+		if name == target.Name || hiddenNVMePath.MatchString(name) {
 			continue
 		}
 		if size, err := readInt(sys, path.Join("sys/block", name, "size")); err != nil || size == 0 {
