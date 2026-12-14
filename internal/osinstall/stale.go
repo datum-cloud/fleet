@@ -455,11 +455,11 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice) ([]staleMembe
 		}
 		found, err := traceDevice(sys, device.Name)
 		if err != nil {
-			return nil, untraceable(device.Name, device.Members[0], fmt.Errorf("its metadata cannot be read: %w", err))
+			return nil, untraceable(target, device.Name, device.Members[0], device.Values["UUID"], fmt.Errorf("its metadata cannot be read: %w", err))
 		}
 		for _, kind := range device.Members {
 			if (strings.EqualFold(kind, typeLVM) && found.lvm == nil) || (strings.EqualFold(kind, typeMD) && found.md == nil) {
-				return nil, untraceable(device.Name, kind, errors.New("its metadata cannot be found"))
+				return nil, untraceable(target, device.Name, kind, device.Values["UUID"], errors.New("its metadata cannot be found"))
 			}
 		}
 		plan.mine = append(plan.mine, found)
@@ -495,13 +495,14 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice) ([]staleMembe
 	}
 	status := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Overwritten: overwritten(plan.members)}
 	if err := status.Validate(); err != nil {
-		return nil, untraceable(plan.members[0].Device, plan.members[0].Type, fmt.Errorf("its record cannot be posted: %w", err))
+		return nil, untraceable(target, plan.members[0].Device, plan.members[0].Type, plan.members[0].UUID, fmt.Errorf("its record cannot be posted: %w", err))
 	}
 	return plan.members, nil
 }
 
-func untraceable(name, kind string, err error) error {
-	return refuse(CodeDiskMember, fmt.Errorf("%s is a %s and %w, so the installer cannot tell whether every member of its volume is on the target; erasing it could damage the volume or array it belongs to", name, kind, err))
+func untraceable(target disk, name, kind, uuid string, err error) error {
+	return &Refusal{Code: CodeDiskMember, Conflict: validConflict(httpsboot.DiskConflict{Target: name, Device: name, Serial: target.Serial, UUID: uuid, Type: kind}),
+		Err: fmt.Errorf("%s (disk serial %s) is a %s%s and %w, so the installer cannot tell whether every member of its volume is on the target; erasing it could damage the volume or array it belongs to", name, target.Serial, kind, withUUID(uuid), err)}
 }
 
 func (p *stalePlan) serial(name string) string {
@@ -582,7 +583,7 @@ func (p *stalePlan) traceLVM() error {
 			return p.incomplete(found.name, typeLVM, uuid, "no volume group the installer can read", "its volume group's metadata is")
 		}
 		if len(groups) > 1 {
-			return untraceable(found.name, typeLVM, fmt.Errorf("%d volume groups claim it", len(groups)))
+			return untraceable(p.target, found.name, typeLVM, uuid, fmt.Errorf("%d volume groups claim it", len(groups)))
 		}
 		volume := ""
 		for _, vg := range groups {

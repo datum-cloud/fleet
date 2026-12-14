@@ -8,6 +8,11 @@ GET /boot/v1/w/{capability}/config.json
 POST /boot/v1/w/{capability}/status application/json {"state":"started"}
 POST /boot/v1/w/{capability}/status application/json {"code":"string","state":"failed"}
 
+# an install refused for a disk that conflicts with the target
+GET /boot/v1/w/{capability}/config.json
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+POST /boot/v1/w/{capability}/status application/json {"code":"string","conflict":{"device":"string","target":"string","type":"string","uuid":"string"},"state":"failed"}
+
 # an install that overwrites stale members on the target
 GET /boot/v1/w/{capability}/config.json
 POST /boot/v1/w/{capability}/status application/json {"state":"started"}

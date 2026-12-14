@@ -223,7 +223,7 @@ type DiskConflict struct {
 	Target string `json:"target"`
 	Device string `json:"device"`
 	Serial string `json:"serial,omitempty"`
-	UUID   string `json:"uuid"`
+	UUID   string `json:"uuid,omitempty"`
 	Type   string `json:"type,omitempty"`
 }
 

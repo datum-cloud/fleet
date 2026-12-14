@@ -115,15 +115,23 @@ func checkMembers(devices []probedDevice, target disk, stale []staleMember) erro
 				continue
 			}
 			if isMemberType(kind) {
-				return memberRefusal(device.Name, kind)
+				return memberRefusal(target, device.Name, kind, device.Values["UUID"])
 			}
 		}
 	}
 	return nil
 }
 
-func memberRefusal(name, kind string) error {
-	return refuse(CodeDiskMember, fmt.Errorf("%s is a %s; erasing it would damage the volume, array or pool it belongs to", name, kind))
+func memberRefusal(target disk, name, kind, uuid string) error {
+	return &Refusal{Code: CodeDiskMember, Conflict: validConflict(httpsboot.DiskConflict{Target: name, Device: name, Serial: target.Serial, UUID: uuid, Type: kind}),
+		Err: fmt.Errorf("%s (disk serial %s) is a %s%s; erasing it would damage the volume, array or pool it belongs to", name, target.Serial, kind, withUUID(uuid))}
+}
+
+func withUUID(uuid string) string {
+	if uuid == "" {
+		return ""
+	}
+	return " with UUID " + uuid
 }
 
 func validConflict(full httpsboot.DiskConflict) httpsboot.DiskConflict {
@@ -178,7 +186,7 @@ func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) ([
 	}
 	var probed []probedDevice
 	for _, name := range devices {
-		device, err := probeDevice(ctx, sys, run, name)
+		device, err := probeDevice(ctx, sys, run, target, name)
 		if err != nil {
 			return nil, err
 		}
@@ -187,24 +195,36 @@ func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) ([
 	return probed, nil
 }
 
-func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (probedDevice, error) {
-	values, members, err := probeValues(ctx, sys, run, name)
+func probeDevice(ctx context.Context, sys fs.FS, run Runner, target disk, name string) (probedDevice, error) {
+	values, members, err := probeValues(ctx, sys, run, target, name)
 	return probedDevice{Name: name, Values: values, Members: members}, err
 }
 
-func addMember(members []string, name, kind string) ([]string, error) {
+func addMember(members []string, target disk, name, kind, uuid string) ([]string, error) {
 	switch {
 	case !isMemberType(kind):
 		return members, nil
 	case !traceable(kind):
-		return nil, memberRefusal(name, kind)
+		return nil, memberRefusal(target, name, kind, uuid)
 	case slices.ContainsFunc(members, func(m string) bool { return strings.EqualFold(m, kind) }):
 		return members, nil
 	}
 	return append(members, kind), nil
 }
 
-func probeValues(ctx context.Context, sys fs.FS, run Runner, name string) (map[string]string, []string, error) {
+func probedUUID(ctx context.Context, run Runner, dev string) string {
+	out, err := run.Run(ctx, "blkid", "-p", "-o", "export", dev)
+	if err != nil {
+		return ""
+	}
+	records, err := parseExport(out)
+	if err != nil || len(records) != 1 {
+		return ""
+	}
+	return records[0].Values["UUID"]
+}
+
+func probeValues(ctx context.Context, sys fs.FS, run Runner, target disk, name string) (map[string]string, []string, error) {
 	dev := "/dev/" + name
 	if _, err := fs.Stat(sys, "dev/"+name); err != nil {
 		return nil, nil, refuse(CodeSignatureUnreadable, fmt.Errorf("%s: %w", dev, err))
@@ -215,7 +235,10 @@ func probeValues(ctx context.Context, sys fs.FS, run Runner, name string) (map[s
 	}
 	var members []string
 	for _, kind := range strings.Fields(string(out)) {
-		if members, err = addMember(members, name, kind); err != nil {
+		if isMemberType(kind) && !traceable(kind) {
+			return nil, nil, memberRefusal(target, name, kind, probedUUID(ctx, run, dev))
+		}
+		if members, err = addMember(members, target, name, kind, ""); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -231,7 +254,7 @@ func probeValues(ctx context.Context, sys fs.FS, run Runner, name string) (map[s
 			return nil, nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s exited 0 with %d records", dev, len(records)))
 		}
 		for _, key := range []string{"TYPE", "SEC_TYPE"} {
-			if members, err = addMember(members, name, records[0].Values[key]); err != nil {
+			if members, err = addMember(members, target, name, records[0].Values[key], records[0].Values["UUID"]); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -315,12 +338,14 @@ func checkCollisions(ctx context.Context, run Runner, target disk, layout imageL
 		}
 		for _, key := range []string{"UUID", "UUID_SUB"} {
 			if what, hit := filesystems[strings.ToLower(device.Values[key])]; hit {
-				return refuse(CodeFSUUIDCollision, fmt.Errorf("%s already carries the image's %s UUID %s", device.Name, what, device.Values[key]))
+				return &Refusal{Code: CodeFSUUIDCollision, Conflict: validConflict(httpsboot.DiskConflict{Target: target.Name, Device: device.Name, UUID: device.Values[key], Type: device.Values["TYPE"]}),
+					Err: fmt.Errorf("%s already carries the image's %s UUID %s", device.Name, what, device.Values[key])}
 			}
 		}
 		for _, key := range []string{"PARTUUID", "PTUUID"} {
 			if what, hit := partitions[strings.ToLower(device.Values[key])]; hit {
-				return refuse(CodePartUUIDCollision, fmt.Errorf("%s already carries the image's %s %s", device.Name, what, device.Values[key]))
+				return &Refusal{Code: CodePartUUIDCollision, Conflict: validConflict(httpsboot.DiskConflict{Target: target.Name, Device: device.Name, UUID: device.Values[key], Type: device.Values["TYPE"]}),
+					Err: fmt.Errorf("%s already carries the image's %s %s", device.Name, what, device.Values[key])}
 			}
 		}
 	}
