@@ -532,7 +532,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return stored, err
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
+	prepared := ""
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
+		message = joinNotes(message, prepared)
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, custody.BoundMessage(message), evidence
 		return r.Results.Put(assignment.Device, result)
 	}
@@ -669,7 +671,10 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if recoverer == nil && past {
 		return fail(ReasonDeadline, errDeadline.Error(), nil)
 	}
-	refusal := r.prepare(ctx, work)
+	refusal := r.prepare(ctx, work, recoverer == nil && !work.sent && !lost)
+	if noted, ok := work.Connection.(interface{ Note() string }); ok {
+		prepared = noted.Note()
+	}
 	if refusal != nil && parent.Err() != nil {
 		return custody.SiteResult{}, context.Cause(parent)
 	}
@@ -712,6 +717,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return custody.SiteResult{}, context.Cause(parent)
 	}
 	if err != nil {
+		if diagnosed, ok := work.Connection.(interface{ Diagnose(context.Context) string }); ok {
+			prepared = joinNotes(prepared, diagnosed.Diagnose(parent))
+		}
 		// A failure keeps the evidence the kind returned with it, such as
 		// the commands a session sent before a refusal ended it.
 		var evidence []byte
@@ -829,7 +837,7 @@ func (r *Runner) watch(ctx context.Context, assignment Assignment, stop context.
 
 // prepare runs every check the framework owns before a kind runs. Each
 // refuses with a named reason and sends nothing.
-func (r *Runner) prepare(ctx context.Context, work *Work) *custody.Refusal {
+func (r *Runner) prepare(ctx context.Context, work *Work, first bool) *custody.Refusal {
 	assignment := work.Assignment
 	kind, ok := r.Kinds[assignment.Operation.Kind]
 	if !ok {
@@ -848,12 +856,31 @@ func (r *Runner) prepare(ctx context.Context, work *Work) *custody.Refusal {
 		return refusal
 	}
 	work.payload = payload
-	connection, refusal := r.Access.Prepare(ctx, assignment)
+	var connection any
+	if access, ok := r.Access.(FirstRunAccess); ok && first {
+		connection, refusal = access.PrepareFirstRun(ctx, assignment)
+	} else {
+		connection, refusal = r.Access.Prepare(ctx, assignment)
+	}
 	if refusal != nil {
 		return refusal
 	}
 	work.Connection = connection
 	return kind.Check(ctx, work)
+}
+
+func joinNotes(notes ...string) string {
+	joined := ""
+	for _, note := range notes {
+		switch {
+		case note == "":
+		case joined == "":
+			joined = note
+		default:
+			joined += "; " + note
+		}
+	}
+	return joined
 }
 
 func deviceName(device string) string {
