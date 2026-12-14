@@ -1,75 +1,74 @@
-# Disabled hardware telemetry template
+# Hardware telemetry exporter template
 
-This is an operator-only template, not a deployed or qualified service.
-The [proposal](../../docs/enhancements/hardware-telemetry/README.md),
-[known exporter gaps](../../docs/enhancements/hardware-telemetry/exporter-gaps.md),
-and [collector contract](../../third_party/idrac_exporter/README.md) describe its
-limits. No deployable root includes this directory. `disabled` renders a
-zero-replica Deployment, ClusterIP Service, and two NetworkPolicies; it creates
-no Secret, namespace, account, target mapping, scrape resource, or tenant labels.
-The intentionally unusable image is a rollout interlock, not a published image.
+`disabled` is a template for the site's [hardware exporter](../../docs/enhancements/hardware-telemetry/exporter.md),
+the local Fleet overlay on the upstream `idrac_exporter`. No deployable root
+includes it. It renders a zero-replica Deployment, a ClusterIP Service, and two
+NetworkPolicies. It creates no Secret, namespace, enrollment, or scrape
+resource.
 
 ```sh
 kubectl kustomize config/hardware-telemetry/disabled
 go test ./config/hardware-telemetry
 ```
 
-## Integration prerequisites
+## What the template contains
 
-The existing operator scraper can collect explicitly configured targets and
-remote-write to the shared operator metrics route. Preserve existing consumers,
-selectors, credentials and destinations. The separate resource-metrics route
-requires an explicit family allowlist and verified tenant authorization; an
-operator-authenticated endpoint does not establish a customer query path.
+- One container with the raw HTTP listener and `/healthz` on port 9348. The
+  Service exposes only that port.
+- The configuration Secret `fleet-hardware-telemetry-config`, mounted read-only
+  at `/run/telemetry` with only its `config.json` key.
+- Two NetworkPolicies: ingress to port 9348 from an operator scraper and egress
+  to the BMC gateway and DNS, and ingress to the gateway from the exporter. The
+  selectors, namespace and gateway ports are specific to one environment. Replace
+  them in the deploying repository.
+- An intentionally invalid image. The publish workflow builds
+  `ghcr.io/datum-cloud/fleet-hardware-telemetry` for `linux/amd64` and
+  `linux/arm64` from `build/hardware-telemetry.Dockerfile` on `main` and release
+  tags. The deploying repository sets the image by digest.
 
-Resolve actual cluster, Secret, gateway, inventory and GitOps identifiers from
-restricted operational records at deployment time. The checked-in manifests are
-inert templates, not an inventory of the live environment. Verify their selectors,
-forward ports, DNS rules and ownership before enabling them. Do not silently adopt
-an independently managed gateway or assume a local checkout matches live state.
-No dedicated read-only account or authoritative tenant binding is established by
-these templates. See [consumer integration](../../docs/enhancements/hardware-telemetry/consumer-integration.md)
-for the remaining runtime and authorization gates.
+The [collector contract](../../third_party/idrac_exporter/README.md) defines the
+configuration, listeners and admission store.
 
-## Required before enabling
+## What an operator must add
 
-1. Establish a dedicated, qualified read-only BMC credential for each approved
-   Device through the account-operation authority contract. Do not copy discovery
-   Administrator credentials or create accounts to make this overlay work.
-   Metadata absence is not proof that no such account exists outside this namespace.
-2. Resolve Device UID, site, system/chassis paths, BMC endpoint and public-key pin
-   from authenticated inventory. The gateway forward mapping needs independent
-   validation; a TCP port or opaque target ID is not physical ownership proof.
-   Provision `fleet-hardware-telemetry-config` outside Git with `config.json`
-   matching the collector contract. Set `read_only_qualified` only after actual
-   qualification. The Secret is mounted read-only with mode 0440 and group 65532;
-   no Kubernetes API token or Secret-reader RBAC is granted to the collector.
-3. Build and test `build/hardware-telemetry.Dockerfile`, publish the actual image,
-   then pin the reviewed `repository@sha256:<digest>` in an environment overlay.
-   Preserve its source commit, upstream pin, patch/test evidence and provenance.
-   No digest is supplied here because no image has been published or verified.
-4. Add a separately owned Flux reconciliation for this overlay. Do not
-   silently adopt the manually managed gateway or put a collector sidecar into
-   it. Review NetworkPolicy enforcement, DNS destination labels (including any
-   NodeLocal DNS), Service translation, and forward reachability in the actual
-   CNI before enabling. Preserve existing discovery and site-worker access.
-5. Copy `operator-scrape.yaml.example` into that reviewed environment overlay,
-   substitute authenticated physical labels and exactly configured opaque IDs,
-   and add one endpoint per target. Keep tenant/project labels absent. The
-   sample is intentionally excluded from the kustomization. Set replicas to
-   exactly one only after these gates. `/healthz` reports process health, not
-   successful BMC collection, full coverage, or allocation readiness.
-6. Verify admitted target configuration, successful current samples, missing-value
-   behavior, collection diagnostics and operator-store ingestion before declaring
-   operator telemetry available. The family allowlist excludes power, PSU,
-   inventory, firmware and other unqualified upstream families. This is not a
-   tenant label sanitizer; raw hardware series must remain operator-only.
+The template runs only the raw listener. To run the current exporter, with the
+Fleet manager's [telemetry configuration](../../internal/hardwaretelemetrycontroller/README.md)
+and the Collector, the deploying repository must add:
 
-Configuration is loaded once. Rotate/remove targets by replacing the externally
-managed Secret and rolling the single collector with Recreate so no old replica
-keeps the removed credential. Coordinate immutable target snapshots and scrape
-labels; never relabel an old target ID to a different Device. Authentication
-failure blocks the target until restart; do not automate repeated restarts to
-bypass lockout protection. Disabling means removing only this scrape and setting
-this Deployment to zero, not disabling the shared agent, gateway, or other users.
-Retained operator history is not removed by stopping collection.
+1. **Admission store.** A volume on durable storage with one writer, mounted for
+   the exporter, with the store directory initialized offline. See the
+   [admission store](../../third_party/idrac_exporter/README.md#admission-store).
+   Never delete the store to clear a block.
+2. **Listeners.** Container and Service ports 9349 (qualified HTTPS, for the
+   Collector) and 9350 (executor HTTPS, for the Fleet manager), with matching
+   ingress rules for only those callers. Set `qualified_listener` and
+   `executor_listener` in the baseline `config.json`.
+3. **TLS Secrets.** A server certificate and client CA for each HTTPS listener,
+   mounted read-only. The Collector and the manager use different client
+   identities.
+4. **Targets.** At least one target in the baseline with its `physical_uuid`,
+   and the manager's generated exporter output delivered in place of the
+   baseline `config.json`, with its assignment files, so the mounted Secret must
+   not be limited to one key.
+5. **Volume ownership.** Keep the admission store's `0700` directory and `0600`
+   file modes. Consider `fsGroupChangePolicy: OnRootMismatch` so the kubelet
+   does not widen them on start.
+
+Credentials and pins reach the manager through protected Secrets, never through
+Git. Then set replicas to one. `/healthz` reports process health, not BMC
+collection or readiness.
+
+## Scrapes
+
+`operator-scrape.yaml.example` shows raw operator diagnostics. It is not part of
+the kustomization. Keep Project and tenant labels absent from it; Project
+attribution happens only in the Collector.
+
+## Changes and removal
+
+Configuration is read once. Apply new output by replacing the Secret and
+restarting the single exporter; `Recreate` keeps two replicas from holding
+credentials at once. A refused credential blocks that server in the admission
+store until an operator acts, and a restart does not clear it. To disable
+collection, set replicas to zero and remove the scrapes, and keep the store.
+Stored history is not removed.

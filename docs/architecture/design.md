@@ -89,11 +89,15 @@ credentials. Partitions or uncertain results never imply readiness or settlement
 Hardware telemetry follows a separate
 [ownership boundary](../enhancements/hardware-telemetry/README.md#telemetry-ownership-boundary):
 Fleet supplies trusted static target, owner-label, and sensor assignments to the
-[qualified exporter](../enhancements/hardware-telemetry/trusted-assignment.md).
+[qualified exporter](../enhancements/hardware-telemetry/exporter.md#trusted-assignments).
 The exporter validates physical readings and sample freshness, without inventory
 polling or assignment expiry. The control plane owns stale ownership and target
-removal; its registration/removal controller is subsequent, unimplemented work.
-The standalone publisher library retains its separate inventory-read contract;
+removal; the manager's optional telemetry reconciler renders the exporter
+configuration from registered Devices. It polls on a timer rather than
+watching, which is a recorded gap. A separate, optional
+[device hardware publisher](../enhancements/hardware-telemetry/publisher.md)
+re-exposes stored qualified readings to the owning Project. It and the
+Collector both write the same two families, and the project has not chosen one.
 
 resource-metrics generates control-plane metadata from
 [Fleet-owned policies](../enhancements/hardware-telemetry/resource-metadata.md);
