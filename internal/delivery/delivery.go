@@ -170,17 +170,11 @@ func Assignment(state *ops.DeviceCustody, operation ops.Operation) (site.Assignm
 	if admission := operation.OperationStatus().Admission; active == nil || operation.GetName() != active.Name || admission == nil || admission.Fence != active.Fence {
 		return site.Assignment{}, errors.New("delivery: the operation is not custody's active operation")
 	}
-	var object struct {
-		Spec json.RawMessage `json:"spec"`
-	}
-	data, err := json.Marshal(operation)
+	inputs, err := Inputs(operation)
 	if err != nil {
 		return site.Assignment{}, err
 	}
-	if err := json.Unmarshal(data, &object); err != nil {
-		return site.Assignment{}, err
-	}
-	return site.Assignment{
+	assignment := site.Assignment{
 		Device:      state.Namespace + "/" + state.Name,
 		Operation:   active.OperationReference,
 		Fence:       active.Fence,
@@ -188,8 +182,34 @@ func Assignment(state *ops.DeviceCustody, operation ops.Operation) (site.Assignm
 		Deadline:    active.Deadline.Time,
 		Snapshot:    active.Snapshot,
 		InputDigest: active.InputDigest,
-		Inputs:      object.Spec,
-	}, nil
+		Inputs:      inputs,
+	}
+	// A stopping operation is delivered at the stop's fence, marked as a
+	// stop, with everything else as the run was delivered.
+	if active.Stop != nil {
+		assignment.Fence = active.Stop.Fence
+		assignment.Stop = &site.StopAssignment{RunFence: active.Fence}
+	}
+	return assignment, nil
+}
+
+// Inputs is the operation's spec exactly as admitted, as the site receives
+// it: a stoppable operation's spec without its stop request.
+func Inputs(operation ops.Operation) (json.RawMessage, error) {
+	if stoppable, ok := operation.(ops.Stoppable); ok {
+		return json.Marshal(stoppable.InputSpec())
+	}
+	var object struct {
+		Spec json.RawMessage `json:"spec"`
+	}
+	data, err := json.Marshal(operation)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &object); err != nil {
+		return nil, err
+	}
+	return object.Spec, nil
 }
 
 // Courier delivers each Device's active operation to its site and reports

@@ -39,7 +39,7 @@ func sessionName(operation ops.Operation) string {
 }
 
 // DeviceManagementSessionKind is the registry entry for
-// DeviceManagementSession.
+// DeviceManagementSession. It is the one stoppable kind.
 func DeviceManagementSessionKind() Kind {
 	return Kind{
 		GVK:     gv.WithKind("DeviceManagementSession"),
@@ -62,6 +62,7 @@ func DeviceManagementSessionKind() Kind {
 			}
 			return 0
 		},
+		Stoppable:        true,
 		AdmitWithin:      SessionAdmitWithin,
 		Check:            checkSession,
 		Reasons:          []Reason{{Name: ReasonSessionInputs, RaisedBy: RaisedByBoth}},

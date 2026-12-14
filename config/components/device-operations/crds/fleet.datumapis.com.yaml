@@ -160,6 +160,25 @@ spec:
                         maxLength: 512
                     required:
                     - username
+                  stop:
+                    type: object
+                    properties:
+                      fence:
+                        type: integer
+                        format: int64
+                        minimum: 2
+                      reason:
+                        type: string
+                        enum:
+                        - Requested
+                        - HolderChanged
+                      at:
+                        type: string
+                        format: date-time
+                    required:
+                    - fence
+                    - reason
+                    - at
                 required:
                 - kind
                 - name
@@ -170,6 +189,9 @@ spec:
                 - inputDigest
                 - snapshot
                 - creator
+                x-kubernetes-validations:
+                - rule: '!has(self.stop) || self.stop.fence > self.fence'
+                  message: a stop raises the fence above the one the operation was admitted at
               lastResult:
                 type: object
                 properties:
@@ -224,8 +246,10 @@ spec:
               message: the fence never decreases
             - rule: oldSelf.holder.type != 'Retired' || self.holder.type == 'Retired'
               message: Retired is terminal
-            - rule: '!has(self.activeOperation) || self.activeOperation.fence == self.fence'
-              message: the active operation carries the current fence
+            - rule: '!has(self.activeOperation) || (has(self.activeOperation.stop) ? self.activeOperation.stop.fence : self.activeOperation.fence) == self.fence'
+              message: the active operation carries the current fence, which is its stop's once it is stopping
+            - rule: '!has(oldSelf.activeOperation) || !has(oldSelf.activeOperation.stop) || !has(self.activeOperation) || self.activeOperation.kind != oldSelf.activeOperation.kind || self.activeOperation.name != oldSelf.activeOperation.name || self.activeOperation.fence != oldSelf.activeOperation.fence || (has(self.activeOperation.stop) && self.activeOperation.stop == oldSelf.activeOperation.stop)'
+              message: a stop is never changed or withdrawn while its operation is active
         required:
         - spec
         x-kubernetes-validations:

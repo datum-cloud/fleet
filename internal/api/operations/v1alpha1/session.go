@@ -10,7 +10,8 @@ import (
 // DeviceManagementSession gives a customer short-lived Redfish access to the
 // server behind one allocated Machine, as proposed in the secure BMC access
 // enhancement. The Fleet provider for Metal creates it with an
-// allocationRef. It holds custody for its whole lifetime.
+// allocationRef. It holds custody for its whole lifetime, and it is the one
+// kind the coordinator can stop while it runs.
 type DeviceManagementSession struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -56,6 +57,16 @@ type DeviceManagementSessionSpec struct {
 	// an input: the input digest and the inputs the site receives leave it
 	// out. A session that is still pending when it is set is cancelled.
 	StopRequested bool `json:"stopRequested,omitempty"`
+}
+
+// Stoppable is an operation whose requester can ask custody to stop it.
+type Stoppable interface {
+	Operation
+	// StopRequested reports whether the requester asked to stop it.
+	StopRequested() bool
+	// InputSpec is the spec without the stop request: what the input
+	// digest covers and what the site receives.
+	InputSpec() any
 }
 
 func (in *DeviceManagementSession) StopRequested() bool { return in.Spec.StopRequested }

@@ -69,6 +69,11 @@ type Kind struct {
 	// Supersedes means a newer pending operation of this kind for the same
 	// authority cancels an older pending one.
 	Supersedes bool
+	// Stoppable means the coordinator stops a running operation of this
+	// kind when its requester asks or when the holder no longer matches its
+	// authority. Its objects implement ops.Stoppable, and its digest covers
+	// only their InputSpec. See Coordinator.stopActive.
+	Stoppable bool
 	// AdmitWithin, when positive, is how long after its create an operation
 	// of this kind may wait for admission. One still pending then is
 	// cancelled with Expired.
@@ -197,6 +202,12 @@ const (
 	ReasonInvalidEvidence        = "InvalidEvidence"
 	ReasonUndeclared             = "UndeclaredReason"
 	ReasonSnapshotInvalid        = "SnapshotInvalid"
+	// ReasonStopped ends a stoppable operation that was stopped: cancelled
+	// while pending, or settled by the site after the stop.
+	ReasonStopped = "Stopped"
+	// ReasonStopping is the status reason of an operation the coordinator
+	// is stopping. It is never a result reason.
+	ReasonStopping = "Stopping"
 )
 
 // Reasons the site framework raises for any kind.
@@ -232,7 +243,7 @@ func Unproven(status ops.OperationStatus) bool {
 var sharedReasons = []string{ReasonUnsupportedKind, ReasonInputMismatch, ReasonCredentialMissing, ReasonPinNotApproved, ReasonPublicKeyMismatch,
 	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonWorkerRunning, ReasonStale, ReasonStepFailed, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,
 	ReasonSharedPublicKey, ReasonNameMismatch, ReasonExpired, ReasonSuperseded, ReasonWithdrawn, ReasonDeadlineExceeded,
-	ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid}
+	ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid, ReasonStopped}
 
 var reasonPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
 
@@ -293,6 +304,9 @@ func (r *Registry) Register(kind Kind) error {
 	}
 	if kind.ProvesSuccess != nil && !kind.EvidenceRequired {
 		return fmt.Errorf("%s: proof of success needs required evidence", name)
+	}
+	if _, ok := kind.New().(ops.Stoppable); kind.Stoppable && !ok {
+		return fmt.Errorf("%s: a stoppable kind's objects implement ops.Stoppable", name)
 	}
 	if _, ok := r.kinds[name]; ok {
 		return fmt.Errorf("%s is already registered", name)

@@ -34,6 +34,29 @@ type Assignment struct {
 	// Inputs is the operation's spec exactly as admitted. Its SHA-256 is
 	// InputDigest.
 	Inputs json.RawMessage `json:"inputs"`
+	// Stop marks a stop assignment: the coordinator stopped the operation,
+	// and Fence is the stop's fence. The site never runs the kind for it.
+	// It raises the fence, which stops the run, settles the run's journal
+	// and stores the result at Fence.
+	Stop *StopAssignment `json:"stop,omitempty"`
+}
+
+// StopAssignment is what a stop assignment adds.
+type StopAssignment struct {
+	// RunFence is the fence the stopped run was admitted at.
+	RunFence int64 `json:"runFence"`
+}
+
+// Run is the assignment of the run a stop assignment stops: the same
+// operation at the fence it was admitted at, exactly as it was delivered.
+// For any other assignment it is the assignment itself.
+func (a Assignment) Run() Assignment {
+	run := a
+	if a.Stop != nil {
+		run.Fence = a.Stop.RunFence
+	}
+	run.Stop = nil
+	return run
 }
 
 const maxInputs = 16 << 10
@@ -66,6 +89,8 @@ func (a Assignment) Validate() error {
 		return errors.New("site: an assignment carries bounded inputs")
 	case a.Snapshot.BMCEndpoint == "" || a.Snapshot.SystemUUID == "" || a.Snapshot.BMCPublicKeySHA256 == "":
 		return errors.New("site: an assignment carries the Device snapshot")
+	case a.Stop != nil && (a.Stop.RunFence < 1 || a.Stop.RunFence >= a.Fence):
+		return errors.New("site: a stop assignment's fence is above the fence of the run it stops")
 	}
 	return nil
 }
@@ -201,6 +226,40 @@ type Recoverer interface {
 	Recover(ctx context.Context, work *Work, refused *custody.Refusal) error
 }
 
+// Stopper is the site worker of a stoppable kind. For a stop assignment the
+// runner never calls Check or Run. Once the run has stopped, it observes each
+// step the run journaled and did not mark done, through ObserveStep, and
+// stores the result built from what Stopped returns.
+//
+// A kind that serves until its deadline, such as a management session's
+// gateway, returns its evidence with a nil error once DeadlinePassed(ctx)
+// reports the deadline, and its result is stored as a success.
+type Stopper interface {
+	// ObserveStep decides whether a step the stopped run journaled but did
+	// not mark done took effect, as Step.Observe does, from the server and
+	// the journaled payload. Work.Connection is prepared, and Work is the
+	// stop assignment's; Work.Run() is the run's.
+	ObserveStep(ctx context.Context, work *Work, step string, payload json.RawMessage) (bool, error)
+	// Stopped returns the run's typed evidence from its settled steps, in
+	// the order they were journaled. It must not reach the server.
+	Stopped(work *Work, steps []SettledStep) (any, error)
+}
+
+// SettledStep is one step a stopped run journaled.
+type SettledStep struct {
+	Name    string
+	Payload json.RawMessage
+	// At is when the step was journaled, or marked done.
+	At time.Time
+	// Proven is set for a step journaled done, and for one whose
+	// observation showed it took effect.
+	Proven bool
+}
+
+// DefaultSettleWithin bounds how long a stop assignment waits for the run
+// to stop and settles its journal, whatever the operation's deadline.
+const DefaultSettleWithin = time.Minute
+
 // Store is the site's store, for a kind's per-operation records.
 func (w *Work) Store() *Store { return w.store }
 
@@ -329,6 +388,9 @@ type Runner struct {
 	// with the error the result's message leaves out. It defaults to
 	// slog.Default().
 	Logger *slog.Logger
+	// SettleWithin bounds a stop assignment. It defaults to
+	// DefaultSettleWithin.
+	SettleWithin time.Duration
 	// waiting, when set, is called each time a worker waits for the run
 	// lock. Tests use it to know a copy is waiting.
 	waiting func()
@@ -358,7 +420,25 @@ func (r *Runner) poll() time.Duration {
 	return time.Second
 }
 
-// acquire raises the fence and waits for the run lock until the deadline. A
+func (r *Runner) settleWithin() time.Duration {
+	if r.SettleWithin > 0 {
+		return r.SettleWithin
+	}
+	return DefaultSettleWithin
+}
+
+// lockUntil is how long an assignment waits for the run lock: until its
+// deadline, and a stop assignment for at least SettleWithin, since the run
+// it stops may have reached the deadline already.
+func (r *Runner) lockUntil(assignment Assignment) time.Time {
+	until := assignment.Deadline
+	if settle := r.now().Add(r.settleWithin()); assignment.Stop != nil && settle.After(until) {
+		until = settle
+	}
+	return until
+}
+
+// acquire raises the fence and waits for the run lock until lockUntil. A
 // higher fence cancels the older worker, which releases the lock as it stops.
 func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, error) {
 	if err := r.Store.Raise(assignment.Device, assignment.Fence); err != nil {
@@ -377,7 +457,7 @@ func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, 
 	if err := r.scrub(assignment.Device, assignment.Fence); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithDeadline(ctx, assignment.Deadline)
+	ctx, cancel := context.WithDeadline(ctx, r.lockUntil(assignment))
 	defer cancel()
 	for {
 		if lock := r.Store.tryRunLock(assignment.Device, assignment.Key()); lock != nil {
@@ -469,6 +549,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
 		return stored, err
 	}
+	if assignment.Stop != nil {
+		return r.settle(ctx, assignment, finish, failWith)
+	}
 	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds}
 	// An earlier run of this same assignment, stopped from outside, may have
 	// journaled steps in this process.
@@ -505,6 +588,13 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	recoverer, _ := kind.(Recoverer)
 	if !lost && !past {
 		recoverer = nil
+	}
+	// A stoppable kind's evidence must cover everything its run sent, and
+	// what an earlier process sent is lost with its journal, so a stoppable
+	// kind is never run again. One that is not a Recoverer ends here, with
+	// nothing sent by this process.
+	if _, stoppable := kind.(Stopper); stoppable && lost && recoverer == nil {
+		return fail(ReasonStep, "an earlier site process began the operation and its journal is lost; the outcome is unknown", nil)
 	}
 	parent := ctx
 	// The worker stops at its deadline exactly, and as soon as a newer fence
@@ -566,6 +656,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		}
 		return custody.SiteResult{}, fmt.Errorf("site: the begun record could not be written; nothing was sent: %w", err)
 	}
+	// A stop of this run then knows its journal is this process's whole
+	// record of it.
+	r.Store.markBegun(assignment.Device, assignment.Key())
 	evidence, err := kind.Run(ctx, work)
 	// A worker stopped from outside, such as a Pod being shut down, stores
 	// no result.

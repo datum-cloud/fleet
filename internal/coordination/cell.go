@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -51,7 +52,7 @@ var ErrNotServing = errors.New("coordination: the site process is stopping or do
 // ErrResultPublished means the handoff already carries the assignment's
 // result, which the site's cache has not shown yet. The worker sends nothing
 // and the result stands.
-var ErrResultPublished = errors.New("coordination: the handoff already carries the assignment's result")
+var ErrResultPublished = fmt.Errorf("coordination: the handoff already carries the assignment's result (%w)", site.ErrBegun)
 
 // ErrBegunElsewhere means the handoff carries a begun record this process
 // did not write: another site process began the assignment. The worker stops
@@ -271,7 +272,8 @@ func (r *SiteReconciler) overwritten(object client.Object) bool {
 // they store no result.
 //
 // A worker that waits for a retry, for dispatch or for its payload is not
-// running, and is not started: the next site process starts it.
+// running, and is not started: the next site process starts it. A stop
+// assignment is the exception: it is started, and the drain waits for it.
 func (r *SiteReconciler) Drain(ctx context.Context) error {
 	r.init()
 	r.mu.Lock()
@@ -812,7 +814,9 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 	dispatching := r.Dispatch == nil || r.Dispatch()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped || r.draining || r.running[name] {
+	// A drain still starts a stop: it sends nothing, and it ends a worker
+	// that may otherwise serve until its deadline, past the drain's limit.
+	if r.stopped || (r.draining && assignment.Stop == nil) || r.running[name] {
 		return 0
 	}
 	if refused, ok := r.rejected[name]; ok && refused == uid {

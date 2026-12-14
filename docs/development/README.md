@@ -55,8 +55,8 @@ smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 The [power kind's control plane](device-custody.md#device-power-operations)
 is implemented on the same custody, and nothing creates power operations yet.
 [Management sessions](device-custody.md#device-management-sessions) are
-implemented and inert on the same custody: the kind, with no
-session worker yet.
+implemented and inert on the same custody: the kind and the stop rule for
+stoppable kinds, with no session worker yet.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -220,5 +221,49 @@ func TestOnlyTheAdmittedOperationIsDelivered(t *testing.T) {
 		if tt.delivered && assignment.Fence != 2 {
 			t.Fatalf("%s: fence = %d", tt.name, assignment.Fence)
 		}
+	}
+}
+
+// TestAStoppingOperationIsDeliveredAsAStop delivers a stopping operation at
+// the stop's fence, naming the run's fence, with the run's inputs exactly as
+// they were admitted: the stop request is not one of them.
+func TestAStoppingOperationIsDeliveredAsAStop(t *testing.T) {
+	session := &ops.DeviceManagementSession{ObjectMeta: metav1.ObjectMeta{Name: "alloc-example-session-1", Namespace: "default"}, Spec: ops.DeviceManagementSessionSpec{
+		Sequence: 1, Profile: ops.ProfilePower, ClientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", TTL: metav1.Duration{Duration: 30 * time.Minute},
+	}, Status: ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: 4}}}
+	digest, err := custody.DeviceManagementSessionKind().Digest(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceManagementSession", Name: session.Name}, Fence: 4, InputDigest: digest,
+		AdmittedAt: metav1.NewTime(time.Unix(1_700_000_000, 0)), Deadline: metav1.NewTime(time.Unix(1_700_001_800, 0)),
+		Snapshot: ops.DeviceSnapshot{BMCEndpoint: "https://192.0.2.10", SystemUUID: "00000000-0000-4000-8000-000000000001", BMCPublicKeySHA256: "sha256-example"}}
+	state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: "default"}, Spec: ops.DeviceCustodySpec{Fence: 4, ActiveOperation: active}}
+	run, err := Assignment(state, session)
+	if err != nil || run.Fence != 4 || run.Stop != nil {
+		t.Fatalf("run = %+v, %v", run, err)
+	}
+	session.Spec.StopRequested = true
+	active.Stop = &ops.OperationStop{Fence: 5, Reason: ops.StopRequested}
+	state.Spec.Fence = 5
+	stop, err := Assignment(state, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop.Fence != 5 || stop.Stop == nil || stop.Stop.RunFence != 4 || string(stop.Inputs) != string(run.Inputs) {
+		t.Fatalf("stop = %+v, run = %+v", stop, run)
+	}
+	if again := stop.Run(); again.Fence != run.Fence || again.Stop != nil || again.Key() != run.Key() {
+		t.Fatalf("the stop's run = %+v, want %+v", again, run)
+	}
+	var inputs ops.DeviceManagementSessionSpec
+	if err := json.Unmarshal(stop.Inputs, &inputs); err != nil || inputs.StopRequested {
+		t.Fatalf("inputs = %s, %v", stop.Inputs, err)
+	}
+	if got, err := custody.SpecDigest(inputs); err != nil || got != digest {
+		t.Fatalf("the delivered inputs digest to %s, admitted %s: %v", got, digest, err)
+	}
+	if err := stop.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

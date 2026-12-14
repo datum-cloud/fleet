@@ -2,6 +2,7 @@ package custody
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ func TestManagementSessions(t *testing.T) {
 		session := e.session(device, allocation, 1, ops.ProfileBoot, 15*time.Minute)
 		e.settle(device.Name)
 		active := e.custody(device.Name).Spec.ActiveOperation
-		if active == nil || active.Kind != sessionKind || !active.Deadline.Time.Equal(e.clock.Now().Add(15*time.Minute)) {
+		if active == nil || active.Kind != sessionKind || active.Stop != nil || !active.Deadline.Time.Equal(e.clock.Now().Add(15*time.Minute)) {
 			t.Fatalf("active = %+v", active)
 		}
 		stripped := session.Spec
@@ -119,19 +120,86 @@ func TestManagementSessions(t *testing.T) {
 		e.requirePhase(session, ops.PhaseAdmitted, "")
 	})
 
-	t.Run("a pending session expires after five minutes", func(t *testing.T) {
+	t.Run("a pending session is cancelled when its requester asks to stop, and expires after five minutes", func(t *testing.T) {
 		e := e.sub(t)
 		allocation := "alloc-session-pending"
 		device := e.claimed(next(), allocation)
 		e.discoverPower(device, fmt.Sprintf("%064x", n), e.clock.Now(), "On", allActions, nil)
 		e.providerPower(device, allocation, 1, ops.PowerOn, "")
 		e.settle(device.Name)
-		expired := e.session(device, allocation, 1, ops.ProfileObserve, time.Minute)
+		stopped := e.session(device, allocation, 1, ops.ProfileObserve, time.Minute)
+		expired := e.session(device, allocation, 2, ops.ProfileObserve, time.Minute)
 		e.settle(device.Name)
+		e.requirePhase(stopped, ops.PhasePending, ReasonOperationInProgress)
+		e.requestStop(stopped)
+		e.settle(device.Name)
+		e.requirePhase(stopped, ops.PhaseCancelled, ReasonStopped)
 		e.requirePhase(expired, ops.PhasePending, ReasonOperationInProgress)
 		e.clock.Advance(SessionAdmitWithin + time.Second)
 		e.settle(device.Name)
 		e.requirePhase(expired, ops.PhaseCancelled, ReasonExpired)
+	})
+
+	t.Run("a running session is stopped when its requester asks, a result at the old fence is refused, and the stop's result frees custody", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-ask"
+		device := e.claimed(next(), allocation)
+		session := e.session(device, allocation, 1, ops.ProfilePower, 30*time.Minute)
+		e.settle(device.Name)
+		admitted := *e.custody(device.Name).Spec.ActiveOperation
+		e.clock.Advance(time.Minute)
+		e.requestStop(session)
+		e.settle(device.Name)
+		custody := e.custody(device.Name)
+		active := custody.Spec.ActiveOperation
+		if active == nil || active.Stop == nil || active.Stop.Reason != ops.StopRequested || active.Stop.Fence != admitted.Fence+1 || custody.Spec.Fence != admitted.Fence+1 {
+			t.Fatalf("custody after the stop request = %+v", custody.Spec)
+		}
+		if active.Fence != admitted.Fence || !active.Deadline.Equal(&admitted.Deadline) || active.InputDigest != admitted.InputDigest || active.CurrentFence() != active.Stop.Fence {
+			t.Fatalf("the stop changed the admission: %+v, was %+v", active, admitted)
+		}
+		status := e.requirePhase(session, ops.PhaseAdmitted, ReasonStopping)
+		if status.Fence != admitted.Fence || !strings.Contains(status.Message, "requester asked") {
+			t.Fatalf("status = %+v", status)
+		}
+		// A second reconcile changes nothing: the stop is made once.
+		before := custody.Spec
+		e.settle(device.Name)
+		e.requireCustodyUnchanged(device.Name, before)
+		// The stopped worker's result, at the admission fence, is refused.
+		if err := e.siteResult(device.Name, session, admitted.Fence, ops.PhaseSucceeded, sessionEvidence(e.clock.Now(), true)); !errors.Is(err, ErrStaleFence) {
+			t.Fatalf("a result at the old fence: %v", err)
+		}
+		e.requireCustodyUnchanged(device.Name, before)
+		// The stop's result is accepted.
+		if err := e.siteResult(device.Name, session, active.Stop.Fence, ops.PhaseSucceeded, sessionEvidence(e.clock.Now(), true)); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		custody = e.custody(device.Name)
+		if custody.Spec.ActiveOperation != nil || custody.Spec.Holder.Type != ops.HolderAllocation || custody.Spec.Fence != active.Stop.Fence {
+			t.Fatalf("custody after the stop's result = %+v", custody.Spec)
+		}
+		status = e.requirePhase(session, ops.PhaseSucceeded, ReasonStopped)
+		if status.Evidence == nil || !strings.Contains(string(status.Evidence.Raw), "PowerCycle") {
+			t.Fatalf("status = %+v", status)
+		}
+	})
+
+	t.Run("a stopped session whose command was not proven ends Failed", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-unproven"
+		device := e.claimed(next(), allocation)
+		session := e.session(device, allocation, 1, ops.ProfilePower, 30*time.Minute)
+		e.settle(device.Name)
+		e.requestStop(session)
+		e.settle(device.Name)
+		stop := e.custody(device.Name).Spec.ActiveOperation.Stop
+		if err := e.siteResult(device.Name, session, stop.Fence, ops.PhaseSucceeded, sessionEvidence(e.clock.Now(), false)); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(session, ops.PhaseFailed, ReasonInvalidEvidence)
 	})
 
 	t.Run("a session's evidence lists only commands its profile allows", func(t *testing.T) {
@@ -147,6 +215,93 @@ func TestManagementSessions(t *testing.T) {
 		status := e.requirePhase(session, ops.PhaseFailed, ReasonInvalidEvidence)
 		if !strings.Contains(status.Message, "Observe profile does not allow") {
 			t.Fatalf("status = %+v", status)
+		}
+	})
+
+	t.Run("a release stops a running session, and the release wipe waits behind it", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-release"
+		device := e.claimed(next(), allocation)
+		session := e.session(device, allocation, 1, ops.ProfileBoot, 30*time.Minute)
+		e.settle(device.Name)
+		admitted := *e.custody(device.Name).Spec.ActiveOperation
+		if err := e.coord.BeginRelease(e.ctx, device.Name, allocation); err != nil {
+			t.Fatal(err)
+		}
+		wipe := e.wipe(device, allocation, 1)
+		e.settle(device.Name)
+		custody := e.custody(device.Name)
+		active := custody.Spec.ActiveOperation
+		if active == nil || active.Name != session.Name || active.Stop == nil || active.Stop.Reason != ops.StopHolderChanged || custody.Spec.Fence != admitted.Fence+1 {
+			t.Fatalf("custody after the release began = %+v", custody.Spec)
+		}
+		status := e.requirePhase(session, ops.PhaseAdmitted, ReasonStopping)
+		if !strings.Contains(status.Message, "holder") {
+			t.Fatalf("status = %+v", status)
+		}
+		// The wipe waits while the stopping session holds custody.
+		e.requirePhase(wipe, ops.PhasePending, ReasonOperationInProgress)
+		if err := e.siteResult(device.Name, session, admitted.Fence, ops.PhaseSucceeded, `{}`); !errors.Is(err, ErrStaleFence) {
+			t.Fatalf("a result at the old fence: %v", err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(wipe, ops.PhasePending, ReasonOperationInProgress)
+		if err := e.siteResult(device.Name, session, active.Stop.Fence, ops.PhaseSucceeded, `{}`); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(session, ops.PhaseSucceeded, ReasonStopped)
+		e.requirePhase(wipe, ops.PhaseAdmitted, "")
+		if wiping := e.custody(device.Name).Spec; wiping.ActiveOperation == nil || wiping.ActiveOperation.Fence != active.Stop.Fence+1 {
+			t.Fatalf("custody after the wipe was admitted = %+v", wiping)
+		}
+	})
+
+	t.Run("a stopping session whose site never answers ends Failed at its deadline plus the skew margin", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-silent"
+		device := e.claimed(next(), allocation)
+		session := e.session(device, allocation, 1, ops.ProfilePower, 10*time.Minute)
+		e.settle(device.Name)
+		e.requestStop(session)
+		e.settle(device.Name)
+		stop := *e.custody(device.Name).Spec.ActiveOperation.Stop
+		e.clock.Advance(10*time.Minute + DefaultSkewMargin - time.Second)
+		e.settle(device.Name)
+		e.requirePhase(session, ops.PhaseAdmitted, ReasonStopping)
+		e.clock.Advance(time.Second)
+		e.settle(device.Name)
+		e.requirePhase(session, ops.PhaseFailed, ReasonDeadlineExceeded)
+		custody := e.custody(device.Name)
+		if custody.Spec.ActiveOperation != nil || custody.Spec.Fence != stop.Fence+1 || custody.Spec.Holder.Type != ops.HolderAllocation {
+			t.Fatalf("custody after the deadline = %+v", custody.Spec)
+		}
+		// A late result at the stop's fence changes nothing.
+		before := custody.Spec
+		if err := e.siteResult(device.Name, session, stop.Fence, ops.PhaseSucceeded, `{}`); !errors.Is(err, ErrStaleFence) {
+			t.Fatalf("a late result: %v", err)
+		}
+		e.requireCustodyUnchanged(device.Name, before)
+	})
+
+	t.Run("a session deleted while it runs is stopped", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-deleted"
+		device := e.claimed(next(), allocation)
+		session := e.session(device, allocation, 1, ops.ProfilePower, 10*time.Minute)
+		e.settle(device.Name)
+		e.settle(device.Name)
+		// Delivered, so its deletion is not withdrawn as an admission that
+		// never reached a site.
+		if err := e.result(device.Name, ops.PhaseDispatched, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.admin.Delete(e.ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		if stop := e.custody(device.Name).Spec.ActiveOperation.Stop; stop == nil || stop.Reason != ops.StopRequested {
+			t.Fatalf("stop = %+v", stop)
 		}
 	})
 
