@@ -72,7 +72,8 @@ for boot in "${boots[@]}"; do
   [ "$(wc -l < "$boot/GENERATIONS" | tr -d ' ')" = 2 ] || fail "$boot/GENERATIONS does not list exactly the build's own generation"
   [ "$(sed -n 2p "$boot/GENERATIONS")" = "sha256:$(shasum -a 256 "$boot/ipxe.efi" | cut -d' ' -f1) sha256:$(shasum -a 256 "$boot/installer/SHA256SUMS" | cut -d' ' -f1) sha256:$(shasum -a 256 "$boot/burnin/SHA256SUMS" | cut -d' ' -f1)" ] || fail "$boot/GENERATIONS does not name the files the image serves"
   [ -d "$boot/previous" ] && [ -z "$(ls -A "$boot/previous")" ] || fail "$boot/previous is not an empty directory: a build without a previous image carried files"
+  "$repo/hack/boot-https/check-boot-notices" "$boot" "${boot%/boot}/usr/share/doc/fleet-boot-https" >&2 || fail "$boot serves a boot file without its notices and source"
   checked=$((checked + 1))
 done
 [ "$checked" = "$((2 * $(echo "$builds" | wc -w)))" ] || fail "checked $checked boot trees, want two for each build"
-echo "OK: every loader embeds the shipped script and can start an EFI-stub kernel"
+echo "OK: every loader embeds the shipped script and can start an EFI-stub kernel, and every served boot file has its notices and source"
