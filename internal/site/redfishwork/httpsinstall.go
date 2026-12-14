@@ -2134,6 +2134,8 @@ func (k HTTPSInstall) readWindow(ctx context.Context, work *site.Work, plan inst
 func (k HTTPSInstall) readWindowFrom(ctx context.Context, endpoint InstallEndpoint, work *site.Work, plan installPlan, window installWindow) (httpsboot.WindowStatus, bool, error) {
 	status, found, err := endpoint.Window(ctx, plan.key)
 	switch {
+	case errors.Is(err, httpsboot.ErrWindowUnreadable):
+		return status, false, &site.Cause{Message: "the boot endpoint serves a window status this site's build cannot read, so the endpoint runs a newer build: roll the sites before or with the endpoint", Err: err}
 	case err != nil:
 		return status, false, nil
 	case !found || !window.holds(status):
@@ -2377,7 +2379,7 @@ func superseded(work *site.Work) bool {
 }
 
 func diskConflict(code string, conflict httpsboot.DiskConflict) string {
-	if conflict == (httpsboot.DiskConflict{}) || conflict.Validate() != nil || !httpsboot.ConflictCode(code) {
+	if conflict == (httpsboot.DiskConflict{}) || conflict.ValidateFor(code) != nil {
 		return ""
 	}
 	kind := "filesystem"
@@ -2387,7 +2389,7 @@ func diskConflict(code string, conflict httpsboot.DiskConflict) string {
 	if code == "target-disk-member" && conflict.Device == conflict.Target {
 		disk, member := "", "a member"
 		if conflict.Serial != "" {
-			disk = ", on the disk with serial " + conflict.Serial + ","
+			disk = `, on the disk with serial "` + conflict.Serial + `",`
 		}
 		if conflict.Type != "" {
 			member = "a " + conflict.Type
@@ -2400,7 +2402,7 @@ func diskConflict(code string, conflict httpsboot.DiskConflict) string {
 	}
 	other := "another device, " + conflict.Device + ","
 	if conflict.Serial != "" {
-		other = "the disk with serial " + conflict.Serial + ", as " + conflict.Device + ","
+		other = `the disk with serial "` + conflict.Serial + `", as ` + conflict.Device + ","
 	}
 	switch code {
 	case "fs-uuid-collision":

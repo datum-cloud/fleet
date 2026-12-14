@@ -817,7 +817,7 @@ the code alone.
 `target-disk-member` for a member signature on the target itself, such as
 one half of an old OS's md mirror or an LVM physical volume, names the
 target's device, its disk serial, the member type and its UUID, for example
-`the target's nvme0n1p1, on the disk with serial <serial>, is a
+`the target's nvme0n1p1, on the disk with serial "<serial>", is a
 linux_raid_member with UUID <uuid>`. `fs-uuid-collision` and
 `part-uuid-collision` name the other device and the identifier it already
 carries. No other code carries detail; the full error is on the server's

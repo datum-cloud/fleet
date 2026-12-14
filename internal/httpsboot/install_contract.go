@@ -361,6 +361,16 @@ func ConflictCode(code string) bool {
 	return code == "target-disk-member" || code == "fs-uuid-collision" || code == "part-uuid-collision"
 }
 
+func (c DiskConflict) ValidateFor(code string) error {
+	switch {
+	case !ConflictCode(code):
+		return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
+	case c.Device == c.Target && code != "target-disk-member":
+		return errors.New("httpsboot: only target-disk-member names a conflict on the target itself")
+	}
+	return c.Validate()
+}
+
 func (c DiskConflict) Validate() error {
 	switch {
 	case !conflictDevice.MatchString(c.Target) || !conflictDevice.MatchString(c.Device):
@@ -1224,10 +1234,10 @@ func (s InstallerStatus) Validate() error {
 		}
 	}
 	if s.Conflict != (DiskConflict{}) {
-		if s.State != InstallerFailed || !ConflictCode(s.Code) {
+		if s.State != InstallerFailed {
 			return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
 		}
-		if err := s.Conflict.Validate(); err != nil {
+		if err := s.Conflict.ValidateFor(s.Code); err != nil {
 			return err
 		}
 	}

@@ -3377,7 +3377,7 @@ func TestHTTPSInstallNamesTheDiskSharingAFilesystemWithTheTarget(t *testing.T) {
 		conflict httpsboot.DiskConflict
 		want     string
 	}{
-		"named": {valid, "the installer failed before writing the disk: target-disk-member; the disk with serial S5XXNA0R999999, as nvme1n1p2, carries btrfs filesystem UUID " +
+		"named": {valid, "the installer failed before writing the disk: target-disk-member; the disk with serial \"S5XXNA0R999999\", as nvme1n1p2, carries btrfs filesystem UUID " +
 			"5e2f9a10-1111-4222-8333-944455556666, as the target's nvme0n1p2 does, so erasing the target would break a filesystem that spans both disks"},
 		"no serial or type": {httpsboot.DiskConflict{Target: "nvme0n1", Device: "mapper/old-root", UUID: "ABCD-1234"},
 			"target-disk-member; another device, mapper/old-root, carries filesystem UUID ABCD-1234, as the target's nvme0n1 does"},
@@ -3854,10 +3854,10 @@ func TestHTTPSInstallCarriesTheInstallersRefusalDetailToTheMessage(t *testing.T)
 		body string
 		want []string
 	}{
-		"a member of a mirrored old OS, as the installer posts it": {string(posted), []string{"target-disk-member; the target's nvme0n1p1, on the disk with serial S5XXNA0R123456, " +
+		"a member of a mirrored old OS, as the installer posts it": {string(posted), []string{"target-disk-member; the target's nvme0n1p1, on the disk with serial \"S5XXNA0R123456\", " +
 			"is a linux_raid_member with UUID 0a1b2c3d-1111-4222-8333-944455556666, so erasing the target would damage the volume, array or pool it belongs to"}},
 		"an LVM physical volume on the target": {`{"state":"failed","code":"target-disk-member","conflict":{"target":"nvme0n1p1","device":"nvme0n1p1","serial":"S5XXNA0R123456","uuid":"Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji","type":"LVM2_member"}}`,
-			[]string{"target-disk-member; the target's nvme0n1p1, on the disk with serial S5XXNA0R123456, is a LVM2_member with UUID Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji"}},
+			[]string{"target-disk-member; the target's nvme0n1p1, on the disk with serial \"S5XXNA0R123456\", is a LVM2_member with UUID Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji"}},
 		"a root filesystem UUID on another device": {`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p1","uuid":"0f0e0d0c-1111-4222-8333-944455556666","type":"ext4"}}`,
 			[]string{"fs-uuid-collision; another device, nvme1n1p1, already carries ext4 filesystem UUID 0f0e0d0c-1111-4222-8333-944455556666", "on the target nvme0n1"}},
 		"a partition GUID on another device": {`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"0f0e0d0c-1111-4222-8333-944455556666"}}`,
@@ -3896,5 +3896,43 @@ func TestHTTPSInstallCarriesTheInstallersRefusalDetailToTheMessage(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestHTTPSInstallFailsOnAWindowStatusThisSiteCannotRead(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.Now = fastClock()
+	r.bmc.installer = func(l *installLab) {
+		l.endpoint.mu.Lock()
+		l.endpoint.windowErr = fmt.Errorf("%w: unknown field %q", httpsboot.ErrWindowUnreadable, "conflict")
+		l.endpoint.mu.Unlock()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	var result custody.SiteResult
+	var runErr error
+	go func() {
+		defer close(done)
+		result, runErr = r.runWith(ctx)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("the install kept reading a window status it cannot decode")
+	}
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	r.endpoint.mu.Lock()
+	r.endpoint.windowErr = nil
+	r.endpoint.mu.Unlock()
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "roll the sites before or with the endpoint") {
+		t.Fatalf("%+v", result)
+	}
+	if !r.restored() {
+		t.Fatalf("the boot override was left armed: %s", result.Message)
 	}
 }
