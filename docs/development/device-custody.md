@@ -21,7 +21,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
 | Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
-| Management sessions: custody | `DeviceManagementSession`, the stop rule for stoppable kinds, and stop assignments at the site. See [Device management sessions](#device-management-sessions). | **Implemented and inert.** Verified by unit tests and tests against a real API server. No site runs a session worker, and nothing creates sessions yet. |
+| Management sessions: custody | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, and the site's relay endpoint. See [Device management sessions](#device-management-sessions). | **Implemented and inert.** Verified by unit tests and tests against a real API server. No site runs a session worker, and nothing creates sessions yet. |
 
 ## What Increment A adds
 
@@ -1745,8 +1745,9 @@ around here.
 A `DeviceManagementSession` lets a customer reach their server's BMC for a
 bounded time, through a site gateway and a session relay that other work
 adds. This section covers the custody half: the kind, the stop rule it needs,
-and the site's handling of a stop. Nothing creates sessions yet, and no site
-registers a session worker, so the kind is **implemented and inert**.
+the site's handling of a stop, and where the site reports its relay. Nothing
+creates sessions yet, and no site registers a session worker, so the kind is
+**implemented and inert**.
 
 | Piece | Decision |
 | --- | --- |
@@ -1810,6 +1811,19 @@ The stop can't prove what an earlier site process sent:
 Each of these frees custody. Nothing about a stop is stored outside the site's
 memory and the API objects.
 
+### The relay endpoint
+
+Each site may report one relay endpoint, the `https` origin where a session's
+client reaches the site's gateway through the relay. It has a host, an
+optional port, and no user, path, query or fragment. Over the site API it is
+`GET /v1/relay-endpoint`; over the handoff it is on the Device's report
+handoff, beside the delivery declaration. The coordinator side reads it per
+Device from the serving site and keeps no copy. A site that reports no
+endpoint reports none, as does a site API that answers 404 because it was
+built before the endpoint existed, and a handoff with a missing or invalid
+endpoint. The site API client refuses an invalid endpoint with an error. The
+site processes do not set one yet.
+
 ### A draining site
 
 A session can serve for up to an hour, which is longer than the site's
@@ -1818,6 +1832,14 @@ still serving when the drain limit passes is cancelled and stores no result.
 The next site process finds it begun with no journal, so it never serves it
 again. A stop of it ends `Failed` with the outcome unknown, and the deadline
 ends it if nothing stops it.
+
+### Left to later work
+
+- The session gateway worker, which implements `site.Stopper`.
+- The session relay and the customer's connector.
+- The Metal API that creates sessions and copies the relay endpoint to
+  them.
+- A flag that sets a cell's relay endpoint.
 
 ## Device disk wipes
 
@@ -1977,7 +1999,7 @@ a real API server:
 | The BMC's reset time and the lab's power faults | `TestObserveReadsTheLastResetTime`; the lab adapter self-test |
 | Sessions: admission with the `ttl` as the deadline and the stop request outside the inputs, naming, waiting behind power, a pending session stopped or expired, a running session stopped on request and on release, a result at the old fence refused, the release's wipe waiting behind a stopping session, a silent site ending `Failed` at the deadline plus the skew margin, a deleted session stopped, evidence per profile, and the CEL rules | `TestManagementSessions`, `TestSessionInputs` |
 | Only the creator may stop a session, matched by username | `TestOnlyTheCreatorStopsASession`, `TestStandaloneCreatorPolicyAgainstAPIServer` |
-| A stop's assignment and inputs | `go test ./internal/delivery` |
+| A stop's assignment and inputs, and the relay endpoint from the serving site only | `go test ./internal/delivery` |
 
 Increment A has no site, so "nothing was sent" means custody admitted nothing
 and the fence did not rise. Increment D's phases prove it end to end, with the
@@ -2001,7 +2023,7 @@ Increment B's site tests run with `go test -race ./internal/site/...`:
 | Step payloads, identity separate from capabilities, a resumed worker that cannot reach the BMC | `TestAStepPayloadIsJournaledAndReadBack`, `TestIdentityIsSeparateFromInstallCapabilities`, `TestAResumedWorkerThatCannotReachTheBMCFails` |
 | The begun record: confirmed before the first effect and nothing sent without it; no record runs however old and ends `Stale` past the deadline; a record with no journal is recovered and never `Stale`; a stopped run resumes; a kind that may run twice runs again | `TestTheBegunRecordIsConfirmedBeforeTheFirstEffect`, `TestANeverBegunAssignmentRunsHoweverOld`, `TestABegunAssignmentWithNoJournalIsRecoveredNotRun`, `TestAStoppedRunResumesWhateverTheRecordSays`, `TestABegunKindThatMayRunTwiceRunsAgain` |
 | Stops: the run stopped and its journal settled, an unproven step, a run no process began, a run an earlier process began, a lost run of a stoppable kind never run again, a kind that cannot stop, a worker serving until its deadline, stop validation | `go test ./internal/site -run 'Stop|Serving|Lost'` |
-| Stops over each transport and a drain that still starts a stop | `go test ./internal/site/siteapi`, `go test ./internal/coordination -run 'Stop|Drain'` |
+| Stops over each transport, a drain that still starts a stop, and the relay endpoint on the site API and the report handoff | `go test ./internal/site/siteapi`, `go test ./internal/coordination -run 'Stop|Drain|Relay'` |
 | The record on the handoff: written before the kind runs and kept by later writes; an unconfirmed write or a lost answer; another fence, operation, digest or cell ignored; a stopping or draining site; an operation created during a drain run by the next site; a begun one recovered by the next site; a site that lost its Lease | `go test ./internal/coordination -run 'Begun|Record|Drain|Lease|EarlierSite'` |
 | Install and wipe against a simulated BMC, one power-on per phase after an interruption in either phase, the power-off bound, fenced boot admission, bootstrap data the installer verifies on disk, bootstrap refused without a payload | `TestAWorkerInterruptedInTheDiskPhaseResumes`, `TestAServerThatNeverPowersOffEndsTheStep`, `TestInstallationRunsBothPhasesWithOneOnEach`, `TestWipeChecksTheEnrolledDisk`, `TestAnInterruptedWorkerResumesWithoutASecondOn`, `TestOnlyTheCurrentFenceHasAnOpenBootAdmission`, `TestTheInstallerVerifiesBootstrapDataOverRedfish`, `TestBootstrapWithoutAPayloadSendsNothing` |
 

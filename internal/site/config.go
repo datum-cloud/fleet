@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
+	"net/url"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	"go.datum.net/fleet/internal/bmcdiscovery"
@@ -113,3 +115,17 @@ func (s SecretWorkerIdentity) MediaClient(ctx context.Context, _ string) (*tls.C
 	}
 	return &identity, nil
 }
+
+// ValidRelayEndpoint checks a site's relay endpoint: an https URL with a
+// host and nothing else, which names a meeting point and carries no
+// credential. Every transport checks it before the coordinator uses it.
+func ValidRelayEndpoint(endpoint string) error {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
+		parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || len(endpoint) > maxRelayEndpoint {
+		return errors.New("site: a relay endpoint is an https URL with a host and no credential, path, query or fragment")
+	}
+	return nil
+}
+
+const maxRelayEndpoint = 512

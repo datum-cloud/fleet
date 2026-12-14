@@ -267,3 +267,58 @@ func TestAStoppingOperationIsDeliveredAsAStop(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type relaying struct {
+	siteWith
+	endpoint string
+	reported bool
+	err      error
+	asked    *[]string
+}
+
+func (s relaying) RelayEndpoint(_ context.Context, device string) (string, bool, error) {
+	*s.asked = append(*s.asked, device)
+	return s.endpoint, s.reported, s.err
+}
+
+// TestTheRelayEndpointComesFromTheServingSite asks only the site serving the
+// Device and refuses an endpoint that is not a plain HTTPS origin.
+func TestTheRelayEndpointComesFromTheServingSite(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: "default"}}
+	unavailable := errors.New("site unreachable")
+	for name, test := range map[string]struct {
+		remote   relaying
+		want     string
+		reported bool
+		fails    bool
+	}{
+		"reported":            {remote: relaying{endpoint: "https://relay.ex1.example.com", reported: true}, want: "https://relay.ex1.example.com", reported: true},
+		"reported with port":  {remote: relaying{endpoint: "https://relay.example.com:8443", reported: true}, want: "https://relay.example.com:8443", reported: true},
+		"not reported":        {remote: relaying{}},
+		"plain HTTP":          {remote: relaying{endpoint: "http://relay.example.com", reported: true}, fails: true},
+		"with a path":         {remote: relaying{endpoint: "https://relay.example.com/session", reported: true}, fails: true},
+		"with credentials":    {remote: relaying{endpoint: "https://user:secret@relay.example.com", reported: true}, fails: true},
+		"the site is offline": {remote: relaying{err: unavailable}, fails: true},
+	} {
+		var asked, other []string
+		test.remote.asked = &asked
+		sites := NewSites()
+		if err := sites.Attach("a", test.remote, device.Name); err != nil {
+			t.Fatal(err)
+		}
+		if err := sites.Attach("b", relaying{endpoint: "https://other.example.com", reported: true, asked: &other}, "server-example-002"); err != nil {
+			t.Fatal(err)
+		}
+		endpoint, reported, err := sites.RelayEndpoint(context.Background(), device)
+		if (err != nil) != test.fails || endpoint != test.want || reported != test.reported {
+			t.Errorf("%s: %q, %v, %v", name, endpoint, reported, err)
+		}
+		if len(asked) != 1 || asked[0] != "default/server-example-001" || len(other) != 0 {
+			t.Errorf("%s: asked %v, other %v", name, asked, other)
+		}
+	}
+	unrouted := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-009", Namespace: "default"}}
+	if endpoint, reported, err := NewSites().RelayEndpoint(context.Background(), unrouted); endpoint != "" || reported || err != nil {
+		t.Fatalf("an unrouted Device: %q, %v, %v", endpoint, reported, err)
+	}
+}

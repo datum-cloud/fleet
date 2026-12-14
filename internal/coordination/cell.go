@@ -114,6 +114,10 @@ type SiteReconciler struct {
 	// Delivery reads the site enrollment's delivery declaration. An error
 	// publishes no declaration.
 	Delivery func() ([]custody.OfferedMethod, error)
+	// Relay reads the site's relay endpoint, where a management session's
+	// client reaches the site's gateway. Nil, "" or an error reports none;
+	// an endpoint that is not valid is not reported.
+	Relay func() (string, error)
 	// ConfigFiles are the files Dispatch and Delivery read. A change in
 	// one of their directories reconciles every handoff, so a new
 	// declaration is published and a held assignment starts without a
@@ -653,10 +657,30 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 		log.FromContext(ctx).Info("the site publishes no delivery declaration", "reason", err.Error())
 	}
 	observation.Delivery = declared
+	relay, err := r.relay()
+	if err != nil {
+		log.FromContext(ctx).Info("the site publishes no relay endpoint", "reason", err.Error())
+	}
+	observation.Relay = relay
 	if current := handoff.Status.Observation; current != nil {
 		observation.Holds = slices.Clone(current.Holds)
 	}
 	return reconcile.Result{}, r.publish(ctx, handoff, spec.Device, observation)
+}
+
+// relay reads the relay endpoint, or nil when the site reports none.
+func (r *SiteReconciler) relay() (*RelayDeclaration, error) {
+	if r.Relay == nil {
+		return nil, nil
+	}
+	endpoint, err := r.Relay()
+	if err != nil || endpoint == "" {
+		return nil, err
+	}
+	if err := site.ValidRelayEndpoint(endpoint); err != nil {
+		return nil, err
+	}
+	return &RelayDeclaration{Endpoint: endpoint}, nil
 }
 
 func (r *SiteReconciler) report(ctx context.Context, device string) (*MachineAllocationHandoff, error) {
@@ -716,8 +740,13 @@ func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change 
 		observation := Observation{Cell: r.Cell}
 		if current := handoff.Status.Observation; current != nil {
 			observation = *current.deepCopy()
-		} else if declared, err := r.declaration(); err == nil {
-			observation.Delivery = declared
+		} else {
+			if declared, err := r.declaration(); err == nil {
+				observation.Delivery = declared
+			}
+			if relay, err := r.relay(); err == nil {
+				observation.Relay = relay
+			}
 		}
 		holds := change(slices.Clone(observation.Holds))
 		if len(holds) == 0 {

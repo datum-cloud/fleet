@@ -3,6 +3,7 @@ package siteapi
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
@@ -55,7 +56,7 @@ func (k *serving) Stopped(_ *site.Work, steps []site.SettledStep) (any, error) {
 
 // TestAStopIsDeliveredOverTheSiteAPI delivers a running session's stop as
 // the Courier does: the site cancels the run and stores the stop's result
-// at the stop's fence.
+// at the stop's fence. It also reports the site's relay endpoint.
 func TestAStopIsDeliveredOverTheSiteAPI(t *testing.T) {
 	store := site.NewStore(nil)
 	kind := &serving{sent: make(chan struct{})}
@@ -64,11 +65,17 @@ func TestAStopIsDeliveredOverTheSiteAPI(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dispatcher := &Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(Handler(dispatcher, store, results, custody.NetworkBootOnly, func() (string, error) { return token, nil }))
+	server := httptest.NewServer(Handler(dispatcher, store, results, custody.NetworkBootOnly, "https://relay.site-example-a.example.com", func() (string, error) { return token, nil }))
 	defer server.Close()
 	remote, err := NewClient(server.URL, func() (string, error) { return token, nil }, server.Client())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if response, err := server.Client().Get(server.URL + "/v1/relay-endpoint"); err != nil || response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("an unauthenticated relay endpoint = %v, %v", response, err)
+	}
+	if endpoint, reported, err := remote.RelayEndpoint(ctx, device); err != nil || !reported || endpoint != "https://relay.site-example-a.example.com" {
+		t.Fatalf("relay endpoint = %q, %v, %v", endpoint, reported, err)
 	}
 
 	run := assignment(t)
@@ -114,5 +121,43 @@ func TestAStopIsDeliveredOverTheSiteAPI(t *testing.T) {
 	}
 	if report, reported, err := remote.Fence(ctx, device); err != nil || !reported || report.Seen != stop.Fence {
 		t.Fatalf("fence = %+v, %v, %v", report, reported, err)
+	}
+}
+
+// TestASiteWithoutARelayReportsNone reports no endpoint, and the client
+// refuses an endpoint that is not a plain HTTPS origin.
+func TestASiteWithoutARelayReportsNone(t *testing.T) {
+	for relay, want := range map[string]struct {
+		reported bool
+		fails    bool
+	}{"": {}, "http://relay.example.com": {fails: true}, "https://relay.example.com/path": {fails: true}} {
+		server := httptest.NewServer(Handler(&Dispatcher{}, site.NewStore(nil), nil, custody.NetworkBootOnly, relay, func() (string, error) { return token, nil }))
+		remote, err := NewClient(server.URL, func() (string, error) { return token, nil }, server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint, reported, err := remote.RelayEndpoint(context.Background(), device)
+		if endpoint != "" || reported != want.reported || (err != nil) != want.fails {
+			t.Errorf("%q: %q, %v, %v", relay, endpoint, reported, err)
+		}
+		server.Close()
+	}
+}
+
+// TestASiteBuiltBeforeTheRelayEndpointReportsNone reads a site that answers
+// 404 for the endpoint, as a site built before it existed does, and still
+// treats another refusal as an error.
+func TestASiteBuiltBeforeTheRelayEndpointReportsNone(t *testing.T) {
+	for status, wantErr := range map[int]bool{http.StatusNotFound: false, http.StatusInternalServerError: true, http.StatusUnauthorized: true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "refused", status) }))
+		remote, err := NewClient(server.URL, func() (string, error) { return token, nil }, server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint, reported, err := remote.RelayEndpoint(context.Background(), device)
+		if endpoint != "" || reported || (err != nil) != wantErr {
+			t.Errorf("status %d: %q, %v, %v", status, endpoint, reported, err)
+		}
+		server.Close()
 	}
 }

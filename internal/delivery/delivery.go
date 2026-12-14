@@ -38,6 +38,11 @@ type Site interface {
 	// declares, as the site reports them for a "<namespace>/<name>"
 	// Device, and false if it has reported no current declaration.
 	DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error)
+	// RelayEndpoint returns the relay endpoint the site reports for a
+	// "<namespace>/<name>" Device: where a management session's client
+	// reaches the site's gateway. It returns false when the site reports
+	// none, which is not an error: a site with no gateway has none.
+	RelayEndpoint(ctx context.Context, device string) (string, bool, error)
 }
 
 // Sites is the static routing of Devices to sites. It comes from
@@ -106,6 +111,25 @@ func (s *Sites) DeliveryMethods(ctx context.Context, name string, device *invent
 		return nil, false, nil
 	}
 	return remote.DeliveryMethods(ctx, device.Namespace+"/"+device.Name)
+}
+
+// RelayEndpoint returns the relay endpoint the site serving the Device
+// reports, and false when no site serves it or the site reports none. The
+// coordinator keeps no copy. The Fleet provider for Metal copies it to a
+// customer's session once the session's operation is delivered.
+func (s *Sites) RelayEndpoint(ctx context.Context, device *inventory.Device) (string, bool, error) {
+	remote, ok := s.Sites[s.siteOf(device.Name)]
+	if !ok {
+		return "", false, nil
+	}
+	endpoint, reported, err := remote.RelayEndpoint(ctx, device.Namespace+"/"+device.Name)
+	if err != nil || !reported {
+		return "", false, err
+	}
+	if err := site.ValidRelayEndpoint(endpoint); err != nil {
+		return "", false, err
+	}
+	return endpoint, true, nil
 }
 
 var (
