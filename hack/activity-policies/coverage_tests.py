@@ -460,6 +460,17 @@ for kind, word, spec, request, result in ops:
       no_match=True)
     negatives(kind, name)
 
+# A graceful restart is worded like the other power actions.
+graceful = {"deviceRef": {"name": dev}, "action": "GracefulRestart"}
+graceful_name = f"{dev}-devicepoweroperation-graceful"
+t("DevicePowerOperation graceful restart requested for an allocation", "DevicePowerOperation",
+  audit("DevicePowerOperation", "create", None, user=FLEET_USER, resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid)),
+  "request-for-allocation", f"Fleet asked to gracefully restart server {dev} for allocation {alloc}")
+t("DevicePowerOperation graceful restart ended Succeeded", "DevicePowerOperation",
+  audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
+        resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid, status={"phase": "Succeeded"})),
+  "succeeded", f"Graceful restart of server {dev} succeeded")
+
 # ---- management sessions -------------------------------------------------
 kind = "DeviceManagementSession"
 name = f"{alloc}-session-1"
