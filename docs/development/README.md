@@ -78,6 +78,12 @@ Redfish Interface Emulator and a lab-only libvirt adapter, and that run passes
 every phase on custody too. They are not qualified against a physical BMC or server, and the
 production manager does not use them.
 
+The [BMC session data path](bmc-session-datapath.md) is **implemented and
+tested in process**: the customer's connector, the session relay, the site
+gateway, and the virtual Redfish service it serves. Nothing runs it yet. No site
+worker starts a gateway, the session API does not exist, and no root packages
+the relay.
+
 Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated
 caller in each request's `spec.creator`, replacing any value the client sent. An
