@@ -73,7 +73,7 @@ func newBMC(t *testing.T, power string) *bmc {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &bmc{power: power, reset: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), offered: []string{"On", "ForceOff", "ForceRestart", "PowerCycle"}, uuid: uuid, hold: time.Second}
+	b := &bmc{power: power, reset: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), offered: []string{"On", "ForceOff", "ForceRestart", "PowerCycle", "GracefulRestart"}, uuid: uuid, hold: time.Second}
 	b.server = httptest.NewUnstartedServer(b)
 	b.server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	b.server.StartTLS()
@@ -109,7 +109,7 @@ func (b *bmc) apply(kind string) {
 		}
 	case "ForceOff":
 		b.power = "Off"
-	case "ForceRestart", "PowerCycle":
+	case "ForceRestart", "PowerCycle", "GracefulRestart":
 		b.reset = time.Now().UTC().Add(time.Second).Truncate(time.Second)
 		if b.offReads <= 0 {
 			b.power = "On"
@@ -246,6 +246,7 @@ func TestEachActionSendsOneResetAndProvesItsResult(t *testing.T) {
 		{name: "On when already on sends nothing", action: ops.PowerOn, power: "On", after: "On"},
 		{name: "ForceOff when already off sends nothing", action: ops.PowerForceOff, power: "Off", after: "Off"},
 		{name: "ForceRestart proven by the reset time", action: ops.PowerForceRestart, power: "On", after: "On", resets: 1, proof: ops.ResetLastResetTime, requestSentAt: true},
+		{name: "GracefulRestart proven by the reset time", action: ops.PowerGracefulRestart, power: "On", after: "On", resets: 1, proof: ops.ResetLastResetTime, requestSentAt: true},
 		{name: "PowerCycle proven by the reset time", action: ops.PowerCycle, power: "On", after: "On", resets: 1, proof: ops.ResetLastResetTime, requestSentAt: true},
 		{name: "ForceRestart proven by seeing the server off", action: ops.PowerForceRestart, power: "On", after: "On", offReads: 2, hideReset: true, resets: 1, proof: ops.ResetObservedOff, requestSentAt: true},
 	} {
@@ -427,6 +428,40 @@ func TestAResetThatNeverTookEffectFails(t *testing.T) {
 				t.Fatalf("result = %+v, %d resets", result, b.count())
 			}
 		})
+	}
+}
+
+// TestAGracefulRestartTheOperatingSystemIgnoresEndsUnproven ends a graceful
+// restart whose result never appears as Failed with the step reason, which
+// custody counts as unproven, and says the server may still restart. Nothing
+// is sent a second time.
+func TestAGracefulRestartTheOperatingSystemIgnoresEndsUnproven(t *testing.T) {
+	b := newBMC(t, "On")
+	b.drop = true
+	result, err := runner(t, b).Run(context.Background(), assignment(b, "op-1", staff(ops.PowerGracefulRestart)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStep || b.count() != 1 || !strings.Contains(result.Message, "outcome is unknown") {
+		t.Fatalf("result = %+v, %d resets", result, b.count())
+	}
+}
+
+// TestAGracefulRestartWaitsLongerThanOtherActions gives the operating system
+// ten minutes to shut down and the other actions three.
+func TestAGracefulRestartWaitsLongerThanOtherActions(t *testing.T) {
+	for action, want := range map[ops.PowerAction]time.Duration{
+		ops.PowerGracefulRestart: 10 * time.Minute, ops.PowerForceRestart: 3 * time.Minute, ops.PowerCycle: 3 * time.Minute, ops.PowerOn: 3 * time.Minute, ops.PowerForceOff: 3 * time.Minute,
+	} {
+		if got := (Power{}).observeWindow(action); got != want {
+			t.Errorf("%s waits %s, want %s", action, got, want)
+		}
+	}
+	if got := (Power{ObserveTimeout: time.Second}).observeWindow(ops.PowerGracefulRestart); got != time.Second {
+		t.Errorf("an explicit timeout is overridden: %s", got)
+	}
+	if custody.PowerDeadline < 2*time.Minute+DefaultGracefulObserveTimeout {
+		t.Errorf("the power deadline %s ends before a graceful restart's window", custody.PowerDeadline)
 	}
 }
 

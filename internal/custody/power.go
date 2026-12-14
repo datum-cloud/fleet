@@ -16,8 +16,9 @@ import (
 
 // PowerDeadline bounds one power operation at the site: two minutes for
 // delivery and the site's checks, four BMC requests of at most 30 seconds each, the
-// three-minute observation of the outcome, and a minute of margin.
-const PowerDeadline = 8 * time.Minute
+// ten-minute observation of a graceful restart's outcome, and a minute of
+// margin. Every other action observes for three minutes.
+const PowerDeadline = 15 * time.Minute
 
 // Power refusal reasons. SystemUUIDMismatch and ResetTypeNotOffered are
 // raised by the coordinator and the site worker, NotPoweredOn by the worker
