@@ -981,8 +981,14 @@ no sealed store call, no snapshot field and no status field.
 - **Queueing.** Provider and release rows queue. They wait in `Pending` while
   another operation runs or while discovery is not current. Each
   of these can clear, and a queued operation's name is deterministic, so it
-  could not be created again. Staff rows never queue: those conditions end a
-  staff operation `Failed`.
+  could not be created again. Staff rows never queue: another running
+  operation ends a staff operation `Failed`. Discovery that is not current
+  leaves identity unknown rather than mismatched, so a staff operation waits
+  for it in `Pending` with `DiscoveryNotCurrent` and a message naming what it
+  waits for, until the staff expiry cancels it. The `Expired` message repeats
+  the reason it was still pending with. A waiting installation asks BMC
+  discovery for a read at once when discovery runs with
+  [`refreshForInstallations`](../operations/bmc-discovery.md#scheduling).
 - **Phases for refusals (O5).** A refusal ends `Failed` with a reason, and
   nothing is sent. Expired, superseded and no-longer-matching operations end
   `Cancelled`. A `Pending` operation whose holder no longer matches is
@@ -995,7 +1001,8 @@ no sealed store call, no snapshot field and no status field.
   | `CreatorNotPermitted` | Rule 2 |
   | `HolderMismatch` | Rule 2 or 3 |
   | `OperationInProgress` | Rule 4 |
-  | `DeviceIdentityMismatch` | Rule 5, both a mismatched identity and discovery that is not current |
+  | `DeviceIdentityMismatch` | Rule 5: discovery reports `IdentityMatched` false at the Device's current generation, or the Device records no BMC endpoint or system UUID |
+  | `DiscoveryNotCurrent` | Rule 5, waiting: discovery has not matched identity at the current generation, its last complete read is too old, or it has not recorded the BMC key at the current endpoint |
   | `SharedPublicKey` | Rule 6 |
 
   Rule 7 is a kind's own checks of its inputs, with its own reasons. They run
@@ -1022,7 +1029,8 @@ no sealed store call, no snapshot field and no status field.
   inventory read is at most two hours old (twice the default discovery
   interval), and it recorded the BMC key at the current endpoint. Admission
   check 6 compares the observed key digest across Devices that are not
-  retired. The snapshot carries the observed digest, and the site worker must
+  retired. A list of Devices that fails decides nothing: the operation waits
+  and is checked again. The snapshot carries the observed digest, and the site worker must
   check it against the operator-approved pin before sending anything
   (Increment B).
 - **Names.** A row may set its own naming rule, such as generated names for
