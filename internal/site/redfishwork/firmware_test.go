@@ -63,6 +63,9 @@ type fakeFirmware struct {
 	// noOption keeps the HTTP boot option from appearing even with the
 	// setting on, as with a NIC that offers no UEFI HTTP boot.
 	noOption bool
+	// noPaths serves every boot option without its UefiDevicePath, as a BMC
+	// that sometimes lists them bare does.
+	noPaths bool
 	// otherPending is another attribute with a pending change.
 	otherPending bool
 	// onPost runs, under the lock, at each power on, and onApply after the
@@ -299,6 +302,9 @@ func (f *fakeFirmware) serve(d *diagBMC, w http.ResponseWriter, r *http.Request)
 	}
 	members := []any{}
 	for _, member := range options.Members {
+		if f.noPaths {
+			delete(member, "UefiDevicePath")
+		}
 		id, _ := member["@odata.id"].(string)
 		members = append(members, map[string]string{"@odata.id": id})
 		docs[id] = member
@@ -353,6 +359,7 @@ func newFirmwareRun(t *testing.T) (*installRun, *fakeFirmware) {
 	r.worker.ShutdownWait = 20 * time.Millisecond
 	r.clock = stepClock(firmwareTick)
 	r.worker.Now = r.clock
+	r.runner.Holds = &site.MemoryHolds{}
 	r.restartSite()
 	return r, fw
 }
@@ -708,8 +715,7 @@ func TestHTTPSInstallHoldsNothingForAServerLeftOn(t *testing.T) {
 	if result.Phase != ops.PhaseFailed || r.bmc.power() != "On" || !strings.Contains(result.Message, "boot override Fleet did not arm") {
 		t.Fatalf("%+v", result)
 	}
-	var held heldSetting
-	if found, err := r.runner.Store.GetRecord(device, firmwareHolds, firmwareHold, &held); err != nil || found {
+	if held, found, err := r.runner.Holds.Held(context.Background(), device, firmwareHold); err != nil || found {
 		t.Fatalf("a hold was recorded for a server left on: %+v %v", held, err)
 	}
 }
@@ -721,45 +727,61 @@ func TestHTTPSInstallHoldsASettingThatDidNotApply(t *testing.T) {
 		"dropped":       func(fw *fakeFirmware) { fw.discard = true },
 		"no option":     func(fw *fakeFirmware) { fw.noOption = true },
 	} {
-		t.Run(name, func(t *testing.T) {
-			r, fw := newFirmwareRun(t)
-			r.worker.FirmwareApply = 300 * time.Millisecond
-			change(fw)
-			fw.liveWhileOn = true
-			if result, _ := r.run(t); result.Phase != ops.PhaseFailed {
-				t.Fatalf("%+v", result)
-			}
-			next := func(fence int64) custody.SiteResult {
-				t.Helper()
-				newer := assignment(r.bmc.lab, "DeviceInstallation", "staff", fence, r.spec)
-				newer.Snapshot, newer.Deadline = r.work.Snapshot, r.work.Deadline
-				r.bmc.mu.Lock()
-				r.bmc.key = httpsboot.WindowKey(newer.Key())
-				r.bmc.mu.Unlock()
-				if err := r.runner.Store.Raise(device, fence); err != nil {
-					t.Fatal(err)
-				}
-				r.work = newer
-				result, _ := r.run(t)
-				return result
-			}
-			_, before := r.bootRequests()
-			_, _, posts, writes := fw.state(r.bmc.diagBMC)
-			result := next(2)
-			_, resets := r.bootRequests()
-			_, _, postsAfter, writesAfter := fw.state(r.bmc.diagBMC)
-			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, held) || !slices.Equal(resets, before) || postsAfter != posts || writesAfter != writes {
-				t.Fatalf("%+v after resets %v, %d power ons, %d BIOS writes", result, resets, postsAfter, writesAfter)
-			}
-			r.bmc.mu.Lock()
-			fw.silent, fw.discard, fw.noOption = false, false, false
-			fw.current["NWSK001"] = json.RawMessage(`"NWSK001Disabled"`)
-			fw.pending = clone(fw.current)
-			r.bmc.mu.Unlock()
-			if result := next(3); result.Phase != ops.PhaseSucceeded {
-				t.Fatalf("after the BIOS settings changed: %+v", result)
-			}
-		})
+		for _, restart := range []bool{false, true} {
+			t.Run(name+" restart="+strconv.FormatBool(restart), func(t *testing.T) {
+				testHoldsASettingThatDidNotApply(t, change, restart, held)
+			})
+		}
+	}
+}
+
+func testHoldsASettingThatDidNotApply(t *testing.T, change func(*fakeFirmware), restart bool, held string) {
+	r, fw := newFirmwareRun(t)
+	r.worker.FirmwareApply = 300 * time.Millisecond
+	change(fw)
+	fw.liveWhileOn = true
+	if result, _ := r.run(t); result.Phase != ops.PhaseFailed {
+		t.Fatalf("%+v", result)
+	}
+	hold, found, err := r.runner.Holds.Held(context.Background(), device, firmwareHold)
+	if err != nil || !found || hold.Setting != "NWSK006" || hold.Digest == "" || hold.Since.IsZero() || !strings.Contains(hold.Message, held) {
+		t.Fatalf("hold %+v found %v: %v", hold, found, err)
+	}
+	if restart {
+		r.restartSite()
+	}
+	next := func(fence int64) custody.SiteResult {
+		t.Helper()
+		newer := assignment(r.bmc.lab, "DeviceInstallation", "staff", fence, r.spec)
+		newer.Snapshot, newer.Deadline = r.work.Snapshot, r.work.Deadline
+		r.bmc.mu.Lock()
+		r.bmc.key = httpsboot.WindowKey(newer.Key())
+		r.bmc.mu.Unlock()
+		if err := r.runner.Store.Raise(device, fence); err != nil {
+			t.Fatal(err)
+		}
+		r.work = newer
+		result, _ := r.run(t)
+		return result
+	}
+	_, before := r.bootRequests()
+	_, _, posts, writes := fw.state(r.bmc.diagBMC)
+	result := next(2)
+	_, resets := r.bootRequests()
+	_, _, postsAfter, writesAfter := fw.state(r.bmc.diagBMC)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, held) || !slices.Equal(resets, before) || postsAfter != posts || writesAfter != writes {
+		t.Fatalf("%+v after resets %v, %d power ons, %d BIOS writes", result, resets, postsAfter, writesAfter)
+	}
+	r.bmc.mu.Lock()
+	fw.silent, fw.discard, fw.noOption = false, false, false
+	fw.current["NWSK001"] = json.RawMessage(`"NWSK001Disabled"`)
+	fw.pending = clone(fw.current)
+	r.bmc.mu.Unlock()
+	if result := next(3); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("after the BIOS settings changed: %+v", result)
+	}
+	if hold, found, err := r.runner.Holds.Held(context.Background(), device, firmwareHold); err != nil || found {
+		t.Fatalf("the hold outlived a preparation that succeeded: %+v %v", hold, err)
 	}
 }
 
@@ -1388,4 +1410,77 @@ func registryReadOnly(data []byte) []byte {
 		}
 		return attributes
 	})
+}
+
+func TestHTTPSInstallTriesAgainOnceAPersonRemovesTheHold(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	r.worker.FirmwareApply = 300 * time.Millisecond
+	fw.silent = true
+	fw.liveWhileOn = true
+	if result, _ := r.run(t); result.Phase != ops.PhaseFailed {
+		t.Fatalf("%+v", result)
+	}
+	r.restartSite()
+	if err := r.runner.Holds.Release(context.Background(), device, firmwareHold); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.runner.Store.Raise(device, 2); err != nil {
+		t.Fatal(err)
+	}
+	_, _, posts, _ := fw.state(r.bmc.diagBMC)
+	if result := r.again(t, "staff-2", 2); result.Phase != ops.PhaseFailed || strings.Contains(result.Message, "removes the site's hold") {
+		t.Fatalf("%+v", result)
+	}
+	if _, _, after, _ := fw.state(r.bmc.diagBMC); after <= posts {
+		t.Fatalf("no power on after the hold was removed: %d then %d", posts, after)
+	}
+	if _, found, _ := r.runner.Holds.Held(context.Background(), device, firmwareHold); !found {
+		t.Fatal("a second failure was not held")
+	}
+}
+
+func TestHTTPSInstallReleasesAHoldTheBIOSNoLongerMatches(t *testing.T) {
+	r, _ := newFirmwareRun(t)
+	if err := r.runner.Holds.Hold(context.Background(), device, site.Hold{Name: firmwareHold, Setting: fwAttribute, Digest: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", result)
+	}
+	if hold, found, _ := r.runner.Holds.Held(context.Background(), device, firmwareHold); found {
+		t.Fatalf("a hold the BIOS no longer matches stayed: %+v", hold)
+	}
+}
+
+func TestHTTPSInstallKeepsTheHoldWhenTheBMCListsBootOptionsWithoutPaths(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	r.worker.FirmwareApply = 300 * time.Millisecond
+	fw.silent = true
+	fw.liveWhileOn = true
+	if result, _ := r.run(t); result.Phase != ops.PhaseFailed {
+		t.Fatalf("%+v", result)
+	}
+	held, found, err := r.runner.Holds.Held(context.Background(), device, firmwareHold)
+	if err != nil || !found {
+		t.Fatalf("the failed preparation was not held: %v", err)
+	}
+	r.restartSite()
+	r.bmc.diagBMC.mu.Lock()
+	fw.noPaths = true
+	r.bmc.diagBMC.mu.Unlock()
+	if err := r.runner.Store.Raise(device, 2); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := r.work.Snapshot
+	r.work = assignment(r.bmc.lab, "DeviceInstallation", "staff-2", 2, r.spec)
+	r.work.Snapshot, r.work.Deadline = snapshot, time.Now().Add(custody.ServiceInstallationDeadline)
+	r.bmc.key = httpsboot.WindowKey(r.work.Key())
+	r.stopAfterPatch(t, "Once")
+	after, found, err := r.runner.Holds.Held(context.Background(), device, firmwareHold)
+	if err != nil || !found {
+		t.Fatalf("a BMC that showed nothing lifted the hold: %v", err)
+	}
+	if after.Digest != held.Digest || after.Setting != held.Setting {
+		t.Fatalf("the hold changed: %+v then %+v", held, after)
+	}
 }

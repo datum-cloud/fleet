@@ -79,6 +79,11 @@ controller, for the cell's handoffs.
   worker, in the site process. It then writes the Device's fence and the
   stored result to the handoff's status, only if they differ from what the
   status already holds.
+- **Holds.** A worker that stops trying an effect until something changes,
+  as when a firmware setting did not apply, writes a hold to the Device's
+  report handoff status, `status.observation.holds`, read back from the API
+  server, so it outlives the site process. A report reconcile keeps it. See
+  [Preparing the firmware](https-install.md#preparing-the-firmware).
 - **Reports have no age limit.** The site writes a fence report or a result
   when its contents change and never on a timer. The coordinator reads the
   last report written, however old, and does not compare its time with its

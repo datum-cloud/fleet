@@ -94,6 +94,7 @@ type Work struct {
 	// *RedfishConnection. A kind asserts the type it supports.
 	Connection any
 	store      *Store
+	holds      Holds
 	sent       bool
 	payload    *Payload
 }
@@ -312,6 +313,7 @@ type Runner struct {
 	// Begun is the site's record that it began an assignment. A runner
 	// without one runs nothing.
 	Begun Beginnings
+	Holds Holds
 	// Payloads holds delivered bootstrap payloads. A site without it
 	// refuses any operation that carries bootstrap data.
 	Payloads Payloads
@@ -467,7 +469,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
 		return stored, err
 	}
-	work := &Work{Assignment: assignment, store: r.Store}
+	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds}
 	// An earlier run of this same assignment, stopped from outside, may have
 	// journaled steps in this process.
 	journal, err := r.Store.Journal(assignment.Device)

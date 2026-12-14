@@ -144,12 +144,7 @@ func (r installRecord) digest() string {
 	return bootDigest(r.Enabled, r.Target, r.Mode, r.URIState, r.BootNext, r.BootOrder)
 }
 
-const firmwareHolds, firmwareHold = "httpboot-firmware", "held"
-
-type heldSetting struct {
-	Attribute string `json:"attribute"`
-	Bios      string `json:"bios"`
-}
+const firmwareHold = "httpboot-firmware"
 
 func biosDigest(b redfish.Bios) string {
 	canonical := func(names []string, values map[string]json.RawMessage) map[string]any {
@@ -200,8 +195,13 @@ func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan i
 			return record, err
 		}
 		var needed bool
-		if firmware, needed, err = k.planFirmware(ctx, work, plan, record, least); err != nil || !needed {
+		if firmware, needed, err = k.planFirmware(ctx, work, plan, record, least); errors.Is(err, errFirmwareUnread) {
+			return record, nil
+		} else if err != nil {
 			return record, err
+		} else if !needed {
+			k.releaseHold(ctx, work)
+			return record, nil
 		}
 		if err := work.Step(ctx, site.Step{Name: flow.firmware.plan, Payload: firmware, Send: func(context.Context) error { return nil },
 			Observe: func(context.Context, json.RawMessage) (bool, error) { return true, nil }}); err != nil {
@@ -214,15 +214,20 @@ func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan i
 	return k.prepare(ctx, work, plan)
 }
 
+// errFirmwareUnread is planFirmware's answer when the BMC cannot show whether
+// the firmware is ready for HTTP boot.
+var errFirmwareUnread = errors.New("the BMC does not show whether the firmware is ready for HTTP boot")
+
 // planFirmware decides, with GETs only, whether the server's firmware must
 // be prepared before it can boot the loader over HTTPS. It must when its
 // BootOptions list no UEFI HTTP boot over IPv4 for the boot NIC, the
 // standard sign that HTTP boot is off, or when the BMC reports a boot
 // certificate firmware has not taken. A BMC that lists no BootOptions, or
-// none with a device path, shows nothing either way, and the run goes on as
-// before. When the root is absent and the BootOptions can be read, the
-// root is enrolled in the preparation, so a BMC that reports it incomplete
-// is cycled before the window opens.
+// none with a device path, shows nothing either way: planFirmware returns
+// errFirmwareUnread, the run goes on as before, and a hold stays, since only
+// a BMC that shows the firmware ready lifts it. When the root is absent and
+// the BootOptions can be read, the root is enrolled in the preparation, so
+// a BMC that reports it incomplete is cycled before the window opens.
 func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan installPlan, record installRecord, least time.Duration) (firmwarePlan, bool, error) {
 	connection := conn(work)
 	macs := record.MACs
@@ -230,16 +235,16 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		macs = []string{plan.bootMAC}
 	}
 	if len(macs) == 0 {
-		return firmwarePlan{}, false, nil
+		return firmwarePlan{}, false, errFirmwareUnread
 	}
 	options, err := connection.BMC.BootOptions(ctx, connection.System)
 	switch {
 	case errors.Is(err, redfish.ErrUnsupported):
-		return firmwarePlan{}, false, nil
+		return firmwarePlan{}, false, errFirmwareUnread
 	case err != nil:
 		return firmwarePlan{}, false, &site.Cause{Message: "the server's boot options could not be read; nothing was sent", Err: err}
 	case !redfish.DevicePathsReported(options):
-		return firmwarePlan{}, false, nil
+		return firmwarePlan{}, false, errFirmwareUnread
 	}
 	incomplete, err := connection.BMC.BootCertificatesIncomplete(ctx, connection.System)
 	if err != nil {
@@ -274,12 +279,13 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 			return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; "+settingRefusal(firmware, setting.Current, err)+". Nothing was sent")
 		}
 		firmware.To = setting.Enabled
-		var held heldSetting
-		if found, err := work.Store().GetRecord(work.Device, firmwareHolds, firmwareHold, &held); err != nil {
+		if held, found, err := work.Held(ctx, firmwareHold); err != nil {
 			return firmwarePlan{}, false, &site.Cause{Message: "the site's record of an earlier firmware preparation could not be read; nothing was sent", Err: err}
-		} else if found && held.Attribute == setting.Attribute && held.Bios == biosDigest(bios) {
+		} else if found && held.Setting == setting.Attribute && held.Digest == biosDigest(bios) {
 			return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, firmware.need()+"; an earlier operation powered the server on for its firmware to apply "+firmware.setting()+
-				", and it did not apply. Fleet powers the server on for it again only once the server's BIOS settings change: turn the setting on in the BIOS setup by hand, or discard or change the pending BIOS settings on the BMC, before "+k.as().purpose+". Nothing was sent")
+				", and it did not apply. Fleet powers the server on for it again only once the server's BIOS settings change or a person removes the site's hold: turn the setting on in the BIOS setup by hand, or discard or change the pending BIOS settings on the BMC, before "+k.as().purpose+". Nothing was sent")
+		} else if found {
+			_ = work.Release(ctx, firmwareHold)
 		}
 		pending := bios.PendingChanges()
 		own := len(pending) == 1 && pending[0] == setting.Attribute && redfish.SameValue(bios.Pending[setting.Attribute], setting.Enabled)
@@ -512,7 +518,7 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 		unapplied = firmware.Attribute != "" && errors.As(err, &refusal)
 		return err
 	}
-	_ = work.Store().DeleteRecord(work.Device, firmwareHolds, firmwareHold)
+	k.releaseHold(ctx, work)
 	if err := work.Step(ctx, k.forceOffStep(work, steps.applyOff, firmware)); err != nil {
 		if errors.Is(err, errForeignOverride) {
 			return refuse(ReasonUnsupportedTarget, "the firmware applied the setting, and the server was not forced off after it")
@@ -814,8 +820,21 @@ func (k HTTPSInstall) holdSetting(ctx context.Context, work *site.Work, firmware
 	if power, err := connection.Observe(read); err != nil || power.State != "Off" {
 		return
 	}
-	if bios, err := connection.BMC.Bios(read, connection.System); err == nil {
-		_ = work.Store().PutRecord(work.Device, work.Fence, firmwareHolds, firmwareHold, heldSetting{Attribute: firmware.Attribute, Bios: biosDigest(bios)})
+	bios, err := connection.BMC.Bios(read, connection.System)
+	if err != nil {
+		return
+	}
+	write, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), site.BMCRequestTimeout)
+	defer cancelWrite()
+	_ = work.Hold(write, site.Hold{Name: firmwareHold, Setting: firmware.Attribute, Digest: biosDigest(bios),
+		Message: "The " + k.as().noun + " powered the server on for its firmware to apply " + firmware.setting() + ", and it did not apply. Fleet powers the server on for it again only once the server's BIOS settings change or a person removes this hold"})
+}
+
+func (k HTTPSInstall) releaseHold(ctx context.Context, work *site.Work) {
+	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), site.BMCRequestTimeout)
+	defer cancel()
+	if _, found, err := work.Held(release, firmwareHold); err == nil && found {
+		_ = work.Release(release, firmwareHold)
 	}
 }
 
