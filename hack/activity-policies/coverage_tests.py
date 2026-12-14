@@ -24,6 +24,7 @@ PLURAL = {
     "DevicePowerOperation": "devicepoweroperations", "DeviceWipe": "devicewipes", "DeviceInstallation": "deviceinstallations",
     "DeviceCommissioning": "devicecommissionings", "DeviceCommissioningPlan": "devicecommissioningplans",
     "DeviceCommissioningPlanApproval": "devicecommissioningplanapprovals", "DeviceCustody": "devicecustodies",
+    "DeviceDiskWipe": "devicediskwipes", "DeviceManagementSession": "devicemanagementsessions",
     "CleaningPolicy": "cleaningpolicies", "MachineOffering": "machineofferings",
     "MachineOfferingAssignment": "machineofferingassignments", "MachineProfile": "machineprofiles",
     "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations",
@@ -31,7 +32,7 @@ PLURAL = {
 FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider.metal.datumapis.com"
 for k in ["Device", "DeviceClaim", "Site", "Facility", "Rack", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType", "Cable",
           "DevicePowerOperation", "DeviceWipe", "DeviceInstallation", "DeviceCommissioning", "DeviceCommissioningPlan",
-          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy"]:
+          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe", "DeviceManagementSession"]:
     GROUP_OF[k] = FLEET
 for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation"]:
     GROUP_OF[k] = METAL
@@ -386,6 +387,8 @@ ops = [
      f"started qualifying server {dev} under plan burnin-v3", "Qualification of server {s} {o}"),
     ("DevicePowerOperation", "power operation", {"deviceRef": {"name": dev}, "action": "ForceOff"},
      f"asked to force off server {dev}", "Force off of server {s} {o}"),
+    ("DeviceDiskWipe", "disk wipe", {"deviceRef": {"name": dev}, "disks": ["SERIAL-EXAMPLE-2"]},
+     f"asked to wipe disks on server {dev}", "Disk wipe of server {s} {o}"),
 ]
 FLEET_USER = "system:fleet-release-controller@fleet.datumapis.com"
 COORDINATOR = "system:fleet-custody-coordinator@fleet.datumapis.com"
@@ -433,6 +436,51 @@ for kind, word, spec, request, result in ops:
       req=obj(kind, name, staff_spec, labels=dev_uid), resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Succeeded"})),
       no_match=True)
     negatives(kind, name)
+
+# ---- management sessions -------------------------------------------------
+kind = "DeviceManagementSession"
+name = f"{alloc}-session-1"
+METAL_PROVIDER = "metal-provider@example.com"
+spec = {"deviceRef": {"name": dev}, "authority": for_alloc, "sequence": 1, "profile": "Power", "ttl": "30m"}
+stopped = dict(spec, stopRequested=True)
+t(f"{kind} opened for an allocation", kind, audit(kind, "create", name, user=METAL_PROVIDER, resp=obj(kind, name, spec, labels=dev_uid)),
+  "open", f"{METAL_PROVIDER} opened a Power management session on server {dev} for allocation {alloc}")
+t(f"{kind} metadata-level request", kind, audit(kind, "create", name, user=METAL_PROVIDER), "request",
+  f"{METAL_PROVIDER} requested a management session {name}")
+t(f"{kind} request without the device-uid label", kind, audit(kind, "create", name, user=METAL_PROVIDER, resp=obj(kind, name, spec)),
+  "request", f"{METAL_PROVIDER} requested a management session {name}")
+t(f"{kind} stop requested with a merge patch", kind, audit(kind, "patch", name, user=METAL_PROVIDER, req={"spec": {"stopRequested": True}},
+  resp=obj(kind, name, stopped, labels=dev_uid)), "stop", f"{METAL_PROVIDER} asked to end management session {name}")
+t(f"{kind} stop requested with an update", kind, audit(kind, "update", name, user=METAL_PROVIDER, req=obj(kind, name, stopped, labels=dev_uid),
+  resp=obj(kind, name, stopped, labels=dev_uid)), "stop", f"{METAL_PROVIDER} asked to end management session {name}")
+t(f"{kind} stop requested with a JSON Patch", kind, audit(kind, "patch", name, user=METAL_PROVIDER,
+  req=[{"op": "add", "path": "/spec/stopRequested", "value": True}], resp=obj(kind, name, stopped, labels=dev_uid)),
+  "stop", f"{METAL_PROVIDER} asked to end management session {name}")
+t(f"{kind} finalizer write by Fleet on a stopped session is not described", kind, audit(kind, "update", name, user=COORDINATOR,
+  req=obj(kind, name, stopped, labels=dev_uid), resp=obj(kind, name, stopped, labels=dev_uid)), no_match=True)
+t(f"{kind} metadata write that keeps the session running is not described", kind, audit(kind, "update", name, user=METAL_PROVIDER,
+  req=obj(kind, name, spec, labels=dev_uid), resp=obj(kind, name, spec, labels=dev_uid)), no_match=True)
+t(f"{kind} metadata-level write is not described", kind, audit(kind, "patch", name, user=METAL_PROVIDER), no_match=True)
+t(f"{kind} deleted", kind, audit(kind, "delete", name, user=METAL_PROVIDER), "delete", f"{METAL_PROVIDER} deleted management session {name}")
+for phase, rule_name, outcome in (("Succeeded", "succeeded", "ended"), ("Failed", "failed", "failed: synthetic failure"),
+                                  ("Cancelled", "cancelled", "was cancelled: synthetic failure")):
+    t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure"})),
+      rule_name, f"Management session on server {dev} {outcome}")
+t(f"{kind} stopped without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+  resp=obj(kind, name, stopped, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded"})),
+  "failed", f"Management session on server {dev} failed: DeadlineExceeded")
+t(f"{kind} cancellation without a message or reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+  resp=obj(kind, name, spec, labels=dev_uid, status={"phase": "Cancelled"})),
+  "cancelled", f"Management session on server {dev} was cancelled")
+t(f"{kind} failed for a wrong device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+  resp=obj(kind, name, spec, status={"phase": "Failed", "reason": "DeviceIdentityMismatch",
+                                     "message": "the device-uid label does not match the Device"})),
+  "ended-without-device-uid", f"Management session {name} on server {dev} failed: the device-uid label does not match the Device")
+for phase in ("Admitted", "Dispatched"):
+    t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase})), no_match=True)
+negatives(kind, name)
 
 # ---- plans, custody, policies -------------------------------------------
 t("DeviceCommissioningPlan proposed", "DeviceCommissioningPlan", audit("DeviceCommissioningPlan", "create", "burnin-v3",

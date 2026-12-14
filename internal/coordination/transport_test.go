@@ -876,3 +876,46 @@ func TestFederationCarriesASecretInstallationsPayloadOnlyWhenSet(t *testing.T) {
 		t.Fatalf("result %+v, found %v", result, found)
 	}
 }
+
+// TestTheHubReadsTheSiteRelayEndpoint reads the relay endpoint the site
+// publishes on the report handoff, follows its changes, and counts a
+// missing, invalid or unreadable one as none.
+func TestTheHubReadsTheSiteRelayEndpoint(t *testing.T) {
+	f := newFixture(t)
+	if _, reported, err := f.hub.RelayEndpoint(f.ctx, device); err != nil || reported {
+		t.Fatalf("an unobserved report has an endpoint: %v %v", reported, err)
+	}
+	f.fed.sync()
+	f.observe()
+	if _, reported, err := f.hub.RelayEndpoint(f.ctx, device); err != nil || reported {
+		t.Fatalf("a site with no relay reported one: %v %v", reported, err)
+	}
+	endpoint := "https://relay.cell-example-a.example.com"
+	var unreadable error
+	f.cell.Relay = func() (string, error) { return endpoint, unreadable }
+	f.observe()
+	if got, reported, err := f.hub.RelayEndpoint(f.ctx, device); err != nil || !reported || got != endpoint {
+		t.Fatalf("endpoint = %q, %v, %v", got, reported, err)
+	}
+	endpoint = "https://relay-2.cell-example-a.example.com:8443"
+	f.observe()
+	if got, reported, _ := f.hub.RelayEndpoint(f.ctx, device); !reported || got != endpoint {
+		t.Fatalf("a changed endpoint = %q, %v", got, reported)
+	}
+	for _, invalid := range []string{"http://relay.example.com", "https://relay.example.com/path", ""} {
+		endpoint = invalid
+		f.observe()
+		if got, reported, _ := f.hub.RelayEndpoint(f.ctx, device); reported {
+			t.Fatalf("%q was published as %q", invalid, got)
+		}
+	}
+	endpoint, unreadable = "https://relay.example.com", errors.New("unreadable")
+	f.observe()
+	if _, reported, _ := f.hub.RelayEndpoint(f.ctx, device); reported {
+		t.Fatal("an unreadable endpoint keeps the last one")
+	}
+	// The delivery declaration and the relay endpoint are read apart.
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
+		t.Fatal("a relay endpoint declared delivery methods")
+	}
+}

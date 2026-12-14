@@ -200,8 +200,24 @@ the operation's `status`, which a status writer could change. Evidence of
 every kind that records evidence.
 
 The evidence also keeps its existing bounds: at most 10 steps, no
-`installerVerifiedBootstrap`, 4 KiB in all, no unknown field. No CRD changes:
+`installerVerifiedBootstrap`, 8 KiB in all, no unknown field. No CRD changes:
 the status `evidence` field already preserves unknown fields.
+
+An install that overwrote stale LVM or md members also records them in the
+evidence as `overwrittenMembers`, each with `device`, `type`, `uuid` and an
+optional `volume`, under the installer status's `overwritten` bounds: at
+most 8, each device once. The evidence limit is 8 KiB because 8 of the
+widest members come to about 2.7 KiB on top of the rest. Rolling the coordinator back to an earlier
+build brings back its 4 KiB limit, which refuses up to 8 KiB of evidence
+from an installation this build admitted and that is still in flight, so
+let in-flight installations finish before rolling the coordinator back. The site copies them from the installer's written
+status when it intends the disk boot, keeps them in a site record rather
+than the journal's 1 KiB step payload, and sends the field only when the
+admitted snapshot sets `installEvidenceOverwritten` to `accepted`. This
+build's coordinator always sets it, because an earlier coordinator refuses
+evidence with a field it does not know. If the endpoint cannot be read at
+that moment and the installation names no bootstrap data, the disk boot goes
+ahead without the list; the window still holds it until it is evicted.
 
 ## No source address lists
 
@@ -500,6 +516,149 @@ Two constraints bind the later steps:
 }
 ```
 
+A `failed` status for `target-disk-member`, `fs-uuid-collision` or
+`part-uuid-collision` may name the device behind it. For a filesystem the
+target shares with another device, `target` is the target's device and
+`device` the other one:
+
+```json
+{
+  "state": "failed",
+  "code": "target-disk-member",
+  "conflict": {
+    "target": "nvme0n1p2",
+    "device": "nvme1n1p2",
+    "serial": "<serial>",
+    "uuid": "<filesystem UUID>",
+    "type": "btrfs"
+  }
+}
+```
+
+When the target itself carries a member signature, such as one half of
+an old OS's md mirror, `target` and `device` are the same device, `serial`
+is the target disk's, and `uuid` is the member's, when blkid reports one:
+
+```json
+{
+  "state": "failed",
+  "code": "target-disk-member",
+  "conflict": {
+    "target": "nvme0n1p1",
+    "device": "nvme0n1p1",
+    "serial": "<serial>",
+    "uuid": "<array UUID>",
+    "type": "linux_raid_member"
+  }
+}
+```
+
+For `fs-uuid-collision` and `part-uuid-collision`, `device` is the other
+device that already carries one of the image's identifiers, and `uuid` is
+that identifier. Every other refusal code posts no detail: the full error
+is only on the server's console.
+
+The window keeps the conflict, and the site names it in the `Failed`
+message, for example `the installer failed before writing the disk:
+target-disk-member; the target's nvme0n1p1, on the disk with serial
+"<serial>", is a linux_raid_member with UUID <uuid>, so erasing the target
+would damage the volume, array or pool it belongs to`.
+
+An installer that cannot fit a value into the bounds below drops the type,
+then the serial, then a member's UUID, and sends no conflict when even the
+device names do not fit.
+
+#### Rolling out refusal detail
+
+The widened `uuid` and `type` and the member and collision conflicts are new
+values in a strict contract. An earlier site's window status decoder, an
+earlier endpoint and an earlier `BootWindow` CRD refuse them. Roll the CRDs
+first; the coordinator is unaffected.
+
+A new endpoint before the sites is safe for a published site image. Such a
+site names the installer its own build carries: a digest setting that
+disagrees with the build keeps the build's digest and refuses every install
+(`expectedDigest` in `cmd/fleet-multiplane/httpsinstall.go`). The endpoint
+serves only the installer a window names, refusing an open whose installer
+it does not hold with `RefusalOtherInstaller`. So an earlier site's window
+runs the earlier installer, which posts only the values that site reads; a
+release's boot image carries the two releases before it. Only an
+unpublished site image whose digest setting names a newer installer can
+read a status it cannot decode. A site from this change on fails such an
+install at once, with a message that names the build skew, and clears its
+boot override, instead of retrying it as an unreachable endpoint. An
+earlier installer's body is unchanged, and the endpoint keeps accepting it.
+
+Rolling the endpoint back past this change is not safe while a window holds
+a member conflict with no UUID: an earlier endpoint writes the stored
+conflict back with an empty `uuid`, which the CRD refuses, so that window
+can no longer be updated. Let such windows close before rolling back.
+
+A `written` status lists the stale LVM physical volumes and md RAID members
+the installer erased on the target, each from a volume group or array with
+every member on the target
+([installer step 7](../../hack/installer/README.md#what-the-installer-does)):
+
+```json
+{
+  "state": "written",
+  "overwritten": [
+    {"device": "nvme0n1p3", "type": "LVM2_member", "uuid": "<PV UUID>", "volume": "<VG name>"},
+    {"device": "nvme0n1p4", "type": "linux_raid_member", "uuid": "<array UUID>"}
+  ]
+}
+```
+
+It is new in the request body under the same rule. The `BootWindow` keeps
+it in `status.installer.overwritten`, and the installation's evidence keeps
+it as `overwrittenMembers` (see the evidence bounds above). Only this
+build's installer posts it, and a published site names its own build's
+installer digest, which the endpoint serves alone. So an endpoint that
+moves before a site serves that site's windows the earlier installer, which
+refuses the stale member as before, and an earlier site never reads a
+window that carries `overwritten`. The `BootWindow` CRD ships with the
+endpoint; the coordinator must accept `overwrittenMembers` before a site
+of this build sends it, which the snapshot gate below ensures.
+
+### Wipe windows
+
+A [disk wipe](device-custody.md#device-disk-wipes) boots the same installer
+in a window of kind `wipe`. The open names the installer digest and a wipe
+config, and no install config, burn-in config or image digest. The endpoint
+adds the status URL and serves it as `config.json`:
+
+```json
+{
+  "version": "fleet.datumapis.com/wipe-config/v1",
+  "operation": "<window key>",
+  "systemUUID": "<lowercase UUID>",
+  "installTarget": "<serial>",
+  "disks": ["<serial>"],
+  "status": {"url": "https://<endpoint>/boot/v1/w/<capability>/status"},
+  "trustPEM": "<boot root>"
+}
+```
+
+The installer reads the version first and runs the wipe for this version
+only, so an install config is never read as a wipe. Its `written` status
+lists each disk it wiped:
+
+```json
+{
+  "state": "written",
+  "wiped": [{"serial": "<serial>", "sizeBytes": 1099511627776, "device": "259:4",
+             "found": ["gpt", "PMBR", "btrfs"], "removed": ["btrfs", "gpt", "PMBR"]}]
+}
+```
+
+| Field | Rule | Refused with |
+|---|---|---|
+| `disks` | 1 to 8 distinct serials of `[A-Za-z0-9][A-Za-z0-9._-]{0,55}`, so never a kernel path, and never `installTarget` | `a wiped disk serial is not [A-Za-z0-9._-]{1,56}`; `a wipe never names the install target`; `a wipe names each disk once`; `a wipe names 1 to 8 disks` |
+| Installer status `wiped` | In a wipe window only. Required on `written`, and allowed on `failed` with `wipe-refused-after-wipe`, `wipe-failed` or `wipe-signatures-remain`, where it lists the disks wiped before the wipe stopped. `device` is `major:minor`, `sizeBytes` is positive, and `found` and `removed` each hold at most 32 signature kinds of `[A-Za-z0-9_.-]{1,32}`. `bootEntry`, on at most one disk, is four uppercase hex digits: the number of the first active disk entry in the UEFI boot order, when it starts from that disk. The installer keeps each list to `min(32, 128 / (2 × disks))`, so a status of 8 disks at the longest serial, device number, code and signatures still fits the 8 KiB limit | `only a written status, or a failed wipe that may have changed a disk, lists wiped disks`; `only a wipe window's status lists wiped disks`; `a wiped disk's device number is not major:minor`; at the endpoint, 400 `a wipe's written status lists the disks it wiped` |
+
+A wipe window takes no first-boot report. Its status body is limited to
+8 KiB, and an install or burn-in status that lists wiped disks is refused.
+
 The installer's `written` status may carry the digest it verified on disk:
 
 ```json
@@ -517,6 +676,8 @@ The installer's `written` status may carry the digest it verified on disk:
 | `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
 | `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |
 | Installer status `bootstrap` | `sha256:<64 lowercase hex>`, on `written` only. A burn-in status carries none | `only a written installer status names a bootstrap digest`; `an installer status bootstrap digest is sha256:<hex>`; `a burn-in status names no bootstrap digest` |
+| Installer status `overwritten` | Optional, on `written` only, in an install window. 1 to 8 entries, each device once. `device` is a kernel name as in `conflict`, `type` is `[A-Za-z0-9_]{1,32}`, `uuid` is `[0-9A-Za-z:-]{1,64}`, and `volume` is optional, `[A-Za-z0-9+_.:-]{1,128}`. A wipe or burn-in status carries none | `only a written installer status lists overwritten members`; `a status lists at most 8 overwritten members`; `a status lists each overwritten device once`; `an overwritten member names its device by kernel name`; `a wipe window's status lists no overwritten members`; `a burn-in status lists no overwritten members` |
+| Installer status `conflict` | Optional, on `failed` with code `target-disk-member`, `fs-uuid-collision` or `part-uuid-collision` only, the device behind it. `target` and `device` are kernel names of 1 to 63 characters, `A-Z`, `a-z`, `0-9` and `/_.:-`, starting with a letter or digit. `serial` is optional, 1 to 64 of `A-Z`, `a-z`, `0-9`, space and `._:+/-`. `uuid` is `[0-9A-Za-z:-]{1,64}`, required when `device` is not `target`; `device` equals `target` only on `target-disk-member`. `type` is optional, `[A-Za-z0-9_]{1,32}`. A burn-in status carries none | `only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict`; `a disk conflict names its devices by kernel name`; `a disk conflict's serial is 1 to 64 plain characters`; `a disk conflict with another device names the identifier they share`; `only target-disk-member names a conflict on the target itself`; `a disk conflict's UUID is [0-9A-Za-z:-]{1,64}`; `a disk conflict's type is [A-Za-z0-9_]{1,32}`; `a burn-in status names no disk conflict` |
 
 Limits. A body is refused over its limit, never truncated, with `the body is
 over <limit> bytes`:
@@ -525,7 +686,7 @@ over <limit> bytes`:
 |---|---|---|
 | `config.json`, as the installer decodes it and as the contract validates it | 8 KiB (8192) | 192 KiB (196608) |
 | Window open request, as the endpoint reads and decodes it | 16 KiB (16384) | 208 KiB (212992) |
-| Installer status | 256 bytes | 256 bytes |
+| Installer status | 4 KiB (4096); a burn-in status 512 bytes | 4 KiB (4096) |
 
 The endpoint reads an open request up to 208 KiB, then refuses one with no
 `bootstrap` that is over 16 KiB, so a request without bootstrap data keeps
@@ -823,10 +984,13 @@ The smallest safe option was taken each time.
     by a build with another root. A removal the BMC
     refuses or that never reads back does not fail a verified install: the
     `Succeeded` message says the root could not be shown removed, and the
-    evidence names the restore step `install-restore boot-root-kept` in
-    place of `install-restore`. That keeps the evidence within custody's
-    10 steps, which an install that prepared the server already fills, and
-    needs no API change. The journal keeps the removal as
+    evidence names the restore step `install-restore boot-root-kept`. A
+    removal read back gone names it `install-restore boot-root-removed`, and
+    a list with no root to remove `install-restore boot-root-absent`. A
+    journal the worker cannot read counts as kept. That keeps the evidence
+    within custody's 10 steps, which an install that prepared the server
+    already fills. Custody checks only that a step name has 1 to 63
+    characters, so this needs no API change. The journal keeps the removal as
     `install-remove-root`.
 
 ## Compatibility between generations

@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -49,7 +52,7 @@ var ErrNotServing = errors.New("coordination: the site process is stopping or do
 // ErrResultPublished means the handoff already carries the assignment's
 // result, which the site's cache has not shown yet. The worker sends nothing
 // and the result stands.
-var ErrResultPublished = errors.New("coordination: the handoff already carries the assignment's result")
+var ErrResultPublished = fmt.Errorf("coordination: the handoff already carries the assignment's result (%w)", site.ErrBegun)
 
 // ErrBegunElsewhere means the handoff carries a begun record this process
 // did not write: another site process began the assignment. The worker stops
@@ -111,6 +114,10 @@ type SiteReconciler struct {
 	// Delivery reads the site enrollment's delivery declaration. An error
 	// publishes no declaration.
 	Delivery func() ([]custody.OfferedMethod, error)
+	// Relay reads the site's relay endpoint, where a management session's
+	// client reaches the site's gateway. Nil, "" or an error reports none;
+	// an endpoint that is not valid is not reported.
+	Relay func() (string, error)
 	// ConfigFiles are the files Dispatch and Delivery read. A change in
 	// one of their directories reconciles every handoff, so a new
 	// declaration is published and a held assignment starts without a
@@ -170,6 +177,9 @@ func (r *SiteReconciler) init() {
 		r.began, r.wrote, r.seen = map[string]Began{}, map[string]Began{}, map[string]Began{}
 		if r.Runner != nil && r.Runner.Begun == nil {
 			r.Runner.Begun = r
+		}
+		if r.Runner != nil && r.Runner.Holds == nil {
+			r.Runner.Holds = r
 		}
 		// A worker stores its fence before it runs anything. Its handoff
 		// and the Device's report are woken then, so both carry the new
@@ -266,7 +276,8 @@ func (r *SiteReconciler) overwritten(object client.Object) bool {
 // they store no result.
 //
 // A worker that waits for a retry, for dispatch or for its payload is not
-// running, and is not started: the next site process starts it.
+// running, and is not started: the next site process starts it. A stop
+// assignment is the exception: it is started, and the drain waits for it.
 func (r *SiteReconciler) Drain(ctx context.Context) error {
 	r.init()
 	r.mu.Lock()
@@ -646,7 +657,116 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 		log.FromContext(ctx).Info("the site publishes no delivery declaration", "reason", err.Error())
 	}
 	observation.Delivery = declared
+	relay, err := r.relay()
+	if err != nil {
+		log.FromContext(ctx).Info("the site publishes no relay endpoint", "reason", err.Error())
+	}
+	observation.Relay = relay
+	if current := handoff.Status.Observation; current != nil {
+		observation.Holds = slices.Clone(current.Holds)
+	}
 	return reconcile.Result{}, r.publish(ctx, handoff, spec.Device, observation)
+}
+
+// relay reads the relay endpoint, or nil when the site reports none.
+func (r *SiteReconciler) relay() (*RelayDeclaration, error) {
+	if r.Relay == nil {
+		return nil, nil
+	}
+	endpoint, err := r.Relay()
+	if err != nil || endpoint == "" {
+		return nil, err
+	}
+	if err := site.ValidRelayEndpoint(endpoint); err != nil {
+		return nil, err
+	}
+	return &RelayDeclaration{Endpoint: endpoint}, nil
+}
+
+func (r *SiteReconciler) report(ctx context.Context, device string) (*MachineAllocationHandoff, error) {
+	handoff := &MachineAllocationHandoff{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: ReportName(device)}, handoff); err != nil {
+		return nil, err
+	}
+	spec := handoff.Spec
+	if spec.Cell != r.Cell || handoff.Labels[CellLabel] != r.Cell || handoff.Labels[RoleLabel] != RoleReport || spec.Device != device || spec.AssignmentJSON != "" {
+		return nil, ErrNotDelivered
+	}
+	return handoff, nil
+}
+
+func (r *SiteReconciler) Held(ctx context.Context, device, name string) (site.Hold, bool, error) {
+	handoff, err := r.report(ctx, device)
+	switch {
+	case apierrors.IsNotFound(err):
+		return site.Hold{}, false, nil
+	case err != nil:
+		return site.Hold{}, false, err
+	case handoff.Status.Observation == nil:
+		return site.Hold{}, false, nil
+	}
+	for _, hold := range handoff.Status.Observation.Holds {
+		if hold.Name == name {
+			return hold, true, nil
+		}
+	}
+	return site.Hold{}, false, nil
+}
+
+func (r *SiteReconciler) Hold(ctx context.Context, device string, hold site.Hold) error {
+	return r.changeHolds(ctx, device, func(holds []site.Hold) []site.Hold {
+		holds = slices.DeleteFunc(holds, func(h site.Hold) bool { return h.Name == hold.Name })
+		return append(holds, hold)
+	})
+}
+
+func (r *SiteReconciler) Release(ctx context.Context, device, name string) error {
+	err := r.changeHolds(ctx, device, func(holds []site.Hold) []site.Hold {
+		return slices.DeleteFunc(holds, func(h site.Hold) bool { return h.Name == name })
+	})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change func([]site.Hold) []site.Hold) error {
+	r.init()
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		handoff, err := r.report(ctx, device)
+		if err != nil {
+			return err
+		}
+		observation := Observation{Cell: r.Cell}
+		if current := handoff.Status.Observation; current != nil {
+			observation = *current.deepCopy()
+		} else {
+			if declared, err := r.declaration(); err == nil {
+				observation.Delivery = declared
+			}
+			if relay, err := r.relay(); err == nil {
+				observation.Relay = relay
+			}
+		}
+		holds := change(slices.Clone(observation.Holds))
+		if len(holds) == 0 {
+			holds = nil
+		}
+		if equality.Semantic.DeepEqual(holds, observation.Holds) {
+			return nil
+		}
+		seen, err := r.Runner.Store.Peek(device)
+		if err != nil {
+			return err
+		}
+		observation.Holds, observation.Fence, observation.ObservedAt = holds, FenceReport{Seen: seen}, r.now()
+		r.mu.Lock()
+		r.published[handoff.Name] = *observation.deepCopy()
+		r.mu.Unlock()
+		updated := handoff.DeepCopy()
+		updated.Status.Observation = &observation
+		return r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{}))
+	})
 }
 
 // declaration reads the delivery declaration, or nil.
@@ -723,7 +843,9 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 	dispatching := r.Dispatch == nil || r.Dispatch()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped || r.draining || r.running[name] {
+	// A drain still starts a stop: it sends nothing, and it ends a worker
+	// that may otherwise serve until its deadline, past the drain's limit.
+	if r.stopped || (r.draining && assignment.Stop == nil) || r.running[name] {
 		return 0
 	}
 	if refused, ok := r.rejected[name]; ok && refused == uid {

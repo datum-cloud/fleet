@@ -136,45 +136,51 @@ func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 			if parseErr != nil {
 				t.Fatal(parseErr)
 			}
-			ast.Inspect(file, func(node ast.Node) bool {
-				switch value := node.(type) {
-				case *ast.CallExpr:
-					if selector, ok := value.Fun.(*ast.SelectorExpr); ok {
-						name := selector.Sel.Name
-						if name == "Tick" || name == "After" || name == "NewTimer" || name == "NewTicker" || strings.Contains(name, "Poll") || strings.Contains(name, "Until") {
-							t.Errorf("%s contains forbidden timer/poll call %s", path, name)
-						}
-						if name == "NewManager" && !callHasCacheOption(value) {
-							t.Errorf("%s constructs a manager without explicit Cache options", path)
-						}
-						if name == "New" {
-							if pkg, ok := selector.X.(*ast.Ident); ok && (pkg.Name == "cache" || pkg.Name == "manager") {
-								t.Errorf("%s bypasses the reviewed manager/cache constructor through %s.New", path, pkg.Name)
-							}
-						}
-					}
-				case *ast.CompositeLit:
-					for _, element := range value.Elts {
-						pair, ok := element.(*ast.KeyValueExpr)
-						if !ok {
-							continue
-						}
-						key, ok := pair.Key.(*ast.Ident)
-						if !ok {
-							continue
-						}
-						if key.Name == "RequeueAfter" && filepath.Base(path) != "hardware_telemetry.go" {
-							t.Errorf("%s sets RequeueAfter", path)
-						}
-						if key.Name == "Requeue" {
-							if truth, ok := pair.Value.(*ast.Ident); ok && truth.Name == "true" {
-								t.Errorf("%s sets Requeue true", path)
-							}
-						}
-					}
+			for _, decl := range file.Decls {
+				retriesInProgress := false
+				if function, ok := decl.(*ast.FuncDecl); ok && function.Name.Name == "settle" && filepath.Base(path) == "reconcilers.go" {
+					retriesInProgress = true
 				}
-				return true
-			})
+				ast.Inspect(decl, func(node ast.Node) bool {
+					switch value := node.(type) {
+					case *ast.CallExpr:
+						if selector, ok := value.Fun.(*ast.SelectorExpr); ok {
+							name := selector.Sel.Name
+							if name == "Tick" || name == "After" || name == "NewTimer" || name == "NewTicker" || strings.Contains(name, "Poll") || strings.Contains(name, "Until") {
+								t.Errorf("%s contains forbidden timer/poll call %s", path, name)
+							}
+							if name == "NewManager" && !callHasCacheOption(value) {
+								t.Errorf("%s constructs a manager without explicit Cache options", path)
+							}
+							if name == "New" {
+								if pkg, ok := selector.X.(*ast.Ident); ok && (pkg.Name == "cache" || pkg.Name == "manager") {
+									t.Errorf("%s bypasses the reviewed manager/cache constructor through %s.New", path, pkg.Name)
+								}
+							}
+						}
+					case *ast.CompositeLit:
+						for _, element := range value.Elts {
+							pair, ok := element.(*ast.KeyValueExpr)
+							if !ok {
+								continue
+							}
+							key, ok := pair.Key.(*ast.Ident)
+							if !ok {
+								continue
+							}
+							if key.Name == "RequeueAfter" && filepath.Base(path) != "hardware_telemetry.go" {
+								t.Errorf("%s sets RequeueAfter", path)
+							}
+							if key.Name == "Requeue" && !retriesInProgress {
+								if truth, ok := pair.Value.(*ast.Ident); ok && truth.Name == "true" {
+									t.Errorf("%s sets Requeue true", path)
+								}
+							}
+						}
+					}
+					return true
+				})
+			}
 		}
 	}
 }

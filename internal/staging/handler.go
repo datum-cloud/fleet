@@ -485,7 +485,7 @@ func (h Handler) rejected(ctx context.Context, claim *fleetv1.Machine, reason, m
 }
 
 // errReleasing means the release has not finished; the event is retried.
-var errReleasing = errors.New("synthetic release is in progress")
+var errReleasing = manager.InProgressError{Reason: "synthetic release is in progress"}
 
 // releaseGone releases what a Machine that disappeared still holds: its
 // allocation, and with it the server and the quota claim, or the quota claim

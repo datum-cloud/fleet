@@ -282,7 +282,7 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	}
 	// The site's handoff controller is the record of begun assignments.
 	runner.Begun = &site.ProcessBeginnings{}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DevicePowerOperation"}) {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceDiskWipe", "DevicePowerOperation"}) {
 		t.Fatalf("kinds without the HTTPS environment = %v", kinds)
 	}
 	// The credential directory is empty, so a refusal for the site's
@@ -308,6 +308,10 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	burnIn, ok := runner.Kinds["DeviceCommissioning"].(redfishwork.HTTPSBurnIn)
 	if !ok || burnIn.Boot == nil || burnIn.Boot.Endpoint == nil || burnIn.Boot.BootURL != install.BootURL || burnIn.Boot.RootSHA256 != install.RootSHA256 {
 		t.Fatalf("the burn-in does not boot over the install's settings: %+v", runner.Kinds["DeviceCommissioning"])
+	}
+	wipe, ok := runner.Kinds["DeviceDiskWipe"].(redfishwork.HTTPSWipe)
+	if !ok || wipe.Boot == nil || wipe.Boot.Endpoint == nil || wipe.Boot.InstallerDigest != install.InstallerDigest || wipe.Boot.RootSHA256 != install.RootSHA256 {
+		t.Fatalf("the disk wipe does not boot the installer over the install's settings: %+v", runner.Kinds["DeviceDiskWipe"])
 	}
 	// With the settings, the same burn-in passes its input check and is
 	// refused only for the credential no file holds.
@@ -340,7 +344,7 @@ func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	}
 	// The site's handoff controller is the record of begun assignments.
 	runner.Begun = &site.ProcessBeginnings{}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceCommissioning", "DeviceDiskWipe", "DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
 		t.Fatalf("site %s runs %v", runner.Site, kinds)
 	}
 	access := runner.Access.(site.RedfishAccess)
@@ -491,4 +495,53 @@ func TestAHardwareSiteExpectsItsBuildsDigests(t *testing.T) {
 	if _, err := hardwareHTTPSInstall(lookup(settings)); err == nil {
 		t.Error("a malformed build digest was accepted")
 	}
+}
+
+func TestAHardwareSiteTakesTheBootRootsOfEarlierBuilds(t *testing.T) {
+	withWindowClient(t)
+	read := func(path string) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	values := installEnv(t)
+	if install, err := hardwareHTTPSInstall(lookup(values)); err != nil || install.EarlierRootsPEM != nil {
+		t.Fatalf("without the setting = %+v, %v", install, err)
+	}
+	first, second := read(syntheticRoot(t)), read(syntheticRoot(t))
+	values[earlierRootsEnv] = tokenFile(t, first+read(values["FLEET_HTTPS_BOOT_ROOT_FILE"])+second+first)
+	install, err := hardwareHTTPSInstall(lookup(values))
+	if err != nil || install.Refuse != "" || len(install.EarlierRootsPEM) != 2 || install.EarlierRootsPEM[0] != first || install.EarlierRootsPEM[1] != second {
+		t.Fatalf("with two earlier roots, the current one and a repeat = %+v, %v", install, err)
+	}
+	values[earlierRootsEnv] = filepath.Join(t.TempDir(), "absent")
+	if install, err := hardwareHTTPSInstall(lookup(values)); err != nil || !strings.Contains(install.Refuse, "earlier boot roots are unreadable") || !strings.Contains(install.Refuse, "key earlier-roots.pem in ConfigMap fleet-site-https-boot-root") {
+		t.Fatalf("with an unreadable file = %+v, %v", install, err)
+	}
+	for name, body := range map[string]string{
+		"not a certificate": "not a certificate",
+		"a key":             first + "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+		"a broken one":      "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+		"too many":          first + manyRoots(t, maxEarlierRoots),
+	} {
+		values[earlierRootsEnv] = tokenFile(t, body)
+		if _, err := hardwareHTTPSInstall(lookup(values)); err == nil || !strings.Contains(err.Error(), earlierRootsEnv) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func manyRoots(t *testing.T, count int) string {
+	t.Helper()
+	var roots strings.Builder
+	for range count {
+		data, err := os.ReadFile(syntheticRoot(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots.Write(data)
+	}
+	return roots.String()
 }

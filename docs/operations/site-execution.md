@@ -79,6 +79,11 @@ controller, for the cell's handoffs.
   worker, in the site process. It then writes the Device's fence and the
   stored result to the handoff's status, only if they differ from what the
   status already holds.
+- **Holds.** A worker that stops trying an effect until something changes,
+  as when a firmware setting did not apply, writes a hold to the Device's
+  report handoff status, `status.observation.holds`, read back from the API
+  server, so it outlives the site process. A report reconcile keeps it. See
+  [Preparing the firmware](https-install.md#preparing-the-firmware).
 - **Reports have no age limit.** The site writes a fence report or a result
   when its contents change and never on a timer. The coordinator reads the
   last report written, however old, and does not compare its time with its
@@ -91,8 +96,8 @@ controller, for the cell's handoffs.
   `fleet-site.fleet.datumapis.com` in its own namespace before its
   controller runs, and releases it when it stops.
 - **Shutdown.** On a termination signal the site drains. It starts no new
-  worker, lets the workers that run finish, and writes each result to its
-  handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
+  worker except a stop, lets the workers that run finish, and writes each
+  result to its handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
   left it exits. After `--drain-timeout`, 30 minutes unless set, it cancels
   the workers still running, waits up to 150 seconds for each to return,
   and exits. A cancelled worker stores no result. See
@@ -279,7 +284,8 @@ UUID come from the Device, and the BMC key from discovery, through the
 The HTTPS install adds three optional objects, which the Pod starts without:
 
 - the ConfigMap `fleet-site-https-boot`, the install's settings only;
-- the ConfigMap `fleet-site-https-boot-root`, the boot root;
+- the ConfigMap `fleet-site-https-boot-root`, the boot root and, optionally,
+  the roots of earlier builds;
 - the Secret `fleet-site-https-boot-token`.
 
 [HTTPS OS install](https-install.md#configuring-a-site) lists their keys.
@@ -496,6 +502,9 @@ sent a termination signal and drains:
   ended it first. Both are safe: create the operation again. A rollout
   that waits for nothing takes seconds; one waits this long only while an
   install or a burn-in is running.
+- A stop assignment delivered during the drain is started. It sends
+  nothing, and it ends a worker that could serve until its deadline, such
+  as a management session, which can last up to an hour.
 - The drain lasts at most `--drain-timeout`, 30 minutes unless set. At the
   limit the site cancels what still runs. A cancelled burn-in undoes its
   run before it returns. A cancelled install does not: the next site

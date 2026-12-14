@@ -86,14 +86,24 @@ type FenceReport struct {
 	Seen int64 `json:"seen"`
 }
 
+// RelayReport is the site's relay endpoint. An empty endpoint reports none.
+type RelayReport struct {
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
 // Handler serves the site API behind a bearer token. methods is the site's
-// enrollment of delivery methods, in its order of preference.
-func Handler(dispatcher *Dispatcher, store *site.Store, results *site.Results, methods []custody.OfferedMethod, token func() (string, error)) http.Handler {
+// enrollment of delivery methods, in its order of preference, and relay is
+// the endpoint where a management session's client reaches the site's
+// gateway, or "" for a site with none.
+func Handler(dispatcher *Dispatcher, store *site.Store, results *site.Results, methods []custody.OfferedMethod, relay string, token func() (string, error)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/delivery-methods", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, struct {
 			Methods []custody.OfferedMethod `json:"methods"`
 		}{methods})
+	})
+	mux.HandleFunc("GET /v1/relay-endpoint", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, RelayReport{Endpoint: relay})
 	})
 	mux.HandleFunc("PUT /v1/assignments", func(w http.ResponseWriter, r *http.Request) {
 		var delivery Delivery

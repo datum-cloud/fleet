@@ -12,6 +12,7 @@ spec:
     - metal.datumapis.com/machinecapacities.list
     - metal.datumapis.com/machinecapacities.watch
     - metal.datumapis.com/machinecapacities.updateStatus
+    - metal.datumapis.com/machinecapacities/status.update
     - fleet.datumapis.com/devices.get
     - fleet.datumapis.com/devices.list
     - fleet.datumapis.com/devices.watch

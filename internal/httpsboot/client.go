@@ -2,6 +2,7 @@ package httpsboot
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -27,6 +28,8 @@ import (
 // windows, cannot reach the API they are kept in, or is being replaced. It
 // says nothing about any window, and the request may be sent again.
 var ErrEndpointUnavailable = errors.New("httpsboot: the boot endpoint is unavailable")
+
+var ErrWindowUnreadable = errors.New("httpsboot: the endpoint's window status is not one this build reads")
 
 func parse(der []byte) (*x509.Certificate, error) {
 	cert, err := x509.ParseCertificate(der)
@@ -236,7 +239,7 @@ func (c *EvidenceClient) OpenWindow(ctx context.Context, key string, request Ope
 	if request.RequireDiskBoot && opened.ReportPhase != ReportPhasePending && opened.ReportPhase != ReportPhaseDiskBoot {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint did not gate first-boot reports on disk boot")
 	}
-	if (opened.Kind == WindowKindBurnIn) != (request.kind() == WindowKindBurnIn) {
+	if got := cmp.Or(opened.Kind, WindowKindInstall); got != request.kind() {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered with a window of another kind")
 	}
 	return opened, nil
@@ -260,7 +263,7 @@ func (c *EvidenceClient) Window(ctx context.Context, key string) (WindowStatus, 
 	}
 	status, err := DecodeWindowStatus(bytes.NewReader(data))
 	if err != nil {
-		return WindowStatus{}, false, err
+		return WindowStatus{}, false, fmt.Errorf("%w: %w", ErrWindowUnreadable, err)
 	}
 	return status, true, nil
 }

@@ -222,6 +222,27 @@ func (s *Store) running(device string) string {
 
 func (l *runLock) release() { l.unlock() }
 
+// markBegun records that this process began the admission key names, after
+// its begun record was confirmed and before the kind ran.
+func (s *Store) markBegun(device, key string) {
+	s.backing.side.Lock()
+	defer s.backing.side.Unlock()
+	found := s.backing.device(device)
+	if found.begun == nil {
+		found.begun = map[string]bool{}
+	}
+	found.begun[key] = true
+}
+
+// begunHere reports whether this process began the admission key names, so
+// its journal is this process's whole record of it.
+func (s *Store) begunHere(device, key string) bool {
+	s.backing.side.Lock()
+	defer s.backing.side.Unlock()
+	found := s.backing.devices[device]
+	return found != nil && found.begun[key]
+}
+
 // Now is the store's clock, which stamps the journal. A kind records
 // times it compares with journal times on it.
 func (s *Store) Now() time.Time { return s.now() }
@@ -329,6 +350,8 @@ type memoryDevice struct {
 	state *deviceState
 	// running is the admission key of the worker that holds the run lock.
 	running string
+	// begun holds the admission keys this process began.
+	begun   map[string]bool
 	records map[string]map[string][]byte
 	results map[string][]byte
 }

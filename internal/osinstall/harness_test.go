@@ -24,7 +24,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -230,36 +232,61 @@ func (m *memTarget) RereadPartitions() error {
 func (m *memTarget) Close() error { m.closed = true; return nil }
 
 type fakeHost struct {
-	opened   []string
-	target   *memTarget
-	openErr  error
-	poweroff int
-	synced   int
+	beforeOpen func(path string)
+	nodes      []string
+	opened     []string
+	targets    map[string]*memTarget
+	target     *memTarget
+	openErr    error
+	poweroff   int
+	synced     int
 }
 
 func (h *fakeHost) OpenTarget(path string) (Target, error) {
 	h.opened = append(h.opened, path)
+	if h.beforeOpen != nil {
+		h.beforeOpen(path)
+	}
 	if h.openErr != nil {
 		return nil, h.openErr
 	}
+	if target, ok := h.targets[path]; ok {
+		return target, nil
+	}
+	if number, ok := strings.CutPrefix(path, "/dev/block/"); ok {
+		for _, target := range h.targets {
+			if target.dev == number {
+				return target, nil
+			}
+		}
+		return nil, fmt.Errorf("no block device %s", number)
+	}
 	return h.target, nil
+}
+func (h *fakeHost) BlockNode(dev string) (string, error) {
+	h.nodes = append(h.nodes, dev)
+	return "/dev/block/" + dev, nil
 }
 func (h *fakeHost) Sync()           { h.synced++ }
 func (h *fakeHost) PowerOff() error { h.poweroff++; return nil }
 
 // fakeRunner answers the commands the installer runs and records them.
 type fakeRunner struct {
-	calls     [][]string
-	lsblk     map[string]string
-	lsblkFunc func(path string) (string, bool)
-	blkid     string
-	probe     map[string]probeAnswer
-	wipefs    map[string]string
-	efi       efiFake
-	failOn    string
-	fail      func(call []string) bool
-	efiCreate string
-	efiEntry  string
+	sys         fstest.MapFS
+	calls       [][]string
+	lsblk       map[string]string
+	lsblkFunc   func(path string) (string, bool)
+	blkid       string
+	probe       map[string]probeAnswer
+	wipefs      map[string]string
+	efi         efiFake
+	failOn      string
+	fail        func(call []string) bool
+	efiCreate   string
+	efiEntry    string
+	efiOrder    string
+	efiDisks    string
+	keepOnErase map[string]string
 }
 
 // probeAnswer is what blkid -p prints for one device and its exit code.
@@ -279,6 +306,9 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 	if (r.failOn != "" && name == r.failOn) || (r.fail != nil && r.fail(append([]string{name}, args...))) {
 		return nil, &ExitError{Name: name, Code: 1}
 	}
+	if len(args) > 0 && (name == "wipefs" || name == "blkid") {
+		args = append(slices.Clone(args[:len(args)-1]), r.kernelName(args[len(args)-1]))
+	}
 	switch name {
 	case "lsblk":
 		out, ok := r.lsblk[args[len(args)-1]]
@@ -290,7 +320,11 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 		}
 		return []byte(out), nil
 	case "wipefs":
-		return []byte(r.wipefs[args[len(args)-1]]), nil
+		dev := args[len(args)-1]
+		if args[0] == "--all" {
+			return []byte(r.erase(dev)), nil
+		}
+		return []byte(r.wipefs[dev]), nil
 	case "blkid":
 		if args[0] == "-p" {
 			answer, ok := r.probe[args[len(args)-1]]
@@ -330,19 +364,62 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 	return nil, fmt.Errorf("unexpected command %s", name)
 }
 
+type devLinks struct{ fstest.MapFS }
+
+func (d devLinks) resolve(name string) string {
+	rest, ok := strings.CutPrefix(name, "sys/dev/block/")
+	if !ok {
+		return name
+	}
+	number, below, _ := strings.Cut(rest, "/")
+	for file, data := range d.MapFS {
+		parts := strings.Split(file, "/")
+		if len(parts) == 4 && parts[0] == "sys" && parts[1] == "block" && parts[3] == "dev" && strings.TrimSpace(string(data.Data)) == number {
+			return path.Join("sys/block", parts[2], below)
+		}
+	}
+	return name
+}
+
+func (d devLinks) Open(name string) (fs.File, error)      { return d.MapFS.Open(d.resolve(name)) }
+func (d devLinks) ReadLink(name string) (string, error)   { return d.MapFS.ReadLink(d.resolve(name)) }
+func (d devLinks) Lstat(name string) (fs.FileInfo, error) { return d.MapFS.Lstat(d.resolve(name)) }
+func (d devLinks) Stat(name string) (fs.FileInfo, error)  { return d.MapFS.Stat(d.resolve(name)) }
+func (d devLinks) ReadFile(name string) ([]byte, error)   { return d.MapFS.ReadFile(d.resolve(name)) }
+func (d devLinks) ReadDir(name string) ([]fs.DirEntry, error) {
+	return d.MapFS.ReadDir(d.resolve(name))
+}
+
+func (r *fakeRunner) kernelName(node string) string {
+	number, ok := strings.CutPrefix(node, "/dev/block/")
+	if !ok {
+		return node
+	}
+	for name, file := range r.sys {
+		if strings.HasPrefix(name, "sys/block/") && path.Base(name) == "dev" && strings.TrimSpace(string(file.Data)) == number {
+			return "/dev/" + path.Base(path.Dir(name))
+		}
+	}
+	return "/dev/missing-" + number
+}
+
 func (r *fakeRunner) efiOutput() string {
 	var b strings.Builder
 	b.WriteString("BootCurrent: 0001\nTimeout: 1 seconds\n")
 	if r.efi.next {
 		b.WriteString("BootNext: 0004\n")
 	}
-	if r.efi.created {
+	switch {
+	case r.efi.created:
 		b.WriteString("BootOrder: 0004,0001,0000\n")
-	} else {
+	case r.efiOrder != "":
+		b.WriteString("BootOrder: " + r.efiOrder + "\n")
+	default:
 		b.WriteString("BootOrder: 0001,0000\n")
 	}
 	b.WriteString("Boot0000* UiApp\tFvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)\n")
 	b.WriteString("Boot0001* UEFI HTTPv4 (MAC:AABBCCDDEE01)\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)/Uri()\n")
+	b.WriteString(r.efiDisks)
 	if r.efi.created && r.efiEntry != "" {
 		b.WriteString(r.efiEntry)
 	} else if r.efi.created {
@@ -353,12 +430,39 @@ func (r *fakeRunner) efiOutput() string {
 
 // writeCommands are the commands that change a disk, NVRAM or the
 // machine's power.
-var writeCommands = map[string]bool{"sgdisk": true, "dd": true, "efibootmgr --create": true, "efibootmgr --bootnext": true, "efibootmgr --bootnum": true, "efibootmgr --delete-bootnext": true, "poweroff": true}
+var writeCommands = map[string]bool{"wipefs --all": true, "sgdisk": true, "dd": true, "efibootmgr --create": true, "efibootmgr --bootnext": true, "efibootmgr --bootnum": true, "efibootmgr --delete-bootnext": true, "poweroff": true}
+
+func (r *fakeRunner) erase(dev string) string {
+	var out strings.Builder
+	for _, kind := range strings.Fields(r.wipefs[dev]) {
+		fmt.Fprintf(&out, "%s: 8 bytes were erased at offset 0x00000200 (%s): 45 46 49 20 50 41 52 54\n", dev, kind)
+	}
+	if r.keepOnErase[dev] == "" {
+		delete(r.wipefs, dev)
+		delete(r.probe, dev)
+	} else {
+		r.wipefs[dev] = r.keepOnErase[dev]
+	}
+	var kept []string
+	for _, record := range strings.Split(r.blkid, "\n\n") {
+		if !strings.HasPrefix(strings.TrimSpace(record), "DEVNAME="+dev+"\n") && strings.TrimSpace(record) != "" {
+			kept = append(kept, strings.Trim(record, "\n"))
+		}
+	}
+	r.blkid = strings.Join(kept, "\n\n")
+	if r.blkid != "" {
+		r.blkid += "\n"
+	}
+	return out.String()
+}
 
 func (r *fakeRunner) wrote() []string {
 	var out []string
 	for _, call := range r.calls {
 		key := call[0]
+		if key == "wipefs" && len(call) > 1 && call[1] == "--all" {
+			key += " --all"
+		}
 		if key == "efibootmgr" && len(call) > 1 {
 			key += " " + call[1]
 		}
@@ -479,6 +583,7 @@ func newFixture(t *testing.T) *fixture {
 		"/dev/nvme0n1": lsblkJSON("/dev/nvme0n1", `{"path":"/dev/nvme0n1p1","type":"part","mountpoints":[null]}`),
 		"/dev/nvme1n1": lsblkJSON("/dev/nvme1n1"),
 	}}
+	f.runner.sys = f.sys
 	f.runner.blkid = "DEVNAME=/dev/nvme1n1p1\nUUID=3f1c0e8e-1111-2222-3333-444455556666\nTYPE=xfs\nPARTUUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n\n" +
 		"DEVNAME=/dev/nvme1n1\nPTUUID=11111111-2222-3333-4444-555555555555\nPTTYPE=gpt\n\n" +
 		"DEVNAME=/dev/nvme0n1p1\nUUID=" + rootFSUUID + "\nTYPE=ext4\nPARTUUID=" + rootGUID + "\n"
@@ -562,7 +667,13 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		f.windowGets++
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.windowImage))
 	case r.Method == http.MethodPost && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowStatusFile):
-		status, err := httpsboot.DecodeInstallerStatus(r.Body)
+		decode := httpsboot.DecodeInstallerStatus
+		if f.rawConfig != nil {
+			if version, _ := httpsboot.ConfigVersion(f.rawConfig); version == httpsboot.WipeConfigVersion {
+				decode = httpsboot.DecodeWipeStatus
+			}
+		}
+		status, err := decode(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -623,7 +734,7 @@ func (f *fixture) serveImage(w http.ResponseWriter, r *http.Request) {
 func (f *fixture) installer() *Installer {
 	image := newImageClient(f.mirror.pool, f.dial, time.Minute, imageHeaderTimeout)
 	return &Installer{
-		Sys:        f.sys,
+		Sys:        devLinks{f.sys},
 		Run:        f.runner,
 		Host:       f.host,
 		BootRoot:   f.endpoint.rootPEM,
@@ -674,6 +785,9 @@ func (f *fixture) assertFailed(err error, code string) {
 		f.t.Fatalf("refused %s (%v); want %s", got, err, code)
 	}
 	want := []httpsboot.InstallerStatus{{State: httpsboot.InstallerStarted}, {State: httpsboot.InstallerFailed, Code: code}}
+	if len(f.statuses) == 2 && httpsboot.ConflictCode(code) {
+		want[1].Conflict = f.statuses[1].Conflict
+	}
 	if fmt.Sprint(f.statuses) != fmt.Sprint(want) {
 		f.t.Fatalf("statuses %v; want %v", f.statuses, want)
 	}
@@ -703,7 +817,7 @@ func (m *windowModel) answer(w http.ResponseWriter, status httpsboot.InstallerSt
 	switch {
 	case m.reported:
 		code = http.StatusConflict
-	case final && status == m.state:
+	case final && status.Equal(m.state):
 	case final:
 		code = http.StatusConflict
 	default:

@@ -163,7 +163,7 @@ func openAcrossImages(t *testing.T, s *site) {
 // accepting dials address once and says whether a listener took the
 // connection. known is false when the dial failed for any reason other than
 // a refusal, such as a machine that has run out of ports: that says nothing
-// of the listener, so the caller asks again and never takes it for an answer.
+// of the listener, so the caller never takes it for an answer.
 func accepting(address string) (accepts, known bool) {
 	connection, err := net.DialTimeout("tcp", address, time.Second)
 	switch {
@@ -273,28 +273,19 @@ func stoppingServes(t *testing.T, s *site) {
 	}
 
 	// The replica says nothing when its delay ends, so the test asks its boot
-	// port: once late in the delay, and then slowly once the delay is over.
-	// Only a refused connection counts as a listener that is gone, and one
-	// refused before the delay is over is the replica's fault whatever the
-	// machine does, as the delay began after told was taken.
+	// port once late in the delay, and then watches the listener it handed
+	// the replica until it is closed. Only a refused connection counts as a
+	// listener that is gone, and one refused before the delay is over is the
+	// replica's fault whatever the machine does, as the delay began after
+	// told was taken.
 	time.Sleep(time.Until(told.Add(delay * 9 / 10)))
 	if accepts, known := accepting(r.boot); known && !accepts && time.Since(told) < delay {
 		t.Fatalf("the replica refused a connection %s after it was told to stop, before its %s delay was over\n%s", time.Since(told), delay, r.out.String())
 	}
 	time.Sleep(time.Until(told.Add(delay)))
-	for asked, deadline := 0, time.Now().Add(30*time.Second); ; asked++ {
-		accepts, known := accepting(r.boot)
-		if known && !accepts {
-			break
-		}
+	for deadline := time.Now().Add(30 * time.Second); r.listens(); {
 		if time.Now().After(deadline) {
-			if accepts {
-				t.Fatalf("the replica still accepts connections 30 seconds after its %s delay was over\n%s", delay, r.out.String())
-			}
-			// Not one dial in thirty seconds said anything of the listener.
-			// What follows still shows the download ended and nothing was cut.
-			t.Logf("the boot port could not be asked whether it still listens, in %d dials", asked+1)
-			break
+			t.Fatalf("the replica still accepts connections 30 seconds after its %s delay was over\n%s", delay, r.out.String())
 		}
 		time.Sleep(250 * time.Millisecond)
 	}

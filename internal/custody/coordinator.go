@@ -175,7 +175,10 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 		return Outcome{Changed: changed}, err
 	}
 	if custody.Spec.ActiveOperation != nil {
-		if outcome, err := c.expireActive(ctx, custody); err != nil || outcome.Changed || device == nil {
+		if outcome, err := c.expireActive(ctx, custody); err != nil || outcome.Changed {
+			return outcome, err
+		}
+		if outcome, err := c.stopActive(ctx, custody); err != nil || outcome.Changed || device == nil {
 			return outcome, err
 		}
 	}
@@ -430,6 +433,9 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 	snapshot := active.Snapshot
 	admitted, deadline := active.AdmittedAt, active.Deadline
 	status := ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: active.Fence}, Phase: active.Phase, Fence: active.Fence, AdmittedAt: &admitted, Deadline: &deadline, InputDigest: active.InputDigest, Snapshot: &snapshot}
+	if active.Stop != nil {
+		status.Reason, status.Message = ReasonStopping, stopMessage(active.Stop.Reason)
+	}
 	if record := sealed.RecordFromSnapshot(&snapshot); record != nil {
 		record.ResolvedAt = admitted
 		status.ResolvedBootstrap = record
@@ -508,6 +514,53 @@ func (c *Coordinator) expireActive(ctx context.Context, custody *ops.DeviceCusto
 	}
 	c.failActive(custody, active, ReasonDeadlineExceeded, "the deadline passed without a result; submit a new operation")
 	return c.writeCustody(ctx, custody)
+}
+
+// stopActive stops an active operation of a stoppable kind when its
+// requester asked, when the operation is gone or being deleted, or when the
+// holder no longer admits it, such as after its allocation began releasing.
+// One custody update marks the operation stopping and raises the fence; the
+// deadline does not change and nothing new is admitted. The courier then
+// delivers the same operation at the new fence as a stop assignment, the
+// site stops the running worker and settles its journal, and custody accepts
+// the site's result at the new fence. A site that never answers fails the
+// operation at its deadline plus the clock-skew margin, as for any kind.
+func (c *Coordinator) stopActive(ctx context.Context, custody *ops.DeviceCustody) (Outcome, error) {
+	active := custody.Spec.ActiveOperation
+	kind := c.Registry.Kind(active.Kind)
+	if active.Stop != nil || kind == nil || !kind.Stoppable {
+		return Outcome{}, nil
+	}
+	operation, _, err := c.get(ctx, active.OperationReference, active.Fence)
+	if err != nil {
+		return Outcome{}, err
+	}
+	var reason ops.StopReason
+	switch {
+	case operation == nil || !operation.GetDeletionTimestamp().IsZero():
+		reason = ops.StopRequested
+	default:
+		if _, admits := c.rowFor(kind, operation, custody); !admits {
+			reason = ops.StopHolderChanged
+		} else if stoppable, ok := operation.(ops.Stoppable); ok && stoppable.StopRequested() {
+			reason = ops.StopRequested
+		}
+	}
+	if reason == "" {
+		return Outcome{}, nil
+	}
+	// No site has seen a fence above custody's: admission raised it above
+	// every fence a site reported, and only custody's fences are delivered.
+	custody.Spec.Fence++
+	active.Stop = &ops.OperationStop{Fence: custody.Spec.Fence, Reason: reason, At: metav1.NewTime(c.now())}
+	return c.writeCustody(ctx, custody)
+}
+
+func stopMessage(reason ops.StopReason) string {
+	if reason == ops.StopHolderChanged {
+		return "stopped because the holder no longer matches the operation's authority"
+	}
+	return "stopped because the requester asked"
 }
 
 // siteSeen returns the highest fence any serving site reports having seen.
@@ -748,6 +801,12 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	pending := operation.OperationStatus().Phase == ops.PhasePending
 	if class == CreatorStaff && !now.Before(operation.GetCreationTimestamp().Add(cfg.StaffExpiry)) {
 		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a staff operation must be admitted within " + cfg.StaffExpiry.String()}
+	}
+	if stoppable, ok := operation.(ops.Stoppable); ok && kind.Stoppable && stoppable.StopRequested() {
+		return decision{phase: ops.PhaseCancelled, reason: ReasonStopped, message: "the requester asked to stop it before it was admitted"}
+	}
+	if kind.AdmitWithin > 0 && !now.Before(operation.GetCreationTimestamp().Add(kind.AdmitWithin)) {
+		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a " + kind.GVK.Kind + " must be admitted within " + kind.AdmitWithin.String()}
 	}
 	rows := c.Registry.matchRows(kind, operation, class)
 	if len(rows) == 0 {

@@ -160,6 +160,25 @@ spec:
                         maxLength: 512
                     required:
                     - username
+                  stop:
+                    type: object
+                    properties:
+                      fence:
+                        type: integer
+                        format: int64
+                        minimum: 2
+                      reason:
+                        type: string
+                        enum:
+                        - Requested
+                        - HolderChanged
+                      at:
+                        type: string
+                        format: date-time
+                    required:
+                    - fence
+                    - reason
+                    - at
                 required:
                 - kind
                 - name
@@ -170,6 +189,9 @@ spec:
                 - inputDigest
                 - snapshot
                 - creator
+                x-kubernetes-validations:
+                - rule: '!has(self.stop) || self.stop.fence > self.fence'
+                  message: a stop raises the fence above the one the operation was admitted at
               lastResult:
                 type: object
                 properties:
@@ -224,8 +246,10 @@ spec:
               message: the fence never decreases
             - rule: oldSelf.holder.type != 'Retired' || self.holder.type == 'Retired'
               message: Retired is terminal
-            - rule: '!has(self.activeOperation) || self.activeOperation.fence == self.fence'
-              message: the active operation carries the current fence
+            - rule: '!has(self.activeOperation) || (has(self.activeOperation.stop) ? self.activeOperation.stop.fence : self.activeOperation.fence) == self.fence'
+              message: the active operation carries the current fence, which is its stop's once it is stopping
+            - rule: '!has(oldSelf.activeOperation) || !has(oldSelf.activeOperation.stop) || !has(self.activeOperation) || self.activeOperation.kind != oldSelf.activeOperation.kind || self.activeOperation.name != oldSelf.activeOperation.name || self.activeOperation.fence != oldSelf.activeOperation.fence || (has(self.activeOperation.stop) && self.activeOperation.stop == oldSelf.activeOperation.stop)'
+              message: a stop is never changed or withdrawn while its operation is active
         required:
         - spec
         x-kubernetes-validations:
@@ -1148,6 +1172,243 @@ spec:
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
+  name: devicemanagementsessions.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: DeviceManagementSession
+    listKind: DeviceManagementSessionList
+    plural: devicemanagementsessions
+    singular: devicemanagementsession
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Device
+      type: string
+      jsonPath: .spec.deviceRef.name
+    - name: Profile
+      type: string
+      jsonPath: .spec.profile
+    - name: Phase
+      type: string
+      jsonPath: .status.phase
+    - name: Reason
+      type: string
+      jsonPath: .status.reason
+    - name: Fence
+      type: integer
+      jsonPath: .status.fence
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              creator:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                required:
+                - username
+              deviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                required:
+                - name
+              authority:
+                type: object
+                properties:
+                  allocationRef:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                    required:
+                    - name
+                  serviceRequest:
+                    type: object
+                    properties:
+                      reason:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                    required:
+                    - reason
+                x-kubernetes-validations:
+                - rule: has(self.allocationRef) != has(self.serviceRequest)
+                  message: set exactly one of allocationRef and serviceRequest
+              sequence:
+                type: integer
+                format: int64
+                minimum: 1
+              profile:
+                type: string
+                enum:
+                - Observe
+                - Power
+                - Boot
+              clientPublicKey:
+                type: string
+                pattern: ^ed25519:[A-Za-z0-9+/]{43}=$
+              ttl:
+                type: string
+                maxLength: 32
+                x-kubernetes-validations:
+                - rule: duration(self) > duration('0s') && duration(self) <= duration('1h')
+                  message: a session lasts more than zero and at most one hour
+              stopRequested:
+                type: boolean
+            required:
+            - creator
+            - deviceRef
+            - authority
+            - sequence
+            - profile
+            - clientPublicKey
+            - ttl
+            x-kubernetes-validations:
+            - rule: self.creator == oldSelf.creator && self.deviceRef == oldSelf.deviceRef && self.authority == oldSelf.authority && self.sequence == oldSelf.sequence && self.profile == oldSelf.profile && self.clientPublicKey == oldSelf.clientPublicKey && self.ttl == oldSelf.ttl
+              message: a session spec is immutable after create, except that stopRequested may be set
+            - rule: '!(has(oldSelf.stopRequested) && oldSelf.stopRequested) || (has(self.stopRequested) && self.stopRequested)'
+              message: stopRequested changes only from false to true
+            - rule: has(self.authority.allocationRef)
+              message: a session's authority is its allocation
+            - rule: '!has(self.authority.allocationRef) || size(self.authority.allocationRef.name) <= 200'
+              message: a session's allocation name is at most 200 characters, so its name fits
+          status:
+            type: object
+            properties:
+              admission:
+                type: object
+                properties:
+                  fence:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                required:
+                - fence
+              phase:
+                type: string
+                enum:
+                - Pending
+                - Admitted
+                - Dispatched
+                - Verifying
+                - Succeeded
+                - Failed
+                - Cancelled
+              reason:
+                type: string
+                maxLength: 128
+              message:
+                type: string
+                maxLength: 1024
+              fence:
+                type: integer
+                format: int64
+                minimum: 0
+              admittedAt:
+                type: string
+                format: date-time
+              deadline:
+                type: string
+                format: date-time
+              finishedAt:
+                type: string
+                format: date-time
+              inputDigest:
+                type: string
+                maxLength: 128
+              snapshot:
+                type: object
+                properties:
+                  bmcEndpoint:
+                    type: string
+                    maxLength: 2048
+                  systemUUID:
+                    type: string
+                    maxLength: 64
+                  bootMACAddress:
+                    type: string
+                    maxLength: 32
+                  bmcPublicKeySHA256:
+                    type: string
+                    maxLength: 128
+                  deviceGeneration:
+                    type: integer
+                    format: int64
+                  discoveryObservedAt:
+                    type: string
+                    maxLength: 64
+                  extra:
+                    type: object
+                    maxProperties: 16
+                    additionalProperties:
+                      type: string
+                      maxLength: 256
+              evidence:
+                type: object
+                properties:
+                  commands:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: object
+                      properties:
+                        command:
+                          type: string
+                          enum:
+                          - "On"
+                          - ForceOff
+                          - ForceRestart
+                          - PowerCycle
+                          - BootOncePxe
+                          - BootOnceHdd
+                        sentAt:
+                          type: string
+                          format: date-time
+                        proven:
+                          type: boolean
+                      required:
+                      - command
+                      - sentAt
+                      - proven
+            x-kubernetes-validations:
+            - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
+              message: operation phases move forward only, and an ended phase is final
+        required:
+        - spec
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
   name: devicecommissionings.fleet.datumapis.com
   annotations:
     discovery.miloapis.com/parent-contexts: Project
@@ -1715,6 +1976,295 @@ spec:
         x-kubernetes-validations:
         - rule: self.metadata.name.startsWith(self.spec.planRef.name + '-') && size(self.metadata.name) == size(self.spec.planRef.name) + 17
           message: an approval's name is its plan's name and a suffix derived from the plan's UID
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devicediskwipes.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: DeviceDiskWipe
+    listKind: DeviceDiskWipeList
+    plural: devicediskwipes
+    singular: devicediskwipe
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Device
+      type: string
+      jsonPath: .spec.deviceRef.name
+    - name: Phase
+      type: string
+      jsonPath: .status.phase
+    - name: Reason
+      type: string
+      jsonPath: .status.reason
+    - name: Fence
+      type: integer
+      jsonPath: .status.fence
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              creator:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                required:
+                - username
+              deviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                required:
+                - name
+              authority:
+                type: object
+                properties:
+                  allocationRef:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                    required:
+                    - name
+                  serviceRequest:
+                    type: object
+                    properties:
+                      reason:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                    required:
+                    - reason
+                x-kubernetes-validations:
+                - rule: has(self.allocationRef) != has(self.serviceRequest)
+                  message: set exactly one of allocationRef and serviceRequest
+              expectedSystemUUID:
+                type: string
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+              installTarget:
+                type: string
+                minLength: 1
+                maxLength: 56
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+              disks:
+                type: array
+                minItems: 1
+                maxItems: 8
+                x-kubernetes-list-type: set
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 56
+                  pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+            required:
+            - creator
+            - deviceRef
+            - authority
+            - expectedSystemUUID
+            - installTarget
+            - disks
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: an operation spec is immutable after create
+            - rule: has(self.authority.serviceRequest)
+              message: only staff wipe disks, with a serviceRequest
+            - rule: '!(self.installTarget in self.disks)'
+              message: a wipe never names the install target among its disks
+          status:
+            type: object
+            properties:
+              admission:
+                type: object
+                properties:
+                  fence:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                required:
+                - fence
+              phase:
+                type: string
+                enum:
+                - Pending
+                - Admitted
+                - Dispatched
+                - Verifying
+                - Succeeded
+                - Failed
+                - Cancelled
+              reason:
+                type: string
+                maxLength: 128
+              message:
+                type: string
+                maxLength: 1024
+              fence:
+                type: integer
+                format: int64
+                minimum: 0
+              admittedAt:
+                type: string
+                format: date-time
+              deadline:
+                type: string
+                format: date-time
+              finishedAt:
+                type: string
+                format: date-time
+              inputDigest:
+                type: string
+                maxLength: 128
+              snapshot:
+                type: object
+                properties:
+                  bmcEndpoint:
+                    type: string
+                    maxLength: 2048
+                  systemUUID:
+                    type: string
+                    maxLength: 64
+                  bootMACAddress:
+                    type: string
+                    maxLength: 32
+                  bmcPublicKeySHA256:
+                    type: string
+                    maxLength: 128
+                  deviceGeneration:
+                    type: integer
+                    format: int64
+                  discoveryObservedAt:
+                    type: string
+                    maxLength: 64
+                  extra:
+                    type: object
+                    maxProperties: 16
+                    additionalProperties:
+                      type: string
+                      maxLength: 256
+              evidence:
+                type: object
+                properties:
+                  steps:
+                    type: array
+                    maxItems: 16
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 64
+                        completedAt:
+                          type: string
+                          format: date-time
+                      required:
+                      - name
+                      - completedAt
+                  requester:
+                    type: object
+                    properties:
+                      username:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                      uid:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                    required:
+                    - username
+                  startedAt:
+                    type: string
+                    format: date-time
+                  completedAt:
+                    type: string
+                    format: date-time
+                  sourceAddress:
+                    type: string
+                    maxLength: 64
+                  disks:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      properties:
+                        serial:
+                          type: string
+                          maxLength: 64
+                        sizeBytes:
+                          type: integer
+                          format: int64
+                          minimum: 1
+                        device:
+                          type: string
+                          pattern: ^[0-9]{1,4}:[0-9]{1,7}$
+                        found:
+                            type: array
+                            maxItems: 32
+                            items:
+                              type: string
+                              pattern: ^[A-Za-z0-9_.-]{1,32}$
+                        removed:
+                            type: array
+                            maxItems: 32
+                            items:
+                              type: string
+                              pattern: ^[A-Za-z0-9_.-]{1,32}$
+                        bootEntry:
+                          type: string
+                          pattern: ^[0-9A-F]{4}$
+                      required:
+                      - serial
+                      - sizeBytes
+                      - device
+                  powerAfter:
+                    type: string
+                    maxLength: 16
+                  bootRoot:
+                    type: string
+                    enum:
+                    - Removed
+                    - Absent
+                    - Kept
+                  bootRootReason:
+                    type: string
+                    maxLength: 512
+            x-kubernetes-validations:
+            - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
+              message: operation phases move forward only, and an ended phase is final
+        required:
+        - spec
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition

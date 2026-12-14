@@ -35,6 +35,16 @@ func NewClient(base string, token func() (string, error), httpClient *http.Clien
 	return &Client{Base: parsed, Token: token, HTTP: httpClient}, nil
 }
 
+// StatusError is the site API's refusal: a response that was not a success.
+type StatusError struct {
+	Method, Path, Status string
+	Code                 int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("siteapi: %s %s: %s", e.Method, e.Path, e.Status)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body, into any) error {
 	var reader io.Reader
 	if body != nil {
@@ -62,7 +72,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, into any) er
 	}
 	defer response.Body.Close()
 	if response.StatusCode/100 != 2 {
-		return fmt.Errorf("siteapi: %s %s: %s", method, path, response.Status)
+		return &StatusError{Method: method, Path: path, Status: response.Status, Code: response.StatusCode}
 	}
 	if into == nil {
 		return nil
@@ -102,6 +112,28 @@ func (c *Client) DeliveryMethods(ctx context.Context, _ string) ([]custody.Offer
 		return nil, false, err
 	}
 	return declared.Methods, true, nil
+}
+
+// RelayEndpoint reads the site's relay endpoint. The simulator site reports
+// one endpoint, or none, for every Device it serves. A site built before the
+// endpoint existed answers 404, which reports none. An endpoint that is not
+// a valid one is an error, never a report.
+func (c *Client) RelayEndpoint(ctx context.Context, _ string) (string, bool, error) {
+	var report RelayReport
+	if err := c.do(ctx, http.MethodGet, "/v1/relay-endpoint", nil, &report); err != nil {
+		var refused *StatusError
+		if errors.As(err, &refused) && refused.Code == http.StatusNotFound {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if report.Endpoint == "" {
+		return "", false, nil
+	}
+	if err := site.ValidRelayEndpoint(report.Endpoint); err != nil {
+		return "", false, err
+	}
+	return report.Endpoint, true, nil
 }
 
 func (c *Client) Results(ctx context.Context) ([]site.Stored, error) {

@@ -76,6 +76,11 @@ func (in *Observation) deepCopy() *Observation {
 		delivery := *in.Delivery
 		out.Delivery = &delivery
 	}
+	out.Holds = slices.Clone(in.Holds)
+	if in.Relay != nil {
+		relay := *in.Relay
+		out.Relay = &relay
+	}
 	return &out
 }
 

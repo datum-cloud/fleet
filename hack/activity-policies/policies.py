@@ -4,7 +4,7 @@
 
 Usage: hack/activity-policies/policies.py <output directory>
 
-The 26 policies share a handful of guards and phrases. Writing them from one
+The 27 policies share a handful of guards and phrases. Writing them from one
 place keeps those identical; the YAML in config/milo/activity/policies is what
 ships and what reviewers read. hack/validate-activity-policies.sh fails when
 the YAML differs from this script's output. See
@@ -293,6 +293,10 @@ ops = [
      "A DeviceCommissioning qualifies a server under an approved plan. Staff say\n\"qualify\"; the API says \"commission\".",
      f"started {{{{ link('qualifying', {R}) }}}} server {OP_SERVER} under plan {{{{ {R}.spec.plan.name }}}}",
      f"{{{{ link('Qualification', {R}) }}}} of server {OP_SERVER}"),
+    ("DeviceDiskWipe", "disk wipe",
+     "A DeviceDiskWipe clears the signatures of named disks on a free server.",
+     f"asked to {{{{ link('wipe disks', {R}) }}}} on server {OP_SERVER}",
+     f"{{{{ link('Disk wipe', {R}) }}}} of server {OP_SERVER}"),
 ]
 PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 for kind, word, comment, request, result in ops:
@@ -319,6 +323,39 @@ for kind, word, comment, request, result in ops:
              f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
     ]
     policies.append(policy(FLEET, kind, comment + "\nAn operation's spec is immutable, so only its request and result are described.", rules))
+
+# A management session is opened only for an allocation, by the Metal
+# provider. Its one spec change is the creator's stop request.
+SESSION = f"{{{{ link('management session', {R}) }}}}"
+SESSION_PLAIN = f"Management session {{{{ audit.objectRef.name }}}} on server"
+FLEET_ACTOR = "actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')"
+session_result = f"{{{{ link('Management session', {R}) }}}} on server {OP_SERVER}"
+session_rules = [
+    rule("open", [CREATE, MAIN, *OK, BODY, *DEVICE_UID],
+         f"{WHO_ANY} opened a {{{{ {R}.spec.profile }}}} {SESSION} on server {OP_SERVER}{FOR_ALLOCATION}",
+         "The Device link carries the UID from the device-uid label. The coordinator\n"
+         "fails an operation without one; the last rule describes that result."),
+    rule("request", [CREATE, MAIN, *OK],
+         f"{WHO_ANY} requested a management session{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}"),
+    rule("stop", [WRITE, MAIN, *OK, BODY, touches("stopRequested"), f"{R}.spec.stopRequested == true", f"!({FLEET_ACTOR})"],
+         f"{WHO} asked to end management session {NAME}",
+         "Only the creator may set the stop request, once. Fleet's own writes,\nsuch as finalizers, are not described."),
+    rule("delete", [DELETE, MAIN, *OK], f"{WHO_ANY} deleted management session {DELETED}"),
+    rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
+         f"{session_result} ended",
+         "The custody coordinator writes status once per phase; only the final phase\nis described."),
+    rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
+         f"{session_result} failed{FAILURE}"),
+    rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
+         f"{session_result} was cancelled{FAILURE}"),
+    rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)",
+                                      f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
+         f"{SESSION_PLAIN} {PLAIN_SERVER} {{{{ {{'Succeeded': 'ended', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
+]
+policies.append(policy(FLEET, "DeviceManagementSession",
+    "A DeviceManagementSession lets a customer reach their server's BMC through Fleet\n"
+    "for a bounded time. The Metal provider opens it for an allocation and may ask\n"
+    "to end it; its spec is otherwise immutable.", session_rules))
 
 policies.append(policy(FLEET, "DeviceCommissioningPlan", "A qualification plan says what qualifying a server runs.",
     crud("qualification plan", create_summary=f"{WHO_ANY} proposed qualification plan {NAME}{REASON}")))

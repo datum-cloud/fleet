@@ -288,6 +288,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(burnInFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
+		err = appendCauseOf(burnInFlow.noun, ctx, err, core.leftoverNote(work))
 	}()
 	// A run that finds its own journal follows one that was stopped. Nothing
 	// is resumed: its outcome is unknown, and the undo leaves the server off
@@ -359,7 +360,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
-	if err := core.powerOn(ctx, work, burnInFlow.powerOn, plan.boot, window, redfish.BootSettings{}, ""); err != nil {
+	if err := core.powerOn(ctx, work, burnInFlow.powerOn, plan.boot, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
 		return nil, err
 	}
 	verdict, err := k.awaitRunning(ctx, work, core, plan, window)
@@ -413,7 +414,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	}
 	_ = work.Store().DeleteRecord(work.Device, burnInEnrollRecord, work.Key())
 	evidence, err = k.evidence(work, core, plan, inspected, *verdict, run.record, restored, closeFailedAt)
-	if note := joinNotes(core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" && err == nil {
+	if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" && err == nil {
 		if noted, ok := evidence.(site.Noted); ok {
 			return site.Noted{Evidence: noted.Evidence, Message: note + ". " + noted.Message}, nil
 		}

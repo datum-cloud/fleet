@@ -402,6 +402,16 @@ func TestServiceInstallation(t *testing.T) {
 			"no source recorded":  {func(ev *ops.InstallationEvidence) { ev.FirstBoot.From = "" }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"more than 10 steps":  {func(ev *ops.InstallationEvidence) { ev.Steps = slices.Repeat(ev.Steps, 6) }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"bootstrap evidenced": {func(ev *ops.InstallationEvidence) { ev.InstallerVerifiedBootstrap = imageDigest }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"overwritten members": {func(ev *ops.InstallationEvidence) {
+				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{{Device: "nvme0n1p3", Type: "LVM2_member", UUID: "Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk", Volume: "vg0"}}
+			}, ops.PhaseSucceeded, ""},
+			"an overwritten member out of bounds": {func(ev *ops.InstallationEvidence) {
+				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{{Device: "/dev/nvme0n1p3", Type: "LVM2_member", UUID: "a"}}
+			}, ops.PhaseFailed, ReasonInvalidEvidence},
+			"an overwritten device twice": {func(ev *ops.InstallationEvidence) {
+				member := ops.OverwrittenMemberEvidence{Device: "nvme0n1p3", Type: "linux_raid_member", UUID: "6b1e2f3a-1111-4222-8333-944455556666"}
+				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{member, member}
+			}, ops.PhaseFailed, ReasonInvalidEvidence},
 			"reported in 2001": {func(ev *ops.InstallationEvidence) {
 				ev.FirstBoot.ReportedAt = metav1.NewTime(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 			}, ops.PhaseFailed, ReasonInvalidEvidence},
@@ -415,6 +425,9 @@ func TestServiceInstallation(t *testing.T) {
 				operation := e.serviceInstallation(device, nil)
 				e.settle(device.Name)
 				status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+				if status.Snapshot.Extra[SnapshotInstallOverwritten] != InstallOverwrittenAccepted {
+					t.Fatalf("the snapshot does not accept overwritten members: %v", status.Snapshot.Extra)
+				}
 				evidence := firstBoot(status, device)
 				tc.mutate(&evidence)
 				if err := e.result(device.Name, ops.PhaseSucceeded, encode(t, evidence)); err != nil {

@@ -12,3 +12,5 @@ resources:
   - capacity-projector.yaml
   - power-operator.yaml
   - power-requester.yaml
+  - device-disk-wipe-operator.yaml
+  - session-requester.yaml

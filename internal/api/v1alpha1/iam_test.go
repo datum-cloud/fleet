@@ -132,6 +132,38 @@ func TestPublisherMachineImageStatusPermission(t *testing.T) {
 	}
 }
 
+// TestMachineCapacityStatusPermission: Milo with subresource authorization
+// checks a capacity status write against machinecapacities/status.update,
+// which exists only if the ProtectedResource declares it. The capacity
+// projector, an operations role, is its one holder, so no Metal role holds it.
+func TestMachineCapacityStatusPermission(t *testing.T) {
+	data, err := os.ReadFile("../../../config/components/iam/protected-resources/machinecapacity.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resource struct {
+		Spec struct {
+			Subresources []struct {
+				Name        string
+				Permissions []string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(data, &resource); err != nil {
+		t.Fatal(err)
+	}
+	if subs := resource.Spec.Subresources; len(subs) != 1 || subs[0].Name != "status" || !slices.Equal(subs[0].Permissions, []string{"update"}) {
+		t.Errorf("unexpected MachineCapacity subresources: %+v", subs)
+	}
+	for name, permissions := range roles(t) {
+		for _, permission := range permissions {
+			if strings.HasPrefix(permission, "metal.datumapis.com/machinecapacities/status.") {
+				t.Errorf("%s unexpectedly holds %s", name, permission)
+			}
+		}
+	}
+}
+
 // TestOnlyTheProviderReservesAndOnlyFleetReleases: the provider role writes
 // MachineCapacity, so it sets a reservation and its release policy; the
 // Fleet controller reads capacity and writes allocation status, which a

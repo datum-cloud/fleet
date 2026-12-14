@@ -84,6 +84,55 @@ rm -r "$work/images/amd64/boot/burnin"
 refuses "no burn-in image" "SHA256SUMS is missing" run example.test/boot v1
 image amd64
 
+mkdir -p "$work/build-bin"
+cat > "$work/build-bin/docker" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+[ "\$1 \$2" = "buildx build" ] || { echo "unexpected docker \$*" >&2; exit 1; }
+target="" dest="" platform="" root="" address=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --target) target=\$2; shift ;;
+    --platform) platform=\$2; shift ;;
+    --output) dest=\${2#type=local,dest=}; shift ;;
+    --build-arg) case "\$2" in BOOT_ROOT=*) root=\${2#*=} ;; BOOT_ADDRESS=*) address=\${2#*=} ;; esac; shift ;;
+  esac
+  shift
+done
+[ "\$platform" = linux/amd64 ] || { echo "built for \$platform" >&2; exit 1; }
+[ "\$root" = main ] && [ "\$address" = 203.0.113.10 ] || { echo "built with root '\$root' and address '\$address'" >&2; exit 1; }
+[ "\$target" != "\${FAKE_BUILD_FAIL-}" ] || { echo "stage \$target failed" >&2; exit 1; }
+mkdir -p "\$dest"
+case "\$target" in
+  loader) cp "$work/images/amd64/boot/ipxe.efi" "$work/images/amd64/boot/SHA256SUMS" "\$dest/" ;;
+  installer|burnin) cp -R "$work/images/amd64/boot/\$target/." "\$dest/" ;;
+  *) echo "unknown target \$target" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$work/build-bin/docker"
+built() { PATH="$work/build-bin:$PATH" "$here/built-digests" "$@"; }
+gate() { "$here/expect-digests" "$@"; }
+
+expected=$(sed -n '/^loader_digest=/,$p' <<< "$want")
+got=$(built main 203.0.113.10 "$work/built")
+[ "$got" = "$expected" ] || fail "built-digests printed: $got, not what published-digests derives from the same files: $expected"
+refuses "a boot stage that does not build" "boot stages installer did not build" env FAKE_BUILD_FAIL=installer PATH="$work/build-bin:$PATH" "$here/built-digests" main 203.0.113.10 "$work/built"
+if out=$(FAKE_BUILD_FAIL=burnin built main 203.0.113.10 "$work/built" 2>/dev/null) || [ -n "$out" ]; then fail "a failed build printed digests: $out"; fi
+refuses "a build with the other line's address" "built with root" built main 198.51.100.10 "$work/built"
+
+read -r loader installer burnin <<< "$(sed 's/^[a-z_]*=//' <<< "$expected" | tr '\n' ' ')"
+got=$(run example.test/boot v1 | gate "$loader" "$installer" "$burnin")
+[ "$got" = "$want" ] || fail "the gate passed on other outputs: $got"
+other="sha256:$(printf '%064d' 9)"
+refuses "a published loader the site does not expect" "serves loader_digest" env PATH="$work/bin:$PATH" bash -c "'$here/published-digests' example.test/boot v1 | '$here/expect-digests' '$other' '$installer' '$burnin'"
+refuses "a published installer the site does not expect" "serves installer_digest" env PATH="$work/bin:$PATH" bash -c "'$here/published-digests' example.test/boot v1 | '$here/expect-digests' '$loader' '$other' '$burnin'"
+refuses "a published burn-in image the site does not expect" "serves burnin_digest" env PATH="$work/bin:$PATH" bash -c "'$here/published-digests' example.test/boot v1 | '$here/expect-digests' '$loader' '$installer' '$other'"
+if out=$(run example.test/boot v1 | gate "$loader" "$other" "$burnin" 2>/dev/null) || [ -n "$out" ]; then fail "a mismatch printed outputs a bundle could read: $out"; fi
+refuses "no published digests" "gave 0 values for loader_digest" gate "$loader" "$installer" "$burnin" < /dev/null
+refuses "a site image built without digests" "no valid installer_digest" gate "$loader" "" "$burnin" <<< "$want"
+refuses "a repeated digest" "gave 2 values for burnin_digest" gate "$loader" "$installer" "$burnin" <<< "$want"$'\n'"burnin_digest=$burnin"
+refuses "too few digests to expect" "usage" gate "$loader" "$installer" <<< "$want"
+
 # The names the workflow passes are the names the site image's Dockerfile
 # takes, and its link flags set the variables the site reads.
 dockerfile="$root/build/site-runtime.Dockerfile"
@@ -92,13 +141,25 @@ for pair in HTTPS_BOOT_LOADER_DIGEST:loader_digest:loader HTTPS_BOOT_INSTALLER_D
   IFS=: read -r arg output label <<< "$pair"
   grep -q "^ARG $arg=\"\"\$" "$dockerfile" || fail "the site image takes no $arg"
   grep -q "net.datum.fleet.https-boot.$label-digest=\"\${$arg}\"" "$dockerfile" || fail "the site image does not label itself with $arg"
-  grep -q "$arg=\${{ needs.boot-https-digests.outputs.$output }}" "$workflow" || fail "the publish workflow does not pass $output as $arg"
+  grep -q "$arg=\${{ needs.boot-https-files.outputs.$output }}" "$workflow" || fail "the publish workflow does not pass $output as $arg"
 done
 # The burn-in digest is a label only: a site takes it from each plan.
 for pair in HTTPS_BOOT_LOADER_DIGEST:buildLoaderDigest HTTPS_BOOT_INSTALLER_DIGEST:buildInstallerDigest; do
   IFS=: read -r arg variable <<< "$pair"
   grep -q -- "-X go.datum.net/fleet/internal/httpsboot.$variable=\${$arg}" "$dockerfile" || fail "the site image does not link $arg into $variable"
   grep -q "^var .*\b$variable\b" "$root/internal/httpsboot/build.go" || fail "internal/httpsboot has no $variable"
+done
+job() { awk -v job="$1:" '/^  [a-z-]+:$/{ on = ($1 == job) } on' "$workflow"; }
+grep -q '^    needs: boot-https-files$' <<< "$(job publish-site-runtime-image)" || fail "the site image does not start from the boot stages built alone"
+grep -q '^    needs: \[boot-https-files, publish-boot-https-image\]$' <<< "$(job boot-https-digests)" || fail "the published boot image is not checked against the boot stages the site image started from"
+grep -qF './hack/boot-https/published-digests ghcr.io/datum-cloud/fleet-boot-https "$BOOT_IMAGE_TAG" | ./hack/boot-https/expect-digests "$LOADER_DIGEST" "$INSTALLER_DIGEST" "$BURNIN_DIGEST" >> "$GITHUB_OUTPUT"' <<< "$(job boot-https-digests)" || fail "the published boot image's digests reach the bundle without the gate"
+grep -q '^        shell: bash$' <<< "$(job boot-https-digests)" || fail "the gate runs without pipefail"
+for pair in LOADER_DIGEST:loader_digest INSTALLER_DIGEST:installer_digest BURNIN_DIGEST:burnin_digest; do
+  IFS=: read -r variable output <<< "$pair"
+  grep -qF "$variable: \${{ needs.boot-https-files.outputs.$output }}" <<< "$(job boot-https-digests)" || fail "the gate does not expect the site image's $output"
+done
+for needed in boot-https-digests publish-site-runtime-image; do
+  grep -q "^        $needed,$" <<< "$(job publish-kustomize-bundle)" || fail "the bundle could be published without $needed"
 done
 flags=$(sed -n 's/.*-ldflags="\([^"]*\)".*/\1/p' "$dockerfile")
 [ -n "$flags" ] || fail "the site image's link flags were not found"

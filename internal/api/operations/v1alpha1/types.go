@@ -120,6 +120,41 @@ type ActiveOperation struct {
 	InputDigest        string         `json:"inputDigest"`
 	Snapshot           DeviceSnapshot `json:"snapshot"`
 	Creator            Creator        `json:"creator"`
+	// Stop is set once the coordinator stops the operation. It is set once
+	// and never removed while the operation is active.
+	Stop *OperationStop `json:"stop,omitempty"`
+}
+
+// CurrentFence is the fence the active operation's assignment and its
+// accepted result carry: the stop's fence once it is stopping, and the
+// admission fence before. Fence alone still identifies the admission.
+func (a ActiveOperation) CurrentFence() int64 {
+	if a.Stop != nil {
+		return a.Stop.Fence
+	}
+	return a.Fence
+}
+
+// StopReason is why the coordinator stopped an operation.
+type StopReason string
+
+const (
+	// StopRequested means the requester asked, or deleted the operation.
+	StopRequested StopReason = "Requested"
+	// StopHolderChanged means the Device's holder no longer matches the
+	// operation's authority, such as after its allocation began releasing.
+	StopHolderChanged StopReason = "HolderChanged"
+)
+
+// OperationStop records that the coordinator is stopping an active
+// operation of a stoppable kind. The one custody update that sets it raises
+// custody's fence to Fence, so the site stops the running worker, and keeps
+// the deadline. The operation ends when custody accepts the site's result
+// at Fence, or Failed at its deadline plus the clock-skew margin.
+type OperationStop struct {
+	Fence  int64       `json:"fence"`
+	Reason StopReason  `json:"reason"`
+	At     metav1.Time `json:"at"`
 }
 
 // DeviceSnapshot is what admission captured about the Device. The site
@@ -441,7 +476,15 @@ type InstallationEvidence struct {
 	// FirstBoot is the report the installed OS posted from its first boot,
 	// as the boot endpoint received it and the worker checked it. A staff
 	// installation succeeds only with it.
-	FirstBoot *FirstBootEvidence `json:"firstBoot,omitempty"`
+	FirstBoot          *FirstBootEvidence          `json:"firstBoot,omitempty"`
+	OverwrittenMembers []OverwrittenMemberEvidence `json:"overwrittenMembers,omitempty"`
+}
+
+type OverwrittenMemberEvidence struct {
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	UUID   string `json:"uuid"`
+	Volume string `json:"volume,omitempty"`
 }
 
 // FirstBootEvidence is what the freshly installed OS measured about itself
@@ -528,6 +571,12 @@ type DeviceWipeList struct {
 func addKnown(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &DeviceCustody{}, &DeviceCustodyList{}, &DeviceInstallation{}, &DeviceInstallationList{}, &DeviceWipe{}, &DeviceWipeList{}, &CleaningPolicy{}, &CleaningPolicyList{}, &SealedPayload{}, &SealedPayloadList{})
 	if err := addPower(s); err != nil {
+		return err
+	}
+	if err := addDiskWipe(s); err != nil {
+		return err
+	}
+	if err := addSession(s); err != nil {
 		return err
 	}
 	metav1.AddToGroupVersion(s, GroupVersion)

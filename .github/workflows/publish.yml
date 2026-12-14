@@ -66,8 +66,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet
       dockerfile-path: build/manager.Dockerfile
       platforms: linux/amd64,linux/arm64
@@ -136,8 +137,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-boot-https
       dockerfile-path: build/boot-https.Dockerfile
       platforms: linux/amd64,linux/arm64
@@ -147,15 +149,33 @@ jobs:
         PREVIOUS_IMAGE=${{ needs.boot-https-root.outputs.previous }}
     secrets: inherit
 
+  boot-https-files:
+    needs: boot-https-root
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      loader_digest: ${{ steps.digests.outputs.loader_digest }}
+      installer_digest: ${{ steps.digests.outputs.installer_digest }}
+      burnin_digest: ${{ steps.digests.outputs.burnin_digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - id: digests
+        env:
+          ROOT: ${{ needs.boot-https-root.outputs.root }}
+          ADDRESS: ${{ needs.boot-https-root.outputs.address }}
+        run: ./hack/boot-https/built-digests "$ROOT" "$ADDRESS" "$RUNNER_TEMP/boot-files" >> "$GITHUB_OUTPUT"
+
   # The digests of what the boot image this run just published serves, read
-  # from the image by its digest. They go into the site image below, so a
-  # site expects exactly the loader, installer and burn-in image its own
-  # publish run built, and into the bundle, which pins the boot image by the
+  # from the image by its digest. The site image below was built from the
+  # same boot stages, built alone by boot-https-files, so this job fails
+  # unless the image serves exactly the digests that site image expects, and
+  # then no bundle is published. The bundle pins the boot image by the
   # digest they were read from. Every run publishes a boot image, so this
-  # job fails when it has no tag to read, and then neither the site image
-  # nor the bundle is published.
+  # job fails when it has no tag to read, and then no bundle is published.
   boot-https-digests:
-    needs: publish-boot-https-image
+    needs: [boot-https-files, publish-boot-https-image]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -163,9 +183,6 @@ jobs:
     outputs:
       image_tag: ${{ steps.digests.outputs.image_tag }}
       image_digest: ${{ steps.digests.outputs.image_digest }}
-      loader_digest: ${{ steps.digests.outputs.loader_digest }}
-      installer_digest: ${{ steps.digests.outputs.installer_digest }}
-      burnin_digest: ${{ steps.digests.outputs.burnin_digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -174,9 +191,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: digests
+        shell: bash
         env:
           BOOT_IMAGE_TAG: ${{ needs.publish-boot-https-image.outputs.tag }}
-        run: ./hack/boot-https/published-digests ghcr.io/datum-cloud/fleet-boot-https "$BOOT_IMAGE_TAG" >> "$GITHUB_OUTPUT"
+          LOADER_DIGEST: ${{ needs.boot-https-files.outputs.loader_digest }}
+          INSTALLER_DIGEST: ${{ needs.boot-https-files.outputs.installer_digest }}
+          BURNIN_DIGEST: ${{ needs.boot-https-files.outputs.burnin_digest }}
+        run: ./hack/boot-https/published-digests ghcr.io/datum-cloud/fleet-boot-https "$BOOT_IMAGE_TAG" | ./hack/boot-https/expect-digests "$LOADER_DIGEST" "$INSTALLER_DIGEST" "$BURNIN_DIGEST" >> "$GITHUB_OUTPUT"
 
   # The build record of the boot image: a build provenance attestation for
   # the digest the job above read and checked the image by. It is signed for
@@ -219,20 +240,21 @@ jobs:
           subject-digest: ${{ needs.boot-https-digests.outputs.image_digest }}
 
   publish-site-runtime-image:
-    needs: boot-https-digests
+    needs: boot-https-files
     permissions:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-site-runtime
       dockerfile-path: build/site-runtime.Dockerfile
       platforms: linux/amd64,linux/arm64
       extra-build-args: |
-        HTTPS_BOOT_LOADER_DIGEST=${{ needs.boot-https-digests.outputs.loader_digest }}
-        HTTPS_BOOT_INSTALLER_DIGEST=${{ needs.boot-https-digests.outputs.installer_digest }}
-        HTTPS_BOOT_BURNIN_DIGEST=${{ needs.boot-https-digests.outputs.burnin_digest }}
+        HTTPS_BOOT_LOADER_DIGEST=${{ needs.boot-https-files.outputs.loader_digest }}
+        HTTPS_BOOT_INSTALLER_DIGEST=${{ needs.boot-https-files.outputs.installer_digest }}
+        HTTPS_BOOT_BURNIN_DIGEST=${{ needs.boot-https-files.outputs.burnin_digest }}
     secrets: inherit
 
   # The plugin images are deployed by config/components/{consumer,provider}-ui-plugin
@@ -243,8 +265,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-consumer-ui-plugin
       dockerfile-path: build/ui-plugin.Dockerfile
       extra-build-args: |
@@ -257,8 +280,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-hardware-telemetry
       dockerfile-path: build/hardware-telemetry.Dockerfile
       platforms: linux/amd64,linux/arm64
@@ -270,8 +294,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-provider-ui-plugin
       dockerfile-path: build/ui-plugin.Dockerfile
       extra-build-args: |
@@ -294,7 +319,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.32.0
     with:
       bundle-name: ghcr.io/datum-cloud/fleet-kustomize
       bundle-path: config

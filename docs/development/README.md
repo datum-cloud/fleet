@@ -54,6 +54,9 @@ smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 (Increment D) are implemented, and both multi-plane runs verify them.
 The [power kind's control plane](device-custody.md#device-power-operations)
 is implemented on the same custody, and nothing creates power operations yet.
+[Management sessions](device-custody.md#device-management-sessions) are
+implemented and inert on the same custody: the kind, the stop rule for
+stoppable kinds and the site's relay endpoint, with no session worker yet.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
@@ -77,6 +80,12 @@ Device's own credential and connect only to its approved TLS key.
 Redfish Interface Emulator and a lab-only libvirt adapter, and that run passes
 every phase on custody too. They are not qualified against a physical BMC or server, and the
 production manager does not use them.
+
+The [BMC session data path](bmc-session-datapath.md) is **implemented and
+tested in process**: the customer's connector, the session relay, the site
+gateway, and the virtual Redfish service it serves. Nothing runs it yet. No site
+worker starts a gateway, the session API does not exist, and no root packages
+the relay.
 
 Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated
@@ -855,11 +864,9 @@ otherwise.
 
 `NOTICE` lists the licenses of the third-party Go modules in Fleet's binaries,
 of the pinned idrac_exporter and its Go modules, and of the npm packages in the
-portal plugins. It does not yet cover the boot image's iPXE and Debian
-components ([#557](https://github.com/datum-cloud/fleet/issues/557)). A
-change to `go.mod`, a portal plugin's lockfile or the pinned idrac_exporter
-revision needs `task notice`, which runs `hack/notice.sh` with Go, jq and the
-plugins' pinned pnpm. CI fails a pull request whose `NOTICE`
+portal plugins. A change to `go.mod`, a portal plugin's lockfile or the pinned
+idrac_exporter revision needs `task notice`, which runs `hack/notice.sh` with
+Go, jq and the plugins' pinned pnpm. CI fails a pull request whose `NOTICE`
 differs from a fresh generation, and a release tag with a stale `NOTICE`
 publishes nothing.
 
@@ -871,6 +878,23 @@ An npm package that ships no license file fails the script. Add its upstream
 license text, with the copyright line, as
 `hack/notice-licenses/<name>@<version>`, with `/` in the name written as `%`.
 The script also fails when a file there names no installed package version.
+
+The boot image carries its own notices in `/usr/share/doc/fleet-boot-https/`,
+outside the `/boot` tree it serves. The Dockerfile's `licenses` stage builds
+them from the image's own inputs with `hack/boot-https/collect-licenses`:
+`COMPONENTS.tsv` lists iPXE and every Debian package in the installer and
+burn-in images with its version, source package and licenses; `ipxe/` holds
+iPXE's license files, the source tree of the pinned commit and the loader's
+build inputs; `debian/` holds each package's copyright file, the license
+texts they refer to and `SOURCES.tsv`, the source package versions on the
+pinned Debian snapshot; `SOURCE-OFFER` is the written offer for the Debian
+sources; `NOTICE` is the file above. The stage fails the build, and so the
+publish, when a shipped package has no copyright file, a copyright file names
+a license text the image lacks, or iPXE's license files or source are missing.
+A copyright file that names a license text Debian never shipped goes in
+`build/boot-https/license-reference-exceptions` as package and file name;
+the stage also fails on an entry no copyright file needs.
+`hack/boot-https/test-collect-licenses.sh` tests these checks.
 
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:

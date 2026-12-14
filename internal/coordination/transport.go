@@ -89,6 +89,16 @@ type Observation struct {
 	// Delivery is the site enrollment's delivery declaration, on a report
 	// handoff. Nil means the site could not read a valid one.
 	Delivery *DeliveryDeclaration `json:"delivery,omitempty"`
+	Holds    []site.Hold          `json:"holds,omitempty"`
+	// Relay is the site's relay endpoint, on a report handoff. Nil means the
+	// site reports none.
+	Relay *RelayDeclaration `json:"relay,omitempty"`
+}
+
+// RelayDeclaration is where a management session's client reaches the
+// site's gateway through the session relay: an https URL with a host.
+type RelayDeclaration struct {
+	Endpoint string `json:"endpoint"`
 }
 
 // Began is the site's record that it began one assignment: the operation and
@@ -356,6 +366,21 @@ func (h *Hub) DeliveryMethods(ctx context.Context, device string) ([]custody.Off
 		return nil, false, nil
 	}
 	return methods, true, nil
+}
+
+// RelayEndpoint reads the site's relay endpoint from the Device's report
+// handoff. A missing or foreign report, or one with no valid endpoint,
+// reports none.
+func (h *Hub) RelayEndpoint(ctx context.Context, device string) (string, bool, error) {
+	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
+	if err != nil {
+		return "", false, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || observation.Relay == nil || site.ValidRelayEndpoint(observation.Relay.Endpoint) != nil {
+		return "", false, nil
+	}
+	return observation.Relay.Endpoint, true, nil
 }
 
 // Results returns each unanswered assignment's reflected result. A result

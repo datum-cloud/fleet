@@ -30,6 +30,7 @@ type Host interface {
 	// OpenTarget opens a whole block device exclusively for reading and
 	// writing. path must name a block device.
 	OpenTarget(path string) (Target, error)
+	BlockNode(dev string) (string, error)
 	// Sync flushes every filesystem.
 	Sync()
 	// PowerOff powers the machine off at once.

@@ -1224,3 +1224,38 @@ func TestBootCertificatesBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestFindBootRootsCountsEveryFleetRoot(t *testing.T) {
+	root, _ := testCertificatePEM(t)
+	earlier, _ := testCertificatePEM(t)
+	vendor, _ := testCertificatePEM(t)
+	unrelated, _ := testCertificatePEM(t)
+	bmc := newQuirkyBMC()
+	bmc.certificates["1"], bmc.certificates["2"], bmc.certificates["3"], bmc.certificates["4"] = vendor, root, earlier, root+earlier
+	client, system := bootClient(t, bmc)
+	certificates, err := client.BootCertificates(context.Background(), system)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		roots []string
+		want  BootRootListing
+	}{
+		"the current root":       {[]string{root}, BootRootListing{Copies: 1, Unidentified: 1}},
+		"with an earlier root":   {[]string{root, earlier}, BootRootListing{Copies: 2, Unidentified: 1}},
+		"only the vendor's":      {[]string{vendor}, BootRootListing{Copies: 1}},
+		"a root nothing matches": {[]string{unrelated}, BootRootListing{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := FindBootRoots(certificates, test.roots); err != nil || got != test.want {
+				t.Fatalf("%+v %v, want %+v", got, err, test.want)
+			}
+		})
+	}
+	if _, err := FindBootRoots(certificates, nil); err == nil {
+		t.Fatal("no roots found nothing without an error")
+	}
+	if _, err := FindBootRoots(certificates, []string{root, "not a certificate"}); err == nil {
+		t.Fatal("a root that is not a certificate was accepted")
+	}
+}

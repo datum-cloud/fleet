@@ -1,6 +1,10 @@
 package osinstall
 
-import "errors"
+import (
+	"errors"
+
+	"go.datum.net/fleet/internal/httpsboot"
+)
 
 // Codes the installer posts with a failed status. Each is [a-z-]{1,32}.
 // Each code belongs to one side of the write: the first group is decided
@@ -44,6 +48,19 @@ const (
 
 	CodeBootstrapDigest      = "bootstrap-digest-mismatch"
 	CodeBootstrapUndecodable = "bootstrap-undecodable"
+
+	CodeWipeInstallTarget  = "wipe-install-target"
+	CodeWipeDiskAbsent     = "wipe-disk-absent"
+	CodeWipeDiskAmbiguous  = "wipe-disk-ambiguous"
+	CodeWipeBootMedia      = "wipe-boot-media"
+	CodeWipeDiskInUse      = "wipe-disk-in-use"
+	CodeWipeDiskChanged    = "wipe-disk-changed"
+	CodeWipeDiskReadOnly   = "wipe-disk-read-only"
+	CodeWipeDiskUnreadable = "wipe-disk-unreadable"
+
+	CodeWipeFailed           = httpsboot.WipeCodeFailed
+	CodeWipeRemaining        = httpsboot.WipeCodeSignaturesRemain
+	CodeWipeRefusedAfterWipe = httpsboot.WipeCodeRefusedAfterWipe
 
 	CodeWrite              = "write-failed"
 	CodeReadback           = "readback-mismatch"
@@ -119,6 +136,19 @@ var mayHaveWritten = map[string]bool{
 	CodeBootstrapDigest:      false,
 	CodeBootstrapUndecodable: false,
 
+	CodeWipeInstallTarget:  false,
+	CodeWipeDiskAbsent:     false,
+	CodeWipeDiskAmbiguous:  false,
+	CodeWipeBootMedia:      false,
+	CodeWipeDiskInUse:      false,
+	CodeWipeDiskChanged:    false,
+	CodeWipeDiskReadOnly:   false,
+	CodeWipeDiskUnreadable: false,
+
+	CodeWipeFailed:           true,
+	CodeWipeRemaining:        true,
+	CodeWipeRefusedAfterWipe: true,
+
 	CodeWrite:              true,
 	CodeReadback:           true,
 	CodePartitionTable:     true,
@@ -144,8 +174,9 @@ func MayHaveWritten(code string) bool {
 
 // Refusal is an install that stopped, with the code it posts.
 type Refusal struct {
-	Code string
-	Err  error
+	Code     string
+	Err      error
+	Conflict httpsboot.DiskConflict
 }
 
 func (r *Refusal) Error() string { return r.Code + ": " + r.Err.Error() }
@@ -153,6 +184,14 @@ func (r *Refusal) Error() string { return r.Code + ": " + r.Err.Error() }
 func (r *Refusal) Unwrap() error { return r.Err }
 
 func refuse(code string, err error) error { return &Refusal{Code: code, Err: err} }
+
+func RefusalConflict(err error) httpsboot.DiskConflict {
+	var r *Refusal
+	if errors.As(err, &r) {
+		return r.Conflict
+	}
+	return httpsboot.DiskConflict{}
+}
 
 // RefusalCode returns err's code, or CodeInternal when err is not a
 // Refusal.
