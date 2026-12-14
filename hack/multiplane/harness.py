@@ -68,7 +68,8 @@ FINAL_STEPS = {'DeviceInstallation': ('disk-verified',), 'DeviceWipe': ('wipe', 
 # Provider-project custody records, read with the provider's bootstrap credential.
 CUSTODY_KINDS = ('devicecustodies.fleet.datumapis.com', 'deviceinstallations.fleet.datumapis.com', 'devicewipes.fleet.datumapis.com',
                  'devicepoweroperations.fleet.datumapis.com', 'devicecommissionings.fleet.datumapis.com', 'devicecommissioningplans.fleet.datumapis.com',
-                 'devicecommissioningplanapprovals.fleet.datumapis.com', 'machineallocations.metal.datumapis.com')
+                 'devicecommissioningplanapprovals.fleet.datumapis.com', 'devicediskwipes.fleet.datumapis.com',
+                 'machineallocations.metal.datumapis.com')
 
 
 # libvirt appends one block to a domain's QEMU log for each start of the domain.

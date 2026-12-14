@@ -77,6 +77,8 @@ step above that ran: up to 11 here, plus the firmware steps. The evidence
 lists every step above except `install-record` and `install-remove-root`,
 plus one more naming the `BootNext` and `BootOrder` the restore left, as
 `Boot####` names or a digest. That is at most 10, the most custody takes.
+The evidence names `install-restore` with the boot root's outcome, as the
+[evidence of the removal](#removing-the-boot-root) describes.
 
 ### Preparing the firmware
 
@@ -315,6 +317,24 @@ cleared the boot override and the URI, firmware no longer needs it.
 - **Who enrolled it.** A successful install removes a root that matches the
   fingerprint even when a person enrolled it by hand. A failed install
   and a burn-in leave the root for the next install, which removes it.
+- **Roots of earlier builds.** Each publish line has its own root, so a
+  server installed by an earlier build can list a root this site's build
+  does not trust. Put those roots in `earlier-roots.pem` and name it with
+  `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE`, as
+  [Configuring a site](#configuring-a-site) shows. The worker never enrolls
+  one, and removes every copy of each it finds wherever it removes the boot
+  root. A root in neither file is never recognised.
+- **A disk wipe.** A
+  [disk wipe](../development/device-custody.md#the-disk-wipe-worker) clears
+  the way for the install that follows it, which needs the boot root, so the
+  wipe leaves the root. It removes only the earlier roots, never marks a
+  removal as waiting for a boot, and records what the list shows in its
+  evidence: `bootRoot` is `Removed`, `Absent` or `Kept`, and `bootRootReason`
+  says why a root is kept. A root kept only for the install reads
+  `left for the install that follows`; any other reason is also in the
+  `Succeeded` message. The site sends `bootRoot` and `bootRootReason` only
+  when the manager asks for them; see
+  [Rolling onto the build that records a wipe's boot root](#rolling-onto-the-build-that-records-a-wipes-boot-root).
 - **After a success.** Between `install-restore` and `disk-power-on` the
   worker reads power, and sends nothing unless the server reads off. It then
   deletes every `Boot.Certificates` member it recognizes as the root, by body
@@ -336,9 +356,10 @@ cleared the boot override and the URI, firmware no longer needs it.
   loader was requested, the worker reads the list again, and says when the BMC
   dropped the root at that boot: create the install again.
 - **When the root stays.** Nothing removes a failed install's root when the
-  server is never installed again, or when the next install runs a build with
-  another root, which recognizes only its own. A burn-in that comes next leaves
-  it as well. Remove the root by hand in these cases.
+  server is never installed again, or when the next install runs a build
+  with another root that the site's earlier roots do not list. A burn-in or
+  a disk wipe that comes next leaves it as well. Remove the root by hand in
+  these cases.
 - **When removal fails.** A server that does not read off, a BMC that
   refuses the DELETE or still lists the root after 10 seconds, or a member the
   worker cannot identify, does not fail an install whose first boot was
@@ -379,11 +400,17 @@ cleared the boot override and the URI, firmware no longer needs it.
   Whether an AMI BMC wants anything else to delete an entry it created with
   an owner GUID is unproven.
 - **Evidence.** A removal adds no evidence step, because custody takes at
-  most 10 and an install that prepared the server already records 10. When
-  the root was not shown removed, the evidence names the restore step
-  `install-restore boot-root-kept` in place of `install-restore`, so the
-  operation's own record shows the server still trusts the boot endpoint.
-  The site journal keeps `install-remove-root`.
+  most 10 and an install that prepared the server already records 10.
+  Instead, the restore step names what became of the root:
+
+  | Restore step | Meaning |
+  |---|---|
+  | `install-restore boot-root-removed` | The worker removed the root and read the list without it, before the disk boot or after it |
+  | `install-restore boot-root-absent` | The list showed no root and no member the worker cannot identify, so nothing was sent |
+  | `install-restore boot-root-kept` | Anything else, a journal the worker could not read included. The `Succeeded` message says the root could not be shown removed |
+
+  So the operation's own record shows whether the server still trusts the
+  boot endpoint. The site journal keeps `install-remove-root`.
 
 **Partly observed on real hardware.** A Supermicro AS-1126HS-TN listed two
 copies of one certificate. It accepted one DELETE with the server off, as
@@ -568,6 +595,20 @@ another reason, such as a window the endpoint refuses, leaves the setting on
 and the server off.
 
 ### Failure, undo and restart
+
+**A boot override an earlier run left is cleared first.** A run that ended
+without its cleanup can leave its HTTP boot URI and override on the server.
+Before an install, a disk wipe or a burn-in reads anything else, it looks for
+one of Fleet's own: an `HttpBootUri` that is a loader URL of this site's boot
+endpoint, of any window, with the target `UefiHttp`, armed or consumed. It
+clears it with the same PATCH the restore sends, guarded by the ETag of that
+read, and journals `install-clear-leftover` (`diskwipe-` or `netburnin-` for
+the other two) with the old URI, its boot secret left out. The run's result
+message says that the override was cleared, and when, whether the run then
+succeeds or fails. A URI anywhere else, or
+another target, is still refused as before. When the BMC refuses the clear,
+the run fails with nothing else sent: no window, no enrollment and no power
+action.
 
 On any failure after the window opens, the site closes the window. If it
 armed the override and the restore is not done, it sends the restore again,
@@ -791,8 +832,44 @@ one-time requirement: see
 
 The installer posts one code with `failed`, and the `Failed` message reads
 `the installer failed before writing the disk: <code>`. The full error,
-which may hold URLs, is printed only on the server's console. The codes
-for the image download:
+which may hold URLs, is printed only on the server's console.
+
+`target-disk-member` for a filesystem the target shares with another device
+also names that device. The installer posts the target's device, the other
+device, the serial of the NVMe disk it is on when it is on one, the shared
+filesystem UUID and its type. The message names each, for example `the disk
+with serial <serial>, as nvme1n1p2, carries btrfs filesystem UUID <uuid>, as
+the target's nvme0n1p2 does`. An old OS mirrored across two disks looks like
+this. An install erases no disk but the target, so the other disk's old
+contents stay until a [disk wipe](../development/device-custody.md#device-disk-wipes)
+that a Fleet admin orders clears its signatures. A wipe needs the BMC to
+report the server's drives, which an install does not. A field that does
+not fit its form is left out, and an installer from before this change posts
+the code alone.
+
+`target-disk-member` for a member signature on the target itself, such as
+one half of an old OS's md mirror or an LVM physical volume, names the
+target's device, its disk serial, the member type and its UUID, for example
+`the target's nvme0n1p1, on the disk with serial "<serial>", is a
+linux_raid_member with UUID <uuid>`. `fs-uuid-collision` and
+`part-uuid-collision` name the other device and the identifier it already
+carries. No other code carries detail; the full error is on the server's
+console. An installer from before this change posts the code alone, and
+the [rollout order](../development/https-install-contract.md#rolling-out-refusal-detail)
+applies.
+
+A target that holds a stale LVM physical volume or md RAID member is
+installed over when every member of its volume group or array is on the
+target, and nothing has it active, mounted or open. The installer reads
+the LVM and md metadata itself and never activates anything. It refuses
+`target-disk-member` when a member is on another disk, naming that device,
+its NVMe serial and the volume group or array, and when a member is on no
+disk it can see. A `written` install lists the members it overwrote in the
+`BootWindow`'s `status.installer.overwritten` and in the installation's
+evidence as `overwrittenMembers`; see
+[installer step 7](../../hack/installer/README.md#what-the-installer-does).
+
+The codes for the image download:
 
 | Code | What failed | Where to look |
 | --- | --- | --- |
@@ -855,12 +932,17 @@ offers no install. All of them are optional objects in the Deployment.
 | | `FLEET_HTTPS_BOOT_ROOT_FILE` | `/etc/fleet-https-boot/root.pem` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_ORIGIN` | The endpoint's evidence origin, e.g. `https://203.0.113.10:443` |
 | | `FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE` | `/var/run/fleet/https-boot/token` |
+| | `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE`, optional | `/etc/fleet-https-boot/earlier-roots.pem` |
 | ConfigMap `fleet-site-https-boot-root` | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
+| | `earlier-roots.pem`, optional | The boot roots of earlier builds, PEM certificates only and at most 16, mounted at `/etc/fleet-https-boot/earlier-roots.pem` |
 | Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
 | ConfigMap `fleet-site-delivery` | `methods` | `[{"method":"NetworkBoot"}]` |
 
-The four `FLEET_HTTPS_*` keys are all or none. A partial set stops the site at
-start and names the missing keys. None of them is a digest: a published site
+The four required `FLEET_HTTPS_*` keys are all or none. With
+`FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE` set, a file that cannot be read makes
+the site refuse every install and burn-in, and one that holds anything but
+certificates stops the site at start. A partial set of the four stops the
+site at start and names the missing keys. None of them is a digest: a published site
 image carries the digests of the loader and the installer its own publish
 run built, and expects the endpoint to serve those. See
 [Following a build](#following-a-build).
@@ -1998,16 +2080,19 @@ publishes no boot image, no site image and no bundle; see
 ## Following a build
 
 Nothing is filled in by hand when Fleet is built. One publish run builds
-the boot image, reads the digests of what that image serves, builds the
-site image with them, and publishes one bundle that names both images:
+the boot files alone and builds the site image with their digests, while
+it builds the boot image. It then checks that the boot image serves exactly
+those digests, and publishes one bundle that names both images:
 
 | Step of the publish run | Result |
 | --- | --- |
 | `hack/boot-https/publish-inputs` | Picks the boot root and boot address of the publish line, `main` or release tags, and fails the run when either is missing |
+| `hack/boot-https/built-digests` | Builds only the loader, installer and burn-in stages for `linux/amd64`, pushes nothing, and prints their three digests |
+| Build and push the site image | Starts from those three digests, alongside the boot image. They are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
 | Build and push the boot image | The loader, the installer and the burn-in image, each with its `SHA256SUMS` |
 | `hack/boot-https/published-digests` | Resolves the pushed tag to the image's digest once, reads every platform by that digest, checks each file against its `SHA256SUMS`, and prints the three digests. Platforms that differ fail the run |
+| `hack/boot-https/expect-digests` | Fails the run unless the boot image serves exactly the digests the site image was built with. On a mismatch no build record is made and no bundle is published |
 | Record the boot image | A build provenance attestation for that digest, signed for the publish workflow. The next publish of the line carries earlier boot files from this image only after verifying it; see [the build record of a previous image](https-boot-diagnostic.md#the-build-record-of-a-previous-image) |
-| Build and push the site image | The three digests are linked into the site binary and set as the image's `net.datum.fleet.https-boot.*-digest` labels |
 | Publish the bundle | `boot-https` names the boot image by tag and the digest the three were read from; `site/hardware` names the site image by its tag |
 
 The site's digests are fixed when its image is built. A site never asks the
@@ -2066,6 +2151,24 @@ file does, so most builds change nothing here. When one does:
 | The site's loader | `TargetUnsupported`: `the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create a staff installation again once both run the same build` |
 | The site's installer | `MediaWindowRefused`: `the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create the installation again once both run the same build` |
 | The burn-in image a plan pins | `MediaWindowRefused`: `the site's boot endpoint serves another burn-in image than the plan pins; …` |
+
+### Rolling onto the build that records a wipe's boot root
+
+This build adds `bootRoot` and `bootRootReason` to a disk wipe's evidence.
+A manager from an earlier build refuses evidence with a field it does not
+know, so a wipe that sent them to it would wipe its disks and then end
+`Failed` with `InvalidEvidence`.
+
+- **Roll the manager before the sites.** Then every wipe is admitted by a
+  manager that takes the fields.
+- **A site sends the fields only when the admission asks for them.** A
+  manager from this build sets `wipeEvidenceBootRoot: accepted` in a disk
+  wipe's admitted snapshot, and a site from this build leaves both fields
+  out of the evidence when the snapshot lacks it. A site that rolls first,
+  or runs a wipe an earlier manager admitted, still records the outcome in
+  the `Succeeded` message when a root may stay.
+- **Do not roll the manager back while a wipe it admitted is running.** That
+  wipe's evidence carries the fields, and the earlier manager refuses it.
 
 ### Rolling onto the build that removed the installer pin
 
@@ -2172,7 +2275,8 @@ cover:
   at the removal, which is sent no DELETE; and a BMC that refuses the
   DELETE, bare or with an AMI-style Base registry body at 400, 405 or 500,
   which succeeds with a message and `install-restore boot-root-kept` in the
-  evidence;
+  evidence; and each outcome of the removal, named in the restore step, with
+  an unreadable journal counted as kept;
 - a BMC that refuses the root or offers no way to power off, a power-off
   that never shows, an enrollment the read-back never shows or shows late,
   an enrollment that was not sent, a restart after the enrollment was

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+boot=${1:?usage: boot-files-digests BOOT_DIR}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+sums() {
+  local dir=$1 initrd=$2 listed
+  [ -s "$dir/SHA256SUMS" ] || fail "$dir/SHA256SUMS is missing"
+  listed=$(awk '{ print $2 }' "$dir/SHA256SUMS" | sort | tr '\n' ' ')
+  [ "$listed" = "$(printf '%s\n' "$initrd" vmlinuz | sort | tr '\n' ' ')" ] || fail "$dir/SHA256SUMS must list exactly vmlinuz and $initrd, not: $listed"
+  (cd "$dir" && shasum -a 256 -c SHA256SUMS >/dev/null) || fail "a file in $dir does not match its SHA256SUMS"
+}
+[ -s "$boot/ipxe.efi" ] || fail "$boot carries no loader"
+loader=$(sha "$boot/ipxe.efi")
+[ "$loader" = "$(awk '$2 == "ipxe.efi" { print $1 }' "$boot/SHA256SUMS" 2>/dev/null)" ] || fail "$boot loader $loader does not match its SHA256SUMS"
+sums "$boot/installer" installer.cpio.gz
+sums "$boot/burnin" burnin.cpio.gz
+echo "loader_digest=sha256:$loader"
+echo "installer_digest=sha256:$(sha "$boot/installer/SHA256SUMS")"
+echo "burnin_digest=sha256:$(sha "$boot/burnin/SHA256SUMS")"

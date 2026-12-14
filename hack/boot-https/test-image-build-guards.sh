@@ -38,6 +38,7 @@ tree() {
         linux_arm64) elf "$dir/usr/local/bin/fleet-boot-https" '\267\000' ;;
       esac
     done
+    printf '%s  ./linux_amd64/boot/initrd\n' "$(printf '%064d' 5)" > "$out/fs-$n.files"
   done
 }
 case_n=0
@@ -57,6 +58,10 @@ expect fail image-digest-differs "echo sha256:$(printf '%064d' 8) > image-2.dige
 expect fail image-digest-missing 'rm image-1.digest'
 expect fail image-digest-empty ': > image-2.digest'
 expect fail no-platform-trees 'rm -rf fs-1 fs-2'
+expect fail boot-file-differs "printf '%s  ./linux_amd64/boot/initrd\\n' $(printf '%064d' 6) > fs-2.files"
+expect fail boot-file-extra "echo '$(printf '%064d' 6)  ./linux_arm64/boot/extra' >> fs-1.files"
+expect fail file-digests-missing 'rm fs-2.files'
+expect fail file-digests-empty ': > fs-1.files'
 expect fail arm64-tree-missing 'rm -rf fs-2/linux_arm64'
 expect fail loader-differs-across-platforms "printf x >> fs-1/linux_arm64/boot/ipxe.efi; $(resum 1 linux_arm64)"
 expect fail loader-differs-across-builds "printf x >> fs-2/linux_amd64/boot/ipxe.efi; printf x >> fs-2/linux_arm64/boot/ipxe.efi; $(resum 2 linux_amd64); $(resum 2 linux_arm64)"
@@ -73,6 +78,12 @@ loader=$(shasum -a 256 "$out/fs-1/linux_amd64/boot/ipxe.efi" | cut -d' ' -f1)
 EXPECT_LOADER="sha256:$loader" "$compare" "$out" >/dev/null || fail "expected loader refused"
 if EXPECT_LOADER="sha256:$(printf '%064d' 9)" "$compare" "$out" >/dev/null 2>&1; then fail "a different expected loader was accepted"; fi
 case_n=$((case_n + 2))
+
+for bad in 0 3 "1 2 3" x; do
+  if msg=$("$here/check-image-build" "$work/none.pem" 203.0.113.10 "$work/build-guard" "$bad" 2>&1); then fail "BUILD $bad was accepted"; fi
+  grep -q "BUILD is 1 or 2" <<<"$msg" || fail "BUILD $bad was refused for another reason: $msg"
+  case_n=$((case_n + 1))
+done
 
 "$here/fixture-root" "$work/fixture.pem" >/dev/null
 [ "$("$here/root-present" "$work/fixture.pem")" = present=true ] || fail "the fixture root is not a public root"

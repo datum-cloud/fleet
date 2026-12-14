@@ -1715,6 +1715,140 @@ around here.
   shared reason. #173 names this refusal `SystemUUIDMismatch` at the worker.
   Power raises `SystemUUIDMismatch` only for a swap after the framework's
   check.
+
+## Device disk wipes
+
+An install refuses `target-disk-member` when its target shares a
+filesystem, RAID set or volume group with another disk, and it never erases
+that other disk. `DeviceDiskWipe` clears the signatures of disks staff name
+by serial on one free server, so the next install can pass that check. One
+Fleet admin holding the wipe operator role orders it alone, as #632 decided
+in place of the second-person approval #627 chose, and the coordinator
+checks the wipe against Fleet's own record of the server instead. Release's `DeviceWipe` is unchanged: it cleans an allocation's
+disks under a cleaning policy on a network-boot site, and a hardware site
+has no worker for it.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `expectedSystemUUID`, the recorded system UUID; `installTarget`, the serial of the disk the next install writes; and `disks`, 1 to 8 serials. CEL requires `serviceRequest` and refuses `installTarget` among `disks`, and a serial cannot be a kernel path. |
+| Requester | The creator webhook sets `creator` to the caller, as it does for every operation, so the wipe records who ordered it. |
+| Rows | Staff, with `serviceRequest`, from holder `None`, under a generated name. |
+| Admission checks | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. The hardware record is the drives BMC discovery records for the Device's System. `DiskWipeTargetMismatch` when that record does not list `installTarget` as exactly one drive outside a RAID volume. It is also raised when `installTarget` is not the target of the install the wipe unblocks: the Device's newest installation of this incarnation, in any phase, when it failed `target-disk-member`; otherwise its newest succeeded installation, while the record still lists the disk that install wrote, since staff may have replaced that disk. Only installations that ran count: admitted, and ended `Succeeded` or `Failed`. The newest is the latest to finish, then the latest created, then the last by name. When that install, or the newest succeeded one the check falls back to, names its disk another way than one drive serial, such as a path, a drive ID or several disks, the disk holding the installed OS is unknown, and `DiskWipeTargetMismatch` refuses the wipe. `DiskWipeDiskUnknown` when the record lists no drives, or does not list a named disk as exactly one drive outside a RAID volume. Each refusal fails the wipe at once. |
+| No install on record | When the Device has no install on record, the requester alone chooses the disks and the install target: nothing checks which drive the server booted from, because a new server's old OS is what the wipe exists to clear. The evidence's `bootEntry` shows when the disk the firmware booted from was wiped. |
+| Prerequisite | The BMC must report the server's drives, so BMC discovery records them, before a wipe is admitted. With one person ordering it, that record is the only check on the disks named, so a server whose BMC reports no storage cannot be wiped. An install does not need the record: it checks its target against the record only when the BMC reports drives. Discovery reads a System's Chassis drives only when its Storage lists none, so a BMC whose Storage lists some drives while others appear only under a Chassis leaves those others out of the record, and the install and the wipe both refuse them. Fleet keeps that rule: reading both would change the drive manifest existing allocations pinned and the disk count commissioning checks, and a drive a BMC lists in both places would become two drives with one serial, which both checks refuse. |
+| Snapshot | `serialNumber`, `systemID`, and the requester's username and UID. The worker takes who ordered the wipe from here, never from the site. |
+| Evidence | The steps, requester, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, the `bootEntry` of at most one disk, and the power at the end. `bootEntry` is four uppercase hex digits, the `Boot####` the firmware's first disk boot entry used when it started from that disk. Custody accepts evidence without it. Typed in the CRD, decoded strictly and required for a success. A success must list every disk and leave the server off. |
+| Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and inherits the viewer. `DeviceDiskWipeApproval` and the approver role, which v0.0.13 shipped as alpha, are removed. |
+
+### Identity limits
+
+The wipe records the authenticated caller as its requester, and no second
+person reviews it. The record names a person only as well as the role
+bindings do:
+
+- Bind the wipe operator role to personal accounts, one per person. A wipe
+  ordered from a shared or service account names that account, not who
+  ordered it.
+- Anyone allowed to impersonate a holder of the role can order a wipe that
+  records the holder as requester. The API server's audit log keeps the real
+  caller beside the impersonated one. Grant impersonation only to those who
+  may order wipes.
+- A person with two accounts that both hold the role orders wipes under
+  either name. Each wipe still names the account that ordered it.
+
+### Upgrading from v0.0.13
+
+A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
+Fleet upgrades no longer matches its admitted spec digest, because its spec
+named an approval, and it is refused. Let running wipes finish, or delete
+them, before upgrading, and order them again after.
+
+### The disk wipe worker
+
+A hardware site registers `HTTPSWipe` under the HTTPS install's boot
+settings. It boots the installer once in a wipe window, with the steps the
+burn-in borrows from the install worker under `diskwipe-` names: record,
+window, enroll and power off when needed, arm, power on, the installer's
+written status with the server off, restore, final power off, an identity
+check, `diskwipe-remove-earlier-roots` when the site names earlier roots
+and the list holds one, and close. Any failure undoes as the burn-in does:
+it clears its own boot override, closes the window and forces the server
+off, and leaves the boot root.
+
+The wipe unblocks the install that runs after it, so it never removes the
+current boot root: on a BMC that applies a DELETE at the next boot, that
+would drop the root at the install's own boot. It removes the site's roots
+of earlier builds, with the server shown off, and never records a removal
+as waiting for a boot, since one DELETE drops only identical copies. The
+removal never fails the wipe. The evidence records what the list shows
+after it as `bootRoot`, `Removed`, `Absent` or `Kept`, and `bootRootReason`
+when it is `Kept`: `left for the install that follows` for the current
+root, and the reason when an earlier root may stay, a member cannot be
+identified, or the list cannot be read. Those other reasons are also in the
+`Succeeded` message. The site sends `bootRoot` and `bootRootReason` only
+when the admitted snapshot sets `wipeEvidenceBootRoot` to `accepted`, which
+this build's coordinator always does, because an earlier coordinator refuses
+evidence with fields it does not know. Custody takes evidence without
+`bootRoot`, a reason only with `Kept` and at most 512 bytes of it.
+
+The installer, on the wipe config:
+
+- checks the boot root and the system UUID, and requires the install target
+  on the server;
+- picks each disk by NVMe serial only, so boot media that is not NVMe is
+  never chosen, takes any logical block size, and refuses a read-only
+  disk (`wipe-disk-read-only`), removable media, the install target under any
+  serial, a disk mounted or used as swap, a disk with a stacked device or a
+  holder, one open in any process, and one the kernel will not open
+  exclusively;
+- reads the UEFI boot order and, when the first active disk entry whose
+  partition some disk carries starts from a disk being wiped, records that
+  entry's number as the disk's `bootEntry`. This is information only: an
+  unreadable boot order records nothing and refuses nothing;
+- reads every disk's signatures, then reads each disk's serial, size and
+  device number again just before its wipe and refuses one that changed;
+- addresses each disk and its partitions by device number: it finds the
+  partitions under `/sys/dev/block/<major>:<minor>` and wipes through
+  `/dev/block/<major>:<minor>`, which it creates because the installer runs
+  no udev, so a kernel name that moves to another disk after the re-check
+  cannot redirect the wipe;
+- runs `wipefs --all` on each partition and then the disk, re-reads the
+  partition table, reads the disk's serial, size and device number again,
+  failing `wipe-failed` when they changed, and reads the disk back with
+  `wipefs` and `blkid -p`, failing `wipe-signatures-remain` when any
+  signature is left;
+- keeps at most `min(32, 128 / (2 × disks))` signature kinds in each disk's
+  `found` and `removed` lists, so its largest status fits the 8 KiB limit and
+  a wipe that succeeded on disk can always be reported.
+
+A refusal before any wipe posts `failed` with a `wipe-` code and changes no
+disk. Once a disk is wiped, a later refusal posts `wipe-refused-after-wipe`
+instead. That code, `wipe-failed` and `wipe-signatures-remain` may leave
+disks wiped or one partly wiped, and the `Failed` message says so. Their
+`failed` status lists the disks wiped so far, and the site records them in
+the `Failed` operation's evidence, which custody checks as it checks a
+success's. The site framework stores evidence with a `Failed` result when a
+worker returns `site.FailedWith`.
+
+### Rolling out the boot entry
+
+Every reader of a wipe's result decodes it strictly, so a component from
+before the boot entry refuses a status or evidence that carries
+`bootEntry`: the site's window status decoder, custody's evidence check and
+the endpoint's status check. A refused written status leaves disks wiped
+with no record of them. Roll out in this order, and run no wipe until the
+last step is done:
+
+1. the CRDs, `DeviceDiskWipe` and `BootWindow`;
+2. the coordinator;
+3. the sites;
+4. the boot endpoint, with the installer it serves.
+
+This change moves the installer, and the endpoint refuses a window from a
+site that expects another installer than it serves. Between steps 3 and 4,
+wipes and installs therefore fail when the window opens, before anything
+reaches a server.
+
 ## Tests
 
 Run `task test:envtest`. It runs these tests with the race detector against

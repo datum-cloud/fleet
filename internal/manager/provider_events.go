@@ -184,7 +184,7 @@ func (r ClusterProviderEventReconciler) Reconcile(ctx context.Context, request P
 		}
 		failed = errors.Join(failed, r.wake(ctx, runtime, request))
 	}
-	return reconcile.Result{}, failed
+	return settle(ctx, failed)
 }
 
 // wake runs one engaged project's fan-out while holding its reconcile lease,

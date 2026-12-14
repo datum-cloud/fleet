@@ -25,6 +25,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-logr/logr"
+
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/capacity"
@@ -84,6 +86,7 @@ type Handler struct {
 	Managers []string
 
 	UUIDCompleter string
+	Log           logr.Logger
 }
 
 const SharedIdentity = "shares recorded hardware identity"

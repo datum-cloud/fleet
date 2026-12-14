@@ -46,6 +46,7 @@ type Purpose string
 const (
 	PurposeInstall Purpose = "Install"
 	PurposeBurnIn  Purpose = "BurnIn"
+	PurposeWipe    Purpose = "Wipe"
 )
 
 // Device reference constants: the only object a window names.
@@ -196,7 +197,34 @@ type InstallerStatus struct {
 	Code  string         `json:"code,omitempty"`
 	// Bootstrap is the digest of the bootstrap data a written installer
 	// says it wrote.
-	Bootstrap string `json:"bootstrap,omitempty"`
+	Bootstrap   string              `json:"bootstrap,omitempty"`
+	Conflict    *DiskConflict       `json:"conflict,omitempty"`
+	Wiped       []WipedDisk         `json:"wiped,omitempty"`
+	Overwritten []OverwrittenMember `json:"overwritten,omitempty"`
+}
+
+type OverwrittenMember struct {
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	UUID   string `json:"uuid"`
+	Volume string `json:"volume,omitempty"`
+}
+
+type WipedDisk struct {
+	Serial    string   `json:"serial"`
+	SizeBytes int64    `json:"sizeBytes"`
+	Device    string   `json:"device"`
+	Found     []string `json:"found,omitempty"`
+	Removed   []string `json:"removed,omitempty"`
+	BootEntry string   `json:"bootEntry,omitempty"`
+}
+
+type DiskConflict struct {
+	Target string `json:"target"`
+	Device string `json:"device"`
+	Serial string `json:"serial,omitempty"`
+	UUID   string `json:"uuid,omitempty"`
+	Type   string `json:"type,omitempty"`
 }
 
 // BurnInState is the last state the burn-in image posted.

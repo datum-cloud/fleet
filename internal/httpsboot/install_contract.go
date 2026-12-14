@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,7 +97,9 @@ const InstallConfigVersion = "fleet.datumapis.com/install-config/v1"
 const (
 	MaxInstallConfigBytes   = 8 << 10
 	MaxInstallReportBytes   = 4 << 10
-	MaxInstallerStatusBytes = 256
+	MaxInstallerStatusBytes = 512
+	MaxInstallStatusBytes   = 4 << 10
+	MaxOverwrittenMembers   = 8
 	MaxOpenRequestBytes     = 16 << 10
 	MaxWindowStatusBytes    = 16 << 10
 	// MaxBootstrapInstallConfigBytes and MaxBootstrapOpenRequestBytes bound
@@ -227,9 +230,10 @@ type OpenRequest struct {
 	// MACs are the boot NIC MACs in lowercase colon form, 1 to
 	// MaxWindowMACs, that NextPrefix answers for.
 	MACs []string `json:"macs"`
-	// Kind is WindowKindInstall, which an empty kind also means, or
-	// WindowKindBurnIn. An install window carries InstallerDigest and
-	// Config; a burn-in window carries ImageDigest and BurnIn instead.
+	// Kind is WindowKindInstall, which an empty kind also means,
+	// WindowKindBurnIn or WindowKindWipe. An install window carries
+	// InstallerDigest and Config; a burn-in window carries ImageDigest and
+	// BurnIn instead, and a wipe window InstallerDigest and Wipe.
 	Kind string `json:"kind,omitempty"`
 	// LoaderDigest is sha256:<hex> of the loader the window's boot secret
 	// URL serves. InstallerDigest is sha256:<hex> of the installer's
@@ -252,6 +256,7 @@ type OpenRequest struct {
 	// BurnIn is the burn-in image's config without Status, under the same
 	// rules as Config.
 	BurnIn *BurnInConfig `json:"burnIn,omitempty"`
+	Wipe   *WipeConfig   `json:"wipe,omitempty"`
 }
 
 // InstallConfig is the installer's config.json.
@@ -324,9 +329,89 @@ type ReportConfig struct {
 // sha256:<hex> digest of the bootstrap data the installer verified on disk,
 // and only written carries it.
 type InstallerStatus struct {
-	State     string `json:"state"`
-	Code      string `json:"code,omitempty"`
-	Bootstrap string `json:"bootstrap,omitempty"`
+	State       string              `json:"state"`
+	Code        string              `json:"code,omitempty"`
+	Bootstrap   string              `json:"bootstrap,omitempty"`
+	Conflict    DiskConflict        `json:"conflict,omitzero"`
+	Wiped       []WipedDisk         `json:"wiped,omitempty"`
+	Overwritten []OverwrittenMember `json:"overwritten,omitempty"`
+}
+
+type OverwrittenMember struct {
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	UUID   string `json:"uuid"`
+	Volume string `json:"volume,omitempty"`
+}
+
+func (s InstallerStatus) Equal(other InstallerStatus) bool {
+	return s.State == other.State && s.Code == other.Code && s.Bootstrap == other.Bootstrap && s.Conflict == other.Conflict && slices.EqualFunc(s.Wiped, other.Wiped, func(a, b WipedDisk) bool {
+		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Device == b.Device && slices.Equal(a.Found, b.Found) && slices.Equal(a.Removed, b.Removed) && a.BootEntry == b.BootEntry
+	}) && slices.Equal(s.Overwritten, other.Overwritten)
+}
+
+func (s InstallerStatus) IsZero() bool { return s.Equal(InstallerStatus{}) }
+
+type DiskConflict struct {
+	Target string `json:"target"`
+	Device string `json:"device"`
+	Serial string `json:"serial,omitempty"`
+	UUID   string `json:"uuid,omitempty"`
+	Type   string `json:"type,omitempty"`
+}
+
+var (
+	conflictDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$`)
+	conflictSerial = regexp.MustCompile(`^[A-Za-z0-9._:+/ -]{1,64}$`)
+	conflictUUID   = regexp.MustCompile(`^[0-9A-Za-z:-]{1,64}$`)
+	conflictType   = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
+	memberType     = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
+	memberUUID     = regexp.MustCompile(`^[0-9A-Za-z:-]{1,64}$`)
+	memberVolume   = regexp.MustCompile(`^[A-Za-z0-9+_.:-]{1,128}$`)
+)
+
+func ConflictCode(code string) bool {
+	return code == "target-disk-member" || code == "fs-uuid-collision" || code == "part-uuid-collision"
+}
+
+func (c DiskConflict) ValidateFor(code string) error {
+	switch {
+	case !ConflictCode(code):
+		return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
+	case c.Device == c.Target && code != "target-disk-member":
+		return errors.New("httpsboot: only target-disk-member names a conflict on the target itself")
+	}
+	return c.Validate()
+}
+
+func (m OverwrittenMember) Validate() error {
+	switch {
+	case !conflictDevice.MatchString(m.Device):
+		return errors.New("httpsboot: an overwritten member names its device by kernel name")
+	case !memberType.MatchString(m.Type):
+		return errors.New("httpsboot: an overwritten member's type is [A-Za-z0-9_]{1,32}")
+	case !memberUUID.MatchString(m.UUID):
+		return errors.New("httpsboot: an overwritten member's UUID is [0-9A-Za-z:-]{1,64}")
+	case m.Volume != "" && !memberVolume.MatchString(m.Volume):
+		return errors.New("httpsboot: an overwritten member's volume is [A-Za-z0-9+_.:-]{1,128}")
+	}
+	return nil
+}
+
+func (c DiskConflict) Validate() error {
+	switch {
+	case !conflictDevice.MatchString(c.Target) || !conflictDevice.MatchString(c.Device):
+		return errors.New("httpsboot: a disk conflict names its devices by kernel name")
+	case c.Serial != "" && !conflictSerial.MatchString(c.Serial):
+		return errors.New("httpsboot: a disk conflict's serial is 1 to 64 plain characters")
+	case c.UUID == "" && c.Device != c.Target:
+		return errors.New("httpsboot: a disk conflict with another device names the identifier they share")
+	case c.UUID != "" && !conflictUUID.MatchString(c.UUID):
+		return errors.New("httpsboot: a disk conflict's UUID is [0-9A-Za-z:-]{1,64}")
+	case c.Type != "" && !conflictType.MatchString(c.Type):
+		return errors.New("httpsboot: a disk conflict's type is [A-Za-z0-9_]{1,32}")
+	}
+	return nil
 }
 
 // InstallReport is the body the installed OS POSTs at first boot.
@@ -411,8 +496,9 @@ type WindowStatus struct {
 	// any other source is answered as an unknown path and not counted.
 	Duplicates int `json:"duplicates"`
 	Rejected   int `json:"rejected"`
-	// Kind is WindowKindBurnIn for a burn-in window and empty for an install
-	// window. BurnIn is set exactly when Kind is.
+	// Kind is WindowKindBurnIn for a burn-in window, WindowKindWipe for a
+	// wipe window and empty for an install window. BurnIn is set exactly
+	// when Kind is WindowKindBurnIn.
 	Kind   string        `json:"kind,omitempty"`
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
 }
@@ -864,8 +950,27 @@ func DecodeInstallReport(r io.Reader) (InstallReport, error) {
 
 // DecodeInstallerStatus strictly decodes and validates an installer status.
 func DecodeInstallerStatus(r io.Reader) (InstallerStatus, error) {
+	status, err := decodeInstallerStatus(r, MaxInstallStatusBytes)
+	if err == nil && len(status.Wiped) > 0 {
+		return InstallerStatus{}, errors.New("httpsboot: only a wipe window's status lists wiped disks")
+	}
+	return status, err
+}
+
+func DecodeWipeStatus(r io.Reader) (InstallerStatus, error) {
+	status, err := decodeInstallerStatus(r, MaxWipeStatusBytes)
+	if err == nil && status.Conflict != (DiskConflict{}) {
+		return InstallerStatus{}, errors.New("httpsboot: a wipe window's status names no disk conflict")
+	}
+	if err == nil && len(status.Overwritten) > 0 {
+		return InstallerStatus{}, errors.New("httpsboot: a wipe window's status lists no overwritten members")
+	}
+	return status, err
+}
+
+func decodeInstallerStatus(r io.Reader, limit int) (InstallerStatus, error) {
 	var status InstallerStatus
-	if err := decodeStrict(r, MaxInstallerStatusBytes, &status); err != nil {
+	if err := decodeStrict(r, limit, &status); err != nil {
 		return InstallerStatus{}, err
 	}
 	return status, status.Validate()
@@ -1123,11 +1228,15 @@ func (r OpenRequest) Validate(key string) error {
 			return errors.New("httpsboot: burn-in windows do not boot the installed disk")
 		}
 		return r.validateBurnIn(key)
+	case WindowKindWipe:
+		return r.validateWipe(key)
 	case WindowKindInstall:
 	default:
-		return errors.New("httpsboot: the window kind is not install or burnin")
+		return errors.New("httpsboot: the window kind is not install, burnin or wipe")
 	}
 	switch {
+	case r.Wipe != nil:
+		return errors.New("httpsboot: an install window carries no wipe config")
 	case r.BurnIn != nil || r.ImageDigest != "":
 		return errors.New("httpsboot: an install window carries no burn-in config and no burn-in image digest")
 	case !validDigest(r.InstallerDigest):
@@ -1145,6 +1254,40 @@ func (s InstallerStatus) Validate() error {
 		return errors.New("httpsboot: only a written installer status names a bootstrap digest")
 	case s.Bootstrap != "" && !validDigest(s.Bootstrap):
 		return errors.New("httpsboot: an installer status bootstrap digest is sha256:<hex>")
+	}
+	if len(s.Wiped) > 0 {
+		if s.State != InstallerWritten && (s.State != InstallerFailed || !WipeMayHaveChanged(s.Code)) {
+			return errors.New("httpsboot: only a written status, or a failed wipe that may have changed a disk, lists wiped disks")
+		}
+		if err := validWiped(s.Wiped); err != nil {
+			return err
+		}
+	}
+	if len(s.Overwritten) > 0 {
+		if s.State != InstallerWritten {
+			return errors.New("httpsboot: only a written installer status lists overwritten members")
+		}
+		if len(s.Overwritten) > MaxOverwrittenMembers {
+			return fmt.Errorf("httpsboot: a status lists at most %d overwritten members", MaxOverwrittenMembers)
+		}
+		seen := map[string]bool{}
+		for _, member := range s.Overwritten {
+			if err := member.Validate(); err != nil {
+				return err
+			}
+			if seen[member.Device] {
+				return errors.New("httpsboot: a status lists each overwritten device once")
+			}
+			seen[member.Device] = true
+		}
+	}
+	if s.Conflict != (DiskConflict{}) {
+		if s.State != InstallerFailed {
+			return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
+		}
+		if err := s.Conflict.ValidateFor(s.Code); err != nil {
+			return err
+		}
 	}
 	switch s.State {
 	case InstallerStarted, InstallerWritten:

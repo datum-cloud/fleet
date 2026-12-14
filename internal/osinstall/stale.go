@@ -1,0 +1,683 @@
+package osinstall
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+const (
+	typeLVM = "LVM2_member"
+	typeMD  = "linux_raid_member"
+)
+
+func traceable(kind string) bool {
+	return strings.EqualFold(kind, typeLVM) || strings.EqualFold(kind, typeMD)
+}
+
+type span struct {
+	offset int64
+	length int64
+}
+
+type staleMember struct {
+	httpsboot.OverwrittenMember
+	erase []span
+}
+
+type lvmVG struct {
+	name string
+	id   string
+	pvs  []string
+}
+
+type lvmPV struct {
+	id       string
+	base     int64
+	label    int64
+	mdas     int
+	orphaned int
+	vgs      []lvmVG
+}
+
+type mdMember struct {
+	uuid      string
+	raidDisks int
+	role      int
+	offset    int64
+	data      int64
+}
+
+type traced struct {
+	name string
+	lvm  *lvmPV
+	md   *mdMember
+}
+
+var (
+	lvmLabel    = []byte("LABELONE")
+	lvmType     = []byte("LVM2 001")
+	lvmMDAMagic = []byte(" LVM2 x[5A%r0N*>")
+)
+
+const (
+	mdMagic      = 0xa92b4efc
+	mdSuperBytes = 4096
+)
+
+func readDevice(sys fs.FS, name string) ([]byte, int64, func(int64, int) ([]byte, error), func() error, error) {
+	f, err := sys.Open("dev/" + name)
+	if err != nil {
+		return nil, 0, nil, nil, err
+	}
+	reader, ok := f.(io.ReaderAt)
+	seeker, seekable := f.(io.Seeker)
+	if !ok || !seekable {
+		f.Close()
+		return nil, 0, nil, nil, fmt.Errorf("/dev/%s cannot be read at an offset", name)
+	}
+	size, err := seeker.Seek(0, io.SeekEnd)
+	if err != nil {
+		f.Close()
+		return nil, 0, nil, nil, err
+	}
+	read := func(offset int64, n int) ([]byte, error) {
+		if offset < 0 || offset >= size {
+			return nil, nil
+		}
+		n = int(min(int64(n), size-offset))
+		buf := make([]byte, n)
+		got, err := reader.ReadAt(buf, offset)
+		if got == n {
+			return buf, nil
+		}
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, fmt.Errorf("read /dev/%s at %d: %w", name, offset, err)
+	}
+	head, err := read(0, 8192)
+	if err != nil {
+		f.Close()
+		return nil, 0, nil, nil, err
+	}
+	return head, size, read, f.Close, nil
+}
+
+func traceDevice(sys fs.FS, name string) (traced, error) {
+	head, size, read, closeDevice, err := readDevice(sys, name)
+	if err != nil {
+		return traced{}, err
+	}
+	defer closeDevice()
+	found := traced{name: name}
+	if found.lvm, err = parseLVM(head, read); err != nil {
+		return traced{}, fmt.Errorf("/dev/%s: %w", name, err)
+	}
+	if found.md, err = parseMD(size, read); err != nil {
+		return traced{}, fmt.Errorf("/dev/%s: %w", name, err)
+	}
+	if found.lvm == nil && found.md != nil && found.md.data > 0 {
+		base := found.md.data
+		inner := func(offset int64, n int) ([]byte, error) { return read(base+offset, n) }
+		head, err := inner(0, 8192)
+		if err != nil {
+			return traced{}, err
+		}
+		if found.lvm, err = parseLVM(head, inner); err != nil {
+			return traced{}, fmt.Errorf("/dev/%s, in its md array: %w", name, err)
+		}
+		if found.lvm != nil {
+			found.lvm.base = base
+		}
+	}
+	return found, nil
+}
+
+func parseLVM(head []byte, read func(int64, int) ([]byte, error)) (*lvmPV, error) {
+	for sector := 0; sector < 4; sector++ {
+		if len(head) < (sector+1)*sectorBytes {
+			return nil, nil
+		}
+		label := head[sector*sectorBytes : (sector+1)*sectorBytes]
+		if !bytes.Equal(label[0:8], lvmLabel) || !bytes.Equal(label[24:32], lvmType) {
+			continue
+		}
+		if binary.LittleEndian.Uint64(label[8:16]) != uint64(sector) {
+			return nil, errors.New("an LVM label names another sector")
+		}
+		header := int(binary.LittleEndian.Uint32(label[20:24]))
+		if header < 32 || header+40 > len(label) {
+			return nil, errors.New("an LVM label's physical volume header is out of range")
+		}
+		pv := &lvmPV{id: string(label[header : header+32]), label: int64(sector * sectorBytes)}
+		if !pvID.MatchString(pv.id) {
+			return nil, errors.New("an LVM physical volume UUID is malformed")
+		}
+		locations := label[header+40:]
+		list := 0
+		for len(locations) >= 16 && list < 2 {
+			offset := binary.LittleEndian.Uint64(locations[0:8])
+			locations = locations[16:]
+			if offset == 0 {
+				list++
+				continue
+			}
+			if list == 0 {
+				continue
+			}
+			vg, err := readMetadataArea(read, int64(offset))
+			pv.mdas++
+			if errors.Is(err, errIgnoredArea) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if vg == nil {
+				pv.orphaned++
+				continue
+			}
+			pv.vgs = append(pv.vgs, *vg)
+		}
+		if list < 2 {
+			return nil, errors.New("an LVM physical volume header's area lists are unterminated")
+		}
+		return pv, nil
+	}
+	return nil, nil
+}
+
+var (
+	pvID           = regexp.MustCompile(`^[0-9A-Za-z]{32}$`)
+	errIgnoredArea = errors.New("an LVM metadata area is ignored")
+)
+
+func readMetadataArea(read func(int64, int) ([]byte, error), start int64) (*lvmVG, error) {
+	header, err := read(start, sectorBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(header) < sectorBytes || !bytes.Equal(header[4:20], lvmMDAMagic) {
+		return nil, errors.New("an LVM metadata area has no header")
+	}
+	if binary.LittleEndian.Uint64(header[24:32]) != uint64(start) {
+		return nil, errors.New("an LVM metadata area names another start")
+	}
+	areaSize := int64(binary.LittleEndian.Uint64(header[32:40]))
+	offset := int64(binary.LittleEndian.Uint64(header[40:48]))
+	length := int64(binary.LittleEndian.Uint64(header[48:56]))
+	flags := binary.LittleEndian.Uint32(header[60:64])
+	if flags&1 != 0 {
+		return nil, errIgnoredArea
+	}
+	if offset == 0 || length == 0 {
+		return nil, nil
+	}
+	if offset < sectorBytes || offset >= areaSize || length > areaSize-sectorBytes || length > 1<<20 {
+		return nil, errors.New("an LVM metadata area's text is out of range")
+	}
+	first := min(length, areaSize-offset)
+	text, err := read(start+offset, int(first))
+	if err != nil {
+		return nil, err
+	}
+	if rest := length - first; rest > 0 {
+		wrapped, err := read(start+sectorBytes, int(rest))
+		if err != nil {
+			return nil, err
+		}
+		text = append(text, wrapped...)
+	}
+	if int64(len(text)) != length {
+		return nil, errors.New("an LVM metadata area's text is cut short")
+	}
+	vg, err := parseVGText(string(bytes.TrimRight(text, "\x00")))
+	if err != nil {
+		return nil, err
+	}
+	return &vg, nil
+}
+
+var (
+	quoted     = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+	assignment = regexp.MustCompile(`^([A-Za-z0-9_]+)\s*=\s*(.*)$`)
+)
+
+func parseVGText(text string) (lvmVG, error) {
+	var vg lvmVG
+	var stack []string
+	blocks := 0
+	for _, line := range strings.Split(text, "\n") {
+		bare := quoted.ReplaceAllString(line, `""`)
+		if i := strings.IndexByte(bare, '#'); i >= 0 {
+			bare = bare[:i]
+		}
+		bare = strings.TrimSpace(bare)
+		value := strings.TrimSpace(line)
+		switch {
+		case bare == "":
+		case strings.HasSuffix(bare, "{"):
+			name := strings.TrimSpace(strings.TrimSuffix(bare, "{"))
+			if len(stack) == 0 {
+				blocks++
+				vg.name = name
+			}
+			stack = append(stack, name)
+		case bare == "}":
+			if len(stack) == 0 {
+				return lvmVG{}, errors.New("LVM metadata closes a section it never opened")
+			}
+			stack = stack[:len(stack)-1]
+		default:
+			match := assignment.FindStringSubmatch(value)
+			if match == nil || match[1] != "id" {
+				continue
+			}
+			id, err := strconv.Unquote(strings.TrimSpace(match[2]))
+			if err != nil {
+				return lvmVG{}, fmt.Errorf("LVM metadata id %q: %w", match[2], err)
+			}
+			switch {
+			case len(stack) == 1:
+				vg.id = id
+			case len(stack) == 3 && stack[1] == "physical_volumes":
+				vg.pvs = append(vg.pvs, strings.ReplaceAll(id, "-", ""))
+			}
+		}
+	}
+	switch {
+	case len(stack) != 0:
+		return lvmVG{}, errors.New("LVM metadata leaves a section open")
+	case blocks != 1:
+		return lvmVG{}, fmt.Errorf("LVM metadata holds %d volume groups", blocks)
+	case vg.name == "" || vg.id == "" || len(vg.pvs) == 0:
+		return lvmVG{}, errors.New("LVM metadata names no volume group, id or physical volume")
+	}
+	return vg, nil
+}
+
+func parseMD(size int64, read func(int64, int) ([]byte, error)) (*mdMember, error) {
+	var found []*mdMember
+	for _, offset := range []int64{0, 4096, (size - 8192) &^ 4095} {
+		member, err := parseMDv1(read, offset)
+		if err != nil {
+			return nil, err
+		}
+		if member != nil && !slices.ContainsFunc(found, func(m *mdMember) bool { return m.offset == member.offset }) {
+			found = append(found, member)
+		}
+	}
+	if size >= 128<<10 {
+		member, err := parseMD090(read, (size&^(64<<10-1))-64<<10)
+		if err != nil {
+			return nil, err
+		}
+		if member != nil {
+			found = append(found, member)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, nil
+	case 1:
+		return found[0], nil
+	}
+	return nil, fmt.Errorf("%d md superblocks", len(found))
+}
+
+func parseMDv1(read func(int64, int) ([]byte, error), offset int64) (*mdMember, error) {
+	if offset < 0 {
+		return nil, nil
+	}
+	sb, err := read(offset, mdSuperBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(sb) < 256 || binary.LittleEndian.Uint32(sb[0:4]) != mdMagic || binary.LittleEndian.Uint32(sb[4:8]) != 1 {
+		return nil, nil
+	}
+	if binary.LittleEndian.Uint64(sb[144:152]) != uint64(offset/sectorBytes) {
+		return nil, nil
+	}
+	member := &mdMember{uuid: formatUUID(sb[16:32]), raidDisks: int(binary.LittleEndian.Uint32(sb[92:96])), role: -1, offset: offset, data: int64(binary.LittleEndian.Uint64(sb[128:136])) * sectorBytes}
+	number := int(binary.LittleEndian.Uint32(sb[160:164]))
+	maxDev := int(binary.LittleEndian.Uint32(sb[220:224]))
+	if number < maxDev && 256+2*number+2 <= len(sb) {
+		if role := int(binary.LittleEndian.Uint16(sb[256+2*number:])); role < member.raidDisks {
+			member.role = role
+		}
+	}
+	return member, nil
+}
+
+func parseMD090(read func(int64, int) ([]byte, error), offset int64) (*mdMember, error) {
+	sb, err := read(offset, mdSuperBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(sb) < mdSuperBytes || binary.LittleEndian.Uint32(sb[0:4]) != mdMagic || binary.LittleEndian.Uint32(sb[4:8]) != 0 {
+		return nil, nil
+	}
+	uuid := slices.Concat(sb[20:24], sb[52:64])
+	member := &mdMember{uuid: formatUUID(uuid), raidDisks: int(binary.LittleEndian.Uint32(sb[40:44])), role: -1, offset: offset}
+	this := sb[3968:]
+	role := int(binary.LittleEndian.Uint32(this[12:16]))
+	state := binary.LittleEndian.Uint32(this[16:20])
+	if state&1 == 0 && state&2 != 0 && role < member.raidDisks {
+		member.role = role
+	}
+	return member, nil
+}
+
+func formatUUID(b []byte) string {
+	s := hex.EncodeToString(b)
+	return s[0:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:32]
+}
+
+func dashedPV(id string) string {
+	if len(id) != 32 {
+		return id
+	}
+	return id[0:6] + "-" + id[6:10] + "-" + id[10:14] + "-" + id[14:18] + "-" + id[18:22] + "-" + id[22:26] + "-" + id[26:32]
+}
+
+var (
+	otherPartition = regexp.MustCompile(`^p?[0-9]+$`)
+	hiddenNVMePath = regexp.MustCompile(`^nvme[0-9]+c[0-9]+n[0-9]+$`)
+)
+
+func otherDevices(sys fs.FS, target disk) ([]string, error) {
+	entries, err := fs.ReadDir(sys, "sys/block")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == target.Name || hiddenNVMePath.MatchString(name) {
+			continue
+		}
+		if size, err := readInt(sys, path.Join("sys/block", name, "size")); err != nil || size == 0 {
+			continue
+		}
+		names = append(names, name)
+		children, err := fs.ReadDir(sys, path.Join("sys/block", name))
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range children {
+			if rest, ok := strings.CutPrefix(child.Name(), name); ok && child.IsDir() && otherPartition.MatchString(rest) {
+				names = append(names, child.Name())
+			}
+		}
+	}
+	return names, nil
+}
+
+func partitionStart(sys fs.FS, target disk, name string) (int64, error) {
+	if name == target.Name {
+		return 0, nil
+	}
+	start, err := readInt(sys, path.Join("sys/block", target.Name, name, "start"))
+	if err != nil {
+		return 0, err
+	}
+	return start * sectorBytes, nil
+}
+
+type stalePlan struct {
+	sys     fs.FS
+	target  disk
+	disks   []disk
+	mine    []traced
+	others  []traced
+	members []staleMember
+}
+
+func traceStaleMembers(sys fs.FS, target disk, own []probedDevice) ([]staleMember, error) {
+	plan := stalePlan{sys: sys, target: target}
+	for _, device := range own {
+		if len(device.Members) == 0 {
+			continue
+		}
+		found, err := traceDevice(sys, device.Name)
+		if err != nil {
+			return nil, untraceable(target, device.Name, device.Members[0], device.Values["UUID"], fmt.Errorf("its metadata cannot be read: %w", err))
+		}
+		for _, kind := range device.Members {
+			if (strings.EqualFold(kind, typeLVM) && found.lvm == nil) || (strings.EqualFold(kind, typeMD) && found.md == nil) {
+				return nil, untraceable(target, device.Name, kind, device.Values["UUID"], errors.New("its metadata cannot be found"))
+			}
+		}
+		plan.mine = append(plan.mine, found)
+	}
+	if len(plan.mine) == 0 {
+		return nil, nil
+	}
+	var err error
+	if plan.disks, err = nvmeDisks(sys); err != nil {
+		return nil, refuse(CodeDiskProbe, err)
+	}
+	names, err := otherDevices(sys, target)
+	if err != nil {
+		return nil, refuse(CodeDiskProbe, err)
+	}
+	for _, name := range names {
+		found, err := traceDevice(sys, name)
+		if err != nil {
+			return nil, refuse(CodeDiskProbe, fmt.Errorf("trace the LVM and md members of %s: %w", name, err))
+		}
+		if found.lvm != nil || found.md != nil {
+			plan.others = append(plan.others, found)
+		}
+	}
+	if err := plan.traceMD(); err != nil {
+		return nil, err
+	}
+	if err := plan.traceLVM(); err != nil {
+		return nil, err
+	}
+	if len(plan.members) > httpsboot.MaxOverwrittenMembers {
+		return nil, refuse(CodeDiskMember, fmt.Errorf("the target holds %d stale LVM and md members; the installer records at most %d", len(plan.members), httpsboot.MaxOverwrittenMembers))
+	}
+	status := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Overwritten: overwritten(plan.members)}
+	if err := status.Validate(); err != nil {
+		return nil, untraceable(target, plan.members[0].Device, plan.members[0].Type, plan.members[0].UUID, fmt.Errorf("its record cannot be posted: %w", err))
+	}
+	return plan.members, nil
+}
+
+func untraceable(target disk, name, kind, uuid string, err error) error {
+	return &Refusal{Code: CodeDiskMember, Conflict: validConflict(httpsboot.DiskConflict{Target: name, Device: name, Serial: target.Serial, UUID: uuid, Type: kind}),
+		Err: fmt.Errorf("%s (disk serial %s) is a %s%s and %w, so the installer cannot tell whether every member of its volume is on the target; erasing it could damage the volume or array it belongs to", name, target.Serial, kind, withUUID(uuid), err)}
+}
+
+func (p *stalePlan) serial(name string) string {
+	for _, d := range p.disks {
+		if ownedBy(d, name) {
+			return d.Serial
+		}
+	}
+	return ""
+}
+
+func (p *stalePlan) reaches(member, kind, uuid, volume, other, otherUUID string) error {
+	serial := p.serial(other)
+	where := other
+	if serial != "" {
+		where += " (NVMe serial " + serial + ")"
+	}
+	return &Refusal{Code: CodeDiskMember,
+		Conflict: validConflict(httpsboot.DiskConflict{Target: member, Device: other, Serial: serial, UUID: otherUUID, Type: kind}),
+		Err:      fmt.Errorf("%s is a %s with UUID %s of %s, which also has a member on %s; erasing it would damage %s", member, kind, uuid, volume, where, volume)}
+}
+
+func (p *stalePlan) incomplete(member, kind, uuid, volume, missing string) error {
+	return &Refusal{Code: CodeDiskMember,
+		Conflict: validConflict(httpsboot.DiskConflict{Target: member, Device: member, Serial: p.target.Serial, UUID: uuid, Type: kind}),
+		Err:      fmt.Errorf("%s (disk serial %s) is a %s with UUID %s of %s, and %s on no other disk the installer can see; it overwrites only volumes with every member on the target", member, p.target.Serial, kind, uuid, volume, missing)}
+}
+
+func (p *stalePlan) traceLVM() error {
+	mine := map[string]traced{}
+	for _, found := range p.mine {
+		if found.lvm != nil {
+			mine[found.lvm.id] = found
+		}
+	}
+	if len(mine) == 0 {
+		return nil
+	}
+	others := map[string]string{}
+	vgs := map[string]*lvmVG{}
+	for _, found := range slices.Concat(p.mine, p.others) {
+		if found.lvm == nil {
+			continue
+		}
+		if !ownedBy(p.target, found.name) {
+			others[found.lvm.id] = found.name
+		}
+		for _, vg := range found.lvm.vgs {
+			if known, ok := vgs[vg.id]; ok {
+				for _, pv := range vg.pvs {
+					if !slices.Contains(known.pvs, pv) {
+						known.pvs = append(known.pvs, pv)
+					}
+				}
+				continue
+			}
+			copied := vg
+			copied.pvs = slices.Clone(vg.pvs)
+			vgs[vg.id] = &copied
+		}
+	}
+	for _, found := range p.mine {
+		pv := found.lvm
+		if pv == nil {
+			continue
+		}
+		uuid := dashedPV(pv.id)
+		if other, ok := others[pv.id]; ok {
+			return p.reaches(found.name, typeLVM, uuid, "physical volume "+uuid, other, uuid)
+		}
+		var groups []*lvmVG
+		for _, id := range slices.Sorted(maps.Keys(vgs)) {
+			if slices.Contains(vgs[id].pvs, pv.id) {
+				groups = append(groups, vgs[id])
+			}
+		}
+		if len(groups) == 0 && (pv.mdas == 0 || pv.orphaned != pv.mdas) {
+			return p.incomplete(found.name, typeLVM, uuid, "no volume group the installer can read", "its volume group's metadata is")
+		}
+		if len(groups) > 1 {
+			return untraceable(p.target, found.name, typeLVM, uuid, fmt.Errorf("%d volume groups claim it", len(groups)))
+		}
+		volume := ""
+		for _, vg := range groups {
+			volume = vg.name
+			for _, member := range vg.pvs {
+				if _, ok := mine[member]; ok {
+					continue
+				}
+				if other, ok := others[member]; ok {
+					return p.reaches(found.name, typeLVM, uuid, "volume group "+vg.name, other, dashedPV(member))
+				}
+				return p.incomplete(found.name, typeLVM, uuid, "volume group "+vg.name, "physical volume "+dashedPV(member)+" is")
+			}
+		}
+		start, err := partitionStart(p.sys, p.target, found.name)
+		if err != nil {
+			return refuse(CodeDiskProbe, fmt.Errorf("the start of %s: %w", found.name, err))
+		}
+		p.add(found.name, typeLVM, uuid, volume, span{offset: start + pv.base + pv.label, length: sectorBytes})
+	}
+	return nil
+}
+
+func (p *stalePlan) traceMD() error {
+	type array struct {
+		raidDisks int
+		roles     map[int]bool
+		members   []traced
+	}
+	arrays := map[string]*array{}
+	for _, found := range p.mine {
+		if found.md == nil {
+			continue
+		}
+		a, ok := arrays[found.md.uuid]
+		if !ok {
+			a = &array{raidDisks: found.md.raidDisks, roles: map[int]bool{}}
+			arrays[found.md.uuid] = a
+		}
+		a.raidDisks = max(a.raidDisks, found.md.raidDisks)
+		if found.md.role >= 0 {
+			a.roles[found.md.role] = true
+		}
+		a.members = append(a.members, found)
+	}
+	for _, uuid := range slices.Sorted(maps.Keys(arrays)) {
+		a := arrays[uuid]
+		first := a.members[0].name
+		for _, other := range p.others {
+			if other.md != nil && other.md.uuid == uuid {
+				return p.reaches(first, typeMD, uuid, "md array "+uuid, other.name, uuid)
+			}
+		}
+		active := 0
+		for role := range a.roles {
+			if role < a.raidDisks {
+				active++
+			}
+		}
+		if a.raidDisks <= 0 || active < a.raidDisks {
+			return p.incomplete(first, typeMD, uuid, "md array "+uuid, fmt.Sprintf("%d of its %d members are on the target, and the rest are", active, a.raidDisks))
+		}
+		for _, member := range a.members {
+			start, err := partitionStart(p.sys, p.target, member.name)
+			if err != nil {
+				return refuse(CodeDiskProbe, fmt.Errorf("the start of %s: %w", member.name, err))
+			}
+			p.add(member.name, typeMD, uuid, "", span{offset: start + member.md.offset, length: mdSuperBytes})
+		}
+	}
+	return nil
+}
+
+func (p *stalePlan) add(name, kind, uuid, volume string, erase span) {
+	for i := range p.members {
+		if p.members[i].Device == name {
+			p.members[i].erase = append(p.members[i].erase, erase)
+			return
+		}
+	}
+	p.members = append(p.members, staleMember{OverwrittenMember: httpsboot.OverwrittenMember{Device: name, Type: kind, UUID: uuid, Volume: volume}, erase: []span{erase}})
+}
+
+func overwritten(members []staleMember) []httpsboot.OverwrittenMember {
+	var out []httpsboot.OverwrittenMember
+	for _, member := range members {
+		out = append(out, member.OverwrittenMember)
+	}
+	return out
+}
+
+func ofVolume(volume string) string {
+	if volume == "" {
+		return ""
+	}
+	return ", of volume group " + volume
+}

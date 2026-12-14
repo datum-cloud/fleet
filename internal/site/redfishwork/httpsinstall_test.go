@@ -307,6 +307,9 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	if burnIn {
 		e.windows[key].Kind, e.windows[key].BurnIn = httpsboot.WindowKindBurnIn, &httpsboot.BurnInStatus{}
 	}
+	if request.Kind == httpsboot.WindowKindWipe {
+		e.windows[key].Kind = httpsboot.WindowKindWipe
+	}
 	if e.dropOpen {
 		return httpsboot.OpenedWindow{}, true, errors.New("connection reset")
 	}
@@ -962,6 +965,49 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 			opens, _ := run.endpoint.counts()
 			if result.Phase != ops.PhaseFailed || len(patches)+len(resets)+len(run.enrollments())+opens != 0 {
 				t.Fatalf("result: %+v; %d patches, %d resets, %d opens", result, len(patches), len(resets), opens)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallRecordsTheOverwrittenMembersOnlyWhenAccepted(t *testing.T) {
+	var members []httpsboot.OverwrittenMember
+	for i := range httpsboot.MaxOverwrittenMembers {
+		members = append(members, httpsboot.OverwrittenMember{Device: strings.Repeat(string(rune('a'+i)), 63), Type: strings.Repeat("T", 32), UUID: strings.Repeat("u", 64), Volume: strings.Repeat("v", 128)})
+	}
+	for _, accepted := range []bool{true, false} {
+		t.Run(fmt.Sprint("accepted ", accepted), func(t *testing.T) {
+			r := newInstallRun(t)
+			if accepted {
+				r.work.Snapshot.Extra[custody.SnapshotInstallOverwritten] = custody.InstallOverwrittenAccepted
+			}
+			r.bmc.installer = func(l *installLab) {
+				time.Sleep(10 * time.Millisecond)
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
+				})
+				time.Sleep(10 * time.Millisecond)
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Overwritten: members}
+				})
+				l.powerOff()
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			want := []ops.OverwrittenMemberEvidence(nil)
+			if accepted {
+				for _, member := range members {
+					want = append(want, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+				}
+			}
+			if !slices.Equal(evidence.OverwrittenMembers, want) {
+				t.Fatalf("overwritten members %+v; want %+v", evidence.OverwrittenMembers, want)
+			}
+			if !accepted && strings.Contains(string(result.Evidence), "overwritten") {
+				t.Fatalf("evidence for a manager that does not accept it carries the field: %s", result.Evidence)
 			}
 		})
 	}
@@ -3366,6 +3412,86 @@ func amiRefusal(messageID string) []byte {
 	return body
 }
 
+func TestHTTPSInstallNamesTheDiskSharingAFilesystemWithTheTarget(t *testing.T) {
+	valid := httpsboot.DiskConflict{Target: "nvme0n1p2", Device: "nvme1n1p2", Serial: "S5XXNA0R999999", UUID: "5e2f9a10-1111-4222-8333-944455556666", Type: "btrfs"}
+	invalid := valid
+	invalid.Device = "/dev/nvme1n1p2"
+	for name, test := range map[string]struct {
+		conflict httpsboot.DiskConflict
+		want     string
+	}{
+		"named": {valid, "the installer failed before writing the disk: target-disk-member; the disk with serial \"S5XXNA0R999999\", as nvme1n1p2, carries btrfs filesystem UUID " +
+			"5e2f9a10-1111-4222-8333-944455556666, as the target's nvme0n1p2 does, so erasing the target would break a filesystem that spans both disks"},
+		"no serial or type": {httpsboot.DiskConflict{Target: "nvme0n1", Device: "mapper/old-root", UUID: "ABCD-1234"},
+			"target-disk-member; another device, mapper/old-root, carries filesystem UUID ABCD-1234, as the target's nvme0n1 does"},
+		"none":    {httpsboot.DiskConflict{}, ""},
+		"invalid": {invalid, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = func(l *installLab) {
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: test.conflict}
+				})
+			}
+			result, _ := r.run(t)
+			named := strings.Contains(result.Message, " carries ")
+			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the installer failed before writing the disk: target-disk-member") ||
+				!strings.Contains(result.Message, test.want) || named != (test.want != "") || len(result.Message) > 1024 {
+				t.Fatalf("%+v", result)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallNamesTheRootOutcomeInTheRestoreStep(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*installRun)
+		step   string
+		note   bool
+	}{
+		"removed": {func(*installRun) {}, stepInstallRestore + " boot-root-removed", false},
+		"removed at the next boot": {func(r *installRun) {
+			r.bmc.stageRemovals, r.bmc.dropBodies, r.bmc.booted = true, true, true
+		}, stepInstallRestore + " boot-root-removed", false},
+		"absent": {func(r *installRun) {
+			installs := r.bmc.installer
+			r.bmc.installer = func(l *installLab) {
+				l.diagBMC.mu.Lock()
+				l.certificate, l.olderCopies = false, nil
+				l.diagBMC.mu.Unlock()
+				installs(l)
+			}
+		}, stepInstallRestore + " boot-root-absent", false},
+		"kept": {func(r *installRun) { r.bmc.rejectRemove = http.StatusMethodNotAllowed }, stepInstallRestore + " boot-root-kept", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			test.change(r)
+			result, evidence := r.run(t)
+			steps := stepNames(evidence)
+			if result.Phase != ops.PhaseSucceeded || !slices.Contains(steps, test.step) || slices.Contains(steps, stepInstallRestore) || len(steps) > 10 {
+				t.Fatalf("%+v: evidence steps %v", result, steps)
+			}
+			if strings.Contains(result.Message, "could not be shown removed") != test.note {
+				t.Fatalf("message %q", result.Message)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallCountsAnUnreadJournalAsKept(t *testing.T) {
+	var k HTTPSInstall
+	work := &site.Work{}
+	if _, _, err := journalEntry(work, stepInstallRemoveRoot); err == nil {
+		t.Fatal("the journal of a Work with no Device was read")
+	}
+	if outcome := k.rootOutcome(work); outcome != rootKept || !strings.Contains(k.rootNote(work, outcome), "could not be shown removed") {
+		t.Fatalf("outcome %q", outcome)
+	}
+}
+
 func TestHTTPSInstallNotesARootItCouldNotRemove(t *testing.T) {
 	for name, refusal := range map[string]struct {
 		status int
@@ -3759,5 +3885,120 @@ func TestHTTPSInstallRemovesNoRootFromAServerThatIsOn(t *testing.T) {
 	r.bmc.diagBMC.mu.Unlock()
 	if !enrolled || removals != 0 {
 		t.Fatalf("root enrolled %v after %d DELETEs", enrolled, removals)
+	}
+}
+
+func TestHTTPSInstallRemovesAnEarlierBuildsBootRoot(t *testing.T) {
+	for name, configured := range map[string]bool{"configured": true, "not configured": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			earlier := testRootPEM(t)
+			r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+			if configured {
+				r.worker.EarlierRootsPEM = []string{earlier}
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || !slices.Contains(stepNames(evidence), stepInstallRestore+rootRemoved) {
+				t.Fatalf("%+v: evidence steps %v", result, stepNames(evidence))
+			}
+			r.bmc.diagBMC.mu.Lock()
+			defer r.bmc.diagBMC.mu.Unlock()
+			if r.bmc.certificate || len(r.bmc.strayDeletes) != 0 || (len(r.bmc.olderCopies) == 0) != configured {
+				t.Fatalf("enrolled %v, left %v, other DELETEs %v", r.bmc.certificate, r.bmc.olderCopies, r.bmc.strayDeletes)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallCarriesTheInstallersRefusalDetailToTheMessage(t *testing.T) {
+	posted, err := os.ReadFile(filepath.Join("..", "..", "httpsboot", "testdata", "target-disk-member-status.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		body string
+		want []string
+	}{
+		"a member of a mirrored old OS, as the installer posts it": {string(posted), []string{"target-disk-member; the target's nvme0n1p1, on the disk with serial \"S5XXNA0R123456\", " +
+			"is a linux_raid_member with UUID 0a1b2c3d-1111-4222-8333-944455556666, so erasing the target would damage the volume, array or pool it belongs to"}},
+		"an LVM physical volume on the target": {`{"state":"failed","code":"target-disk-member","conflict":{"target":"nvme0n1p1","device":"nvme0n1p1","serial":"S5XXNA0R123456","uuid":"Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji","type":"LVM2_member"}}`,
+			[]string{"target-disk-member; the target's nvme0n1p1, on the disk with serial \"S5XXNA0R123456\", is a LVM2_member with UUID Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji"}},
+		"a root filesystem UUID on another device": {`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p1","uuid":"0f0e0d0c-1111-4222-8333-944455556666","type":"ext4"}}`,
+			[]string{"fs-uuid-collision; another device, nvme1n1p1, already carries ext4 filesystem UUID 0f0e0d0c-1111-4222-8333-944455556666", "on the target nvme0n1"}},
+		"a partition GUID on another device": {`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"0f0e0d0c-1111-4222-8333-944455556666"}}`,
+			[]string{"part-uuid-collision; another device, nvme1n1p15, already carries GUID 0f0e0d0c-1111-4222-8333-944455556666"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installer, err := httpsboot.DecodeInstallerStatus(strings.NewReader(test.body))
+			if err != nil {
+				t.Fatalf("the endpoint refuses the installer's status: %v", err)
+			}
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = func(l *installLab) {
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Installer = installer
+					served, err := json.Marshal(s)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					read, err := httpsboot.DecodeWindowStatus(bytes.NewReader(served))
+					if err != nil {
+						t.Errorf("the site refuses the window status the endpoint serves: %v", err)
+						return
+					}
+					*s = read
+				})
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || len(result.Message) > 1024 {
+				t.Fatalf("%+v", result)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(result.Message, custody.InstallerFailedPrefix) || !strings.Contains(result.Message, want) {
+					t.Fatalf("message %q lacks %q", result.Message, want)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallFailsOnAWindowStatusThisSiteCannotRead(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.Now = fastClock()
+	r.bmc.installer = func(l *installLab) {
+		l.endpoint.mu.Lock()
+		l.endpoint.windowErr = fmt.Errorf("%w: unknown field %q", httpsboot.ErrWindowUnreadable, "conflict")
+		l.endpoint.mu.Unlock()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	var result custody.SiteResult
+	var runErr error
+	go func() {
+		defer close(done)
+		result, runErr = r.runWith(ctx)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("the install kept reading a window status it cannot decode")
+	}
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	r.endpoint.mu.Lock()
+	r.endpoint.windowErr = nil
+	r.endpoint.mu.Unlock()
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "roll the sites before or with the endpoint") {
+		t.Fatalf("%+v", result)
+	}
+	if !r.restored() {
+		t.Fatalf("the boot override was left armed: %s", result.Message)
 	}
 }

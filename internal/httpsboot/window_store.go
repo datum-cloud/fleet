@@ -57,7 +57,7 @@ type Window struct {
 	Device    string
 	Operation string
 	Fence     int64
-	// Kind is WindowKindInstall or WindowKindBurnIn.
+	// Kind is WindowKindInstall, WindowKindBurnIn or WindowKindWipe.
 	Kind string
 	MACs []string
 	// LoaderDigest is sha256:<hex> of the loader the window was opened for:

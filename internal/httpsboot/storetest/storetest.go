@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -449,7 +451,9 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 	w = update(w)
 	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
 	w = update(w)
-	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Bootstrap: "sha256:" + httpsboot.SecretSHA256("bootstrap")}
+	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Bootstrap: "sha256:" + httpsboot.SecretSHA256("bootstrap"), Overwritten: []httpsboot.OverwrittenMember{
+		{Device: "nvme0n1p3", Type: "LVM2_member", UUID: "Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk", Volume: "vg0"},
+		{Device: "nvme0n1p4", Type: "linux_raid_member", UUID: "6b1e2f3a-1111-4222-8333-944455556666"}}}
 	w = update(w)
 	w.Rejected = httpsboot.MaxRejectedReports
 	w = update(w)
@@ -468,7 +472,33 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 		t.Fatal(err)
 	}
 	same(t, "a window that requires no disk boot", w, failed)
-	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "write-failed"}
+	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: httpsboot.DiskConflict{
+		Target: "nvme0n1p2", Device: "mapper/" + strings.Repeat("v", 56), Serial: "SERIAL EXAMPLE-2/" + strings.Repeat("s", 47), UUID: strings.Repeat("0123456789ABCDEF-", 3) + "0123456789abc", Type: "btrfs"}}
+	update(w)
+
+	for index, conflict := range []httpsboot.DiskConflict{
+		{Target: "nvme0n1p3", Device: "nvme0n1p3", Serial: "SERIAL-EXAMPLE-4", UUID: "Ab3dEf-gH12-iJ34-kL56-mN78-oP90-qR12st", Type: "LVM2_member"},
+		{Target: "nvme0n1p2", Device: "nvme0n1p2", Type: "linux_raid_member"},
+	} {
+		member := Window(fmt.Sprintf("m%d", index), fmt.Sprintf("default/member-%d", index), fmt.Sprintf("aa:aa:aa:aa:aa:%02x", 0x20+index))
+		if w, err = store.Create(ctx, member, Secrets(fmt.Sprintf("m%d", index)), httpsboot.Admission{Now: Now}); err != nil {
+			t.Fatal(err)
+		}
+		w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: conflict}
+		update(w)
+	}
+
+	wipe := Window("w", "default/wiped", "aa:aa:aa:aa:aa:0b")
+	wipe.Kind = httpsboot.WindowKindWipe
+	if w, err = store.Create(ctx, wipe, Secrets("w"), httpsboot.Admission{Now: Now}); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "a wipe window", w, wipe)
+	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
+	w = update(w)
+	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Wiped: []httpsboot.WipedDisk{
+		{Serial: "SERIAL-EXAMPLE-2", SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"gpt", "PMBR", "btrfs"}, BootEntry: "0003"},
+		{Serial: "SERIAL-EXAMPLE-3", SizeBytes: 1 << 40, Device: "259:8"}}}
 	update(w)
 
 	burnIn := Window("c", "default/three", "aa:aa:aa:aa:aa:04")

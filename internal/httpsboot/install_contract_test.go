@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/netip"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -341,6 +342,95 @@ func TestInstallerStatus(t *testing.T) {
 		if _, err := DecodeInstallerStatus(strings.NewReader(body)); (err == nil) != ok {
 			t.Errorf("%s: err %v, want ok %v", body, err, ok)
 		}
+	}
+}
+
+func TestInstallerStatusDiskConflict(t *testing.T) {
+	conflict := func(fields string) string {
+		return `{"state":"failed","code":"target-disk-member","conflict":{` + fields + `}}`
+	}
+	widest := `{"state":"failed","code":"target-disk-member","conflict":{"target":"` + strings.Repeat("t", 63) + `","device":"` + strings.Repeat("d", 63) +
+		`","serial":"` + strings.Repeat("s", 64) + `","uuid":"` + strings.Repeat("f", 64) + `","type":"` + strings.Repeat("y", 32) + `"}}`
+	if len(widest) > MaxInstallerStatusBytes {
+		t.Fatalf("the widest failed status is %d bytes", len(widest))
+	}
+	for body, ok := range map[string]bool{
+		widest: true,
+		conflict(`"target":"nvme0n1p2","device":"nvme1n1p2","serial":"S5XXNA0R999999","uuid":"5e2f9a10-1111-4222-8333-944455556666","type":"btrfs"`):             true,
+		conflict(`"target":"nvme0n1","device":"mapper/old-root","uuid":"ABCD-1234"`):                                                                             true,
+		`{"state":"started","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                                                     false,
+		`{"state":"failed","code":"write-failed","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                                false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1"`):                                                                                                        false,
+		conflict(`"target":"nvme0n1","uuid":"ab"`):                                                                                                               false,
+		conflict(`"target":"nvme0n1","device":"/dev/nvme1n1","uuid":"ab"`):                                                                                       false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"not hex"`):                                                                                       false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","serial":"a\nb"`):                                                                            false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","serial":"` + strings.Repeat("s", 65) + `"`):                                                 false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","type":"bad type"`):                                                                          false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","type":"` + strings.Repeat("y", 33) + `"`):                                                   false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"` + strings.Repeat("f", 65) + `"`):                                                               false,
+		conflict(`"target":"nvme0n1p2","device":"nvme0n1p2","serial":"S5XXNA0R123456","uuid":"0a1b2c3d-1111-2222-3333-444455556666","type":"linux_raid_member"`): true,
+		conflict(`"target":"nvme0n1p3","device":"nvme0n1p3","serial":"S5XXNA0R123456","uuid":"Ab3dEf-gH12-iJ34-kL56-mN78-oP90-qR12st","type":"LVM2_member"`):     true,
+		conflict(`"target":"nvme0n1p2","device":"nvme0n1p2","type":"linux_raid_member"`):                                                                         true,
+		conflict(`"target":"nvme0n1p2","device":"nvme0n1p2","type":"linux_raid_member","uuid":"a;b"`):                                                            false,
+		`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"9FD7-B211","type":"vfat"}}`:                   true,
+		`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme0n1","uuid":"9FD7-B211"}}`:                                    false,
+		`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1p1","device":"nvme0n1p1","uuid":"0a1b2c3d-1111-2222-3333-444455556666"}}`:   false,
+		`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1"}}`:                                                     false,
+		`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","type":"vfat"}}`:                                      false,
+		`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"0a1b2c3d-1111-2222-3333-444455556666"}}`:       true,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","extra":1`):                                                                                  false,
+	} {
+		if _, err := DecodeInstallerStatus(strings.NewReader(body)); (err == nil) != ok {
+			t.Errorf("%s: err %v, want ok %v", body, err, ok)
+		}
+	}
+	if err := ValidateBurnInStatus(InstallerStatus{State: InstallerFailed, Code: "memory-failed", Conflict: DiskConflict{Target: "a", Device: "b", UUID: "c"}}); err == nil {
+		t.Error("a burn-in status names a disk conflict")
+	}
+}
+
+func TestInstallerStatusOverwrittenMembers(t *testing.T) {
+	member := func(fields string) string { return `{` + fields + `}` }
+	lvm := member(`"device":"nvme0n1p3","type":"LVM2_member","uuid":"Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk","volume":"vg0"`)
+	md := member(`"device":"nvme0n1p4","type":"linux_raid_member","uuid":"6b1e2f3a-1111-4222-8333-944455556666"`)
+	written := func(members ...string) string {
+		return `{"state":"written","overwritten":[` + strings.Join(members, ",") + `]}`
+	}
+	widest := make([]string, MaxOverwrittenMembers)
+	for i := range widest {
+		widest[i] = member(`"device":"` + strings.Repeat(string(rune('a'+i)), 63) + `","type":"` + strings.Repeat("T", 32) + `","uuid":"` + strings.Repeat("u", 64) + `","volume":"` + strings.Repeat("v", 128) + `"`)
+	}
+	if body := `{"state":"written","bootstrap":"sha256:` + strings.Repeat("0", 64) + `","overwritten":[` + strings.Join(widest, ",") + `]}`; len(body) > MaxInstallStatusBytes {
+		t.Fatalf("the widest written status is %d bytes", len(body))
+	}
+	for body, ok := range map[string]bool{
+		written(lvm, md):               true,
+		written(widest...):             true,
+		written(append(widest, md)...): false,
+		written(md, md):                false,
+		`{"state":"failed","code":"write-failed","overwritten":[` + md + `]}`:                  false,
+		`{"state":"started","overwritten":[` + md + `]}`:                                       false,
+		written(member(`"device":"/dev/nvme0n1p3","type":"LVM2_member","uuid":"a"`)):           false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2 member","uuid":"a"`)):                false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2_member","uuid":"a b"`)):              false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2_member"`)):                           false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2_member","uuid":"a","volume":"v g"`)): false,
+		written(member(`"device":"nvme0n1p3","type":"LVM2_member","uuid":"a","extra":1`)):      false,
+	} {
+		if _, err := DecodeInstallerStatus(strings.NewReader(body)); (err == nil) != ok {
+			t.Errorf("%s: err %v, want ok %v", body, err, ok)
+		}
+	}
+	if _, err := DecodeWipeStatus(strings.NewReader(written(md))); err == nil {
+		t.Error("a wipe status lists overwritten members")
+	}
+	if err := ValidateBurnInStatus(InstallerStatus{State: InstallerStarted, Overwritten: []OverwrittenMember{{Device: "a", Type: "b", UUID: "c"}}}); err == nil {
+		t.Error("a burn-in status lists overwritten members")
+	}
+	status := InstallerStatus{State: InstallerWritten, Overwritten: []OverwrittenMember{{Device: "a", Type: "b", UUID: "c"}}}
+	if status.Equal(InstallerStatus{State: InstallerWritten}) || !status.Equal(status) {
+		t.Error("Equal ignores the overwritten members")
 	}
 }
 
@@ -742,6 +832,36 @@ func checkScriptOnlyMovesForward(t *testing.T, script string) {
 	for at, pause := range ScriptRetryPauses() {
 		if pause < 1 || pause > 5 || (at > 0 && pause < ScriptRetryPauses()[at-1]) {
 			t.Fatalf("pause %d is %ds: the pauses grow from one second to five and no further", at, pause)
+		}
+	}
+}
+
+func TestAnEarlierSiteRefusesTheWidenedConflicts(t *testing.T) {
+	device := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$`)
+	serial := regexp.MustCompile(`^[A-Za-z0-9._:+/ -]{1,64}$`)
+	uuid := regexp.MustCompile(`^[0-9A-Fa-f-]{1,64}$`)
+	kind := regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	earlier := func(c DiskConflict, code string) bool {
+		return code == "target-disk-member" && device.MatchString(c.Target) && device.MatchString(c.Device) &&
+			(c.Serial == "" || serial.MatchString(c.Serial)) && uuid.MatchString(c.UUID) && (c.Type == "" || kind.MatchString(c.Type))
+	}
+	shared := DiskConflict{Target: "nvme0n1p2", Device: "nvme1n1p2", Serial: "S5XXNA0R999999", UUID: "5e2f9a10-1111-4222-8333-944455556666", Type: "btrfs"}
+	if !earlier(shared, "target-disk-member") || shared.ValidateFor("target-disk-member") != nil {
+		t.Fatal("the earlier rule no longer matches what both builds take")
+	}
+	for name, test := range map[string]struct {
+		code     string
+		conflict DiskConflict
+	}{
+		"an md member with no UUID":   {"target-disk-member", DiskConflict{Target: "nvme0n1p2", Device: "nvme0n1p2", Type: "linux_raid_member"}},
+		"an LVM physical volume":      {"target-disk-member", DiskConflict{Target: "nvme0n1p3", Device: "nvme0n1p3", UUID: "Ab3dEf-gH12-iJ34-kL56-mN78-oP90-qR12st", Type: "LVM2_member"}},
+		"a filesystem UUID collision": {"fs-uuid-collision", DiskConflict{Target: "nvme0n1", Device: "nvme1n1p15", UUID: "9FD7-B211", Type: "vfat"}},
+	} {
+		if test.conflict.ValidateFor(test.code) != nil {
+			t.Errorf("%s: this build refuses it", name)
+		}
+		if earlier(test.conflict, test.code) {
+			t.Errorf("%s: an earlier site would read it, so the rollout order would not matter", name)
 		}
 	}
 }

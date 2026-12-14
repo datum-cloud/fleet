@@ -1,0 +1,1 @@
+{"state":"failed","code":"target-disk-member","conflict":{"target":"nvme0n1p1","device":"nvme0n1p1","serial":"S5XXNA0R123456","uuid":"0a1b2c3d-1111-4222-8333-944455556666","type":"linux_raid_member"}}

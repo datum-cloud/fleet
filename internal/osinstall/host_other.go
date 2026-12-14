@@ -11,5 +11,6 @@ type LinuxHost struct{}
 var errNotLinux = errors.New("the installer runs only on Linux")
 
 func (LinuxHost) OpenTarget(string) (Target, error) { return nil, errNotLinux }
+func (LinuxHost) BlockNode(string) (string, error)  { return "", errNotLinux }
 func (LinuxHost) Sync()                             {}
 func (LinuxHost) PowerOff() error                   { return errNotLinux }

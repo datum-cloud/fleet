@@ -572,9 +572,19 @@ func TestTheInstallerSendsWhatEarlierGenerationsSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	failing := newFixture(t)
-	failing.runner.blkid += "\nDEVNAME=/dev/nvme1n1p15\nUUID=" + espSerial + "\nTYPE=vfat\n"
+	failing.sys["proc/meminfo"] = &fstest.MapFile{Data: []byte("MemTotal: 1000000 kB\nMemAvailable: 500000 kB\n")}
 	if err := failing.run(); err == nil {
 		t.Fatal("the install that was to fail succeeded")
+	}
+	conflicting := newFixture(t)
+	conflicting.runner.blkid += "\nDEVNAME=/dev/nvme1n1p15\nUUID=" + espSerial + "\nTYPE=vfat\n"
+	if err := conflicting.run(); RefusalCode(err) != CodeFSUUIDCollision {
+		t.Fatalf("the install that was to collide: %v", err)
+	}
+	stale := newFixture(t)
+	stale.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA)))
+	if err := stale.run(); err != nil {
+		t.Fatal(err)
 	}
 	if _, _, err := runReportScript(t, []int{http.StatusOK}); err != nil {
 		t.Fatal(err)
@@ -582,6 +592,8 @@ func TestTheInstallerSendsWhatEarlierGenerationsSend(t *testing.T) {
 	protocoltest.Compare(t, filepath.Join("testdata", "requests.golden"), protocoltest.Format([]protocoltest.Section{
 		{Name: "an install that succeeds", Lines: passing.requests},
 		{Name: "an install that fails before it writes", Lines: failing.requests},
+		{Name: "an install refused for a disk that conflicts with the target", Lines: conflicting.requests},
+		{Name: "an install that overwrites stale members on the target", Lines: stale.requests},
 		{Name: "the installed OS reports its first boot", Lines: []string{reportRequest}},
 	}))
 }
