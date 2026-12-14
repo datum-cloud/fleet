@@ -826,6 +826,13 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		return d
 	}
 	row := rows[0]
+	// A staff operation never runs on a server that adopted capacity
+	// protects, before its Machine binds it or after.
+	if class == CreatorStaff {
+		if d := c.adoptionFence(ctx, device); d != nil {
+			return *d
+		}
+	}
 	// Names follow the row's rule, or the kind's.
 	naming, name := kind.Naming, kind.Name
 	if row.Naming != KindNaming {
