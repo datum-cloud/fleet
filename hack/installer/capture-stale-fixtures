@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+out=$repo/internal/osinstall/testdata/stale
+image=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+if [ "${1:-}" != --inside ]; then
+  command -v docker >/dev/null || fail "docker is required"
+  mkdir -p "$out"
+  docker run -i --rm --privileged --hostname build "$image" bash -c \
+    'apt-get -o Acquire::Retries=3 update -qq >&2 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends lvm2 mdadm faketime >&2 && bash -s -- --inside' \
+    <"$0" | tar -xf - -C "$out"
+  exit "${PIPESTATUS[0]}"
+fi
+
+export DM_DISABLE_UDEV=1
+lvm_config='devices { obtain_device_list_from_udev = 0 } activation { udev_sync = 0 udev_rules = 0 } global { use_lvmetad = 0 }'
+work=$(mktemp -d)
+mkdir -p /out
+loops=()
+arrays=()
+cleanup() {
+  for md in "${arrays[@]}"; do mdadm --stop "$md" >/dev/null 2>&1 || true; done
+  for loop in "${loops[@]}"; do losetup -d "$loop" 2>/dev/null || true; done
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+lvm() { faketime "2000-01-01 00:00:00" lvm "$@" --config "$lvm_config"; }
+attach() {
+  truncate -s 8M "$work/$1.img"
+  loop=$(losetup -f --show "$work/$1.img")
+  loops+=("$loop")
+}
+detach() {
+  local loop=$1
+  losetup -d "$loop"
+  local kept=()
+  for l in "${loops[@]}"; do [ "$l" = "$loop" ] || kept+=("$l"); done
+  loops=("${kept[@]}")
+}
+array() {
+  local md=$1
+  shift
+  arrays+=("$md")
+  mdadm --create "$md" --run --quiet --homehost=build "$@" >/dev/null
+}
+stop() {
+  mdadm --stop "$1" >/dev/null
+  local kept=()
+  for m in "${arrays[@]}"; do [ "$m" = "$1" ] || kept+=("$m"); done
+  arrays=("${kept[@]}")
+}
+keep() {
+  for name in "$@"; do gzip -9n <"$work/$name.img" >"/out/$name.img.gz"; done
+}
+
+attach lvm-vg-a
+a=$loop
+attach lvm-vg-b
+b=$loop
+lvm pvcreate -q --pvmetadatacopies 2 "$a" "$b" >/dev/null
+lvm vgcreate -q -s 1M vg0 "$a" "$b" >/dev/null
+lvm lvcreate -q -an -Zn -l 2 -n root vg0 >/dev/null
+detach "$a"
+detach "$b"
+keep lvm-vg-a lvm-vg-b
+
+attach lvm-ignored-a
+a=$loop
+attach lvm-ignored-b
+b=$loop
+lvm pvcreate -q "$a" >/dev/null
+lvm pvcreate -q --metadataignore y "$b" >/dev/null
+lvm vgcreate -q -s 1M vg1 "$a" "$b" >/dev/null
+detach "$a"
+detach "$b"
+keep lvm-ignored-a lvm-ignored-b
+
+n=0
+for version in 0.90 1.0 1.1 1.2; do
+  name=md-${version/./}
+  attach "$name-a"
+a=$loop
+  attach "$name-b"
+b=$loop
+  array "/dev/md$n" --metadata="$version" --level=1 --raid-devices=2 --assume-clean "$a" "$b"
+  stop "/dev/md$n"
+  detach "$a"
+  detach "$b"
+  keep "$name-a" "$name-b"
+  n=$((n + 1))
+done
+
+attach md-lvm-a
+a=$loop
+attach md-lvm-b
+b=$loop
+array /dev/md10 --metadata=1.2 --level=1 --raid-devices=2 --assume-clean "$a" "$b"
+lvm pvcreate -q /dev/md10 >/dev/null
+lvm vgcreate -q -s 1M vg2 /dev/md10 >/dev/null
+lvm lvcreate -q -an -Zn -l 2 -n root vg2 >/dev/null
+stop /dev/md10
+detach "$a"
+detach "$b"
+keep md-lvm-a md-lvm-b
+
+attach md-lvm-span-a
+a=$loop
+attach md-lvm-span-b
+b=$loop
+attach md-lvm-span-other
+c=$loop
+array /dev/md11 --metadata=1.2 --level=1 --raid-devices=2 --assume-clean "$a" "$b"
+lvm pvcreate -q /dev/md11 "$c" >/dev/null
+lvm vgcreate -q -s 1M vg3 /dev/md11 "$c" >/dev/null
+stop /dev/md11
+detach "$a"
+detach "$b"
+detach "$c"
+keep md-lvm-span-a md-lvm-span-b md-lvm-span-other
+
+attach md-generation-a
+a=$loop
+attach md-generation-b
+b=$loop
+attach md-generation-c
+c=$loop
+array /dev/md12 --metadata=1.2 --level=1 --raid-devices=2 --assume-clean "$a" "$b"
+mdadm /dev/md12 --fail "$b" --remove "$b" >/dev/null 2>&1
+mdadm /dev/md12 --add "$c" >/dev/null
+mdadm --wait /dev/md12 >/dev/null 2>&1 || true
+stop /dev/md12
+detach "$a"
+detach "$b"
+detach "$c"
+keep md-generation-a md-generation-b md-generation-c
+
+events() { od -An -tu8 -j $((4096 + 200)) -N8 "$work/$1.img" | tr -d ' '; }
+[ "$(events md-generation-a)" = "$(events md-generation-c)" ] || fail "the rebuilt mirror's members disagree on their event count"
+[ "$(events md-generation-b)" -lt "$(events md-generation-a)" ] || fail "the removed member's event count is not older than the array's"
+tar -cf - -C /out .
