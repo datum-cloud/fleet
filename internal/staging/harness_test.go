@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,12 +87,15 @@ func stackScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
+// quietLogs sets the global logger once, since parallel tests start stacks.
+var quietLogs = sync.OnceFunc(func() { ctrllog.SetLogger(logr.Discard()) })
+
 func startStack(t *testing.T) *stack {
 	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
-	ctrllog.SetLogger(logr.Discard())
+	quietLogs()
 	root := filepath.Join("..", "..")
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{
 		filepath.Join(root, "config", "base", "crd"),
@@ -114,10 +118,10 @@ func startStack(t *testing.T) *stack {
 
 	store := site.NewStore(nil)
 	enrollment := fixture.Enrollment{}
-	runner := &site.Runner{Site: siteName, Store: store, Results: site.NewResults(store), Access: fixture.Access{Enrollment: enrollment},
+	runner := &site.Runner{Begun: &site.ProcessBeginnings{}, Site: siteName, Store: store, Results: site.NewResults(store), Access: fixture.Access{Enrollment: enrollment},
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{}}, Poll: 20 * time.Millisecond}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(siteapi.Handler(dispatcher, store, runner.Results, custody.NetworkBootOnly, func() (string, error) { return siteToken, nil }))
+	server := httptest.NewServer(siteapi.Handler(dispatcher, store, runner.Results, custody.NetworkBootOnly, "", func() (string, error) { return siteToken, nil }))
 	t.Cleanup(func() { cancel(); server.Close(); dispatcher.Wait() })
 	remote, err := siteapi.NewClient(server.URL, func() (string, error) { return siteToken, nil }, server.Client())
 	if err != nil {
@@ -253,11 +257,24 @@ func (s *stack) create(object client.Object) {
 func (s *stack) server(n int) *inventory.Device {
 	s.t.Helper()
 	name := fmt.Sprintf("server-example-%03d", n)
+	device := s.record(n, "claim-"+name)
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: providerNamespace, Labels: map[string]string{"pool": "example"}},
+		Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: name}, DeviceRef: &fleetv1.LocalReference{Name: name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+	s.create(capacity)
+	s.commission(device, capacity)
+	return device
+}
+
+// record adds a synthetic Device at a DeviceClaim, its enrollment at the
+// site and fixture discovery, and waits until custody exists.
+func (s *stack) record(n int, claim string) *inventory.Device {
+	s.t.Helper()
+	name := fmt.Sprintf("server-example-%03d", n)
 	mac := fmt.Sprintf("02:00:00:00:00:%02x", n)
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace, Labels: map[string]string{"fleet.datumapis.com/hardware-model": "example"}}, Spec: inventory.DeviceSpec{
-		ClaimRef:   inventory.LocalReference{Name: "claim-" + name},
+		ClaimRef:   inventory.LocalReference{Name: claim},
 		Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uid(100 + n)},
-		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://[2001:db8::%x]", n)},
+		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://192.0.2.%d:443", n)},
 		Interfaces: []inventory.Interface{{Name: "primary", MACAddress: mac}},
 	}}
 	s.create(device)
@@ -265,14 +282,17 @@ func (s *stack) server(n int) *inventory.Device {
 		Hardware: &ops.InspectedHardware{BootMode: fleetv1.FirmwareUEFI, CPU: ops.InspectedCPU{Architecture: "amd64", Sockets: 2, Cores: 24}, Memory: "128Gi", Disks: []ops.InspectedDisk{{Name: "disk-0", Capacity: "960Gi"}}, Interfaces: []ops.InspectedInterface{{Name: "primary", MACAddress: mac}}}}
 	s.servers[providerNamespace+"/"+name] = target
 	s.sites.Devices[name] = siteName
-	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: providerNamespace, Labels: map[string]string{"pool": "example"}},
-		Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
-	s.create(capacity)
 	if err := fixture.Discover(s.ctx, s.admin, fixture.Enrollment{providerNamespace + "/" + name: target}, time.Now()); err != nil {
 		s.t.Fatal(err)
 	}
 	s.until("custody exists", func() bool { return s.custody(name) != nil })
-	// Commission the server, so the projector offers it.
+	return device
+}
+
+// commission commissions the Device and waits until the projector offers
+// its capacity.
+func (s *stack) commission(device *inventory.Device, capacity *fleetv1.MachineCapacity) {
+	s.t.Helper()
 	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(device), device); err != nil {
 		s.t.Fatal(err)
 	}
@@ -285,7 +305,6 @@ func (s *stack) server(n int) *inventory.Device {
 		offered, _, err := s.projector.Offer(s.ctx, capacity)
 		return err == nil && offered
 	})
-	return device
 }
 
 // until runs coordinator passes until done holds.
@@ -324,7 +343,7 @@ func (s *stack) handler() Handler {
 // handlerFor is the staging handler for one consumer project; the provider
 // project's objects live on the stack's API server.
 func (s *stack) handlerFor(public client.Client, project controller.ProjectIdentity) Handler {
-	return Handler{Public: public, Provider: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
+	return Handler{Public: public, Live: public, Provider: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
 }
 
 // claim creates a powered-off Machine in the default consumer's default

@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -90,18 +92,61 @@ var networkBootReasons = []Reason{{Name: ReasonBootInterfaceUnknown, RaisedBy: R
 // a kind with none is refused for good.
 func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInterface string, network *ops.BootNetworkInput) *Refusal {
 	found := false
+	var named []string
 	for _, iface := range admission.Device.Spec.Interfaces {
-		if iface.Name == bootInterface && iface.MACAddress != "" {
+		if iface.MACAddress == "" {
+			continue
+		}
+		named = append(named, quoteBounded(iface.Name))
+		if iface.Name == bootInterface {
 			found = true
 		}
 	}
 	if !found {
-		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", bootInterface)
+		if len(named) == 0 {
+			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface with a MAC address, so spec.bootInterface %s names none", quoteBounded(bootInterface))
+		}
+		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %s with a MAC address: spec.bootInterface names one of the Device's spec.interfaces, which with a MAC address are %s", quoteBounded(bootInterface), interfaceList(named))
 	}
 	if network == nil {
 		return nil
 	}
 	return checkAddressClaim(ctx, admission, kind, *network)
+}
+
+const (
+	maxListedInterfaces     = 8
+	maxListedInterfaceBytes = 620
+)
+
+func interfaceList(named []string) string {
+	var listed []string
+	size := 0
+	for _, name := range named {
+		if len(listed) == maxListedInterfaces || size+len(name) > maxListedInterfaceBytes {
+			break
+		}
+		listed = append(listed, name)
+		size += len(name) + len(", ")
+	}
+	if len(listed) == 0 {
+		return fmt.Sprintf("%d interfaces", len(named))
+	}
+	out := strings.Join(listed, ", ")
+	if rest := len(named) - len(listed); rest > 0 {
+		out += fmt.Sprintf(" and %d more", rest)
+	}
+	return out
+}
+
+const maxQuotedName = 72
+
+func quoteBounded(name string) string {
+	quoted := strconv.QuoteToASCII(name)
+	if len(quoted) > maxQuotedName {
+		return quoted[:maxQuotedName] + "..."
+	}
+	return quoted
 }
 
 // checkAddressClaim requires an operation's recorded address to still be
@@ -125,6 +170,8 @@ func checkAddressClaim(ctx context.Context, admission *Admission, kind string, n
 }
 
 const evidenceLimit = 4096
+
+const installationEvidenceLimit = 8 << 10
 
 var gv = ops.GroupVersion
 
@@ -232,7 +279,7 @@ func DeviceInstallationKind() Kind {
 			return nil
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
-			extra := map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
+			extra := map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method), SnapshotInstallOverwritten: InstallOverwrittenAccepted}
 			if admission.Operation.(*ops.DeviceInstallation).Spec.HTTPSInstall != nil && admission.Row.Creator == CreatorMetalProvider && admission.Row.Authority == AuthorityAllocation {
 				extra[SnapshotInstallationUID] = admission.Operation.GetLabels()[ops.LabelInstallationUID]
 			}
@@ -247,11 +294,14 @@ func DeviceInstallationKind() Kind {
 			return extra
 		},
 		Reasons: installationReasons(),
-		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
+		Evidence: StrictEvidence(installationEvidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
 			if err := validateVerifiedBootstrap(operation.(*ops.DeviceInstallation), evidence.InstallerVerifiedBootstrap); err != nil {
 				return err
 			}
 			if err := validateFirstBoot(evidence.FirstBoot); err != nil {
+				return err
+			}
+			if err := validateOverwrittenMembers(evidence.OverwrittenMembers); err != nil {
 				return err
 			}
 			return validateSteps(evidence.Steps)
@@ -301,7 +351,36 @@ func DeviceWipeKind() Kind {
 			}
 			return validateSteps(evidence.Steps)
 		}),
+		// A wipe's success frees its server for the next holder, so it
+		// counts only with proof for each drive the wipe was admitted to
+		// clean.
+		EvidenceRequired: true,
+		ProvesSuccess:    TypedProof(proveWipe),
 	}
+}
+
+// proveWipe accepts a wipe's success only when its evidence proves the
+// admitted plan: the pinned policy's digest, at least one step, and each
+// planned drive by name, compared as sorted lists. A list of the right length
+// is not enough. The CRD already holds the plan to one drive or more and the
+// digest to a sha256 value, so a bare empty plan or digest is not checked
+// here. The clean handoff also refuses an empty plan.
+func proveWipe(operation ops.Operation, evidence *ops.WipeEvidence) error {
+	wipe := operation.(*ops.DeviceWipe)
+	if evidence.PolicyDigest != wipe.Spec.Policy.Digest || len(evidence.Steps) == 0 {
+		return errors.New("the wipe's evidence is missing or for another policy")
+	}
+	names := make([]string, 0, len(wipe.Spec.Drives))
+	for _, drive := range wipe.Spec.Drives {
+		names = append(names, drive.Name)
+	}
+	wiped := slices.Clone(evidence.WipedDisks)
+	slices.Sort(names)
+	slices.Sort(wiped)
+	if !slices.Equal(names, wiped) {
+		return errors.New("the wipe's evidence does not account for every drive")
+	}
+	return nil
 }
 
 // checkWipePlan admits a wipe only if its plan is exactly what the shared
@@ -348,12 +427,12 @@ func uncleanableDrive(wipe *ops.DeviceWipe) *Refusal {
 // for them.
 func DefaultRegistry() (*Registry, error) {
 	registry := NewRegistry()
-	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceCommissioningKind()} {
+	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceCommissioningKind(), DeviceDiskWipeKind(), DeviceManagementSessionKind()} {
 		if err := registry.Register(kind); err != nil {
 			return nil, err
 		}
 	}
-	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules()) {
+	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules(), DiskWipeRules(), SessionRules()) {
 		if err := registry.AddRule(rule); err != nil {
 			return nil, err
 		}

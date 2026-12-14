@@ -3,6 +3,7 @@ package redfish
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,11 +14,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +30,7 @@ import (
 )
 
 const (
-	bootUUID = "f4ae43d8-bead-01df-d311-000000000001"
+	bootUUID = "0e1d2c3b-bead-4687-9a8b-000000000001"
 	bootURI  = "https://192.0.2.10/boot/v1/ipxe.efi"
 )
 
@@ -42,6 +45,8 @@ type quirkyBMC struct {
 	bootOrder             []string
 	etag                  int
 	rejectNull            bool
+	rejectEmpty           bool
+	partialOnReject       bool
 	staleBeforePatch      bool
 	lieAfterPatch         bool
 	patches               []map[string]json.RawMessage
@@ -61,13 +66,28 @@ type quirkyBMC struct {
 	pageSize int
 	// ownerStatus and ownerBody, when set, replace the answer to a POST
 	// that carries no owner GUID.
-	ownerStatus int
-	ownerBody   []byte
+	ownerStatus      int
+	ownerBody        []byte
+	deletes          []string
+	bodyless         map[string]map[string]any
+	renumber         bool
+	stageDelete      int
+	stageBody        string
+	rejectID         string
+	memberETags      bool
+	onMember         func(id string)
+	rejectDelete     int
+	rejectDeleteBody []byte
 	// allowedModes, when set, are the BootSourceOverrideMode values the BMC
 	// advertises. noMode reports a null BootSourceOverrideMode while the
 	// override has that Enabled value.
 	allowedModes []string
 	noMode       func(enabled string) bool
+
+	downAfterPatch, down, appliedStatus int
+
+	refuseStatus int
+	refuseBody   string
 }
 
 // amiOwnerMissing is the body an MSI CX171-S4056's AMI MegaRAC BMC answered,
@@ -89,6 +109,15 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	system := "/redfish/v1/Systems/Self"
+	if r.Method == http.MethodGet && path == system && b.down != 0 {
+		if b.down < 0 {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+			return
+		}
+		w.WriteHeader(b.down)
+		return
+	}
 	if r.Method == http.MethodPatch && path == system {
 		var body struct{ Boot map[string]json.RawMessage }
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -103,9 +132,19 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
+		if b.refuseStatus != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(b.refuseStatus)
+			w.Write([]byte(b.refuseBody))
+			return
+		}
 		_, hasEnabled := body.Boot["BootSourceOverrideEnabled"]
 		_, hasMode := body.Boot["BootSourceOverrideMode"]
-		if !hasEnabled || !hasMode || (b.rejectNull && string(body.Boot["HttpBootUri"]) == "null") {
+		if !hasEnabled || !hasMode || (b.rejectNull && string(body.Boot["HttpBootUri"]) == "null") || (b.rejectEmpty && string(body.Boot["HttpBootUri"]) == `""`) {
+			if raw, ok := body.Boot["HttpBootUri"]; ok && b.partialOnReject {
+				b.uri = raw
+				b.etag++
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -124,6 +163,11 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b.uri = json.RawMessage(`"https://192.0.2.99/other.efi"`)
 		}
 		b.etag++
+		b.down = b.downAfterPatch
+		if b.appliedStatus != 0 {
+			w.WriteHeader(b.appliedStatus)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -162,6 +206,43 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", system+"/Boot/Certificates/"+id)
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(created)
+		return
+	}
+	if r.Method == http.MethodDelete && strings.HasPrefix(path, system+"/Boot/Certificates/") {
+		id := strings.TrimPrefix(path, system+"/Boot/Certificates/")
+		b.deletes = append(b.deletes, id)
+		if _, ok := b.certificates[id]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if match := r.Header.Get("If-Match"); match != "" && match != b.memberTag(id) {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		if b.stageDelete != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(b.stageDelete)
+			w.Write([]byte(b.stageBody))
+			return
+		}
+		if b.rejectDelete != 0 && (b.rejectID == "" || b.rejectID == id) {
+			if b.rejectDeleteBody != nil {
+				w.Header().Set("Server", "AMI MegaRAC Redfish Service")
+				w.Header().Set("Content-Type", "application/json")
+			}
+			w.WriteHeader(b.rejectDelete)
+			w.Write(b.rejectDeleteBody)
+			return
+		}
+		delete(b.certificates, id)
+		delete(b.owners, id)
+		if b.renumber {
+			for n, _ := strconv.Atoi(id); b.certificates[strconv.Itoa(n+1)] != ""; n++ {
+				b.certificates[strconv.Itoa(n)] = b.certificates[strconv.Itoa(n+1)]
+				delete(b.certificates, strconv.Itoa(n+1))
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -213,6 +294,10 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if owner := b.owners[id]; owner != "" {
 			member["Oem"] = map[string]any{"Ami": map[string]string{"OwnerGuid": owner}}
 		}
+		if shown := b.bodyless[id]; shown != nil {
+			delete(member, "CertificateString")
+			maps.Copy(member, shown)
+		}
 		docs[certs+"/"+id] = member
 	}
 	if !b.noETag {
@@ -222,12 +307,25 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		docs[system].(map[string]any)["SecureBoot"] = map[string]string{"@odata.id": system + "/SecureBoot"}
 		docs[system+"/SecureBoot"] = b.secureBoot
 	}
+	if b.memberETags {
+		for id := range b.certificates {
+			docs[certs+"/"+id].(map[string]any)["@odata.etag"] = b.memberTag(id)
+		}
+	}
+	if id, ok := strings.CutPrefix(path, certs+"/"); ok && b.onMember != nil {
+		defer b.onMember(id)
+	}
 	doc, ok := docs[path]
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	json.NewEncoder(w).Encode(doc)
+}
+
+func (b *quirkyBMC) memberTag(id string) string {
+	sum := sha256.Sum256([]byte(id + b.certificates[id]))
+	return `"` + hex.EncodeToString(sum[:4]) + `"`
 }
 
 func anyBoot(BootSettings) bool { return true }
@@ -299,14 +397,80 @@ func TestClearHTTPBootQuirk(t *testing.T) {
 	if HTTPBootURIClearStyle("Other", "CX171-S4056") != ClearWithNull || HTTPBootURIClearStyle("MSI", "Other") != ClearWithNull || HTTPBootURIClearStyle("Micro-Star International Co., Ltd.", "Other") != ClearWithNull || HTTPBootURIClearStyle("Micro-Star", "CX171-S4056") != ClearWithNull {
 		t.Fatal("quirk selected for the wrong System")
 	}
-	t.Run("null is a definite rejection and is not retried", func(t *testing.T) {
+	t.Run("null refused with 400 is cleared with the empty string", func(t *testing.T) {
 		bmc := newQuirkyBMC()
+		bmc.manufacturer = "Micro-Star International Co., Ltd. (renamed)"
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		settings, err := client.BootSettings(context.Background(), system)
+		if err != nil || HTTPBootURIClearStyle(settings.Manufacturer, settings.Model) != ClearWithNull {
+			t.Fatalf("want null chosen for an unknown manufacturer: %v", err)
+		}
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, anyBoot); err != nil {
+			t.Fatal(err)
+		}
+		if bmc.patchCount() != 2 || string(bmc.patches[0]["HttpBootUri"]) != "null" || string(bmc.patches[1]["HttpBootUri"]) != `""` || bmc.enabled != "Disabled" || string(bmc.uri) != `""` {
+			t.Fatalf("want null then the empty string, cleared: %v, enabled %s, uri %s", bmc.patches, bmc.enabled, bmc.uri)
+		}
+	})
+	t.Run("empty string refused with 400 is cleared with null", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.rejectNull, bmc.rejectEmpty = false, true
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithEmptyString, anyBoot); err != nil {
+			t.Fatal(err)
+		}
+		if bmc.patchCount() != 2 || string(bmc.patches[1]["HttpBootUri"]) != "null" || bmc.enabled != "Disabled" || string(bmc.uri) != "null" {
+			t.Fatalf("want the empty string then null, cleared: %v, enabled %s, uri %s", bmc.patches, bmc.enabled, bmc.uri)
+		}
+	})
+	t.Run("both forms refused leaves the override and reports both", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.rejectEmpty = true
 		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
 		client, system := bootClient(t, bmc)
 		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, anyBoot)
 		var status Status
-		if !errors.As(err, &status) || status.Code != http.StatusBadRequest || bmc.patchCount() != 1 || bmc.enabled != "Once" || string(bmc.uri) != `"`+bootURI+`"` {
-			t.Fatalf("want one rejected PATCH with nothing applied: %v, %d patches", err, bmc.patchCount())
+		if !errors.As(err, &status) || status.Code != http.StatusBadRequest || bmc.patchCount() != 2 || bmc.enabled != "Once" || string(bmc.uri) != `"`+bootURI+`"` {
+			t.Fatalf("want two refused PATCHes with nothing applied: %v, %d patches", err, bmc.patchCount())
+		}
+		if !strings.Contains(err.Error(), "Null") || !strings.Contains(err.Error(), "Empty") {
+			t.Fatalf("error names neither form: %v", err)
+		}
+	})
+	t.Run("a refusal that applied part of the clear is reported as a refusal", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.partialOnReject = true
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, func(b BootSettings) bool { return b.URI == bootURI })
+		var status Status
+		if errors.Is(err, ErrBootChanged) || !errors.As(err, &status) || status.Code != http.StatusBadRequest || bmc.patchCount() != 1 || bmc.enabled != "Once" {
+			t.Fatalf("want the 400 reported and no retry sent: %v after %d patches, enabled %s", err, bmc.patchCount(), bmc.enabled)
+		}
+		if !strings.Contains(err.Error(), "may still be armed") {
+			t.Fatalf("error does not say the override may still be armed: %v", err)
+		}
+	})
+	t.Run("a retry is not sent once the override is no longer owned", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		reads := 0
+		err := client.ClearHTTPBoot(context.Background(), system, ClearWithNull, func(BootSettings) bool { reads++; return reads == 1 })
+		var status Status
+		if errors.Is(err, ErrBootChanged) || !errors.As(err, &status) || bmc.patchCount() != 1 || bmc.enabled != "Once" {
+			t.Fatalf("want the retry refused before it is sent: %v, %d patches", err, bmc.patchCount())
+		}
+	})
+	t.Run("a refusal other than 400 is not retried", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.staleBeforePatch = true
+		bmc.enabled, bmc.target, bmc.uri = "Once", "UefiHttp", json.RawMessage(`"`+bootURI+`"`)
+		client, system := bootClient(t, bmc)
+		if err := client.ClearHTTPBoot(context.Background(), system, ClearWithEmptyString, anyBoot); !errors.Is(err, ErrPrecondition) || bmc.patchCount() != 1 {
+			t.Fatalf("want one PATCH refused on its precondition: %v, %d patches", err, bmc.patchCount())
 		}
 	})
 	t.Run("empty string clears", func(t *testing.T) {
@@ -399,6 +563,88 @@ func TestBootPatchFailuresAreNotRetried(t *testing.T) {
 	})
 }
 
+func TestSetHTTPBootOnceUnverified(t *testing.T) {
+	for name, test := range map[string]struct {
+		down, applied int
+		unverified    bool
+		status        int
+	}{
+		"read 500":            {down: http.StatusInternalServerError, unverified: true},
+		"read 503":            {down: http.StatusServiceUnavailable, unverified: true},
+		"read dropped":        {down: -1, unverified: true},
+		"read 404":            {down: http.StatusNotFound, status: http.StatusNotFound},
+		"read 401":            {down: http.StatusUnauthorized},
+		"patch 500":           {down: http.StatusInternalServerError, applied: http.StatusInternalServerError, status: http.StatusInternalServerError},
+		"patch 500, readable": {applied: http.StatusInternalServerError, status: http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.downAfterPatch, bmc.appliedStatus = test.down, test.applied
+			client, system := bootClient(t, bmc)
+			err := client.SetHTTPBootOnce(context.Background(), system, bootURI, anyBoot)
+			if err == nil || errors.Is(err, ErrUnverified) != test.unverified || bmc.patchCount() != 1 {
+				t.Fatalf("%v after %d patches", err, bmc.patchCount())
+			}
+			var status Status
+			if test.status != 0 && (!errors.As(err, &status) || status.Code != test.status) {
+				t.Fatalf("%v, want HTTP %d", err, test.status)
+			}
+		})
+	}
+}
+
+func TestRestoreBootOrderOnABMCThatRefusesIt(t *testing.T) {
+	answer := func(messages ...string) string {
+		return `{"error":{"code":"Base.1.10.GeneralError","message":"See ExtendedInfo.","@Message.ExtendedInfo":[` + strings.Join(messages, ",") + `]}}`
+	}
+	const unknown = `{"MessageId":"Base.1.10.PropertyUnknown","Message":"The property BootOrder is not in the list of valid properties for the resource.","MessageArgs":["BootOrder"],"RelatedProperties":["BootOrder"]}`
+	for name, test := range map[string]struct {
+		status  int
+		body    string
+		refused bool
+	}{
+		"unknown property":       {400, answer(unknown), true},
+		"argument":               {400, answer(`{"MessageId":"Base.1.18.PropertyUnknown","MessageArgs":["BootOrder"]}`), true},
+		"related property":       {400, answer(`{"MessageId":"Base.1.18.PropertyNotWritable","RelatedProperties":["#/Boot/BootOrder"]}`), true},
+		"two such messages":      {400, answer(`{"MessageId":"Base.1.18.PropertyUnknown","MessageArgs":["Boot"]}`, unknown), true},
+		"beside resource in use": {400, answer(unknown, `{"MessageId":"Base.1.10.ResourceInUse"}`), false},
+		"after locked in POST":   {400, answer(`{"MessageId":"Oem.1.0.LockedDuringPOST"}`, unknown), false},
+		"another property":       {400, answer(`{"MessageId":"Base.1.10.PropertyUnknown","MessageArgs":["AliasBootOrder"],"RelatedProperties":["#/Boot/AliasBootOrder"]}`), false},
+		"an echoed body":         {400, answer(`{"MessageId":"Base.1.10.PropertyUnknown","Message":"{\"Boot\":{\"BootOrder\":[]}}","MessageArgs":["{\"Boot\":{\"BootOrder\":[]}}"]}`), false},
+		"another message":        {400, answer(`{"MessageId":"Base.1.10.PropertyValueNotInList","MessageArgs":["BootOrder"]}`), false},
+		"no messages":            {400, answer(), false},
+		"no body":                {400, "", false},
+		"forbidden":              {403, answer(unknown), false},
+		"server error":           {500, answer(unknown), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.refuseStatus, bmc.refuseBody = test.status, test.body
+			client, system := bootClient(t, bmc)
+			owns := func(BootSettings) bool { return true }
+			err := client.RestoreBootOrder(context.Background(), system, []string{"Boot0001", "Boot0000", "Boot0002"}, owns)
+			var status Status
+			if errors.Is(err, ErrBootOrderRefused) != test.refused || !errors.As(err, &status) || status.Code != test.status || bmc.patchCount() != 1 {
+				t.Fatalf("%v after %d PATCHes", err, bmc.patchCount())
+			}
+			if err := client.SetHTTPBootOnce(context.Background(), system, bootURI, owns); err == nil || errors.Is(err, ErrBootOrderRefused) {
+				t.Fatalf("a refused arm = %v", err)
+			}
+		})
+	}
+}
+
+func TestUnrenderable(t *testing.T) {
+	for err, want := range map[error]bool{
+		Status{500}: true, Status{503}: true, errTransport: true, fmt.Errorf("wrapped: %w", Status{502}): true,
+		Status{400}: false, Status{404}: false, Status{401}: false, ErrPrecondition: false, ErrIdentity: false, ErrBootChanged: false, ErrUnguarded: false, nil: false,
+	} {
+		if Unrenderable(err) != want {
+			t.Errorf("Unrenderable(%v) = %v", err, !want)
+		}
+	}
+}
+
 func testCertificatePEM(t *testing.T) (string, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -423,11 +669,11 @@ func TestBootCertificatesReadOnly(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].SHA256 != fingerprint || bmc.patchCount() != 0 {
 		t.Fatalf("%+v %v", got, err)
 	}
-	// A member that is not exactly one PEM certificate is left out and
-	// never matches a fingerprint. It does not hide the others.
+	// A member that is not exactly one PEM certificate carries no SHA256.
+	// It does not hide the others.
 	bmc.certificates["2"], bmc.certificates["3"] = "not a certificate", certificate+certificate
 	got, err = client.BootCertificates(context.Background(), system)
-	if err != nil || len(got) != 1 || got[0].SHA256 != fingerprint {
+	if err != nil || len(got) != 3 || got[0].SHA256 != fingerprint || got[1].SHA256 != "" || got[2].SHA256 != "" {
 		t.Fatalf("beside members that are not one certificate: %+v %v", got, err)
 	}
 	delete(bmc.certificates, "2")
@@ -549,6 +795,284 @@ func TestEnrollBootCertificateRetriesNothingElse(t *testing.T) {
 	}
 	if BootCertificateOwner != "BD3E4FBD-506A-4E41-9DB1-1E20ED75F321" {
 		t.Fatal("the owner GUID Fleet enrolls under must not change")
+	}
+}
+
+func (b *quirkyBMC) certificateDeletes() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.deletes...)
+}
+
+func TestRemoveBootCertificateDeletesOnlyTheFingerprint(t *testing.T) {
+	vendor, vendorFingerprint := testCertificatePEM(t)
+	root, _ := testCertificatePEM(t)
+	bmc := newQuirkyBMC()
+	bmc.certificates["1"], bmc.owners["1"] = vendor, amiVendorOwner
+	bmc.certificates["2"], bmc.owners["2"] = root, BootCertificateOwner
+	bmc.certificates["3"] = "not a certificate"
+	bmc.certificates["4"] = root
+	bmc.pageSize = 1
+	client, system := bootClient(t, bmc)
+	removed, err := client.RemoveBootCertificate(context.Background(), system, root)
+	if err != nil || removed.Deleted != 2 || !slices.Equal(bmc.certificateDeletes(), []string{"4", "2"}) || bmc.patchCount() != 0 || len(bmc.certificatePosts()) != 0 {
+		t.Fatalf("removed %+v, %v, DELETEs %v", removed, err, bmc.certificateDeletes())
+	}
+	got, err := client.BootCertificates(context.Background(), system)
+	if err != nil || len(got) != 2 || got[0].SHA256 != vendorFingerprint || bmc.owners["1"] != amiVendorOwner || bmc.certificates["3"] != "not a certificate" {
+		t.Fatalf("left %+v %v", got, err)
+	}
+	if removed, err := client.RemoveBootCertificate(context.Background(), system, root); err != nil || removed.Deleted != 0 || len(bmc.certificateDeletes()) != 2 {
+		t.Fatalf("a second removal = %+v, %v, DELETEs %v", removed, err, bmc.certificateDeletes())
+	}
+}
+
+func TestFindBootRoot(t *testing.T) {
+	root, sha := testCertificatePEM(t)
+	other, _ := testCertificatePEM(t)
+	digest := func(hash crypto.Hash, certificate string) string {
+		block, _ := pem.Decode([]byte(certificate))
+		sum := hash.New()
+		sum.Write(block.Bytes)
+		return hex.EncodeToString(sum.Sum(nil))
+	}
+	colons := func(value string) string {
+		return strings.ToUpper(strings.TrimSuffix(regexp.MustCompile("..").ReplaceAllString(value, "$0:"), ":"))
+	}
+	shown := func(fingerprint, algorithm string) map[string]any {
+		return map[string]any{"Fingerprint": fingerprint, "FingerprintHashAlgorithm": algorithm, "Subject": map[string]string{"CommonName": "same"}}
+	}
+	withBody := func(body string, member map[string]any) map[string]any {
+		member["CertificateString"] = body
+		return member
+	}
+	withType := func(kind string, member map[string]any) map[string]any {
+		member["CertificateType"] = kind
+		return member
+	}
+	same, different, unknown := BootRootListing{Copies: 1}, BootRootListing{}, BootRootListing{Unidentified: 1}
+	for name, test := range map[string]struct {
+		member map[string]any
+		want   BootRootListing
+	}{
+		"TPM SHA-1 with colons":            {shown(colons(digest(crypto.SHA1, root)), "TPM_ALG_SHA1"), same},
+		"SHA-256":                          {shown(sha, "TPM_ALG_SHA256"), same},
+		"SHA-384":                          {shown(digest(crypto.SHA384, root), "SHA-384"), same},
+		"SHA-512":                          {shown(digest(crypto.SHA512, root), "sha512"), same},
+		"another certificate":              {shown(colons(digest(crypto.SHA1, other)), "TPM_ALG_SHA1"), different},
+		"a body over a fingerprint":        {withBody(other, shown(digest(crypto.SHA1, root), "TPM_ALG_SHA1")), different},
+		"a root body over a fingerprint":   {withBody(root, shown(digest(crypto.SHA1, other), "TPM_ALG_SHA1")), same},
+		"an unreadable body":               {withBody("not a certificate", shown(digest(crypto.SHA1, root), "TPM_ALG_SHA1")), unknown},
+		"a blank body":                     {withBody(" \n", shown(digest(crypto.SHA1, root), "TPM_ALG_SHA1")), same},
+		"a PKCS7 bundle":                   {withType("PKCS7", shown(digest(crypto.SHA1, root), "TPM_ALG_SHA1")), unknown},
+		"a PEM chain":                      {withType("PEMchain", shown(digest(crypto.SHA1, root), "TPM_ALG_SHA1")), unknown},
+		"a bundle without the root":        {withBody(other+other, map[string]any{}), different},
+		"a bundle with the root":           {withBody(other+root, shown(digest(crypto.SHA1, other), "TPM_ALG_SHA1")), unknown},
+		"nothing but a subject":            {map[string]any{"Subject": map[string]string{"CommonName": "same"}}, unknown},
+		"no algorithm":                     {shown(digest(crypto.SHA1, root), ""), unknown},
+		"an unknown algorithm":             {shown(digest(crypto.SHA1, root), "TPM_ALG_SM3_256"), unknown},
+		"a length the algorithm never has": {shown(digest(crypto.SHA1, root), "TPM_ALG_SHA256"), unknown},
+		"not hex":                          {shown("zz", "TPM_ALG_SHA1"), unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.certificates["1"], bmc.bodyless = "shown below", map[string]map[string]any{"1": test.member}
+			client, system := bootClient(t, bmc)
+			certificates, err := client.BootCertificates(context.Background(), system)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := FindBootRoot(certificates, root); err != nil || got != test.want {
+				t.Fatalf("%+v %v, want %+v", got, err, test.want)
+			}
+			removed, err := client.RemoveBootCertificate(context.Background(), system, root)
+			if err != nil || removed.Deleted != test.want.Copies || len(bmc.certificateDeletes()) != test.want.Copies {
+				t.Fatalf("removed %+v, %v, DELETEs %v", removed, err, bmc.certificateDeletes())
+			}
+		})
+	}
+}
+
+func TestRemoveBootCertificateStagedUntilAReset(t *testing.T) {
+	root, _ := testCertificatePEM(t)
+	const message = `{"code":"Base.1.10.ResetRequired","message":"reset","@Message.ExtendedInfo":[{"MessageId":"Base.1.10.ResetRequired"}]}`
+	for name, test := range map[string]struct {
+		status int
+		body   string
+		staged int
+	}{
+		"202 with the message": {202, `{"Accepted":` + message + `}`, 2},
+		"202 alone":            {202, "", 2},
+		"200 with the message": {200, `{"Success":` + message + `}`, 2},
+		"400 with the message": {400, `{"error":` + message + `}`, 2},
+		"204 and still listed": {204, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newQuirkyBMC()
+			bmc.certificates = map[string]string{"1": root, "2": root}
+			bmc.stageDelete, bmc.stageBody = test.status, test.body
+			client, system := bootClient(t, bmc)
+			removal, err := client.RemoveBootCertificate(context.Background(), system, root)
+			if err != nil || removal.Staged != test.staged || !slices.Equal(bmc.certificateDeletes(), []string{"2", "1"}) {
+				t.Fatalf("%+v, %v, DELETEs %v", removal, err, bmc.certificateDeletes())
+			}
+		})
+	}
+}
+
+func TestRemoveBootCertificateChecksEachMemberBeforeItsDelete(t *testing.T) {
+	vendor, _ := testCertificatePEM(t)
+	root, _ := testCertificatePEM(t)
+	t.Run("renumbered beside vendors", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.renumber = true
+		for id := 1; id <= 11; id++ {
+			bmc.certificates[strconv.Itoa(id)] = vendor
+		}
+		bmc.certificates["3"], bmc.certificates["10"] = root, root
+		client, system := bootClient(t, bmc)
+		removal, err := client.RemoveBootCertificate(context.Background(), system, root)
+		left := slices.Collect(maps.Values(bmc.certificates))
+		if err != nil || removal.Deleted != 2 || len(left) != 9 || slices.Contains(left, root) {
+			t.Fatalf("%+v, %v, left %d certificates", removal, err, len(left))
+		}
+	})
+	t.Run("changed after the list", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.certificates = map[string]string{"1": root, "2": vendor}
+		reads := 0
+		bmc.onMember = func(string) {
+			if reads++; reads == 2 {
+				bmc.certificates = map[string]string{"1": vendor, "2": root}
+			}
+		}
+		client, system := bootClient(t, bmc)
+		removal, err := client.RemoveBootCertificate(context.Background(), system, root)
+		if err != nil || removal.Deleted != 1 || !maps.Equal(bmc.certificates, map[string]string{"1": vendor}) {
+			t.Fatalf("%+v, %v, DELETEs %v", removal, err, bmc.certificateDeletes())
+		}
+	})
+	t.Run("changed after its last read", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.certificates, bmc.memberETags = map[string]string{"1": root}, true
+		reads := 0
+		bmc.onMember = func(string) {
+			if reads++; reads == 2 {
+				bmc.certificates = map[string]string{"1": vendor}
+			}
+		}
+		client, system := bootClient(t, bmc)
+		removal, err := client.RemoveBootCertificate(context.Background(), system, root)
+		if err != nil || removal.Deleted != 0 || !maps.Equal(bmc.certificates, map[string]string{"1": vendor}) {
+			t.Fatalf("%+v, %v, left %d", removal, err, len(bmc.certificates))
+		}
+	})
+	t.Run("gone before its delete", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.certificates = map[string]string{"1": root}
+		reads := 0
+		bmc.onMember = func(string) {
+			if reads++; reads == 2 {
+				bmc.certificates = map[string]string{}
+			}
+		}
+		client, system := bootClient(t, bmc)
+		if _, err := client.RemoveBootCertificate(context.Background(), system, root); err != nil || len(bmc.certificateDeletes()) != 1 {
+			t.Fatalf("%v after DELETEs %v", err, bmc.certificateDeletes())
+		}
+	})
+	t.Run("404 and still listed", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.certificates, bmc.rejectDelete = map[string]string{"1": root}, http.StatusNotFound
+		client, system := bootClient(t, bmc)
+		if _, err := client.RemoveBootCertificate(context.Background(), system, root); !errors.Is(err, ErrDeleteRefused) || len(bmc.certificateDeletes()) != 1 {
+			t.Fatalf("%v after DELETEs %v", err, bmc.certificateDeletes())
+		}
+	})
+	t.Run("one copy refused", func(t *testing.T) {
+		bmc := newQuirkyBMC()
+		bmc.certificates = map[string]string{"1": root, "2": vendor, "3": root}
+		bmc.rejectDelete, bmc.rejectID = http.StatusMethodNotAllowed, "3"
+		client, system := bootClient(t, bmc)
+		removal, err := client.RemoveBootCertificate(context.Background(), system, root)
+		if !errors.Is(err, ErrDeleteRefused) || removal.Deleted != 1 || !maps.Equal(bmc.certificates, map[string]string{"2": vendor, "3": root}) || len(bmc.certificateDeletes()) != 2 {
+			t.Fatalf("%+v, %v, DELETEs %v", removal, err, bmc.certificateDeletes())
+		}
+	})
+}
+
+func TestRemoveBootCertificateTellsAnotherCopyGoneFromNoneGone(t *testing.T) {
+	vendor, _ := testCertificatePEM(t)
+	root, _ := testCertificatePEM(t)
+	bmc := newQuirkyBMC()
+	bmc.renumber = true
+	for id := 1; id <= 10; id++ {
+		bmc.certificates[strconv.Itoa(id)] = vendor
+	}
+	bmc.certificates["9"], bmc.certificates["10"] = root, root
+	client, system := bootClient(t, bmc)
+	removal, err := client.RemoveBootCertificate(context.Background(), system, root)
+	if err != nil || removal.Deleted != 2 || !slices.Equal(bmc.certificateDeletes(), []string{"9", "9"}) || len(bmc.certificates) != 8 {
+		t.Fatalf("%+v, %v, DELETEs %v left %d certificates", removal, err, bmc.certificateDeletes(), len(bmc.certificates))
+	}
+}
+
+func TestRemoveBootCertificateFromABMCThatRenumbers(t *testing.T) {
+	vendor, _ := testCertificatePEM(t)
+	root, _ := testCertificatePEM(t)
+	bmc := newQuirkyBMC()
+	bmc.renumber = true
+	bmc.certificates = map[string]string{"1": root, "2": root, "3": vendor}
+	client, system := bootClient(t, bmc)
+	removed, err := client.RemoveBootCertificate(context.Background(), system, root)
+	if err != nil || removed.Deleted != 2 || !maps.Equal(bmc.certificates, map[string]string{"1": vendor}) {
+		t.Fatalf("removed %+v, %v, left %d certificates", removed, err, len(bmc.certificates))
+	}
+}
+
+func TestRemoveBootCertificateRetriesNoAMIRefusal(t *testing.T) {
+	root, _ := testCertificatePEM(t)
+	for _, refusal := range []struct {
+		status    int
+		messageID string
+	}{{http.StatusBadRequest, "Base.1.12.PropertyMissing"}, {http.StatusMethodNotAllowed, "Base.1.12.OperationNotAllowed"}} {
+		body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": refusal.messageID, "message": "The request could not be completed.",
+			"@Message.ExtendedInfo": []any{map[string]any{"MessageId": refusal.messageID, "RelatedProperties": []string{"#/Oem/Ami/OwnerGuid"}, "Severity": "Critical"}}}})
+		bmc := newQuirkyBMC()
+		bmc.certificates["1"], bmc.owners["1"], bmc.rejectDelete, bmc.rejectDeleteBody = root, BootCertificateOwner, refusal.status, body
+		client, system := bootClient(t, bmc)
+		removed, err := client.RemoveBootCertificate(context.Background(), system, root)
+		var status Status
+		if !errors.As(err, &status) || status.Code != refusal.status || errors.Is(err, ErrNotSent) || removed.Deleted != 0 || len(bmc.certificateDeletes()) != 1 || bmc.certificates["1"] != root {
+			t.Fatalf("HTTP %d %s: removed %d, %v after DELETEs %v", refusal.status, refusal.messageID, removed, err, bmc.certificateDeletes())
+		}
+	}
+}
+
+func TestRemoveBootCertificateFailures(t *testing.T) {
+	root, _ := testCertificatePEM(t)
+	bmc := newQuirkyBMC()
+	bmc.certificates["1"], bmc.rejectDelete = root, http.StatusMethodNotAllowed
+	client, system := bootClient(t, bmc)
+	removed, err := client.RemoveBootCertificate(context.Background(), system, root)
+	var status Status
+	if !errors.As(err, &status) || status.Code != http.StatusMethodNotAllowed || errors.Is(err, ErrNotSent) || removed.Deleted != 0 || bmc.certificates["1"] != root {
+		t.Fatalf("a refused DELETE = %+v, %v", removed, err)
+	}
+	bmc = newQuirkyBMC()
+	bmc.certificates["1"], bmc.certificatesOutside = root, true
+	client, system = bootClient(t, bmc)
+	if _, err := client.RemoveBootCertificate(context.Background(), system, root); !errors.Is(err, ErrIdentity) || !errors.Is(err, ErrNotSent) || len(bmc.certificateDeletes()) != 0 {
+		t.Fatalf("a collection outside the System: %v after DELETEs %v", err, bmc.certificateDeletes())
+	}
+	bmc = newQuirkyBMC()
+	bmc.certificates["1"], bmc.pageSize = root, 1
+	for id := 2; id <= maxBootCertificatePages+1; id++ {
+		bmc.certificates[strconv.Itoa(id)] = root
+	}
+	client, system = bootClient(t, bmc)
+	if _, err := client.RemoveBootCertificate(context.Background(), system, root); !errors.Is(err, ErrNotSent) || len(bmc.certificateDeletes()) != 0 {
+		t.Fatalf("a collection past its bound: %v after DELETEs %v", err, bmc.certificateDeletes())
 	}
 }
 
@@ -698,5 +1222,40 @@ func TestBootCertificatesBounds(t *testing.T) {
 				t.Fatal("the read wrote to the BMC")
 			}
 		})
+	}
+}
+
+func TestFindBootRootsCountsEveryFleetRoot(t *testing.T) {
+	root, _ := testCertificatePEM(t)
+	earlier, _ := testCertificatePEM(t)
+	vendor, _ := testCertificatePEM(t)
+	unrelated, _ := testCertificatePEM(t)
+	bmc := newQuirkyBMC()
+	bmc.certificates["1"], bmc.certificates["2"], bmc.certificates["3"], bmc.certificates["4"] = vendor, root, earlier, root+earlier
+	client, system := bootClient(t, bmc)
+	certificates, err := client.BootCertificates(context.Background(), system)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		roots []string
+		want  BootRootListing
+	}{
+		"the current root":       {[]string{root}, BootRootListing{Copies: 1, Unidentified: 1}},
+		"with an earlier root":   {[]string{root, earlier}, BootRootListing{Copies: 2, Unidentified: 1}},
+		"only the vendor's":      {[]string{vendor}, BootRootListing{Copies: 1}},
+		"a root nothing matches": {[]string{unrelated}, BootRootListing{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := FindBootRoots(certificates, test.roots); err != nil || got != test.want {
+				t.Fatalf("%+v %v, want %+v", got, err, test.want)
+			}
+		})
+	}
+	if _, err := FindBootRoots(certificates, nil); err == nil {
+		t.Fatal("no roots found nothing without an error")
+	}
+	if _, err := FindBootRoots(certificates, []string{root, "not a certificate"}); err == nil {
+		t.Fatal("a root that is not a certificate was accepted")
 	}
 }

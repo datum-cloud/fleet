@@ -1,0 +1,17 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: ProtectedResource
+metadata:
+  name: fleet.datumapis.com-devicediskwipe
+spec:
+  serviceRef:
+    name: fleet.datumapis.com
+  kind: DeviceDiskWipe
+  plural: devicediskwipes
+  singular: devicediskwipe
+  permissions: [list, get, watch, create, update, patch, delete, updateStatus]
+  subresources:
+    - name: status
+      permissions: [update, patch]
+  parentResources:
+    - apiGroup: resourcemanager.miloapis.com
+      kind: Project

@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -26,7 +27,7 @@ const InstallWindowClosedStep = "install-close"
 
 // ReasonServiceInstallInputs means a staff installation's inputs are not
 // the one shape a staff installation may take: no sealed payload, network
-// boot with no boot network, a UEFI image, one pinned https os download and
+// boot with no boot network, a UEFI image, one pinned https or gs os download and
 // one target disk named by serial.
 const ReasonServiceInstallInputs = "ServiceInstallInputs"
 
@@ -72,7 +73,7 @@ func installationReasons() []Reason {
 // target disk.
 func ServiceInstallSerial(spec ops.DeviceInstallationSpec) (string, error) {
 	if len(spec.TargetDisks) != 1 {
-		return "", errors.New("an HTTPS installation names exactly one target disk")
+		return "", fmt.Errorf("an HTTPS installation names exactly one target disk, as %s<drive serial>", httpsboot.TargetDiskPrefix)
 	}
 	return httpsboot.ParseTargetDisk(spec.TargetDisks[0])
 }
@@ -83,7 +84,15 @@ func ServiceInstallImage(spec ops.DeviceInstallationSpec) (imageURL, digest stri
 	if len(spec.Image.Downloads) != 1 || spec.Image.Downloads[0].Name != httpsboot.OSDownloadName {
 		return "", "", errors.New("an HTTPS installation lists exactly one download, named " + httpsboot.OSDownloadName)
 	}
-	return httpsboot.ParseOSImage(spec.Image.Downloads[0].Reference)
+	reference := spec.Image.Downloads[0].Reference
+	if at := strings.LastIndex(reference, "@sha256:"); at < 0 || !verifiedDigest.MatchString(reference[at+1:]) {
+		message := fmt.Sprintf("the %s download reference must end in @sha256:<the image digest>", httpsboot.OSDownloadName)
+		if verifiedDigest.MatchString(spec.Image.Digest) {
+			message += fmt.Sprintf(", such as @%s from spec.image.digest", spec.Image.Digest)
+		}
+		return "", "", errors.New(message)
+	}
+	return httpsboot.ParseOSImage(reference)
 }
 
 // checkServiceInstallation admits a staff installation only in its one
@@ -103,7 +112,7 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 		return refusal
 	}
 	if spec.HTTPSInstall != nil {
-		return refuse(ReasonServiceInstallInputs, "a staff installation cannot use allocation HTTPS install authority")
+		return refuse(ReasonServiceInstallInputs, "a staff installation takes its boot MAC from the Device interface spec.bootInterface names: omit spec.httpsInstall, which only an allocation's installation sets")
 	}
 	return checkHTTPSInstallShape(admission)
 }
@@ -111,6 +120,25 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 // SnapshotInstallationUID binds the physical worker's assignment to the
 // provider Installation incarnation whose deterministic name custody checked.
 const SnapshotInstallationUID = "installationUID"
+
+const (
+	SnapshotInstallOverwritten = "installEvidenceOverwritten"
+	InstallOverwrittenAccepted = "accepted"
+)
+
+func validateOverwrittenMembers(members []ops.OverwrittenMemberEvidence) error {
+	if len(members) == 0 {
+		return nil
+	}
+	status := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
+	for _, member := range members {
+		status.Overwritten = append(status.Overwritten, httpsboot.OverwrittenMember{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+	}
+	if err := status.Validate(); err != nil {
+		return fmt.Errorf("an installation's overwritten members: %s", strings.TrimPrefix(err.Error(), "httpsboot: "))
+	}
+	return nil
+}
 
 // CheckHTTPSInstallDispatch repeats the allocation checks against current discovery
 // before the courier releases an admitted physical installation to a site.
@@ -164,13 +192,12 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 	if matches != 1 {
 		return refuse(ReasonDeviceIdentityMismatch, "the Device does not name exactly one pinned boot interface")
 	}
-	proof := allocation.Spec.CleanHandoff
-	if (proof == nil && !admission.UnverifiedHandoff) || (proof != nil && (proof.Wipe == "" || proof.Fence < 1)) {
-		return refuse(ReasonTargetDisks, "the allocation does not identify a clean handoff")
-	}
 	current, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
 	if err != nil || !slices.Equal(current, allocation.Spec.Drives) {
 		return refuse(ReasonTargetDisks, "complete storage inventory does not match the allocation's cleaned drive manifest")
+	}
+	if refusal := checkCleanHandoff(ctx, admission, allocation); refusal != nil {
+		return refusal
 	}
 	return checkHTTPSInstallShape(admission)
 }

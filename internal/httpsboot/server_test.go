@@ -111,13 +111,13 @@ func TestBootRoutes(t *testing.T) {
 	if get.Code != 200 || get.Body.String() != string(loader) {
 		t.Fatalf("GET: %d", get.Code)
 	}
-	if marker := do(handler, http.MethodGet, MarkerPrefix+"50-7c-6f-8d-d3-20", from); marker.Code != 200 || marker.Body.String() != "ok\n" {
+	if marker := do(handler, http.MethodGet, MarkerPrefix+"02-00-00-00-00-0a", from); marker.Code != 200 || marker.Body.String() != "ok\n" {
 		t.Fatalf("marker: %d", marker.Code)
 	}
 	for _, request := range [][2]string{
 		{http.MethodGet, "/boot/v1/autoexec.ipxe"}, {http.MethodGet, "/autoexec.ipxe"}, {http.MethodGet, LoaderPath + "?token=secret"},
-		{http.MethodPost, LoaderPath}, {http.MethodGet, MarkerPrefix + "50-7C-6F-8D-D3-20"}, {http.MethodGet, MarkerPrefix + "plain-http"},
-		{http.MethodGet, MarkerPrefix + "50-7c-6f-8d-d3-20/x"}, {http.MethodGet, "/boot/v1/%69pxe.efi"}, {http.MethodGet, EvidencePath},
+		{http.MethodPost, LoaderPath}, {http.MethodGet, MarkerPrefix + "02-00-00-00-00-0A"}, {http.MethodGet, MarkerPrefix + "plain-http"},
+		{http.MethodGet, MarkerPrefix + "02-00-00-00-00-0a/x"}, {http.MethodGet, "/boot/v1/%69pxe.efi"}, {http.MethodGet, EvidencePath},
 	} {
 		if response := do(handler, request[0], request[1], from); response.Code != 404 {
 			t.Errorf("%s %s: %d", request[0], request[1], response.Code)
@@ -143,7 +143,7 @@ func TestBootRoutes(t *testing.T) {
 	if d := snapshot.Deliveries[1]; d.Bytes != int64(len(loader)) || !d.Complete || d.Source != host.String() {
 		t.Fatalf("loader record %+v", d)
 	}
-	if d := snapshot.Deliveries[2]; d.MAC != "50:7c:6f:8d:d3:20" {
+	if d := snapshot.Deliveries[2]; d.MAC != "02:00:00:00:00:0a" {
 		t.Fatalf("marker record %+v", d)
 	}
 }
@@ -343,7 +343,7 @@ func TestVerifyChain(t *testing.T) {
 func TestCorrelate(t *testing.T) {
 	start := time.Now().UTC()
 	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
-	macs := []string{"50:7c:6f:8d:d3:20"}
+	macs := []string{"02:00:00:00:00:0a"}
 	baseline := Snapshot{Instance: "a", First: 1, Next: 3}
 	records := []Delivery{
 		{Seq: 1, At: at(-60), Route: RouteLoader, Source: host.String(), Bytes: 22, Complete: true},

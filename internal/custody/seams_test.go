@@ -173,6 +173,49 @@ func TestEvidenceIsTypedAndBounded(t *testing.T) {
 	}
 }
 
+// TestAWipeSucceedsOnlyWithProofForEachPlannedDrive accepts a wipe's success
+// only when its evidence names each planned drive, the pinned policy's
+// digest and its steps. A list of the right length that names one drive
+// twice is not proof for the other.
+func TestAWipeSucceedsOnlyWithProofForEachPlannedDrive(t *testing.T) {
+	kind := DeviceWipeKind()
+	if !kind.EvidenceRequired || kind.ProvesSuccess == nil {
+		t.Fatal("a wipe succeeds with no proof of what it wiped")
+	}
+	drive := func(name string) ops.PlannedDrive {
+		return ops.PlannedDrive{ManifestDrive: ops.ManifestDrive{Name: name, SerialNumber: "serial-" + name}}
+	}
+	wipe := &ops.DeviceWipe{Spec: ops.DeviceWipeSpec{Policy: ops.CleaningPolicyReference{Name: "policy", Generation: 1, Digest: "sha256:pinned"},
+		Drives: []ops.PlannedDrive{drive("disk-0"), drive("disk-1")}}}
+	// Each row changes one thing in evidence that proves the whole plan.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ops.WipeEvidence)
+		ok     bool
+	}{
+		{"each planned drive", func(*ops.WipeEvidence) {}, true},
+		{"one of two drives", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0"} }, false},
+		{"one drive twice", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0", "disk-0"} }, false},
+		{"a drive not planned", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0", "disk-9"} }, false},
+		{"no drive", func(e *ops.WipeEvidence) { e.WipedDisks = nil }, false},
+		{"another policy", func(e *ops.WipeEvidence) { e.PolicyDigest = "sha256:other" }, false},
+		{"no policy", func(e *ops.WipeEvidence) { e.PolicyDigest = "" }, false},
+		{"no steps", func(e *ops.WipeEvidence) { e.Steps = nil }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "wipe", CompletedAt: metav1.Now()}}, WipedDisks: []string{"disk-1", "disk-0"}, PolicyDigest: "sha256:pinned"}
+			tc.mutate(&evidence)
+			canonical, err := kind.Evidence(wipe, []byte(encode(t, evidence)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := kind.ProvesSuccess(wipe, canonical); (err == nil) != tc.ok {
+				t.Fatalf("proof = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
 func TestCapacityProjection(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	plan := &ops.DeviceCommissioningPlan{ObjectMeta: metav1.ObjectMeta{Name: "plan", UID: "plan-uid", Generation: 1}}

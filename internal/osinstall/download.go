@@ -270,7 +270,11 @@ func (f *imageFetch) get(ctx context.Context, header http.Header) (*http.Respons
 	for name, values := range header {
 		request.Header[name] = values
 	}
-	response, err := f.in.Image.Do(request)
+	client := f.in.Image
+	if f.in.windowImage != nil {
+		client = f.in.windowImage
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		cancel()
 		return nil, requestRefusal(err, &steps)

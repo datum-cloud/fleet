@@ -55,7 +55,7 @@ func TestPhysicalBindRecoversExactSelection(t *testing.T) {
 	custody.UID = "custody-uid"
 	custody.Labels = map[string]string{ops.LabelDeviceUID: string(device.UID)}
 	location := ref("west")
-	capacity := &metal.MachineCapacity{ObjectMeta: meta("assets", "capacity"), Spec: metal.MachineCapacitySpec{ReservedFor: &reserved, AllocationPolicy: "Enabled", LocationRef: &location, DeviceRef: ref(device.Name)}}
+	capacity := &metal.MachineCapacity{ObjectMeta: meta("assets", "capacity"), Spec: metal.MachineCapacitySpec{ReservedFor: &reserved, AllocationPolicy: "Enabled", LocationRef: &location, DeviceClaimRef: ref(device.Name), DeviceRef: &metal.LocalReference{Name: device.Name}}}
 	profile := &metal.MachineProfile{ObjectMeta: meta("", "profile")}
 	offered := &providerapi.MachineOffering{ObjectMeta: meta("", "class"), Spec: providerapi.MachineOfferingSpec{ProfilePolicy: metal.ProfilePolicy{AllowedProfiles: []metal.LocalReference{ref(profile.Name)}}, Capacity: providerapi.CapacityPolicy{ReservedOnly: true, MachineCapacities: providerapi.MachineSelector{Namespace: "assets"}}}}
 	providerAPI := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, custody, capacity, profile, offered).Build()

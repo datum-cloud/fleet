@@ -8,7 +8,7 @@ the capacity projector, as the [commissioning
 proposal](https://github.com/datum-cloud/fleet/pull/185) describes. Sections
 below that describe stage 1 say where stage 2 changed them. Registration is
 not hardware enrollment, preparation, allocation or verification. It supersedes the blocker-only UI
-guardrail in PR140 (`12439e1fdf0d229352b4e32c27d9985993ca117d`). The synthetic
+guardrail in PR140. The synthetic
 name-derived Device reference, invented cleaning default, allocation checkbox,
 and unrestricted frontend create helper remain removed. Existing capacity
 listing and legacy values remain visible; no existing object is migrated.
@@ -55,31 +55,37 @@ proxy. The admitted create is:
 
 ```yaml
 metadata:
-  name: device-<Device UID>
+  name: <DeviceClaim name>
   namespace: default
   annotations:
     fleet.datumapis.com/registration-device-uid: <Device UID>
     fleet.datumapis.com/registration-device-version: <Device resourceVersion>
     fleet.datumapis.com/registration-operation: <client operation ID>
 spec:
+  deviceClaimRef: {name: <DeviceClaim name>}
   deviceRef: {name: selected-device}
   allocationPolicy: Disabled
   reclaimPolicy: Retain
   cleaningPolicyRef: {name: ""}
 ```
 
-`spec.deviceRef` remains a name-only reference. The capacity name is no longer
-authored: it is `device-` followed by the Device UID (43 characters). This
-changes the earlier contract, where staff typed an independent name. All other
+`spec.deviceClaimRef` names the slot, the selected Device's own
+`spec.claimRef`; it is required and immutable. `spec.deviceRef` is a
+name-only reference, optional and set once: capacity with no Device is
+planned, must stay `Disabled`, and is never a candidate, supply, `Prepared`,
+`Healthy` or `Available`. The capacity name is not authored: it is the
+DeviceClaim's name, so a slot has at most one capacity, and because a Device
+belongs to one claim it backs at most one capacity. All other
 fields and the three annotations are unchanged. The annotations are request
 preconditions and traceability, not authentication or ownership proofs. The
 operation ID is no longer used for deduplication.
 
 An empty cleaning-policy name explicitly means **unconfigured**, not a policy
 named `default`, synthetic cleaning, or authorization to prepare. The CRD
-permits it only while Disabled. Updates and deletes of [inventory-backed
-capacity](#scope-inventory-backed-capacity-only) follow the [stage 2
-rules](#stage-2); stage 1 denied all of them. An update that would move
+permits it only while Disabled. Updates and deletes of
+[every capacity](#scope-every-capacity) follow the [stage 2
+rules](#stage-2) and the [planned capacity rules](#planned-capacity); stage 1
+denied all of them. An update that would move
 capacity out of `Disabled` while its Device is `Decommissioning` or `Retired`
 is denied for that reason; the webhook first checks that the caller can read
 the Device. Real policy resolution and policy-use authorization
@@ -87,14 +93,15 @@ are future prerequisites for a separately designed transition; there is no
 stage-1 preparation endpoint.
 
 `cmd/fleet-registration` serves the validating webhook. For each create of
-inventory-backed capacity it:
+installed capacity, one that names its Device, it:
 
 1. requires Milo's authenticated `iam.miloapis.com/parent-*` extras naming a
    single Project in the configured provider scope, and an actor username. As
    in Kubernetes RBAC, the username identifies the actor. Its UID is optional,
    because some credentials, such as client certificates, carry none;
-2. requires the `default` namespace, the exact shape above, and a name equal
-   to `device-<annotated Device UID>`;
+2. requires the `default` namespace, the exact shape above, a name equal to
+   `spec.deviceClaimRef.name`, a Device, and that the Device's `claimRef` is
+   that claim;
 3. resolves the current Project lifetime through the root Milo client;
 4. runs SubjectAccessReviews with the caller's username, UID when present,
    groups and extras for `machinecapacities.create` and named `devices.get` in
@@ -144,30 +151,10 @@ learns, and it bounds it to the configured provider projects. Treat every
 certificate from that CA as read access to Device names and lifecycle across
 the provider scope.
 
-## Scope: inventory-backed capacity only
+## Scope: every capacity
 
-The webhook governs only **inventory-backed** capacity, meaning capacity that
-registration creates from a Device. Other capacity, such as synthetic
-capacity that a GitOps controller applies, capacity whose status a synthetic
-provider writes, and hand-made capacity, is not routed to it at all.
-
-The marker is registration's own metadata:
-
-- any annotation whose key starts with `fleet.datumapis.com/registration-`
-  (the three annotations above), on the new or the old object; or
-- on create only, a name starting with `device-`, the derived name.
-
-The marker is reliable because the webhook admits no create of
-inventory-backed capacity without all three annotations and the derived
-name, and no later update may add, change or remove a registration
-annotation, so the annotations cannot be removed or changed after creation. A label was not used: registration
-sets none, adding one would change the portal's wire contract, and a match
-condition can read annotations directly. The name is part of the marker only
-on create, so that the derived name space is reserved for registration and
-no unannotated create can occupy a Device's derived name. Capacity is not
-renamed, so the annotations alone identify it afterwards.
-
-The packaged webhook routes requests with one rule and one match condition:
+The webhook governs **every** MachineCapacity write, whatever the capacity's
+name. The packaged webhook has one rule and no match condition or selector:
 
 ```yaml
 rules:
@@ -176,52 +163,28 @@ rules:
     operations: [CREATE, UPDATE, DELETE]
     resources: [machinecapacities, machinecapacities/status]
     scope: Namespaced
-matchConditions:
-  - name: inventory-backed-capacity
-    expression: >-
-      (request.operation == 'CREATE' && object != null
-      && has(object.metadata.name) && object.metadata.name.startsWith('device-'))
-      || (object != null && has(object.metadata.annotations)
-      && object.metadata.annotations.exists(key, key.startsWith('fleet.datumapis.com/registration-')))
-      || (oldObject != null && has(oldObject.metadata.annotations)
-      && oldObject.metadata.annotations.exists(key, key.startsWith('fleet.datumapis.com/registration-')))
 ```
 
-`object` is null for a delete and `oldObject` is null for a create. Checking
-both objects routes, and so denies, an update that adds a registration
-annotation to unmarked capacity, which would make it look inventory-backed,
-and an update or delete that removes or changes the annotation on marked
-capacity, which would let it escape the gate. `failurePolicy: Fail` applies
-to a match condition that fails to evaluate.
+A create or update of capacity whose name is not its DeviceClaim's name is
+refused, before any project is resolved or anything is read. A delete is
+judged by the [delete rules](#removing-orphaned-capacity) whatever the name.
+Capacity created before capacity was named for its slot cannot be updated,
+disabled or re-registered, and the capacity projector cannot write its
+status; remove it before the upgrade, as
+[Upgrading from Device-named capacity](#upgrading-from-device-named-capacity)
+describes. Status writes are admitted only from the capacity projector.
 
-The handler applies the same test as defence in depth: a request for capacity
-without the marker that reaches it anyway is allowed without reading Devices
-or the provider project. A marked request is handled as before: creates are
-gated in full, and updates, deletes and any routed subresource are denied.
+An earlier revision routed only *inventory-backed* capacity: a create under
+the derived name, or a request whose object carried a
+`fleet.datumapis.com/registration-` annotation. Capacity without that marker
+was governed by RBAC alone. That left a hole: capacity created under any other
+name escaped every registration rule. The marker is gone; the registration
+annotations remain as request preconditions and traceability.
 
-**Stage 2 routes status writes** to registered capacity and admits them only
-from the capacity projector; see [Stage 2](#stage-2). In stage 1,
-`machinecapacities/status` was not in the rule. Stage 1 has no status writer for inventory-backed capacity, but a
-provider may need one later, and the webhook would then have to be changed
-first. Status writes are governed by RBAC alone; in the packaged IAM roles
-only the capacity projector role holds `machinecapacities.updateStatus`. This is
-acceptable because a status write cannot widen what capacity offers:
-
-- the CRD's status subresource ignores changes to `metadata` and `spec`, so a
-  status write cannot strip the marker or move capacity out of `Disabled`;
-- allocation requires `spec.allocationPolicy: Enabled`, which status cannot
-  set.
-
-The envtest suite confirms the first point on Kubernetes 1.37.0. A future
-stage that lets status influence availability must revisit this.
-
-**Unmarked capacity is not gated.** Capacity without the marker, including
-legacy capacity created before registration admission, can again be created,
-updated and deleted by any caller RBAC allows, with no Device check and no
-Disabled requirement. It is not inventory-backed and makes no claim about a
-Device. Registration still reads it: a create of inventory-backed capacity is
-denied while any capacity in the provider scope references the Device, or has
-unresolved physical identity.
+There is no bypass for synthetic or hand-made capacity. Roots that create
+capacity without registration do not install the webhook:
+`config/milo-synthetic`, `config/standalone` and the multi-plane cells. Only
+`config/milo` installs it.
 
 The webhook writes nothing. Dry-run requests are evaluated like real ones
 (`sideEffects: None`). Controller credentials supply reads and SAR evaluation,
@@ -231,6 +194,131 @@ provider project do not name them.
 The webhook accepts only mutually authenticated TLS from a dedicated API-server
 client CA. Do not use a broad tenant/client CA: an AdmissionReview received from
 an untrusted client is not evidence of an authenticated actor.
+
+## Planned capacity
+
+Capacity can be created for a slot before its server arrives; see the
+[planned capacity enhancement](../enhancements/planned-capacity/README.md).
+Such capacity is *planned*: it names its DeviceClaim and no Device. A Device is
+attached to it later by a staff update. No controller attaches a Device.
+
+### Creating planned capacity
+
+The admitted create has the installed shape without the Device and without
+the two Device pins:
+
+```yaml
+metadata:
+  name: <DeviceClaim name>
+  namespace: default
+  annotations:
+    fleet.datumapis.com/registration-operation: <client operation ID>
+spec:
+  deviceClaimRef: {name: <DeviceClaim name>}
+  expectedMachineProfileRef: {name: <MachineProfile name>}
+  allocationPolicy: Disabled
+  reclaimPolicy: Retain
+  cleaningPolicyRef: {name: ""}
+```
+
+The Device UID and resourceVersion annotations pin a Device incarnation, so a
+planned create must not carry them; the operation ID is the only annotation.
+The pool label, `spec.locationRef`, `spec.reservedFor` and
+`spec.expectedDelivery` may be set at create, as on installed capacity where
+they exist. An HTTPS install target names a Device's disk and is refused. The
+webhook requires the provider scope and project checks of an installed
+create, then SubjectAccessReviews for `machinecapacities.create`, named
+`deviceclaims.get` and named `machineprofiles.get`, and then that the
+DeviceClaim exists and is not being deleted and the expected MachineProfile
+exists. A read that fails refuses the create.
+
+### Attaching a Device
+
+Attaching is an update that sets `spec.deviceRef` on planned capacity and adds
+the Device UID and resourceVersion annotations, exactly as an installed create
+carries them. Nothing else may change in the same write: not the pool label,
+Location, reservation, release policy, allocation policy, expectations or
+operation ID. The webhook runs the checks of an installed create, with
+`machinecapacities.update` in place of `create`: named `devices.get`; the
+Device's UID and resourceVersion equal the annotations, it is not being
+deleted, it is `Active`, its identity is complete and non-placeholder, and its
+`claimRef` is the capacity's claim; and the scan of the provider scope for
+duplicates and Devices already backing capacity. It also requires:
+
+- named `deviceclaims.get`, and the DeviceClaim exists and is not being
+  deleted;
+- the Device matches the identity the claim expects: the same model and, when
+  the claim names one, the same manufacturer, compared trimmed and without
+  regard to case. Staff accept a substitute by correcting the claim;
+- the Device is the only candidate at the claim: no other Device recorded at
+  the claim is identified, not `Retired` and not being deleted.
+
+These are the rules the capacity projector uses for the `Delivered`
+condition, so a capacity that reports `Arrived` can be attached. Two attaches
+of one capacity race on its resourceVersion: one persists, the other gets a
+conflict, and a retry is refused because the Device is already attached.
+
+### What may change, and when
+
+| Field | Planned | At attach | Attached |
+| --- | --- | --- | --- |
+| `deviceClaimRef`, `reclaimPolicy`, labels other than the pool, owners, finalizers | never | never | never |
+| `deviceRef` | unset | set | never (CRD rule and webhook) |
+| Device UID and resourceVersion annotations | absent | added | never |
+| Operation annotation | never | never | never |
+| `allocationPolicy` | `Disabled` only | unchanged | [stage 2 rules](#enabling-registered-capacity) |
+| `cleaningPolicyRef`, pool label | freely | unchanged | stage 2 rules |
+| `locationRef`, `reservedFor`, `reservationReleasePolicy` | freely | unchanged | freely |
+| `httpsInstall` | must be unset | unchanged | freely |
+| `adoption` | must be unset | unchanged | [adoption rules](#adoption); never while an allocation holds the capacity |
+| `expectedMachineProfileRef` | changes to an existing profile; never cleared | unchanged | never |
+| `expectedDelivery` | freely | unchanged | never |
+
+Reserving planned capacity is the same write as reserving installed capacity;
+the CRD checks the tenant kind. Planned capacity is deleted under the delete
+rules: it is always `Disabled` and has no Device to read, so it is removed
+whenever no allocation names it, reserved or not.
+
+### Adoption
+
+`spec.adoption` marks a reserved server that already runs its project's
+workload; see [Adopted capacity](device-custody.md#adopted-capacity). It is
+never set at registration or by the attach update. On attached capacity:
+
+- While it is set, the capacity is `Disabled` and its reservation release
+  policy is `Retain`. The CRD and the webhook both check this, so adopted
+  capacity cannot be put on sale.
+- Setting or changing it, or moving the reservation of capacity that has
+  it, needs `reservedFor` to name a Project, declared CPU architecture,
+  cores and memory, a cleaning policy that resolves, the caller's update
+  permission on the capacity and read permission on its Device, the
+  registered Device incarnation `Active` with complete identity, and no
+  allocation that ever adopted that Device incarnation.
+- Setting, changing or clearing it is refused while an allocation that is
+  not `Released` names the capacity. Clearing or moving the reservation is
+  still admitted then: the bound Machine keeps its server.
+
+### DeviceClaim deletion
+
+A second webhook in the same configuration matches every DeviceClaim `DELETE`
+and refuses it while a MachineCapacity in the claim's namespace names the
+claim. It refuses a delete from a project outside the provider scope, and a
+delete when the capacities cannot be listed. It needs no SubjectAccessReview:
+the capacity it names has the claim's own name. Delete the capacity first.
+
+It has the one exemption [Device deletion protection](#device-deletion-protection)
+grants for teardown: a delete in a namespace that is being deleted is
+admitted without reading the capacities, so namespace deletion finishes.
+The guard reads the namespace with the service's credentials; a namespace it
+cannot read refuses the delete. Like the Device policy, it gives garbage
+collection no exemption of its own, and it has no cleanup-identity exemption,
+so Milo's project cleanup, which deletes the contents of `default` without
+marking the namespace, is refused for a claim that capacity still names.
+
+The guard and a planned create are separate reads, so a claim deleted at the
+moment its capacity is created can leave capacity naming a missing claim. Such
+capacity cannot be attached, because attaching reads the claim, and it can be
+deleted.
 
 ## Physical identity and duplicates
 
@@ -249,10 +337,11 @@ ownership.
 
 ### One capacity per Device
 
-Two creates for the same Device carry the same derived name, so the API server
+Two creates for the same slot carry the same derived name, so the API server
 rejects the second with `AlreadyExists` even when both pass admission
-concurrently. The webhook also refuses a Device that a legacy capacity already
-references under another name. A replacement Device created under a deleted
+concurrently. A Device is admitted only on the capacity of its own claim. The
+webhook also refuses a Device that any other capacity already references, by
+name or by its UID annotation. A replacement Device created under a deleted
 Device's name is refused too, because the old capacity still references that
 name.
 
@@ -553,18 +642,38 @@ webhook was installed.
 - `config/milo` includes the mandatory fail-closed registration webhook
   (`config/components/registration-admission`). Its one entry matches
   capacity create, update and delete, and capacity status writes, in every
-  namespace, narrowed by the [inventory-backed match
-  condition](#scope-inventory-backed-capacity-only) and with no selectors. An
-  unreachable service blocks writes to inventory-backed capacity, including
-  the projector's status writes, and nothing else: unmarked capacity, Device,
-  namespace and Project writes do not pass through the registration webhook.
+  namespace, with no match condition or selectors; see
+  [Scope: every capacity](#scope-every-capacity). Its second entry matches
+  DeviceClaim deletes; see [DeviceClaim deletion](#deviceclaim-deletion). An
+  unreachable service blocks every capacity write, including the projector's
+  status writes, and every DeviceClaim delete, and nothing else: Device,
+  other DeviceClaim, namespace and Project writes do not pass through the
+  registration webhook.
+- Capacity status writes stay fail closed on purpose: the check is what makes
+  the projector the only writer of capacity status, and a check that failed
+  open would let any identity that may write status mark capacity available
+  during an outage. During an outage the projector's writes are refused and
+  its passes report errors, so capacity status stops updating and the
+  projector logs the refusals. Nothing is lost: each pass re-derives status
+  from live state and writes what differs, so status catches up on its own
+  within a pass or two of the service returning. Allocation does not read
+  capacity status; it re-evaluates each candidate from live Device and
+  custody state, so stale status does not cause a wrong allocation.
+- Fleet's own service identities cannot create, change or delete capacity,
+  though the manager's Milo identity inherits the provider role. The
+  registration service refuses them by username: the projector usernames in
+  `--capacity-projectors` and the manager username in `--machine-power-writer`.
+  Without `--machine-power-writer` the manager is not recognised here, so set
+  it wherever capacity registration is enforced. Staff identities are
+  unaffected.
 - `config/milo` also includes the fail-closed
   [Machine power webhook](device-custody.md#machine-power) on the same
   service. It matches only Machine status writes that change `status.power`,
   so an unreachable service also blocks power changes, and no other Machine
   write.
 - The same server serves the creator webhook for Device operations. Its
-  `--client-identities` pin applies to all three webhooks, so until an environment sets the
+  `--client-identities` pin applies to the whole listener, so to every
+  webhook the server hosts, and until an environment sets the
   real API-server identities, the base manifest's placeholder refuses every
   caller: no capacity registration and no operation create succeeds. `args`
   is a list, so an overlay replaces it as a whole.
@@ -586,22 +695,23 @@ webhook was installed.
   actor identity is preserved, and that nested Organization/User contexts do
   not present as a Project. Only a singleton
   `Project`/`resourcemanager.miloapis.com` context is accepted.
-- Writes to inventory-backed capacity fail closed. Legacy and other unmarked
-  capacity is not governed by the webhook; its writes are subject to RBAC
-  alone.
+- Every capacity write fails closed. A root that must write capacity
+  without registration does not include the component.
 
 Environment-owned inputs, none of which this repository supplies:
 
 1. Keep the existing `fleet-manager-config` authority and discovery paths.
    Supply `fleet-registration-milo-kubeconfig` (Project reads) and
    `fleet-registration-project-kubeconfig` (Device and capacity get/list
-   across the complete provider scope, CleaningPolicy get, and SubjectAccessReview create). It
+   across the complete provider scope, DeviceClaim, MachineProfile,
+   CleaningPolicy and Namespace get, and SubjectAccessReview create). It
    needs no public writes, allocation permissions or provider credentials.
 2. Supply `fleet-registration-tls` with `tls.crt`, `tls.key` and a dedicated
    `client-ca.crt`. Configure Milo's admission webhook client with an
    API-server client certificate signed by that CA, patch the webhook URL for
    reachability, and set `clientConfig.caBundle` to the serving CA. Do the
-   same for the Machine power webhook, or every power change fails closed.
+   same for the Machine power webhook, or every power change fails closed, and
+   for the Machine protection webhook, or no deleted Machine finishes deleting.
 3. Keep `--provider-projects` equal to the complete provider scope. Set
    `--client-identities` to the subjects of the API-server webhook client
    certificates, and `--capacity-projectors` to the capacity projector's
@@ -609,7 +719,9 @@ Environment-owned inputs, none of which this repository supplies:
    its requests carry the project context the webhook requires.
    Before a power projector runs against the root, set `--machine-power-writer`
    to the username Milo reports for the manager in a routed project request.
-   A mismatch refuses every power change.
+   A mismatch refuses every power change and every removal of the
+   [Machine protection finalizer](device-custody.md#machine-deletion-and-protection),
+   so set it before the manager releases Machines against the root.
 4. Decide whether the Milo root you apply includes
    `config/components/device-deletion-protection`. With it, the only Device
    deletes admitted are of Retired Devices, of Devices in a deleting namespace,
@@ -668,6 +780,76 @@ kubectl -n fleet-system delete configmap fleet-registration-control --ignore-not
 Environments that never deployed the registration service have none of these
 objects and nothing to clean.
 
+### Upgrading from Device-named capacity
+
+Before this release, capacity was named for its Device and named no
+DeviceClaim. There is no migration. After the upgrade such capacity cannot be
+updated, so it cannot be disabled; it cannot be registered again, because the
+scan finds the Device already backing it; and the capacity projector cannot
+write its status, because the new schema requires a DeviceClaim and its
+immutability rule cannot be evaluated on an object that lacks one. Deleting
+such an object is still possible, because schema validation does not run on
+delete.
+
+Remove that capacity **before** the upgrade, under the rules still running,
+and register it again after. For each capacity, in order:
+
+1. Disable the capacity. Disabling is always admitted, and it stops a new
+   Machine from taking the server during the steps that follow.
+2. If a Machine is bound to the server, its owner deletes the Machine and
+   Fleet releases it: the server is cleaned under its cleaning policy and the
+   allocation reaches `Released`. The delete rules refuse capacity that an
+   allocation still holds, so a customer cannot keep a server across the
+   upgrade.
+3. Move its Device to `Decommissioning`, then `Retired`. The delete rules
+   refuse capacity whose Device is still in service; where Device deletion
+   protection is not installed, deleting the Device also satisfies them.
+4. Delete the capacity.
+5. Delete the `Retired` Device. `Retired` is terminal, and a Device that
+   exists keeps its identity in the duplicate check, so the server could not
+   be recorded again while it remains.
+
+After the upgrade, record each server's Device again at its DeviceClaim,
+register capacity for the slot, which takes the claim's name, and configure
+and enable it as for any new capacity.
+
+Before taking the release, list the capacity that has no slot. Run this
+read-only command against the provider project, with the old release still
+running, and expect every capacity it lists to be removed by the steps above;
+after the upgrade, an empty list means nothing was left behind:
+
+```sh
+kubectl get machinecapacities.metal.datumapis.com -A -o json | jq -r \
+  '.items[] | select((.spec.deviceClaimRef.name // "") == "") | .metadata.namespace + "/" + .metadata.name'
+```
+
+The new release also reports it. When the set of capacity that names no
+DeviceClaim changes, the projector logs one error line, `MachineCapacity
+predates the slot model and is never sold; delete it and register the server
+again`, with the namespace and the capacity names. The manager also keeps the
+gauge `fleet_machinecapacity_without_slot`, the number of such objects as of
+the last projection pass. The packaged manager serves no metrics endpoint, so
+the log line is the signal unless a deployment exposes one.
+
+Such capacity is never sold: it is never allocated from, never counted as
+available supply, and a reservation on it grants no offering, even while it
+is `Enabled` and names a healthy Device. Its status is not corrected. The API
+server refuses a write to an object that fails the schema, so the conditions
+stored before the upgrade stay, and a view that reads them can still show the
+capacity as available. A Machine already bound to such capacity keeps
+running and can be released; only new allocation is refused.
+
+If capacity was left behind, a cluster administrator removes it. Leftover
+capacity that is `Enabled` is no longer sold after the upgrade, but it still
+cannot be disabled, so it stays in the count until it is deleted. Capacity
+that is `Disabled`, whose Device is gone or `Retired`, and that no allocation
+holds is still deleted under the delete rules. Any other leftover needs the
+registration webhook configuration absent, because the webhook fails closed:
+pause whatever applies it, delete the configuration, delete the leftover
+capacity, and apply the configuration again at once. Every capacity write is
+unchecked while it is absent. Do not remove capacity this way while an
+allocation that is not `Released` names it; release that Machine first.
+
 ## Stage 2
 
 Stage 1 kept registered capacity `Disabled` until three blockers closed. Stage
@@ -677,12 +859,13 @@ verified by tests against a real API server behind the packaged webhook
 
 ### Enabling registered capacity
 
-The webhook admits an update of registered capacity that changes only
-`spec.allocationPolicy`, `spec.cleaningPolicyRef`, the
+The webhook admits an update of capacity with a Device attached that changes
+only `spec.allocationPolicy`, `spec.cleaningPolicyRef`, the
 `fleet.datumapis.com/capacity-pool` label, `spec.locationRef`,
-`spec.reservedFor` and `spec.reservationReleasePolicy`. Every other change,
-including the
-registration annotations and other labels, is denied.
+`spec.reservedFor`, `spec.reservationReleasePolicy` and `spec.httpsInstall`.
+Every other change, including the Device, the expectations, the registration
+annotations and other labels, is denied. Planned capacity and the attach
+follow [their own rules](#what-may-change-and-when).
 
 - While the capacity is `Disabled`, the first three fields change freely.
 - While it is `Enabled`, the only permitted change to them is to `Disabled`.
@@ -763,8 +946,7 @@ capacity was disabled. It is released the normal way, and while it is not
 ### The Device incarnation
 
 Registered capacity records its Device's incarnation in metadata, never in
-its spec: the name is `device-` and the Device UID, and the
-`registration-device-uid` annotation repeats it. Registration keeps both
+its spec: the `registration-device-uid` annotation records the Device UID. Registration keeps it
 unchanged. A Device recreated under the same name inherits nothing: the
 webhook refuses to enable the old capacity for it, and the projector reports
 the capacity not `Prepared` (`DeviceReplaced`), so the allocator never offers
@@ -779,18 +961,16 @@ These checks land with stage 2 because enabling is what makes a recreated
 Device reachable: before it, registered capacity could not leave `Disabled`,
 so it was never offered. The custody claim's check of the live Device
 predates stage 2; stage 2 adds the test above, which fails without it.
-The name carries the raw UID rather than a hash of it, as stage 1 named it; it
-is deterministic and holds one capacity per incarnation. The no-UIDs-in-spec
-rule allows a UID in a name, so the naming stays.
+The capacity is named for its DeviceClaim, not its Device, so its name says
+nothing about the incarnation; the annotation alone records it.
 
 ### Status writes
 
-`machinecapacities/status` is in the webhook rule. A status write to
-registered capacity is admitted only from a username in
-`--capacity-projectors`. The webhook fails closed, so an outage stops status
-updates. The allocator evaluates capacity from live evidence and never reads
-the conditions, so stale or edited status cannot make a server allocatable.
-Status writes to unmarked capacity are still not routed.
+`machinecapacities/status` is in the webhook rule. A status write to any
+capacity is admitted only from a username in `--capacity-projectors`. The
+webhook fails closed, so an outage stops status updates. The allocator
+evaluates capacity from live evidence and never reads the conditions, so
+stale or edited status cannot make a server allocatable.
 
 ### Who may call the webhook
 
@@ -863,17 +1043,36 @@ packaged webhook against a real API server and checks that:
 `internal/registration/scope_envtest_test.go` installs the same packaged
 webhook and checks that:
 
-- updates and deletes of registered capacity are denied, including by the
-  admin;
+- a create or update of capacity not named from its DeviceClaim is denied,
+  and a synthetic server-side apply outside `default` is denied;
+- a misnamed capacity left from before the rule is removed under the delete
+  rules, and blocks registration until it is;
+- updates and deletes of registered capacity outside the rules are denied,
+  including by the admin;
 - removing all or one registration annotation, or changing one, is denied by
-  update and by merge patch, and adding one to unmarked capacity is denied;
-- an unannotated create under a `device-` name is denied;
-- with the webhook backend closed, a synthetic capacity's server-side-apply
-  create and spec update, its status write, and the update and delete of
-  hand-made capacity in `default` all succeed, so they are not routed;
-- with the backend closed, a status write on registered capacity succeeds but
-  leaves its annotations and spec unchanged, while its update and delete, and
-  adding the marker to unmarked capacity, fail closed.
+  update and by merge patch;
+- an unannotated create under its DeviceClaim's name is denied;
+- with the backend closed, every capacity write fails closed, the status
+  write included, while Device writes succeed.
+
+`internal/registration/planned_envtest_test.go` installs the same packaged
+webhooks and checks that:
+
+- planned capacity is created for an existing claim and profile, refused for
+  a missing profile, reserved with the CRD's tenant-kind check, and never
+  enabled;
+- attaching refuses a write that also changes the pool, then attaches, and
+  the reservation and pool are unchanged afterwards;
+- an attached Device can be neither changed nor cleared;
+- attaching refuses a Device that does not match the claim and a slot with a
+  second candidate, and admits once staff correct the claim and retire the
+  second Device;
+- planned capacity blocks no other server's registration;
+- a DeviceClaim delete is refused while capacity names it, reserved planned
+  capacity is then deleted, the claim is deleted, and a planned create for
+  the missing claim is refused;
+- of two concurrent attaches of one capacity exactly one persists and the
+  other gets a conflict.
 
 `internal/registration/tenancy_envtest_test.go` installs the same packaged
 webhook with a handler whose project client and SubjectAccessReview fail the
@@ -921,8 +1120,10 @@ envtest cannot produce, such as an empty username: it never matches empty
 entries, and padded, CRLF-separated entries match only exactly.
 
 Unit tests cover the remaining negative cases, the handler's own scope test
-(unmarked create, update, status and delete are allowed without reading
-Devices; marker additions, removals and changes are denied), normalization, cross-project
+(misnamed create, update and status are refused before any read, and a
+misnamed delete is judged by the delete rules; annotation additions, removals
+and changes are denied), the planned create, attach, planned update and
+DeviceClaim guard cases in `planned_test.go`, normalization, cross-project
 duplicates, project lifetime and the packaged webhook shape.
 `cmd/fleet-registration` tests reject unauthenticated and untrusted webhook
 transport. `internal/api/inventory/v1alpha1/lifecycle_test.go` runs the

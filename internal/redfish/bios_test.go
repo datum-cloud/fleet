@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +85,16 @@ func TestFindHTTPBootSettingRefuses(t *testing.T) {
 			a := attribute(r, "NWSK006")
 			a.Values = append(a.Values, BiosValue{Name: "NWSK006Auto", DisplayName: "Auto"})
 		}, ErrHTTPBootSettingValues},
+		"a value outside the registry": {func(_ *BiosRegistry, current map[string]json.RawMessage) {
+			current["NWSK006"] = json.RawMessage(`"NWSK006Value3"`)
+		}, ErrHTTPBootSettingOutOfRange},
+		"a number outside the registry": {func(_ *BiosRegistry, current map[string]json.RawMessage) { current["NWSK006"] = json.RawMessage(`3`) }, ErrHTTPBootSettingOutOfRange},
+		"a null value": {func(_ *BiosRegistry, current map[string]json.RawMessage) {
+			current["NWSK006"] = json.RawMessage(`null`)
+		}, ErrHTTPBootSettingUnread},
+		"a value outside the registry while hidden": {func(_ *BiosRegistry, current map[string]json.RawMessage) {
+			current["NWSK006"], current["NWSK000"] = json.RawMessage(`"NWSK006Value3"`), json.RawMessage(`"NWSK000Disabled"`)
+		}, ErrHTTPBootSettingLocked},
 		"not reported": {func(_ *BiosRegistry, current map[string]json.RawMessage) { delete(current, "NWSK006") }, ErrHTTPBootSettingUnread},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -189,6 +200,22 @@ func TestHTTPBootOption(t *testing.T) {
 	}
 	if DevicePathsReported([]BootOption{{Reference: "Boot0000"}}) {
 		t.Fatal("options without device paths read as reported")
+	}
+}
+
+func TestURIBootMACs(t *testing.T) {
+	const uri = "https://192.0.2.1/boot/w/secret/loader.efi"
+	options := append(amiOptions(t),
+		BootOption{Reference: "Boot0004", DevicePath: "PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x0)/MAC(020000000001,0x1)/IPv4(0:0:0:0)/Uri(" + uri + ")"},
+		BootOption{Reference: "Boot0005", DevicePath: strings.Replace(httpOption, "020000000001,", "020000000002,", 1)},
+		BootOption{Reference: "Boot0006", DevicePath: "Uri(" + uri + ")"},
+	)
+	got := URIBootMACs(options, func(u string) bool { return u == uri })
+	if !slices.Equal(got, []string{"020000000001", ""}) {
+		t.Fatalf("got %q", got)
+	}
+	if got := URIBootMACs(amiOptions(t), func(string) bool { return true }); len(got) != 0 {
+		t.Fatalf("options without a Uri node matched: %q", got)
 	}
 }
 
@@ -387,5 +414,156 @@ func TestSetBiosAttribute(t *testing.T) {
 				t.Fatalf("%v after %d patches", err, len(bmc.patches))
 			}
 		})
+	}
+}
+
+//go:embed testdata/supermicro-bios-registry-network.json
+var supermicroNetwork []byte
+
+func supermicroCurrent() map[string]json.RawMessage {
+	return map[string]json.RawMessage{"NetworkStack": json.RawMessage(`"Enabled"`), "IPv4PXESupport": json.RawMessage(`"Enabled"`), "IPv4HTTPSupport": json.RawMessage(`"Disabled"`),
+		"IPv6PXESupport": json.RawMessage(`"Enabled"`), "IPv6HTTPSupport": json.RawMessage(`"Disabled"`), "PXEBootWaitTime": json.RawMessage(`0`), "MediaDetectCount": json.RawMessage(`1`)}
+}
+
+func TestFindHTTPBootSettingInTheSupermicroRegistry(t *testing.T) {
+	registry, err := ParseBiosRegistry(supermicroNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setting, err := FindHTTPBootSetting(registry, supermicroCurrent())
+	if err != nil || setting.Attribute != "IPv4HTTPSupport" || string(setting.Enabled) != `"Enabled"` || setting.On() {
+		t.Fatalf("%+v %v", setting, err)
+	}
+	current := supermicroCurrent()
+	current["IPv4HTTPSupport"] = json.RawMessage(`"Enabled"`)
+	if setting, err := FindHTTPBootSetting(registry, current); err != nil || !setting.On() {
+		t.Fatalf("an enabled setting reads %+v %v", setting, err)
+	}
+	current["IPv4HTTPSupport"] = json.RawMessage(`"0"`)
+	if setting, err := FindHTTPBootSetting(registry, current); err != nil || string(setting.Enabled) != `"1"` {
+		t.Fatalf("a setting reported by value name writes %+v %v", setting, err)
+	}
+	current = supermicroCurrent()
+	current["NetworkStack"] = json.RawMessage(`"Disabled"`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingLocked) {
+		t.Fatalf("a hidden setting reads %v", err)
+	}
+}
+
+func TestFindHTTPBootSettingAcrossValueForms(t *testing.T) {
+	registry, err := ParseBiosRegistry(supermicroNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := supermicroCurrent()
+	current["IPv4HTTPSupport"] = json.RawMessage(`"enabled"`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingValues) {
+		t.Fatalf("an unrecognised value reads %v", err)
+	}
+	current = supermicroCurrent()
+	current["NetworkStack"] = json.RawMessage(`"0"`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingLocked) {
+		t.Fatalf("a stack reported by value name reads %v", err)
+	}
+	current = supermicroCurrent()
+	current["IPv4HTTPSupport"] = json.RawMessage(`1`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingValues) {
+		t.Fatalf("a value name reported as a number reads %v", err)
+	}
+	current["IPv4HTTPSupport"] = json.RawMessage(`7`)
+	if _, err := FindHTTPBootSetting(registry, current); !errors.Is(err, ErrHTTPBootSettingOutOfRange) {
+		t.Fatalf("a number outside the registry reads %v", err)
+	}
+}
+
+func TestBiosRegistryServedOutsideRedfish(t *testing.T) {
+	var mu sync.Mutex
+	authorized := map[string]bool{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		authorized[r.URL.Path] = r.Header.Get("Authorization") != ""
+		mu.Unlock()
+		docs := map[string]any{
+			"/redfish/v1":            map[string]any{"Registries": link{"/redfish/v1/Registries"}},
+			"/redfish/v1/Registries": map[string]any{"Members": []any{link{"/redfish/v1/Registries/Base"}, link{"/redfish/v1/Registries/BiosAttributeRegistry"}}},
+			"/redfish/v1/Registries/Base": map[string]any{"Id": "Base", "Registry": "Base.1.10.3",
+				"Location": []any{map[string]string{"Language": "en", "Uri": "/registries/Base.1.10.3.json"}}},
+			"/redfish/v1/Registries/BiosAttributeRegistry": map[string]any{"Id": "BiosAttributeRegistry", "Registry": "BiosAttributeRegistry.1.0.0",
+				"Location": []any{map[string]string{"Language": "en", "Uri": "/registries/BiosAttributeRegistry.1.0.0.json"}}},
+		}
+		if r.URL.Path == "/registries/BiosAttributeRegistry.1.0.0.json" {
+			w.Write(supermicroNetwork)
+			return
+		}
+		doc, ok := docs[strings.TrimSuffix(r.URL.Path, "/")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(doc)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, "operator", "synthetic-secret", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := client.BiosRegistry(context.Background(), "BiosAttributeRegistry.v1_0_0")
+	if err != nil || len(registry.Attributes) != 7 {
+		t.Fatalf("%d attributes, %v", len(registry.Attributes), err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if authorized["/registries/BiosAttributeRegistry.1.0.0.json"] {
+		t.Fatal("the credential was sent outside /redfish/v1")
+	}
+	if !authorized["/redfish/v1/Registries/BiosAttributeRegistry"] {
+		t.Fatal("a Redfish resource was read without the credential")
+	}
+}
+
+func TestRegistryVersionMatch(t *testing.T) {
+	for _, test := range []struct {
+		a, b string
+		want bool
+	}{
+		{"BiosAttributeRegistry.v1_0_0", "BiosAttributeRegistry.1.0.0", true},
+		{"BiosAttributeRegistry.v1_0_0", "BiosAttributeRegistry.1_0_0", true},
+		{"BiosAttributeRegistry.v1_0_0", "BiosAttributeRegistry", false},
+		{"BiosAttributeRegistry.v1_0_0", "BiosAttributeRegistry.1.0.1", false},
+		{"BiosAttributeRegistry.v1_0_0", "Base.1.0.0", false},
+		{"BiosAttributeRegistry378MS.0.24.0", "BiosAttributeRegistry378MS.en-US.0.24.0", false},
+	} {
+		if got := sameRegistryVersion(test.a, test.b); got != test.want {
+			t.Errorf("%s %s: %v", test.a, test.b, got)
+		}
+	}
+}
+
+func TestGuardAllowsOnlyRegistryFilesOutsideRedfish(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/registries/BiosAttributeRegistry.1.0.0.json": true,
+		"/registries/../redfish/v1.json":               false,
+		"/registries/BiosAttributeRegistry.1.0.0":      false,
+		"/registries/sub/BiosAttributeRegistry.json":   false,
+		"/other/BiosAttributeRegistry.json":            false,
+	} {
+		if got := anonymousRegistryPath(path); got != want {
+			t.Errorf("%s: %v", path, got)
+		}
+	}
+}
+
+func TestGuardRefusesRegistryPathsOutsideARegistryFetch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request reached the BMC: %s", r.URL.Path)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, "operator", "synthetic-secret", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _ := http.NewRequest(http.MethodGet, server.URL+"/registries/BiosAttributeRegistry.1.0.0.json", nil)
+	if _, err := client.config.HTTPClient.Do(request); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("a registry path outside a registry fetch reads %v", err)
 	}
 }

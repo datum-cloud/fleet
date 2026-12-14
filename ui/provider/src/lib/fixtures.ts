@@ -25,6 +25,7 @@ const EDGE = { [POOL]: 'edge-metal' };
 
 function spec(device: string, allocationPolicy: RawMachineCapacity['spec']['allocationPolicy'], reservedFor?: string, reclaim = false, location: string | null = LOCATION): RawMachineCapacity['spec'] {
   return {
+    deviceClaimRef: { name: `${device}-install` },
     deviceRef: { name: device },
     ...(location && { locationRef: { name: location } }),
     allocationPolicy,
@@ -104,7 +105,7 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
 // patch panels are not servers.
 const INVENTORY_POOL = { [POOL]: 'example-dc1-metal' };
 const inventoryCapacity = (device: string, conditions: ReturnType<typeof c>[], reservedFor?: string): RawMachineCapacity => ({
-  metadata: { name: `device-synthetic-${device}`, namespace: 'default', labels: INVENTORY_POOL, resourceVersion: '1', annotations: { 'fleet.datumapis.com/registration-device-uid': `synthetic-${device}` } },
+  metadata: { name: `${device}-install`, namespace: 'default', labels: INVENTORY_POOL, resourceVersion: '1', annotations: { 'fleet.datumapis.com/registration-device-uid': `synthetic-${device}` } },
   spec: spec(device, 'Enabled', reservedFor),
   status: { hardware: HARDWARE, conditions },
 });
@@ -114,6 +115,16 @@ export const FIXTURE_INVENTORY_CAPACITIES: RawMachineCapacity[] = [
   inventoryCapacity('example-srv-a02-03', [PREPARED, HEALTHY, AVAILABLE]),
   inventoryCapacity('example-srv-a01-02', [PREPARED, HEALTHY, AVAILABLE], BRAVO),
   inventoryCapacity('example-srv-a01-05', [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), NOT_HEALTHY]),
+  // A planned slot marked as capacity and reserved for example-project-alpha before its server is delivered.
+  {
+    metadata: { name: 'example-plan-a02-u35', namespace: 'default', labels: INVENTORY_POOL, resourceVersion: '1', annotations: { 'fleet.datumapis.com/registration-operation': 'synthetic-plan' } },
+    spec: {
+      deviceClaimRef: { name: 'example-plan-a02-u35' }, expectedMachineProfileRef: { name: 'general-purpose-24c-128g' }, expectedDelivery: '2027-03-01',
+      allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain', locationRef: { name: LOCATION },
+      reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: ALPHA }, reservationReleasePolicy: 'Retain',
+    },
+    status: { conditions: [c('Delivered', 'False', 'AwaitingDelivery', 'no identified Device is recorded at the slot')] },
+  },
 ];
 
 // Created capacity is kept in memory until the page reloads. A new record

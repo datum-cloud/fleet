@@ -25,6 +25,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -180,7 +181,7 @@ func runner(t *testing.T, b *bmc) *site.Runner {
 	t.Helper()
 	store := site.NewStore(nil)
 	return &site.Runner{
-		Site: "site-example-a", Store: store, Results: site.NewResults(store),
+		Site: "site-example-a", Store: store, Results: site.NewResults(store), Begun: &site.ProcessBeginnings{},
 		Access: site.RedfishAccess{Credentials: credentials{pin: b.pin()},
 			Targets: site.StaticTargets{device: {Device: device, Endpoint: b.server.URL, SystemID: systemID, SystemUUID: uuid}},
 			Dial: func(endpoint, username, password, pin string) (*redfish.Client, error) {
@@ -294,8 +295,10 @@ func TestRefusalsSendNothing(t *testing.T) {
 		{name: "a server powering off", action: ops.PowerOn, power: "PoweringOff", reason: ReasonPowerStateNotSettled},
 		{name: "an action the BMC no longer offers", action: ops.PowerCycle, power: "On", reason: ReasonResetTypeNotOffered,
 			setup: func(b *bmc, _ *site.Assignment) { b.offered = []string{"On", "ForceOff", "ForceRestart"} }},
-		{name: "a worker that starts after the start-by window", action: ops.PowerOn, power: "Off", reason: site.ReasonStale,
-			setup: func(_ *bmc, a *site.Assignment) { a.AdmittedAt = time.Now().Add(-DefaultStartBy - time.Second) }},
+		{name: "an operation no site process began before its deadline", action: ops.PowerOn, power: "Off", reason: site.ReasonStale,
+			setup: func(_ *bmc, a *site.Assignment) {
+				a.AdmittedAt, a.Deadline = time.Now().Add(-time.Hour), time.Now().Add(-time.Second)
+			}},
 		{name: "a BMC that reports another system", action: ops.PowerOn, power: "Off", reason: custody.ReasonDeviceIdentityMismatch,
 			setup: func(b *bmc, _ *site.Assignment) { b.uuid = otherUUID }},
 	} {
@@ -320,6 +323,51 @@ func TestRefusalsSendNothing(t *testing.T) {
 			}
 			if !registry.Declared("DevicePowerOperation", tc.reason, custody.RaisedByWorker) {
 				t.Fatalf("%s is not declared for the power worker", tc.reason)
+			}
+		})
+	}
+}
+
+// TestAPowerOperationNoProcessBeganRunsHoweverOld: with no begun record no
+// site process sent the command, so an operation still inside its deadline
+// runs however long ago it was admitted, as one created while the site was
+// draining must.
+func TestAPowerOperationNoProcessBeganRunsHoweverOld(t *testing.T) {
+	b := newBMC(t, "Off")
+	spec := staff(ops.PowerOn)
+	work := assignment(b, "op-1", spec)
+	work.AdmittedAt, work.Deadline = time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	result, err := runner(t, b).Run(context.Background(), work)
+	if err != nil || result.Phase != ops.PhaseSucceeded || b.count() != 1 {
+		t.Fatalf("result = %+v, %v, %d resets", result, err, b.count())
+	}
+	requireEvidence(t, result, spec)
+}
+
+// TestABegunPowerOperationWithNoJournalIsNeverSentAgain: a site process
+// that finds the begun record and no journal follows one that may have sent
+// the command. It sends nothing, at any age, and reports the outcome
+// unknown: never the reason that says nothing ran.
+func TestABegunPowerOperationWithNoJournalIsNeverSentAgain(t *testing.T) {
+	for name, admitted := range map[string]time.Duration{"just admitted": 0, "admitted long ago": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			b := newBMC(t, "On")
+			work := assignment(b, "op-1", staff(ops.PowerForceRestart))
+			work.AdmittedAt, work.Deadline = time.Now().Add(-admitted), time.Now().Add(time.Hour)
+			r := runner(t, b)
+			// An earlier site process recorded that it began the operation.
+			if err := r.Begun.Begin(context.Background(), work); err != nil {
+				t.Fatal(err)
+			}
+			result, err := r.Run(context.Background(), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStep || b.count() != 0 || !strings.Contains(result.Message, "may have sent the command") {
+				t.Fatalf("result = %+v, %d resets", result, b.count())
+			}
+			if !custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: work.AdmittedAt}}) {
+				t.Fatalf("a begun power operation was reported as proven not to have run: %+v", result)
 			}
 		})
 	}

@@ -130,7 +130,7 @@ func (r Runner) allocate(ctx context.Context) error {
 	}
 	if err := r.await(ctx, "custody of the fixture Device exists", func() (bool, error) {
 		state := &ops.DeviceCustody{}
-		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceRef.Name}, state); apierrors.IsNotFound(err) {
+		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceName()}, state); apierrors.IsNotFound(err) {
 			return false, nil
 		} else if err != nil {
 			return false, err
@@ -312,7 +312,7 @@ func (r Runner) release(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("allocate waiting consumer: %w", err)
 	}
-	if reused.Spec.DeviceRef.Name != capacity.Spec.DeviceRef.Name {
+	if reused.Spec.DeviceRef.Name != capacity.Spec.DeviceName() {
 		return errors.New("the waiting consumer did not reuse the released Device")
 	}
 	return r.projectBound(ctx, second, profile, reused)
@@ -361,6 +361,9 @@ func (r Runner) inputs(ctx context.Context) (*fleetv1.MachineClass, *providerv1.
 	}
 	if offered.Spec.Capacity.MachineCapacities.Namespace != r.Options.ProviderNamespace || !offered.AllowsProfile(profile.Name) {
 		return nil, nil, nil, nil, errors.New("synthetic provider scope does not match configuration")
+	}
+	if !capacity.Spec.HasDevice() {
+		return nil, nil, nil, nil, errors.New("the fixture capacity has no Device attached")
 	}
 	return &class, &offered, &profile, &capacity, nil
 }
@@ -551,7 +554,7 @@ func (r Runner) commission(ctx context.Context) error {
 		return fmt.Errorf("write the plan: %w", err)
 	}
 	device := &inventory.Device{}
-	if err := r.Staff.Operator.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceRef.Name}, device); err != nil {
+	if err := r.Staff.Operator.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceName()}, device); err != nil {
 		return err
 	}
 	if err := r.await(ctx, "custody of the fixture Device exists", func() (bool, error) {

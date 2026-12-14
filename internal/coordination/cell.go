@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -42,6 +45,20 @@ var ErrNotDelivered = errors.New("coordination: the handoff is not an assignment
 // the cell yet. The worker sends nothing and is retried.
 var ErrPayloadPending = errors.New("coordination: the bootstrap payload has not reached the cell")
 
+// ErrNotServing means the site process is stopping or has lost its lease. It
+// writes no begun record, so the worker sends nothing.
+var ErrNotServing = errors.New("coordination: the site process is stopping or does not hold its lease")
+
+// ErrResultPublished means the handoff already carries the assignment's
+// result, which the site's cache has not shown yet. The worker sends nothing
+// and the result stands.
+var ErrResultPublished = fmt.Errorf("coordination: the handoff already carries the assignment's result (%w)", site.ErrBegun)
+
+// ErrBegunElsewhere means the handoff carries a begun record this process
+// did not write: another site process began the assignment. The worker stops
+// without running, and its next start finds the record and recovers.
+var ErrBegunElsewhere = errors.New("coordination: another site process recorded that it began the assignment")
+
 // DefaultRetryInterval is how long the site waits before it looks again at
 // an assignment it could not start.
 const DefaultRetryInterval = 10 * time.Second
@@ -63,7 +80,14 @@ func CacheOptions(namespace, cell string) cache.Options {
 
 // SiteReconciler is one cell's site. One site process per cell owns the
 // site store: it runs every delivered assignment in that process and is the
-// only writer of handoff status, where it reports only what its store holds.
+// only writer of handoff status, where it reports what its store holds and
+// keeps the record of each assignment it began.
+//
+// It is the runner's site.Beginnings. The begun record is the Began of the
+// assignment's own handoff status: the site writes it through the status
+// subresource before the assignment's first effect, and a later site process
+// reads it from the API server to learn whether an earlier one began the
+// assignment.
 //
 // Each handoff is reconciled when it is delivered or relabelled, when its
 // worker stops, and when a file the site reads its configuration from
@@ -75,7 +99,11 @@ type SiteReconciler struct {
 	BootstrapPayloads bool
 
 	// Client reads handoffs from the cell's cache and writes their status.
-	Client    client.Client
+	Client client.Client
+	// Reader reads one handoff from the API server, never a cache, when a
+	// worker asks whether its assignment was begun: a cache that is behind
+	// would show no record for an assignment an earlier process began.
+	Reader    client.Reader
 	Namespace string
 	Cell      string
 	Runner    *site.Runner
@@ -86,6 +114,10 @@ type SiteReconciler struct {
 	// Delivery reads the site enrollment's delivery declaration. An error
 	// publishes no declaration.
 	Delivery func() ([]custody.OfferedMethod, error)
+	// Relay reads the site's relay endpoint, where a management session's
+	// client reaches the site's gateway. Nil, "" or an error reports none;
+	// an endpoint that is not valid is not reported.
+	Relay func() (string, error)
 	// ConfigFiles are the files Dispatch and Delivery read. A change in
 	// one of their directories reconciles every handoff, so a new
 	// declaration is published and a held assignment starts without a
@@ -103,7 +135,18 @@ type SiteReconciler struct {
 
 	mu      sync.Mutex
 	stopped bool
-	running map[string]bool
+	// draining is set once the site was asked to stop: no worker starts,
+	// and the ones running finish.
+	draining bool
+	running  map[string]bool
+	// settling holds each handoff whose worker stopped and whose status
+	// has not been reconciled since, with the count of the stop. A drain
+	// waits for it, so a result the worker stored is published before the
+	// store is lost with the process.
+	settling map[string]int64
+	stops    int64
+	// changed wakes a drain when running or settling changed.
+	changed chan struct{}
 	// rejected holds each handoff refused once and never started again: one
 	// that is not this cell's, or is below the Device's stored fence.
 	rejected map[string]types.UID
@@ -113,6 +156,12 @@ type SiteReconciler struct {
 	// published is the observation the site last wrote to each handoff. A
 	// status that no longer carries it was changed by another writer.
 	published map[string]Observation
+	// began holds the begun record this process confirmed for each handoff,
+	// and wrote the one it sent and could not confirm. A record found later
+	// that equals the one in wrote is this process's own, written before it
+	// sent anything. seen is the record of an earlier process that this one
+	// read when its worker started, and so has already acted on.
+	began, wrote, seen map[string]Began
 	// starts counts the workers started.
 	starts  atomic.Int64
 	workers sync.WaitGroup
@@ -123,7 +172,15 @@ func (r *SiteReconciler) init() {
 		r.base, r.stop = context.WithCancel(context.Background())
 		r.finished = make(chan event.GenericEvent, 1024)
 		r.running, r.rejected, r.retryAt = map[string]bool{}, map[string]types.UID{}, map[string]time.Time{}
+		r.settling, r.changed = map[string]int64{}, make(chan struct{}, 1)
 		r.published = map[string]Observation{}
+		r.began, r.wrote, r.seen = map[string]Began{}, map[string]Began{}, map[string]Began{}
+		if r.Runner != nil && r.Runner.Begun == nil {
+			r.Runner.Begun = r
+		}
+		if r.Runner != nil && r.Runner.Holds == nil {
+			r.Runner.Holds = r
+		}
 		// A worker stores its fence before it runs anything. Its handoff
 		// and the Device's report are woken then, so both carry the new
 		// fence while the worker runs.
@@ -132,6 +189,10 @@ func (r *SiteReconciler) init() {
 				r.wake(AssignmentName(assignment))
 				r.wake(ReportName(assignment.Device))
 			}
+		}
+		// A worker's progress is published on its handoff while it runs.
+		if r.Runner != nil && r.Runner.Progressed == nil {
+			r.Runner.Progressed = func(assignment site.Assignment) { r.wake(AssignmentName(assignment)) }
 		}
 	})
 }
@@ -153,13 +214,14 @@ func (r *SiteReconciler) retryInterval() time.Duration {
 // SetupWithManager registers the handoff controller: an informer on this
 // cell's handoffs, and the channel a stopped worker wakes its handoff
 // through. It also registers the shutdown that stops every worker and waits
-// for it, so the manager returns only once no worker runs.
+// for it, so the manager returns only once no worker runs. A site that lets
+// running operations finish calls Drain before it stops the manager.
 func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.Client == nil || r.Runner == nil || r.Runner.Store == nil || r.Runner.Results == nil || r.Namespace == "" || r.Cell == "" {
-		return errors.New("coordination: the site reconciler needs a client, a runner, a namespace and a cell")
+	if r.Client == nil || r.Reader == nil || r.Runner == nil || r.Runner.Store == nil || r.Runner.Results == nil || r.Namespace == "" || r.Cell == "" {
+		return errors.New("coordination: the site reconciler needs a client, an API reader, a runner, a namespace and a cell")
 	}
 	r.init()
-	if err := mgr.Add(manager.RunnableFunc(r.drain)); err != nil {
+	if err := mgr.Add(manager.RunnableFunc(r.shutdown)); err != nil {
 		return err
 	}
 	if err := mgr.Add(manager.RunnableFunc(r.watchFiles)); err != nil {
@@ -209,9 +271,59 @@ func (r *SiteReconciler) overwritten(object client.Object) bool {
 	return !current.ObservedAt.Equal(wrote.ObservedAt) || !sameObservation(*current, wrote)
 }
 
-// drain runs until the manager stops, then stops every worker and waits for
-// it. No worker starts afterwards.
-func (r *SiteReconciler) drain(ctx context.Context) error {
+// Drain stops the site starting workers and returns once every worker that
+// was running has stopped and its handoff was reconciled since, so a result
+// it stored is published before the process ends and its store is lost. The
+// manager must keep running meanwhile: the workers, the status writes and
+// the site's lease all need it. Drain returns ctx's error when ctx ends
+// first; stopping the manager then cancels the workers that are left, and
+// they store no result.
+//
+// A worker that waits for a retry, for dispatch or for its payload is not
+// running, and is not started: the next site process starts it. A stop
+// assignment is the exception: it is started, and the drain waits for it.
+func (r *SiteReconciler) Drain(ctx context.Context) error {
+	r.init()
+	r.mu.Lock()
+	r.draining = true
+	r.mu.Unlock()
+	for {
+		r.mu.Lock()
+		busy := len(r.running) + len(r.settling)
+		r.mu.Unlock()
+		if busy == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-r.changed:
+		}
+	}
+}
+
+// notify wakes a drain. The caller may hold mu.
+func (r *SiteReconciler) notify() {
+	select {
+	case r.changed <- struct{}{}:
+	default:
+	}
+}
+
+// settled records that the handoff was reconciled after the worker stop
+// counted stop, unless its worker has stopped again since.
+func (r *SiteReconciler) settled(name string, stop int64) {
+	r.mu.Lock()
+	if current, ok := r.settling[name]; ok && current == stop {
+		delete(r.settling, name)
+		r.notify()
+	}
+	r.mu.Unlock()
+}
+
+// shutdown runs until the manager stops, then stops every worker and waits
+// for it. No worker starts afterwards.
+func (r *SiteReconciler) shutdown(ctx context.Context) error {
 	<-ctx.Done()
 	r.mu.Lock()
 	r.stopped = true
@@ -225,20 +337,31 @@ func (r *SiteReconciler) drain(ctx context.Context) error {
 // starts its assignment's worker if it has none.
 func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
 	r.init()
-	handoff := &MachineAllocationHandoff{}
-	if err := r.Client.Get(ctx, request.NamespacedName, handoff); err != nil {
+	// A worker that had stopped before this reconcile began has stored its
+	// result, if it has one, so this reconcile publishes it.
+	r.mu.Lock()
+	stop, stoppedWorker := r.settling[request.Name]
+	stoppedWorker = stoppedWorker && !r.running[request.Name]
+	r.mu.Unlock()
+	handoff, err := r.read(ctx, request.NamespacedName)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			r.mu.Lock()
 			delete(r.rejected, request.Name)
 			delete(r.retryAt, request.Name)
 			delete(r.published, request.Name)
+			delete(r.began, request.Name)
+			delete(r.wrote, request.Name)
+			delete(r.seen, request.Name)
 			r.mu.Unlock()
+			if stoppedWorker {
+				r.settled(request.Name, stop)
+			}
 			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, err
 	}
 	var result reconcile.Result
-	var err error
 	switch handoff.Labels[RoleLabel] {
 	case RoleAssignment:
 		result, err = r.reconcileAssignment(ctx, handoff)
@@ -247,12 +370,29 @@ func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Reques
 	default:
 		err = ErrNotDelivered
 	}
+	if stoppedWorker && (err == nil || errors.Is(err, ErrNotDelivered)) {
+		r.settled(request.Name, stop)
+	}
 	if errors.Is(err, ErrNotDelivered) {
 		// Nothing the site does changes this handoff; it is not retried.
 		log.FromContext(ctx).Info("handoff refused", "outcome", Outcome(err))
 		return reconcile.Result{}, nil
 	}
 	return result, err
+}
+
+// read reads a handoff from the cache, or from the API server when the cache
+// does not show what the site last wrote to it. The cache is then behind,
+// or another writer changed the status. From a cache that is behind, the
+// site would write the same observation twice, or take off the handoff a
+// begun record or a result that the cache does not show.
+func (r *SiteReconciler) read(ctx context.Context, key client.ObjectKey) (*MachineAllocationHandoff, error) {
+	handoff := &MachineAllocationHandoff{}
+	if err := r.Client.Get(ctx, key, handoff); err != nil || !r.overwritten(handoff) {
+		return handoff, err
+	}
+	live := &MachineAllocationHandoff{}
+	return live, r.Reader.Get(ctx, key, live)
 }
 
 // assignment validates one delivered assignment handoff.
@@ -283,6 +423,8 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 		return reconcile.Result{}, err
 	}
 	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON)}
+	// The begun record stays on the handoff through every later write.
+	observation.Began = r.recorded(handoff, assignment)
 	result, found, err := r.Runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -312,6 +454,17 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 		}
 		observation.Result = &stored
 	}
+	// A running worker's progress stays on the handoff until its final
+	// result replaces it.
+	if observation.Result == nil && !answered {
+		progress, found, err := r.Runner.Results.Progressed(assignment.Device, assignment.Operation, assignment.Fence)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if found {
+			observation.Progress = &progress
+		}
+	}
 	if err := r.publish(ctx, handoff, assignment.Device, observation); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -332,6 +485,182 @@ func earlierResult(handoff *MachineAllocationHandoff, cell string, assignment si
 	return &result
 }
 
+// begunRecord is the begun record the handoff's status carries for exactly
+// this assignment, or nil. A record of another cell, another assignment,
+// another operation or another fence is not one.
+func begunRecord(handoff *MachineAllocationHandoff, cell string, assignment site.Assignment) *Began {
+	prior := handoff.Status.Observation
+	if prior == nil || prior.Began == nil || prior.Cell != cell || prior.AssignmentDigest != Digest(handoff.Spec.AssignmentJSON) {
+		return nil
+	}
+	if prior.Began.Operation != assignment.Operation || prior.Began.Fence != assignment.Fence {
+		return nil
+	}
+	began := *prior.Began
+	return &began
+}
+
+// recorded is the begun record to keep on the handoff: the one its status
+// carries, or the one this process confirmed and the cache has not shown.
+func (r *SiteReconciler) recorded(handoff *MachineAllocationHandoff, assignment site.Assignment) *Began {
+	if began := begunRecord(handoff, r.Cell, assignment); began != nil {
+		return began
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if began, ok := r.began[handoff.Name]; ok {
+		return &began
+	}
+	return nil
+}
+
+// live reads the assignment's handoff from the API server and checks that
+// it still carries exactly this assignment.
+func (r *SiteReconciler) live(ctx context.Context, assignment site.Assignment) (*MachineAllocationHandoff, error) {
+	handoff := &MachineAllocationHandoff{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AssignmentName(assignment)}, handoff); err != nil {
+		return nil, err
+	}
+	delivered, err := r.assignment(handoff)
+	if err != nil {
+		return nil, err
+	}
+	if left, err := delivered.Digest(); err != nil {
+		return nil, err
+	} else if right, err := assignment.Digest(); err != nil || left != right {
+		return nil, ErrNotDelivered
+	}
+	return handoff, nil
+}
+
+// Began reports whether an earlier site process recorded that it began the
+// assignment. It reads the handoff from the API server. A record this
+// process wrote itself is not an earlier process's: the runner asks only
+// when this process holds no journal of the assignment, and a process that
+// journaled nothing sent nothing.
+func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) (bool, error) {
+	r.init()
+	handoff, err := r.live(ctx, assignment)
+	if err != nil {
+		return false, err
+	}
+	if earlierResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
+		return false, ErrResultPublished
+	}
+	began := begunRecord(handoff, r.Cell, assignment)
+	if began == nil {
+		return false, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if mine, ok := r.wrote[handoff.Name]; ok && sameBegan(mine, *began) {
+		// The write reached the API server though its answer did not come
+		// back. It is confirmed now.
+		r.began[handoff.Name] = *began
+		return false, nil
+	}
+	r.seen[handoff.Name] = *began
+	return true, nil
+}
+
+func sameBegan(a, b Began) bool {
+	return a.Operation == b.Operation && a.Fence == b.Fence && a.At.Equal(b.At)
+}
+
+// Begin writes the assignment's begun record to its handoff's status and
+// returns nil only once the API server has confirmed the write. A site
+// process that is stopping its workers, as one that lost its lease does,
+// writes nothing. A draining process still writes: it keeps its lease and
+// its workers until the drain ends.
+func (r *SiteReconciler) Begin(ctx context.Context, assignment site.Assignment) error {
+	r.init()
+	name := AssignmentName(assignment)
+	r.mu.Lock()
+	stopped := r.stopped
+	_, confirmed := r.began[name]
+	r.mu.Unlock()
+	switch {
+	case stopped || r.base.Err() != nil:
+		return ErrNotServing
+	case confirmed:
+		return nil
+	}
+	// Another status write between the read and the record's own write is a
+	// conflict. It is read again and tried again, a few times: that write
+	// may have been another process's record.
+	var err error
+	for range beginAttempts {
+		var done bool
+		if done, err = r.begin(ctx, name, assignment); done || !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// beginAttempts is how often Begin writes a record whose write conflicted.
+const beginAttempts = 5
+
+// begin reads the handoff from the API server and writes the begun record
+// unless one is there. done is false only when the write should be tried
+// again.
+func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site.Assignment) (done bool, err error) {
+	handoff, err := r.live(ctx, assignment)
+	if err != nil {
+		return true, err
+	}
+	if earlierResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
+		return true, ErrResultPublished
+	}
+	if began := begunRecord(handoff, r.Cell, assignment); began != nil {
+		// A record is already there. It lets this worker go on in two
+		// cases: it is the one this process sent, or it is an earlier
+		// process's that this worker read when it started and has acted
+		// on. Any other was written since by another site process, which
+		// may be running the assignment now.
+		r.mu.Lock()
+		mine, sent := r.wrote[name]
+		earlier, read := r.seen[name]
+		known := (sent && sameBegan(mine, *began)) || (read && sameBegan(earlier, *began))
+		if known {
+			r.began[name] = *began
+		}
+		r.mu.Unlock()
+		if !known {
+			return true, ErrBegunElsewhere
+		}
+		return true, nil
+	}
+	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second)}
+	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON), Began: &began, ObservedAt: r.now()}
+	seen, err := r.Runner.Store.Peek(assignment.Device)
+	if err != nil {
+		return true, err
+	}
+	observation.Fence = FenceReport{Seen: seen}
+	// Recorded before the write, so the write's own event is recognised and
+	// a record whose answer is lost is known as this process's own.
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return true, ErrNotServing
+	}
+	r.wrote[name] = began
+	r.published[name] = *observation.deepCopy()
+	r.mu.Unlock()
+	updated := handoff.DeepCopy()
+	updated.Status.Observation = &observation
+	// The write names the version it read, so a record another process wrote
+	// in between is a conflict and is never overwritten.
+	if err := r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{})); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	r.began[name] = began
+	r.mu.Unlock()
+	return true, nil
+}
+
 func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {
 	spec := handoff.Spec
 	if spec.Cell != r.Cell || handoff.Labels[CellLabel] != r.Cell || spec.AssignmentJSON != "" || handoff.Name != ReportName(spec.Device) {
@@ -343,7 +672,116 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 		log.FromContext(ctx).Info("the site publishes no delivery declaration", "reason", err.Error())
 	}
 	observation.Delivery = declared
+	relay, err := r.relay()
+	if err != nil {
+		log.FromContext(ctx).Info("the site publishes no relay endpoint", "reason", err.Error())
+	}
+	observation.Relay = relay
+	if current := handoff.Status.Observation; current != nil {
+		observation.Holds = slices.Clone(current.Holds)
+	}
 	return reconcile.Result{}, r.publish(ctx, handoff, spec.Device, observation)
+}
+
+// relay reads the relay endpoint, or nil when the site reports none.
+func (r *SiteReconciler) relay() (*RelayDeclaration, error) {
+	if r.Relay == nil {
+		return nil, nil
+	}
+	endpoint, err := r.Relay()
+	if err != nil || endpoint == "" {
+		return nil, err
+	}
+	if err := site.ValidRelayEndpoint(endpoint); err != nil {
+		return nil, err
+	}
+	return &RelayDeclaration{Endpoint: endpoint}, nil
+}
+
+func (r *SiteReconciler) report(ctx context.Context, device string) (*MachineAllocationHandoff, error) {
+	handoff := &MachineAllocationHandoff{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: ReportName(device)}, handoff); err != nil {
+		return nil, err
+	}
+	spec := handoff.Spec
+	if spec.Cell != r.Cell || handoff.Labels[CellLabel] != r.Cell || handoff.Labels[RoleLabel] != RoleReport || spec.Device != device || spec.AssignmentJSON != "" {
+		return nil, ErrNotDelivered
+	}
+	return handoff, nil
+}
+
+func (r *SiteReconciler) Held(ctx context.Context, device, name string) (site.Hold, bool, error) {
+	handoff, err := r.report(ctx, device)
+	switch {
+	case apierrors.IsNotFound(err):
+		return site.Hold{}, false, nil
+	case err != nil:
+		return site.Hold{}, false, err
+	case handoff.Status.Observation == nil:
+		return site.Hold{}, false, nil
+	}
+	for _, hold := range handoff.Status.Observation.Holds {
+		if hold.Name == name {
+			return hold, true, nil
+		}
+	}
+	return site.Hold{}, false, nil
+}
+
+func (r *SiteReconciler) Hold(ctx context.Context, device string, hold site.Hold) error {
+	return r.changeHolds(ctx, device, func(holds []site.Hold) []site.Hold {
+		holds = slices.DeleteFunc(holds, func(h site.Hold) bool { return h.Name == hold.Name })
+		return append(holds, hold)
+	})
+}
+
+func (r *SiteReconciler) Release(ctx context.Context, device, name string) error {
+	err := r.changeHolds(ctx, device, func(holds []site.Hold) []site.Hold {
+		return slices.DeleteFunc(holds, func(h site.Hold) bool { return h.Name == name })
+	})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change func([]site.Hold) []site.Hold) error {
+	r.init()
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		handoff, err := r.report(ctx, device)
+		if err != nil {
+			return err
+		}
+		observation := Observation{Cell: r.Cell}
+		if current := handoff.Status.Observation; current != nil {
+			observation = *current.deepCopy()
+		} else {
+			if declared, err := r.declaration(); err == nil {
+				observation.Delivery = declared
+			}
+			if relay, err := r.relay(); err == nil {
+				observation.Relay = relay
+			}
+		}
+		holds := change(slices.Clone(observation.Holds))
+		if len(holds) == 0 {
+			holds = nil
+		}
+		if equality.Semantic.DeepEqual(holds, observation.Holds) {
+			return nil
+		}
+		seen, err := r.Runner.Store.Peek(device)
+		if err != nil {
+			return err
+		}
+		observation.Holds, observation.Fence, observation.ObservedAt = holds, FenceReport{Seen: seen}, r.now()
+		r.mu.Lock()
+		r.published[handoff.Name] = *observation.deepCopy()
+		r.mu.Unlock()
+		updated := handoff.DeepCopy()
+		updated.Status.Observation = &observation
+		return r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{}))
+	})
 }
 
 // declaration reads the delivery declaration, or nil.
@@ -371,7 +809,8 @@ func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocation
 		return err
 	}
 	observation.Fence = FenceReport{Seen: seen}
-	if current := handoff.Status.Observation; current != nil && sameObservation(*current, observation) {
+	current := handoff.Status.Observation
+	if current != nil && sameObservation(*current, observation) {
 		// The site adopts an equal observation as its own, for example
 		// one a site process before this one wrote.
 		r.mu.Lock()
@@ -419,7 +858,9 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 	dispatching := r.Dispatch == nil || r.Dispatch()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped || r.running[name] {
+	// A drain still starts a stop: it sends nothing, and it ends a worker
+	// that may otherwise serve until its deadline, past the drain's limit.
+	if r.stopped || (r.draining && assignment.Stop == nil) || r.running[name] {
 		return 0
 	}
 	if refused, ok := r.rejected[name]; ok && refused == uid {
@@ -441,6 +882,9 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 		r.mu.Lock()
 		delete(r.running, name)
 		delete(r.retryAt, name)
+		r.stops++
+		r.settling[name] = r.stops
+		r.notify()
 		switch {
 		case err == nil:
 		case errors.Is(err, ErrNotDelivered) || errors.Is(err, site.ErrStaleFence):
@@ -526,6 +970,7 @@ func (r *SiteReconciler) wake(name string) {
 // work runs one validated assignment through the site runner and returns
 // when it stored a result or stopped. It never writes status.
 func (r *SiteReconciler) work(ctx context.Context, assignment site.Assignment) error {
+	r.init()
 	if !r.BootstrapPayloads && assignment.Sealed() != nil {
 		return ErrBootstrapUnsupported
 	}

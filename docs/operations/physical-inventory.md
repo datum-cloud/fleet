@@ -41,7 +41,7 @@ where facts came from on its own labels and annotations.
 | Home | Milo. `config/milo` registers ten CRDs, ten ProtectedResources and five IAM roles (viewer, editor, manager, importer and discoverer). Management and synthetic-staging overlays install none of them. |
 | Staff portal | Nine-kind hardware directory (every inventory kind except PowerPanel) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
 | Tests | Unit tests run API-server schema, list-type and CEL validation offline for the inventory kinds, including pruning of retired fields. IAM tests check ProtectedResource and role shape and that no metal role grants inventory access. Plugin tests cover browse/detail, partial placement, reconciliation, restricted, pagination and empty states. |
-| Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
+| Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. The optional [UUID completer](../development/imported-device-uuid.md#complete-automatically), off by default, adds a missing `spec.identity.systemUUID` once. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
 | Hardware qualification | None. Spec holds operator-entered facts. Device status holds what a BMC reported, compared with spec; BMC discovery is not qualified on vendor hardware. |
 
 ## What registration does and does not do
@@ -148,7 +148,7 @@ in the provider project. The plugin never writes.
 | `placement` is immutable | DeviceClaim | Moving an installation is a new claim, not an edit. |
 | Interface names are unique; MACs are lowercase and colon-separated, appear at most once per Device, and are either mapped to an interface or listed in `unmappedMACAddresses`, not both | Both | Malformed or ambiguous facts are rejected. |
 | The system UUID is in lowercase canonical form | Device | One spelling per identity. |
-| `bmc.endpoint` is an `https` host and optional port, with no credentials, path, query, or fragment | Device | Every inventory viewer can read it, so nothing secret can live in it. |
+| `bmc.endpoint` is `https://IPv4:port`, with no credentials, path, query, or fragment | Device | Every inventory viewer can read it, so nothing secret can live in it. BMC discovery contacts only this form, so a hostname, an IPv6 address or a missing port is refused here rather than accepted and never discovered. A record stored before this rule keeps its endpoint through other edits; changing the endpoint must meet the rule. |
 | `lifecycle` is `Active` (default), `Decommissioning` or `Retired`; `Active` and `Decommissioning` move between each other, only `Decommissioning` moves to `Retired`, and `Retired` is terminal | Device | Retirement is deliberate and one-way. Only an Active Device can be registered as capacity. See [Device lifecycle](../development/inventory-capacity-registration.md#device-lifecycle). |
 | `status` is a separate subresource | All | Device status holds BMC discovery's observations and conditions; see [BMC discovery](bmc-discovery.md#status). Observed identity there is evidence; `spec.identity` stays authoritative. Every other kind's status declares no fields and has no writer. |
 
@@ -449,7 +449,12 @@ The names and writers match #63:
 - DeviceClaim is a physical installation plan written by the installation
   planner.
 - Device is the canonical asset created only by the registrar.
-- Collectors submit observations and never edit Device identity.
+- Collectors submit observations and never edit Device identity. The optional
+  [UUID completer](../development/imported-device-uuid.md#complete-automatically)
+  is the one exception: once, it copies the system UUID that discovery observed
+  into a Device that records none. Discovery itself still only reports. Where
+  the completer runs, approving a BMC's TLS key also permits that permanent
+  UUID to be recorded without a further review.
 - Status is a protected projection.
 - Serial and SMBIOS UUID are matching evidence, not authenticators.
 - Logical LAGs and VLANs are not ports.
@@ -462,7 +467,10 @@ Still deferred to #63:
 - Trust roots, qualification profiles, enrollment challenges, technician and
   collector attestation, and evidence freshness.
 - Component incarnations and lineage, maintenance, moves, a retirement
-  workflow beyond the recorded Device lifecycle, and adopted custody.
+  workflow beyond the recorded Device lifecycle, and adopted custody beyond
+  [adopted capacity](../development/device-custody.md#adopted-capacity),
+  which binds a server already in use to its project's Machine with no
+  hardware effect and is implemented and tested but not yet run on hardware.
 - The `Accepted`, `Bound`, `IdentityVerified`, `PlacementVerified`,
   `NetworkPathVerified`, and `PowerPathVerified` predicates and any eligibility
   publication.
@@ -500,6 +508,17 @@ not in this repository.
 applied them to the management cluster before Milo became their home. Once that
 environment has moved its records into Milo and stopped reconciling the root, it
 will be removed. New environments must not use it.
+
+### Rolling back without losing inventory
+
+Record the last known-good manager and UI artifacts and Git revisions before a
+rollout, and revert through the same GitOps source rather than patching a live
+writer. Do not downgrade to an older schema once new records exist: retain the
+additive CRDs, typed fields and records. Older software may not display them,
+and missing UI visibility is not permission to delete. Keep `prune: false` and
+`deletionPolicy: Orphan` on inventory sources. Never delete and recreate an
+occupied Device, rewrite its identity or `claimRef`, or release capacity to make
+a rollback appear clean.
 
 ## Compatibility
 

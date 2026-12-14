@@ -35,7 +35,7 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 	devices := []*inventory.Device{}
 	for _, name := range []string{"first", "second"} {
 		device := api.device(name, "default", name, "")
-		device.Spec.BMC = &inventory.BMC{Endpoint: "https://bmc.example.test"}
+		device.Spec.BMC = &inventory.BMC{Endpoint: "https://192.0.2.20:443"}
 		must(api.admin.Update(ctx, device))
 		stamp := metav1.Now()
 		device.Status.Discovery = &inventory.DeviceDiscovery{LastAttemptAt: &stamp, LastAttemptEndpoint: device.Spec.BMC.Endpoint, Inventory: &inventory.ObservedInventory{Endpoint: device.Spec.BMC.Endpoint, ObservedAt: stamp, Systems: []inventory.ObservedSystem{{ID: "system", UUID: uuid, SerialNumber: name}}}}
@@ -55,7 +55,7 @@ func TestDeviceUUIDCompletionAPI(t *testing.T) {
 	handler := &Handler{Projects: []string{"datum-cloud"}, Authorize: Authorize, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "datum-cloud", UID: "project-uid"}, Client: api.admin}, nil
 	}}
-	server := httptest.NewTLSServer(handler.Transport(nil, nil))
+	server := httptest.NewTLSServer(handler.Transport(nil, nil, nil))
 	defer server.Close()
 	var config admissionregistration.ValidatingWebhookConfiguration
 	must(yaml.UnmarshalStrict(file("webhook.yaml"), &config))

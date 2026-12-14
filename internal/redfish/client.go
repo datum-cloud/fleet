@@ -142,6 +142,19 @@ func (c *Client) SetUserAgent(userAgent string) error {
 	return nil
 }
 
+func anonymousRegistryPath(p string) bool {
+	name, ok := strings.CutPrefix(p, "/registries/")
+	if !ok || !strings.HasSuffix(name, ".json") || strings.Contains(name, "..") || len(name) > 128 {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func cleanPath(p string) (string, error) {
 	if (p != "/redfish/v1" && !strings.HasPrefix(p, "/redfish/v1/")) || strings.Contains(p, "..") || strings.ContainsAny(p, "?#\\ ") {
 		return "", fmt.Errorf("%w: unexpected resource path", ErrIdentity)
@@ -159,15 +172,38 @@ type guard struct {
 	next             http.RoundTripper
 }
 
+// CloseIdleConnections closes the transport's idle connections, so the
+// next request opens a new one and checks the pin again.
+func (g guard) CloseIdleConnections() {
+	if closer, ok := g.next.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+// CloseIdleConnections closes the client's idle connections. A long-lived
+// caller that replaces the client calls it on the old one, so no connection
+// to the BMC stays open behind it.
+func (c *Client) CloseIdleConnections() {
+	if c.config.HTTPClient != nil {
+		c.config.HTTPClient.CloseIdleConnections()
+	}
+}
+
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	u := r.URL
-	if _, err := cleanPath(u.Path); err != nil || u.Scheme != g.scheme || u.Host != g.host || u.User != nil || u.Fragment != "" || (u.RawQuery != "" && r.Method != http.MethodGet) {
+	allowed, _ := r.Context().Value(registryFetch{}).(bool)
+	anonymous := allowed && r.Method == http.MethodGet && u.RawQuery == "" && anonymousRegistryPath(u.Path)
+	if _, err := cleanPath(u.Path); (err != nil && !anonymous) || u.Scheme != g.scheme || u.Host != g.host || u.User != nil || u.Fragment != "" || (u.RawQuery != "" && r.Method != http.MethodGet) {
 		if r.Body != nil {
 			r.Body.Close()
 		}
 		return nil, fmt.Errorf("%w: unexpected resource path", ErrIdentity)
 	}
 	r = r.Clone(r.Context())
+	if anonymous {
+		r.Header.Del("Authorization")
+		r.Header.Del("X-Auth-Token")
+	}
 	if g.authenticateRoot != nil && r.Method == http.MethodGet && strings.TrimSuffix(u.Path, "/") == "/redfish/v1" && r.Header.Get("Authorization") == "" {
 		g.authenticateRoot(r)
 	}
@@ -189,6 +225,12 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // bodyLimit raises the response bound for the requests of one context.
 type bodyLimit struct{}
+
+type registryFetch struct{}
+
+func withRegistryFetch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, registryFetch{}, true)
+}
 
 func withBodyLimit(ctx context.Context, limit int64) context.Context {
 	return context.WithValue(ctx, bodyLimit{}, limit)
@@ -249,8 +291,10 @@ func classify(err error) error {
 	}
 	// Transport failure, unreadable or oversized response, or a body gofish
 	// cannot decode as the expected schema.
-	return errors.New("redfish: transport failure or unreadable response")
+	return errTransport
 }
+
+var errTransport = errors.New("redfish: transport failure or unreadable response")
 
 // connect reads the service root once and binds the
 // stateless basic-auth client to each call's context.

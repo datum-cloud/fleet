@@ -52,7 +52,7 @@ func TestCapacityUnconfiguredCleaningIsDisabledOnly(t *testing.T) {
 		{"unconfigured enabled", "Enabled", "", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			object := map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": test.policy, "cleaningPolicyRef": map[string]any{"name": test.cleaning}, "reclaimPolicy": "Retain"}}
+			object := map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": test.policy, "cleaningPolicyRef": map[string]any{"name": test.cleaning}, "reclaimPolicy": "Retain"}}
 			if errs := validateObject(t, crd, object, nil); (len(errs) == 0) != test.allowed {
 				t.Fatalf("unexpected cleaning contract result: %v", errs)
 			}
@@ -242,6 +242,11 @@ func TestMachineImageDefinitionAndSourceNeverChange(t *testing.T) {
 	source := func(project string) map[string]any {
 		return publisher("resourcemanager.miloapis.com", "Project", project)
 	}
+	httpsInstall := func(artifacts map[string]any) map[string]any {
+		image := definition("1.2", "Available")
+		image["spec"].(map[string]any)["definition"].(map[string]any)["httpsInstall"] = artifacts
+		return image
+	}
 	both := definition("1.2", "Available")
 	both["spec"].(map[string]any)["source"] = source("provider-example")["spec"].(map[string]any)["source"]
 	bareProject := publisher("resourcemanager.miloapis.com", "Project", "provider-example")
@@ -264,6 +269,11 @@ func TestMachineImageDefinitionAndSourceNeverChange(t *testing.T) {
 		allowed     bool
 	}{
 		{"a definition", definition("1.2", "Available"), nil, true},
+		{"an HTTPS install definition that names only its OS image", httpsInstall(map[string]any{"osReference": "https://images.example/os.raw@" + digest}), nil, true},
+		{"an HTTPS install definition with a private OS image", httpsInstall(map[string]any{"osReference": "gs://fleet-images/os.raw@" + digest}), nil, true},
+		{"an HTTPS install definition with an OS image of another scheme", httpsInstall(map[string]any{"osReference": "s3://fleet-images/os.raw@" + digest}), nil, false},
+		{"an HTTPS install definition without an OS image", httpsInstall(map[string]any{}), nil, false},
+		{"an HTTPS install definition with an unpinned OS image", httpsInstall(map[string]any{"osReference": "https://images.example/os.raw"}), nil, false},
 		{"a published copy", source("provider-example"), nil, true},
 		{"both a definition and a source", both, nil, false},
 		{"a definition without an availability", noAvailability, nil, false},
@@ -324,12 +334,75 @@ func TestPublicationRecordsReferenceASupportedTenant(t *testing.T) {
 	}
 }
 
+// TestPlannedCapacity: a capacity belongs to one slot for life. Its Device
+// is optional and set once; while it has none it must stay Disabled and name
+// the MachineProfile it is expected to satisfy.
+func TestPlannedCapacity(t *testing.T) {
+	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
+	capacity := func(mutate func(spec map[string]any)) map[string]any {
+		spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "expectedMachineProfileRef": map[string]any{"name": "gpu"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+		if mutate != nil {
+			mutate(spec)
+		}
+		return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "slot", "namespace": "default"}, "spec": spec}
+	}
+	withDevice := func(name string) func(map[string]any) {
+		return func(spec map[string]any) { spec["deviceRef"] = map[string]any{"name": name} }
+	}
+	for _, test := range []struct {
+		name    string
+		mutate  func(map[string]any)
+		allowed bool
+	}{
+		{"planned", nil, true},
+		{"planned with a delivery date", func(spec map[string]any) { spec["expectedDelivery"] = "2027-03-01" }, true},
+		{"a delivery date that is not a date", func(spec map[string]any) { spec["expectedDelivery"] = "next spring" }, false},
+		{"planned with no expected profile", func(spec map[string]any) { delete(spec, "expectedMachineProfileRef") }, false},
+		{"planned and enabled", func(spec map[string]any) {
+			spec["allocationPolicy"], spec["cleaningPolicyRef"] = "Enabled", map[string]any{"name": "reuse"}
+		}, false},
+		{"no slot", func(spec map[string]any) { delete(spec, "deviceClaimRef") }, false},
+		{"an empty slot", func(spec map[string]any) { spec["deviceClaimRef"] = map[string]any{"name": ""} }, false},
+		{"attached with no expected profile", func(spec map[string]any) {
+			withDevice("device")(spec)
+			delete(spec, "expectedMachineProfileRef")
+		}, true},
+		{"attached and enabled", func(spec map[string]any) {
+			withDevice("device")(spec)
+			spec["allocationPolicy"], spec["cleaningPolicyRef"] = "Enabled", map[string]any{"name": "reuse"}
+		}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, capacity(test.mutate), nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name     string
+		from, to func(map[string]any)
+		allowed  bool
+	}{
+		{"a Device is attached", nil, withDevice("device"), true},
+		{"the Device is unchanged", withDevice("device"), withDevice("device"), true},
+		{"the Device is changed", withDevice("device"), withDevice("other"), false},
+		{"the Device is cleared", withDevice("device"), nil, false},
+		{"the slot is changed", nil, func(spec map[string]any) { spec["deviceClaimRef"] = map[string]any{"name": "other"} }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, capacity(test.to), capacity(test.from)); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+}
+
 // TestCapacityIsReservedForASupportedTenant: a capacity's reservation is a
 // typed reference to a Milo Project or a Namespace, and it is optional.
 func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
 	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
 	capacity := func(reserved map[string]any) map[string]any {
-		spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+		spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
 		if reserved != nil {
 			spec["reservedFor"] = reserved
 		}
@@ -360,7 +433,7 @@ func TestCapacityIsReservedForASupportedTenant(t *testing.T) {
 func TestCapacityNamesItsLocation(t *testing.T) {
 	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
 	capacity := func(location any) map[string]any {
-		spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+		spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
 		if location != nil {
 			spec["locationRef"] = location
 		}
@@ -424,7 +497,7 @@ func TestCapacityReservationReleasePolicyIsRetainOrReclaim(t *testing.T) {
 		{"empty", "", reserved, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			spec := map[string]any{"deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
+			spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": ""}, "reclaimPolicy": "Retain"}
 			if test.reserved != nil {
 				spec["reservedFor"] = test.reserved
 			}
@@ -485,5 +558,46 @@ func TestMachineClassIsOnlyAPublishedView(t *testing.T) {
 		if name != "source" {
 			t.Errorf("MachineClass spec still defines %q", name)
 		}
+	}
+}
+
+// TestCapacityAdoptionStaysDisabledAndRetained: adopted capacity has a
+// Device, stays Disabled and keeps Retain, and declares CPU and memory.
+func TestCapacityAdoptionStaysDisabledAndRetained(t *testing.T) {
+	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
+	hardware := func() map[string]any {
+		return map[string]any{"cpu": map[string]any{"architecture": "amd64", "cores": int64(24)}, "memory": map[string]any{"capacity": "128Gi"}}
+	}
+	for _, test := range []struct {
+		name    string
+		mutate  func(spec map[string]any)
+		allowed bool
+	}{
+		{"adopted", func(map[string]any) {}, true},
+		{"Enabled", func(spec map[string]any) {
+			spec["allocationPolicy"], spec["cleaningPolicyRef"] = "Enabled", map[string]any{"name": "policy"}
+		}, false},
+		{"Reclaim", func(spec map[string]any) { spec["reservationReleasePolicy"] = ReservationReleaseReclaim }, false},
+		{"planned", func(spec map[string]any) {
+			delete(spec, "deviceRef")
+			spec["expectedMachineProfileRef"] = map[string]any{"name": "profile"}
+		}, false},
+		{"no hardware", func(spec map[string]any) { spec["adoption"] = map[string]any{} }, false},
+		{"no cores", func(spec map[string]any) {
+			spec["adoption"].(map[string]any)["hardware"].(map[string]any)["cpu"] = map[string]any{"architecture": "amd64"}
+		}, false},
+		{"no memory", func(spec map[string]any) {
+			delete(spec["adoption"].(map[string]any)["hardware"].(map[string]any), "memory")
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": "policy"}, "reclaimPolicy": "Retain",
+				"reservedFor": map[string]any{"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "consumer-example"}, "adoption": map[string]any{"hardware": hardware()}}
+			test.mutate(spec)
+			object := map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": spec}
+			if errs := validateObject(t, crd, object, nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
 	}
 }

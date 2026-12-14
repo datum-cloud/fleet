@@ -1,7 +1,9 @@
 package osinstall
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"testing"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/httpsboot/protocoltest"
 )
 
 // reportRoot is an installed OS's / as the report script reads it: DMI,
@@ -56,6 +59,10 @@ func mustWriteData(t *testing.T, name, data string) {
 	}
 }
 
+// reportRequest is the last request the first-boot script sent, as a
+// protocol line.
+var reportRequest string
+
 func runReportScript(t *testing.T, answers []int) (reports []httpsboot.InstallReport, root string, err error) {
 	t.Helper()
 	python, lookErr := exec.LookPath("python3")
@@ -71,7 +78,9 @@ func runReportScript(t *testing.T, answers []int) (reports []httpsboot.InstallRe
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		report, decodeErr := httpsboot.DecodeInstallReport(r.Body)
+		sent, _ := io.ReadAll(r.Body)
+		reportRequest = protocoltest.Request(t, r.Method, r.URL.Path, r.Header.Get("Content-Type"), sent)
+		report, decodeErr := httpsboot.DecodeInstallReport(bytes.NewReader(sent))
 		if decodeErr != nil {
 			http.Error(w, decodeErr.Error(), http.StatusBadRequest)
 			return

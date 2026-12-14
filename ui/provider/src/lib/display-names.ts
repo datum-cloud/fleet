@@ -49,7 +49,8 @@ function chosenName(record: Named): string | undefined {
 
 /**
  * A MachineCapacity as people read it. Capacity records no name of its own,
- * and registered capacity is named from its Device's UID, so the server it
+ * and registered capacity is named from its slot, often an importer's
+ * generated DeviceClaim name, so the server it
  * stands for names it: the Device's display name when the capacity records the
  * Device incarnation it was registered for and this Device is it. Otherwise
  * the capacity's own name when it reads as human, then the Device's, then the

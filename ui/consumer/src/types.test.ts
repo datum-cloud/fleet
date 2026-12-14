@@ -356,3 +356,27 @@ describe('powerRequest', () => {
     expect(toMachine(FIXTURE_MACHINES[3]).powerFailed).toBeUndefined();
   });
 });
+
+describe('a Machine awaiting delivery', () => {
+  const raw = {
+    metadata: { name: 'gpu-01', namespace: 'default', creationTimestamp: '2026-12-01T00:00:00Z' },
+    spec: { machineClassRef: { name: 'example-reserved' }, machineProfileRef: { name: 'example-gpu' }, locationRef: { name: 'example-location' } },
+    status: {
+      conditions: [
+        { type: 'Accepted', status: 'True' as const, reason: 'SyntheticFixtureAccepted' },
+        { type: 'Bound', status: 'False' as const, reason: 'AwaitingDelivery', message: 'the reserved server for this project is planned; expected 2027-03-01' },
+      ],
+    },
+  };
+
+  it('reads Awaiting delivery: never ready, never an error, and never a date', () => {
+    const machine = toMachine(raw);
+    expect(machine.word).toBe('awaiting-delivery');
+    expect(machineStatus(machine)).toEqual({ tone: 'muted', label: 'Awaiting delivery' });
+    expect(isSettling(machine.word)).toBe(false);
+    expect(machine.phase).toBe('Pending');
+    // The reason's customer word only; the condition message, which could carry a date, is never shown.
+    expect(reasonText(machine.phaseReason, 'Pending')).toEqual({ word: 'Awaiting delivery' });
+    expect(JSON.stringify(machineStatus(machine))).not.toContain('2027');
+  });
+});

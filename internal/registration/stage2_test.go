@@ -12,6 +12,7 @@ import (
 	"go.datum.net/fleet/internal/controller"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -55,9 +56,8 @@ func TestOnlyTheStageTwoFieldsChange(t *testing.T) {
 		"owner references": func(c *metal.MachineCapacity) {
 			c.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "owner", UID: "owner-uid"}}
 		},
-		"reclaim policy":   func(c *metal.MachineCapacity) { c.Spec.ReclaimPolicy = "Delete" },
-		"Device reference": func(c *metal.MachineCapacity) { c.Spec.DeviceRef.Name = "another-server" },
-		"another label":    func(c *metal.MachineCapacity) { c.Labels = map[string]string{"edited": "true"} },
+		"reclaim policy": func(c *metal.MachineCapacity) { c.Spec.ReclaimPolicy = "Delete" },
+		"another label":  func(c *metal.MachineCapacity) { c.Labels = map[string]string{"edited": "true"} },
 		"another annotation": func(c *metal.MachineCapacity) {
 			c.Annotations["example.com/note"] = "edited"
 		},
@@ -270,3 +270,37 @@ func TestStatusWritesComeOnlyFromTheProjector(t *testing.T) {
 }
 
 var _ = json.Marshal
+
+// Capacity with no Device attached is planned: it cannot leave Disabled,
+// and its delete reads no Device.
+func TestPlannedCapacityStaysDisabledAndIsDeletedWithoutADevice(t *testing.T) {
+	unattach := func(c *metal.MachineCapacity) {
+		c.Spec.DeviceRef = nil
+		c.Spec.ExpectedMachineProfileRef = &metal.LocalReference{Name: "gpu"}
+	}
+	t.Run("enabling is refused", func(t *testing.T) {
+		handler, device := stageTwo(t)
+		request := update(t, device, unattach, func(c *metal.MachineCapacity) {
+			unattach(c)
+			enable(c)
+		})
+		if response := handler.Handle(context.Background(), request); response.Allowed || !strings.Contains(response.Result.Message, "no Device is attached") {
+			t.Fatalf("planned capacity was enabled: %+v", response.Result)
+		}
+	})
+	t.Run("a Disabled delete reads no Device", func(t *testing.T) {
+		handler, device := stageTwo(t)
+		handler.Authorize = func(_ context.Context, _ Project, _ authenticationv1.UserInfo, attributes authorizationv1.ResourceAttributes) error {
+			if attributes.Resource == "devices" {
+				t.Errorf("a Device read was authorized for planned capacity: %+v", attributes)
+			}
+			return nil
+		}
+		request := registrationRequest(t, device)
+		changeCapacity(&request, unattach)
+		request.Operation, request.OldObject, request.Object = admissionv1.Delete, request.Object, runtime.RawExtension{}
+		if response := handler.Handle(context.Background(), request); !response.Allowed {
+			t.Fatalf("planned capacity could not be deleted: %+v", response.Result)
+		}
+	})
+}

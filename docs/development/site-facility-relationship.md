@@ -4,11 +4,10 @@
 
 ## Implemented scope, not deployment acceptance
 
-This additive implementation starts from staging feature revision
-`0bc37cf23ca949df97b6ede8bc78f2a71c670ac4`. It adds an operator-written `Site`
+This additive implementation adds an operator-written `Site`
 record, Facility premises identifiers, observational readers, IAM declarations,
 and staff directory views. It does not install these
-changes, mutate live records or assert authenticated staging acceptance.
+changes, mutate live records or assert authenticated acceptance.
 
 A clarification of the form **operational Site EX3 relates to provider premises
 EX1** describes two concepts, not two Facilities. It is conceptual evidence only,
@@ -152,7 +151,8 @@ remain observations, not available capacity or readiness.
    authorized reads for spec references. Preserve ephemeral metadata UID and
    resourceVersion preconditions for corrections outside the spec. Review name
    reuse explicitly. No delete/recreate migration is required or allowed here.
-4. Independently review IAM and authenticated staging behavior before rollout.
+4. Independently review IAM and authenticated behavior in a test environment
+   before rollout.
    This task changes no live counts or memberships and does not deploy. Existing
    reported-placement corrections and their separate audit companion are out of scope.
 
@@ -181,7 +181,7 @@ Local validation on this implementation passed the full `go test -race ./...`
 suite with Kubernetes 1.37 envtest assets, provider (392) and consumer (44)
 tests/typechecks/builds, inventory and Milo manifest
 rendering, local documentation links and
-whitespace checks. This is not authenticated staging acceptance. Mobile inspection
+whitespace checks. This is not authenticated acceptance. Mobile inspection
 was attempted at 390×844 with synthetic fixtures, but both browser snapshots timed
 out; the alternate browser host reported unavailable. Visual mobile acceptance
 remains a review gate, not a claimed pass.

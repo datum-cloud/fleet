@@ -31,7 +31,7 @@ func osReference() string {
 func serviceInstallSpec(device *inventory.Device) ops.DeviceInstallationSpec {
 	return ops.DeviceInstallationSpec{
 		OperationEnvelope: envelope(device, staffUser, service("install the first OS")),
-		Image: ops.ImageInput{Name: "fleet-installer", Digest: imageDigest, FirmwareModes: []string{"UEFI"},
+		Image: ops.ImageInput{Name: "example-os", Digest: imageDigest, FirmwareModes: []string{"UEFI"},
 			Downloads: []ops.DownloadInput{{Name: "os", Reference: osReference()}}},
 		BootInterface: "primary",
 		TargetDisks:   []string{"serial:EXAMPLE-SN-" + device.Name},
@@ -89,13 +89,13 @@ func TestServiceInstallation(t *testing.T) {
 		spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
 		spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
 		env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
-			target.CleanHandoff = &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}
 			target.HTTPSInstall, target.TargetDisks = spec.HTTPSInstall, spec.TargetDisks
 			var err error
 			target.Drives, err = cleaning.Manifest(target.CleaningPolicy.Spec, storage)
 			if err != nil {
 				t.Fatal(err)
 			}
+			target.CleanHandoff = env.handoffWipe(device, target, "prior-"+name, 1, nil)
 		})
 		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, uid(n)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n), ops.LabelDeviceUID: string(device.UID)}}, Spec: spec}
 		for scenario, change := range map[string]func(*inventory.ObservedStorage){
@@ -136,7 +136,7 @@ func TestServiceInstallation(t *testing.T) {
 				spec.HTTPSInstall.BootMACAddress = "02:00:00:00:ee:ee"
 			}
 			env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
-				target.CleanHandoff = &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}
+				target.CleanHandoff = env.handoffWipe(device, target, "prior-"+name, 1, nil)
 				target.HTTPSInstall = spec.HTTPSInstall
 				target.TargetDisks = spec.TargetDisks
 			})
@@ -191,12 +191,16 @@ func TestServiceInstallation(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		unverified bool
-		proof      *metal.CleanHandoff
+		proof      string
 		wantReason string
 	}{
-		{"no-handoff-refused", false, nil, ReasonTargetDisks},
-		{"no-handoff-admitted", true, nil, ""},
-		{"complete-proof-admitted", false, &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}, ""},
+		{"no-handoff-refused", false, "", ReasonTargetDisks},
+		{"no-handoff-admitted", true, "", ""},
+		{"complete-proof-admitted", false, "proven", ""},
+		// The setting admits an allocation with no proof. It never excuses
+		// a proof that names a wipe custody cannot find.
+		{"forged-proof-refused", false, "forged", ReasonTargetDisks},
+		{"forged-proof-refused-with-the-setting", true, "forged", ReasonTargetDisks},
 	} {
 		t.Run("allocation-https/unverified/"+tt.name, func(t *testing.T) {
 			env := e.sub(t)
@@ -207,7 +211,12 @@ func TestServiceInstallation(t *testing.T) {
 			spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
 			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
 			env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
-				target.CleanHandoff = tt.proof
+				switch tt.proof {
+				case "proven":
+					target.CleanHandoff = env.handoffWipe(device, target, "prior-"+name, 1, nil)
+				case "forged":
+					target.CleanHandoff = &metal.CleanHandoff{Wipe: "prior-wipe", Fence: 1}
+				}
 				target.HTTPSInstall, target.TargetDisks = spec.HTTPSInstall, spec.TargetDisks
 			})
 			if err := env.coord.Claim(env.ctx, device.Name, device.UID, name); err != nil {
@@ -393,6 +402,16 @@ func TestServiceInstallation(t *testing.T) {
 			"no source recorded":  {func(ev *ops.InstallationEvidence) { ev.FirstBoot.From = "" }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"more than 10 steps":  {func(ev *ops.InstallationEvidence) { ev.Steps = slices.Repeat(ev.Steps, 6) }, ops.PhaseFailed, ReasonInvalidEvidence},
 			"bootstrap evidenced": {func(ev *ops.InstallationEvidence) { ev.InstallerVerifiedBootstrap = imageDigest }, ops.PhaseFailed, ReasonInvalidEvidence},
+			"overwritten members": {func(ev *ops.InstallationEvidence) {
+				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{{Device: "nvme0n1p3", Type: "LVM2_member", UUID: "Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk", Volume: "vg0"}}
+			}, ops.PhaseSucceeded, ""},
+			"an overwritten member out of bounds": {func(ev *ops.InstallationEvidence) {
+				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{{Device: "/dev/nvme0n1p3", Type: "LVM2_member", UUID: "a"}}
+			}, ops.PhaseFailed, ReasonInvalidEvidence},
+			"an overwritten device twice": {func(ev *ops.InstallationEvidence) {
+				member := ops.OverwrittenMemberEvidence{Device: "nvme0n1p3", Type: "linux_raid_member", UUID: "6b1e2f3a-1111-4222-8333-944455556666"}
+				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{member, member}
+			}, ops.PhaseFailed, ReasonInvalidEvidence},
 			"reported in 2001": {func(ev *ops.InstallationEvidence) {
 				ev.FirstBoot.ReportedAt = metav1.NewTime(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 			}, ops.PhaseFailed, ReasonInvalidEvidence},
@@ -406,6 +425,9 @@ func TestServiceInstallation(t *testing.T) {
 				operation := e.serviceInstallation(device, nil)
 				e.settle(device.Name)
 				status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+				if status.Snapshot.Extra[SnapshotInstallOverwritten] != InstallOverwrittenAccepted {
+					t.Fatalf("the snapshot does not accept overwritten members: %v", status.Snapshot.Extra)
+				}
 				evidence := firstBoot(status, device)
 				tc.mutate(&evidence)
 				if err := e.result(device.Name, ops.PhaseSucceeded, encode(t, evidence)); err != nil {
@@ -503,6 +525,7 @@ func TestCheckTargetSerial(t *testing.T) {
 		"exactly one drive":             {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", false), drive("1", "SN-B", false)}}, uid(7)), true},
 		"padded serial":                 {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "  SN-A  ", false)}}, uid(7)), true},
 		"system UUID in upper case":     {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-A", false)}}, strings.ToUpper(uid(7))), true},
+		"drive a Chassis lists":         {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("Chassis/1/Drives/M.2-1", "SN-A", false), drive("Chassis/1/Drives/M.2-2", "SN-B", false)}}, uid(7)), true},
 		"storage not reported":          {device(nil, uid(7)), true},
 		"no such drive":                 {device(&inventory.ObservedStorage{Drives: []inventory.ObservedDrive{drive("0", "SN-B", false)}}, uid(7)), false},
 		"empty storage":                 {device(&inventory.ObservedStorage{}, uid(7)), false},
@@ -554,6 +577,12 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 		"another download name": {func(s *ops.DeviceInstallationSpec) { s.Image.Downloads[0].Name = "image" }, ReasonServiceInstallInputs},
 		"an http image": {func(s *ops.DeviceInstallationSpec) {
 			s.Image.Downloads[0].Reference = strings.Replace(osReference(), "https:", "http:", 1)
+		}, ReasonServiceInstallInputs},
+		"a private store image": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = "gs://fleet-images/talos/metal-amd64.raw@sha256:" + osDigestHex
+		}, ""},
+		"a private store image with a path out": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = "gs://fleet-images/../metal-amd64.raw@sha256:" + osDigestHex
 		}, ReasonServiceInstallInputs},
 		"an OCI image": {func(s *ops.DeviceInstallationSpec) {
 			s.Image.Downloads[0].Reference = "ghcr.io/example/os@sha256:" + osDigestHex
@@ -772,4 +801,151 @@ func TestInstallationEvidenceBounds(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestServiceInstallRefusalsStateTheFix(t *testing.T) {
+	reader := fake.NewClientBuilder().WithScheme(newScheme(t)).Build()
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-shape"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(9)}}}
+	device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(9), Storage: harnessStorage(device)}}}}
+	unpinned := strings.TrimSuffix(osReference(), "@sha256:"+osDigestHex)
+	for name, tc := range map[string]struct {
+		mutate func(*ops.DeviceInstallationSpec)
+		want   []string
+	}{
+		"httpsInstall on a staff installation": {func(s *ops.DeviceInstallationSpec) {
+			s.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: "02:00:00:00:00:01"}
+		}, []string{"boot MAC from the Device interface spec.bootInterface names", "omit spec.httpsInstall"}},
+		"an image reference with no digest": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = unpinned
+		}, []string{"must end in @sha256:<the image digest>", "such as @" + imageDigest + " from spec.image.digest"}},
+		"an image reference with a short digest": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = unpinned + "@sha256:beef"
+		}, []string{"must end in @sha256:<the image digest>", "such as @" + imageDigest}},
+		"an image reference with no digest and no image digest": {func(s *ops.DeviceInstallationSpec) {
+			s.Image.Downloads[0].Reference = unpinned
+			s.Image.Digest = ""
+		}, []string{"must end in @sha256:<the image digest>"}},
+		"two target disks": {func(s *ops.DeviceInstallationSpec) {
+			s.TargetDisks = append(s.TargetDisks, "serial:OTHER")
+		}, []string{"exactly one target disk, as serial:<drive serial>"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := serviceInstallSpec(device)
+			tc.mutate(&spec)
+			refusal := checkServiceInstallation(context.Background(), &Admission{Operation: generated(spec), Device: device, Reader: reader})
+			if refusal == nil || refusal.Reason != ReasonServiceInstallInputs {
+				t.Fatalf("refusal = %v, want %s", refusal, ReasonServiceInstallInputs)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(refusal.Message, want) {
+					t.Errorf("message %q does not contain %q", refusal.Message, want)
+				}
+			}
+		})
+	}
+	t.Run("the reference is not echoed", func(t *testing.T) {
+		spec := serviceInstallSpec(device)
+		spec.Image.Downloads[0].Reference = "https://user:s3cret@images.example/os.raw?sig=token"
+		_, _, err := ServiceInstallImage(spec)
+		if err == nil || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "token") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("an @ in the path does not hide a digest that is present", func(t *testing.T) {
+		spec := serviceInstallSpec(device)
+		spec.Image.Downloads[0].Reference = "https://images.example/a@b.raw@sha256:" + osDigestHex
+		_, digest, err := ServiceInstallImage(spec)
+		if err != nil && strings.Contains(err.Error(), "must end in @sha256") {
+			t.Fatalf("err = %v", err)
+		}
+		if err == nil && digest != "sha256:"+osDigestHex {
+			t.Fatalf("digest = %s", digest)
+		}
+	})
+	t.Run("no image digest to suggest", func(t *testing.T) {
+		spec := serviceInstallSpec(device)
+		spec.Image.Downloads[0].Reference = unpinned
+		spec.Image.Digest = "latest"
+		_, _, err := ServiceInstallImage(spec)
+		if err == nil || strings.Contains(err.Error(), "such as") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestBootInterfaceRefusalListsTheDeviceInterfaces(t *testing.T) {
+	device := &inventory.Device{Spec: inventory.DeviceSpec{Interfaces: []inventory.Interface{
+		{Name: "eth0", MACAddress: "02:00:00:00:00:01"},
+		{Name: "eth1", MACAddress: "02:00:00:00:00:02"},
+		{Name: "bmc"},
+	}}}
+	refusal := checkNetworkBoot(context.Background(), &Admission{Device: device}, "DeviceInstallation", "NIC.Slot.1-1", nil)
+	if refusal == nil || refusal.Reason != ReasonBootInterfaceUnknown {
+		t.Fatalf("refusal = %v", refusal)
+	}
+	for _, want := range []string{`"NIC.Slot.1-1"`, `spec.bootInterface names one of the Device's spec.interfaces`, `"eth0", "eth1"`} {
+		if !strings.Contains(refusal.Message, want) {
+			t.Errorf("message %q does not contain %q", refusal.Message, want)
+		}
+	}
+	if strings.Contains(refusal.Message, `"bmc"`) {
+		t.Errorf("message %q lists an interface with no MAC address", refusal.Message)
+	}
+	if checkNetworkBoot(context.Background(), &Admission{Device: device}, "DeviceInstallation", "eth1", nil) != nil {
+		t.Fatal("a named interface with a MAC address was refused")
+	}
+	empty := checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{}}, "DeviceInstallation", "eth0", nil)
+	if empty == nil || !strings.Contains(empty.Message, "no interface with a MAC address") {
+		t.Fatalf("refusal = %v", empty)
+	}
+}
+
+func TestNewRefusalMessagesFitStatus(t *testing.T) {
+	const maxMessage = 1024
+	long := func(r rune) string { return strings.Repeat(string(r), 63) }
+	var interfaces []inventory.Interface
+	for i := range 32 {
+		interfaces = append(interfaces, inventory.Interface{Name: fmt.Sprintf("%02d", i) + long('\x01')[2:], MACAddress: fmt.Sprintf("02:00:00:00:00:%02x", i)})
+	}
+	refusal := checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{Spec: inventory.DeviceSpec{Interfaces: interfaces}}}, "DeviceInstallation", long('\x01'), nil)
+	if refusal == nil || len([]rune(refusal.Message)) > maxMessage {
+		t.Fatalf("interface refusal is %d runes: %v", len([]rune(refusal.Message)), refusal)
+	}
+	if !strings.Contains(refusal.Message, "more") {
+		t.Errorf("message %q does not say more interfaces exist", refusal.Message)
+	}
+	plain := make([]inventory.Interface, 32)
+	for i := range plain {
+		plain[i] = inventory.Interface{Name: fmt.Sprintf("%02d", i) + long('n')[2:], MACAddress: fmt.Sprintf("02:00:00:00:00:%02x", i)}
+	}
+	refusal = checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{Spec: inventory.DeviceSpec{Interfaces: plain}}}, "DeviceInstallation", long('x'), nil)
+	if refusal == nil || len([]rune(refusal.Message)) > maxMessage || !strings.Contains(refusal.Message, "and 24 more") {
+		t.Fatalf("interface refusal is %d runes: %v", len([]rune(refusal.Message)), refusal)
+	}
+	tags := make([]inventory.Interface, 32)
+	for i := range tags {
+		tags[i] = inventory.Interface{Name: fmt.Sprintf("%02d", i) + strings.Repeat("\u0080", 61), MACAddress: fmt.Sprintf("02:00:00:00:00:%02x", i)}
+	}
+	refusal = checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{Spec: inventory.DeviceSpec{Interfaces: tags}}}, "DeviceInstallation", strings.Repeat("\U000E0001", 63), nil)
+	if refusal == nil || len([]rune(refusal.Message)) > maxMessage || strings.Contains(refusal.Message, "are and") {
+		t.Fatalf("interface refusal is %d runes: %v", len([]rune(refusal.Message)), refusal)
+	}
+	refusal = checkNetworkBoot(context.Background(), &Admission{Device: &inventory.Device{}}, "DeviceInstallation", strings.Repeat("\U000E0001", 63), nil)
+	if refusal == nil || len([]rune(refusal.Message)) > maxMessage {
+		t.Fatalf("interface refusal: %v", refusal)
+	}
+	if got := interfaceList([]string{strings.Repeat("x", maxListedInterfaceBytes+1), "y"}); got != "2 interfaces" {
+		t.Errorf("interfaceList = %q", got)
+	}
+	for _, reference := range []string{strings.Repeat("\x01", 512), strings.Repeat(`\`, 512)} {
+		spec := ops.DeviceInstallationSpec{Image: ops.ImageInput{Digest: imageDigest, Downloads: []ops.DownloadInput{{Name: "os", Reference: reference}}}}
+		_, _, err := ServiceInstallImage(spec)
+		if err == nil || len([]rune(err.Error())) > maxMessage {
+			t.Fatalf("image refusal: %v", err)
+		}
+	}
+	spec := ops.DeviceInstallationSpec{HTTPSInstall: &ops.HTTPSInstallInput{}, TargetDisks: []string{"serial:A", "serial:B"}}
+	if _, err := ServiceInstallSerial(spec); err == nil || len([]rune(err.Error())) > maxMessage {
+		t.Fatalf("serial refusal: %v", err)
+	}
 }

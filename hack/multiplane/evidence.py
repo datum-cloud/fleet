@@ -261,7 +261,7 @@ def libvirt_provider():
         # libvirt appends one 'starting up' block per QEMU start. Independent of the
         # journal, this proves one firmware-network installer start and one disk start.
         qemu = (raw / 'libvirt-qemu' / (harness.domain_name(uid) + '.log')).read_text(errors='replace')
-        blocks = [b for b in re.split(r'^\S+ \S+: starting up ', qemu, flags=re.M)[1:]]
+        blocks = harness.start_blocks(qemu)
         network = [b for b in blocks if '-netdev' in b and '52:54:00:77:00:02' in b]
         disk_only = [b for b in blocks if '-netdev' not in b and 'virtio-disk0' in b]
         # Every component ran the selected accelerator: both domain definitions
@@ -332,16 +332,15 @@ def redfish_provider():
     if len(installed) != 1 or partitions != installed:
         fail('the installer partitioned the target disk %d times, not once for the one finished install' % len(partitions))
     qemu = (raw / 'libvirt-qemu' / 'fleet-lab-target-a.log').read_text(errors='replace')
-    blocks = re.split(r'^\S+ \S+: starting up ', qemu, flags=re.M)[1:]
-    def network(block):
-        return any(lab_mac(a['systemID']) in seg and ('"bootindex":1' in seg or 'bootindex=1' in seg) for seg in re.split(r'\s-device\s', block))
-    order = ['network' if network(b) else 'disk' for b in blocks]
+    blocks = harness.start_blocks(qemu)
+    order = harness.boot_kinds(qemu)
     starts = {'targetA': order, 'targetB': (raw / 'libvirt-qemu' / 'fleet-lab-target-b.log').read_text(errors='replace').count(': starting up ')
               if (raw / 'libvirt-qemu' / 'fleet-lab-target-b.log').exists() else 0}
     # The commissioning's burn-in, A install (network, disk), A wipe, B's
     # install (its network boot was withheld by the lab boot hook), B wipe.
     if order != ['network', 'network', 'disk', 'network', 'network', 'network'] or starts['targetB']:
-        fail('expected target A boots network (burn-in), network, disk, network, network, network and no target B start; got %s' % starts)
+        fail('expected target A boots network (burn-in), network, disk, network, network, network and no target B start; got %s; '
+             "target A's devices with a boot index, by start: %s" % (starts, harness.boot_devices(qemu)))
     # Every lab target start ran the selected accelerator: libvirt logs each
     # QEMU command line, which names the accelerator it ran. The adapter
     # defines a target only while the site runtime publishes the same one.

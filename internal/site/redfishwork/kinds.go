@@ -341,12 +341,23 @@ func (k Installation) Run(ctx context.Context, work *site.Work) (any, error) {
 	return evidence, nil
 }
 
+// Run wipes the planned drive that Check accepted. Its evidence names the
+// planned drives and the policy the plan came from, so custody can check it
+// against the admitted plan.
 func (k Wipe) Run(ctx context.Context, work *site.Work) (any, error) {
+	var spec ops.DeviceWipeSpec
+	if err := json.Unmarshal(work.Inputs, &spec); err != nil {
+		return nil, &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceWipe spec"}
+	}
+	names, ok := spec.OverwriteDrives()
+	if !ok {
+		return nil, &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "this site cleans only by overwriting every planned drive and reading it back"}
+	}
 	steps, err := k.run(ctx, work, wipePhases)
 	if err != nil {
 		return nil, err
 	}
-	return ops.WipeEvidence{Steps: steps, WipedDisks: []string{"disk-0"}}, nil
+	return ops.WipeEvidence{Steps: steps, WipedDisks: names, PolicyDigest: spec.Policy.Digest}, nil
 }
 
 // powerOn is the journaled payload of a power-on step.

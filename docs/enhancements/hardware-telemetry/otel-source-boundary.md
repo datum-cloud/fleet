@@ -11,8 +11,8 @@ Status: **design rationale with a synthetically tested implementation**. The
 [exporter contract](../../../third_party/idrac_exporter/README.md#opt-in-inventory-owner-source-boundary)
 documents the implemented qualified endpoint, shared reader, UUID checks,
 timestamps, and protected-input invalidation. Deployment choices below remain
-rollout obligations, not verified live behavior. Initial live scope is srv3
-only. This design work uses repository sources, not live credentials or BMCs.
+rollout obligations, not verified live behavior. Initial live scope is one
+Device only. This design work uses repository sources, not live credentials or BMCs.
 
 ## Decision and boundaries
 
@@ -276,7 +276,7 @@ replacement behavior is verified, not part of this document.
 
 ## Verification and deployment obligations
 
-Before enabling even srv3 customer output, require synthetic tests for:
+Before enabling even one Device's customer output, require synthetic tests for:
 
 - Exact authenticated GET paths, TLS roots/hostname/client certificate or token,
   missing credentials, wrong authority/UID, deleting objects, changed revisions,
@@ -314,7 +314,7 @@ not BMC/admin credentials. Do not put rendered secrets in Git or generated examp
    build boundary; do not silently introduce a second reader or broad dependencies.
 3. Approve the revision-bound qualified endpoint/config contract with the
    enrichment owner, timestamp semantics, limits, and initial UUID requirement.
-4. Confirm actual srv3 physical/sensor qualification and dedicated account/reader
+4. Confirm the actual physical/sensor qualification of that Device and dedicated account/reader
    availability through separately authorized work. This document establishes none.
 5. Choose raw/qualified process placement, source-generation revocation procedure,
    queue-retention policy, and explicit acceptance of observational race limits.

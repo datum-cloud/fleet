@@ -79,6 +79,11 @@ controller, for the cell's handoffs.
   worker, in the site process. It then writes the Device's fence and the
   stored result to the handoff's status, only if they differ from what the
   status already holds.
+- **Holds.** A worker that stops trying an effect until something changes,
+  as when a firmware setting did not apply, writes a hold to the Device's
+  report handoff status, `status.observation.holds`, read back from the API
+  server, so it outlives the site process. A report reconcile keeps it. See
+  [Preparing the firmware](https-install.md#preparing-the-firmware).
 - **Reports have no age limit.** The site writes a fence report or a result
   when its contents change and never on a timer. The coordinator reads the
   last report written, however old, and does not compare its time with its
@@ -90,8 +95,13 @@ controller, for the cell's handoffs.
 - **One active site.** The process holds the Lease
   `fleet-site.fleet.datumapis.com` in its own namespace before its
   controller runs, and releases it when it stops.
-- **Shutdown.** On a termination signal the site stops every worker, waits
-  for each to return, and then exits. A stopped worker stores no result.
+- **Shutdown.** On a termination signal the site drains. It starts no new
+  worker except a stop, lets the workers that run finish, and writes each
+  result to its handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
+  left it exits. After `--drain-timeout`, 30 minutes unless set, it cancels
+  the workers still running, waits up to 150 seconds for each to return,
+  and exits. A cancelled worker stores no result. See
+  [Rollouts and restarts](#rollouts-and-restarts).
 - **Probes and metrics.** `/healthz` and `/readyz` are served on port 8083
   and controller metrics on port 8082. The site is ready once its handoff
   cache has synced.
@@ -162,11 +172,34 @@ reports `Ready` only when that operation succeeded, which needs the installed
 OS's first-boot report and the closed install window. Bootstrap data, network
 interfaces and quota are not served on this path.
 
+On this path the manager also serves a bound Machine's `spec.powerState`.
+After each power projection it asks the allocator for the power the Machine
+states, and the allocator creates a `DevicePowerOperation` only when one is
+due, as [customer power](../development/device-custody.md#device-power-operations)
+describes. An unset `powerState` leaves power unmanaged. A Machine that sets
+`spec.initialInstallationRef` is refused with `InitialInstallationUnsupported`:
+create the Machine without it, then an Installation that names the Machine.
+The simulator overlay does not serve power and still refuses `powerState: On`.
+
 The cell has no worker that wipes physical drives, so no server can show a
 verified wipe. `--physical-unverified-handoff` binds a server without one and
 admits its installations; without the flag such a bind is refused. For the same
 reason the release of an installed server stops at its cleaning gate and the
-server stays held until staff resolve it.
+server stays held until staff resolve it. Only a listed lab root may turn the
+flag on, and a render check fails any other root that does; see
+[unverified handoff](../../config/README.md#unverified-handoff).
+
+An allocation bound without the flag records the wipe that cleaned its server
+and the fence that wipe was admitted at. The allocator checks that record when
+it binds, and custody does not take its word for it: before it admits an
+installation, and again before it sends one to the site, the coordinator reads
+the wipe the allocation names. The installation is refused unless that wipe
+exists, succeeded for this Device incarnation at the recorded fence, has not
+changed since it was admitted, ran under the allocation's cleaning policy with
+the plan for the server's current drives, and left evidence for every one of
+them. It is also refused when a later wipe of the same Device was admitted,
+because someone held the server after the wipe the allocation names. While the
+wipes cannot be read the installation waits and is not admitted.
 
 For a single-server customer trial, the offering selector need not identify
 one server: use a **reserved-only** offering and reserve only the intended
@@ -251,7 +284,8 @@ UUID come from the Device, and the BMC key from discovery, through the
 The HTTPS install adds three optional objects, which the Pod starts without:
 
 - the ConfigMap `fleet-site-https-boot`, the install's settings only;
-- the ConfigMap `fleet-site-https-boot-root`, the boot root;
+- the ConfigMap `fleet-site-https-boot-root`, the boot root and, optionally,
+  the roots of earlier builds;
 - the Secret `fleet-site-https-boot-token`.
 
 [HTTPS OS install](https-install.md#configuring-a-site) lists their keys.
@@ -362,6 +396,53 @@ that is cancelled or runs out of time while the proxy is still answering the
 The proxy and whatever network path it uses belong to the environment. This repository ships none. No proxy has run against a real
 BMC network.
 
+### A management controller that stops answering
+
+Some BMCs stop answering for the System after a host boot while the rest of
+the Redfish service keeps working: the System answers HTTP 5xx for hours, and
+the service root and the `Managers` collection still answer. A reset of the
+BMC's manager recovers it within minutes and leaves the host running.
+
+**Detection.** When the site cannot read the System because it answers 5xx,
+it reads the service root and the one Manager. If they answer, the operation
+fails with reason `BMCSystemUnanswered` and says so, instead of
+`BMCUnavailable`. When a running operation fails and the System then answers
+5xx while the Manager answers, the result's message says the same, beside the
+operation's own reason.
+
+**Recovery.** It is off by default. A site sets `FLEET_BMC_CONTROLLER_RESET`
+to `Enabled`, from key `mode` of the optional ConfigMap
+`fleet-site-bmc-controller-reset`; any value other than `Enabled` or
+`Disabled` stops the site at start. With it enabled, the site resets the
+manager before an operation starts, then runs the operation once the System
+answers. An operator recovers a controller by submitting the operation again.
+The site sends one `Manager.Reset`, `GracefulRestart` if the Manager
+advertises it and `ForceRestart` otherwise, only when all of these hold:
+
+- no site process began the operation: a resumed, recovered or stopping
+  operation never resets the BMC;
+- the service has exactly one Manager, of type `BMC`, serving the enrolled
+  System alone, and it advertises one of the two reset types;
+- the Manager's virtual media shows nothing inserted, and the update service
+  and task service, where the service root lists them, show nothing running.
+  One that cannot be read counts as busy;
+- the operation's deadline leaves twice the recovery wait;
+- the site has reset this Device's BMC fewer than 2 times in the last 24
+  hours, and not in the last hour.
+
+The site then waits up to 5 minutes for the System to answer. A recovered
+operation succeeds or fails on its own, and its result's message says the
+site reset the BMC, with which reset type and how long the System took to
+answer. A BMC that refuses the reset, or whose System still does not answer,
+fails the operation with `BMCSystemUnanswered` and a message that names what
+a person must do. Once the limit is reached, the message says the site gives
+up and the BMC needs a reset out of band. The site logs every reset it sends.
+
+The count of resets lives in the site process's memory, so a restarted site
+may reset a BMC again sooner. Fleet does not reset a BMC whose service root
+or Manager does not answer, nor one that answers 401: those faults need a
+person or IPMI.
+
 ### Commissioning at a hardware cell
 
 A hardware cell runs a `DeviceCommissioning` whose plan names the
@@ -426,6 +507,11 @@ endpoint. They do not qualify a server or a cluster.
 - **One worker per Device.** The site holds a run lock per Device. A newer
   assignment raises the fence and the older worker stops at its next step. A
   handoff that is redelivered while its assignment runs starts nothing.
+- **The site records that it began.** Before a worker's first effect on a
+  server or on the boot endpoint, the site writes a begun record to the
+  assignment's handoff status and waits for the API server to confirm it. A
+  worker whose record is not confirmed sends nothing and is started again.
+  See [The begun record](#the-begun-record).
 - **The site reports only what it holds.** It publishes the Device's fence,
   its delivery declaration and the stored result of the assignment. The coordinator accepts only this cell's observation of exactly
   the assignment the handoff carries, at its fence, and then labels
@@ -438,22 +524,181 @@ endpoint. They do not qualify a server or a cluster.
   assignment naming another cell and one below the Device's stored fence.
   The site starts neither, leaves its store unchanged and writes no result.
 
-## Restart
+## Rollouts and restarts
 
-The site store lives in the site process's memory. A restarted site has no
-fences, journal or results. If the handoff already carries the result an
-earlier process reported for an assignment, the restarted site adopts that
-result and does not run the assignment again. Any other assignment the
-coordinator still delivers, and has not marked answered, then runs again from
-its first step. Replacing
-the Pod also stops every guest and discards its disk, boot evidence and
-console log.
+A rollout of the site waits for the operations that run. The site
+Deployment uses `Recreate` with one replica, so the old Pod is gone before
+the new one starts, and the old process holds the site Lease until it
+exits: no two site processes run the same operation. The old process is
+sent a termination signal and drains:
 
-Nothing recovers work that was in flight. There is no journal to resume
-from, no record of which steps reached the hardware, and no protection
-against a step running twice across a restart. At an assignment's deadline
-the operation ends `Failed`, and custody handles it as it does any missed
-deadline.
+- An operation that runs when the signal arrives goes on to its end, and
+  its result is written to the handoff before the process exits. An OS
+  install that finishes inside the drain succeeds as if nothing rolled.
+- An assignment delivered during the drain is not started and gets no
+  begun record. The next site process finds it with no record, so it knows
+  that nothing ran, and runs it, however long the drain took, as long as
+  the operation's deadline has not passed. An install, a burn-in or a power
+  operation created during a rollout therefore runs once the rollout is
+  done. Its deadline still counts from its admission, so it has only the
+  time that is left to finish in. A staff install has 60 minutes and needs
+  about 36 of them when it starts, so one that waited longer than about 24
+  minutes is refused before anything is sent. A power operation has 8
+  minutes. One whose deadline passed before any site process began it ends
+  `Stale`, with nothing sent, or `DeadlineExceeded` if the coordinator
+  ended it first. Both are safe: create the operation again. A rollout
+  that waits for nothing takes seconds; one waits this long only while an
+  install or a burn-in is running.
+- A stop assignment delivered during the drain is started. It sends
+  nothing, and it ends a worker that could serve until its deadline, such
+  as a management session, which can last up to an hour.
+- The drain lasts at most `--drain-timeout`, 30 minutes unless set. At the
+  limit the site cancels what still runs. A cancelled burn-in undoes its
+  run before it returns. A cancelled install does not: the next site
+  process finds its begun record and no journal, recovers it as a restart
+  does below, and it ends with its outcome unknown.
+
+The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
+150 seconds the site gives cancelled workers, and a margin. The bundles set
+1980 seconds for the 30-minute limit. Raise both together. A kubelet that
+kills the process first turns the drain into a crash. A rollout can
+therefore stay in progress for up to 33 minutes. The bundles set
+`progressDeadlineSeconds` to 2400 so the Deployment does not report such a
+rollout as failed, with 7 minutes left for the new pod to start. A deploy
+tool that waits less, such as a Flux Kustomization with a `timeout` under
+41 minutes, reports a timeout while
+the site is still draining correctly.
+
+A drain covers a rollout, a scale-down and a node drain. It does not cover
+a crash, a kill, or a lost node: those are restarts.
+
+### The begun record
+
+The site store lives in the site process's memory, so a new site process
+cannot tell from its store whether an earlier one started an operation. The
+begun record is what tells it.
+
+- **Where it is.** The record is the `began` field of the status of the
+  assignment's own `MachineAllocationHandoff`, beside the fence and the
+  result. It names the operation and the fence the site ran it under, and
+  when it was written. A handoff is one admission of one operation, so a
+  record can never be taken for another attempt: one that names another
+  operation, another fence, another assignment digest or another cell is
+  ignored.
+- **Who writes it.** Only the site, through the status subresource it
+  already writes the result through. It needs no new permission and no new
+  kind. Karmada reflects it to the hub with the rest of the observation;
+  the coordinator does not read it.
+- **When.** After the site's own checks and the kind's read-only checks
+  pass, and before the kind runs. The worker waits for the API server to
+  accept the write. If the write fails, the worker sends nothing, stores no
+  result, and is started again after the retry interval.
+- **Reading it.** A worker that has no journal reads the handoff from the
+  API server, not from the site's cache, before it decides anything. If the
+  record cannot be read the worker sends nothing and is started again.
+- **Draining and the Lease.** A draining process keeps its Lease and its
+  API connection until the drain ends, so its workers still write records
+  and results. A process that lost its Lease stops its workers and writes
+  no record: a worker that had not begun sends nothing.
+
+The record is one field on an object that already exists. It is not a
+journal: it says that the site began the operation, not how far it got.
+
+### Restart
+
+A restarted site has no fences, journal or results. If the handoff already
+carries the result an earlier process reported for an assignment, the
+restarted site adopts that result and does not run the assignment again.
+For any other assignment the coordinator still delivers, the new process
+reads the begun record:
+
+| What the new process finds | Before the deadline | After the deadline |
+| --- | --- | --- |
+| No begun record | It runs the operation from its first step, however old it is | `Stale`: nothing ran, nothing sent |
+| A begun record, and the kind is an install, a burn-in or a power operation | It recovers the operation and never runs it again. `StepFailed`, outcome unknown | The same recovery. `DeadlineExceeded`, outcome unknown |
+| A begun record, and the kind is written to run again (virtual media installs, wipes, the other commissioning methods, the local VM kinds) | It runs the operation again from its first step, as before | `DeadlineExceeded` |
+
+Nothing resumes work that was in flight: the record does not say which
+steps reached the hardware. An install, a burn-in or a power operation that
+was in flight when the process died ends `Failed`, and stays failed: Fleet
+does not retry it. Create it again. Running an operation that no site
+process began is not a retry.
+
+An install or a burn-in arms a one-time boot in the server's firmware and
+opens a window at the boot endpoint, and both outlive the site process. The
+recovery looks for them:
+
+| What the recovery finds | What it does | Outcome |
+| --- | --- | --- |
+| The boot endpoint still holds the operation's window | Clears a boot override that is still the operation's and closes the window, also for a customer install. Powers a burn-in's server off | Unknown |
+| The boot endpoint or the BMC cannot be reached | Sends nothing. The message names what it could not check | Unknown |
+| No window, and a boot override or HTTP boot URI is pending | Sends nothing and leaves the override in place | Unknown |
+| No window, no override pending, and the server is powered on | Sends nothing: the server may be running what the earlier process booted | Unknown |
+| No window, no override pending, and the power state cannot be read | Sends nothing | Unknown |
+| No window, no override pending, and the server is powered off | Sends nothing. Nothing is left to undo, but the earlier process may have written the disk before it restored the boot settings | Unknown |
+
+Unknown is `StepFailed` before the operation's deadline and
+`DeadlineExceeded` after it. A recovery never reports `Stale`: with a begun
+record, nothing the server shows afterwards proves that nothing ran. An
+earlier process may have closed its window after the installer wrote, so a
+server that is off with clear boot settings and no open window may hold a
+newly written disk.
+
+The recovery of a power operation sends and reads nothing. The earlier
+process may have sent its one command, so the command is never sent a
+second time, and the operation ends with its outcome unknown.
+
+Fleet treats `StepFailed` and `DeadlineExceeded` as unknown and `Stale` as
+proof that nothing ran. A release frees a server's boot address and network
+claims only after proof. `Stale` now comes only from an operation that no
+site process began before its deadline, so a server left armed, running or
+written is never released as untouched.
+
+Limits that remain:
+
+- An install or a burn-in interrupted while it prepares the server's
+  firmware, before its window opens, ends unknown like any other. The
+  recovery does not undo a firmware setting the earlier process wrote. The
+  operation's message says what the server shows.
+- The record lives on the cell's copy of the handoff. If that copy is
+  deleted and created again while its operation is in flight, the record is
+  lost with it and the next site process runs the operation again. The same
+  holds for a result that was not yet answered.
+- The coordinator fails an operation `DeadlineExceeded` on its own once the
+  deadline and its skew margin pass with no result. An operation no site
+  process began can therefore end `DeadlineExceeded` and not `Stale` when
+  no site process was running to report it in that time.
+
+### Rolling out the begun record
+
+This is a one-time requirement for the first rollout of a site build that
+writes the begun record. A site build from before it wrote no record. An
+operation such a process began and did not finish therefore has no record,
+and the first new process would take it for one that nobody began and run
+it again.
+
+The same holds past the deadline, and for every kind: an operation the
+old build began and did not finish is then reported as one nothing ran for,
+which lets a release free the server's boot address and network claims
+although the server may have been changed.
+
+Roll that build while no operation is in flight at the site:
+
+1. Check that the site's assignment handoffs all carry a result, or wait
+   for the ones that run.
+2. Roll the site. The old process drains, so operations it runs still
+   finish. Do not let the drain reach its limit, and do not force the Pod
+   to stop: an operation cancelled or killed by the old build is the case
+   to avoid.
+3. If an operation was cancelled or killed by the old build anyway, do not
+   let the new site run it. Delete the operation, or turn the site's
+   dispatch off, and check the server's boot override and power before
+   creating the operation again.
+
+An install the old build left with its window still open at the boot
+endpoint is caught regardless: the new run finds the window, undoes it and
+ends unknown. After the first rollout every site process writes the record,
+and this section no longer applies.
 
 ## Secrets
 

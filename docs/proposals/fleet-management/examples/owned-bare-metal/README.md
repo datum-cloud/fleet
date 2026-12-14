@@ -24,7 +24,7 @@ Existing prerequisites:
   `network-management-ca` have been securely populated in operator scope. Endpoint
   resolution/management addressing already exists.
 - **Customer Network `acme-private`:** Existing authorized network reachable in this
-  facility, with IPAM and customer access configured; example subnet is `10.42.0.0/24`.
+  facility, with IPAM and customer access configured; example subnet is `198.51.100.0/24`.
 - **Owned-hardware adapter:** Private hardware compatibility, preparation, boot
   transport, deterministic disk selection, BMC connection, and credential
   configuration. Backend configuration is not expanded into Fleet product resources.
@@ -58,7 +58,7 @@ Existing prerequisites:
 
 8. **The controllers perform an explicit handoff.** After disk-write verification, remove temporary boot media and confirm the maintenance agent has exited; in this example, the server is powered off. The network controller changes the physical port to the authorized tenant network and confirms Ready for the same immutable MachineAllocation. The provider then powers on for local disk boot, honoring the customer Machine's On intent. Customer traffic must not reach the privileged deployment agent. Installation, network, and power operations are serialized; an independent power reconciler cannot race this handoff.
 
-9. **Acme receives the usable allocation and OOB access.** [observations.yaml](observations.yaml) shows the public Machine, Installation, and network results. Platform Ready means the agreed hardware/network/image handoff completed, not that a customer application or SSH service is healthy. This self-managed example has no guest readiness agent, so GuestReady is Unknown. Acme uses its private-network access to reach `10.42.0.23` and its public-key credentials; graphical console works over the platform gateway even if guest networking fails. The console operation envelope is in [requests.yaml](requests.yaml). A short-lived response is issued only to the authorized caller, never stored as a bearer URL in generally readable Machine status.
+9. **Acme receives the usable allocation and OOB access.** [observations.yaml](observations.yaml) shows the public Machine, Installation, and network results. Platform Ready means the agreed hardware/network/image handoff completed, not that a customer application or SSH service is healthy. This self-managed example has no guest readiness agent, so GuestReady is Unknown. Acme uses its private-network access to reach `198.51.100.23` and its public-key credentials; graphical console works over the platform gateway even if guest networking fails. The console operation envelope is in [requests.yaml](requests.yaml). A short-lived response is issued only to the authorized caller, never stored as a bearer URL in generally readable Machine status.
 
 The initial network set is explicit so object-creation order cannot race placement. `initialInstallationRef` has immutable, one-time activation semantics. The initial gate is durably completed; deleting an obsolete Installation later does not turn it back on. Reinstall uses a new Installation with an expected predecessor, while physical replacement uses a new customer Machine. Guest OS administration belongs to Acme after this self-managed handoff. Internal Fleet controllers use the same allocation APIs and add their own managed-node/cluster lifecycle above them.
 

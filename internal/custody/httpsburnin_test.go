@@ -36,7 +36,7 @@ func burnInEvidence(operation *ops.DeviceCommissioning) ops.CommissioningEvidenc
 		Firmware: []ops.FirmwareBaseline{{Component: "BMC", Version: "1.0.0"}},
 		BurnIn: &ops.BurnInEvidence{Method: ops.HTTPSBootBurnIn, WorkloadDigest: plan.Content.BurnIn.Image.Digest, RedfishOff: true, Result: ops.BurnInPassed,
 			StartedAt: started, CompletedAt: metav1.NewTime(started.Add(plan.Content.BurnIn.Duration.Duration)),
-			HTTPSBoot: &ops.HTTPSBootEvidence{BootURI: "https://192.0.2.152/boot/v1/b/[redacted]/ipxe.efi", SourceAddress: burnInSource, OriginalURI: "Empty", RestoredURI: "Empty", Restored: true, PowerAfter: "Off"},
+			HTTPSBoot: &ops.HTTPSBootEvidence{BootURI: "https://192.0.2.200/boot/v1/b/[redacted]/ipxe.efi", SourceAddress: burnInSource, OriginalURI: "Empty", RestoredURI: "Empty", Restored: true, PowerAfter: "Off"},
 			Report:    &ops.BurnInReportEvidence{SystemUUID: snapshot.SystemUUID, SourceAddress: burnInSource, CPUs: 2, TestedBytes: 1 << 30, Passes: 3}}}
 	for _, step := range HTTPSBurnInSteps {
 		if !step.Optional {

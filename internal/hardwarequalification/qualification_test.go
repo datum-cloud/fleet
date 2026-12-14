@@ -209,7 +209,7 @@ func TestAuthorityExactReadsAndFailures(t *testing.T) {
 			}))
 			defer server.Close()
 			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-			config := TransportConfig{Endpoint: server.URL, Authority: strings.TrimPrefix(server.URL, "https://"), BearerToken: "synthetic-token", CA: ca, Timeout: time.Second, MaxResponseBytes: 2048}
+			config := TransportConfig{Endpoint: server.URL, Authority: strings.TrimPrefix(server.URL, "https://"), BearerToken: "synthetic-token", CA: ca, Timeout: 30 * time.Second, MaxResponseBytes: 2048}
 			switch scenario {
 			case "wrong authority":
 				config.Authority = "other"
@@ -229,7 +229,14 @@ func TestAuthorityExactReadsAndFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reader.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			// Only the timeout scenario should end on the deadline. The
+			// others get room for a slow runner, so a refusal is the
+			// server's answer and not an expired context.
+			deadline := 30 * time.Second
+			if scenario == "timeout" {
+				deadline = 50 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), deadline)
 			defer cancel()
 			project, err := reader.Project(ctx, "owner", "project")
 			if scenario != "valid" {
@@ -271,7 +278,7 @@ func TestAuthorityClientCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := NewAuthorityReader(TransportConfig{Endpoint: server.URL, Authority: strings.TrimPrefix(server.URL, "https://"), CA: ca, Certificate: ca, Key: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), Timeout: time.Second, MaxResponseBytes: 2048})
+	reader, err := NewAuthorityReader(TransportConfig{Endpoint: server.URL, Authority: strings.TrimPrefix(server.URL, "https://"), CA: ca, Certificate: ca, Key: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), Timeout: 30 * time.Second, MaxResponseBytes: 2048})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +300,7 @@ func TestAuthorityTokenFileRotation(t *testing.T) {
 	}))
 	defer server.Close()
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-	reader, err := NewAuthorityReader(TransportConfig{Endpoint: server.URL, Authority: strings.TrimPrefix(server.URL, "https://"), CA: ca, BearerTokenFile: filename, Timeout: time.Second, MaxResponseBytes: 2048})
+	reader, err := NewAuthorityReader(TransportConfig{Endpoint: server.URL, Authority: strings.TrimPrefix(server.URL, "https://"), CA: ca, BearerTokenFile: filename, Timeout: 30 * time.Second, MaxResponseBytes: 2048})
 	if err != nil {
 		t.Fatal(err)
 	}

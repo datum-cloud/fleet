@@ -64,6 +64,8 @@ export type StatusTone = 'ok' | 'warning' | 'danger' | 'muted';
 const WORD_TONE: Record<MachineWordKey, StatusTone> = {
   pending: 'muted',
   waiting: 'warning',
+  // Planned and reserved, not delivered yet: a calm wait, never an error.
+  'awaiting-delivery': 'muted',
   preparing: 'warning',
   ready: 'ok',
   allocated: 'ok',

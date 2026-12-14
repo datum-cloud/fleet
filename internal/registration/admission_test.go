@@ -37,8 +37,13 @@ func testScheme(t *testing.T) *runtime.Scheme {
 
 func fixture(t *testing.T) (*Handler, *inventory.Device) {
 	t.Helper()
-	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-1", ResourceVersion: "1"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "SERIAL-1", SystemUUID: "11111111-1111-1111-1111-111111111111", Model: "test"}}}
-	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device).Build()
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-1", ResourceVersion: "1"}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot-a01"}, Identity: inventory.DeviceIdentity{Serial: "SERIAL-1", SystemUUID: "11111111-1111-1111-1111-111111111111", Model: "test"}}}
+	// The slot the Device is recorded at, and a profile a planned capacity
+	// for a slot can expect.
+	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: "slot-a01", Namespace: "default"}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation, ExpectedIdentity: inventory.ExpectedIdentity{Model: "test"}}}
+	profile := &metal.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device, claim, profile, namespace).Build()
 	return &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "provider", UID: "project-1"}, Client: api}, nil
 	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, authorizationv1.ResourceAttributes) error {
@@ -48,8 +53,8 @@ func fixture(t *testing.T) (*Handler, *inventory.Device) {
 
 func registrationRequest(t *testing.T, device *inventory.Device) admission.Request {
 	t.Helper()
-	name := CapacityName(device.UID)
-	capacity := metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID("capacity-" + name), Annotations: map[string]string{DeviceUIDAnnotation: string(device.UID), DeviceVersionAnnotation: device.ResourceVersion, OperationAnnotation: "client-" + name}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	name := CapacityName(device.Spec.ClaimRef.Name)
+	capacity := metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID("capacity-" + name), Annotations: map[string]string{DeviceUIDAnnotation: string(device.UID), DeviceVersionAnnotation: device.ResourceVersion, OperationAnnotation: "client-" + name}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Spec.ClaimRef.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	raw, err := json.Marshal(capacity)
 	if err != nil {
 		t.Fatal(err)
@@ -117,16 +122,25 @@ func TestRegistrationIdentifiesTheCallerByUsername(t *testing.T) {
 func TestRegistrationNegatives(t *testing.T) {
 	tests := map[string]func(*Handler, *inventory.Device, *admission.Request){
 		"stale UID": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
-			changeCapacity(request, func(capacity *metal.MachineCapacity) {
-				capacity.Annotations[DeviceUIDAnnotation] = "old"
-				capacity.Name = CapacityName("old")
-			})
+			changeCapacity(request, func(capacity *metal.MachineCapacity) { capacity.Annotations[DeviceUIDAnnotation] = "old" })
 		},
 		"stale RV": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
 			changeCapacity(request, func(capacity *metal.MachineCapacity) { capacity.Annotations[DeviceVersionAnnotation] = "old" })
 		},
 		"authored name": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
 			changeCapacity(request, func(capacity *metal.MachineCapacity) { capacity.Name = "authored-name" })
+		},
+		"no slot": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
+			changeCapacity(request, func(capacity *metal.MachineCapacity) { capacity.Spec.DeviceClaimRef.Name = "" })
+		},
+		"device of another slot": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
+			changeCapacity(request, func(capacity *metal.MachineCapacity) {
+				capacity.Spec.DeviceClaimRef.Name = "slot-b02"
+				capacity.Name = CapacityName("slot-b02")
+			})
+		},
+		"no device": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
+			changeCapacity(request, func(capacity *metal.MachineCapacity) { capacity.Spec.DeviceRef = nil })
 		},
 		"enabled": func(_ *Handler, _ *inventory.Device, request *admission.Request) {
 			changeCapacity(request, func(capacity *metal.MachineCapacity) { capacity.Spec.AllocationPolicy = "Enabled" })
@@ -195,7 +209,7 @@ func TestRegistrationNegatives(t *testing.T) {
 			*request = registrationRequest(t, device)
 		},
 		"unresolved legacy": func(handler *Handler, _ *inventory.Device, _ *admission.Request) {
-			if err := providerClient(t, handler).Create(context.Background(), &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: "missing"}, AllocationPolicy: "Enabled"}}); err != nil {
+			if err := providerClient(t, handler).Create(context.Background(), &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "missing"}, DeviceRef: &metal.LocalReference{Name: "missing"}, AllocationPolicy: "Enabled"}}); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -340,7 +354,7 @@ func TestDeviceAlreadyBackingCapacity(t *testing.T) {
 	for _, binding := range []string{"device reference", "device UID annotation"} {
 		t.Run(binding, func(t *testing.T) {
 			handler, device := fixture(t)
-			existing := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "earlier-record", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+			existing := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "earlier-record", Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 			if binding == "device UID annotation" {
 				// A capacity whose Device was renamed away still binds the UID.
 				other := device.DeepCopyObject().(*inventory.Device)
@@ -366,7 +380,7 @@ func TestDeviceAlreadyBackingCapacity(t *testing.T) {
 func TestReplacementDeviceUnderSameNameCannotRegister(t *testing.T) {
 	handler, device := fixture(t)
 	api := providerClient(t, handler)
-	registered := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName(device.UID), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	registered := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName(device.Spec.ClaimRef.Name), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Spec.ClaimRef.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	if err := api.Create(context.Background(), registered); err != nil {
 		t.Fatal(err)
 	}
@@ -390,14 +404,14 @@ func TestReplacementDeviceUnderSameNameCannotRegister(t *testing.T) {
 func TestOrphanedCapacityBlocksUnrelatedRegistration(t *testing.T) {
 	handler, device := fixture(t)
 	api := providerClient(t, handler)
-	registered := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName(device.UID), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	registered := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName(device.Spec.ClaimRef.Name), Namespace: "default", Annotations: map[string]string{DeviceUIDAnnotation: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Spec.ClaimRef.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
 	if err := api.Create(context.Background(), registered); err != nil {
 		t.Fatal(err)
 	}
 	if err := api.Delete(context.Background(), device); err != nil {
 		t.Fatal(err)
 	}
-	unrelated := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: "default", UID: "device-unrelated"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "unrelated-serial", SystemUUID: "55555555-5555-5555-5555-555555555555", Model: "test"}}}
+	unrelated := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: "default", UID: "device-unrelated"}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot-unrelated"}, Identity: inventory.DeviceIdentity{Serial: "unrelated-serial", SystemUUID: "55555555-5555-5555-5555-555555555555", Model: "test"}}}
 	if err := api.Create(context.Background(), unrelated); err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +423,7 @@ func TestOrphanedCapacityBlocksUnrelatedRegistration(t *testing.T) {
 	// Remediation: re-record the deleted machine under its old name and
 	// identity as Retired. The capacity resolves again and stays Disabled,
 	// the re-recorded Device cannot register, and other Devices can.
-	restored := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: "default", UID: "device-restored"}, Spec: inventory.DeviceSpec{Lifecycle: inventory.DeviceRetired, Identity: device.Spec.Identity}}
+	restored := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: "default", UID: "device-restored"}, Spec: inventory.DeviceSpec{ClaimRef: device.Spec.ClaimRef, Lifecycle: inventory.DeviceRetired, Identity: device.Spec.Identity}}
 	if err := api.Create(context.Background(), restored); err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +442,7 @@ func TestNonConflictingLegacyCapacityAndAllocationRemainUntouched(t *testing.T) 
 	legacyDevice := device.DeepCopyObject().(*inventory.Device)
 	legacyDevice.Name, legacyDevice.UID, legacyDevice.ResourceVersion = "legacy-device", "legacy-device-uid", ""
 	legacyDevice.Spec.Identity.Serial, legacyDevice.Spec.Identity.SystemUUID = "legacy-serial", "22222222-2222-2222-2222-222222222222"
-	legacy := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "default", UID: "legacy-uid"}, Spec: metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: legacyDevice.Name}, AllocationPolicy: "Enabled", ReclaimPolicy: "Retain", CleaningPolicyRef: metal.LocalReference{Name: "synthetic-tenant-reuse-v1"}}, Status: metal.MachineCapacityStatus{Conditions: []metav1.Condition{{Type: "Available", Status: metav1.ConditionFalse, Reason: "Occupied"}}}}
+	legacy := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "default", UID: "legacy-uid"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: legacyDevice.Name}, DeviceRef: &metal.LocalReference{Name: legacyDevice.Name}, AllocationPolicy: "Enabled", ReclaimPolicy: "Retain", CleaningPolicyRef: metal.LocalReference{Name: "synthetic-tenant-reuse-v1"}}, Status: metal.MachineCapacityStatus{Conditions: []metav1.Condition{{Type: "Available", Status: metav1.ConditionFalse, Reason: "Occupied"}}}}
 	allocation := &metal.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "occupied", Namespace: "default", UID: "allocation-uid"}}
 	for _, object := range []client.Object{legacyDevice, legacy, allocation} {
 		if err := api.Create(ctx, object); err != nil {
@@ -459,9 +473,21 @@ func TestNonConflictingLegacyCapacityAndAllocationRemainUntouched(t *testing.T) 
 	}
 }
 
-func TestCapacityNameIsDerivedFromDeviceUID(t *testing.T) {
-	name := CapacityName("0b1f0a52-6f0e-4f43-9c1e-4c8b7f3d2a10")
-	if name != "device-0b1f0a52-6f0e-4f43-9c1e-4c8b7f3d2a10" || len(name) > 63 {
+func TestCapacityNameIsDerivedFromDeviceClaim(t *testing.T) {
+	if name := CapacityName("slot-a01"); name != "slot-a01" {
 		t.Fatalf("unexpected capacity name %q", name)
+	}
+}
+
+// A planned capacity, with no Device, is expected: the scan of the provider
+// scope skips it, so it blocks no other server's registration.
+func TestPlannedCapacityDoesNotBlockRegistration(t *testing.T) {
+	handler, device := fixture(t)
+	planned := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: CapacityName("slot-planned"), Namespace: "default"}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "slot-planned"}, ExpectedMachineProfileRef: &metal.LocalReference{Name: "gpu"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}}
+	if err := providerClient(t, handler).Create(context.Background(), planned); err != nil {
+		t.Fatal(err)
+	}
+	if response := handler.Handle(context.Background(), registrationRequest(t, device)); !response.Allowed {
+		t.Fatalf("planned capacity blocked an unrelated registration: %+v", response.Result)
 	}
 }

@@ -82,18 +82,17 @@ Multiple registrations do not select an active asset by time or revision.
 
 ## Existing resource audit integration: source-reviewed, not live verified
 
-The following pinned source revisions were inspected. No
+The following sources were inspected. No
 authenticated audit event, deployed audit policy or storage retention was queried
 or verified by this implementation. This is not a claim of live audit completeness.
 
 | Evidence | Source-reviewed coverage and limitation |
 | --- | --- |
-| [Infra audit policy at e9426d5](https://github.com/datum-cloud/infra/blob/e9426d5676a555ba02a990c89d12c144d750d241/apps/datum-control-plane-system/core-control-plane/base/milo-system/apiserver-configs/audit-policy-config.yaml) | ResponseComplete is retained. Fleet is absent from the mutation RequestResponse groups and therefore falls through to **Metadata**: authenticated user/resource/verb/outcome, not change bodies, correction reasons or before/after documents. Auth checks, watches and unauthenticated requests are excluded. |
-| [Infra API-server wiring](https://github.com/datum-cloud/infra/blob/e9426d5676a555ba02a990c89d12c144d750d241/apps/datum-control-plane-system/core-control-plane/base/milo-system/apiserver-kustomization.yaml) and [webhook](https://github.com/datum-cloud/infra/blob/e9426d5676a555ba02a990c89d12c144d750d241/apps/datum-control-plane-system/core-control-plane/base/milo-system/apiserver-configs/audit-webhook-config.yaml) | Existing shared policy and batched webhook to Activity's Vector sidecar. Not a transactional, per-edit audit commit prerequisite. Fleet does not own or replace this configuration. |
-| [Milo default policy at 3c2a160](https://github.com/milo-os/milo/blob/3c2a160d6d5614d6dc7bf119b8d022fc641c5d4f/config/components/apiserver-audit-logging/audit-policy-configmap.yaml) | Also defaults unlisted API groups to Metadata; the Infra deployment overrides this default. Editing only the default would not fix that override. |
+| Deployed audit policy | An API server whose policy leaves Fleet's group out of its mutation `RequestResponse` rules records **Metadata** only: authenticated user, resource, verb and outcome, not change bodies, correction reasons or before/after documents. |
+| [Milo default policy at 3c2a160](https://github.com/milo-os/milo/blob/3c2a160d6d5614d6dc7bf119b8d022fc641c5d4f/config/components/apiserver-audit-logging/audit-policy-configmap.yaml) | Defaults unlisted API groups to Metadata. A deployment can override this default, so editing only the default may not be enough. |
 | [Activity schema at 8958fc5](https://github.com/milo-os/activity/blob/8958fc5ba8e96ec02e246edabe3ba33c1b5ee98f/migrations/001_initial_schema.sql) and [storage model](https://github.com/milo-os/activity/blob/8958fc5ba8e96ec02e246edabe3ba33c1b5ee98f/docs/architecture/data-model.md) | Stores raw event JSON and materialized actor, audit ID, scope, resource and status. Audit TTL moves data to cold storage after 90 days, without a delete TTL in this schema; derived Activities have a 60-day delete TTL. This is configuration evidence, not a guaranteed production retention period or delivery SLA. |
 
-**Exact gap / smallest integration:** the Infra owner should add
+**Exact gap / smallest integration:** the deployment owner should add
 `fleet.datumapis.com` to the existing RequestResponse mutation rule (or a
 devices-only create/update/patch RequestResponse rule before the Metadata
 catch-all). That reuses existing actor/change logging; no Fleet correction

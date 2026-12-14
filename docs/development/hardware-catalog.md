@@ -2,11 +2,8 @@
 
 [Implementation status](README.md) · [Physical inventory](../operations/physical-inventory.md)
 
-This implementation builds on staging branch `feat/manual-inventory-records` at
-`5b60656759033b61674ee202a9ad94f4d49f4a64`, including PR106
-(`11778ec901812747ad7cb5e915f6c7658836bc04`), Site/Facility membership and
-Device reported placement. It preserves the target's provenance-free inventory
-contract and does not replace those APIs or their writers.
+This implementation builds on Site/Facility membership and Device reported
+placement. It preserves the provenance-free inventory contract and does not replace those APIs or their writers.
 The [pinned inventory proposal](../proposals/fleet-management/inventory-reference.md#asset-identity-and-typed-components)
 already describes a reusable model/port shape, initially a document rather than a
 public kind. This authorized implementation promotes that concept to Manufacturer
@@ -304,11 +301,9 @@ regression tests, standalone render, Milo acceptance packaging, documentation
 links and whitespace checks also pass. These are local synthetic checks, not
 remote CI completion, live authorization verification, or deployment acceptance.
 
-The parent task owns CI and the feature-branch merge; further review is waived
-for this merge. No staging deployment or live mutation is part of this work.
 Roll out additive CRDs and least-privilege IAM definitions, then denial-aware
 readers, **before any writer**. Confirm existing Site/Facility/Device placement
-behavior and unreadable/missing catalog fallback on staging. Never roll back by
+behavior and unreadable/missing catalog fallback in a test environment. Never roll back by
 pruning CRDs or catalog/occupied records, downgrading schemas to prune retained
 fields, deleting Devices, or rebinding identity. Roll back readers first while
 retaining additive schemas, records and existing writer authority. Live migration

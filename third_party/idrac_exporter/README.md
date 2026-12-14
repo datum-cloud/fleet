@@ -8,8 +8,8 @@ upstream source files, or run the unrestricted upstream HTTP entrypoint.
 Upstream's MIT license is retained in the runtime image.
 
 The [proposal](../../docs/enhancements/hardware-telemetry/README.md) selects
-upstream, and the [validation](../../docs/enhancements/hardware-telemetry/validation-2026-11-29.md)
-reproduces false zeros, incomplete coverage and unsafe tenant labels. The additive
+upstream, and the [exporter gaps](../../docs/enhancements/hardware-telemetry/exporter-gaps.md)
+cover false zeros, incomplete coverage and unsafe tenant labels. The additive
 entrypoint avoids upstream session creation/deletion, HEAD probes, raw debug
 payload logs, partial-success behavior and cached collection. Missing readings
 use pointer fields over the upstream models, without changing upstream APIs.

@@ -6,8 +6,7 @@ name: pnpm policy
 on:
   pull_request:
   push:
-    branches:
-      - main
+    branches: [main]
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
@@ -21,7 +20,7 @@ concurrency:
 
 jobs:
   pnpm-policy:
-    uses: datum-cloud/actions/.github/workflows/pnpm-policy.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/pnpm-policy.yaml@v1.33.0
     with:
       require-pnpm: true
       require-lockfile: true

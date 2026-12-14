@@ -89,6 +89,20 @@ func nvmeDisks(sys fs.FS) ([]disk, error) {
 // serial exactly. Two namespaces with the serial, on one controller or two,
 // are ambiguous.
 func selectTarget(sys fs.FS, serial string) (disk, error) {
+	target, err := findDisk(sys, serial)
+	if err != nil {
+		return disk{}, err
+	}
+	switch {
+	case target.ReadOnly:
+		return disk{}, refuse(CodeDiskReadOnly, fmt.Errorf("%s is read-only", target.Name))
+	case target.LogicalBlockBytes != 512:
+		return disk{}, refuse(CodeDiskSectorSize, fmt.Errorf("%s has %d-byte logical blocks; the installer writes only to disks with 512-byte logical blocks, because the image's partition table is laid out for them, so reformat the namespace to 512-byte blocks or choose another disk", target.Name, target.LogicalBlockBytes))
+	}
+	return target, nil
+}
+
+func findDisk(sys fs.FS, serial string) (disk, error) {
 	disks, err := nvmeDisks(sys)
 	if err != nil {
 		return disk{}, refuse(CodeDiskProbe, err)
@@ -109,14 +123,7 @@ func selectTarget(sys fs.FS, serial string) (disk, error) {
 		}
 		return disk{}, refuse(CodeDiskAmbiguous, fmt.Errorf("serial %q is on %s", serial, strings.Join(names, ", ")))
 	}
-	target := matches[0]
-	switch {
-	case target.ReadOnly:
-		return disk{}, refuse(CodeDiskReadOnly, fmt.Errorf("%s is read-only", target.Name))
-	case target.LogicalBlockBytes != 512:
-		return disk{}, refuse(CodeDiskSectorSize, fmt.Errorf("%s has %d-byte logical blocks; the installer writes only to disks with 512-byte logical blocks, because the image's partition table is laid out for them, so reformat the namespace to 512-byte blocks or choose another disk", target.Name, target.LogicalBlockBytes))
-	}
-	return target, nil
+	return matches[0], nil
 }
 
 // block is one lsblk device: the disk and, as children, its partitions and
@@ -169,29 +176,37 @@ func validateInactiveDisk(ctx context.Context, run Runner, target disk) error {
 // checkTarget selects the target and refuses one that is in use, carries a
 // member signature, shares a filesystem with another device, or is smaller
 // than minBytes.
-func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minBytes int64) (disk, error) {
+func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minBytes int64) (disk, []staleMember, error) {
 	target, err := selectTarget(sys, serial)
 	if err != nil {
-		return disk{}, err
+		return disk{}, nil, err
 	}
 	if err := validateInactiveDisk(ctx, run, target); err != nil {
-		return disk{}, err
+		return disk{}, nil, err
 	}
 	own, err := probeSignatures(ctx, sys, run, target)
 	if err != nil {
-		return disk{}, err
+		return disk{}, nil, err
+	}
+	stale, err := traceStaleMembers(sys, target, own)
+	if err != nil {
+		return disk{}, nil, err
 	}
 	others, err := probeOthers(ctx, run)
 	if err != nil {
-		return disk{}, refuse(CodeDiskProbe, err)
+		return disk{}, nil, refuse(CodeDiskProbe, err)
 	}
-	if err := checkSharedFilesystems(target, own, others); err != nil {
-		return disk{}, err
+	disks, err := nvmeDisks(sys)
+	if err != nil {
+		return disk{}, nil, refuse(CodeDiskProbe, err)
+	}
+	if err := checkSharedFilesystems(target, disks, own, others); err != nil {
+		return disk{}, nil, err
 	}
 	if target.SizeBytes < minBytes {
-		return disk{}, refuse(CodeDiskTooSmall, fmt.Errorf("%s holds %d bytes, fewer than the %d required", target.Name, target.SizeBytes, minBytes))
+		return disk{}, nil, refuse(CodeDiskTooSmall, fmt.Errorf("%s holds %d bytes, fewer than the %d required", target.Name, target.SizeBytes, minBytes))
 	}
-	return target, nil
+	return target, stale, nil
 }
 
 // systemUUID reads DMI's product UUID in lowercase.

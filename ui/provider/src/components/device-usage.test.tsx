@@ -44,12 +44,12 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Device installed hardware', () => {
   const capacity = FIXTURE_INVENTORY_CAPACITIES[0];
-  const route = record(capacity.spec.deviceRef.name);
+  const route = record(capacity.spec.deviceRef!.name);
   const region = () => screen.getByRole('region', { name: 'Installed hardware · MachineCapacity' });
 
   it('opens the hardware tab from the header and keeps inventory counts and sources separate', () => {
     const inventory = structuredClone(fixtureInventory());
-    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === capacity.spec.deviceRef.name)!;
+    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === capacity.spec.deviceRef!.name)!;
     device.spec.unmappedMACAddresses = ['00:00:5e:00:53:fe'];
     const observation = device.status!.discovery!.inventory!;
     observation.systems![0].storage = { drives: [{ id: 'bay-1', model: 'Example drive', protocol: 'SAS', mediaType: 'SSD', capacityBytes: 123456, firmware: 'EX-1', serialNumber: 'EX-SERIAL', encryptionStatus: 'Encrypted', inVolume: true }] };
@@ -75,7 +75,7 @@ describe('Device installed hardware', () => {
 
   it('labels historical drives and does not infer the absence of a RAID volume link', () => {
     const inventory = structuredClone(fixtureInventory());
-    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === capacity.spec.deviceRef.name)!;
+    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === capacity.spec.deviceRef!.name)!;
     const observation = device.status!.discovery!.inventory!;
     observation.endpoint = 'https://previous.example.test';
     observation.systems![0].storage = { drives: [{ id: 'bay-previous' }] };

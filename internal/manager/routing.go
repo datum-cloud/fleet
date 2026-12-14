@@ -204,7 +204,7 @@ func (r RouteReconciler) Reconcile(ctx context.Context, request RouteRequest) (r
 	}
 	for _, target := range targets {
 		if outcome := r.Handler.ReconcileEvent(ctx, target); outcome.RetryError != nil {
-			return reconcile.Result{}, outcome.RetryError
+			return settle(ctx, outcome.RetryError)
 		}
 	}
 	return reconcile.Result{}, nil

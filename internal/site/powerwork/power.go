@@ -33,11 +33,9 @@ const (
 // resetStep names the one journaled effect.
 const resetStep = "reset"
 
-// Defaults, from #173: the worker must start within two minutes of
-// admission, and the outcome must be observed within three minutes of the
-// command.
+// Defaults, from #173: the outcome must be observed within three minutes of
+// the command.
 const (
-	DefaultStartBy        = 2 * time.Minute
 	DefaultObserveTimeout = 3 * time.Minute
 	defaultPoll           = 2 * time.Second
 	defaultOutage         = time.Minute
@@ -58,8 +56,8 @@ type Power struct {
 }
 
 var (
-	_ site.Kind    = Power{}
-	_ site.StartBy = Power{}
+	_ site.Kind      = Power{}
+	_ site.Recoverer = Power{}
 )
 
 func (p Power) now() time.Time {
@@ -76,9 +74,22 @@ func positive(value, fallback time.Duration) time.Duration {
 	return fallback
 }
 
-// StartBy is the #173 start window. A worker that starts later, with
-// nothing sent, refuses as Stale.
-func (Power) StartBy() time.Duration { return DefaultStartBy }
+// RecoverWithin is nominal: Recover reads and sends nothing.
+func (Power) RecoverWithin() time.Duration { return time.Minute }
+
+// Recover ends a power operation the site recorded as begun and holds no
+// journal of. An earlier site process may have sent its one command, and
+// nothing the server shows now tells whether it did, so nothing is sent a
+// second time and the outcome is unknown.
+func (Power) Recover(_ context.Context, work *site.Work, _ *custody.Refusal) error {
+	// A journal here is a run this process stopped and found again after
+	// the deadline.
+	if journal, err := work.Store().Journal(work.Device); err == nil && slices.ContainsFunc(journal, func(entry site.Entry) bool { return entry.Operation == work.Key() }) {
+		return &site.Cause{Message: "the operation's deadline passed while the power operation was stopped; it was not continued and its outcome is unknown"}
+	}
+	return &site.Cause{Message: "an earlier site process began this power operation and its journal was lost, so it may have sent the command. " +
+		"Nothing was sent again; read the server's power state and submit a new operation if it is still wanted. The outcome is unknown"}
+}
 
 // payload is what the reset step journals before it is sent: when the one
 // command was sent, the power read before it, and the BMC's reset-time

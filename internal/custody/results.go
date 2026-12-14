@@ -15,6 +15,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -102,13 +103,17 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 	// The evidence hook validates against the operation it is for. It is
 	// read only when there is evidence to check; a result for an
 	// unregistered kind is rejected as stale below.
+	// The operation is read by name here and matched to custody's admission
+	// fence below: a stopped operation's result carries the stop's fence,
+	// not the fence it was admitted at.
 	var operation ops.Operation
 	if kind := c.Registry.Kind(result.Operation.Kind); kind != nil && len(result.Evidence) != 0 {
-		found, _, err := c.get(ctx, result.Operation, result.Fence)
-		if err != nil {
+		found := kind.New()
+		if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.config().Namespace, Name: result.Operation.Name}, found); err == nil {
+			operation = found
+		} else if !apierrors.IsNotFound(err) {
 			return err
 		}
-		operation = found
 	}
 	var err error
 	stale := false
@@ -122,14 +127,35 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		if last := spec.LastResult; active == nil && last != nil && last.OperationReference == result.Operation && last.Fence == result.Fence && last.Phase == result.Phase {
 			return errNoChange
 		}
-		if active == nil || active.OperationReference != result.Operation || active.Fence != result.Fence || kind == nil {
+		// A stopping operation accepts only a result at the stop's fence, so
+		// nothing the stopped worker reports under the old fence counts.
+		if active == nil || active.OperationReference != result.Operation || active.CurrentFence() != result.Fence || kind == nil {
 			stale = true
 			return errNoChange
+		}
+		operation := operation
+		if operation != nil && !admittedAt(operation, active.Fence) {
+			operation = nil
 		}
 		switch result.Phase {
 		case ops.PhaseDispatched, ops.PhaseVerifying:
 			if progressRank(result.Phase) <= progressRank(active.Phase) {
 				return errNoChange
+			}
+			// Progress evidence is checked as a final result's is. Evidence
+			// the coordinator cannot accept ends the operation, so a
+			// requester never reads what the kind's check refused.
+			if len(result.Evidence) != 0 {
+				if kind.Evidence == nil || operation == nil {
+					c.failActive(custody, *active, ReasonInvalidEvidence, "the site sent progress evidence that cannot be checked")
+					return nil
+				}
+				canonical, err := kind.Evidence(operation, result.Evidence)
+				if err != nil {
+					c.failActive(custody, *active, ReasonInvalidEvidence, "the progress evidence is invalid: "+err.Error())
+					return nil
+				}
+				active.Progress = &runtime.RawExtension{Raw: canonical}
 			}
 			active.Phase = result.Phase
 			return nil
@@ -142,6 +168,11 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		reason, message := result.Reason, result.Message
 		if reason != "" && !c.Registry.Declared(kind.GVK.Kind, reason, RaisedByWorker) {
 			reason, message = ReasonUndeclared, fmt.Sprintf("the site reported %s, which %s does not declare", reason, kind.GVK.Kind)
+		}
+		// A stopped operation that the site settled says so. A failure keeps
+		// the site's reason, which says what could not be proven.
+		if active.Stop != nil && result.Phase == ops.PhaseSucceeded {
+			reason, message = ReasonStopped, stopMessage(active.Stop.Reason)
 		}
 		result.Reason, result.Message = reason, message
 		var evidence []byte

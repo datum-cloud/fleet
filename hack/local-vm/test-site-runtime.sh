@@ -33,7 +33,7 @@ run() {
     > "$work/out" 2>&1
 }
 
-for ip in 8.8.8.8 194.71.11.137 100.63.255.255 100.128.0.1 172.15.255.255 172.32.0.1 192.0.1.1 192.169.0.1 198.17.0.1 198.20.0.1 223.255.255.255; do
+for ip in 8.8.8.8 198.51.100.137 100.63.255.255 100.128.0.1 172.15.255.255 172.32.0.1 192.0.1.1 192.169.0.1 198.17.0.1 198.20.0.1 223.255.255.255; do
   run public_ipv4 "$ip" || fail "public_ipv4 refused public $ip"
 done
 for ip in 0.1.2.3 10.0.0.1 100.64.0.1 100.127.255.255 127.0.0.1 169.254.169.254 172.16.0.1 172.31.255.255 192.0.0.8 192.168.77.1 \
@@ -60,13 +60,13 @@ done
 [ "$(grep -c -- '--dport 443' "$work/trace")" = 1 ] || fail 'public443 must admit TCP 443 in one rule'
 grep -q public443 "$work/egress.log" || fail 'public443 is not logged'
 
-FLEET_LAB_IMAGE_EGRESS_URL=https://redirect.example/image FLEET_LAB_IMAGE_EGRESS=pinned FAKE_ADDRS='194.71.11.163 194.71.11.137' run lab_image_egress \
+FLEET_LAB_IMAGE_EGRESS_URL=https://redirect.example/image FLEET_LAB_IMAGE_EGRESS=pinned FAKE_ADDRS='198.51.100.163 198.51.100.137' run lab_image_egress \
   || fail "pinned with public addresses failed: $(cat "$work/out")"
-[ "$(sort -u "$work/trace")" = "$(printf '%s\n' '-t mangle -A FLEET-PXE -d 194.71.11.137/32 -p tcp --dport 443 -j RETURN' '-t mangle -A FLEET-PXE -d 194.71.11.163/32 -p tcp --dport 443 -j RETURN')" ] \
+[ "$(sort -u "$work/trace")" = "$(printf '%s\n' '-t mangle -A FLEET-PXE -d 198.51.100.137/32 -p tcp --dport 443 -j RETURN' '-t mangle -A FLEET-PXE -d 198.51.100.163/32 -p tcp --dport 443 -j RETURN')" ] \
   || fail "pinned added: $(cat "$work/trace")"
-grep -q 'pinned mirror.example 194.71.11.137' "$work/egress.log" || fail 'pinned does not log the redirect target'
+grep -q 'pinned mirror.example 198.51.100.137' "$work/egress.log" || fail 'pinned does not log the redirect target'
 
-for addrs in 10.0.0.5 '194.71.11.163 100.64.1.1' 224.0.0.251 127.0.0.1; do
+for addrs in 10.0.0.5 '198.51.100.163 100.64.1.1' 224.0.0.251 127.0.0.1; do
   if FLEET_LAB_IMAGE_EGRESS_URL=https://mirror.example/image FLEET_LAB_IMAGE_EGRESS=pinned FAKE_ADDRS=$addrs run lab_image_egress; then
     fail "pinned admitted a mirror resolving to $addrs"
   fi

@@ -60,6 +60,9 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 	if allocation.Spec.AllocationOnly {
 		return nil, ErrAllocationOnly
 	}
+	if allocation.Spec.Adopted() {
+		return nil, ErrAdopted
+	}
 	action, err := PowerAction(machine.Spec.PowerState)
 	if err != nil {
 		return nil, err

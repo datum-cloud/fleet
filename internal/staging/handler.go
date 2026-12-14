@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,14 +35,18 @@ import (
 // Handler is an event-driven synthetic provider and claim coordinator for
 // one engaged consumer project. It uses the real durable allocator but
 // substitutes an explicit synthetic admission decision and provider
-// observation. It accepts only claims whose power is unset, so unmanaged,
-// or Off, and network interfaces only when its allocator has a network
+// observation. It never serves an initial installation. Unless ServePower
+// is set it accepts only claims whose power is unset, so unmanaged, or Off.
+// It accepts network interfaces only when its allocator has a network
 // owner. A new allocation is placed only on capacity in the Machine's
 // Location, and it also needs current access:
 // an Active MachineOfferingAssignment, or for a reserved-only offering a
 // reservation, that gives the project the Machine's offering and profile.
 type Handler struct {
-	Public   client.Client
+	Public client.Client
+	// Live reads the consumer project past any cache. It confirms that a
+	// Machine is gone before what it held is released.
+	Live     client.Reader
 	Provider client.Client
 	// Allocator allocates and releases in the provider project, on custody.
 	Allocator       *allocation.Allocator
@@ -51,6 +56,10 @@ type Handler struct {
 	// Images resolves an Installation's image. Nil leaves every project's
 	// Installation handler blocked.
 	Images *catalog.Catalog
+	// ServePower accepts a Machine that asks for power On and has the power
+	// projector request spec.powerState. Unset is the simulator, whose
+	// servers are handed over off.
+	ServePower bool
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -66,18 +75,22 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	}
 	var claim fleetv1.Machine
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Name}, &claim); apierrors.IsNotFound(err) {
-		return h.release(ctx, request.Namespace, request.UID, nil)
+		return h.releaseGone(ctx, request)
 	} else if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
 	if claim.UID != request.UID {
-		return h.release(ctx, request.Namespace, request.UID, nil)
+		return h.releaseGone(ctx, request)
 	}
 	if claim.DeletionTimestamp != nil {
-		return h.release(ctx, claim.Namespace, claim.UID, &claim)
+		return h.release(ctx, &claim)
 	}
-	if !poweredOff(claim.Spec.PowerState) || claim.Spec.InitialInstallationRef != nil {
-		return h.rejected(ctx, &claim, "UnsupportedSyntheticRequest", "Synthetic staging accepts Machines without an initial installation whose power is unmanaged or Off.")
+	// The field is immutable, so this never refuses a Machine already bound.
+	if claim.Spec.InitialInstallationRef != nil {
+		return h.rejected(ctx, &claim, "InitialInstallationUnsupported", "Fleet does not serve spec.initialInstallationRef. Create the Machine without it, then create an Installation that names the Machine.")
+	}
+	if !h.ServePower && !poweredOff(claim.Spec.PowerState) {
+		return h.rejected(ctx, &claim, "UnsupportedSyntheticRequest", "Synthetic staging accepts Machines whose power is unmanaged or Off.")
 	}
 
 	var namespace corev1.Namespace
@@ -120,7 +133,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		}
 		return manager.Outcome{}
 	}
-	// Interfaces are checked before any capacity is reserved.
+	// Interfaces are checked before any capacity is reserved. A Machine
+	// that binds adopted capacity is checked too, though nothing attaches
+	// there: the search may still give it an ordinary server.
 	if existing == nil {
 		if err := h.Allocator.CheckNetwork(ctx, &claim, authority.Principal); err != nil {
 			network := allocation.NetworkCondition(&claim, false, err)
@@ -132,6 +147,20 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	}
 	record, err := h.Allocator.Allocate(ctx, allocate)
 	if errors.Is(err, allocation.ErrInsufficientCapacity) {
+		// A more specific reason when the project's reservation is on a
+		// server not yet delivered or on sale. It only explains the wait.
+		if reasons := allocation.AdoptionWaits(err); len(reasons) > 0 {
+			// The project's adopted server is not ready to bind. The
+			// Machine waits for it, not for another server.
+			return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("The server adopted for this project in Location %q cannot be bound yet: %s.", claim.Spec.LocationRef.Name, strings.Join(reasons, "; ")), nil)
+		}
+		waiting, waitErr := h.Allocator.AwaitingDelivery(ctx, allocate)
+		if waitErr != nil {
+			return manager.Outcome{RetryError: waitErr}
+		}
+		if waiting {
+			return h.pending(ctx, &claim, fleetv1.ReasonAwaitingDelivery, fmt.Sprintf("A server reserved for this project in Location %q has not been delivered or is not yet available.", claim.Spec.LocationRef.Name), nil)
+		}
 		return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("No matching server is currently available in Location %q.", claim.Spec.LocationRef.Name), nil)
 	}
 	if errors.Is(err, allocation.ErrCustodyLost) {
@@ -143,7 +172,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		return manager.Outcome{RetryError: err}
 	}
 	now := h.Now().UTC()
-	if record.Spec.AllocationOnly {
+	if record.Spec.AllocationOnly || record.Spec.Adopted() {
 		return h.allocationOnly(ctx, &claim, record, now)
 	}
 	networkStatus, networkReady, networkErr := h.Allocator.Attach(ctx, record, &claim)
@@ -158,6 +187,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		networkStatus = nil
 	}
 	ready := condition("Ready", metav1.ConditionTrue, claim.Generation, "PoweredOffHandoff", "The synthetic powered-off handoff is ready.")
+	if h.ServePower {
+		ready = condition("Ready", metav1.ConditionTrue, claim.Generation, "ServerHandedOver", "The server is bound to this Machine and handed over.")
+	}
 	phase := "Ready"
 	if networkCondition.Status != metav1.ConditionTrue {
 		ready = condition("Ready", metav1.ConditionFalse, claim.Generation, networkCondition.Reason, networkCondition.Message)
@@ -217,6 +249,22 @@ type acceptedRequest struct {
 func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*acceptedRequest, manager.Outcome) {
 	class := &fleetv1.MachineClass{}
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineClassRef.Name}, class); err != nil {
+		if apierrors.IsNotFound(err) && acceptedBefore(claim) {
+			// The publisher prunes the class once the project's last grant
+			// is withdrawn, as when its last reservation is cleared. A
+			// Machine already accepted under the class then says access is
+			// not granted, as it does before the prune, rather than that
+			// the class is pending. A Machine never accepted under it keeps
+			// MachineClassPending, so naming a class the project does not
+			// have reveals nothing about the provider's offerings.
+			withdrawn, readErr := h.withdrawn(ctx, claim.Spec.MachineClassRef.Name)
+			if readErr != nil {
+				return nil, manager.Outcome{RetryError: readErr}
+			}
+			if withdrawn {
+				return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment or reservation gives this project MachineClass %q any longer.", claim.Spec.MachineClassRef.Name))
+			}
+		}
 		return nil, h.dependency(ctx, claim, "MachineClassPending", err)
 	}
 	local := &fleetv1.MachineProfile{}
@@ -224,7 +272,7 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 		return nil, h.dependency(ctx, claim, "MachineProfilePending", err)
 	}
 	if !publishedBy(class, h.ProviderProject) {
-		return nil, h.rejected(ctx, claim, "UnresolvedPublication", "Synthetic allocation requires a publisher-owned class with a current resolved source.")
+		return nil, h.rejected(ctx, claim, "UnresolvedPublication", "The MachineClass is not one the provider published with a current resolved source.")
 	}
 	// The class's publisher must be the provider incarnation that
 	// published it.
@@ -284,6 +332,47 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 	return &acceptedRequest{class: class, offering: offered, profile: profile}, manager.Outcome{}
 }
 
+// acceptedBefore reports whether an earlier pass accepted the Machine under
+// its class: the allocation finalizer, which this handler adds only after
+// acquire passes, and a Bound reason written only after that, or the
+// AccessNotGranted this check itself reported. Without both, a missing class
+// is pending.
+func acceptedBefore(claim *fleetv1.Machine) bool {
+	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
+		return false
+	}
+	bound := apiMeta.FindStatusCondition(claim.Status.Conditions, "Bound")
+	if bound == nil || bound.Status != metav1.ConditionFalse {
+		return false
+	}
+	switch bound.Reason {
+	case fleetv1.ReasonAwaitingDelivery, "InsufficientCapacity", "AccessNotGranted":
+		return true
+	}
+	return false
+}
+
+// withdrawn reports whether the provider still offers the offering a
+// published class of this name would come from, and gives this project
+// nothing through it now. The publisher names each class for its offering.
+func (h Handler) withdrawn(ctx context.Context, name string) (bool, error) {
+	offered := &providerv1.MachineOffering{}
+	if err := h.Provider.Get(ctx, client.ObjectKey{Name: name}, offered); apierrors.IsNotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var assignments providerv1.MachineOfferingAssignmentList
+	if err := h.Provider.List(ctx, &assignments); err != nil {
+		return false, err
+	}
+	reserved, err := offering.Reserved(ctx, h.Provider, offered, h.Project.RouteName)
+	if err != nil {
+		return false, err
+	}
+	return offering.For(offered, assignments.Items, h.Project.RouteName, reserved).Empty(), nil
+}
+
 // publishedPair reports whether the class status is the publisher's summary
 // for the current offering and lists the profile, or allows custom profiles
 // for a custom one.
@@ -306,10 +395,14 @@ func publishedPair(class *fleetv1.MachineClass, offered *providerv1.MachineOffer
 	return false
 }
 
-// allocationOnly reports a Machine bound to a server Fleet does no work on:
-// it is Bound, and it is not Ready, because nothing powers, installs or
-// attaches it.
+// allocationOnly reports a Machine bound to a server Fleet does no work on,
+// allocation-only or adopted: it is Bound, and it is not Ready, because
+// nothing powers, installs or attaches it.
 func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time) manager.Outcome {
+	ready := condition("Ready", metav1.ConditionFalse, claim.Generation, "AllocationOnly", "The server is bound. Fleet does not power it, install it or attach its network.")
+	if record.Spec.Adopted() {
+		ready = condition("Ready", metav1.ConditionFalse, claim.Generation, ReasonAdopted, "The server is bound with the workload it already runs. Fleet does not power it, install it or attach its network.")
+	}
 	observed := metav1.NewTime(now)
 	if claim.Status.AllocatedHardware != nil && claim.Status.AllocatedHardware.ObservedAt != nil {
 		observed = *claim.Status.AllocatedHardware.ObservedAt
@@ -321,7 +414,7 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 		Conditions: []metav1.Condition{
 			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
 			condition("Bound", metav1.ConditionTrue, claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
-			condition("Ready", metav1.ConditionFalse, claim.Generation, "AllocationOnly", "The server is bound. Fleet does not power it, install it or attach its network."),
+			ready,
 		},
 	}
 	status = preserveRequest(claim.Status, status)
@@ -331,6 +424,9 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 	claim.Status = status
 	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}
 }
+
+// ReasonAdopted is the Ready reason of a Machine bound to an adopted server.
+const ReasonAdopted = "Adopted"
 
 // Messages of a Machine whose server the provider reclaimed.
 const (
@@ -404,18 +500,38 @@ func (h Handler) rejected(ctx context.Context, claim *fleetv1.Machine, reason, m
 }
 
 // errReleasing means the release has not finished; the event is retried.
-var errReleasing = errors.New("synthetic release is in progress")
+var errReleasing = manager.InProgressError{Reason: "synthetic release is in progress"}
 
-func (h Handler) release(ctx context.Context, namespace string, uid types.UID, claim *fleetv1.Machine) manager.Outcome {
-	if claim == nil || !contains(claim.Finalizers, allocation.MachineFinalizer) {
-		// A claim that never reached allocation needs no release.
-		return manager.Outcome{}
+// releaseGone releases what a Machine that disappeared still holds: its
+// allocation, and with it the server and the quota claim, or the quota claim
+// alone. A Machine normally disappears only after its release, which leaves
+// nothing to do. One removed without it left everything behind. The release
+// is the one a deleted Machine gets, and it starts only once a live read
+// shows the Machine gone; the cache that reported it missing may lag.
+func (h Handler) releaseGone(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
+	machine := allocation.Machine{Consumer: tenancy.Project(h.Project.RouteName), ConsumerUID: h.Project.UID, Namespace: request.Namespace, Name: request.Name, UID: request.UID}
+	gone, err := machine.Gone(ctx, h.Live)
+	if err != nil || !gone {
+		// A Machine that is still there has events of its own.
+		return manager.Outcome{RetryError: err}
 	}
-	machine := h.machine(claim)
-	current, err := h.Allocator.Get(ctx, machine)
+	released, err := h.Allocator.ReleaseMachine(ctx, machine)
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
+	if !released {
+		return manager.Outcome{RetryError: errReleasing}
+	}
+	return manager.Outcome{}
+}
+
+func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Outcome {
+	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
+		// A claim that never reached allocation needs no release. One that
+		// did and lost its finalizer is released once it is gone.
+		return manager.Outcome{}
+	}
+	machine := h.machine(claim)
 	// Release also covers a Machine deleted before its allocation existed,
 	// which may hold a quota claim.
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
@@ -435,15 +551,9 @@ func (h Handler) release(ctx context.Context, namespace string, uid types.UID, c
 	if !released {
 		return manager.Outcome{RetryError: errReleasing}
 	}
-	if err := h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), uid); err != nil {
-		return manager.Outcome{RetryError: err}
-	}
-	if current == nil {
-		return manager.Outcome{}
-	}
 	// The capacity projector offers the released capacity again from
 	// evidence; custody stays the authority.
-	return manager.Outcome{}
+	return manager.Outcome{RetryError: h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), claim.UID)}
 }
 
 func profilePublished(profile *fleetv1.MachineProfile) bool {
@@ -452,8 +562,8 @@ func profilePublished(profile *fleetv1.MachineProfile) bool {
 }
 
 const (
-	admissionReason  = "SyntheticCrossProjectAdmission"
-	admissionMessage = "Accepted through the explicit synthetic cross-project publication and allocation boundary."
+	admissionReason  = "Admitted"
+	admissionMessage = "Fleet admitted this Machine's request."
 )
 
 func (h Handler) removeFinalizer(ctx context.Context, key client.ObjectKey, uid types.UID) error {
@@ -553,14 +663,19 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 			return manager.Handlers{}, fmt.Errorf("%w: synthetic staging has no allocator or provider", manager.ErrEventWiringUnavailable)
 		}
 		handler := template
-		handler.Public, handler.Project = binding.Client, binding.Project
+		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}
 		}
 		// The power projector reads the custody of the Machine's allocation
-		// in the provider project.
-		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, manager.PowerProjector{Client: binding.Client, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace})
+		// in the provider project, and asks for the Machine's power intent
+		// where the site serves it.
+		power := manager.PowerProjector{Client: binding.Client, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace}
+		if template.ServePower {
+			power.Requests = template.Allocator
+		}
+		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, power)
 		return handlers, nil
 	}
 }

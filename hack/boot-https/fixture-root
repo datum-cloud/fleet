@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Write a throwaway public root to OUT_PEM for build checks before the staging
-# root exists. Its key is generated in a temporary directory and deleted
+# Write a throwaway public root to OUT_PEM for build checks and self-tests. Its key is generated in a temporary directory and deleted
 # before this exits, so nothing can ever sign under it. The subject names it
 # a fixture; never commit it and never serve a loader built with it.
 set -euo pipefail

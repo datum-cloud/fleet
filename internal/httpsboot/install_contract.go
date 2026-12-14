@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,12 +32,15 @@ import (
 // pinned to: the source of the first GET of the window's loader URL, which
 // carries the window's boot secret.
 const (
-	// BootSecretPrefix is followed by <boot secret>/ipxe.efi. It is the
-	// loader URL the worker arms a BMC with for one window, and the only
-	// route that pins a window to a source.
+	// BootSecretPrefix is followed by <boot secret>/ipxe.efi, for a boot
+	// secret in NewSecret's form. It and ShortBootPrefix carry the loader
+	// URL the worker arms a BMC with for one window, and are the only
+	// routes that pin a window to a source.
 	BootSecretPrefix = "/boot/v1/b/"
 	// BootSecretLoader is the file under BootSecretPrefix<boot secret>/.
 	BootSecretLoader = "ipxe.efi"
+	ShortBootPrefix  = "/b/"
+	ShortBootSuffix  = ".efi"
 	// NextPrefix is followed by a MAC in iPXE's hexhyp form. The loader
 	// chains to it after the marker; the endpoint answers with NextScript
 	// for a MAC in an open window already pinned to the request's source,
@@ -53,11 +58,16 @@ const (
 const (
 	WindowKernel = "vmlinuz"
 	WindowInitrd = "installer.cpio.gz"
-	// WindowConfig is served once; afterwards it answers 410 Gone.
+	// WindowConfig is served to the capability's holder at the pinned
+	// source until the installer's first status; afterwards it answers 410
+	// Gone.
 	WindowConfig = "config.json"
 	// WindowStatusFile takes the installer's POSTed InstallerStatus.
 	WindowStatusFile = "status"
+	WindowOSImage    = "os.raw"
 )
+
+const ImageStoreScheme = "gs://"
 
 // Evidence-port routes, behind the evidence bearer token.
 const (
@@ -87,7 +97,9 @@ const InstallConfigVersion = "fleet.datumapis.com/install-config/v1"
 const (
 	MaxInstallConfigBytes   = 8 << 10
 	MaxInstallReportBytes   = 4 << 10
-	MaxInstallerStatusBytes = 256
+	MaxInstallerStatusBytes = 512
+	MaxInstallStatusBytes   = 4 << 10
+	MaxOverwrittenMembers   = 8
 	MaxOpenRequestBytes     = 16 << 10
 	MaxWindowStatusBytes    = 16 << 10
 	// MaxBootstrapInstallConfigBytes and MaxBootstrapOpenRequestBytes bound
@@ -156,6 +168,9 @@ const TargetDiskPrefix = "serial:"
 
 var (
 	hex64       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	base32x26   = regexp.MustCompile(`^[a-z2-7]{26}$`)
+	storeBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$`)
+	storeObject = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	hex16       = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	sha256Value = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	diskSerial  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$`)
@@ -215,16 +230,20 @@ type OpenRequest struct {
 	// MACs are the boot NIC MACs in lowercase colon form, 1 to
 	// MaxWindowMACs, that NextPrefix answers for.
 	MACs []string `json:"macs"`
-	// Kind is WindowKindInstall, which an empty kind also means, or
-	// WindowKindBurnIn. An install window carries InstallerDigest and
-	// Config; a burn-in window carries ImageDigest and BurnIn instead.
+	// Kind is WindowKindInstall, which an empty kind also means,
+	// WindowKindBurnIn or WindowKindWipe. An install window carries
+	// InstallerDigest and Config; a burn-in window carries ImageDigest and
+	// BurnIn instead, and a wipe window InstallerDigest and Wipe.
 	Kind string `json:"kind,omitempty"`
-	// InstallerDigest is sha256:<hex> of the installer's SHA256SUMS. The
-	// endpoint refuses a window whose digest is not the one it serves.
+	// LoaderDigest is sha256:<hex> of the loader the window's boot secret
+	// URL serves. InstallerDigest is sha256:<hex> of the installer's
+	// SHA256SUMS. An endpoint process opens a window only for a loader and
+	// an installer it holds, its own or an earlier generation's, and the
+	// window is served exactly those.
+	LoaderDigest    string `json:"loaderDigest"`
 	InstallerDigest string `json:"installerDigest,omitempty"`
-	// ImageDigest is sha256:<hex> of the burn-in image's SHA256SUMS. The
-	// endpoint refuses a burn-in window whose digest is not the one it
-	// serves.
+	// ImageDigest is sha256:<hex> of the burn-in image's SHA256SUMS, under
+	// the same rule.
 	ImageDigest string `json:"imageDigest,omitempty"`
 	// FetchExpires ends fetches from the window, and ReportExpires the
 	// first-boot report. FetchExpires is not after ReportExpires.
@@ -237,6 +256,7 @@ type OpenRequest struct {
 	// BurnIn is the burn-in image's config without Status, under the same
 	// rules as Config.
 	BurnIn *BurnInConfig `json:"burnIn,omitempty"`
+	Wipe   *WipeConfig   `json:"wipe,omitempty"`
 }
 
 // InstallConfig is the installer's config.json.
@@ -309,9 +329,89 @@ type ReportConfig struct {
 // sha256:<hex> digest of the bootstrap data the installer verified on disk,
 // and only written carries it.
 type InstallerStatus struct {
-	State     string `json:"state"`
-	Code      string `json:"code,omitempty"`
-	Bootstrap string `json:"bootstrap,omitempty"`
+	State       string              `json:"state"`
+	Code        string              `json:"code,omitempty"`
+	Bootstrap   string              `json:"bootstrap,omitempty"`
+	Conflict    DiskConflict        `json:"conflict,omitzero"`
+	Wiped       []WipedDisk         `json:"wiped,omitempty"`
+	Overwritten []OverwrittenMember `json:"overwritten,omitempty"`
+}
+
+type OverwrittenMember struct {
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	UUID   string `json:"uuid"`
+	Volume string `json:"volume,omitempty"`
+}
+
+func (s InstallerStatus) Equal(other InstallerStatus) bool {
+	return s.State == other.State && s.Code == other.Code && s.Bootstrap == other.Bootstrap && s.Conflict == other.Conflict && slices.EqualFunc(s.Wiped, other.Wiped, func(a, b WipedDisk) bool {
+		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Device == b.Device && slices.Equal(a.Found, b.Found) && slices.Equal(a.Removed, b.Removed) && a.BootEntry == b.BootEntry
+	}) && slices.Equal(s.Overwritten, other.Overwritten)
+}
+
+func (s InstallerStatus) IsZero() bool { return s.Equal(InstallerStatus{}) }
+
+type DiskConflict struct {
+	Target string `json:"target"`
+	Device string `json:"device"`
+	Serial string `json:"serial,omitempty"`
+	UUID   string `json:"uuid,omitempty"`
+	Type   string `json:"type,omitempty"`
+}
+
+var (
+	conflictDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$`)
+	conflictSerial = regexp.MustCompile(`^[A-Za-z0-9._:+/ -]{1,64}$`)
+	conflictUUID   = regexp.MustCompile(`^[0-9A-Za-z:-]{1,64}$`)
+	conflictType   = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
+	memberType     = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
+	memberUUID     = regexp.MustCompile(`^[0-9A-Za-z:-]{1,64}$`)
+	memberVolume   = regexp.MustCompile(`^[A-Za-z0-9+_.:-]{1,128}$`)
+)
+
+func ConflictCode(code string) bool {
+	return code == "target-disk-member" || code == "fs-uuid-collision" || code == "part-uuid-collision"
+}
+
+func (c DiskConflict) ValidateFor(code string) error {
+	switch {
+	case !ConflictCode(code):
+		return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
+	case c.Device == c.Target && code != "target-disk-member":
+		return errors.New("httpsboot: only target-disk-member names a conflict on the target itself")
+	}
+	return c.Validate()
+}
+
+func (m OverwrittenMember) Validate() error {
+	switch {
+	case !conflictDevice.MatchString(m.Device):
+		return errors.New("httpsboot: an overwritten member names its device by kernel name")
+	case !memberType.MatchString(m.Type):
+		return errors.New("httpsboot: an overwritten member's type is [A-Za-z0-9_]{1,32}")
+	case !memberUUID.MatchString(m.UUID):
+		return errors.New("httpsboot: an overwritten member's UUID is [0-9A-Za-z:-]{1,64}")
+	case m.Volume != "" && !memberVolume.MatchString(m.Volume):
+		return errors.New("httpsboot: an overwritten member's volume is [A-Za-z0-9+_.:-]{1,128}")
+	}
+	return nil
+}
+
+func (c DiskConflict) Validate() error {
+	switch {
+	case !conflictDevice.MatchString(c.Target) || !conflictDevice.MatchString(c.Device):
+		return errors.New("httpsboot: a disk conflict names its devices by kernel name")
+	case c.Serial != "" && !conflictSerial.MatchString(c.Serial):
+		return errors.New("httpsboot: a disk conflict's serial is 1 to 64 plain characters")
+	case c.UUID == "" && c.Device != c.Target:
+		return errors.New("httpsboot: a disk conflict with another device names the identifier they share")
+	case c.UUID != "" && !conflictUUID.MatchString(c.UUID):
+		return errors.New("httpsboot: a disk conflict's UUID is [0-9A-Za-z:-]{1,64}")
+	case c.Type != "" && !conflictType.MatchString(c.Type):
+		return errors.New("httpsboot: a disk conflict's type is [A-Za-z0-9_]{1,32}")
+	}
+	return nil
 }
 
 // InstallReport is the body the installed OS POSTs at first boot.
@@ -340,16 +440,22 @@ type ReceivedReport struct {
 // Served records which window files were delivered completely. Loader is
 // the loader fetched from the window's boot secret URL.
 type Served struct {
-	Loader  bool `json:"loader"`
-	Script  bool `json:"script"`
-	Vmlinuz bool `json:"vmlinuz"`
-	Initrd  bool `json:"initrd"`
-	Config  bool `json:"config"`
+	Loader bool `json:"loader"`
+	// LoaderDigest is sha256:<hex> of the loader the window's loader URL
+	// last delivered completely. It is the loader the open named when the
+	// process that answered held it, and that process's own loader of the
+	// same boot root and boot address when it did not.
+	LoaderDigest string `json:"loaderDigest,omitempty"`
+	Script       bool   `json:"script"`
+	Vmlinuz      bool   `json:"vmlinuz"`
+	Initrd       bool   `json:"initrd"`
+	Config       bool   `json:"config"`
 }
 
-// DiskBootConfirmation identifies the window the worker actually armed.
+// DiskBootConfirmation identifies the window the worker actually armed. The
+// boot secret's digest is unique to one open, so it tells the window from
+// any other opened under the same key.
 type DiskBootConfirmation struct {
-	Instance         string `json:"instance"`
 	Operation        string `json:"operation"`
 	Fence            int64  `json:"fence"`
 	BootSecretSHA256 string `json:"bootSecretSHA256"`
@@ -359,15 +465,22 @@ type DiskBootConfirmation struct {
 // the capability, the token or the config.
 type WindowStatus struct {
 	ReportPhase string `json:"reportPhase,omitempty"`
-	// Instance changes on every endpoint start. A different instance than
-	// the one the window was opened on means the window's state was lost.
-	Instance  string `json:"instance"`
-	Operation string `json:"operation"`
-	Fence     int64  `json:"fence"`
+	Operation   string `json:"operation"`
+	Fence       int64  `json:"fence"`
 	// BootSecretSHA256 is the lowercase hex SHA-256 of the window's boot
-	// secret. The worker proves with it that the boot URI a BMC stores is
-	// the one this window's install armed.
+	// secret. It is unique to one open: the worker proves with it that the
+	// window it reads is the one it opened, and that the boot URI a BMC
+	// stores is the one this window's install armed.
 	BootSecretSHA256 string `json:"bootSecretSHA256"`
+	// LoaderDigest is the loader the open named. BootRootSHA256 and
+	// BootAddress are the scope the window was opened under: the lowercase
+	// hex fingerprint of the boot root and the boot address. An endpoint
+	// process answers the window's loader URL only when they are its own,
+	// so Served.LoaderDigest always names a loader built for them, whether
+	// or not it is LoaderDigest.
+	LoaderDigest   string `json:"loaderDigest,omitempty"`
+	BootRootSHA256 string `json:"bootRootSHA256,omitempty"`
+	BootAddress    string `json:"bootAddress,omitempty"`
 	// Source is the address the window is pinned to: the source of the first
 	// GET of the window's loader URL. It is empty until then.
 	Source     string          `json:"source,omitempty"`
@@ -383,8 +496,9 @@ type WindowStatus struct {
 	// any other source is answered as an unknown path and not counted.
 	Duplicates int `json:"duplicates"`
 	Rejected   int `json:"rejected"`
-	// Kind is WindowKindBurnIn for a burn-in window and empty for an install
-	// window. BurnIn is set exactly when Kind is.
+	// Kind is WindowKindBurnIn for a burn-in window, WindowKindWipe for a
+	// wipe window and empty for an install window. BurnIn is set exactly
+	// when Kind is WindowKindBurnIn.
 	Kind   string        `json:"kind,omitempty"`
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
 }
@@ -416,7 +530,7 @@ func WindowKey(operationKey string) string {
 func ValidWindowKey(key string) bool { return hex16.MatchString(key) }
 
 // NewSecret returns 32 random bytes, lowercase hex encoded: a capability, a
-// report token or a boot secret.
+// report token or the boot secret of a worker that takes no short one.
 func NewSecret() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -427,6 +541,25 @@ func NewSecret() (string, error) {
 
 // ValidSecret reports whether value has NewSecret's form.
 func ValidSecret(value string) bool { return hex64.MatchString(value) }
+
+const MaxWindowURLLength = 64
+
+const (
+	BootSecretHeader = "Fleet-Boot-Secret"
+	ShortBootSecret  = "short"
+)
+
+func NewBootSecret() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:])), nil
+}
+
+func validShortBootSecret(value string) bool { return base32x26.MatchString(value) }
+
+func ValidBootSecret(value string) bool { return validShortBootSecret(value) || ValidSecret(value) }
 
 // SecretSHA256 is the lowercase hex SHA-256 of a secret, as the endpoint
 // keeps it.
@@ -449,17 +582,45 @@ func ParseTargetDisk(value string) (string, error) {
 	return serial, nil
 }
 
-// ParseOSImage splits an os download reference, https://<host>/<path>@sha256:<hex>,
+// ParseOSImage splits an os download reference, https://<host>/<path>@sha256:<hex>
+// or gs://<bucket>/<object>@sha256:<hex>,
 // into the image URL and its digest.
 func ParseOSImage(reference string) (imageURL, digest string, err error) {
 	imageURL, hexDigest, ok := strings.Cut(reference, "@sha256:")
 	if !ok || !hex64.MatchString(hexDigest) {
 		return "", "", errors.New("httpsboot: the os image reference does not end in @sha256:<hex>")
 	}
-	if err := validImageURL(imageURL); err != nil {
+	if err := validImageSource(imageURL, false); err != nil {
 		return "", "", err
 	}
 	return imageURL, "sha256:" + hexDigest, nil
+}
+
+func ParseStoreImage(location string) (bucket, object string, ok bool) {
+	rest, found := strings.CutPrefix(location, ImageStoreScheme)
+	if !found {
+		return "", "", false
+	}
+	bucket, object, found = strings.Cut(rest, "/")
+	if !found || !storeBucket.MatchString(bucket) || len(object) > 1024 || !storeObject.MatchString(object) {
+		return "", "", false
+	}
+	for segment := range strings.SplitSeq(object, "/") {
+		if segment == "." || segment == ".." {
+			return "", "", false
+		}
+	}
+	return bucket, object, true
+}
+
+func validImageSource(raw string, served bool) error {
+	if !served && strings.HasPrefix(raw, ImageStoreScheme) {
+		if _, _, ok := ParseStoreImage(raw); !ok {
+			return errors.New("httpsboot: the os image location must be gs://<bucket>/<object> with a bucket of [a-z0-9._-]{3,63} and an object of slash-separated [A-Za-z0-9._-] segments")
+		}
+		return nil
+	}
+	return validImageURL(raw)
 }
 
 // plainHTTPS reports whether raw starts with a lowercase https:// scheme and
@@ -534,11 +695,21 @@ func ParseNextPath(path string) (string, bool) {
 
 // BootSecretPath is the loader route of a window's boot secret.
 func BootSecretPath(secret string) string {
+	if validShortBootSecret(secret) {
+		return ShortBootPrefix + secret + ShortBootSuffix
+	}
 	return BootSecretPrefix + secret + "/" + BootSecretLoader
 }
 
 // ParseBootSecretPath returns the boot secret of a window loader route.
 func ParseBootSecretPath(path string) (string, bool) {
+	if rest, ok := strings.CutPrefix(path, ShortBootPrefix); ok {
+		secret, found := strings.CutSuffix(rest, ShortBootSuffix)
+		if !found || !validShortBootSecret(secret) {
+			return "", false
+		}
+		return secret, true
+	}
 	rest, ok := strings.CutPrefix(path, BootSecretPrefix)
 	if !ok {
 		return "", false
@@ -552,7 +723,7 @@ func ParseBootSecretPath(path string) (string, bool) {
 
 // RedactedBootSecretPath is BootSecretPath with the secret left out, for
 // journals and evidence.
-const RedactedBootSecretPath = BootSecretPrefix + redactedToken + "/" + BootSecretLoader
+const RedactedBootSecretPath = ShortBootPrefix + redactedToken + ShortBootSuffix
 
 // WindowPath is the route of one window file.
 func WindowPath(capability, file string) string {
@@ -571,7 +742,7 @@ func ParseWindowPath(path string) (capability, file string, ok bool) {
 		return "", "", false
 	}
 	switch file {
-	case WindowKernel, WindowInitrd, WindowBurnInInitrd, WindowConfig, WindowStatusFile:
+	case WindowKernel, WindowInitrd, WindowBurnInInitrd, WindowConfig, WindowStatusFile, WindowOSImage:
 		return capability, file, true
 	}
 	return "", "", false
@@ -614,6 +785,10 @@ func StatusURL(addr netip.Addr, capability string) string {
 	return endpointURL(addr, WindowPath(capability, WindowStatusFile))
 }
 
+func WindowImageURL(addr netip.Addr, capability string) string {
+	return endpointURL(addr, WindowPath(capability, WindowOSImage))
+}
+
 // ReportURL is the installed OS's report URL.
 func ReportURL(addr netip.Addr, key string) string {
 	return endpointURL(addr, ReportPath(key))
@@ -625,12 +800,61 @@ func NextScript(addr netip.Addr, capability, mac string) []byte {
 	return nextScript(addr, capability, mac, WindowInitrd)
 }
 
+// RolloutSkew is how long a rollout can keep an endpoint process that does
+// not hold a window's boot files in service beside one that does: a rolling
+// update of two replicas with the packaged 75 second shutdown delay each,
+// rounded up. A boot's fetches reach either process for that long, so every
+// retry budget of a boot covers it.
+const RolloutSkew = 3 * time.Minute
+
+// ScriptRetryPauses are the seconds a window's script waits before each new
+// attempt at a file it could not fetch: 1, 2, 3 and 4 seconds, then 5
+// seconds each, 39 pauses and 185 seconds in all, so 40 attempts spread
+// over more than RolloutSkew. An endpoint process that does not hold the
+// window's boot image, or cannot answer for the window at that moment,
+// answers 503 at once and closes the connection, and one that is being
+// replaced refuses the connection; another process, or the same one a
+// moment later, answers. The loader's own tries at the next script follow
+// the same schedule, in build/boot-https/diag.ipxe.in.
+//
+// The script's wait for one file is bounded: 185 seconds of pauses, plus
+// the time its 40 attempts take, each at most the fetch's own timeout. An
+// attempt that is answered 503, 404 or with a refused connection takes no
+// time to speak of, and once the window's fetch has ended every attempt is
+// answered 404, so a script gives up at most 185 seconds and one fetch
+// timeout after the fetch window ends.
+func ScriptRetryPauses() []int {
+	pauses := []int{1, 2, 3, 4}
+	for len(pauses) < 39 {
+		pauses = append(pauses, 5)
+	}
+	return pauses
+}
+
+// nextScript fetches the kernel and the initrd and boots them. A fetch that
+// fails is tried again after a pause, a bounded number of times, written
+// out so the script only ever moves forward. A file that cannot be fetched
+// at all ends the script with an error, and the loader that chained it
+// decides what happens next. A fetch that fails leaves no image behind, so
+// an attempt starts from what the ones before it loaded.
 func nextScript(addr netip.Addr, capability, mac, initrd string) []byte {
 	file := func(name string) string { return endpointURL(addr, WindowPath(capability, name)) }
-	return []byte("#!ipxe\n" +
-		"kernel --timeout 120000 " + file(WindowKernel) + " initrd=" + initrd + " " + CmdlineConfig + "=" + file(WindowConfig) + " " + CmdlineMAC + "=" + mac + " console=tty0 quiet loglevel=3\n" +
-		"initrd --timeout 900000 " + file(initrd) + "\n" +
-		"boot\n")
+	var script strings.Builder
+	script.WriteString("#!ipxe\n")
+	// fetch writes the attempts at one command, each going to label when it
+	// succeeds, and the exit when none did.
+	fetch := func(command, label string) {
+		attempt := command + " && goto " + label + " ||\n"
+		script.WriteString(attempt)
+		for _, pause := range ScriptRetryPauses() {
+			script.WriteString("sleep " + strconv.Itoa(pause) + " ||\n" + attempt)
+		}
+		script.WriteString("exit 1\n:" + label + "\n")
+	}
+	fetch("kernel --timeout 120000 "+file(WindowKernel)+" initrd="+initrd+" "+CmdlineConfig+"="+file(WindowConfig)+" "+CmdlineMAC+"="+mac+" console=tty0 quiet loglevel=3", "kernel_loaded")
+	fetch("initrd --timeout 900000 "+file(initrd), "initrd_loaded")
+	script.WriteString("boot\n")
+	return []byte(script.String())
 }
 
 // ParseCmdline returns the config URL and the colon-form boot MAC from a
@@ -726,8 +950,27 @@ func DecodeInstallReport(r io.Reader) (InstallReport, error) {
 
 // DecodeInstallerStatus strictly decodes and validates an installer status.
 func DecodeInstallerStatus(r io.Reader) (InstallerStatus, error) {
+	status, err := decodeInstallerStatus(r, MaxInstallStatusBytes)
+	if err == nil && len(status.Wiped) > 0 {
+		return InstallerStatus{}, errors.New("httpsboot: only a wipe window's status lists wiped disks")
+	}
+	return status, err
+}
+
+func DecodeWipeStatus(r io.Reader) (InstallerStatus, error) {
+	status, err := decodeInstallerStatus(r, MaxWipeStatusBytes)
+	if err == nil && status.Conflict != (DiskConflict{}) {
+		return InstallerStatus{}, errors.New("httpsboot: a wipe window's status names no disk conflict")
+	}
+	if err == nil && len(status.Overwritten) > 0 {
+		return InstallerStatus{}, errors.New("httpsboot: a wipe window's status lists no overwritten members")
+	}
+	return status, err
+}
+
+func decodeInstallerStatus(r io.Reader, limit int) (InstallerStatus, error) {
 	var status InstallerStatus
-	if err := decodeStrict(r, MaxInstallerStatusBytes, &status); err != nil {
+	if err := decodeStrict(r, limit, &status); err != nil {
 		return InstallerStatus{}, err
 	}
 	return status, status.Validate()
@@ -765,10 +1008,21 @@ func (r OpenRequest) maxBytes() int {
 
 func (s WindowStatus) validate() error {
 	switch {
-	case s.Instance == "" || s.Operation == "":
-		return errors.New("httpsboot: the window status names no instance or operation")
+	case s.Operation == "":
+		return errors.New("httpsboot: the window status names no operation")
 	case !hex64.MatchString(s.BootSecretSHA256):
 		return errors.New("httpsboot: the window status names no boot secret digest; the endpoint does not bind windows to a boot secret")
+	case (s.LoaderDigest != "" && !validDigest(s.LoaderDigest)) || (s.Served.LoaderDigest != "" && !validDigest(s.Served.LoaderDigest)):
+		return errors.New("httpsboot: a loader digest of the window status is not sha256:<hex>")
+	case s.Served.LoaderDigest != "" && !s.Served.Loader:
+		return errors.New("httpsboot: the window status names a served loader and no loader was served")
+	case s.BootRootSHA256 != "" && !hex64.MatchString(s.BootRootSHA256):
+		return errors.New("httpsboot: the window status's boot root is not a SHA-256")
+	}
+	if s.BootAddress != "" {
+		if addr, err := netip.ParseAddr(s.BootAddress); err != nil || !addr.Is4() || addr.String() != s.BootAddress {
+			return errors.New("httpsboot: the window status's boot address is not an IPv4 address")
+		}
 	}
 	return s.validateBurnIn()
 }
@@ -789,7 +1043,7 @@ func DecodeOpenedWindow(r io.Reader) (OpenedWindow, error) {
 	if err := decodeStrict(r, MaxWindowStatusBytes, &opened); err != nil {
 		return OpenedWindow{}, err
 	}
-	if !ValidSecret(opened.BootSecret) || !SecretMatches(opened.BootSecret, opened.BootSecretSHA256) {
+	if !ValidBootSecret(opened.BootSecret) || !SecretMatches(opened.BootSecret, opened.BootSecretSHA256) {
 		return OpenedWindow{}, errors.New("httpsboot: the endpoint answered the open without the window's boot secret")
 	}
 	return opened, nil
@@ -829,7 +1083,7 @@ func (c InstallConfig) validate(served bool) error {
 			return err
 		}
 	}
-	if err := validImageURL(c.Image.URL); err != nil {
+	if err := validImageSource(c.Image.URL, served); err != nil {
 		return err
 	}
 	report, err := url.Parse(c.Report.URL)
@@ -935,9 +1189,13 @@ func (c InstallConfig) ValidateRendered() error {
 }
 
 // WithStatus returns the config the endpoint serves: c with the status URL
-// for the window's capability.
+// for the window's capability, and an image kept in a private store
+// replaced by the window's image URL on the endpoint.
 func (c InstallConfig) WithStatus(addr netip.Addr, capability string) InstallConfig {
 	c.Status = &StatusConfig{URL: StatusURL(addr, capability)}
+	if strings.HasPrefix(c.Image.URL, ImageStoreScheme) {
+		c.Image.URL = WindowImageURL(addr, capability)
+	}
 	return c
 }
 
@@ -954,6 +1212,8 @@ func (r OpenRequest) Validate(key string) error {
 		return fmt.Errorf("httpsboot: a window serves 1 to %d MACs", MaxWindowMACs)
 	case r.FetchExpires.IsZero() || r.ReportExpires.IsZero() || r.FetchExpires.After(r.ReportExpires):
 		return errors.New("httpsboot: the window's fetch must end no later than its report window")
+	case !validDigest(r.LoaderDigest):
+		return errors.New("httpsboot: the window loader digest is not sha256:<hex>")
 	}
 	seen := map[string]bool{}
 	for _, mac := range r.MACs {
@@ -968,11 +1228,15 @@ func (r OpenRequest) Validate(key string) error {
 			return errors.New("httpsboot: burn-in windows do not boot the installed disk")
 		}
 		return r.validateBurnIn(key)
+	case WindowKindWipe:
+		return r.validateWipe(key)
 	case WindowKindInstall:
 	default:
-		return errors.New("httpsboot: the window kind is not install or burnin")
+		return errors.New("httpsboot: the window kind is not install, burnin or wipe")
 	}
 	switch {
+	case r.Wipe != nil:
+		return errors.New("httpsboot: an install window carries no wipe config")
 	case r.BurnIn != nil || r.ImageDigest != "":
 		return errors.New("httpsboot: an install window carries no burn-in config and no burn-in image digest")
 	case !validDigest(r.InstallerDigest):
@@ -990,6 +1254,40 @@ func (s InstallerStatus) Validate() error {
 		return errors.New("httpsboot: only a written installer status names a bootstrap digest")
 	case s.Bootstrap != "" && !validDigest(s.Bootstrap):
 		return errors.New("httpsboot: an installer status bootstrap digest is sha256:<hex>")
+	}
+	if len(s.Wiped) > 0 {
+		if s.State != InstallerWritten && (s.State != InstallerFailed || !WipeMayHaveChanged(s.Code)) {
+			return errors.New("httpsboot: only a written status, or a failed wipe that may have changed a disk, lists wiped disks")
+		}
+		if err := validWiped(s.Wiped); err != nil {
+			return err
+		}
+	}
+	if len(s.Overwritten) > 0 {
+		if s.State != InstallerWritten {
+			return errors.New("httpsboot: only a written installer status lists overwritten members")
+		}
+		if len(s.Overwritten) > MaxOverwrittenMembers {
+			return fmt.Errorf("httpsboot: a status lists at most %d overwritten members", MaxOverwrittenMembers)
+		}
+		seen := map[string]bool{}
+		for _, member := range s.Overwritten {
+			if err := member.Validate(); err != nil {
+				return err
+			}
+			if seen[member.Device] {
+				return errors.New("httpsboot: a status lists each overwritten device once")
+			}
+			seen[member.Device] = true
+		}
+	}
+	if s.Conflict != (DiskConflict{}) {
+		if s.State != InstallerFailed {
+			return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
+		}
+		if err := s.Conflict.ValidateFor(s.Code); err != nil {
+			return err
+		}
 	}
 	switch s.State {
 	case InstallerStarted, InstallerWritten:

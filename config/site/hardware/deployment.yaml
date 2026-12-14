@@ -21,7 +21,8 @@
 #                                          key one environment variable. It
 #                                          holds no digest: the site image
 #                                          carries its build's
-#   ConfigMap fleet-site-https-boot-root   root.pem, the boot root
+#   ConfigMap fleet-site-https-boot-root   root.pem, the boot root, and
+#                                          earlier-roots.pem, earlier builds'
 #   Secret    fleet-site-https-boot-token  token, the boot endpoint's
 #                                          evidence token
 # Without them the site runs exactly as before and installs nothing. With
@@ -35,7 +36,9 @@ metadata:
   namespace: fleet-site
 spec:
   replicas: 1
+  progressDeadlineSeconds: 2400
   # One site process per cell: the old Pod stops before the new one starts.
+  # The old Pod drains first, so a rollout waits for running operations.
   strategy: {type: Recreate}
   selector:
     matchLabels: {app.kubernetes.io/name: fleet-site}
@@ -47,7 +50,11 @@ spec:
       # The site container holds the API token through the projected volume
       # below.
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 150
+      # Covers the drain: the site lets running operations finish for up to
+      # --drain-timeout, then cancels what is left and waits 150 seconds for
+      # it. Raise this with the flag: a kubelet that kills the site first
+      # turns the drain into a crash.
+      terminationGracePeriodSeconds: 1980
       # The image runs as its own unprivileged user. The group owns the
       # mounted files, so that user reads them.
       securityContext:
@@ -69,6 +76,7 @@ spec:
             - --dispatch-file=/etc/fleet-site-delivery/dispatch
             - --metrics-bind-address=:8082
             - --health-probe-bind-address=:8083
+            - --drain-timeout=30m
           env:
             - {name: FLEET_SITE_PROVIDER, value: hardware}
             # One proxy for every BMC connection, http://host:port or
@@ -76,6 +84,9 @@ spec:
             - name: FLEET_BMC_PROXY
               valueFrom:
                 configMapKeyRef: {name: fleet-site-bmc-proxy, key: url, optional: true}
+            - name: FLEET_BMC_CONTROLLER_RESET
+              valueFrom:
+                configMapKeyRef: {name: fleet-site-bmc-controller-reset, key: mode, optional: true}
           # The HTTPS install's settings. Absent, the site registers no
           # installation worker. Every key becomes a variable, so this
           # ConfigMap holds nothing else.
@@ -122,7 +133,7 @@ spec:
           configMap:
             name: fleet-site-https-boot-root
             optional: true
-            items: [{key: root.pem, path: root.pem}]
+            items: [{key: root.pem, path: root.pem}, {key: earlier-roots.pem, path: earlier-roots.pem}]
         - name: https-boot-token
           secret:
             secretName: fleet-site-https-boot-token

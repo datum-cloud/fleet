@@ -205,10 +205,25 @@ type HardwareInterface struct {
 	Speed string `json:"speed,omitempty"`
 }
 type MachineCapacitySpec struct {
-	HTTPSInstall      *HTTPSInstallTarget `json:"httpsInstall,omitempty"`
-	DeviceRef         LocalReference      `json:"deviceRef"`
-	AllocationPolicy  string              `json:"allocationPolicy"`
-	CleaningPolicyRef LocalReference      `json:"cleaningPolicyRef"`
+	HTTPSInstall *HTTPSInstallTarget `json:"httpsInstall,omitempty"`
+	// DeviceClaimRef names the DeviceClaim, the planned rack slot, the
+	// capacity belongs to. It is required and immutable, and the capacity
+	// name is derived from it, so a slot has at most one capacity.
+	DeviceClaimRef LocalReference `json:"deviceClaimRef"`
+	// DeviceRef names the Device attached to the slot. Unset means the
+	// capacity is planned: it is not a real machine, is never available
+	// supply and can never be Enabled. It is set once and then can be neither
+	// changed nor cleared. Read it through HasDevice and DeviceName.
+	DeviceRef *LocalReference `json:"deviceRef,omitempty"`
+	// ExpectedMachineProfileRef is the MachineProfile staff expect the
+	// slot's machine to satisfy. It is a declaration, not evidence, and is
+	// required while no Device is attached.
+	ExpectedMachineProfileRef *LocalReference `json:"expectedMachineProfileRef,omitempty"`
+	// ExpectedDelivery is the date, YYYY-MM-DD, staff expect the machine to
+	// arrive. It is staff information only and is never shown to a consumer.
+	ExpectedDelivery  string         `json:"expectedDelivery,omitempty"`
+	AllocationPolicy  string         `json:"allocationPolicy"`
+	CleaningPolicyRef LocalReference `json:"cleaningPolicyRef"`
 	// ReclaimPolicy is the asset's disposal policy, separate from consumer
 	// release. Retain is the only value.
 	ReclaimPolicy string `json:"reclaimPolicy"`
@@ -230,6 +245,28 @@ type MachineCapacitySpec struct {
 	// ReservedFor, not inside it, so it is still read once the reservation
 	// is cleared. Empty means Retain.
 	ReservationReleasePolicy string `json:"reservationReleasePolicy,omitempty"`
+	// Adoption marks reserved capacity whose server already runs the
+	// consumer's workload, installed by another tool. A Machine of a
+	// reserved-only offering of the project in ReservedFor binds it without
+	// commissioning and without any hardware effect: no power, boot, wipe,
+	// install, network attachment or address claim. Nothing else is ever
+	// given it. Staff set it only while AllocationPolicy is Disabled,
+	// ReservedFor names a Project, the ReservationReleasePolicy is Retain
+	// and no allocation holds the capacity; it cannot change while one
+	// does. The release of an adopted Machine always wipes the server, and
+	// the server rejoins the pool only through a commissioning that passes
+	// after the adoption.
+	Adoption *MachineAdoption `json:"adoption,omitempty"`
+}
+
+// MachineAdoption is the adoption of a server already in use. BMC discovery
+// records no CPU or memory and Fleet has inspected nothing, so the hardware
+// staff declare is what a Machine's profile is matched against and what the
+// Machine reports.
+type MachineAdoption struct {
+	// Hardware is the declared hardware. CPU architecture and cores and the
+	// memory capacity are required.
+	Hardware Hardware `json:"hardware"`
 }
 
 type HTTPSInstallTarget struct {
@@ -249,6 +286,66 @@ const (
 func (s MachineCapacitySpec) ReclaimsOnReservationRelease() bool {
 	return s.ReservationReleasePolicy == ReservationReleaseReclaim
 }
+
+// HasDevice reports whether a Device is attached. Capacity without one is
+// planned and is never treated as a real machine: it is never a candidate,
+// never supply, never Prepared, Healthy or Available, never bound and never
+// the subject of custody or a hardware operation.
+func (s MachineCapacitySpec) HasDevice() bool {
+	return s.DeviceRef != nil && s.DeviceRef.Name != ""
+}
+
+// HasSlot reports whether the capacity names its DeviceClaim. Stored capacity
+// that predates the slot model has none and no longer satisfies the schema:
+// Fleet never allocates from it, offers it or counts it as supply.
+func (s MachineCapacitySpec) HasSlot() bool {
+	return s.DeviceClaimRef.Name != ""
+}
+
+// DeviceName is the attached Device's name, or empty for planned capacity.
+// Callers check HasDevice first; an empty name is never read.
+func (s MachineCapacitySpec) DeviceName() string {
+	if !s.HasDevice() {
+		return ""
+	}
+	return s.DeviceRef.Name
+}
+
+// ConditionDelivered says whether the slot's machine has arrived and been
+// attached. The capacity projector writes it from the DeviceClaim, the Devices
+// recorded at it and the capacity's spec. It is staff information: nothing
+// reads it to decide allocation, supply or what a consumer is told.
+const ConditionDelivered = "Delivered"
+
+// Delivered reasons. ReasonAwaitingDelivery is also the reason a Machine
+// gives while its project's reservation for the requested machine type and
+// Location is on capacity that is not yet on sale.
+const (
+	// ReasonAwaitingDelivery: no identified, non-Retired Device is recorded
+	// at the slot.
+	ReasonAwaitingDelivery = "AwaitingDelivery"
+	// ReasonArrived: exactly one identified, non-Retired Device is recorded at
+	// the slot and it is the model the slot expects. It is not attached.
+	ReasonArrived = "Arrived"
+	// ReasonMismatch: the Device at the slot is not the expected model, or
+	// more than one candidate Device is recorded there.
+	ReasonMismatch = "Mismatch"
+	// ReasonAttached: a Device is attached to the capacity.
+	ReasonAttached = "Attached"
+	// ReasonSlotContested: a Device is attached, and another identified,
+	// non-Retired Device is also recorded at the slot. Delivery stays True;
+	// allocation and availability are unchanged.
+	ReasonSlotContested = "SlotContested"
+	// ReasonSlotMissing: the capacity names no DeviceClaim, so it predates
+	// the slot model. It is never sold; delete it and register it again.
+	ReasonSlotMissing = "SlotMissing"
+	// ReasonDeviceClaimMissing: the slot's DeviceClaim does not exist, so
+	// delivery is Unknown.
+	ReasonDeviceClaimMissing = "DeviceClaimMissing"
+	// ReasonInventoryUnreadable: the DeviceClaim or the Devices could not be
+	// read, so delivery is Unknown.
+	ReasonInventoryUnreadable = "InventoryUnreadable"
+)
 
 type MachineCapacityStatus struct {
 	Hardware   Hardware           `json:"hardware,omitempty"`
@@ -468,9 +565,12 @@ type ImageDefinition struct {
 	Digest string `json:"digest"`
 }
 
+// HTTPSInstallArtifacts is what an HTTPS install writes to the disk. It
+// names no installer: a site installs the image with the installer of its
+// own build.
 type HTTPSInstallArtifacts struct {
-	InstallerDigest string `json:"installerDigest"`
-	OSReference     string `json:"osReference"`
+	// OSReference is the https URL or gs:// location of the raw OS image, pinned by digest.
+	OSReference string `json:"osReference"`
 }
 type MachineImageStatus struct {
 	// Resolved is the provider definition, for display. Admission reads
@@ -543,7 +643,8 @@ type MachineAllocationSpec struct {
 	Drives []ops.ManifestDrive `json:"drives"`
 	// BootInterface and TargetDisks are what installations and wipes for
 	// this allocation use. Every allocation that is not AllocationOnly
-	// carries both.
+	// carries both, except an adopted one, which carries only the boot
+	// interface its release wipes through.
 	BootInterface string   `json:"bootInterface,omitempty"`
 	TargetDisks   []string `json:"targetDisks,omitempty"`
 	// AllocationOnly marks an allocation that binds its Device without boot
@@ -557,6 +658,19 @@ type MachineAllocationSpec struct {
 	// the capacity's ReservationReleasePolicy decides whether losing the
 	// reservation releases it.
 	ReservedOnly bool `json:"reservedOnly,omitempty"`
+	// Adoption is the capacity's adoption this allocation was made under,
+	// pinned at allocation, so later capacity edits cannot change how it is
+	// treated. An adopted allocation pins the cleaning policy, the drive
+	// manifest and a boot interface, so its release always wipes, and it
+	// pins no install target. Fleet does not install on, power or attach
+	// the network of its server.
+	Adoption *MachineAdoption `json:"adoption,omitempty"`
+}
+
+// Adopted reports whether the allocation adopted a server that runs a
+// workload Fleet did not install.
+func (s MachineAllocationSpec) Adopted() bool {
+	return s.Adoption != nil
 }
 
 type CleanHandoff struct {

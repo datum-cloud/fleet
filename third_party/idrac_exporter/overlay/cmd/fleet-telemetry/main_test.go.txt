@@ -44,7 +44,7 @@ func TestConfigurationPermissions(t *testing.T) {
 func TestOnlyConfiguredTargetsAndGET(t *testing.T) {
 	settings := settings{Targets: map[string]collector.FleetTarget{"asset-a": {Endpoint: "https://example.invalid", Username: "reader", Password: "synthetic-secret", ReadOnlyQualified: true, SystemPath: "/redfish/v1/Systems/Self", ChassisPath: "/redfish/v1/Chassis/Self"}}}
 	enrollSettings(t, &settings, "00000000-0000-4000-8000-000000000001")
-	all, err := buildHandlers(settings, time.Second)
+	all, err := buildHandlers(settings, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

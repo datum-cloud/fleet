@@ -32,8 +32,9 @@ counts, never a token, capability, credential or request body.
                      cloud-init ran from NoCloud with this window's
                      instance-id, its stages ended with no error, and
                      /etc/hostname is the Device's name. The worker
-                     enrolled the root itself, on its second request, and
-                     powered the server off itself, and its evidence says so;
+                     enrolled the root itself, on its second request,
+                     powered the server off itself, and its evidence says so,
+                     and removed the root again once the boot was restored;
                      the endpoint, told no source address, pinned the window
                      to target A and only through the window's loader URL,
                      which carries the boot secret; every next-script request
@@ -41,7 +42,8 @@ counts, never a token, capability, credential or request body.
                      while the window was open and unpinned
   Each negative must fail for its own cause, named by the worker's message
   (CAUSES), not only end Failed. Each starts from a server that is off and
-  holds the root the positive install enrolled, so none prepares anything.
+  holds the root verify enrolled again after the positive install removed
+  it, so none prepares anything.
   neg-firmware-trust the BMC lists the root but the firmware is not given it:
                      no loader served, Failed when the fetch window expires,
                      both disks unchanged
@@ -49,12 +51,16 @@ counts, never a token, capability, credential or request body.
                      installer's system-uuid-mismatch, both disks unchanged
   neg-site-restart   the site container stopped once the installer posted
                      started: Failed with the outcome unknown, one arm
-  neg-endpoint-restart  the endpoint restarted once the installer posted
-                     started: Failed as the endpoint lost the window
-  In both restart negatives nothing touches power until the target settles
+  In the restart negative nothing touches power until the target settles
   on its own; then the decoy must be unchanged, the override cleared, no
   report taken, and the target must be written with a readable Debian root
   that no longer holds the first-boot report's config or unit link.
+  endpoint-restart   not a negative: the endpoint stopped and started once
+                     the installer posted started. The new process loads
+                     the window from the cell's API, takes the installer's
+                     written status and the first-boot report, and the
+                     install ends Succeeded with one arm, one window opened
+                     and none left open
 
 A report from another source carrying the right token (contract section 5)
 is not run here: the lab's view of the site store never carries the report
@@ -99,7 +105,7 @@ def lab(s):
 
 
 def config(s):
-    """The run's inputs: the pinned image, the installer digest and the boot
+    """The run's inputs: the pinned image and the boot
     root, written by acceptance-https-install.sh."""
     return json.loads((lab(s) / 'inputs.json').read_text())
 
@@ -190,7 +196,7 @@ def preflight(s):
     need((root / 'cmd/fleet-install').is_dir(), 'slice C: cmd/fleet-install')
     need((root / 'build/installer').is_dir(), 'slice C: build/installer')
     inputs = lab(s) / 'inputs.json'
-    need(inputs.exists(), 'inputs.json (pinned image URL and digest, installer digest, boot root)')
+    need(inputs.exists(), 'inputs.json (pinned image URL and digest, boot root)')
     if (s / 'cell-admin.yaml').exists():
         deploy = rf.kubectl(s, '-n', rf.SITE, 'get', 'deploy', 'fleet-site', '-o', 'json', check=False)
         spec = json.loads(deploy.stdout) if deploy.returncode == 0 else {}
@@ -280,7 +286,7 @@ def staff_install(s, label):
     body = {'apiVersion': 'fleet.datumapis.com/v1alpha1', 'kind': 'DeviceInstallation',
             'metadata': {'generateName': DEVICE + '-install-', 'namespace': PROVIDER_NS, 'labels': {'fleet.datumapis.com/device-uid': uid}},
             'spec': {'creator': {'username': who}, 'deviceRef': {'name': DEVICE}, 'authority': {'serviceRequest': {'reason': 'https-install acceptance: ' + label}},
-                     'image': {'name': 'fleet-installer', 'digest': c['installerDigest'], 'firmwareModes': ['UEFI'],
+                     'image': {'name': 'example-os', 'digest': c['imageDigest'], 'firmwareModes': ['UEFI'],
                                'downloads': [{'name': 'os', 'reference': '%s@%s' % (c['imageURL'], c['imageDigest'])}]},
                      'bootInterface': c['bootInterface'], 'targetDisks': ['serial:' + TARGET['diskSerial']], 'delivery': {'method': 'NetworkBoot'}}}
     out = json.loads(provider(s, 'create', '-o', 'json', '-f', '-', input=json.dumps(body)).stdout)
@@ -364,17 +370,21 @@ def enrollments(entries):
     return [e.get('effect') for e in rf.mutating(entries, SYSTEM) if e['path'].rstrip('/').startswith(CERTIFICATES)]
 
 
+ROOT_EFFECTS = ['refused:owner-guid-missing', 'added:owner-guid', 'removed']
+
+
 def prepare_problems(steps, entries):
     """Why the positive install does not show the worker preparing the
     server itself: it must send one refused enrollment and one with the
-    owner GUID, power the server off once before powering it on twice, and
-    name both steps in its evidence, after the window and before the arm."""
+    owner GUID, remove the root once, power the server off once before
+    powering it on twice, and name both prepare steps in its evidence, after
+    the window and before the arm."""
     problems = []
     if steps[:4] != PREPARE_STEPS:
         problems.append('the evidence does not begin with %s: %s' % (', '.join(PREPARE_STEPS), steps[:4]))
     sent = enrollments(entries)
-    if sent != ['refused:owner-guid-missing', 'added:owner-guid']:
-        problems.append('Boot.Certificates took %s, not one refused enrollment and one with the owner GUID' % sent)
+    if sent != ROOT_EFFECTS:
+        problems.append('Boot.Certificates took %s, not one refused enrollment, one with the owner GUID and one removal' % sent)
     kinds = [e.get('resetType') for e in resets(entries)]
     if kinds != ['ForceOff', 'On', 'On']:
         problems.append('resets %s, not one power-off and two power-ons' % kinds)
@@ -405,8 +415,8 @@ def verify(s):
     if len(patches) != 2 or len(ons) != 2:
         problems.append('%d boot PATCHes and %d power-ons, not 2 and 2' % (len(patches), len(ons)))
     problems += prepare_problems(got.get('steps') or [], entries)
-    if not root_enrolled(s):
-        problems.append('the boot root is not in Boot.Certificates after the install')
+    if root_enrolled(s):
+        problems.append('the boot root is still in Boot.Certificates after the install')
     lines = endpoint_lines(s)
     pinned = pin_problem(lines)
     if pinned:
@@ -426,16 +436,19 @@ def verify(s):
     for line in booted_lines(seed, booted):
         print(line, flush=True)
     op = [o for o in rf.installs(s) if o['steps']]
-    if op and len(op[-1]['steps']) > 10:
-        problems.append('more than 10 journaled steps')
+    if op and len(op[-1]['steps']) > 11:
+        problems.append('more than 11 journaled steps')
     rf.write(lab(s) / 'verify.json', {'problems': problems, 'disks': now, 'patches': len(patches), 'powerOns': len(ons), 'seed': seed, 'booted': booted,
                                       'enrollments': enrollments(entries), 'resets': [e.get('resetType') for e in resets(entries)]})
     if problems:
         rf.die('verify: ' + '; '.join(problems))
     fault(s, 'clear')
+    status, _, _ = redfish(s, 'POST', CERTIFICATES, {'CertificateString': c['rootPEM'], 'CertificateType': 'PEM'})
+    if status != 201 or not root_enrolled(s):
+        rf.die('verify: the boot root could not be enrolled again for the negatives: %d' % status)
     print('verify: Succeeded from the first-boot report on %s; decoy unchanged; override cleared; window record gone; '
           'window pinned to target A through its loader URL; %d next-script probes from the site runtime all answered 404' % (TARGET['diskSerial'], len(got['probes'])))
-    print('verify: the worker enrolled the boot root on its second request, with the owner GUID, and powered the server off itself')
+    print('verify: the worker enrolled the boot root on its second request, with the owner GUID, powered the server off itself, and removed the root after the install')
 
 
 # Each negative's own cause: the worker's failure message must begin with one
@@ -450,9 +463,9 @@ CAUSES = {
     'neg-firmware-trust': ('StepFailed', ('the fetch window ended with no installer running: firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint',)),
     'neg-wrong-uuid': ('StepFailed', ('the installer failed before writing the disk: system-uuid-mismatch',)),
     'neg-site-restart': ('StepFailed', UNKNOWN_OUTCOME),
-    'neg-endpoint-restart': ('StepFailed', ("the boot endpoint restarted or lost the install window; the install's outcome is unknown",)),
 }
 NEGATIVES = tuple(CAUSES)
+POWER_RETURN = 'the server was shown powered off, as it was before the install'
 # httpsboot.InstallFetchWindow. neg-firmware-trust ends when it expires: the
 # window opens after admission, and the worker notices within a poll and
 # undoes within a few minutes more.
@@ -496,7 +509,7 @@ def cause_problem(label, record):
         took = seconds(record)
         if took is None or not FETCH_WINDOW <= took <= FETCH_WINDOW + FETCH_WINDOW_SLACK:
             return 'neg-firmware-trust: failed %s s after admission, not when the %d s fetch window expired' % (took, FETCH_WINDOW)
-    if label in ('neg-site-restart', 'neg-endpoint-restart'):
+    if label == 'neg-site-restart':
         for key, want in (('arms', 1), ('decoyUnchanged', True), ('overrideCleared', True), ('reportRequests', 0),
                           ('targetWritten', True), ('debianRoot', True), ('postFaultTargetRoutes', ['other'])):
             if record.get(key) != want:
@@ -784,7 +797,19 @@ def seed_problems(seed, device):
     return problems
 
 
-def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, timeout=75 * 60, observe=None):
+def power_problem(label, out, power_returned):
+    kinds, message = out['resets'], out.get('message') or ''
+    on = kinds.index('On') if 'On' in kinds else len(kinds)
+    if out['enrollments'] or 'ForceOff' in kinds[:on]:
+        return '%s: the worker prepared a server that needed nothing: enrollments %s, resets %s' % (label, out['enrollments'], kinds)
+    if power_returned and not (kinds[on:] == ['On', 'ForceOff'] and POWER_RETURN in message):
+        return '%s: the worker did not power the server off again after an empty fetch window: resets %s, message %r' % (label, kinds, message)
+    if not power_returned and ('ForceOff' in kinds[on:] or POWER_RETURN in message):
+        return '%s: the worker powered the server off after powering it on: resets %s, message %r' % (label, kinds, message)
+    return None
+
+
+def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, power_returned=False, timeout=75 * 60, observe=None):
     """Run one negative: prepare the fault, create the install, require
     Failed for its own cause, then check what reached the BMC and the
     disks. Only the BMC requests between the fault and the install's end
@@ -810,8 +835,9 @@ def refused(s, label, prepare, undo, sent_nothing=True, disks_unchanged=True, ti
     problem = cause_problem(label, out)
     if problem:
         rf.die(problem)
-    if out['enrollments'] or 'ForceOff' in out['resets']:
-        rf.die('%s: the worker prepared a server that needed nothing: enrollments %s, resets %s' % (label, out['enrollments'], out['resets']))
+    problem = power_problem(label, out, power_returned)
+    if problem:
+        rf.die(problem)
     if sent_nothing and (out['patches'] or out['resets']):
         rf.die('%s: the worker sent %d boot PATCHes and resets %s' % (label, out['patches'], out['resets']))
     if disks_unchanged and disks(s) != before:
@@ -824,8 +850,8 @@ def neg_secure_boot(s):
     """A refusal before the first write, end to end: target A is running,
     holds no boot root and reports Secure Boot on. The install must fail for
     Secure Boot with no certificate POST, no reset, no boot PATCH and no
-    window. The undo enrolls the root again, as the positive install left
-    it, for the negatives that follow."""
+    window. The undo enrolls the root again, as verify left it, for the
+    negatives that follow."""
     def prepare():
         for member in certificates(s):
             status, _, _ = redfish(s, 'DELETE', member)
@@ -855,7 +881,8 @@ def neg_secure_boot(s):
 def neg_firmware_trust(s):
     if not root_enrolled(s):
         rf.die('neg-firmware-trust: Boot.Certificates does not hold the boot root, so a refused loader would prove nothing')
-    refused(s, 'neg-firmware-trust', lambda: fault(s, 'withhold-cacerts', SYSTEM), lambda: reset(s, 'ForceOff'), sent_nothing=False)
+    refused(s, 'neg-firmware-trust', lambda: fault(s, 'withhold-cacerts', SYSTEM), lambda: reset(s, 'ForceOff'), sent_nothing=False,
+            power_returned=True)
 
 
 def neg_wrong_uuid(s):
@@ -970,8 +997,63 @@ def neg_site_restart(s):
     restarted(s, 'neg-site-restart', lambda: restart_site(s))
 
 
-def neg_endpoint_restart(s):
-    restarted(s, 'neg-endpoint-restart', lambda: subprocess.run(['bash', 'hack/https-install-lab/endpoint.sh', 'restart', str(s)], check=True, timeout=300))
+ENDPOINT_RESTART = 'endpoint-restart'
+
+
+def restart_problem(record, image_digest=None):
+    """Why an install whose endpoint was restarted is not the install of an
+    endpoint that was not, or None."""
+    if record.get('phase') != 'Succeeded':
+        return '%s ended %s (%s): %s' % (ENDPOINT_RESTART, record.get('phase'), record.get('reason'), record.get('message'))
+    first = record.get('firstBoot') or {}
+    if first.get('rootDiskSerial') != TARGET['diskSerial'] or (image_digest and first.get('imageDigest') != image_digest):
+        return '%s: the first-boot report names %r and %r, not the target disk and the pinned image' % (ENDPOINT_RESTART, first.get('rootDiskSerial'), first.get('imageDigest'))
+    for key, want in (('endpointStarts', 1), ('arms', 1), ('windowsOpened', 1), ('windowsLeftOpen', 0), ('windowRecords', 0),
+                      ('decoyUnchanged', True), ('overrideCleared', True), ('targetWritten', True)):
+        if record.get(key) != want:
+            return '%s: %s is %r, not %r' % (ENDPOINT_RESTART, key, record.get(key), want)
+    if not record.get('faultAt'):
+        return '%s: the endpoint was not restarted after the installer posted started' % ENDPOINT_RESTART
+    # The new process took what the old one would have: the installer's
+    # written status and the installed system's report.
+    after = record.get('postFaultTargetRoutes') or []
+    for route in ('install-status', 'report'):
+        if route not in after:
+            return '%s: target A made no %s request after the restart: %s' % (ENDPOINT_RESTART, route, after)
+    return None
+
+
+def endpoint_restart(s):
+    """The endpoint stops and starts once the installer has posted started.
+    The new process holds nothing of its own: it loads the window from the
+    cell's API. The installer and the installed system ask again until it
+    answers, and the install ends as one that was not interrupted."""
+    before, mark, earlier, log_mark = disks(s), len(rf.audit(s)), fences(s), len(endpoint_lines(s))
+    name = staff_install(s, ENDPOINT_RESTART)
+    await_step(s, 'install-power-on', earlier)
+    await_started(s, log_mark)
+    fault_at = rf.now()
+    subprocess.run(['bash', 'hack/https-install-lab/endpoint.sh', 'restart', str(s)], check=True, timeout=300)
+    o = await_end(s, name, 75 * 60)
+    entries = rf.audit(s)[mark:]
+    arms = [e for e in boot_mutations(entries) if (e.get('boot') or {}).get('BootSourceOverrideTarget') == 'UefiHttp']
+    now, boot = disks(s), system(s)['Boot']
+    lines = endpoint_lines(s)[log_mark:]
+    opened, left = window_events(lines)
+    store, _ = harness.site_store(s)
+    out = dict(summary(o), faultAt=fault_at, arms=len(arms), targetWritten=now['target'] != before['target'], decoyUnchanged=now['decoy'] == before['decoy'],
+               overrideCleared=boot['BootSourceOverrideEnabled'] == 'Disabled' and boot.get('HttpBootUri') in (None, ''),
+               endpointStarts=len([e for e in events(lines) if e.get('event') == 'serving']), windowsOpened=opened, windowsLeftOpen=left,
+               windowRecords=None if store is None else store.get('kept', {}).get('httpsinstall', 0),
+               postFaultTargetRoutes=post_fault_target_routes(lines, fault_at))
+    rf.write(lab(s) / ('%s.json' % ENDPOINT_RESTART), out)
+    problem = restart_problem(out, config(s)['imageDigest'])
+    if problem:
+        rf.die(problem)
+    print('%s: Succeeded from the first-boot report; the endpoint restarted at %s, admitted at %s' % (ENDPOINT_RESTART, fault_at, out['admittedAt']))
+    print('%s: one arm; one window opened and closed; target written; decoy unchanged; override cleared; target requests after the restart: %s' % (
+        ENDPOINT_RESTART, ' '.join(out['postFaultTargetRoutes'])))
+    reset(s, 'ForceOff')
 
 
 def stamp(value):
@@ -1030,11 +1112,21 @@ def evidence(s):
             negatives[label]['faultSecondsAfterAdmission'] = round((stamp(got['faultAt']) - stamp(got['admittedAt'])).total_seconds(), 1)
         if label == 'neg-firmware-trust':
             negatives[label]['secondsAdmittedToFailed'] = seconds(got)
+    path = lab(s) / ('%s.json' % ENDPOINT_RESTART)
+    if not path.exists():
+        rf.die('%s has no recorded outcome' % ENDPOINT_RESTART)
+    across = json.loads(path.read_text())
+    problem = restart_problem(across, config(s)['imageDigest'])
+    if problem:
+        rf.die(problem)
     steps = timeline(s, positive['name'])
     checked = json.loads((lab(s) / 'verify.json').read_text())
     prepared = {'steps': positive.get('steps'), 'enrollments': checked.get('enrollments'), 'resets': checked.get('resets')}
     record = {'observedAt': rf.now(), 'device': DEVICE, 'positive': dict({k: positive.get(k) for k in ('phase', 'reason', 'message', 'firstBoot')}, prepared=prepared),
-              'timeline': steps, 'negatives': negatives}
+              'timeline': steps, 'negatives': negatives,
+              'endpointRestart': dict({k: across.get(k) for k in ('phase', 'reason', 'message', 'firstBoot', 'arms', 'endpointStarts', 'windowsOpened', 'windowsLeftOpen', 'windowRecords',
+                                                                 'targetWritten', 'decoyUnchanged', 'overrideCleared', 'postFaultTargetRoutes')},
+                                      faultSecondsAfterAdmission=round((stamp(across['faultAt']) - stamp(across['admittedAt'])).total_seconds(), 1))}
     rf.write(s / 'evidence' / 'https-install.json', record)
     rf.write(s / 'evidence' / 'summary.json', {
         'schemaVersion': 3, 'acceptance': 'evidence-verified', 'suite': 'https-install', 'observedAt': rf.now(), 'prefix': (s / 'prefix').read_text().strip(),
@@ -1046,12 +1138,13 @@ def evidence(s):
         print('evidence: %-18s +%6.1fs' % (m['step'], m['secondsFromWindowOpen']))
     for k, v in negatives.items():
         print('evidence: %-20s %s: %s' % (k, v['phase'], v['message']))
+    print('evidence: %-20s %s across a restart of the endpoint' % (ENDPOINT_RESTART, across['phase']))
     print('evidence: positive Succeeded from a powered-on server with no boot root enrolled; every negative failed for its own cause')
 
 
 STEPS = {'bridge': bridge, 'preflight': preflight, 'baseline': baseline, 'unprepared': unprepared, 'install': install, 'verify': verify,
          'neg-secure-boot': neg_secure_boot, 'neg-firmware-trust': neg_firmware_trust,
-         'neg-wrong-uuid': neg_wrong_uuid, 'neg-site-restart': neg_site_restart, 'neg-endpoint-restart': neg_endpoint_restart,
+         'neg-wrong-uuid': neg_wrong_uuid, 'neg-site-restart': neg_site_restart, ENDPOINT_RESTART: endpoint_restart,
          'evidence': evidence}
 
 

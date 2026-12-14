@@ -227,3 +227,18 @@ describe('reserveWithOffering', () => {
     expect(JSON.parse(String(fetcher.mock.calls[0][1]!.body))).toEqual({ metadata: { resourceVersion: '7' }, spec: { reservationReleasePolicy: 'Retain' } });
   });
 });
+
+describe('a planned capacity\'s actions', () => {
+  const planned = { planned: true, registrationProtected: true, location: 'example-location' } as const;
+  const view = (key: Parameters<typeof capacityActions>[1]['key'], reason = 'r') => ({ key, label: key, reason });
+
+  it('reserves whatever its delivery says, attaches only an arrived server, and lists Attach disabled with the reason on a mismatch', () => {
+    expect(capacityActions(planned, view('awaiting-delivery'))).toEqual({ reserve: {} });
+    expect(capacityActions(planned, view('unknown'))).toEqual({ reserve: {} });
+    expect(capacityActions(planned, view('arrived'))).toEqual({ reserve: {}, attach: {} });
+    expect(capacityActions(planned, view('mismatch', 'the Device at the slot is another model'))).toEqual({ reserve: {}, attach: { reason: 'the Device at the slot is another model' } });
+    expect(capacityActions({ ...planned, reservedFor: 'example-project' }, view('arrived'))).toEqual({ change: {}, release: {}, attach: {} });
+    // An installed server still needs to be Available to be reserved, and is never attached.
+    expect(capacityActions({ ...planned, planned: undefined }, view('arrived'))).toEqual({ reserve: { reason: 'arrived' } });
+  });
+});

@@ -168,16 +168,21 @@ rules:
     resources: [devicecustodies]
     verbs: [get, list, watch, create, update, delete]
   - apiGroups: [fleet.datumapis.com]
-    resources: [deviceinstallations, devicewipes, devicepoweroperations, devicecommissionings]
+    resources: [deviceinstallations, devicewipes, devicepoweroperations, devicecommissionings, devicediskwipes, devicemanagementsessions]
     verbs: [get, list, watch]
   - apiGroups: [fleet.datumapis.com]
-    resources: [deviceinstallations/status, devicewipes/status, devicepoweroperations/status, devicecommissionings/status]
+    resources: [deviceinstallations/status, devicewipes/status, devicepoweroperations/status, devicecommissionings/status, devicediskwipes/status, devicemanagementsessions/status]
     verbs: [get, update]
   - apiGroups: [fleet.datumapis.com]
     resources: [devicecommissioningplans, devicecommissioningplanapprovals]
     verbs: [get, list, watch]
   - apiGroups: [metal.datumapis.com]
     resources: [machineallocations]
+    verbs: [get, list, watch]
+  # A staff operation on a Device whose capacity adopts a running server is
+  # refused, so admission reads the capacity.
+  - apiGroups: [metal.datumapis.com]
+    resources: [machinecapacities]
     verbs: [get, list, watch]
   # The only reader of the sealed store: it checks, delivers and deletes.
   - apiGroups: [fleet.datumapis.com]
@@ -277,11 +282,16 @@ kind: Role
 metadata: {name: fleet-capacity-projector, namespace: fleet-provider}
 rules:
   - apiGroups: [fleet.datumapis.com]
-    resources: [cleaningpolicies]
+    resources: [cleaningpolicies, deviceclaims]
     verbs: [get]
   - apiGroups: [metal.datumapis.com]
     resources: [machinecapacities]
     verbs: [get, list]
+  # An adopted allocation, in any phase, keeps its server un-Prepared until a
+  # later commissioning passes.
+  - apiGroups: [metal.datumapis.com]
+    resources: [machineallocations]
+    verbs: [get, list, watch]
   - apiGroups: [metal.datumapis.com]
     resources: [machinecapacities/status]
     verbs: [get, update]

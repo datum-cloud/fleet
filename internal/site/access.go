@@ -49,6 +49,7 @@ type RedfishConnection struct {
 	// broken identity never stops network boot or a wipe.
 	identity MediaClients
 	device   string
+	note     string
 }
 
 // MediaClient reads the site worker's client certificate for the central
@@ -108,7 +109,8 @@ type RedfishAccess struct {
 	Targets Targets
 	// MediaIdentity, when set, reads the site worker's media service client
 	// certificate.
-	MediaIdentity MediaClients
+	MediaIdentity    MediaClients
+	ControllerResets *ControllerResets
 	// Snapshot reports whether an assignment for a Device absent from the
 	// enrollment runs on the target its admitted snapshot names: the BMC
 	// endpoint, System and BMC key inventory and discovery recorded. Nil,
@@ -119,6 +121,10 @@ type RedfishAccess struct {
 }
 
 func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any, *custody.Refusal) {
+	return a.prepare(ctx, assignment, false)
+}
+
+func (a RedfishAccess) prepare(ctx context.Context, assignment Assignment, first bool) (any, *custody.Refusal) {
 	snapshot := assignment.Snapshot
 	var target redfish.Target
 	ok := false
@@ -158,6 +164,14 @@ func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any,
 		return nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "a pinned BMC client could not be built"}
 	}
 	system, err := client.Identify(ctx, target)
+	note := ""
+	if redfish.SystemFault(err) {
+		var refusal *custody.Refusal
+		if system, note, refusal = a.unanswered(ctx, assignment, target, client, first); refusal != nil {
+			return nil, refusal
+		}
+		err = nil
+	}
 	switch {
 	case errors.Is(err, redfish.ErrPinMismatch):
 		return nil, &custody.Refusal{Reason: ReasonPublicKeyMismatch, Message: "the BMC presented a key other than the approved one"}
@@ -166,7 +180,7 @@ func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any,
 	case err != nil:
 		return nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read"}
 	}
-	return &RedfishConnection{Target: target, System: system, BMC: client, identity: a.MediaIdentity, device: assignment.Device}, nil
+	return &RedfishConnection{Target: target, System: system, BMC: client, identity: a.MediaIdentity, device: assignment.Device, note: note}, nil
 }
 
 // SnapshotKinds runs every assignment of the named kinds on its snapshot

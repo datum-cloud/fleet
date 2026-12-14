@@ -8,7 +8,13 @@ spec:
   kind: MachineCapacity
   plural: machinecapacities
   singular: machinecapacity
+  # Status has one writer, the capacity projector. With subresource
+  # authorization enabled, status writes use machinecapacities/status.update
+  # instead of updateStatus.
   permissions: [list, get, watch, create, update, patch, delete, updateStatus]
+  subresources:
+    - name: status
+      permissions: [update]
   parentResources:
     - apiGroup: resourcemanager.miloapis.com
       kind: Project

@@ -45,7 +45,7 @@ func TestOfflineAdmissionInitializationDoesNotReset(t *testing.T) {
 }
 
 func TestStartupRequiresAdmissionAndScrapeListenersCannotExecute(t *testing.T) {
-	if _, err := buildHandlers(settings{}, time.Second); err == nil {
+	if _, err := buildHandlers(settings{}, 30*time.Second); err == nil {
 		t.Fatal("missing admission state accepted")
 	}
 	fixture := newQualifiedHTTPFixture(t)

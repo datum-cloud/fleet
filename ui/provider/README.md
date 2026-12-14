@@ -83,7 +83,7 @@ Machine reads **In use**; API phase names stay in popovers.
   sideways fades its right edge into the card colour only while columns are
   off screen. Row menus, state marks and select options are at least 36px
   targets (44px on a coarse pointer). A verified host session can
-  **Register server**: one existing `default` Device as `device-<Device UID>` capacity.
+  **Register server**: one existing `default` Device as capacity named for its DeviceClaim, the slot.
   The dialog lists only servers (Devices with a BMC endpoint) that no
   capacity names yet, registrable ones first, searchable by name, site and
   model; the rest say what to fix. With nothing to pick it shows one line in
@@ -99,8 +99,8 @@ Machine reads **In use**; API phase names stay in popovers.
   Selection retains the exact Device UID/resourceVersion; the named reference
   is immutable. Registration is Disabled/Retain with cleaning explicitly
   unconfigured, without class assignment, allocation, preparation or positive
-  readiness. The capacity name is derived from the Device UID, so a Device
-  backs at most one capacity. The server enforces permissions and checks live Devices for
+  readiness. The capacity name is the DeviceClaim's, so a slot has at most
+  one capacity, and a Device backs only its own slot's. The server enforces permissions and checks live Devices for
   duplicates. Unknown completion blocks retries in the form and never deletes
   capacity to roll back. See the [registration contract](../../docs/development/inventory-capacity-registration.md).
   Each row's menu (a real menu: arrow keys, Escape) lists **Reserve** for an

@@ -32,7 +32,9 @@ Observed values in status are evidence. `spec.identity` stays the
 authoritative, immutable record. A mismatch is reported as a condition and is
 never corrected in either direction. Discovery does not fill in MACs or a
 system UUID that spec lacks; an importer that wants them reads status and
-decides for itself.
+decides for itself. The optional
+[UUID completer](../development/imported-device-uuid.md#complete-automatically)
+does that for the system UUID alone, under its own identity.
 
 ## Deployment
 
@@ -266,7 +268,13 @@ approved pin. A pin the workers cannot match sends nothing.
 
 4. Check that `PublicKeyUnique` is `True`. If it is `False`, see
    [Shared keys](#shared-keys) before approving.
-5. Set `tlsPublicKeySHA256` in the Secret. The Secret change triggers a new
+5. Where the [UUID completer](../development/imported-device-uuid.md#complete-automatically)
+   runs, know what else this approval permits. The first accepted read after it
+   records the system UUID this BMC reports in the Device, permanently and with
+   no further review. A wrong UUID is corrected only by deleting and recreating
+   the Device. Check that the endpoint belongs to this Device's server before
+   you approve.
+6. Set `tlsPublicKeySHA256` in the Secret. The Secret change triggers a new
    attempt at once, still subject to `minContactInterval`.
 
 A BMC that regenerates its key, for example after a firmware reset, reports
@@ -343,8 +351,16 @@ lowercase canonical. Power state is an observation; discovery never changes it.
 even when two Storage resources link it. A drive's `id` is its path under the
 System, because controllers reuse document IDs. `inVolume` marks a drive that a
 Volume with a RAID type links, under any Storage, so the host does not address
-it directly. Storage is never truncated: a System with more than 8 Storage
-resources, 32 drives or 32 volumes fails the whole inventory. A System that
+it directly. Some BMCs link Storage resources that list no drives and list the
+drives only under the Chassis `Drives` collection. When a System's Storage
+yields no drive, discovery reads the `Drives` collection of each Chassis the
+System links in `Links.Chassis` or, when it links none, of each Chassis whose
+`Links.ComputerSystems` names it. Such a drive's `id` is its path under the
+service root, such as `Chassis/1/Drives/M.2-1`, and a bay reported `Absent` is
+skipped. A System whose Storage lists any drive is recorded from Storage alone,
+so no drive is recorded twice. Storage is never truncated: a System with more
+than 8 Storage resources or linked Chassis, 32 drives or 32 volumes fails the
+whole inventory, as does an unreadable Chassis or Chassis drive. A System that
 links no Storage collection has no `storage` at all, which means unknown, not a
 verified empty list. A capacity that is not a positive integer is omitted,
 which means unknown. The serial number is an identity claim to
@@ -393,10 +409,11 @@ is `StaleObservation`.
 ## What is read
 
 Service root, then every Manager and every ComputerSystem (up to 16 of each),
-with each one's EthernetInterfaces (up to 32). For each System it records
-the `ComputerSystem.Reset` types the BMC advertises, inline or from the
-System's own ActionInfo, as `resetTypes`. It reads the action's description
-and never invokes it.
+with each one's EthernetInterfaces (up to 32), and each System's Storage
+drives, or its Chassis drives when Storage lists none (see above). For each
+System it records the `ComputerSystem.Reset` types the BMC advertises, inline
+or from the System's own ActionInfo, as `resetTypes`. It reads the action's
+description and never invokes it.
 
 | `resetTypesObserved` | `resetTypes` | Meaning |
 | --- | --- | --- |

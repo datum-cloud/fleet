@@ -354,6 +354,9 @@ func normalize(s string) string { return strings.Join(strings.Fields(strings.ToL
 // whole words.
 func modelMatches(expected, observed string) bool {
 	e, o := normalize(expected), normalize(observed)
+	if e != "" && strings.ReplaceAll(e, " ", "") == strings.ReplaceAll(o, " ", "") {
+		return true
+	}
 	return e == o || (e != "" && strings.HasSuffix(o, " "+e)) || (o != "" && strings.HasSuffix(e, " "+o))
 }
 

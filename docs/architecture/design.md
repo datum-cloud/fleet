@@ -7,17 +7,16 @@ replacement for the source proposals or a claim that their APIs exist.
 
 ## Source proposals
 
-| Source | Reviewed revision | Contribution |
-| --- | --- | --- |
-| [infra #5782: Fleet infrastructure management service](https://github.com/datum-cloud/infra/pull/5782) | `51781e2456367be82281e1443ca56d0686311133` | Service architecture, inventory, shared allocation, capacity publication, provisioning, OS configuration, and cluster lifecycle. Open draft at review time. |
-| [infra #7705: Node services and consumer pool gates](https://github.com/datum-cloud/infra/pull/7705) | `a712d2d3aaddcdc4d81c09d7f4cdd139bef06631` | Node services, consumer-owned pool sizing and gates, procurement guardrails, and regional independence. Open; targets the #5782 proposal branch. |
-| [fleet #174: Device custody and operations](https://github.com/datum-cloud/fleet/pull/174) | `d4d17f9b4a34307d190efb0cea59dde2f26662ee` | Per-Device custody, one operation envelope, admission by conditional custody update, site fencing, recovery holds and custody rebuild. Open draft; [implementation status](../development/device-custody.md). |
+| Source | Contribution |
+| --- | --- |
+| Fleet infrastructure management service | Service architecture, inventory, shared allocation, capacity publication, provisioning, OS configuration, and cluster lifecycle. |
+| Node services and consumer pool gates | Node services, consumer-owned pool sizing and gates, procurement guardrails, and regional independence. |
+| [fleet #174: Device custody and operations](https://github.com/datum-cloud/fleet/pull/174) | Per-Device custody, one operation envelope, admission by conditional custody update, site fencing, recovery holds and custody rebuild. [Implementation status](../development/device-custody.md). |
 
-Read the [core proposal at its reviewed revision][proposal] and the
-[extension at its reviewed revision][extension]. The latter includes the core
-proposal plus the extension. The [combined proposal](../proposals/fleet-management/README.md),
-examples, and diagrams now live in this repository. The [migration record](../proposals/fleet-management/MIGRATION.md)
-preserves provenance and outstanding review points; the original discussions remain in `infra`.
+The [combined proposal](../proposals/fleet-management/README.md), examples, and
+diagrams live in this repository. The extension includes the core proposal. The
+[migration record](../proposals/fleet-management/MIGRATION.md) preserves the
+amendments and outstanding review points.
 
 The implemented [stage-1 registration decision](../development/inventory-capacity-registration.md)
 allows explicitly unconfigured cleaning only for inert Disabled/Retain records.
@@ -182,10 +181,10 @@ inventory remains finite and reports `InsufficientCapacity` when exhausted.
 
 ## Review observations and decisions still needed
 
-- **Provider facts versus Datum policy:** An [open comment on #5782][network-comment]
-  asks for a normalized provider-assigned uplink/gateway/peer fact contract,
-  distinct from Datum-owned IPAM allocations and routing policy. The reviewed
-  proposal acknowledges external facts but does not fully define that shape.
+- **Provider facts versus Datum policy:** An open review comment asks for a
+  normalized provider-assigned uplink/gateway/peer fact contract, distinct from
+  Datum-owned IPAM allocations and routing policy. The reviewed proposal
+  acknowledges external facts but does not fully define that shape.
   Resolve this before porting existing host variables into API fields.
 - **Durable state and concurrency:** Select storage and commit/recovery protocols
   for physical reservations, allocation plus quota, immutable recipes, operation
@@ -202,17 +201,11 @@ inventory remains finite and reports `InsufficientCapacity` when exhausted.
   extension's expectation that consumer demand can obtain capacity elsewhere.
 - **Node service policy:** Resolve permitted roles, runtime/template privileges,
   region scoping, and the remaining regional DNS writer work.
-- **Repository ownership:** The service proposal and implementation will live in
-  `datum-cloud/fleet`; environment-specific rollout configuration remains in
-  `datum-cloud/infra`. Imported implementation references are updated accordingly.
-  Module path, license, and any future provider repository split remain open.
+- **Repository ownership:** The service proposal and implementation live in
+  `datum-cloud/fleet`; environment-specific rollout configuration belongs to the
+  deploying repository. Any future provider repository split remains open.
 
-The [review of #7705][node-review] requested clarity on readiness, regional rollout,
+A review of the extension requested clarity on readiness, regional rollout,
 fencing, and procurement policy. Its latest text addresses those points with the
 rules summarized above. Review comments also report unrelated Flux test failures;
 those reports do not establish implementation or deployment readiness for Fleet.
-
-[proposal]: https://github.com/datum-cloud/infra/tree/51781e2456367be82281e1443ca56d0686311133/docs/enhancements/fleet-management
-[extension]: https://github.com/datum-cloud/infra/tree/a712d2d3aaddcdc4d81c09d7f4cdd139bef06631/docs/enhancements/fleet-management
-[network-comment]: https://github.com/datum-cloud/infra/pull/5782#issuecomment-5838307998
-[node-review]: https://github.com/datum-cloud/infra/pull/7705#pullrequestreview-5646192072

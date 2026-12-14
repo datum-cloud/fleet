@@ -61,8 +61,16 @@ export interface MachineCapacity {
   name: string;
   registrationProtected?: boolean;
   namespace?: string;
-  /** The backing Device's record name, in the capacity's namespace. */
+  /** The attached Device's record name, in the capacity's namespace. Absent while the capacity is planned. */
   device?: string;
+  /** `spec.deviceClaimRef.name`: the rack slot the capacity belongs to, whose name it carries. */
+  deviceClaim?: string;
+  /** No Device is attached: the server is planned, never supply, and cannot be put on sale. */
+  planned?: boolean;
+  /** `spec.expectedMachineProfileRef.name`: the MachineProfile a planned server is expected to satisfy. */
+  expectedProfile?: string;
+  /** `spec.expectedDelivery`, YYYY-MM-DD: staff only. */
+  expectedDelivery?: string;
   pool?: string;
   /** The capacity's labels, which an offering's selector is matched against. */
   labels?: Record<string, string>;
@@ -96,11 +104,15 @@ export interface MachineCapacity {
   bindingUnknown?: boolean;
   cpu?: string;
   memory?: string;
-  /** The observed hardware, which a profile must fit. */
+  /** The observed hardware, which a profile must fit; for an adopted server without any, the declared hardware. */
   hardware?: Hardware;
+  /** `spec.adoption` is set: the server already runs its project's workload. */
+  adopted?: boolean;
   prepared: ConditionSummary;
   healthy: ConditionSummary;
   available: ConditionSummary;
+  /** Whether a server is recorded and attached at the slot: AwaitingDelivery, Arrived, Mismatch, Attached or SlotContested. */
+  delivered?: ConditionSummary;
 }
 
 /** A capacity as the table shows it. Labels are for reading; every write, link and key uses the resource names. */
@@ -126,12 +138,17 @@ function cpuSummary(cpu: NonNullable<NonNullable<RawMachineCapacity['status']>['
 
 export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
   const conditions = raw.status?.conditions ?? [];
-  const hw = raw.status?.hardware;
+  // The allocator matches an adopted server only by the hardware staff declared, so show that, not what discovery reports.
+  const hw = raw.spec.adoption ? raw.spec.adoption.hardware : raw.status?.hardware;
   return {
     name: raw.metadata.name,
     ...(raw.metadata.annotations?.['fleet.datumapis.com/registration-operation'] && { registrationProtected: true }),
     namespace: raw.metadata.namespace,
     device: raw.spec.deviceRef?.name || undefined,
+    ...(raw.spec.deviceClaimRef?.name && { deviceClaim: raw.spec.deviceClaimRef.name }),
+    ...(!raw.spec.deviceRef?.name && { planned: true }),
+    ...(raw.spec.expectedMachineProfileRef?.name && { expectedProfile: raw.spec.expectedMachineProfileRef.name }),
+    ...(raw.spec.expectedDelivery && { expectedDelivery: raw.spec.expectedDelivery }),
     pool: raw.metadata.labels?.[CAPACITY_POOL_LABEL],
     labels: raw.metadata.labels ?? {},
     ...(raw.spec.locationRef?.name && { location: raw.spec.locationRef.name }),
@@ -142,6 +159,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
       ...(sameConsumer(raw.spec.reservedFor, projectRef(raw.spec.reservedFor.name)) && { reservedFor: raw.spec.reservedFor.name }),
     }),
     ...(raw.spec.reservationReleasePolicy === 'Reclaim' && { reclaimOnRelease: true }),
+    ...(raw.spec.adoption && { adopted: true }),
     resourceVersion: raw.metadata.resourceVersion,
     ...(raw.metadata.deletionTimestamp && { deleting: true }),
     cpu: cpuSummary(hw?.cpu),
@@ -150,6 +168,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     prepared: summarize(conditions, 'Prepared'),
     healthy: summarize(conditions, 'Healthy'),
     available: summarize(conditions, 'Available'),
+    delivered: summarize(conditions, 'Delivered'),
   };
 }
 

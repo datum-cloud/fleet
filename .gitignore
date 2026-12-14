@@ -34,9 +34,6 @@ __pycache__/
 # Flux install manifest downloaded and verified by hack/multiplane/flux.py; never committed.
 config/multiplane/flux/gotk-components.yaml
 
-# Locally built binaries
-/fleet-multiplane
-/fleet-manager
-/fleet-registration
-/fleet-simulator
-/fleet-standalone-smoke
+# Locally built binaries: `go build ./cmd/...` at the root writes one per
+# directory of cmd/, each named fleet-<something>.
+/fleet-*

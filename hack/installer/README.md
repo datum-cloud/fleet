@@ -46,7 +46,10 @@ The `fleet-boot-https` image carries the installer under `/boot/installer/`:
 | `SHA256SUMS` | `sha256sum installer.cpio.gz vmlinuz`, two lines in that order |
 
 The installer digest a window and the endpoint name is
-`sha256:<sha256 of SHA256SUMS>`. Every file in the archive carries a fixed
+`sha256:<sha256 of SHA256SUMS>`. A published image also carries the
+installers of the builds before it, each in the same three files under
+`/boot/previous/installer/<hex of that digest>/`; see
+[the boot files of earlier builds](../../docs/operations/https-install.md#the-boot-files-of-earlier-builds). Every file in the archive carries a fixed
 time and the packages come from a fixed Debian snapshot, so a rebuild gives
 the same `SHA256SUMS`.
 
@@ -70,8 +73,11 @@ download, before each resume, and before the write.
 
 In order, and before anything is written:
 
-1. Fetch `config.json` once, trusting only the baked boot root, and decode
-   it strictly. Post `started`. Every status goes out under the baked root.
+1. Fetch `config.json`, trusting only the baked boot root, and decode it
+   strictly. A fetch that got no answer, a cut one or a 503 is sent again:
+   the endpoint serves the config to the same capability from the same
+   address until the first status. Post `started`. Every status goes out
+   under the baked root.
 2. Refuse unless the config's `trustPEM` is the baked root. A config cannot
    widen what the installer or the installed OS trusts.
 3. Refuse unless DMI `product_uuid`, lowercased, equals `systemUUID`.
@@ -79,7 +85,7 @@ In order, and before anything is written:
 5. Refuse unless exactly one NVMe namespace has the serial, it is writable,
    it has 512-byte logical blocks (a namespace formatted with 4K blocks is
    refused by design), `lsblk` shows nothing mounted, swapped or stacked on
-   it, no member signature is on it (step 7), and it holds at least
+   it, no member signature step 7 refuses is on it, and it holds at least
    `minBytes`.
 6. Refuse unless the server has the image's size plus 512 MiB of available
    memory and the image fits the disk. Download the image into a tmpfs
@@ -97,9 +103,62 @@ In order, and before anything is written:
    larger (any `*_member` type such as `LVM2_member`, `linux_raid_member`,
    `zfs_member`, `isw_raid_member`, `ddf_raid_member`, and
    `ceph_bluestore`, `crypto_LUKS`, `bcache`, `drbd`, `vdo`, `stratis`,
-   `BitLocker`). Nothing in the installer activates LVM, RAID or ZFS, so
-   lsblk alone would show such a disk idle. A plain filesystem or swap, such
-   as a previous OS install, is overwritten.
+   `BitLocker`), unless it is a stale LVM physical volume or md RAID
+   member whose whole volume is on the target. Nothing in the installer
+   activates LVM, RAID or ZFS, so lsblk alone would show such a disk idle.
+   A plain filesystem or swap, such as a previous OS install, is
+   overwritten. A refusal's failed status names the member device, the
+   target's serial, the member's type and its UUID when blkid reports one,
+   so the operation's message says which partition is in the way.
+
+   An old OS with `/` on LVM, or mirrored with mdadm, leaves
+   `LVM2_member` or `linux_raid_member` on the target. The installer reads
+   that metadata itself, read only, and never activates or assembles
+   anything: the image carries neither lvm2 nor mdadm.
+
+   - **LVM.** It reads each physical volume's label and the text metadata
+     in its metadata areas, which name the volume group and the UUID of
+     every physical volume in it. It reads the same from every other block
+     device and partition sysfs lists. The physical volume is overwritten
+     when every physical volume of its volume group is on the target or
+     its partitions, or when it belongs to no volume group. If one is on
+     another device, it refuses `target-disk-member` naming that device,
+     its NVMe serial and the volume group. If one is on no device it can
+     see, or no metadata names the volume group, it refuses too.
+   - **md RAID.** It reads the member's superblock (0.90, 1.0, 1.1 or
+     1.2), and every other device's. The member is overwritten when no
+     other device carries the array's UUID and the target holds every
+     active slot of the array in one generation: only members whose event
+     count is the newest on the target fill a slot, so a leg that was
+     failed and replaced cannot stand in for its replacement. A member of the array on another device is
+     refused, naming that device and its NVMe serial. A degraded array whose
+     missing members are on no device it can see is refused as well. A
+     physical volume inside the array's data area is then traced as LVM
+     above, so a volume group that spans the array and another disk is
+     refused.
+   - **In use.** Anything active, mounted, held or open is refused as
+     before: an active LV or an assembled array stacks a device on the
+     partition, which lsblk shows (`target-disk-in-use`), and the write
+     opens the disk exclusively.
+   - **Unreadable.** Metadata that cannot be read or parsed refuses
+     `target-disk-member`, and so does any other member type, or more than
+     8 stale members. When the target holds a member, any other device that
+     cannot be read refuses `disk-probe-failed`, even one unrelated to the
+     volume.
+
+   The tests run these paths against partition images that real lvm2 and
+   mdadm wrote, in `internal/osinstall/testdata/stale`.
+   `hack/installer/capture-stale-fixtures` regenerates them in a
+   privileged Debian container with loop devices; it needs Docker whose
+   VM kernel has the md and loop drivers.
+
+   Both checks run before the download and again before the write; the
+   write uses the second. Once the disk is opened exclusively, the
+   installer zeroes each stale member's LVM label sector or md superblock,
+   then writes the image, so nothing past the image's end still reads as
+   a member. The `written` status lists the overwritten members (device,
+   type, UUID and volume group), the `BootWindow` and the installation's
+   evidence keep them, and the console log names each one.
 
    The whole disk and each partition sysfs lists are probed one by one
    with `wipefs --no-act`, which lists every signature, and `blkid -p`. A
@@ -118,13 +177,17 @@ In order, and before anything is written:
    `target-disk-member` when a filesystem `UUID` on the whole disk or any
    partition also appears on a device that is not the target or one of
    its partitions. This runs before the download and again before the
-   write. A single-device btrfs on the target is overwritten.
+   write. A single-device btrfs on the target is overwritten. The failed
+   status names the other device, the serial of the NVMe disk it is on,
+   the UUID and its type, so the operation's message says which disk
+   holds the rest of the filesystem.
 8. Refuse if a partition on another disk carries the image's root or ESP
    filesystem UUID or one of its partition GUIDs. The image's fstab and
    GRUB find root and ESP by partition GUID. The image's disk GUID is
    caught only on another disk with no partitions: blkid's scan prints no
    whole-disk record for a partitioned disk, so a partitioned disk with
-   the same disk GUID is not seen.
+   the same disk GUID is not seen. The failed status names the other
+   device, the identifier it already carries and its type.
 
    The two checks split by where the shared identifier is. A filesystem
    UUID on both the target and another device is `target-disk-member`,

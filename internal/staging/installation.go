@@ -102,6 +102,8 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 			return h.refused(ctx, &installation, "InstallationConflict", "Another installation exists under this Installation's name with other inputs.")
 		case errors.Is(err, allocation.ErrAllocationOnly):
 			return h.refused(ctx, &installation, "AllocationOnly", "Fleet does not install on this Machine's server.")
+		case errors.Is(err, allocation.ErrAdopted):
+			return h.refused(ctx, &installation, ReasonAdopted, "Fleet does not install on this Machine's adopted server.")
 		case errors.Is(err, allocation.ErrUnsupported), errors.Is(err, allocation.ErrPhysicalInputs), errors.Is(err, allocation.ErrNoDeliveryMethod):
 			return h.refused(ctx, &installation, "UnsupportedInstallation", err.Error())
 		case err != nil:
@@ -120,9 +122,6 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	status := fleetv1.InstallationStatus{
 		Phase:         InstallationInstalling,
 		ResolvedImage: &fleetv1.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest},
-	}
-	if manifest := operation.Spec.Image.ManifestDigest; manifest != "" {
-		status.ResolvedImage.Digest = manifest
 	}
 	var ready metav1.Condition
 	switch phase := operation.Status.Phase; {

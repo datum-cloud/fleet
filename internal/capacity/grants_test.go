@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -98,5 +99,118 @@ func TestEveryEvaluatorListsDevicesProjectWide(t *testing.T) {
 		if !strings.Contains(rules, "'devices'") || !strings.Contains(rules, "'list'") {
 			t.Errorf("the multi-plane %s cannot list Devices", name)
 		}
+	}
+}
+
+// grantsOf returns the rules of the named standalone Role.
+func grantsOf(t *testing.T, role string) []rbacv1.PolicyRule {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "standalone", "rbac.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	for {
+		var object rbacv1.Role
+		if err := decoder.Decode(&object); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if object.Kind == "Role" && object.Name == role {
+			return object.Rules
+		}
+	}
+	t.Fatalf("no standalone Role %s", role)
+	return nil
+}
+
+// grants reports whether the rules give every verb on the resource.
+func grants(rules []rbacv1.PolicyRule, resource string, verbs ...string) bool {
+	for _, verb := range verbs {
+		found := false
+		for _, rule := range rules {
+			if slices.Contains(rule.Resources, resource) && slices.Contains(rule.APIGroups, "metal.datumapis.com") && slices.Contains(rule.Verbs, verb) && len(rule.ResourceNames) == 0 {
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// TestProjectorGrants fails when the capacity projector cannot read
+// MachineAllocations, in any packaging: it lists them to keep an adopted
+// server un-Prepared after its release, through a cached client that needs
+// watch as well as get and list.
+func TestProjectorGrants(t *testing.T) {
+	root := filepath.Join("..", "..")
+	data, err := os.ReadFile(filepath.Join(root, "config", "components", "device-operations", "roles", "capacity-projector.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role struct {
+		Spec struct {
+			IncludedPermissions []string `json:"includedPermissions"`
+		} `json:"spec"`
+	}
+	if err := sigsyaml.Unmarshal(data, &role); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"get", "list", "watch"} {
+		if !slices.Contains(role.Spec.IncludedPermissions, "metal.datumapis.com/machineallocations."+verb) {
+			t.Errorf("the Milo capacity-projector role lacks machineallocations.%s", verb)
+		}
+	}
+	if rules := grantsOf(t, "fleet-capacity-projector"); !grants(rules, "machineallocations", "get", "list", "watch") {
+		t.Error("the standalone capacity-projector Role lacks get, list and watch on machineallocations")
+	}
+	milo, err := os.ReadFile(filepath.Join(root, "hack", "multiplane", "milo.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(milo)
+	projector := source[strings.Index(source, "'projector':["):]
+	projector = projector[:strings.Index(projector, "]}]")]
+	if !regexp.MustCompile(`'resources':\['machineallocations'\],'verbs':\['get','list','watch'\]`).MatchString(projector) {
+		t.Error("the multi-plane projector role lacks get, list and watch on machineallocations")
+	}
+}
+
+// TestCoordinatorReadsCapacity fails when the custody coordinator cannot
+// read MachineCapacities: it refuses staff operations on a Device whose
+// capacity adopts a running server, and fails closed when it cannot read.
+func TestCoordinatorReadsCapacity(t *testing.T) {
+	root := filepath.Join("..", "..")
+	data, err := os.ReadFile(filepath.Join(root, "config", "components", "device-operations", "roles", "coordinator.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role struct {
+		Spec struct {
+			IncludedPermissions []string `json:"includedPermissions"`
+		} `json:"spec"`
+	}
+	if err := sigsyaml.Unmarshal(data, &role); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"get", "list", "watch"} {
+		if !slices.Contains(role.Spec.IncludedPermissions, "metal.datumapis.com/machinecapacities."+verb) {
+			t.Errorf("the Milo coordinator role lacks machinecapacities.%s", verb)
+		}
+	}
+	if !grants(grantsOf(t, "fleet-custody-coordinator"), "machinecapacities", "get", "list", "watch") {
+		t.Error("the standalone coordinator Role lacks get, list and watch on machinecapacities")
+	}
+	milo, err := os.ReadFile(filepath.Join(root, "hack", "multiplane", "milo.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(milo)
+	coordinator := source[strings.Index(source, "'coordinator':["):strings.Index(source, "'release':[")]
+	if !regexp.MustCompile(`'resources':\['machineallocations','machinecapacities'\],'verbs':\['get','list','watch'\]`).MatchString(coordinator) {
+		t.Error("the multi-plane coordinator role lacks get, list and watch on machinecapacities")
 	}
 }

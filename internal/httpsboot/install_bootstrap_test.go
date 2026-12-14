@@ -73,7 +73,7 @@ func TestNewInstallConfigFieldsRoundTrip(t *testing.T) {
 	for name, change := range map[string]func(*InstallConfig){
 		"none":        func(*InstallConfig) {},
 		"hostname":    func(c *InstallConfig) { c.Hostname = "server-example" },
-		"dotted name": func(c *InstallConfig) { c.Hostname = "server-example.dfw.example" },
+		"dotted name": func(c *InstallConfig) { c.Hostname = "server-example.ex1.example" },
 		"expiry":      func(c *InstallConfig) { c.Report.Expires = "2026-12-05T13:00:00Z" },
 		"offset":      func(c *InstallConfig) { c.Report.Expires = "2026-12-05T07:00:00.5-06:00" },
 		"bootstrap":   func(c *InstallConfig) { *c = withBootstrap(t, *c, 256) },
@@ -288,10 +288,10 @@ func TestInstallerStatusBootstrapDigest(t *testing.T) {
 			t.Errorf("%s: err %v, want ok %v", body, err, ok)
 		}
 	}
-	status := WindowStatus{Instance: "instance-a", Operation: contractOp, Fence: 7, BootSecretSHA256: strings.Repeat("b", 64),
+	status := WindowStatus{Operation: contractOp, Fence: 7, BootSecretSHA256: strings.Repeat("b", 64),
 		Installer: InstallerStatus{State: InstallerWritten, Bootstrap: digest}}
 	data, _ := json.Marshal(status)
-	if decoded, err := DecodeWindowStatus(bytes.NewReader(data)); err != nil || decoded != status {
+	if decoded, err := DecodeWindowStatus(bytes.NewReader(data)); err != nil || !reflect.DeepEqual(decoded, status) {
 		t.Fatalf("the worker cannot read a window status with the installer's digest: %v", err)
 	}
 }

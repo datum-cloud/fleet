@@ -1,9 +1,11 @@
 // Package capacity derives MachineCapacity status from evidence: the
 // Device's latest commissioning and current plan, discovery, custody, the
 // cleaning policy, and duplicate identities. The Projector is the only
-// writer of a capacity's Prepared, Healthy and Available conditions and its
-// hardware. The allocator calls Evaluate on live inputs and never reads the
-// conditions, so editing status cannot make a server allocatable.
+// writer of a capacity's Prepared, Healthy, Available and Delivered
+// conditions and its hardware. The allocator calls Evaluate on live inputs
+// and never reads the conditions, so editing status cannot make a server
+// allocatable. Delivered is staff information derived from the slot's
+// DeviceClaim and the Devices recorded at it; nothing allocates from it.
 package capacity
 
 import (
@@ -13,9 +15,11 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -25,7 +29,18 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
+
+// capacitiesWithoutSlot counts the stored MachineCapacities that predate the
+// slot model, as of the last projection pass. Fleet never sells them.
+var capacitiesWithoutSlot = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "fleet_machinecapacity_without_slot",
+	Help: "MachineCapacity objects that name no DeviceClaim, as of the last projection pass.",
+})
+
+func init() { metrics.Registry.MustRegister(capacitiesWithoutSlot) }
 
 // RegisteredDeviceUID is the annotation in which registration records the
 // Device incarnation a registered capacity was created for. Registration
@@ -75,6 +90,9 @@ func Fixed(digests map[string]string) CleaningResolver {
 
 // Projector derives and writes capacity status.
 type Projector struct {
+	// slotless is the capacity without a slot that the last pass logged.
+	// Only ProjectAll writes it, and one loop calls ProjectAll.
+	slotless string
 	// Reader reads the provider project. It must read the stored state.
 	Reader client.Reader
 	// Writer writes capacity status with the projector's identity. Evaluate
@@ -118,8 +136,19 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	} else {
 		in.Cleaning = custody.CleaningUnknown
 	}
+	if !capacity.Spec.HasSlot() {
+		// Capacity that predates the slot model is never supply, whatever
+		// device it still names.
+		in.NoDevice = true
+		return in, nil
+	}
+	if !capacity.Spec.HasDevice() {
+		// Planned capacity is not a real machine: no Device is read.
+		in.NoDevice = true
+		return in, nil
+	}
 	device := &inventory.Device{}
-	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: capacity.Namespace, Name: capacity.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
+	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: capacity.Namespace, Name: capacity.Spec.DeviceName()}, device); apierrors.IsNotFound(err) {
 		return in, nil
 	} else if err != nil {
 		return in, err
@@ -173,7 +202,47 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	if in.Duplicate, err = Duplicate(ctx, p.Reader, device); err != nil {
 		return in, err
 	}
+	if in.AdoptedAt, err = adoptedAt(ctx, p.Reader, device); apierrors.IsForbidden(err) {
+		// Whether an allocation adopted the server is unknown, and an
+		// adopted server must not re-pool on an older commissioning, so
+		// no capacity is Prepared until the role grants the read. The
+		// other conditions and the status still write.
+		in.AdoptedAt, in.AllocationsUnreadable = nil, true
+	} else if err != nil {
+		return in, err
+	}
 	return in, nil
+}
+
+// adoptedAt returns when the latest allocation that adopted this Device
+// incarnation was created, in any phase, or nil when none did. A released
+// allocation keeps its record, so the server stays un-Prepared after its
+// release until a commissioning passes. That record is the evidence: it must
+// not be deleted while the server is not commissioned again.
+//
+// The time is the API server's clock at creation, and the commissioning's
+// FinishedAt is the coordinator's clock, so the comparison assumes the two
+// agree to within the one-second precision both carry. A commissioning
+// cannot run while the server is adopted, since custody admits no staff
+// operation then, so skew can only matter for a run that was in flight when
+// the adoption began. A custody fence would order them without clocks, but
+// binding takes custody without raising the fence, so there is none to compare.
+func adoptedAt(ctx context.Context, reader client.Reader, device *inventory.Device) (*time.Time, error) {
+	var allocations metal.MachineAllocationList
+	if err := reader.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
+		return nil, err
+	}
+	var latest *time.Time
+	for index := range allocations.Items {
+		allocation := &allocations.Items[index]
+		if !allocation.Spec.Adopted() || allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[metal.LabelDeviceUID] != string(device.UID) {
+			continue
+		}
+		if created := allocation.CreationTimestamp.Time; latest == nil || created.After(*latest) {
+			latest = &created
+		}
+	}
+	return latest, nil
 }
 
 // latestCommissioning returns the Device's latest finished commissioning:
@@ -236,24 +305,33 @@ func Duplicate(ctx context.Context, reader client.Reader, device *inventory.Devi
 }
 
 // Project writes the capacity's projected status if it changed. Only the
-// projector's identity may write the status of registered capacity.
+// projector's identity may write the status of registered capacity. A
+// delivery that cannot be read is written Unknown, and the read error is
+// returned after the write.
 func (p *Projector) Project(ctx context.Context, capacity *metal.MachineCapacity) (bool, error) {
 	projection, err := p.Evaluate(ctx, capacity)
 	if err != nil {
 		return false, err
 	}
+	delivered, unread := p.Delivery(ctx, capacity)
 	next := capacity.DeepCopyObject().(*metal.MachineCapacity)
-	for _, condition := range projection.Conditions {
+	for _, condition := range append(projection.Conditions, delivered) {
 		apiMeta.SetStatusCondition(&next.Status.Conditions, condition)
 	}
 	next.Status.Hardware = hardware(projection.Hardware)
 	if apiequality.Semantic.DeepEqual(next.Status, capacity.Status) {
-		return false, nil
+		return false, unread
 	}
 	if err := p.Writer.Status().Update(ctx, next); err != nil {
-		return false, err
+		if !capacity.Spec.HasSlot() && apierrors.IsInvalid(err) {
+			// The stored object no longer satisfies the schema, so the API
+			// server refuses any write to it. It is logged and counted, not
+			// retried as a failure.
+			return false, unread
+		}
+		return false, errors.Join(err, unread)
 	}
-	return true, nil
+	return true, unread
 }
 
 // ProjectAll projects every capacity in the namespace, reading each list
@@ -265,6 +343,20 @@ func (p *Projector) ProjectAll(ctx context.Context) error {
 	}
 	pass := p.Snapshot()
 	var failed error
+	var slotless []string
+	for index := range capacities.Items {
+		if !capacities.Items[index].Spec.HasSlot() {
+			slotless = append(slotless, capacities.Items[index].Name)
+		}
+	}
+	capacitiesWithoutSlot.Set(float64(len(slotless)))
+	// Logged when the set changes, not on every pass.
+	if joined := strings.Join(slotless, ","); joined != p.slotless {
+		p.slotless = joined
+		if len(slotless) > 0 {
+			log.FromContext(ctx).Error(nil, "MachineCapacity predates the slot model and is never sold; delete it and register the server again", "namespace", p.Namespace, "capacities", slotless)
+		}
+	}
 	for index := range capacities.Items {
 		if _, err := pass.Project(ctx, &capacities.Items[index]); err != nil && !apierrors.IsConflict(err) {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", capacities.Items[index].Name, err))

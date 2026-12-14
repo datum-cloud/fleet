@@ -398,7 +398,8 @@ rewritten. It blocks only the claim it belongs to (implemented):
 
 Fleet has no automated recovery. An operator disables allocation on the
 affected capacity, deletes the Machine, removes its finalizer by hand, then
-deletes that claim's private record Secrets. The
+deletes that claim's private record Secrets. Where admission guards the
+finalizer, removing it by hand means removing the guard first. The
 [implementation status](../../development/device-custody.md)
 lists the steps.
 
@@ -1177,8 +1178,8 @@ addresses, provisioning networks, and credentials remain private.
 
 ![Network preparation supports optional installation; verified programming gates handoff](diagrams/network-sequence.svg)
 
-The diagram shows dependencies, not mandatory execution order: [Galactic
-programming][cloud-vpc-attachment] may finish before installation. Missing location
+The diagram shows dependencies, not mandatory execution order: Galactic
+programming may finish before installation. Missing location
 support reports `NetworkNotAvailableInLocation`; unsupported families report
 `AddressFamilyNotCarried`. Assignment drift reports `NetworkConfigurationChanged`
 and cannot rewrite admitted installation inputs.
@@ -1566,8 +1567,8 @@ Milo IAM, service catalog, quota, durable provider-project storage,
 protected artifact storage, and an independently restartable simulator. Test
 tooling must inject lost responses, stale workers, API outages, and restore events.
 
-Fleet owns implementation and design records in this repository. `infra` will
-own environment-specific deployment configuration. Implementation decisions will
+Fleet owns implementation and design records in this repository. The deploying
+repository owns environment-specific deployment configuration. Implementation decisions will
 select the storage backend and deployment layout.
 
 [fleet-proposal]: https://github.com/datum-cloud/fleet/blob/24568e13bdc23b4eb360c8f1f38a16d8c59f9a86/docs/proposals/fleet-management/README.md
@@ -1589,5 +1590,4 @@ select the storage backend and deployment layout.
 [nso-network]: https://github.com/datum-cloud/network-services-operator/blob/d7fdc43f852450c447d4b7bb44b564c970582b1a/api/v1alpha/network_types.go
 [nso-interface]: https://github.com/datum-cloud/network-services-operator/blob/d7fdc43f852450c447d4b7bb44b564c970582b1a/api/v1alpha/networkinterface_types.go
 [nso-interface-Machine]: https://github.com/datum-cloud/network-services-operator/blob/d7fdc43f852450c447d4b7bb44b564c970582b1a/api/v1alpha/networkinterfaceclaim_types.go
-[cloud-vpc-attachment]: https://github.com/datum-cloud/cloud/blob/cf31b2b71ded321ae95b411cd97765568aa05cde/api/v1alpha1/vpcattachment_types.go
 [nso-interface-design]: https://github.com/datum-cloud/network-services-operator/blob/d7fdc43f852450c447d4b7bb44b564c970582b1a/docs/enhancements/network-interfaces.md

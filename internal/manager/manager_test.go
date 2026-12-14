@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -284,6 +285,37 @@ func TestProjectReconcilerNeverTimeRequeuesPendingWork(t *testing.T) {
 	result, err = reconciler.Reconcile(context.Background(), request)
 	if !errors.Is(err, retryErr) || result.RequeueAfter != 0 || result.Requeue {
 		t.Fatalf("retry result=%#v err=%v", result, err)
+	}
+}
+
+func TestWorkInProgressIsRetriedWithoutAnError(t *testing.T) {
+	project := testProject("milo", "project")
+	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "claim-uid"}
+	verifier := ProjectVerifierFunc(func(context.Context, controller.ProjectIdentity) error { return nil })
+	releasing := InProgressError{Reason: "release is in progress"}
+	failed := errors.New("every wipe step of the release failed")
+	for name, scenario := range map[string]struct {
+		retry   error
+		waiting bool
+	}{
+		"in progress":                        {retry: releasing, waiting: true},
+		"in progress, wrapped":               {retry: fmt.Errorf("machine: %w", releasing), waiting: true},
+		"several in progress":                {retry: errors.Join(releasing, errors.Join(releasing)), waiting: true},
+		"a failure":                          {retry: failed},
+		"a failure beside one in progress":   {retry: errors.Join(releasing, failed)},
+		"a failure wrapped with one":         {retry: fmt.Errorf("%w: %w", releasing, failed)},
+		"a failure that wraps one in a join": {retry: fmt.Errorf("machine: %w", errors.Join(failed, releasing))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reconciler := ProjectReconciler{Project: project, Verifier: verifier, Handler: HandlerFunc(func(context.Context, ProjectRequest) Outcome { return Outcome{RetryError: scenario.retry} })}
+			result, err := reconciler.Reconcile(context.Background(), request)
+			switch {
+			case scenario.waiting && (err != nil || !result.Requeue || result.RequeueAfter != 0):
+				t.Fatalf("result=%#v err=%v, want a rate-limited retry without an error", result, err)
+			case !scenario.waiting && (!errors.Is(err, failed) || result.Requeue):
+				t.Fatalf("result=%#v err=%v, want the failure returned", result, err)
+			}
+		})
 	}
 }
 

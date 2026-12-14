@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Device } from '../../../shared/fleet-api';
-import { joinServers } from './server-list';
+import type { Device, DeviceClaim } from '../../../shared/fleet-api';
+import { joinServers, plannedServerSlot } from './server-list';
 
 // Synthetic records only.
 const device = (name: string, spec: Partial<Device['spec']> = {}, namespace = 'default'): Device =>
@@ -45,5 +45,44 @@ describe('joinServers', () => {
   it('lists sale records alone while the Devices are unread', () => {
     const sold = capacity('sale-a', 'server-a');
     expect(joinServers([sold], undefined)).toEqual([{ capacity: sold }]);
+  });
+
+  describe('planned slots', () => {
+    const slot = (name: string, model = 'example-1u'): DeviceClaim => ({ metadata: { name, namespace: 'default' }, spec: { lifecycle: 'Installation', expectedIdentity: { model }, placement: { scope: 'Facility', facilityRef: { name: 'example-facility' } } } });
+    const planned = (claim: string) => ({ name: claim, namespace: 'default', deviceClaim: claim, planned: true });
+
+    it('joins a capacity to a Device only by spec.deviceRef, and a planned one to its slot with the Devices recorded there', () => {
+      const arrived = device('server-e', { claimRef: { name: 'slot-e' }, bmc: { endpoint: 'https://192.0.2.12' } } as Partial<Device['spec']>);
+      const awaiting = planned('slot-f');
+      const atSlot = planned('slot-e');
+      const sold = { ...capacity('server-a-plan', 'server-a'), deviceClaim: 'server-a-plan' };
+      const rows = joinServers([sold, atSlot, awaiting], [withBmc, arrived], [slot('slot-e'), slot('slot-f'), slot('server-a-plan')]);
+      // The arrived Device sits on its slot's row, never its own; the attached one joins by its Device.
+      expect(rows).toEqual([
+        { device: withBmc, capacity: sold },
+        { capacity: atSlot, slot: slot('slot-e'), arrived: [arrived] },
+        { capacity: awaiting, slot: slot('slot-f') },
+      ]);
+    });
+
+    it('lists a planned slot with no Device and no capacity, but not one a Device or capacity already stands for', () => {
+      const rows = joinServers([planned('slot-g')], [withBmc, switchDevice], [slot('slot-g'), slot('slot-h'), slot('server-a-plan'), slot('slot-switch', 'example-switch')]);
+      expect(rows.map((row) => [row.capacity?.name, row.slot?.metadata.name, row.device?.metadata.name])).toEqual([
+        [undefined, undefined, 'server-a'],
+        ['slot-g', 'slot-g', undefined],
+        [undefined, 'slot-h', undefined],
+      ]);
+    });
+
+    it('takes a slot for a server unless only non-server Devices have its model', () => {
+      expect(plannedServerSlot(slot('a', 'example-new-model'), [withBmc, switchDevice])).toBe(true);
+      expect(plannedServerSlot(slot('b', 'example-1u'), [withBmc, switchDevice])).toBe(true);
+      expect(plannedServerSlot(slot('c', 'example-switch'), [withBmc, switchDevice])).toBe(false);
+      expect(plannedServerSlot(slot('d', 'example-switch'), [withBmc, { ...switchDevice, spec: { ...switchDevice.spec, role: 'server' } }])).toBe(true);
+    });
+
+    it('keeps a planned capacity on its slot while the Devices are unread', () => {
+      expect(joinServers([planned('slot-g')], undefined, [slot('slot-g')])).toEqual([{ capacity: planned('slot-g'), slot: slot('slot-g') }]);
+    });
   });
 });

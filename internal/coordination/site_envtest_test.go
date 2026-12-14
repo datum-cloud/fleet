@@ -164,7 +164,7 @@ func startSite(t *testing.T, kind site.Kind, configure func(*managedSite)) *mana
 	}
 	s.runner.Payloads = HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: namespace, Cell: cellName}
 	s.reconciler = &SiteReconciler{
-		BootstrapPayloads: true, Client: mgr.GetClient(), Namespace: namespace, Cell: cellName, Runner: s.runner,
+		BootstrapPayloads: true, Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Namespace: namespace, Cell: cellName, Runner: s.runner,
 		Dispatch: s.dispatch.Load,
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			return []custody.OfferedMethod{{Method: ops.DeliveryNetworkBoot}}, nil
@@ -494,6 +494,40 @@ func TestAStatusWriteWakesNoReconcile(t *testing.T) {
 	}
 }
 
+// TestACacheBehindTheSitesWriteIsNotAdopted: a reconcile that reads, from a
+// cache behind the site's own write, the same observation made earlier
+// keeps the one the site wrote. Adopting the older copy made the next
+// status-only change look like an overwrite and reconciled it.
+func TestACacheBehindTheSitesWriteIsNotAdopted(t *testing.T) {
+	s := startSite(t, nil, nil)
+	name := s.deliverAssignment(s.wipe(3, "00000000-0000-4000-8000-000000000208"))
+	s.result(name)
+	eventually(t, "the site knows the result it wrote", func() bool {
+		live := s.handoff(name)
+		return live.Status.Observation.Result != nil && !s.reconciler.overwritten(live)
+	})
+	// A reconcile can still be on its way: the event of an earlier status
+	// write wakes one whose cache is behind the result, and it writes the
+	// result again. Stopping the site waits until it ends, so no write but
+	// the one the stale copy would cause can change the handoff below.
+	if err := s.stop(); err != nil {
+		t.Fatal(err)
+	}
+	live := s.handoff(name)
+	behind := live.DeepCopy()
+	behind.Status.Observation.ObservedAt = live.Status.Observation.ObservedAt.Add(-time.Second)
+	s.reconciler.Client = staleCache{s.reconciler.Client, behind}
+	if _, err := s.reconciler.Reconcile(s.ctx, ctrl.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(live)}); err != nil {
+		t.Fatal(err)
+	}
+	if s.reconciler.overwritten(live) {
+		t.Fatal("the site took the cache's older copy for the observation it wrote")
+	}
+	if after := s.handoff(name); after.ResourceVersion != live.ResourceVersion {
+		t.Fatal("an unchanged observation was written again")
+	}
+}
+
 // TestShutdownStopsAndWaitsForRunningWorkers: the manager returns only once
 // the running worker stopped, and that worker stores no result.
 func TestShutdownStopsAndWaitsForRunningWorkers(t *testing.T) {
@@ -524,6 +558,100 @@ func TestShutdownStopsAndWaitsForRunningWorkers(t *testing.T) {
 	}
 	if holder, _, _ := unstructured.NestedString(lease.Object, "spec", "holderIdentity"); holder != "" {
 		t.Fatalf("the lease is still held by %q", holder)
+	}
+}
+
+// TestADrainLetsARunningWorkerFinishAndStartsNothingNew: a site asked to
+// stop starts no worker for an assignment delivered afterwards, lets the
+// worker that runs finish, and returns only once that worker's result is on
+// its handoff, where it outlives the site's store.
+func TestADrainLetsARunningWorkerFinishAndStartsNothingNew(t *testing.T) {
+	kind := &held{release: make(chan struct{})}
+	s := startSite(t, kind, nil)
+	running := s.wipe(3, "00000000-0000-4000-8000-000000000211")
+	name := s.deliverAssignment(running)
+	eventually(t, "the worker runs", func() bool { return kind.starts.Load() == 1 })
+	// The drain has no limit of its own here; the test's wait bounds it.
+	drained := make(chan error, 1)
+	go func() { drained <- s.reconciler.Drain(context.Background()) }()
+	eventually(t, "the site drains", func() bool {
+		s.reconciler.mu.Lock()
+		defer s.reconciler.mu.Unlock()
+		return s.reconciler.draining
+	})
+	// An assignment delivered now is reconciled, and its worker not started.
+	later := s.deliverAssignment(s.wipe(4, "00000000-0000-4000-8000-000000000212"))
+	eventually(t, "the later handoff is reconciled", func() bool { return s.handoff(later).Status.Observation != nil })
+	select {
+	case err := <-drained:
+		t.Fatalf("the drain returned while a worker ran: %v", err)
+	default:
+	}
+	if kind.starts.Load() != 1 || kind.stops.Load() != 0 {
+		t.Fatalf("%d workers started and %d stopped during the drain", kind.starts.Load(), kind.stops.Load())
+	}
+	close(kind.release)
+	select {
+	case err := <-drained:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the drain did not return once its worker finished")
+	}
+	// No wait: the drain returned, so the result is already published.
+	observation := s.handoff(name).Status.Observation
+	if observation == nil || observation.Result == nil || observation.Result.Phase != ops.PhaseSucceeded || observation.Result.Fence != running.Fence {
+		t.Fatalf("the drain returned before the result was published: %+v", observation)
+	}
+	if kind.starts.Load() != 1 || s.handoff(later).Status.Observation.Result != nil {
+		t.Fatal("the draining site ran the assignment delivered during the drain")
+	}
+}
+
+// TestADrainPastItsLimitCancelsWhatIsLeft: a drain whose limit passes
+// returns with the worker still running, and stopping the manager then
+// cancels it. The cancelled worker stores no result, so the next site
+// process recovers the operation.
+func TestADrainPastItsLimitCancelsWhatIsLeft(t *testing.T) {
+	kind := &held{release: make(chan struct{})}
+	s := startSite(t, kind, nil)
+	assignment := s.wipe(3, "00000000-0000-4000-8000-000000000213")
+	name := s.deliverAssignment(assignment)
+	eventually(t, "the worker runs", func() bool { return kind.starts.Load() == 1 })
+	// The limit is short and nothing races it: the worker never finishes.
+	limit, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := s.reconciler.Drain(limit); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a drain past its limit returned %v", err)
+	}
+	if kind.stops.Load() != 0 {
+		t.Fatal("the drain itself stopped the worker")
+	}
+	if err := s.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if kind.stops.Load() != 1 {
+		t.Fatal("the manager returned while its worker ran")
+	}
+	if _, found, _ := s.results.Get(device, assignment.Operation, assignment.Fence); found {
+		t.Fatal("a worker cancelled at the drain limit stored a result")
+	}
+	if observation := s.handoff(name).Status.Observation; observation != nil && observation.Result != nil {
+		t.Fatalf("a worker cancelled at the drain limit reported a result: %+v", observation.Result)
+	}
+}
+
+// TestAnIdleSiteDrainsAtOnce: with no worker running there is nothing to
+// wait for, so stopping an idle site is not held up.
+func TestAnIdleSiteDrainsAtOnce(t *testing.T) {
+	s := startSite(t, nil, nil)
+	name := s.deliverAssignment(s.wipe(3, "00000000-0000-4000-8000-000000000214"))
+	s.result(name)
+	limit, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := s.reconciler.Drain(limit); err != nil {
+		t.Fatal(err)
 	}
 }
 

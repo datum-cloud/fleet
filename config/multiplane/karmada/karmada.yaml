@@ -1,7 +1,7 @@
 # Karmada v1.16.0 on the management host, the chart pinned by the connected
-# datum-cloud/test-infra federation checkout. HelmRepository + HelmRelease
-# follows datum-cloud/infra infrastructure/karmada. Keep fsync enabled; single
-# local replicas are not an HA qualification.
+# datum-cloud/test-infra federation checkout, as a HelmRepository and
+# HelmRelease. Keep fsync enabled; single local replicas are not an HA
+# qualification.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
@@ -39,7 +39,7 @@ spec:
     # rolled back rather than retried into a different state.
     remediation: {retries: 1, strategy: rollback}
     crds: Skip
-  # As in datum-cloud/infra: report drift, do not overwrite. Pre-upgrade cert
+  # Report drift, do not overwrite. Pre-upgrade cert
   # hooks make blind correction of this release unsafe.
   driftDetection: {mode: warn}
   values:

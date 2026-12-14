@@ -1,6 +1,7 @@
 package redfishwork
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site"
 )
 
 func (r *installRun) storedURI() string {
@@ -29,29 +31,69 @@ func (r *installRun) storeURI(uri string) {
 func TestBootURISecret(t *testing.T) {
 	secret := strings.Repeat("ab", 32)
 	for stored, want := range map[string]bool{
-		"https://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi":                  true,
-		"https://192.0.2.152:443/boot/v1/b/" + secret + "/ipxe.efi":              true,
-		"HTTPS://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi":                  true,
-		"https://192.0.2.152:8443/boot/v1/b/" + secret + "/ipxe.efi":             false,
-		"http://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi":                   false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi":                  true,
+		"https://192.0.2.200:443/boot/v1/b/" + secret + "/ipxe.efi":              true,
+		"HTTPS://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi":                  true,
+		"https://192.0.2.200:8443/boot/v1/b/" + secret + "/ipxe.efi":             false,
+		"http://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi":                   false,
 		"https://192.0.2.153/boot/v1/b/" + secret + "/ipxe.efi":                  false,
-		"https://192.0.2.152/boot/v1/b/" + secret + "/other.efi":                 false,
-		"https://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi?a=b":              false,
-		"https://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi#a":                false,
-		"https://u@192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi":                false,
-		"https://192.0.2.152/boot/v1/b/" + strings.ToUpper(secret) + "/ipxe.efi": false,
-		"https://192.0.2.152/boot/v1/b/" + secret[:63] + "/ipxe.efi":             false,
-		"https://192.0.2.152/boot/v1/b/%61" + secret[1:] + "/ipxe.efi":           false,
-		"https://192.0.2.152/boot/v1/b/" + secret + "/ipxe.efi/..":               false,
-		"https://192.0.2.152/boot/v1/b/[redacted]/ipxe.efi":                      false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/other.efi":                 false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi?a=b":              false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi#a":                false,
+		"https://u@192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi":                false,
+		"https://192.0.2.200/boot/v1/b/" + strings.ToUpper(secret) + "/ipxe.efi": false,
+		"https://192.0.2.200/boot/v1/b/" + secret[:63] + "/ipxe.efi":             false,
+		"https://192.0.2.200/boot/v1/b/%61" + secret[1:] + "/ipxe.efi":           false,
+		"https://192.0.2.200/boot/v1/b/" + secret + "/ipxe.efi/..":               false,
+		"https://192.0.2.200/boot/v1/b/[redacted]/ipxe.efi":                      false,
 		diagURL: false,
-		"https://192.0.2.152/boot/v1/ipxe.efi?secret=" + secret: false,
+		"https://192.0.2.200/boot/v1/ipxe.efi?secret=" + secret: false,
 		"": false,
 	} {
 		got, ok := bootURISecret(stored, installBootURL)
 		if ok != want || (ok && got != secret) {
 			t.Errorf("bootURISecret(%q) = %q %v", stored, got, ok)
 		}
+	}
+	short := strings.Repeat("a2", 13)
+	for stored, want := range map[string]bool{
+		"https://192.0.2.200/b/" + short + ".efi":                  true,
+		"HTTPS://192.0.2.200:443/b/" + short + ".efi":              true,
+		"https://192.0.2.153/b/" + short + ".efi":                  false,
+		"https://192.0.2.200/b/" + short + ".efi?a=b":              false,
+		"https://192.0.2.200/b/" + strings.ToUpper(short) + ".efi": false,
+		"https://192.0.2.200/b/[redacted].efi":                     false,
+	} {
+		if got, ok := bootURISecret(stored, installBootURL); ok != want || (ok && got != short) {
+			t.Errorf("bootURISecret(%q) = %q %v", stored, got, ok)
+		}
+	}
+}
+
+func TestHTTPSInstallArmsNoLoaderURLOverTheLimit(t *testing.T) {
+	r := newInstallRun(t)
+	r.endpoint.longSecrets = true
+	r.bmc.lab.power = "On"
+	r.bmc.certificate = false
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || !strings.Contains(result.Message, "Update the boot endpoint to this site's version") {
+		t.Fatalf("%+v", result)
+	}
+	patches, resets := r.bootRequests()
+	if len(patches) != 0 || len(resets) != 0 || len(r.enrollments()) != 0 {
+		t.Fatalf("the server was changed: %d patches, resets %v, %d enrollments", len(patches), resets, len(r.enrollments()))
+	}
+	if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+		t.Fatal("the window was left open")
+	}
+}
+
+func TestHTTPSBurnInArmsNoLoaderURLOverTheLimit(t *testing.T) {
+	r := newBurnInTest(t)
+	r.endpoint.longSecrets = true
+	result, _ := r.run(t)
+	if patches, _ := r.bmc.counts(); result.Phase != ops.PhaseFailed || patches != 0 || !strings.Contains(result.Message, "Update the boot endpoint to this site's version") {
+		t.Fatalf("%+v after %d patches", result, patches)
 	}
 }
 
@@ -80,7 +122,7 @@ func TestOwnedByInstallNeedsTheArmedSecret(t *testing.T) {
 		"the secret as the digest": func(_ *redfish.BootSettings, d *string) { *d = secret },
 		"another digest":           func(_ *redfish.BootSettings, d *string) { *d = httpsboot.SecretSHA256(other) },
 		"another endpoint": func(b *redfish.BootSettings, _ *string) {
-			b.URI = strings.Replace(b.URI, "192.0.2.152", "192.0.2.153", 1)
+			b.URI = strings.Replace(b.URI, "192.0.2.200", "192.0.2.153", 1)
 		},
 		"no URI":                func(b *redfish.BootSettings, _ *string) { b.URIState, b.URI = redfish.URINull, "" },
 		"legacy mode":           func(b *redfish.BootSettings, _ *string) { b.OverrideMode = "Legacy" },
@@ -258,6 +300,45 @@ func TestHTTPSInstallAdoptedUndoProvesTheBootURI(t *testing.T) {
 			}
 			if journal := r.journal(t); !slices.Contains(journal, stepInstallRestore) {
 				t.Fatalf("the rerun never tried the restore: %v", journal)
+			}
+		})
+	}
+}
+
+type workProbe struct {
+	site.Kind
+	probe func(context.Context, *site.Work)
+}
+
+func (p workProbe) Run(ctx context.Context, work *site.Work) (any, error) {
+	p.probe(ctx, work)
+	return nil, &site.Cause{Message: "probed"}
+}
+
+func TestArmedSecretComesFromTheWindowRecord(t *testing.T) {
+	short, err := httpsboot.NewBootSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct{ secret, want string }{
+		"short":     {short, httpsboot.SecretSHA256(short)},
+		"long":      {strings.Repeat("ab", 32), httpsboot.SecretSHA256(strings.Repeat("ab", 32))},
+		"malformed": {"AB", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			var got string
+			r.runner.Kinds["DeviceInstallation"] = workProbe{r.worker, func(ctx context.Context, work *site.Work) {
+				if err := work.Store().PutRecord(device, work.Fence, installWindowRecord, work.Key(), installWindow{BootSecret: test.secret}); err != nil {
+					t.Error(err)
+				}
+				got = r.worker.armedSecretSHA256(ctx, work, installPlan{key: r.bmc.key})
+			}}
+			if _, err := r.runner.Run(t.Context(), r.work); err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Fatalf("got %q, want %q", got, test.want)
 			}
 		})
 	}

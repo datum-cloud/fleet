@@ -18,6 +18,9 @@ func (handler *Handler) completeUUID(ctx context.Context, request admission.Requ
 	if request.Resource.Group != inventory.GroupVersion.Group || request.Resource.Version != "v1alpha1" || request.Resource.Resource != "devices" || request.SubResource != "" || request.Namespace != InventoryNamespace || request.Name == "" || request.Operation != admissionv1.Update {
 		return admission.Denied("UUID assignment requires updating a persisted Device in the inventory namespace; UUID-bearing creates are disabled")
 	}
+	if handler.UUIDCompleter != "" && request.UserInfo.Username != handler.UUIDCompleter {
+		return admission.Denied("only the configured UUID completer may complete a Device UUID")
+	}
 	name, err := projectName(request.UserInfo)
 	if err != nil || !slices.Contains(handler.Projects, name) {
 		return admission.Denied("trusted provider scope required")

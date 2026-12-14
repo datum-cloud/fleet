@@ -59,7 +59,7 @@ end-to-end runs, with "nothing sent" proven by the lab BMC audit.
 
 ## 4. Adopt rented capacity and managed clusters
 
-Normalize servers.com/NetActuate facts, retain existing identities and
+Normalize hosting-provider facts, retain existing identities and
 reservations, and compare candidate configuration with current outputs. Introduce
 managed recipes, membership, consumer pool gates, and observed capabilities.
 Transfer each generated output to one Fleet-controlled writer only after parity.
@@ -71,7 +71,7 @@ node's admitted revision; procurement follows operator policy.
 ## 5. Pilot node services and regional independence
 
 Observe existing Private DNS deployments. Introduce a resolver NodeService as a
-third producer behind a new frontend in one staging cell, then enable readiness
+third producer behind a new frontend in one test cell, then enable readiness
 gating and migrate the existing frontends. Coordinate runtime class installation
 through OS configuration before retiring the old per-host wiring.
 

@@ -40,7 +40,7 @@ func reservedCatalog(t *testing.T, reservedFor string, assignments ...*providerv
 }
 
 func poolCapacity(name, pool, reservedFor string) *fleetv1.MachineCapacity {
-	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-provider", Name: name, Labels: map[string]string{"pool": pool}}, Spec: fleetv1.MachineCapacitySpec{AllocationPolicy: "Enabled"}}
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-provider", Name: name, Labels: map[string]string{"pool": pool}}, Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: name}, AllocationPolicy: "Enabled"}}
 	if reservedFor != "" {
 		reference := tenancy.Project(reservedFor)
 		capacity.Spec.ReservedFor = &reference

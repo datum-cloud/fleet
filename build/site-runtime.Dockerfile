@@ -1,8 +1,10 @@
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 ARG TARGETOS TARGETARCH
 # The digests of the loader, and of the installer's and the burn-in image's
 # SHA256SUMS, in the boot image the same publish run built. The publish
-# workflow reads them from that image with hack/boot-https/published-digests.
+# workflow reads them from a build of those boot stages alone with
+# hack/boot-https/built-digests, and publishes no bundle unless the boot image
+# serves exactly these.
 # The site expects the endpoint to serve exactly these. A build without them,
 # as a local one is, takes them from the site's settings instead.
 ARG HTTPS_BOOT_LOADER_DIGEST=""
@@ -10,10 +12,11 @@ ARG HTTPS_BOOT_INSTALLER_DIGEST=""
 ARG HTTPS_BOOT_BURNIN_DIGEST=""
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath \
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod --mount=type=cache,id=fleet-go-build,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags="-s -w -X go.datum.net/fleet/internal/httpsboot.buildLoaderDigest=${HTTPS_BOOT_LOADER_DIGEST} -X go.datum.net/fleet/internal/httpsboot.buildInstallerDigest=${HTTPS_BOOT_INSTALLER_DIGEST}" \
     -o /out/fleet-multiplane ./cmd/fleet-multiplane
 
