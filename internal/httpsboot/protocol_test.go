@@ -89,7 +89,8 @@ func TestTheEndpointAnswersEarlierGenerationsAsBefore(t *testing.T) {
 			fault.Result, fault.Code = BurnInFailed, "memory-mismatch"
 			return []string{`{"state":"started"}`, `{"state":"running"}`, `{"state":"failed","code":"cpu-affinity"}`, encoded(t, passed(operation)), encoded(t, fault)}
 		}
-		return []string{`{"state":"started"}`, `{"state":"written"}`, `{"state":"failed","code":"uuid-mismatch"}`, encoded(t, installReport(operation))}
+		return []string{`{"state":"started"}`, `{"state":"written"}`, `{"state":"failed","code":"uuid-mismatch"}`,
+			`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"9FD7-B211","type":"vfat"}}`, encoded(t, installReport(operation))}
 	}
 	for _, image := range []struct {
 		file   string

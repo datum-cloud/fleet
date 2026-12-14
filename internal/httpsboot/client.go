@@ -29,6 +29,8 @@ import (
 // says nothing about any window, and the request may be sent again.
 var ErrEndpointUnavailable = errors.New("httpsboot: the boot endpoint is unavailable")
 
+var ErrWindowUnreadable = errors.New("httpsboot: the endpoint's window status is not one this build reads")
+
 func parse(der []byte) (*x509.Certificate, error) {
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -261,7 +263,7 @@ func (c *EvidenceClient) Window(ctx context.Context, key string) (WindowStatus, 
 	}
 	status, err := DecodeWindowStatus(bytes.NewReader(data))
 	if err != nil {
-		return WindowStatus{}, false, err
+		return WindowStatus{}, false, fmt.Errorf("%w: %w", ErrWindowUnreadable, err)
 	}
 	return status, true, nil
 }

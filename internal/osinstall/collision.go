@@ -109,15 +109,40 @@ func checkMembers(devices []probedDevice, target disk) error {
 		}
 		for _, key := range []string{"TYPE", "SEC_TYPE"} {
 			if kind := device.Values[key]; isMemberType(kind) {
-				return memberRefusal(device.Name, kind)
+				return memberRefusal(target, device.Name, kind, device.Values["UUID"])
 			}
 		}
 	}
 	return nil
 }
 
-func memberRefusal(name, kind string) error {
-	return refuse(CodeDiskMember, fmt.Errorf("%s is a %s; erasing it would damage the volume, array or pool it belongs to", name, kind))
+func memberRefusal(target disk, name, kind, uuid string) error {
+	return &Refusal{Code: CodeDiskMember, Conflict: validConflict(httpsboot.DiskConflict{Target: name, Device: name, Serial: target.Serial, UUID: uuid, Type: kind}),
+		Err: fmt.Errorf("%s (disk serial %s) is a %s%s; erasing it would damage the volume, array or pool it belongs to", name, target.Serial, kind, withUUID(uuid))}
+}
+
+func withUUID(uuid string) string {
+	if uuid == "" {
+		return ""
+	}
+	return " with UUID " + uuid
+}
+
+func validConflict(full httpsboot.DiskConflict) httpsboot.DiskConflict {
+	noType, noSerial := full, full
+	noType.Type, noSerial.Serial = "", ""
+	neither := noType
+	neither.Serial = ""
+	noUUID := neither
+	if noUUID.Device == noUUID.Target {
+		noUUID.UUID = ""
+	}
+	for _, conflict := range []httpsboot.DiskConflict{full, noType, noSerial, neither, noUUID} {
+		if conflict.Validate() == nil {
+			return conflict
+		}
+	}
+	return httpsboot.DiskConflict{}
 }
 
 // targetDevices is the target and each partition sysfs lists for it.
@@ -155,7 +180,7 @@ func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) ([
 	}
 	var probed []probedDevice
 	for _, name := range devices {
-		values, err := probeDevice(ctx, sys, run, name)
+		values, err := probeDevice(ctx, sys, run, target, name)
 		if err != nil {
 			return nil, err
 		}
@@ -164,7 +189,7 @@ func probeSignatures(ctx context.Context, sys fs.FS, run Runner, target disk) ([
 	return probed, nil
 }
 
-func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (map[string]string, error) {
+func probeDevice(ctx context.Context, sys fs.FS, run Runner, target disk, name string) (map[string]string, error) {
 	dev := "/dev/" + name
 	if _, err := fs.Stat(sys, "dev/"+name); err != nil {
 		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("%s: %w", dev, err))
@@ -175,7 +200,13 @@ func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (map[s
 	}
 	for _, kind := range strings.Fields(string(out)) {
 		if isMemberType(kind) {
-			return nil, memberRefusal(name, kind)
+			uuid := ""
+			if out, err := run.Run(ctx, "blkid", "-p", "-o", "export", dev); err == nil {
+				if records, err := parseExport(out); err == nil && len(records) == 1 {
+					uuid = records[0].Values["UUID"]
+				}
+			}
+			return nil, memberRefusal(target, name, kind, uuid)
 		}
 	}
 	out, err = run.Run(ctx, "blkid", "-p", "-o", "export", dev)
@@ -191,7 +222,7 @@ func probeDevice(ctx context.Context, sys fs.FS, run Runner, name string) (map[s
 		}
 		for _, key := range []string{"TYPE", "SEC_TYPE"} {
 			if kind := records[0].Values[key]; isMemberType(kind) {
-				return nil, memberRefusal(name, kind)
+				return nil, memberRefusal(target, name, kind, records[0].Values["UUID"])
 			}
 		}
 		return records[0].Values, nil
@@ -248,16 +279,7 @@ func sharedFilesystem(name string, device probedDevice, disks []disk) httpsboot.
 			full.Serial = d.Serial
 		}
 	}
-	noType, noSerial := full, full
-	noType.Type, noSerial.Serial = "", ""
-	neither := noType
-	neither.Serial = ""
-	for _, conflict := range []httpsboot.DiskConflict{full, noType, noSerial, neither} {
-		if conflict.Validate() == nil {
-			return conflict
-		}
-	}
-	return httpsboot.DiskConflict{}
+	return validConflict(full)
 }
 
 // checkCollisions refuses when any other block device carries an
@@ -283,12 +305,14 @@ func checkCollisions(ctx context.Context, run Runner, target disk, layout imageL
 		}
 		for _, key := range []string{"UUID", "UUID_SUB"} {
 			if what, hit := filesystems[strings.ToLower(device.Values[key])]; hit {
-				return refuse(CodeFSUUIDCollision, fmt.Errorf("%s already carries the image's %s UUID %s", device.Name, what, device.Values[key]))
+				return &Refusal{Code: CodeFSUUIDCollision, Conflict: validConflict(httpsboot.DiskConflict{Target: target.Name, Device: device.Name, UUID: device.Values[key], Type: device.Values["TYPE"]}),
+					Err: fmt.Errorf("%s already carries the image's %s UUID %s", device.Name, what, device.Values[key])}
 			}
 		}
 		for _, key := range []string{"PARTUUID", "PTUUID"} {
 			if what, hit := partitions[strings.ToLower(device.Values[key])]; hit {
-				return refuse(CodePartUUIDCollision, fmt.Errorf("%s already carries the image's %s %s", device.Name, what, device.Values[key]))
+				return &Refusal{Code: CodePartUUIDCollision, Conflict: validConflict(httpsboot.DiskConflict{Target: target.Name, Device: device.Name, UUID: device.Values[key], Type: device.Values["TYPE"]}),
+					Err: fmt.Errorf("%s already carries the image's %s %s", device.Name, what, device.Values[key])}
 			}
 		}
 	}

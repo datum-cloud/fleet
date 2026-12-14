@@ -500,7 +500,10 @@ Two constraints bind the later steps:
 }
 ```
 
-A `failed` status for `target-disk-member` may name the other device:
+A `failed` status for `target-disk-member`, `fs-uuid-collision` or
+`part-uuid-collision` may name the device behind it. For a filesystem the
+target shares with another device, `target` is the target's device and
+`device` the other one:
 
 ```json
 {
@@ -516,10 +519,64 @@ A `failed` status for `target-disk-member` may name the other device:
 }
 ```
 
-It is new in the request body, so only an endpoint that carries the
-installer that sends it receives it, and an earlier installer's body is
-unchanged. The window keeps it, and the site names it in the `Failed`
-message.
+When the target itself carries a member signature, such as one half of
+an old OS's md mirror, `target` and `device` are the same device, `serial`
+is the target disk's, and `uuid` is the member's, when blkid reports one:
+
+```json
+{
+  "state": "failed",
+  "code": "target-disk-member",
+  "conflict": {
+    "target": "nvme0n1p1",
+    "device": "nvme0n1p1",
+    "serial": "<serial>",
+    "uuid": "<array UUID>",
+    "type": "linux_raid_member"
+  }
+}
+```
+
+For `fs-uuid-collision` and `part-uuid-collision`, `device` is the other
+device that already carries one of the image's identifiers, and `uuid` is
+that identifier. Every other refusal code posts no detail: the full error
+is only on the server's console.
+
+The window keeps the conflict, and the site names it in the `Failed`
+message, for example `the installer failed before writing the disk:
+target-disk-member; the target's nvme0n1p1, on the disk with serial
+"<serial>", is a linux_raid_member with UUID <uuid>, so erasing the target
+would damage the volume, array or pool it belongs to`.
+
+An installer that cannot fit a value into the bounds below drops the type,
+then the serial, then a member's UUID, and sends no conflict when even the
+device names do not fit.
+
+#### Rolling out refusal detail
+
+The widened `uuid` and `type` and the member and collision conflicts are new
+values in a strict contract. An earlier site's window status decoder, an
+earlier endpoint and an earlier `BootWindow` CRD refuse them. Roll the CRDs
+first; the coordinator is unaffected.
+
+A new endpoint before the sites is safe for a published site image. Such a
+site names the installer its own build carries: a digest setting that
+disagrees with the build keeps the build's digest and refuses every install
+(`expectedDigest` in `cmd/fleet-multiplane/httpsinstall.go`). The endpoint
+serves only the installer a window names, refusing an open whose installer
+it does not hold with `RefusalOtherInstaller`. So an earlier site's window
+runs the earlier installer, which posts only the values that site reads; a
+release's boot image carries the two releases before it. Only an
+unpublished site image whose digest setting names a newer installer can
+read a status it cannot decode. A site from this change on fails such an
+install at once, with a message that names the build skew, and clears its
+boot override, instead of retrying it as an unreachable endpoint. An
+earlier installer's body is unchanged, and the endpoint keeps accepting it.
+
+Rolling the endpoint back past this change is not safe while a window holds
+a member conflict with no UUID: an earlier endpoint writes the stored
+conflict back with an empty `uuid`, which the CRD refuses, so that window
+can no longer be updated. Let such windows close before rolling back.
 
 ### Wipe windows
 
@@ -577,7 +634,7 @@ The installer's `written` status may carry the digest it verified on disk:
 | `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
 | `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |
 | Installer status `bootstrap` | `sha256:<64 lowercase hex>`, on `written` only. A burn-in status carries none | `only a written installer status names a bootstrap digest`; `an installer status bootstrap digest is sha256:<hex>`; `a burn-in status names no bootstrap digest` |
-| Installer status `conflict` | Optional, on `failed` with code `target-disk-member` only, the other device behind it. `target` and `device` are kernel names of 1 to 63 characters, `A-Z`, `a-z`, `0-9` and `/_.:-`, starting with a letter or digit. `serial` is optional, 1 to 64 of `A-Z`, `a-z`, `0-9`, space and `._:+/-`. `uuid` is 1 to 64 hex digits and dashes. `type` is optional, `[a-z0-9_]{1,32}`. A burn-in status carries none | `only a failed installer status with code target-disk-member names a disk conflict`; `a disk conflict names its devices by kernel name`; `a disk conflict's serial is 1 to 64 plain characters`; `a disk conflict's UUID is 1 to 64 hex digits and dashes`; `a disk conflict's type is [a-z0-9_]{1,32}`; `a burn-in status names no disk conflict` |
+| Installer status `conflict` | Optional, on `failed` with code `target-disk-member`, `fs-uuid-collision` or `part-uuid-collision` only, the device behind it. `target` and `device` are kernel names of 1 to 63 characters, `A-Z`, `a-z`, `0-9` and `/_.:-`, starting with a letter or digit. `serial` is optional, 1 to 64 of `A-Z`, `a-z`, `0-9`, space and `._:+/-`. `uuid` is `[0-9A-Za-z:-]{1,64}`, required when `device` is not `target`; `device` equals `target` only on `target-disk-member`. `type` is optional, `[A-Za-z0-9_]{1,32}`. A burn-in status carries none | `only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict`; `a disk conflict names its devices by kernel name`; `a disk conflict's serial is 1 to 64 plain characters`; `a disk conflict with another device names the identifier they share`; `only target-disk-member names a conflict on the target itself`; `a disk conflict's UUID is [0-9A-Za-z:-]{1,64}`; `a disk conflict's type is [A-Za-z0-9_]{1,32}`; `a burn-in status names no disk conflict` |
 
 Limits. A body is refused over its limit, never truncated, with `the body is
 over <limit> bytes`:

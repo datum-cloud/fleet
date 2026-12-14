@@ -105,7 +105,10 @@ In order, and before anything is written:
    `ceph_bluestore`, `crypto_LUKS`, `bcache`, `drbd`, `vdo`, `stratis`,
    `BitLocker`). Nothing in the installer activates LVM, RAID or ZFS, so
    lsblk alone would show such a disk idle. A plain filesystem or swap, such
-   as a previous OS install, is overwritten.
+   as a previous OS install, is overwritten. The failed status names the
+   member device, the target's serial, the member's type and its UUID when
+   blkid reports one, so the operation's message says which partition is
+   one half of an old mirror.
 
    The whole disk and each partition sysfs lists are probed one by one
    with `wipefs --no-act`, which lists every signature, and `blkid -p`. A
@@ -133,7 +136,8 @@ In order, and before anything is written:
    GRUB find root and ESP by partition GUID. The image's disk GUID is
    caught only on another disk with no partitions: blkid's scan prints no
    whole-disk record for a partitioned disk, so a partitioned disk with
-   the same disk GUID is not seen.
+   the same disk GUID is not seen. The failed status names the other
+   device, the identifier it already carries and its type.
 
    The two checks split by where the shared identifier is. A filesystem
    UUID on both the target and another device is `target-disk-member`,

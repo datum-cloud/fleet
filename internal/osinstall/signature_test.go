@@ -1,6 +1,9 @@
 package osinstall
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -207,5 +210,64 @@ func TestSingleDiskBtrfsOnTheTargetInstalls(t *testing.T) {
 	f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=9c9c9c9c-1111-4222-8333-944455556666\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nTYPE=btrfs\n"
 	if err := f.run(); err != nil {
 		t.Fatalf("install: %v", err)
+	}
+}
+
+const mirrorUUID = "0a1b2c3d-1111-4222-8333-944455556666"
+
+func TestAMemberOfAMirroredOldOSIsNamedInTheStatus(t *testing.T) {
+	f := newFixture(t)
+	f.runner.wipefs["/dev/nvme0n1p1"] = "linux_raid_member\n"
+	f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + mirrorUUID + "\nUUID_SUB=0b0b0b0b-1111-4222-8333-944455556666\nLABEL=old:0\nVERSION=1.2\nTYPE=linux_raid_member\nUSAGE=raid\n"}
+	err := f.run()
+	f.assertFailed(err, CodeDiskMember)
+	f.assertNoWrite()
+	want := httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "nvme0n1p1", Serial: targetSerial, UUID: mirrorUUID, Type: "linux_raid_member"}
+	if got := f.statuses[1].Conflict; got != want {
+		t.Fatalf("posted conflict %+v; want %+v", got, want)
+	}
+	golden, readErr := os.ReadFile(filepath.Join("..", "httpsboot", "testdata", "target-disk-member-status.json"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	posted, _ := json.Marshal(f.statuses[1])
+	if strings.TrimSpace(string(golden)) != string(posted) {
+		t.Fatalf("the installer posts %s; the site's test reads %s", posted, golden)
+	}
+}
+
+func TestAMemberTheScanFindsIsNamedInTheStatus(t *testing.T) {
+	const pv = "Ab3dEf-gH12-iJ34-kL56-mN78-oP90-qR12st"
+	f := newFixture(t)
+	f.runner.blkid += "\nDEVNAME=/dev/nvme0n1p15\nUUID=" + pv + "\nTYPE=LVM2_member\n"
+	err := f.run()
+	f.assertFailed(err, CodeDiskMember)
+	want := httpsboot.DiskConflict{Target: "nvme0n1p15", Device: "nvme0n1p15", Serial: targetSerial, UUID: pv, Type: "LVM2_member"}
+	if got := f.statuses[1].Conflict; got != want {
+		t.Fatalf("posted conflict %+v; want %+v", got, want)
+	}
+}
+
+func TestAnLVMPhysicalVolumeOnTheTargetWithTheOtherDiskBlankIsNamed(t *testing.T) {
+	const pv = "Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji"
+	f := newFixture(t)
+	var kept []string
+	for _, record := range strings.Split(strings.TrimSpace(f.runner.blkid), "\n\n") {
+		if !strings.HasPrefix(record, "DEVNAME=/dev/nvme1n1") {
+			kept = append(kept, record)
+		}
+	}
+	f.runner.blkid = strings.Join(kept, "\n\n") + "\n"
+	f.runner.wipefs["/dev/nvme0n1p1"] = "LVM2_member\n"
+	f.runner.probe["/dev/nvme0n1p1"] = probeAnswer{out: "DEVNAME=/dev/nvme0n1p1\nUUID=" + pv + "\nVERSION=LVM2 001\nTYPE=LVM2_member\nUSAGE=raid\n"}
+	err := f.run()
+	f.assertFailed(err, CodeDiskMember)
+	f.assertNoWrite()
+	want := httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "nvme0n1p1", Serial: targetSerial, UUID: pv, Type: "LVM2_member"}
+	if got := f.statuses[1].Conflict; got != want {
+		t.Fatalf("posted conflict %+v; want %+v", got, want)
+	}
+	if !strings.Contains(err.Error(), "nvme0n1p1 (disk serial "+targetSerial+") is a LVM2_member with UUID "+pv) {
+		t.Fatalf("the console error does not name the member: %v", err)
 	}
 }

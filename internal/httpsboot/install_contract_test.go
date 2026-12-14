@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/netip"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -355,18 +356,30 @@ func TestInstallerStatusDiskConflict(t *testing.T) {
 	}
 	for body, ok := range map[string]bool{
 		widest: true,
-		conflict(`"target":"nvme0n1p2","device":"nvme1n1p2","serial":"S5XXNA0R999999","uuid":"5e2f9a10-1111-4222-8333-944455556666","type":"btrfs"`): true,
-		conflict(`"target":"nvme0n1","device":"mapper/old-root","uuid":"ABCD-1234"`):                                                                 true,
-		`{"state":"started","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                                         false,
-		`{"state":"failed","code":"write-failed","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                    false,
-		conflict(`"target":"nvme0n1","device":"nvme1n1"`):                                                                                            false,
-		conflict(`"target":"nvme0n1","uuid":"ab"`):                                                                                                   false,
-		conflict(`"target":"nvme0n1","device":"/dev/nvme1n1","uuid":"ab"`):                                                                           false,
-		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"not hex"`):                                                                           false,
-		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","serial":"a\nb"`):                                                                false,
-		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","serial":"` + strings.Repeat("s", 65) + `"`):                                     false,
-		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","type":"Btrfs"`):                                                                 false,
-		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","extra":1`):                                                                      false,
+		conflict(`"target":"nvme0n1p2","device":"nvme1n1p2","serial":"S5XXNA0R999999","uuid":"5e2f9a10-1111-4222-8333-944455556666","type":"btrfs"`):             true,
+		conflict(`"target":"nvme0n1","device":"mapper/old-root","uuid":"ABCD-1234"`):                                                                             true,
+		`{"state":"started","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                                                     false,
+		`{"state":"failed","code":"write-failed","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"ab"}}`:                                                false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1"`):                                                                                                        false,
+		conflict(`"target":"nvme0n1","uuid":"ab"`):                                                                                                               false,
+		conflict(`"target":"nvme0n1","device":"/dev/nvme1n1","uuid":"ab"`):                                                                                       false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"not hex"`):                                                                                       false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","serial":"a\nb"`):                                                                            false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","serial":"` + strings.Repeat("s", 65) + `"`):                                                 false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","type":"bad type"`):                                                                          false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","type":"` + strings.Repeat("y", 33) + `"`):                                                   false,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"` + strings.Repeat("f", 65) + `"`):                                                               false,
+		conflict(`"target":"nvme0n1p2","device":"nvme0n1p2","serial":"S5XXNA0R123456","uuid":"0a1b2c3d-1111-2222-3333-444455556666","type":"linux_raid_member"`): true,
+		conflict(`"target":"nvme0n1p3","device":"nvme0n1p3","serial":"S5XXNA0R123456","uuid":"Ab3dEf-gH12-iJ34-kL56-mN78-oP90-qR12st","type":"LVM2_member"`):     true,
+		conflict(`"target":"nvme0n1p2","device":"nvme0n1p2","type":"linux_raid_member"`):                                                                         true,
+		conflict(`"target":"nvme0n1p2","device":"nvme0n1p2","type":"linux_raid_member","uuid":"a;b"`):                                                            false,
+		`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"9FD7-B211","type":"vfat"}}`:                   true,
+		`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme0n1","uuid":"9FD7-B211"}}`:                                    false,
+		`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1p1","device":"nvme0n1p1","uuid":"0a1b2c3d-1111-2222-3333-444455556666"}}`:   false,
+		`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1"}}`:                                                     false,
+		`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","type":"vfat"}}`:                                      false,
+		`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"0a1b2c3d-1111-2222-3333-444455556666"}}`:       true,
+		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","extra":1`):                                                                                  false,
 	} {
 		if _, err := DecodeInstallerStatus(strings.NewReader(body)); (err == nil) != ok {
 			t.Errorf("%s: err %v, want ok %v", body, err, ok)
@@ -775,6 +788,36 @@ func checkScriptOnlyMovesForward(t *testing.T, script string) {
 	for at, pause := range ScriptRetryPauses() {
 		if pause < 1 || pause > 5 || (at > 0 && pause < ScriptRetryPauses()[at-1]) {
 			t.Fatalf("pause %d is %ds: the pauses grow from one second to five and no further", at, pause)
+		}
+	}
+}
+
+func TestAnEarlierSiteRefusesTheWidenedConflicts(t *testing.T) {
+	device := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$`)
+	serial := regexp.MustCompile(`^[A-Za-z0-9._:+/ -]{1,64}$`)
+	uuid := regexp.MustCompile(`^[0-9A-Fa-f-]{1,64}$`)
+	kind := regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	earlier := func(c DiskConflict, code string) bool {
+		return code == "target-disk-member" && device.MatchString(c.Target) && device.MatchString(c.Device) &&
+			(c.Serial == "" || serial.MatchString(c.Serial)) && uuid.MatchString(c.UUID) && (c.Type == "" || kind.MatchString(c.Type))
+	}
+	shared := DiskConflict{Target: "nvme0n1p2", Device: "nvme1n1p2", Serial: "S5XXNA0R999999", UUID: "5e2f9a10-1111-4222-8333-944455556666", Type: "btrfs"}
+	if !earlier(shared, "target-disk-member") || shared.ValidateFor("target-disk-member") != nil {
+		t.Fatal("the earlier rule no longer matches what both builds take")
+	}
+	for name, test := range map[string]struct {
+		code     string
+		conflict DiskConflict
+	}{
+		"an md member with no UUID":   {"target-disk-member", DiskConflict{Target: "nvme0n1p2", Device: "nvme0n1p2", Type: "linux_raid_member"}},
+		"an LVM physical volume":      {"target-disk-member", DiskConflict{Target: "nvme0n1p3", Device: "nvme0n1p3", UUID: "Ab3dEf-gH12-iJ34-kL56-mN78-oP90-qR12st", Type: "LVM2_member"}},
+		"a filesystem UUID collision": {"fs-uuid-collision", DiskConflict{Target: "nvme0n1", Device: "nvme1n1p15", UUID: "9FD7-B211", Type: "vfat"}},
+	} {
+		if test.conflict.ValidateFor(test.code) != nil {
+			t.Errorf("%s: this build refuses it", name)
+		}
+		if earlier(test.conflict, test.code) {
+			t.Errorf("%s: an earlier site would read it, so the rollout order would not matter", name)
 		}
 	}
 }
