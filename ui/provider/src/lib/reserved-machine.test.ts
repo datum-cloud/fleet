@@ -90,6 +90,15 @@ describe('machineTarget and stepProfile', () => {
     expect(machineTarget({ ...server('s1'), label: 'Server 1' }, [offering], PROFILES)).toEqual({ project: PROJECT, capacity: expect.objectContaining({ name: 's1' }), label: 'Server 1', offering: RESERVED, profile: PROFILES[0].name, location: 'example-location' });
   });
 
+  it('targets an adopted server, uncommissioned and not on sale, by its declared hardware', () => {
+    const raw = FIXTURE_CAPACITIES[0];
+    const hardware = raw.status?.hardware;
+    if (!hardware) throw new Error('the fixture server has no hardware');
+    const adopted = toMachineCapacity({ ...raw, spec: { ...raw.spec, allocationPolicy: 'Disabled', adoption: { hardware } }, status: { conditions: [{ type: 'Prepared', status: 'False', reason: 'Adopted' }] } });
+    expect(adopted.adopted).toBe(true);
+    expect(machineTarget({ ...adopted, name: 's1', reservedFor: PROJECT, reservedForRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: PROJECT }, label: 'Server 1' }, [offering], PROFILES)).toMatchObject({ project: PROJECT, offering: RESERVED, profile: PROFILES[0].name });
+  });
+
   it('targets nothing when the server is unreserved, bound, unknown or not yet usable', () => {
     expect(machineTarget({ ...server('s1', { reservedFor: undefined, reservedForRef: undefined }), label: 'x' }, [offering], PROFILES)).toBeUndefined();
     expect(machineTarget({ ...server('s1', { machine: 'web-01' }), label: 'x' }, [offering], PROFILES)).toBeUndefined();

@@ -104,8 +104,10 @@ export interface MachineCapacity {
   bindingUnknown?: boolean;
   cpu?: string;
   memory?: string;
-  /** The observed hardware, which a profile must fit. */
+  /** The observed hardware, which a profile must fit; for an adopted server without any, the declared hardware. */
   hardware?: Hardware;
+  /** `spec.adoption` is set: the server already runs its project's workload. */
+  adopted?: boolean;
   prepared: ConditionSummary;
   healthy: ConditionSummary;
   available: ConditionSummary;
@@ -136,7 +138,7 @@ function cpuSummary(cpu: NonNullable<NonNullable<RawMachineCapacity['status']>['
 
 export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
   const conditions = raw.status?.conditions ?? [];
-  const hw = raw.status?.hardware;
+  const hw = raw.status?.hardware ?? raw.spec.adoption?.hardware;
   return {
     name: raw.metadata.name,
     ...(raw.metadata.annotations?.['fleet.datumapis.com/registration-operation'] && { registrationProtected: true }),
@@ -156,6 +158,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
       ...(sameConsumer(raw.spec.reservedFor, projectRef(raw.spec.reservedFor.name)) && { reservedFor: raw.spec.reservedFor.name }),
     }),
     ...(raw.spec.reservationReleasePolicy === 'Reclaim' && { reclaimOnRelease: true }),
+    ...(raw.spec.adoption && { adopted: true }),
     resourceVersion: raw.metadata.resourceVersion,
     ...(raw.metadata.deletionTimestamp && { deleting: true }),
     cpu: cpuSummary(hw?.cpu),
