@@ -128,7 +128,9 @@ In order, and before anything is written:
    - **md RAID.** It reads the member's superblock (0.90, 1.0, 1.1 or
      1.2), and every other device's. The member is overwritten when no
      other device carries the array's UUID and the target holds every
-     active slot of the array. A member of the array on another device is
+     active slot of the array in one generation: only members whose event
+     count is the newest on the target fill a slot, so a leg that was
+     failed and replaced cannot stand in for its replacement. A member of the array on another device is
      refused, naming that device and its NVMe serial. A degraded array whose
      missing members are on no device it can see is refused as well. A
      physical volume inside the array's data area is then traced as LVM
@@ -140,7 +142,15 @@ In order, and before anything is written:
      opens the disk exclusively.
    - **Unreadable.** Metadata that cannot be read or parsed refuses
      `target-disk-member`, and so does any other member type, or more than
-     8 stale members.
+     8 stale members. When the target holds a member, any other device that
+     cannot be read refuses `disk-probe-failed`, even one unrelated to the
+     volume.
+
+   The tests run these paths against partition images that real lvm2 and
+   mdadm wrote, in `internal/osinstall/testdata/stale`.
+   `hack/installer/capture-stale-fixtures` regenerates them in a
+   privileged Debian container with loop devices; it needs Docker whose
+   VM kernel has the md and loop drivers.
 
    Both checks run before the download and again before the write; the
    write uses the second. Once the disk is opened exclusively, the
