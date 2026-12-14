@@ -948,6 +948,19 @@ only check the endpoint and the site make, so an older endpoint or site
 passes a new code through unchanged. The site already refuses an endpoint
 that serves an installer other than the one its build was published with.
 
+### Who can order a disk wipe
+
+One Fleet admin with the wipe operator role orders a
+[disk wipe](../development/device-custody.md#device-disk-wipes) alone, and no
+second person reviews it, so the wipe names a person only as well as the role
+bindings do. A wipe from a shared account names the account, a person with two
+accounts can order wipes under either, and anyone allowed to impersonate a
+holder of the role can order one under that holder's name. Bind the role to
+personal accounts, one per person, and grant impersonation only to those who
+may order wipes. The audit log keeps the real caller beside an impersonated
+one; see the wipe's
+[identity limits](../development/device-custody.md#identity-limits).
+
 ## Configuring a site
 
 A hardware site with none of the settings below runs exactly as before and
