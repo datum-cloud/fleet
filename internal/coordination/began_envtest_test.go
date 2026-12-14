@@ -243,10 +243,18 @@ func TestAHoldOutlivesTheSiteProcessOnTheDevicesReport(t *testing.T) {
 	if err != nil || !found || got.Digest != hold.Digest || got.Setting != hold.Setting || got.Message != hold.Message {
 		t.Fatalf("the next site process read %+v %v: %v", got, found, err)
 	}
+	// The next site owns the report once it adopts or writes an observation
+	// and the handoff shows it: before that, the first site's write passes.
 	eventually(t, "the next site reconciles the report", func() bool {
+		second.reconciler.mu.Lock()
+		wrote, known := second.reconciler.published[report]
+		second.reconciler.mu.Unlock()
 		observation := second.handoff(report).Status.Observation
-		return observation != nil && observation.Delivery != nil && len(observation.Holds) == 1
+		return known && observation != nil && observation.ObservedAt.Equal(wrote.ObservedAt) && sameObservation(*observation, wrote)
 	})
+	if holds := second.handoff(report).Status.Observation.Holds; len(holds) != 1 || holds[0].Digest != hold.Digest {
+		t.Fatalf("the next site's report reconcile left %+v", holds)
+	}
 	if err := second.runner.Holds.Release(second.ctx, device, hold.Name); err != nil {
 		t.Fatal(err)
 	}

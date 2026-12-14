@@ -195,7 +195,9 @@ func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan i
 			return record, err
 		}
 		var needed bool
-		if firmware, needed, err = k.planFirmware(ctx, work, plan, record, least); err != nil {
+		if firmware, needed, err = k.planFirmware(ctx, work, plan, record, least); errors.Is(err, errFirmwareUnread) {
+			return record, nil
+		} else if err != nil {
 			return record, err
 		} else if !needed {
 			k.releaseHold(ctx, work)
@@ -212,15 +214,20 @@ func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan i
 	return k.prepare(ctx, work, plan)
 }
 
+// errFirmwareUnread is planFirmware's answer when the BMC cannot show whether
+// the firmware is ready for HTTP boot.
+var errFirmwareUnread = errors.New("the BMC does not show whether the firmware is ready for HTTP boot")
+
 // planFirmware decides, with GETs only, whether the server's firmware must
 // be prepared before it can boot the loader over HTTPS. It must when its
 // BootOptions list no UEFI HTTP boot over IPv4 for the boot NIC, the
 // standard sign that HTTP boot is off, or when the BMC reports a boot
 // certificate firmware has not taken. A BMC that lists no BootOptions, or
-// none with a device path, shows nothing either way, and the run goes on as
-// before. When the root is absent and the BootOptions can be read, the
-// root is enrolled in the preparation, so a BMC that reports it incomplete
-// is cycled before the window opens.
+// none with a device path, shows nothing either way: planFirmware returns
+// errFirmwareUnread, the run goes on as before, and a hold stays, since only
+// a BMC that shows the firmware ready lifts it. When the root is absent and
+// the BootOptions can be read, the root is enrolled in the preparation, so
+// a BMC that reports it incomplete is cycled before the window opens.
 func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan installPlan, record installRecord, least time.Duration) (firmwarePlan, bool, error) {
 	connection := conn(work)
 	macs := record.MACs
@@ -228,16 +235,16 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		macs = []string{plan.bootMAC}
 	}
 	if len(macs) == 0 {
-		return firmwarePlan{}, false, nil
+		return firmwarePlan{}, false, errFirmwareUnread
 	}
 	options, err := connection.BMC.BootOptions(ctx, connection.System)
 	switch {
 	case errors.Is(err, redfish.ErrUnsupported):
-		return firmwarePlan{}, false, nil
+		return firmwarePlan{}, false, errFirmwareUnread
 	case err != nil:
 		return firmwarePlan{}, false, &site.Cause{Message: "the server's boot options could not be read; nothing was sent", Err: err}
 	case !redfish.DevicePathsReported(options):
-		return firmwarePlan{}, false, nil
+		return firmwarePlan{}, false, errFirmwareUnread
 	}
 	incomplete, err := connection.BMC.BootCertificatesIncomplete(ctx, connection.System)
 	if err != nil {

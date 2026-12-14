@@ -63,6 +63,9 @@ type fakeFirmware struct {
 	// noOption keeps the HTTP boot option from appearing even with the
 	// setting on, as with a NIC that offers no UEFI HTTP boot.
 	noOption bool
+	// noPaths serves every boot option without its UefiDevicePath, as a BMC
+	// that sometimes lists them bare does.
+	noPaths bool
 	// otherPending is another attribute with a pending change.
 	otherPending bool
 	// onPost runs, under the lock, at each power on, and onApply after the
@@ -299,6 +302,9 @@ func (f *fakeFirmware) serve(d *diagBMC, w http.ResponseWriter, r *http.Request)
 	}
 	members := []any{}
 	for _, member := range options.Members {
+		if f.noPaths {
+			delete(member, "UefiDevicePath")
+		}
 		id, _ := member["@odata.id"].(string)
 		members = append(members, map[string]string{"@odata.id": id})
 		docs[id] = member
@@ -1443,5 +1449,38 @@ func TestHTTPSInstallReleasesAHoldTheBIOSNoLongerMatches(t *testing.T) {
 	}
 	if hold, found, _ := r.runner.Holds.Held(context.Background(), device, firmwareHold); found {
 		t.Fatalf("a hold the BIOS no longer matches stayed: %+v", hold)
+	}
+}
+
+func TestHTTPSInstallKeepsTheHoldWhenTheBMCListsBootOptionsWithoutPaths(t *testing.T) {
+	r, fw := newFirmwareRun(t)
+	r.worker.FirmwareApply = 300 * time.Millisecond
+	fw.silent = true
+	fw.liveWhileOn = true
+	if result, _ := r.run(t); result.Phase != ops.PhaseFailed {
+		t.Fatalf("%+v", result)
+	}
+	held, found, err := r.runner.Holds.Held(context.Background(), device, firmwareHold)
+	if err != nil || !found {
+		t.Fatalf("the failed preparation was not held: %v", err)
+	}
+	r.restartSite()
+	r.bmc.diagBMC.mu.Lock()
+	fw.noPaths = true
+	r.bmc.diagBMC.mu.Unlock()
+	if err := r.runner.Store.Raise(device, 2); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := r.work.Snapshot
+	r.work = assignment(r.bmc.lab, "DeviceInstallation", "staff-2", 2, r.spec)
+	r.work.Snapshot, r.work.Deadline = snapshot, time.Now().Add(custody.ServiceInstallationDeadline)
+	r.bmc.key = httpsboot.WindowKey(r.work.Key())
+	r.stopAfterPatch(t, "Once")
+	after, found, err := r.runner.Holds.Held(context.Background(), device, firmwareHold)
+	if err != nil || !found {
+		t.Fatalf("a BMC that showed nothing lifted the hold: %v", err)
+	}
+	if after.Digest != held.Digest || after.Setting != held.Setting {
+		t.Fatalf("the hold changed: %+v then %+v", held, after)
 	}
 }
