@@ -661,8 +661,9 @@ workload is marked with `MachineCapacity.spec.adoption` and bound by a
 reserved-only Machine of its project, with no commissioning and no hardware
 effect from the marker through the bind. After the bind the customer powers,
 restarts and reinstalls it as any bound Machine, and Fleet starts nothing on
-it by itself; its network is not attached until the tool that manages its
-switch ports hands them to Fleet. Its release always wipes, and it returns to
+it by itself; its network is not attached until the system that manages its
+switch ports hands them over. A reinstall needs an install target staff
+declared for the server, checked against discovery. Its release always wipes, and it returns to
 the pool only through a commissioning that passes afterwards. No run at a site
 or on hardware has exercised any of this, and with two adopted servers in one
 project which Machine binds which server is not pinned.
