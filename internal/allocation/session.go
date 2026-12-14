@@ -32,11 +32,17 @@ var (
 // consumer's UID as labels, so a same-name session or a session in another
 // project never finds it.
 func (a *Allocator) Session(ctx context.Context, consumerUID, sessionUID types.UID) (*ops.DeviceManagementSession, error) {
+	return a.SessionFrom(ctx, a.Provider, consumerUID, sessionUID)
+}
+
+// SessionFrom is Session reading through the given reader, such as an
+// uncached one that confirms no operation exists before a finalizer goes.
+func (a *Allocator) SessionFrom(ctx context.Context, reader client.Reader, consumerUID, sessionUID types.UID) (*ops.DeviceManagementSession, error) {
 	if consumerUID == "" || sessionUID == "" {
 		return nil, errors.New("allocation: a session lookup needs the consumer and session UIDs")
 	}
 	var list ops.DeviceManagementSessionList
-	if err := a.Provider.List(ctx, &list, client.InNamespace(a.Namespace), client.MatchingLabels{fleetv1.LabelSessionUID: string(sessionUID), fleetv1.LabelConsumerUID: string(consumerUID)}); err != nil {
+	if err := reader.List(ctx, &list, client.InNamespace(a.Namespace), client.MatchingLabels{fleetv1.LabelSessionUID: string(sessionUID), fleetv1.LabelConsumerUID: string(consumerUID)}); err != nil {
 		return nil, err
 	}
 	switch len(list.Items) {

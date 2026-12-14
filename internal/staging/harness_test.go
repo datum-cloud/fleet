@@ -344,7 +344,7 @@ func (s *stack) handler() Handler {
 // handlerFor is the staging handler for one consumer project; the provider
 // project's objects live on the stack's API server.
 func (s *stack) handlerFor(public client.Client, project controller.ProjectIdentity) Handler {
-	return Handler{Public: public, Live: public, Provider: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
+	return Handler{Public: public, Live: public, Provider: s.admin, ProviderLive: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
 }
 
 // claim creates a powered-off Machine in the default consumer's default

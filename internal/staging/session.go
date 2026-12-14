@@ -119,11 +119,19 @@ func (h SessionHandler) ReconcileEvent(ctx context.Context, request manager.Proj
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
-	if operation == nil {
-		if deleting {
-			// Nothing was created for it, so nothing can be running.
+	if operation == nil && deleting {
+		// The provider cache may not show an operation created just
+		// before the delete. Only a live read says nothing is running.
+		if h.ProviderLive != nil {
+			if operation, err = h.Allocator.SessionFrom(ctx, h.ProviderLive, consumer.UID, session.UID); err != nil {
+				return manager.Outcome{RetryError: err}
+			}
+		}
+		if operation == nil {
 			return manager.Outcome{RetryError: h.release(ctx, session)}
 		}
+	}
+	if operation == nil {
 		// The finalizer is on before the operation exists, so a delete
 		// always waits for the result.
 		if !slices.Contains(session.Finalizers, fleetv1.SessionFinalizer) {

@@ -544,10 +544,10 @@ func TestSessionAdmissionRefusals(t *testing.T) {
 	x.reconcile(first)
 	refused("a second session on the Machine", x.open(full.Name, ops.ProfileObserve, time.Hour), SessionReasonSessionOpen)
 
-	// The provider withdraws Boot: a session the offering allowed at
-	// allocation is refused while the offering does not allow it now.
+	// A Machine allocated while the offering allowed only Observe never
+	// gets Boot, whatever the offering allows now.
 	x.setAccess(fleetv1.AccessPolicy{PowerControl: true, ManagementSessionProfiles: []ops.ManagementProfile{ops.ProfileObserve, ops.ProfilePower}})
-	refused("a profile the provider withdrew", x.open(observeOnly.Name, ops.ProfileBoot, time.Hour), SessionReasonProfileNotOffered)
+	refused("a profile the offering did not allow at allocation, though it does now", x.open(observeOnly.Name, ops.ProfileBoot, time.Hour), SessionReasonProfileNotOffered)
 
 	// Once the first session ends, the next one is admitted with the next
 	// sequence number.
@@ -564,6 +564,75 @@ func TestSessionAdmissionRefusals(t *testing.T) {
 	held, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, full))
 	if err != nil || operation == nil || operation.Name != custody.SessionName(held.Name, 2) || operation.Spec.Sequence != 2 {
 		t.Fatalf("next operation = %+v, %v", operation, err)
+	}
+}
+
+// TestAProfileTheProviderWithdrewIsRefused allocates a Machine while the
+// offering allows Boot, then has the provider withdraw Boot. The Machine's
+// accepted access still allows Boot, so only the offering's current access
+// refuses the session.
+func TestAProfileTheProviderWithdrewIsRefused(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	x := s.sessioner(everyProfile)
+	machine := x.bound("web-1")
+	x.setAccess(fleetv1.AccessPolicy{PowerControl: true, ManagementSessionProfiles: []ops.ManagementProfile{ops.ProfileObserve, ops.ProfilePower}})
+
+	boot := x.open(machine.Name, ops.ProfileBoot, time.Hour)
+	x.reconcile(boot)
+	x.reconcile(boot)
+	got := x.current(boot)
+	if got.Status.Phase != fleetv1.SessionEnded || got.Status.Result == nil || got.Status.Result.Reason != SessionReasonProfileNotOffered || readyReason(t, got) != SessionReasonProfileNotOffered {
+		t.Fatalf("status = %+v", got.Status)
+	}
+	if len(x.operations()) != 0 {
+		t.Fatal("a withdrawn profile created an operation")
+	}
+	// A profile the offering still allows opens.
+	power := x.open(machine.Name, ops.ProfilePower, time.Hour)
+	x.reconcile(power)
+	if x.operation(power) == nil {
+		t.Fatal("a profile still offered did not open")
+	}
+}
+
+// staleProvider hides every session operation, as a provider cache that has
+// not yet seen them does.
+type staleProvider struct{ client.Client }
+
+func (c staleProvider) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*ops.DeviceManagementSessionList); ok {
+		return nil
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+// TestADeleteBehindTheProviderCacheStopsTheOperation deletes a session whose
+// operation the provider cache does not show yet. The finalizer stays until
+// a live read, which finds the operation, has asked custody to stop it.
+func TestADeleteBehindTheProviderCacheStopsTheOperation(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	x := s.sessioner(everyProfile)
+	machine := x.bound("web-1")
+	session := x.open(machine.Name, ops.ProfileObserve, time.Hour)
+	x.reconcile(session)
+	if x.operation(session) == nil {
+		t.Fatal("no operation")
+	}
+	if err := x.public.Delete(x.ctx, x.current(session)); err != nil {
+		t.Fatal(err)
+	}
+
+	cached := *s.allocator
+	cached.Provider = staleProvider{s.admin}
+	x.handler.Allocator = &cached
+	x.reconcile(session)
+	if x.current(session) == nil {
+		t.Fatal("the finalizer went while an operation ran")
+	}
+	if operation := x.operation(session); !operation.Spec.StopRequested {
+		t.Fatalf("the operation was not asked to stop: %+v", operation.Spec)
 	}
 }
 

@@ -48,6 +48,9 @@ type Handler struct {
 	// Machine is gone before what it held is released.
 	Live     client.Reader
 	Provider client.Client
+	// ProviderLive reads the provider project past any cache. It confirms
+	// that a session has no operation before the session's finalizer goes.
+	ProviderLive client.Reader
 	// Allocator allocates and releases in the provider project, on custody.
 	Allocator       *allocation.Allocator
 	Project         controller.ProjectIdentity
