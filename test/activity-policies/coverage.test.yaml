@@ -28,6 +28,7 @@ resource_kinds:
     devicecommissioningplanapprovals: "DeviceCommissioningPlanApproval"
     devicecustodies: "DeviceCustody"
     devicediskwipes: "DeviceDiskWipe"
+    devicemanagementsessions: "DeviceManagementSession"
     cleaningpolicies: "CleaningPolicy"
   metal.datumapis.com:
     machinecapacities: "MachineCapacity"
@@ -38642,6 +38643,1575 @@ tests:
         apiVersion: "fleet.datumapis.com/v1alpha1"
         kind: "DeviceDiskWipe"
         metadata: {"name": "node7-rack9-ex1-devicediskwipe-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          machineOfferingRef: {"name": "o"}
+          audience: {"projectRef": {"name": "p"}}
+    exp_no_match: true
+  - name: "DeviceManagementSession opened for an allocation"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "open"
+    exp_summary: "metal-provider@example.com opened a Power management session on server node7-rack9-ex1 for allocation alloc-8f2c1"
+  - name: "DeviceManagementSession opened for an allocation, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+    exp_no_match: true
+  - name: "DeviceManagementSession opened for an allocation, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession opened for an allocation, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "open"
+    exp_summary: "eve@fleet.datumapis.com opened a Power management session on server node7-rack9-ex1 for allocation alloc-8f2c1"
+  - name: "DeviceManagementSession metadata-level request"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "request"
+    exp_summary: "metal-provider@example.com requested a management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession metadata-level request, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "DeviceManagementSession metadata-level request, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession metadata-level request, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "request"
+    exp_summary: "eve@fleet.datumapis.com requested a management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession request without the device-uid label"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata: {"name": "alloc-8f2c1-session-1", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "request"
+    exp_summary: "metal-provider@example.com requested a management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession request without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata: {"name": "alloc-8f2c1-session-1", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+    exp_no_match: true
+  - name: "DeviceManagementSession request without the device-uid label, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession request without the device-uid label, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata: {"name": "alloc-8f2c1-session-1", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "request"
+    exp_summary: "eve@fleet.datumapis.com requested a management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession stop requested with a merge patch"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"stopRequested": true}}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "stop"
+    exp_summary: "metal-provider@example.com asked to end management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession stop requested with a merge patch, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"stopRequested": true}}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_no_match: true
+  - name: "DeviceManagementSession stop requested with a merge patch, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      requestObject: {"spec": {"stopRequested": true}}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession stop requested with a merge patch, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"stopRequested": true}}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "stop"
+    exp_summary: "eve@fleet.datumapis.com asked to end management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession stop requested with a merge patch, sent to status"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"stopRequested": true}}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_no_match: true
+  - name: "DeviceManagementSession stop requested with an update"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "stop"
+    exp_summary: "metal-provider@example.com asked to end management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession stop requested with an update, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_no_match: true
+  - name: "DeviceManagementSession stop requested with an update, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession stop requested with an update, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "stop"
+    exp_summary: "eve@fleet.datumapis.com asked to end management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession stop requested with an update, sent to status"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_no_match: true
+  - name: "DeviceManagementSession stop requested with a JSON Patch"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject: [{"op": "add", "path": "/spec/stopRequested", "value": true}]
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "stop"
+    exp_summary: "metal-provider@example.com asked to end management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession stop requested with a JSON Patch, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject: [{"op": "add", "path": "/spec/stopRequested", "value": true}]
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_no_match: true
+  - name: "DeviceManagementSession stop requested with a JSON Patch, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      requestObject: [{"op": "add", "path": "/spec/stopRequested", "value": true}]
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession stop requested with a JSON Patch, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject: [{"op": "add", "path": "/spec/stopRequested", "value": true}]
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "stop"
+    exp_summary: "eve@fleet.datumapis.com asked to end management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession stop requested with a JSON Patch, sent to status"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject: [{"op": "add", "path": "/spec/stopRequested", "value": true}]
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_no_match: true
+  - name: "DeviceManagementSession finalizer write by Fleet on a stopped session is not described"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+    exp_no_match: true
+  - name: "DeviceManagementSession metadata write that keeps the session running is not described"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+    exp_no_match: true
+  - name: "DeviceManagementSession metadata-level write is not described"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceManagementSession deleted"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "delete"
+    exp_summary: "metal-provider@example.com deleted management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession deleted, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceManagementSession deleted, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "metal-provider@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession deleted, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "delete"
+    exp_summary: "eve@fleet.datumapis.com deleted management session alloc-8f2c1-session-1"
+  - name: "DeviceManagementSession ended Succeeded"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "succeeded"
+    exp_summary: "Management session on server node7-rack9-ex1 ended"
+  - name: "DeviceManagementSession ended Succeeded, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceManagementSession ended Succeeded, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession ended Failed"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "failed"
+    exp_summary: "Management session on server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DeviceManagementSession ended Failed, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceManagementSession ended Failed, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession ended Cancelled"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "cancelled"
+    exp_summary: "Management session on server node7-rack9-ex1 was cancelled: synthetic failure"
+  - name: "DeviceManagementSession ended Cancelled, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceManagementSession ended Cancelled, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession stopped without a message gives its reason"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "failed"
+    exp_summary: "Management session on server node7-rack9-ex1 failed: DeadlineExceeded"
+  - name: "DeviceManagementSession stopped without a message gives its reason, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+          stopRequested: true
+        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+    exp_no_match: true
+  - name: "DeviceManagementSession stopped without a message gives its reason, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession cancellation without a message or reason"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Cancelled"}
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "cancelled"
+    exp_summary: "Management session on server node7-rack9-ex1 was cancelled"
+  - name: "DeviceManagementSession cancellation without a message or reason, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Cancelled"}
+    exp_no_match: true
+  - name: "DeviceManagementSession cancellation without a message or reason, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession failed for a wrong device-uid label"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata: {"name": "alloc-8f2c1-session-1", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status:
+          phase: "Failed"
+          reason: "DeviceIdentityMismatch"
+          message: "the device-uid label does not match the Device"
+    exp_policy: "fleet.datumapis.com-devicemanagementsession"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "Management session alloc-8f2c1-session-1 on server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+  - name: "DeviceManagementSession failed for a wrong device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata: {"name": "alloc-8f2c1-session-1", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status:
+          phase: "Failed"
+          reason: "DeviceIdentityMismatch"
+          message: "the device-uid label does not match the Device"
+    exp_no_match: true
+  - name: "DeviceManagementSession failed for a wrong device-uid label, refused"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession Admitted is not described"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Admitted"}
+    exp_no_match: true
+  - name: "DeviceManagementSession Dispatched is not described"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata:
+          name: "alloc-8f2c1-session-1"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+          sequence: 1
+          profile: "Power"
+          ttl: "30m"
+        status: {"phase": "Dispatched"}
+    exp_no_match: true
+  - name: "DeviceManagementSession create refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession dry-run create is not a change"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "DeviceManagementSession patch refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession dry-run patch is not a change"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceManagementSession update refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession dry-run update is not a change"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceManagementSession delete refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceManagementSession dry-run delete is not a change"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceManagementSession status write by a person is not described"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceManagementSession status write by a person with a body is not described"
+    policy: "fleet.datumapis.com-devicemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicemanagementsessions/alloc-8f2c1-session-1/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicemanagementsessions"
+        namespace: "default"
+        name: "alloc-8f2c1-session-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec:
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          locationRef: null
+          reservedFor: null
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceManagementSession"
+        metadata: {"name": "alloc-8f2c1-session-1", "namespace": "default"}
         spec:
           deviceRef: {"name": "node7-rack9-ex1"}
           allocationPolicy: "Enabled"

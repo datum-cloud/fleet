@@ -541,6 +541,9 @@ func addKnown(s *runtime.Scheme) error {
 	if err := addDiskWipe(s); err != nil {
 		return err
 	}
+	if err := addSession(s); err != nil {
+		return err
+	}
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return addCommissioning(s)
 }

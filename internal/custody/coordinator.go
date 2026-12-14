@@ -749,6 +749,9 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	if class == CreatorStaff && !now.Before(operation.GetCreationTimestamp().Add(cfg.StaffExpiry)) {
 		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a staff operation must be admitted within " + cfg.StaffExpiry.String()}
 	}
+	if kind.AdmitWithin > 0 && !now.Before(operation.GetCreationTimestamp().Add(kind.AdmitWithin)) {
+		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a " + kind.GVK.Kind + " must be admitted within " + kind.AdmitWithin.String()}
+	}
 	rows := c.Registry.matchRows(kind, operation, class)
 	if len(rows) == 0 {
 		return fail(ReasonCreatorNotPermitted, "no row admits %s from a %s creator with this authority", kind.GVK.Kind, class)

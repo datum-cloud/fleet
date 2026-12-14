@@ -21,6 +21,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
 | Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
+| Management sessions: custody | `DeviceManagementSession`, the kind a customer's Machine uses to ask for BMC access. See [Device management sessions](#device-management-sessions). | **Implemented and inert.** Verified by unit tests and tests against a real API server. No site runs a session worker, and nothing creates sessions yet. |
 
 ## What Increment A adds
 
@@ -947,10 +948,12 @@ no sealed store call, no snapshot field and no status field.
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
 | `DeviceWipe` | 40 minutes, the Redfish executor's cleanup bound |
 | `DevicePowerOperation` | 8 minutes: two minutes for delivery and the site's checks, four BMC requests of at most 30 seconds, the three-minute observation, and a minute of margin |
+| `DeviceManagementSession` | Its `ttl`, at most one hour. |
 
 The worker stops at the deadline exactly (Increment B). The coordinator
 ends the operation `Failed` with `DeadlineExceeded` only after the deadline
-plus a two-minute skew margin. A staff operation that is not admitted within five minutes expires.
+plus a two-minute skew margin. A staff operation that is not admitted within five minutes expires,
+and so does a management session.
 Each value is configurable.
 
 ### Failed operations
@@ -1584,7 +1587,9 @@ four seams. It needs no change to the coordinator. The test-only kinds in
      neither shared nor declared is recorded as `UndeclaredReason`;
    - `SnapshotExtra`, for bounded fields the kind adds to the snapshot, such
      as the reset types discovery offered. The worker sees what admission
-     saw.
+     saw;
+   - `AdmitWithin`, if a pending operation expires when it is not admitted
+     in time, as a session does.
 
    Embed `OperationEnvelope` inline in the spec, and use `OperationStatus` as
    the status. Add the CRD with the same envelope, the immutable-spec rule and
@@ -1715,6 +1720,25 @@ around here.
   shared reason. #173 names this refusal `SystemUUIDMismatch` at the worker.
   Power raises `SystemUUIDMismatch` only for a swap after the framework's
   check.
+
+## Device management sessions
+
+A `DeviceManagementSession` lets a customer reach their server's BMC for a
+bounded time, through a site gateway and a session relay that other work
+adds. This section covers the custody half, the kind. Nothing creates
+sessions yet, and no site registers a session worker, so the kind is
+**implemented and inert**.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `profile` is `Observe`, `Power` or `Boot`. `clientPublicKey` is the client's Ed25519 key, `ed25519:` and the standard base64 of its 32 bytes. `ttl` is more than zero and at most one hour. `sequence` numbers the allocation's sessions. `stopRequested` is the stop request. CEL enforces each, and the spec holds no object UID and no project name. |
+| Names | `<allocation>-session-<sequence>`, so its allocation name is at most 200 characters. |
+| Rows | The Fleet provider for Metal, with `allocationRef`, from holder `Allocation`, queued, like provider power. There is no staff row. |
+| Deadline | Admission time plus `ttl`. A session that is not admitted within five minutes is cancelled with `Expired`. |
+| Inputs the site sees | The spec without `stopRequested`. The digest covers the same, so asking to stop changes neither. |
+| Evidence | The commands the session sent: each command, when it was sent, and whether its effect was proven. At most 64, in time order, each allowed by the profile. `Observe` allows none, `Power` allows `On`, `ForceOff`, `ForceRestart` and `PowerCycle`, and `Boot` adds `BootOncePxe` and `BootOnceHdd`. A success needs evidence, and every command in it proven. |
+| Roles | The **device session requester** is the Fleet provider for Metal's role: it creates, reads and stops sessions, and reads custody. The viewer and coordinator cover the new kind. |
+| Who may stop | Only the creator, matched by username, may change a session's spec, so only the creator asks to stop. The creator webhook enforces it in Milo, and standalone's creator policy on a plain cluster. |
 
 ## Device disk wipes
 
@@ -1872,6 +1896,8 @@ a real API server:
 | Customer power: an unset `powerState` leaving power unmanaged after an install until the Machine asks for `Off`, power under an allocation, waiting behind an installation, a newer request replacing a pending one, a request waiting through a discovery lapse | `TestCustomerPower` |
 | Power worker: one reset per action and its proof, sending nothing when already in the requested state, each refusal with nothing sent, a lost response, a request never applied, an unprovable restart, a swap after the command, a resumed worker, two workers for one assignment | `go test ./internal/site/powerwork` |
 | The BMC's reset time and the lab's power faults | `TestObserveReadsTheLastResetTime`; the lab adapter self-test |
+| Sessions: admission with the `ttl` as the deadline and the stop request outside the inputs, naming, waiting behind power, a pending session expiring, evidence per profile, and the CEL rules | `TestManagementSessions`, `TestSessionInputs` |
+| Only the creator may stop a session, matched by username | `TestOnlyTheCreatorStopsASession`, `TestStandaloneCreatorPolicyAgainstAPIServer` |
 
 Increment A has no site, so "nothing was sent" means custody admitted nothing
 and the fence did not rise. Increment D's phases prove it end to end, with the

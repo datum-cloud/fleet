@@ -69,6 +69,10 @@ type Kind struct {
 	// Supersedes means a newer pending operation of this kind for the same
 	// authority cancels an older pending one.
 	Supersedes bool
+	// AdmitWithin, when positive, is how long after its create an operation
+	// of this kind may wait for admission. One still pending then is
+	// cancelled with Expired.
+	AdmitWithin time.Duration
 	// BootInterface names the Device interface whose MAC the snapshot
 	// captures, if the kind boots the server.
 	BootInterface func(ops.Operation) string

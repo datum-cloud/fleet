@@ -1148,6 +1148,243 @@ spec:
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
+  name: devicemanagementsessions.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: DeviceManagementSession
+    listKind: DeviceManagementSessionList
+    plural: devicemanagementsessions
+    singular: devicemanagementsession
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Device
+      type: string
+      jsonPath: .spec.deviceRef.name
+    - name: Profile
+      type: string
+      jsonPath: .spec.profile
+    - name: Phase
+      type: string
+      jsonPath: .status.phase
+    - name: Reason
+      type: string
+      jsonPath: .status.reason
+    - name: Fence
+      type: integer
+      jsonPath: .status.fence
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              creator:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                required:
+                - username
+              deviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                required:
+                - name
+              authority:
+                type: object
+                properties:
+                  allocationRef:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                    required:
+                    - name
+                  serviceRequest:
+                    type: object
+                    properties:
+                      reason:
+                        type: string
+                        minLength: 1
+                        maxLength: 512
+                    required:
+                    - reason
+                x-kubernetes-validations:
+                - rule: has(self.allocationRef) != has(self.serviceRequest)
+                  message: set exactly one of allocationRef and serviceRequest
+              sequence:
+                type: integer
+                format: int64
+                minimum: 1
+              profile:
+                type: string
+                enum:
+                - Observe
+                - Power
+                - Boot
+              clientPublicKey:
+                type: string
+                pattern: ^ed25519:[A-Za-z0-9+/]{43}=$
+              ttl:
+                type: string
+                maxLength: 32
+                x-kubernetes-validations:
+                - rule: duration(self) > duration('0s') && duration(self) <= duration('1h')
+                  message: a session lasts more than zero and at most one hour
+              stopRequested:
+                type: boolean
+            required:
+            - creator
+            - deviceRef
+            - authority
+            - sequence
+            - profile
+            - clientPublicKey
+            - ttl
+            x-kubernetes-validations:
+            - rule: self.creator == oldSelf.creator && self.deviceRef == oldSelf.deviceRef && self.authority == oldSelf.authority && self.sequence == oldSelf.sequence && self.profile == oldSelf.profile && self.clientPublicKey == oldSelf.clientPublicKey && self.ttl == oldSelf.ttl
+              message: a session spec is immutable after create, except that stopRequested may be set
+            - rule: '!(has(oldSelf.stopRequested) && oldSelf.stopRequested) || (has(self.stopRequested) && self.stopRequested)'
+              message: stopRequested changes only from false to true
+            - rule: has(self.authority.allocationRef)
+              message: a session's authority is its allocation
+            - rule: '!has(self.authority.allocationRef) || size(self.authority.allocationRef.name) <= 200'
+              message: a session's allocation name is at most 200 characters, so its name fits
+          status:
+            type: object
+            properties:
+              admission:
+                type: object
+                properties:
+                  fence:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                required:
+                - fence
+              phase:
+                type: string
+                enum:
+                - Pending
+                - Admitted
+                - Dispatched
+                - Verifying
+                - Succeeded
+                - Failed
+                - Cancelled
+              reason:
+                type: string
+                maxLength: 128
+              message:
+                type: string
+                maxLength: 1024
+              fence:
+                type: integer
+                format: int64
+                minimum: 0
+              admittedAt:
+                type: string
+                format: date-time
+              deadline:
+                type: string
+                format: date-time
+              finishedAt:
+                type: string
+                format: date-time
+              inputDigest:
+                type: string
+                maxLength: 128
+              snapshot:
+                type: object
+                properties:
+                  bmcEndpoint:
+                    type: string
+                    maxLength: 2048
+                  systemUUID:
+                    type: string
+                    maxLength: 64
+                  bootMACAddress:
+                    type: string
+                    maxLength: 32
+                  bmcPublicKeySHA256:
+                    type: string
+                    maxLength: 128
+                  deviceGeneration:
+                    type: integer
+                    format: int64
+                  discoveryObservedAt:
+                    type: string
+                    maxLength: 64
+                  extra:
+                    type: object
+                    maxProperties: 16
+                    additionalProperties:
+                      type: string
+                      maxLength: 256
+              evidence:
+                type: object
+                properties:
+                  commands:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: object
+                      properties:
+                        command:
+                          type: string
+                          enum:
+                          - "On"
+                          - ForceOff
+                          - ForceRestart
+                          - PowerCycle
+                          - BootOncePxe
+                          - BootOnceHdd
+                        sentAt:
+                          type: string
+                          format: date-time
+                        proven:
+                          type: boolean
+                      required:
+                      - command
+                      - sentAt
+                      - proven
+            x-kubernetes-validations:
+            - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
+              message: operation phases move forward only, and an ended phase is final
+        required:
+        - spec
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
   name: devicecommissionings.fleet.datumapis.com
   annotations:
     discovery.miloapis.com/parent-contexts: Project
