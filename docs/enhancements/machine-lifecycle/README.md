@@ -514,7 +514,7 @@ kind: Machine
 metadata:
   name: example
   namespace: default
-# Only powerState can change after creation, preserving the placement contract.
+# Only powerState and restartRequest can change after creation, preserving the placement contract.
 # The local class, profile, and permitted location are required. Fleet retains
 # their identities and exact contracts for allocation and recovery.
 spec:
@@ -545,6 +545,10 @@ spec:
   # Unset leaves power unmanaged, so creating a Machine requests no power change.
   # On expresses intent; authorization and activation gates still control effects.
   powerState: "On"
+  # A one-shot request: each new value asks for one restart of the server. A
+  # value present when the Machine is bound, a repeated value, or clearing it
+  # asks for nothing.
+  restartRequest: restart-1
 
 # The projector reports allocation progress without exposing the provider
 # Machine identity. These fields describe the allocation; they cannot authorize it.

@@ -482,7 +482,10 @@ simulator site. No run at a site or on hardware exercises it yet.
 Adoption brings a server that already runs a customer's workload, installed
 by another tool and never commissioned by Fleet, under a Machine of that
 customer's project, with no hardware effect. It adds no kind: it is a marker
-on the capacity, and the reserve flow's Machine binds it.
+on the capacity, and the reserve flow's Machine binds it. The zero-effect
+rule covers the adoption window, from the marker until the bind. After the
+bind the customer powers, restarts and reinstalls the server as on any bound
+Machine, and Fleet still starts nothing on it by itself.
 
 - **The marker.** `MachineCapacity.spec.adoption` is `{hardware}`: the CPU
   architecture and cores and the memory capacity staff declare, with any
@@ -511,11 +514,16 @@ on the capacity, and the reserve flow's Machine binds it.
 - **What the allocation pins.** The allocation records `adoption`, a copy
   of the capacity's, so later capacity edits cannot change how it is
   treated. It pins the cleaning policy, the drive manifest from discovery
-  (at least one drive) and the boot interface the release wipes through,
-  and no target disks or HTTPS install target. Under
-  `--physical-customer-lifecycle` the boot interface comes from
-  `spec.httpsInstall`, so adopted capacity without one is not bound; a
-  Device the synthetic site does not enroll is not bound either. Adopted
+  (at least one drive), the boot interface, and the install target, as any
+  allocation does: the configured target disks, or under
+  `--physical-customer-lifecycle` the boot interface, target disk and boot
+  MAC from `spec.httpsInstall`. Adopted capacity whose install target is
+  not one covered drive, or that has no `spec.httpsInstall` under that
+  flag, is not bound; a Device the synthetic site does not enroll is not
+  bound either. It pins no clean handoff: the disks hold the customer's own
+  workload, and the wipe a handoff proves would destroy it. It also pins
+  the Machine's generation and `spec.restartRequest` at the bind, which the
+  allocator needs from its caller before it binds adopted capacity. Adopted
   capacity that cannot be bound is skipped and the reasons are kept with
   the `InsufficientCapacity` error. A block that clears by itself, such as
   custody not yet free or the Device not yet `Active`, makes the Machine
@@ -523,15 +531,43 @@ on the capacity, and the reserve flow's Machine binds it.
   ordinary reserved server in its place, and the reason is in the Machine's
   pending condition. A block that needs staff, such as a declaration that
   does not match the profile, is skipped and the search goes on.
-- **No effect while bound.** Custody claims the Device for the allocation
-  with the ordinary `Claim`, which needs no commissioning evidence. The
-  allocator refuses to install on, power or attach the interfaces of an
-  adopted allocation (`ErrAdopted`), and the holder `Allocation` refuses
-  staff commissioning, power, wipes and installations. Binding creates no
-  operation, boot claim or network attachment. The Machine reports `Bound`
-  true and `Ready` false with reason `Adopted`, with the declared hardware.
-  A Machine that requests interfaces still passes the network check before
-  it binds; nothing is attached on the adopted server.
+- **No effect from the bind.** Custody claims the Device for the
+  allocation with the ordinary `Claim`, which needs no commissioning
+  evidence or wipe, also under `--physical-customer-lifecycle`. The holder
+  `Allocation` refuses staff commissioning, power, wipes and installations.
+  Binding creates no operation, boot claim or network attachment. A
+  bound Machine's automatic effects are its network attachment and the
+  power its spec states, and an adopted Machine gets neither by binding:
+  the allocator serves `powerState` only from a Machine generation after the
+  one the allocation pinned, and the restart request the Machine carried at
+  the bind asks for nothing. A Machine created with `powerState: Off`
+  therefore leaves a running server on; its customer changes `powerState`
+  to ask. Fleet has no automatic initial installation: it refuses
+  `spec.initialInstallationRef`.
+- **The customer's requests after the bind.** A change of `powerState`
+  creates one power operation, and each new `spec.restartRequest` one
+  restart, as for any Machine (see [Customer power](#customer-power)).
+  Custody's power checks apply unchanged: the recorded system UUID,
+  current discovery from the BMC endpoint, and the offered reset types. An
+  Installation the customer creates is admitted through the same gates as
+  on any bound Machine; the table below lists them.
+- **Network attach stays refused.** The product owner decided that Fleet
+  does not attach an adopted server's interfaces until the external tool
+  that manages the customer switch ports for those servers hands them to
+  Fleet: an attachment now would make Fleet a second writer of those ports.
+  The allocator refuses with `ErrAdopted`. A Machine that requests
+  interfaces still passes the network check before it binds, then reports
+  `NetworkReady` and `Ready` false with reason `AdoptedNetworkNotAttached`.
+  One constant, `AttachesAdopted`, lifts the refusal in the allocator and
+  the Machine's status together once the ports are handed over.
+- **Status.** A bound adopted Machine with no interfaces reports `Bound`
+  true, `NetworkReady` true and `Ready` true with reason `Adopted`, phase
+  `Ready`, and the declared hardware. A normal bound Machine with no
+  interfaces is `Ready` once custody names its allocation; it does not
+  wait for an installation, because its OS is a separate Installation. The
+  adopted Machine is `Ready` on the same grounds. The distinct reason says
+  Fleet did not install the workload the server runs and does not vouch for
+  it.
 - **Before the Machine binds.** From the moment staff set the marker until
   a Machine binds the server, custody has no holder, which would admit staff
   commissioning, power, disk wipe and installation and destroy the workload
@@ -547,6 +583,10 @@ on the capacity, and the reserve flow's Machine binds it.
   and never takes the release without a wipe: it runs the ordinary gated
   release, and its `Cleaning` gate closes only after a `DeviceWipe` under
   the pinned policy succeeds. A plan that covers no drive does not close it.
+  Power operations and installations after the bind change neither the
+  wipe nor the fence below: the release waits for them to end, as any
+  release does, and the projector reads only the allocations that adopted
+  the Device and the commissioning after them.
 - **Back to the pool only through commissioning.** Commissioning evidence
   older than the adoption says nothing about the server. The capacity
   projector reads every allocation that adopted the Device incarnation, in
@@ -567,6 +607,24 @@ on the capacity, and the reserve flow's Machine binds it.
   to a server. With two adopted servers reserved for one project, which
   reserved-only Machine binds which server is not fixed: each Machine takes
   the first adopted server, by capacity name, that it may bind.
+
+The gates a customer Installation passes on an adopted Machine:
+
+| Gate | On an adopted Machine |
+| --- | --- |
+| The Machine holds an `Active` allocation | Unchanged. |
+| Allocation-only refusal | Does not apply: an adopted allocation is never allocation-only. |
+| Predecessor and image resolution | Unchanged. |
+| Image compatibility (architecture, firmware mode, bootstrap) | Checked against the declared hardware. Without a declared firmware mode, an installation is refused `ImageIncompatible`, except under `--physical-customer-lifecycle`, which assumes UEFI as for any server. Staff declare `firmware.bootMode` to allow it. |
+| Commissioning evidence and `Prepared` | Not an installation gate for any Machine: they gate the offer, which adoption skips. |
+| Target disks against the drive manifest | Pinned at the bind from the discovery drive inventory, as for any allocation. |
+| `httpsInstall` target: one covered drive with the target serial, a unicast boot MAC | Pinned at the bind from `spec.httpsInstall` and discovery; checked again by custody at admission and dispatch. |
+| Current storage against the pinned drive manifest | Unchanged. |
+| Clean handoff (a wipe after the last tenant) | Admitted without one for an adopted allocation: the disks hold the same customer's workload. A handoff that is recorded is always checked. |
+| Delivery method offered and qualified | Unchanged: the qualification annotation on the Device. |
+| Boot address claims and network boot | Unchanged. |
+| Bootstrap data | Unchanged. |
+| Custody holder and the queue behind other operations | Unchanged. |
 
 ### Machine deletion and protection
 
@@ -1797,7 +1855,7 @@ governed.
 
 | Piece | Decision |
 | --- | --- |
-| Inputs | `action` is `On`, `ForceOff`, `ForceRestart` or `PowerCycle`. A staff operation requires `expectedSystemUUID`, in lowercase canonical form. Its reason is the envelope's `serviceRequest.reason`, which is already required, rather than a second field. A provider operation omits `expectedSystemUUID` and requires `machineGeneration`. CEL enforces both. |
+| Inputs | `action` is `On`, `ForceOff`, `ForceRestart`, `PowerCycle` or `GracefulRestart`, which only a customer restart uses. A provider restart also carries the Machine's `restartRequest`. A staff operation requires `expectedSystemUUID`, in lowercase canonical form. Its reason is the envelope's `serviceRequest.reason`, which is already required, rather than a second field. A provider operation omits `expectedSystemUUID` and requires `machineGeneration`. CEL enforces both. |
 | Names | The kind's rule is a generated name, which the staff rows use. The provider row sets its own rule: `<allocation>-power-<Machine generation>`, so its allocation name is at most 200 characters. |
 | Rows | The Fleet provider for Metal, with `allocationRef`, from holder `Allocation`, queued. Staff, with `serviceRequest`, from holder `None`. |
 | Admission checks | `SystemUUIDMismatch` compares `expectedSystemUUID` with the recorded UUID. `DiscoveryNotCurrent` requires the inventory read to come from the current BMC endpoint, within twice the discovery interval on the injected clock, and to include the recorded system. `ResetTypeNotOffered` refuses only when discovery observed the system's reset actions and they lack this one. Otherwise, as when the BMC offers none or discovery could not read its ActionInfo, admission goes ahead and the worker checks the live BMC, ending `Failed` with nothing sent if the action is not offered. Discovery marks each system whose reset actions it read in that pass, even when the list is empty, and only that mark counts as observed. `SystemUUIDNotRecorded` refuses a staff request for a Device with no recorded UUID. These run before rules 5 and 6, so their reasons are the ones reported. Discovery can return, so a provider operation refused `DiscoveryNotCurrent` waits in `Pending` for up to twice the discovery interval, counted from when it was created or the Device's last operation finished, and only then ends `Failed`. A staff operation fails at once. |
@@ -1828,8 +1886,11 @@ lab](../operations/redfish-lab.md) describes.
 
 | Piece | Decision |
 | --- | --- |
-| Request | The Metal provider asks the allocator for the Machine's power. `powerState` `On` is the action `On`, and `Off` is `ForceOff`. `powerState` has no default: unset means Fleet does not manage the Machine's power, and no operation is created whatever the server's state, so a freshly installed server that boots on is never forced off. A request created before `powerState` was cleared still runs. Machines stored with `Off` before the default was removed keep it, and stay managed. The operation is named from the allocation and the Machine generation, so a refused one is not created again until the generation changes. A request whose discovery lapsed waits in `Pending` instead, as [the admission checks](#device-power-operations) describe, and runs once discovery reads the server again. If discovery stays away past that bound, the request ends `Failed` and, like any refused one, is not created again until the generation changes. |
+| Request | The Metal provider asks the allocator for the Machine's power and its restart request. `powerState` `On` is the action `On`, and `Off` is `ForceOff`. `powerState` has no default: unset means Fleet does not manage the Machine's power, and no operation is created whatever the server's state, so a freshly installed server that boots on is never forced off. A request created before `powerState` was cleared still runs. Machines stored with `Off` before the default was removed keep it, and stay managed. The operation is named from the allocation and the Machine generation, so a refused one is not created again until the generation changes. A request whose discovery lapsed waits in `Pending` instead, as [the admission checks](#device-power-operations) describe, and runs once discovery reads the server again. If discovery stays away past that bound, the request ends `Failed` and, like any refused one, is not created again until the generation changes. |
 | When it is due | When `powerState` differs from the Machine's observed power, or when this allocation's request for another action has not run yet, so a newer request replaces it. A Machine generation runs at most one power operation, so power that drifts after it succeeded is not corrected until the generation changes. Observed power must be `On` or `Off`, so power not yet observed, or `Unknown`, asks for nothing, and no server is forced to a state before its power is known. |
+| Restart | `spec.restartRequest` is a token. Each new value asks for one restart; clearing it, or setting a value an operation of the allocation already carries, asks for nothing. A value the Machine carried when it was bound asks for nothing either, so customer admission in the production Milo root refuses a Machine created with one; elsewhere the allocation's record has the same effect. The restart is named from the Machine generation like any provider power operation, and carries the token in `spec.restartRequest`, so the allocator finds it by listing the allocation's power operations and never creates a second one, after a crash or a manager restart included. A restart comes first in its generation: that generation runs no other power operation, so `powerState` changed in the same update waits for the next change. The restart is created whatever the observed power; a server that is off refuses it at the site with `NotPoweredOn`, and the request is not repeated. |
+| Restart action | `GracefulRestart` when discovery observed that the BMC offers it, otherwise `ForceRestart`. A BMC whose reset types discovery could not read gets `ForceRestart`, which the site checks against the live BMC. A graceful restart the operating system ignores ends `Failed` after the observation window; Fleet does not follow it with a forced one, because the request asked for one restart. The customer asks again with a new token. Only a provider restart carries `restartRequest`, and only a customer restart is graceful: the staff menu keeps its four actions. |
+| Adopted Machines | `powerState` is served only from a Machine generation after the one the allocation pinned at the bind, so the power state a Machine carried when it bound a running server changes nothing on it. Restart needs no extra rule: the token the Machine carried at the bind is recorded as asking for nothing. |
 | Observed power | The manager's power projector stays the only writer of `Machine.status.power`. It reports the newer of discovery's power state and the state custody's last succeeded power operation proved, a tie going to the operation. When any other operation finished at or after discovery's read, power is `Unknown` until discovery reads it again, because that operation may have changed it. |
 | Simulator | The simulator site registers a power worker for its simulated servers, and its fixture discovery reports each server's power and offers every action. A restart is proven only by the server's reset time moving to the command. The reset step journals the power read before the command and the send time. A resumed run, whether the step finished or not, reports both, and never treats the command's effect as a server that needed none. A test-only fault makes a server ignore resets, so a power operation ends `Failed`. |
 | Not yet verified | The manager's power projector makes the power request under `--physical-customer-lifecycle`. No run on a physical site has verified it. The synthetic staging provider does not make it: it accepts only Machines whose power is unset or `Off`, and the harness runners do not change power. |
