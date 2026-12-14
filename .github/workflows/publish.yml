@@ -319,7 +319,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.32.0
     with:
       bundle-name: ghcr.io/datum-cloud/fleet-kustomize
       bundle-path: config
