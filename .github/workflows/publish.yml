@@ -66,8 +66,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet
       dockerfile-path: build/manager.Dockerfile
       platforms: linux/amd64,linux/arm64
@@ -136,8 +137,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-boot-https
       dockerfile-path: build/boot-https.Dockerfile
       platforms: linux/amd64,linux/arm64
@@ -243,8 +245,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-site-runtime
       dockerfile-path: build/site-runtime.Dockerfile
       platforms: linux/amd64,linux/arm64
@@ -262,8 +265,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-consumer-ui-plugin
       dockerfile-path: build/ui-plugin.Dockerfile
       extra-build-args: |
@@ -276,8 +280,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-hardware-telemetry
       dockerfile-path: build/hardware-telemetry.Dockerfile
       platforms: linux/amd64,linux/arm64
@@ -289,8 +294,9 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
+      cache-export: false
       image-name: fleet-provider-ui-plugin
       dockerfile-path: build/ui-plugin.Dockerfile
       extra-build-args: |
@@ -313,7 +319,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.32.0
     with:
       bundle-name: ghcr.io/datum-cloud/fleet-kustomize
       bundle-path: config

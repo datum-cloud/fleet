@@ -54,7 +54,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.31.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.32.0
     with:
       image-name: fleet-device-hardware-publisher
       dockerfile-path: build/device-hardware-publisher.Dockerfile
