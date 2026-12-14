@@ -441,3 +441,29 @@ func readerOf(data []byte) func(int64, int) ([]byte, error) {
 		return bytes.Clone(data[offset:min(int64(len(data)), offset+int64(n))]), nil
 	}
 }
+
+func TestAMemberOnlyWipefsListsIsRefusedWithTheFullConflict(t *testing.T) {
+	cases := []struct {
+		name string
+		kind string
+		data []byte
+	}{
+		{"an untraceable member type", "zfs_member", nil},
+		{"a stale md member whose array reaches no visible disk", "linux_raid_member", mdMemberBytes(arrayUUID, 2, 0)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			name := f.targetPartition(3, c.kind, arrayUUID, c.data)
+			f.runner.wipefs["/dev/"+name] = "ext4\n" + c.kind + "\n"
+			f.runner.probe["/dev/"+name] = probeAnswer{out: "DEVNAME=/dev/" + name + "\nUUID=" + arrayUUID + "\nTYPE=ext4\nUSAGE=filesystem\n"}
+			f.runner.blkid = strings.ReplaceAll(f.runner.blkid, "TYPE="+c.kind, "TYPE=ext4")
+			f.assertFailed(f.run(), CodeDiskMember)
+			f.assertNoWrite()
+			want := httpsboot.DiskConflict{Target: name, Device: name, Serial: targetSerial, UUID: arrayUUID, Type: c.kind}
+			if got := f.statuses[1].Conflict; got != want {
+				t.Fatalf("posted conflict %+v; want %+v", got, want)
+			}
+		})
+	}
+}
