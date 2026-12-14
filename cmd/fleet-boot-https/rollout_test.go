@@ -233,6 +233,7 @@ type replica struct {
 	t              *testing.T
 	name           string
 	boot, evidence string
+	listener       net.Listener
 	health         string
 	gate           *gate
 	out            *lockedBuffer
@@ -249,7 +250,7 @@ type replica struct {
 func (s *site) start(t *testing.T, name, namespace, image string, g *gate, settings ...string) *replica {
 	t.Helper()
 	boot, evidence := holdPort(t), holdPort(t)
-	r := &replica{t: t, name: name, boot: boot.Addr().String(), evidence: evidence.Addr().String(), health: filepath.Join(s.dir, name+"-"+namespace+".health"), gate: g, out: &lockedBuffer{}, done: make(chan struct{})}
+	r := &replica{t: t, name: name, boot: boot.Addr().String(), evidence: evidence.Addr().String(), listener: boot, health: filepath.Join(s.dir, name+"-"+namespace+".health"), gate: g, out: &lockedBuffer{}, done: make(chan struct{})}
 	c, err := parseFlags(append([]string{"-loader=" + s.loader, "-root=" + s.root, "-boot-address=" + rolloutAddress, "-tls-cert=" + s.cert, "-tls-key=" + s.key,
 		"-listen=" + r.boot, "-evidence-listen=" + r.evidence, "-evidence-token-file=" + s.token, "-health-file=" + r.health, "-health-interval=200ms",
 		"-installer-dir=" + image, "-burnin-dir=", "-windows-namespace=" + namespace, "-shutdown-delay=100ms", "-shutdown-timeout=10s",
@@ -302,6 +303,10 @@ func (r *replica) exited() bool {
 	default:
 		return false
 	}
+}
+
+func (r *replica) listens() bool {
+	return r.listener.(*net.TCPListener).SetDeadline(time.Time{}) == nil
 }
 
 func (r *replica) ready() bool {
@@ -435,8 +440,7 @@ func rolledInstall(t *testing.T, s *site, loaderFromFirst bool) {
 	if !strings.Contains(first.out.String(), `"event":"stopping"`) || strings.Contains(first.out.String(), `"event":"requests-cut"`) {
 		t.Fatalf("the first replica did not stop in order:\n%s", first.out.String())
 	}
-	if connection, err := net.DialTimeout("tcp", first.boot, time.Second); err == nil {
-		connection.Close()
+	if first.listens() {
 		t.Fatal("the stopped replica still listens")
 	}
 	if first.ready() {
