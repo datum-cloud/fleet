@@ -4,6 +4,7 @@ resources:
   - viewer.yaml
   - claimant.yaml
   - consumer.yaml
+  - session-operator.yaml
   - publisher.yaml
   - provider.yaml
   - provider-viewer.yaml

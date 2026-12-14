@@ -22,8 +22,8 @@ process, end to end, against a fake BMC connection. The site worker that
 starts a gateway for each `DeviceManagementSession` is implemented; see
 [the site worker](device-custody.md#the-site-worker). The `fleet` image
 carries the relay, and `config/components/bmc-session-relay` packages it. The
-`MachineManagementSession` API does not exist, so nothing creates sessions
-yet.
+connector creates sessions through the
+[`MachineManagementSession` API](bmc-management-sessions.md).
 
 ## Packages
 
@@ -35,6 +35,7 @@ yet.
 | `internal/bmcsession/gateway` | The site side: the per-session certificate, a one-connection listener, the proof middleware, and `Serve`. |
 | `internal/bmcsession/connector` | The customer side: creates the session through a `Sessions` interface, reaches the gateway, and serves Redfish on loopback. |
 | `cmd/fleet-bmc-relay` | The relay binary. |
+| `internal/bmcsession/sessionclient` | The connector's `Sessions`, through the `MachineManagementSession` API. |
 | `cmd/datumctl-metal-bmc` | The connector, as the datumctl plugin `datumctl metal bmc`. |
 
 ## Wire protocol
@@ -199,10 +200,10 @@ and configuring sites.
   connector uses `relay.Dialer`. Compute's relay can replace this one by
   implementing both. The gateway still terminates the inner TLS and checks
   each proof, so the change does not touch the security model.
-- **The connector ships as a datumctl plugin binary.** It reads no datumctl
-  configuration yet. The session API supplies a `connector.Sessions`
-  implementation, which replaces `newSessions` in `cmd/datumctl-metal-bmc`.
-  Until then, the binary exits with an error.
+- **The connector ships as a datumctl plugin binary.** It reads the project
+  and credentials datumctl passes to plugins, or a kubeconfig named with
+  `--kubeconfig` and `--context`. See
+  [the connector](bmc-management-sessions.md#the-connector).
 - **No journal in the data path.** Commands go through the `Step` hook, which
   the site worker wires to `Work.Step`. Nonces, tasks and the session key live
   only in memory.

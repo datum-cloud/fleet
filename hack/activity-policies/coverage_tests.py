@@ -28,13 +28,14 @@ PLURAL = {
     "CleaningPolicy": "cleaningpolicies", "MachineOffering": "machineofferings",
     "MachineOfferingAssignment": "machineofferingassignments", "MachineProfile": "machineprofiles",
     "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations",
+    "MachineManagementSession": "machinemanagementsessions",
 }
 FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider.metal.datumapis.com"
 for k in ["Device", "DeviceClaim", "Site", "Facility", "Rack", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType", "Cable",
           "DevicePowerOperation", "DeviceWipe", "DeviceInstallation", "DeviceCommissioning", "DeviceCommissioningPlan",
           "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe", "DeviceManagementSession"]:
     GROUP_OF[k] = FLEET
-for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation"]:
+for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation", "MachineManagementSession"]:
     GROUP_OF[k] = METAL
 for k in ["MachineOffering", "MachineOfferingAssignment"]:
     GROUP_OF[k] = PROVIDER
@@ -604,6 +605,32 @@ t("Installation requested, metadata level", "Installation", audit("Installation"
 t("Installation deleted", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST), "delete", f"{CUST} deleted OS install web-1-install-1")
 t("Installation changed", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST), "update", f"{CUST} changed OS install web-1-install-1")
 negatives("Installation", "web-1-install-1")
+SESSION, FLEET_CONTROL = "MachineManagementSession", "system:control@fleet.datumapis.com"
+sspec = {"machineRef": {"name": "web-1"}, "profile": "Boot", "clientPublicKey": "ed25519:" + "A" * 43 + "=", "ttl": "15m"}
+t("MachineManagementSession opened with generateName", SESSION, audit(SESSION, "create", None, user=CUST, resp=obj(SESSION, "web-1-x7k2p", sspec)),
+  "open", f"{CUST} opened a Boot BMC session web-1-x7k2p on machine web-1")
+t("MachineManagementSession opened by name", SESSION, audit(SESSION, "create", "web-1-bmc", user=CUST, resp=obj(SESSION, "web-1-bmc", sspec)),
+  "open", f"{CUST} opened a Boot BMC session web-1-bmc on machine web-1")
+t("MachineManagementSession opened, metadata level", SESSION, audit(SESSION, "create", "web-1-bmc", user=CUST),
+  "create", f"{CUST} added BMC session web-1-bmc")
+t("MachineManagementSession ready", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
+  resp=obj(SESSION, "web-1-bmc", sspec, status={"phase": "Ready", "expiresAt": "2026-12-09T19:15:00Z"})),
+  "ready", "BMC session web-1-bmc on machine web-1 is ready until 2026-12-09T19:15:00Z")
+for outcome, words in (("Succeeded", "ended: ClosedByClient"), ("Failed", "failed: ClosedByClient"), ("Cancelled", "was cancelled: ClosedByClient")):
+    t(f"MachineManagementSession ended {outcome}", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
+      resp=obj(SESSION, "web-1-bmc", sspec, status={"phase": "Ended", "result": {"outcome": outcome, "reason": "ClosedByClient"}})),
+      "ended", f"BMC session web-1-bmc on machine web-1 {words}")
+t("MachineManagementSession ended without a reason", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
+  resp=obj(SESSION, "web-1-bmc", sspec, status={"phase": "Ended", "result": {"outcome": "Succeeded"}})),
+  "ended", "BMC session web-1-bmc on machine web-1 ended")
+for phase in ("Pending", "Ending"):
+    t(f"MachineManagementSession {phase} is not described", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
+      resp=obj(SESSION, "web-1-bmc", sspec, status={"phase": phase})), no_match=True)
+t("MachineManagementSession finalizer write by Fleet is not described", SESSION, audit(SESSION, "patch", "web-1-bmc", user=FLEET_CONTROL,
+  resp=obj(SESSION, "web-1-bmc", sspec)), no_match=True)
+t("MachineManagementSession closed", SESSION, audit(SESSION, "delete", "web-1-bmc", user=CUST), "delete", f"{CUST} deleted BMC session web-1-bmc")
+t("MachineManagementSession changed", SESSION, audit(SESSION, "patch", "web-1-bmc", user=CUST), "update", f"{CUST} changed BMC session web-1-bmc")
+negatives(SESSION, "web-1-bmc")
 
 
 # ---- creates with generateName -------------------------------------------
@@ -611,7 +638,8 @@ for kind, word in [("MachineCapacity", "sale settings"), ("MachineAllocation", "
                    ("DeviceCommissioningPlan", "qualification plan"), ("DeviceCommissioningPlanApproval", "qualification plan approval"),
                    ("DeviceCustody", "custody record"), ("CleaningPolicy", "cleaning policy"), ("MachineOffering", "offering"),
                    ("MachineOfferingAssignment", "access grant"), ("MachineProfile", "hardware profile"),
-                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install")]:
+                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install"),
+                   ("MachineManagementSession", "BMC session")]:
     t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, "generated-x7k2p", {})),
       "create-generated", f"alice@example.com added {word} generated-x7k2p")
     t(f"{kind} created with generateName, metadata level", kind, audit(kind, "create", None), no_match=True)

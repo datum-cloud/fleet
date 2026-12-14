@@ -44,6 +44,7 @@ type managerFlags struct {
 	physicalCatalog                     bool
 	physicalLifecycle                   bool
 	physicalUnverifiedHandoff           bool
+	managementSessions                  bool
 	hardwareTelemetryConfigPath         string
 
 	syntheticStaging                                     bool
@@ -63,6 +64,7 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
 	flags.BoolVar(&f.physicalCatalog, "physical-catalog-publication", false, "publish the physical staging provider's granted catalog without synthetic customer lifecycle handlers (requires --physical-site-config)")
 	flags.BoolVar(&f.physicalLifecycle, "physical-customer-lifecycle", false, "serve consumer projects' Machines and Installations on the physical site: bind a Machine to capacity its project is granted, and install on the boot interface and disk that capacity names (requires --physical-catalog-publication)")
+	flags.BoolVar(&f.managementSessions, "management-sessions", false, "admit consumer projects' MachineManagementSessions and create their DeviceManagementSessions; the physical site must run the session gateway (requires --physical-customer-lifecycle)")
 	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server without a verified wipe, and admit its installations; for a site with no physical wipe worker (requires --physical-customer-lifecycle)")
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
@@ -102,6 +104,9 @@ func (f *managerFlags) validate() error {
 	}
 	if f.physicalLifecycle && (!f.physicalCatalog || f.syntheticStaging) {
 		return errors.Join(errFlags, errors.New("--physical-customer-lifecycle requires --physical-catalog-publication without --synthetic-staging"))
+	}
+	if f.managementSessions && !f.physicalLifecycle {
+		return errors.Join(errFlags, errors.New("--management-sessions requires --physical-customer-lifecycle"))
 	}
 	if f.physicalUnverifiedHandoff && !f.physicalLifecycle {
 		return errors.Join(errFlags, errors.New("--physical-unverified-handoff requires --physical-customer-lifecycle"))
@@ -218,6 +223,7 @@ func main() {
 				if flags.physicalLifecycle {
 					// A physical site runs the power worker.
 					template.ServePower = true
+					template.ServeSessions = flags.managementSessions
 					// The publication record is the project's entitlement to
 					// an image, and Milo authorized the Installation's create.
 					template.Images = &catalog.Catalog{Provider: allocator.Provider, Publisher: tenancy.Project(providerProject.RouteName), Namespace: allocator.Namespace,

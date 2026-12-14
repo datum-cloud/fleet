@@ -37,6 +37,7 @@ resource_kinds:
     machineclasses: "MachineClass"
     machines: "Machine"
     installations: "Installation"
+    machinemanagementsessions: "MachineManagementSession"
   provider.metal.datumapis.com: {"machineofferings": "MachineOffering", "machineofferingassignments": "MachineOfferingAssignment"}
 tests:
   - name: "Device importer list without a name"
@@ -51101,6 +51102,957 @@ tests:
           machineOfferingRef: {"name": "o"}
           audience: {"projectRef": {"name": "p"}}
     exp_no_match: true
+  - name: "MachineManagementSession opened with generateName"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-x7k2p", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "open"
+    exp_summary: "carol@example.com opened a Boot BMC session web-1-x7k2p on machine web-1"
+  - name: "MachineManagementSession opened with generateName, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-x7k2p", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+    exp_no_match: true
+  - name: "MachineManagementSession opened with generateName, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession opened with generateName, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-x7k2p", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "open"
+    exp_summary: "eve@fleet.datumapis.com opened a Boot BMC session web-1-x7k2p on machine web-1"
+  - name: "MachineManagementSession opened by name"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "open"
+    exp_summary: "carol@example.com opened a Boot BMC session web-1-bmc on machine web-1"
+  - name: "MachineManagementSession opened by name, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+    exp_no_match: true
+  - name: "MachineManagementSession opened by name, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession opened by name, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "open"
+    exp_summary: "eve@fleet.datumapis.com opened a Boot BMC session web-1-bmc on machine web-1"
+  - name: "MachineManagementSession opened, metadata level"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 201}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "create"
+    exp_summary: "carol@example.com added BMC session web-1-bmc"
+  - name: "MachineManagementSession opened, metadata level, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "MachineManagementSession opened, metadata level, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession opened, metadata level, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 201}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "create"
+    exp_summary: "eve@fleet.datumapis.com added BMC session web-1-bmc"
+  - name: "MachineManagementSession ready"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ready", "expiresAt": "2026-12-09T19:15:00Z"}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "ready"
+    exp_summary: "BMC session web-1-bmc on machine web-1 is ready until 2026-12-09T19:15:00Z"
+  - name: "MachineManagementSession ready, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status?dryRun=All"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ready", "expiresAt": "2026-12-09T19:15:00Z"}
+    exp_no_match: true
+  - name: "MachineManagementSession ready, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession ended Succeeded"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ended", "result": {"outcome": "Succeeded", "reason": "ClosedByClient"}}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "ended"
+    exp_summary: "BMC session web-1-bmc on machine web-1 ended: ClosedByClient"
+  - name: "MachineManagementSession ended Succeeded, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status?dryRun=All"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ended", "result": {"outcome": "Succeeded", "reason": "ClosedByClient"}}
+    exp_no_match: true
+  - name: "MachineManagementSession ended Succeeded, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession ended Failed"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ended", "result": {"outcome": "Failed", "reason": "ClosedByClient"}}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "ended"
+    exp_summary: "BMC session web-1-bmc on machine web-1 failed: ClosedByClient"
+  - name: "MachineManagementSession ended Failed, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status?dryRun=All"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ended", "result": {"outcome": "Failed", "reason": "ClosedByClient"}}
+    exp_no_match: true
+  - name: "MachineManagementSession ended Failed, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession ended Cancelled"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ended", "result": {"outcome": "Cancelled", "reason": "ClosedByClient"}}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "ended"
+    exp_summary: "BMC session web-1-bmc on machine web-1 was cancelled: ClosedByClient"
+  - name: "MachineManagementSession ended Cancelled, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status?dryRun=All"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ended", "result": {"outcome": "Cancelled", "reason": "ClosedByClient"}}
+    exp_no_match: true
+  - name: "MachineManagementSession ended Cancelled, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession ended without a reason"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ended", "result": {"outcome": "Succeeded"}}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "ended"
+    exp_summary: "BMC session web-1-bmc on machine web-1 ended"
+  - name: "MachineManagementSession ended without a reason, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status?dryRun=All"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ended", "result": {"outcome": "Succeeded"}}
+    exp_no_match: true
+  - name: "MachineManagementSession ended without a reason, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession Pending is not described"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Pending"}
+    exp_no_match: true
+  - name: "MachineManagementSession Ending is not described"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+        status: {"phase": "Ending"}
+    exp_no_match: true
+  - name: "MachineManagementSession finalizer write by Fleet is not described"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          profile: "Boot"
+          clientPublicKey: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ttl: "15m"
+    exp_no_match: true
+  - name: "MachineManagementSession closed"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "delete"
+    exp_summary: "carol@example.com deleted BMC session web-1-bmc"
+  - name: "MachineManagementSession closed, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession closed, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession closed, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "delete"
+    exp_summary: "eve@fleet.datumapis.com deleted BMC session web-1-bmc"
+  - name: "MachineManagementSession changed"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "update"
+    exp_summary: "carol@example.com changed BMC session web-1-bmc"
+  - name: "MachineManagementSession changed, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession changed, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession changed, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "update"
+    exp_summary: "eve@fleet.datumapis.com changed BMC session web-1-bmc"
+  - name: "MachineManagementSession changed, sent to status"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession create refused with 422 is not a change"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession dry-run create is not a change"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "MachineManagementSession patch refused with 422 is not a change"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession dry-run patch is not a change"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession update refused with 422 is not a change"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession dry-run update is not a change"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession delete refused with 422 is not a change"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession dry-run delete is not a change"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession status write by a person is not described"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession status write by a person with a body is not described"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions/web-1-bmc/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+        name: "web-1-bmc"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec:
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          locationRef: null
+          reservedFor: null
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "web-1-bmc", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          machineOfferingRef: {"name": "o"}
+          audience: {"projectRef": {"name": "p"}}
+    exp_no_match: true
   - name: "MachineCapacity created with generateName"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
@@ -52033,6 +52985,91 @@ tests:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "installations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "MachineManagementSession created with generateName"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "generated-x7k2p", "namespace": "default"}
+        spec: {}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "create-generated"
+    exp_summary: "alice@example.com added BMC session generated-x7k2p"
+  - name: "MachineManagementSession created with generateName, as a dry run"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "generated-x7k2p", "namespace": "default"}
+        spec: {}
+    exp_no_match: true
+  - name: "MachineManagementSession created with generateName, refused"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "MachineManagementSession created with generateName, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "MachineManagementSession"
+        metadata: {"name": "generated-x7k2p", "namespace": "default"}
+        spec: {}
+    exp_policy: "metal.datumapis.com-machinemanagementsession"
+    exp_rule: "create-generated"
+    exp_summary: "eve@fleet.datumapis.com added BMC session generated-x7k2p"
+  - name: "MachineManagementSession created with generateName, metadata level"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
         namespace: "default"
       responseStatus: {"code": 201}
     exp_no_match: true
@@ -53026,6 +54063,45 @@ tests:
         apiGroup: "metal.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "installations"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession unnamed patch"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession unnamed update"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "MachineManagementSession unnamed delete"
+    policy: "metal.datumapis.com-machinemanagementsession"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machinemanagementsessions"
         namespace: "default"
       responseStatus: {"code": 200}
     exp_no_match: true

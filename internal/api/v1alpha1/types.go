@@ -35,6 +35,9 @@ type ClassSource struct {
 type AccessPolicy struct {
 	ConsoleModes []string `json:"consoleModes,omitempty"`
 	PowerControl bool     `json:"powerControl,omitempty"`
+	// ManagementSessionProfiles are the BMC session profiles a customer may
+	// open on an allocated Machine. Power and Boot need PowerControl.
+	ManagementSessionProfiles []ops.ManagementProfile `json:"managementSessionProfiles,omitempty"`
 }
 
 // SourceReference names the provider object a published consumer object
@@ -713,6 +716,9 @@ type AcceptedContract struct {
 	MachineProfileRef  ContentReference  `json:"machineProfileRef"`
 	CPU                CPURequirement    `json:"cpu"`
 	Memory             MemoryRequirement `json:"memory"`
+	// Access is the offering's management access when Fleet allocated.
+	// A session needs its profile both here and in the current offering.
+	Access AccessPolicy `json:"access,omitempty"`
 }
 
 // ContentReference pins an object's content by its generation and a digest
@@ -828,7 +834,7 @@ type InstallationList struct {
 }
 
 func addKnown(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &MachineClass{}, &MachineClassList{}, &MachineProfile{}, &MachineProfileList{}, &MachineCapacity{}, &MachineCapacityList{}, &Machine{}, &MachineList{}, &MachineAllocation{}, &MachineAllocationList{}, &Installation{}, &InstallationList{}, &MachineImage{}, &MachineImageList{}, &MachineImagePublication{}, &MachineImagePublicationList{})
+	s.AddKnownTypes(GroupVersion, &MachineClass{}, &MachineClassList{}, &MachineProfile{}, &MachineProfileList{}, &MachineCapacity{}, &MachineCapacityList{}, &Machine{}, &MachineList{}, &MachineAllocation{}, &MachineAllocationList{}, &Installation{}, &InstallationList{}, &MachineManagementSession{}, &MachineManagementSessionList{}, &MachineImage{}, &MachineImageList{}, &MachineImagePublication{}, &MachineImagePublicationList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

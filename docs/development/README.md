@@ -57,7 +57,8 @@ is implemented on the same custody, and nothing creates power operations yet.
 [Management sessions](device-custody.md#device-management-sessions) are
 implemented on the same custody: the kind, the stop rule for stoppable kinds,
 the site's relay endpoint, the site worker, and progress results that publish
-a session's connection. Nothing creates sessions yet.
+a session's connection. The Fleet provider for Metal creates them for a
+customer's `MachineManagementSession`.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
@@ -86,8 +87,13 @@ The [BMC session data path](bmc-session-datapath.md) is **implemented and
 tested in process**: the customer's connector, the session relay, the site
 gateway, and the virtual Redfish service it serves. A site with its
 [relay flags](../operations/bmc-session-relay.md) set runs it for each session,
-and `config/components/bmc-session-relay` packages the relay. The session API
-does not exist, so nothing creates sessions yet.
+and `config/components/bmc-session-relay` packages the relay.
+
+The customer's [BMC management session API](bmc-management-sessions.md) is
+**implemented behind a flag**: `MachineManagementSession`, the session
+profiles on an offering, admission and status in fleet-manager with
+`--management-sessions`, the session roles, and the connector's use of the API
+through datumctl or a kubeconfig. Tested against a real API server.
 
 Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated
