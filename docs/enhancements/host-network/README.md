@@ -363,8 +363,8 @@ implementation validation; this proposal makes no production-readiness claim.
 
 The design builds on the [OS configuration proposal](../../proposals/fleet-management/os-configuration.md)
 and [boot network design](../boot-network/README.md).
-[Runtime handoff PR #278](https://github.com/datum-cloud/fleet/pull/278) is separate
-work, not functionality introduced by this document.
+Runtime handoff of a running host's network is separate work, not functionality
+introduced by this document.
 
 ## Drawbacks
 

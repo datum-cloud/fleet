@@ -9,13 +9,48 @@ deploying repository, not here.
 
 ## Post-import amendments
 
+- 2026-12-14: Pages whose examples changed say so in their provenance banner.
+  The changes, which leave the proposal text as written:
+  - Example YAML for a kind with no CRD carries a `PROPOSED KIND` comment.
+    Physical inventory examples whose kinds ship in another shape carry
+    `PROPOSED SHAPE`, as does the `MachineImage` example: its CRD is in
+    `metal.datumapis.com` with another shape.
+  - The capacity `ex1-r12-srv01` is `ex1-r12-u20-server`, named for its
+    DeviceClaim, and the allocation policy `Eligible` is `Enabled`.
+  - Machine examples name project Networks in `networkInterfaces` in place of
+    `NetworkAttachment`, `networkAttachmentRefs`, `siteRef` and
+    `initialInstallationRef`, which Fleet does not implement. A Site lists its
+    Facilities in place of a label selector.
+  - Machine, Installation, MachineCapacity, MachineClass and MachineProfile
+    status uses the implemented phases, conditions and reasons.
+  - The owned-server Rack, DeviceClaim, Cable and Device examples use the
+    current fields. DeviceClaim and Cable verification output, which has no
+    status in the current CRDs, is kept as a commented proposal.
+  - The Installation examples with a `Ready` status set no
+    `bootstrapConfigRef`: Fleet's manager refuses an Installation that sets one
+    with `UnsupportedInstallation`. The bootstrap Secret example is marked
+    proposed.
+  - The machine lifecycle [source review](machine-lifecycle-source-review.md)
+    moved here as provenance.
+
+- 2026-12-10: The provider-side `MachineClass` in these pages is
+  `MachineOffering` in `provider.metal.datumapis.com` in the implementation, with
+  `MachineOfferingAssignment` granting access. A consumer `MachineClass` is only
+  the published view, with `spec.source` of `publisherRef` and
+  `machineOfferingRef`. The proposal text keeps its original wording, and the
+  example YAML uses the implemented kinds. The `omni.fleet.datumapis.com` group
+  in the cluster examples is illustrative, and the cluster, pool, node-claim,
+  rollout and node-service kinds have no CRDs. Provider names in the examples are
+  invented. See the [machine lifecycle
+  enhancement](../../enhancements/machine-lifecycle/README.md).
+
 - 2026-11-21: Removed record provenance from the physical inventory API. Records
   no longer carry `spec.provenance`, Device `identity.sourceIdentity`, component
   `sourceRef`, or an import method on reported placement, and the offline import
   tooling was deleted. Who changed a record comes from resource audit logs and
   when it was created from `metadata.creationTimestamp`; writers that need to
   remember where facts came from keep that on their own labels and annotations.
-  See [physical inventory](../../operations/physical-inventory.md#compatibility).
+  See [physical inventory](../../operations/physical-inventory.md).
 
 - 2026-11-20: Added the limited [observational physical inventory implementation](../../operations/physical-inventory.md).
   Six record kinds, typed components, partial placement and read-only staff

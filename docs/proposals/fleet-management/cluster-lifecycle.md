@@ -7,6 +7,10 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Cluster lifecycle
 
+> **Provenance.** This page is a pinned design proposal, kept as imported
+> apart from the changes in the [migration record](MIGRATION.md). The
+> implementation can differ, and the code wins. For current behavior see the [implementation roadmap](../../development/roadmap.md); cluster lifecycle is not implemented.
+
 Part of the [Fleet infrastructure management service](README.md). Cluster
 orchestration declares where a managed cluster runs, its desired
 configuration, and its node capacity. It consumes the shared
@@ -82,12 +86,14 @@ kind: Site
 metadata:
   name: region-1
 spec:
-  locationRef: {name: region-1}
-  allocation:
-    facilitySelector:
-      matchLabels:
-        fleet.datumapis.com/allocation-group: region-1
+  displayName: Region 1
+  code: region-1
+  facilityRefs:
+    - {name: fac-a4}
+  # The proposal gives a Site a location reference and a label selector over
+  # Facilities. The current kind lists its Facilities explicitly instead.
 ---
+# PROPOSED KIND: there is no Cluster CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: Cluster
 metadata:
@@ -153,6 +159,7 @@ resolved content is retained with an admitted recipe. Changing `replicas`
 alone does not change that recipe.
 
 ```yaml
+# PROPOSED KIND: there is no MachinePool CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: MachinePool
 metadata:
@@ -228,6 +235,7 @@ configuration approved for that node. It is distinct from an inventory
 and from a customer Machine, whose private MachineAllocation reserves provider capacity.
 
 ```yaml
+# PROPOSED KIND: there is no NodeClaim CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: NodeClaim
 metadata:
@@ -316,6 +324,7 @@ execution. Later label matches do not silently
 join an in-progress rollout.
 
 ```yaml
+# PROPOSED KIND: there is no Rollout CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: Rollout
 metadata:
@@ -458,6 +467,7 @@ admit the initial revision. These are authored inputs, not immediate permission
 to deploy whatever their dependencies happen to contain later:
 
 ```yaml
+# PROPOSED KIND: there is no Cluster CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: Cluster
 metadata:
@@ -480,6 +490,7 @@ spec:
   updatePolicy:
     admission: Staged
 ---
+# PROPOSED KIND: there is no MachinePool CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: MachinePool
 metadata:

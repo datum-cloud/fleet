@@ -2,9 +2,10 @@
 
 The Fleet manager uses `DiscoverUsing` with the authenticated exporter executor,
 not direct BMC HTTP. The manager still owns traversal, parsing and mappings;
-all actual requests share the exporter's durable gate with scrapes. A missing
-executor fails closed. `Discover` remains the direct library path for synthetic
-tests and standalone callers. See the [minimum sole-executor contract](../../docs/enhancements/hardware-telemetry/sole-executor.md).
+every actual request passes through the exporter's durable admission gate,
+shared with scrapes. A missing executor fails closed. `Discover` is the direct
+HTTP path used by synthetic tests. See the
+[exporter's admission contract](../../docs/enhancements/hardware-telemetry/exporter.md#admission-and-durable-blocks).
 
 `Discover` produces a trusted hardware qualification Assignment and a new Ledger;
 it performs no ownership transition, publication, configuration write, or expiry.
@@ -26,10 +27,13 @@ contains response bodies, headers, URLs, credentials, or raw transport errors.
 Failures return an empty Assignment and the unchanged input Ledger, including
 denials during pagination or the final System identity check.
 
-This is error classification only: it does **not** persist authentication blocks,
-prevent later reconcile retries, remove active targets, or provide runtime
-containment. A subsequent `Discover` call can contact the same BMC with the same
-credential; any durable blocking and recovery policy belongs to the caller.
+This package only classifies the error; it keeps no state between calls. The
+block is durable in the exporter: when a request through the executor gets a
+401 or 403, the exporter records that server as Denied in its admission store.
+Every later discovery and scrape for that server is then refused, across
+exporter and manager restarts, until an operator acts. A transport failure or
+an incomplete response is recorded as Unknown and blocks the same way. Calling
+`Discover` directly, as tests do, bypasses that store.
 
 ## Supported shape
 

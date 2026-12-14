@@ -18,7 +18,7 @@
   <rect width="960" height="710" fill="white"/>
   <rect x="20" y="16" width="920" height="678" rx="10" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
   <text x="44" y="55" class="heading">Reconcile targets, not per-Device workloads</text>
-  <text x="44" y="83" class="detail">Fleet manager · confirmed inventory changes drive desired site configuration</text>
+  <text x="44" y="83" class="detail">Fleet manager · periodic inventory reads drive desired site configuration</text>
   <rect x="60" y="108" width="500" height="64" rx="10" class="box"/>
   <text x="310" y="147" class="label" text-anchor="middle">Device registered or changed</text>
   <rect x="620" y="108" width="280" height="64" rx="10" class="box"/>

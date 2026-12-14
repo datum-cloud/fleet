@@ -3,7 +3,7 @@
 [Operations guide](README.md) · [Troubleshooting](../troubleshooting/README.md)
 
 This environment exercises Fleet's implemented allocation lifecycle on [Device
-custody](../development/device-custody.md#cutover-increment-c) in one kind
+custody](../development/device-custody.md#allocation-and-release) in one kind
 cluster. A Deployment runs the custody coordinator, and the simulator is the
 only site. It is a development smoke test, not the Milo acceptance suite and not
 hardware qualification. Status: **implemented and verified** by
@@ -12,10 +12,13 @@ hardware qualification. Status: **implemented and verified** by
 `fleet-project-a` and `fleet-project-b` are Kubernetes namespaces used only as
 project stand-ins. They do not model Milo routing, IAM, entitlement, quota,
 project deletion, or equal `default` namespaces in separate project API servers.
-The fixture supplies synthetic admission. The capacity projector is not wired,
-so the install and allocate phases write `Prepared`, `Healthy` and `Available`
-on the capacity themselves. Custody, not those conditions, decides exclusivity.
-The production `fleet-manager` remains fail-closed and performs no effects.
+The fixture supplies synthetic admission. The capacity projector runs in the coordinator
+loop and is the only writer of the capacity's `Prepared`, `Healthy` and
+`Available` conditions; a `commission` phase produces the evidence it reads.
+Custody, not those conditions, decides exclusivity. The default
+`fleet-manager` configuration is inert and fail-closed, and effects are enabled
+only by the `--physical-*` flags and the synthetic modes, which this smoke does
+not use.
 
 Each component has its own identity, and the phases run as the Metal provider:
 

@@ -56,7 +56,10 @@ engaged metal consumer itself.
 
 ## Publication
 
-The publisher runs on watch events only: consumer classes, profiles and
+The publisher, the offering and assignment status reconcilers and the
+provider-event controller run only when the manager has a provider cluster:
+under `--synthetic-staging` or `--physical-catalog-publication`. No other mode
+publishes. The publisher runs on watch events only: consumer classes, profiles and
 Namespaces in every engaged project, and offerings, assignments and profiles in
 the provider project. It also watches the provider's MachineCapacities, and
 only a reservation change or a label change on reserved capacity wakes it:
@@ -150,9 +153,9 @@ whose catalog holds everything the assignment grants), and three conditions:
 
 | Condition | Meaning |
 | --- | --- |
-| `Accepted` | The spec is valid against its offering; `OfferingNotFound` or `ProfileNotOffered` otherwise. |
+| `Accepted` | The spec is valid against its offering. Otherwise `OfferingNotFound`, `InvalidMode` (the profile mode is neither `AllSupported` nor `Selected`) or `ProfileNotOffered`; `Unknown` with `OfferingUnreadable` when the offering cannot be read. |
 | `Revoked` | `True` when the assignment grants nothing: `Suspended`, `OfferingNotFound` or `NoPermittedProfiles`. |
-| `Published` | `True` when every eligible project holds the catalog; `NoEligibleProjects`, `PublicationPending`, `PublicationConflict` or `Revoked` otherwise. |
+| `Published` | `True` when every eligible project holds the catalog. Otherwise `NoEligibleProjects`, `PublicationPending`, `PublicationConflict` or `Revoked`; `Unknown` with `DeliveryUnknown` when a project's catalog cannot be read, or `OfferingUnreadable` when the offering cannot be read. |
 
 Evidence that cannot be read is `Unknown`, never a guess.
 

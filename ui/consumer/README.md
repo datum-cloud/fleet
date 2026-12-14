@@ -17,9 +17,9 @@ list; the layout follows network-services-operator's NLB pages.
   deploy** shows a card for each profile the project can deploy (each card is
   a datum-ui Button that opens the deploy dialog), and a muted,
   disabled card for each class that isn't usable yet, with the reason in its
-  tooltip. A class published from another project (with `spec.source`) is read
-  from `status.resolvedClass` and stays unusable until Fleet resolves it; the
-  project's own class is read from its spec. A project with no Machines gets a
+  tooltip. Every class is read from `status.resolvedClass`
+  and stays unusable until Fleet resolves it; the class spec holds only the
+  immutable `source`. A project with no Machines gets a
   hero line, the Deploy button and the profile cards instead.
 - Each name opens the Machine's page (`:machineName`): the status chip with the
   observed power (the requested power follows in amber only when it differs;
@@ -87,7 +87,7 @@ shown (decision D17): it waits for the server summary to reach customers.
 
 **Power on** / **Power off**, at the top of a Machine's page, sets the
 Machine's persistent `spec.powerState` with a JSON merge patch after the user
-types the Machine's name, as `datumctl metal machines power` does. It offers
+types the Machine's name, as the proposed `datumctl metal machines power` would. It offers
 Off when the Machine is on or was asked to be, On otherwise, and shows only
 for a Machine with a server, in a class whose `access.powerControl` is true,
 that is not releasing. The page then shows the requested power in amber until
@@ -140,7 +140,7 @@ Fleet's Go API types and CRDs; `src/types.ts` maps them to the list's view.
 | `pnpm test`              | Run the vitest suite.                                   |
 | `pnpm typecheck`         | Type-check without emitting.                            |
 | `pnpm build`             | Build into `dist/`, reading the live Fleet API.         |
-| `pnpm build:fixtures`    | Build with synthetic Machines instead of the API.       |
+| `pnpm build:fixtures`    | Build with synthetic Machines (`VITE_FLEET_FIXTURES=true vite build`). |
 | `pnpm preview`           | Serve `dist/` on http://localhost:7780.                 |
 | `pnpm dev`               | Vite dev server for the standalone `index.html` only.   |
 
@@ -149,7 +149,15 @@ Fleet's Go API types and CRDs; `src/types.ts` maps them to the list's view.
 The Fleet CRDs are on staging, but reading them needs a Bare Metal role. Setting
 `VITE_FLEET_FIXTURES=true` at build time makes `useMachines` return the
 synthetic Machines in `src/lib/fixtures.ts` instead of calling the project
-control plane: one Ready, one waiting for capacity, one releasing, and one
+control plane. `pnpm build:fixtures` sets it. There is no `dev:fixtures` script:
+to run the dev server on synthetic Machines, set the variable yourself
+(`VITE_FLEET_FIXTURES=true pnpm dev`).
+
+Known gap: unlike the provider plugin, the consumer build has no production
+guard. Nothing stops a plain `vite build` with the variable set, such as from a
+stray environment variable or `.env` file, from putting fixtures in a
+production bundle. The image build runs plain `pnpm build`, which does not set
+it. The synthetic Machines are one Ready, one waiting for capacity, one releasing, and one
 still connecting a second interface (documentation-range addresses). Machines deployed in fixture mode are kept in memory until the
 page reloads. They follow Fleet's standalone fixtures and the statuses its
 standalone runner writes. The flag is baked into the build, so rebuild without

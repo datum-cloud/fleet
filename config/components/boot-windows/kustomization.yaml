@@ -4,7 +4,7 @@
 # the kind's only writer, and the policy that admits no Secret into the
 # window namespace but a window's, written by the endpoint. The endpoint root, config/boot-https,
 # includes it: the endpoint keeps every window here. See
-# docs/operations/https-install.md#boot-windows-in-the-api.
+# docs/operations/boot-endpoint.md#boot-windows-in-the-api.
 #
 # The component names two namespaces: fleet-boot-https, where the
 # ServiceAccount lives, and fleet-boot-windows, where its Role does. It

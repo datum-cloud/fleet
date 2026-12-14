@@ -8,22 +8,19 @@ metadata:
   name: metal-standard
 spec:
   source:
-    project: example-metal
-    name: example-metal-standard
+    publisherRef: {apiGroup: resourcemanager.miloapis.com, kind: Project, name: example-metal}
+    machineOfferingRef: {name: example-metal-standard}
 status:
+  evaluatedRevision: offering-revision-example
   resolvedClass:
-    arch: amd64
-    capabilities: [baremetal]
     profilePolicy:
       allowedProfiles:
         - {name: standard-metal}
-    interfaces:
-      - {name: primary, type: Ethernet}
     access:
       consoleModes: [Graphical]
       powerControl: true
   conditions:
-    - {type: SourceResolved, status: "True", reason: AuthorizedSource}
+    - {type: SourceResolved, status: "True", reason: AuthorizedSource, lastTransitionTime: "2026-10-27T12:00:00Z", message: "The publisher resolved the exact provider offering lifetime and this project's grants."}
 ---
 # PLATFORM-WRITTEN immutable hardware requirements published with the offering.
 # CPU cores and memory capacity are exact requests, not ranges; other
@@ -49,4 +46,4 @@ spec:
       speed: {min: "10G"}
 status:
   conditions:
-    - {type: Accepted, status: "True", reason: PublishedProfile}
+    - {type: Published, status: "True", reason: SourceCopied, lastTransitionTime: "2026-10-27T12:00:00Z", message: "Requirements are an exact publisher-owned copy of the provider profile."}

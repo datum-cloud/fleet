@@ -78,8 +78,8 @@ sha256:<burn-in SHA256SUMS>` names the digest directly instead.
 
 ```sh
 go run ./hack/commissioning-request burnin-plan \
-  --name r760-burnin-v1 --namespace fleet-provider --username "$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')" \
-  --select fleet.datumapis.com/hardware-model=r760 \
+  --name model-a-burnin-v1 --namespace fleet-provider --username "$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')" \
+  --select fleet.datumapis.com/hardware-model=model-a \
   --site-image ghcr.io/datum-cloud/fleet-site-runtime:<bundle tag> --duration 10m \
   --cores 64 --memory 512Gi --disks 2 --min-disk 400Gi --interfaces 2 | kubectl create -f -
 ```
@@ -88,14 +88,14 @@ go run ./hack/commissioning-request burnin-plan \
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: DeviceCommissioningPlan
 metadata:
-  name: r760-burnin-v1
+  name: model-a-burnin-v1
   namespace: fleet-provider
 spec:
   creator:
     username: plan-author@example.com
   deviceSelector:
     matchLabels:
-      fleet.datumapis.com/hardware-model: r760
+      fleet.datumapis.com/hardware-model: model-a
   content:
     inspection:
       cpu:
@@ -134,7 +134,7 @@ Each run is one `DeviceCommissioning` with a service request, printed from
 the stored plan and Device:
 
 ```sh
-kubectl -n fleet-provider get devicecommissioningplan r760-burnin-v1 -o json > plan.json
+kubectl -n fleet-provider get devicecommissioningplan model-a-burnin-v1 -o json > plan.json
 kubectl -n fleet-provider get device server-example-031 -o json > device.json
 go run ./hack/commissioning-request commission --plan plan.json --device device.json \
   --username "$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')" --reason 'intake burn-in' | kubectl create -f -
@@ -157,7 +157,7 @@ spec:
     serviceRequest:
       reason: intake burn-in
   plan:
-    name: r760-burnin-v1
+    name: model-a-burnin-v1
     generation: 1
     digest: sha256:<plan spec digest>
     planUID: 00000000-0000-4000-8000-000000000a31
@@ -516,7 +516,7 @@ A plan pins one burn-in image by digest. The endpoint serves it when its
 image holds that digest, as its own burn-in image or as one carried from
 an earlier build, so a commission in flight goes on across a rollout that
 changes the burn-in image; see
-[a rollout to another image](https-install.md#a-rollout-to-another-image).
+[a rollout to another image](boot-endpoint.md#a-rollout-to-another-image).
 
 ## Tested offline
 
@@ -545,7 +545,7 @@ task multiplane:https-burnin-acceptance
 ```
 
 `run.sh --redfish --https-burnin` brings up the
-[https-install lab](https-install.md#simulated-acceptance-https-install)
+[https-install lab](https-install.md#tests)
 and also builds the burn-in image for the run's lab root. The endpoint
 serves it beside the installer, and the site is given no burn-in setting. The endpoint is started with no
 digest flag and must name the lab's digests in its `serving` event.
@@ -556,7 +556,7 @@ negative. A failed phase writes the lab's logs to `evidence/https-burnin`.
 | Phase | Proves |
 | --- | --- |
 | `plan` | The tool refuses a 31 minute and a 59 second burn-in, the API refuses a 31 minute plan, and the plan author creates the one minute plan |
-| `unprepared` | Sets up the server nobody prepared: target A powered on, no certificate in `Boot.Certificates`, and a BMC that refuses a certificate without an AMI owner GUID |
+| `unprepared` | Sets up the server nobody prepared: target A powered on, no certificate in `Boot.Certificates`, and a BMC that refuses a certificate without an owner GUID |
 | `burnin`, `verify` | `Succeeded` and `Passed` from one report the endpoint accepted from target A's address, for the plan's image, both CPUs and at least the memory floor, over at least the minute. The BMC audit shows one refused enrollment then one with the owner GUID, one `ForceOff` and one power-on. The server is off, the override cleared, both disks' digests unchanged, the window closed and no window record left. `MachineCapacity` is `Prepared` |
 | `neg-secure-boot` | Target A is powered on, holds no boot root and reports Secure Boot on: refused with no certificate POST, no reset, no boot PATCH and no window, and the capacity the positive run prepared is no longer `Prepared` |
 | `neg-wrong-uuid` | The guest's SMBIOS UUID differs: the image refuses to run with `wrong-server`, so `Failed` with no verdict, the server off, and the capacity not `Prepared` |

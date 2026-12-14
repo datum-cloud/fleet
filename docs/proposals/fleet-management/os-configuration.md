@@ -7,6 +7,10 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Operating system configuration
 
+> **Provenance.** This page is a pinned design proposal, kept as imported
+> apart from the changes in the [migration record](MIGRATION.md). The
+> implementation can differ, and the code wins. For current behavior see the [OS images enhancement](../../enhancements/machine-images/README.md).
+
 Part of the [Fleet infrastructure management service](README.md). The OS subsystem
 resolves image and configuration requirements, coordinates explicitly requested installation,
 and reports applied state. It is shared by managed clusters and standalone
@@ -71,6 +75,8 @@ architecture, platform, and supported extension set. This Talos example shows
 one provider integration within the OS catalogue:
 
 ```yaml
+# PROPOSED SHAPE: the MachineImage CRD in this repository is in
+# metal.datumapis.com and has another shape; see the OS images enhancement.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: MachineImage
 metadata:
@@ -104,6 +110,7 @@ An `InterfaceClass` describes an interface shape and address requirements,
 not the ownership or lifetime of a live address:
 
 ```yaml
+# PROPOSED KIND: there is no InterfaceClass CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: InterfaceClass
 metadata:
@@ -154,16 +161,20 @@ spec:
   machineRef: {name: cluster-a-compute-0-hardware-01}
   expectedPredecessor: {type: None}
   imageRef: {name: talos-1.13.7}
-  bootstrapConfigRef: {name: cluster-a-compute-0-bootstrap-01}
+  # The design names bootstrap data here with bootstrapConfigRef. Fleet's
+  # manager refuses an Installation that sets it (UnsupportedInstallation).
 status:
-  resolvedImageDigest: sha256:<exact-image-digest>
+  phase: Ready
+  resolvedImage:
+    name: talos-1.13.7
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   conditions:
-    - type: ImageDeployed
+    - type: Accepted
       status: "True"
-      reason: VerifiedInstallation
+      reason: InstallationAdmitted
     - type: Ready
       status: "True"
-      reason: PlatformHandoffComplete
+      reason: FirstBootVerified
 ```
 
 The example is a managed node's initial request. Its controller supplies
@@ -246,6 +257,7 @@ are scoped to authorized managed targets. Changes resolve candidates rather
 than directly modifying every matching Installation:
 
 ```yaml
+# PROPOSED KIND: there is no OSConfigPolicy CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: OSConfigPolicy
 metadata:
@@ -272,6 +284,7 @@ status:
   applied: 0
   conflicts: 0
 ---
+# PROPOSED KIND: there is no OSConfigPolicy CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: OSConfigPolicy
 metadata:
@@ -435,6 +448,7 @@ callbacks from previous incarnations are rejected.
 Declare the interface class and a policy contribution:
 
 ```yaml
+# PROPOSED KIND: there is no OSConfigPolicy CRD in this repository.
 apiVersion: fleet.datumapis.com/v1alpha1
 kind: OSConfigPolicy
 metadata:

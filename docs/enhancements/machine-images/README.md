@@ -36,7 +36,21 @@ artifacts by digest. Fleet resolves the customer's choice to that digest when
 it admits the Installation. Fleet copies the bootstrap data into a sealed store
 that staff cannot read, and delivers it only to the site that runs the install.
 
-This enhancement is a proposal. Nothing in it is implemented.
+**Status.** Implemented: the `MachineImage` catalog with publication,
+admission-time resolution to a pinned digest and the architecture and firmware
+mode checks, and the sealed store for bootstrap data with delivery to the
+site that runs the install. The sealed store serves two callers today: a staff
+installation that names a cloud-init Secret, which the coordinator reads and
+seals, and the standalone smoke run. The manager refuses an Installation that
+sets `bootstrapConfigRef` with `UnsupportedInstallation`, so a customer cannot
+supply bootstrap data yet. The [implementation
+status](../../development/machine-images.md) records what each part has been
+verified against. Not implemented: customer bootstrap data on the managed path,
+the validating webhook for image writes, the Milo image-use check, mirroring of
+artifacts by digest, encryption at rest for sealed payloads, and customer
+network-boot seed transport. Private OS images
+for the HTTPS install are served by the boot endpoint; see the [HTTPS install
+contract](../../development/https-install-contract.md#private-os-images).
 
 ## Motivation
 
@@ -65,7 +79,7 @@ configure the installed system.
 - Managed configuration policy for clusters, which the [OS configuration
   proposal](../../proposals/fleet-management/os-configuration.md) covers.
 - Delegated customer PXE, which the PXE installation proposal in
-  [#59][pxe-pr] covers.
+  [PXE installation](../pxe-installation/README.md) covers.
 - Secure Boot signing and measured boot.
 - Guest health after the installed OS boots.
 
@@ -103,7 +117,7 @@ custody](../device-operations/README.md):
   boot service, which runs centrally with a separate identity for each site,
   holds a rendered payload only while that operation's boot is open. It never
   reads the sealed store. The first-boot service can read a sealed payload
-  only in the virtual media fallback mode of [#227][boot-delivery-pr], scoped
+  only in the virtual media fallback mode of [boot delivery methods](../boot-delivery/README.md), scoped
   as [Sealed bootstrap store](#sealed-bootstrap-store) describes. The site
   controller that creates every worker can also get a site payload by name,
   with no list, watch, or write; it grants no new access, because that
@@ -114,10 +128,9 @@ custody](../device-operations/README.md):
 
 It changes the machine lifecycle's [predecessor
 rule](../machine-lifecycle/README.md#installation): an Installation that
-settles a held installation names the held Installation as its predecessor,
-although uncertain work otherwise offers no usable predecessor. It also
-replaces the machine lifecycle's operator-installed image fixtures with the
-published catalog.
+settles a held installation names the held Installation as its predecessor.
+It also replaces the machine lifecycle's operator-installed image fixtures
+with the published catalog.
 
 ## Design details
 
@@ -233,7 +246,8 @@ status:
 ```
 
 `status.resolvedImage` reports the digest Fleet admitted. Status never shows
-bootstrap data or its digest.
+bootstrap data or its digest. The managed path does not accept
+`bootstrapConfigRef` yet; see the [Summary](#summary).
 
 #### DeviceInstallation inputs
 
@@ -292,8 +306,7 @@ before the next one runs:
    - if the Installation has bootstrap data, it lists a bootstrap format.
 5. The caller can read the bootstrap Secret, and its contents are valid.
 6. The sealed copy is written. See [Retention and crash recovery](#retention-and-crash-recovery).
-7. The DeviceInstallation is created, within 10 minutes of the sealed write.
-   Past that, Fleet writes a new sealed copy first.
+7. The DeviceInstallation is created.
 
 The allocation's hardware snapshot would gain the server's firmware mode. This
 field is proposed, and its source is an [open
@@ -351,7 +364,7 @@ refuses with `ImageUnavailable`.
 
 The sealed store is a dedicated kind, `SealedPayload`, in
 `fleet.datumapis.com`, in the provider project. A Kubernetes Secret would not
-work there: [Milo PolicyBindings][milo-policybinding] grant a role on one kind
+work there: Milo PolicyBindings grant a role on one kind
 or one object, not on a namespace, so every role that reads Secrets in the
 provider project would read every payload.
 
@@ -397,18 +410,16 @@ rest, and the audit policy must omit request and response bodies for it.
 The coordinator deletes a SealedPayload, with its UID as a precondition, only
 when one of these holds:
 
-- its operation has ended as `Succeeded`, `Failed`, `Cancelled`, or
-  `OutcomeUnknown`;
-- its operation exists and references another payload;
-- no operation has its name, and its allocation is no longer `Active`; or
-- no operation has its name 10 minutes after the payload was written.
+- its operation has ended as `Succeeded`, `Failed` or `Cancelled`;
+- its operation exists and references another payload; or
+- no operation has its name, and its allocation is gone or no longer `Active`.
 
-An allocation that is not `Active` cannot admit an install, and Fleet never
-creates an operation more than 10 minutes after its sealed write, so neither
-rule removes a payload that admission still needs. If a payload is gone
+An allocation that is not `Active` cannot admit an install, so neither rule
+removes a payload that admission still needs. A payload whose operation was
+never created stays while its allocation is `Active`. If a payload is gone
 anyway, the coordinator refuses the operation with `BootstrapUnavailable`, and
 nothing is sent. Fleet does not retry an
-install: a [held installation](../device-operations/README.md#unknown-outcomes)
+install: a [failed installation](../device-operations/README.md#operations-that-do-not-prove-their-result)
 is settled by a later DeviceInstallation from a new Installation, which reads
 the Secret again.
 
@@ -450,7 +461,7 @@ data, so the installer reads them back from the target disk, recomputes the
 salted digest, and reports it. The worker reports success only when that
 digest matches the operation's digest. Success never depends on what the
 installed OS does or prints, because Fleet does not own the guest. The one
-exception is virtual media delivery, proposed in [#227][boot-delivery-pr].
+exception is virtual media delivery, proposed in [boot delivery methods](../boot-delivery/README.md).
 There, success also depends on one first-boot report from the provider-built
 image's first-boot step, which runs before the customer's bootstrap data. Fleet
 accepts that report once and trusts nothing the guest does after it. The boot
@@ -504,8 +515,8 @@ These tests are required and not implemented:
   withdrawn before it restarts. Re-evaluation stops at the first step, and the
   running install is never refused.
 - A payload is written, and its Installation is deleted before the operation
-  is created. The payload is deleted 10 minutes after it was written, while
-  the allocation is still `Active`.
+  is created. The payload stays while the allocation is `Active`, and is
+  deleted once the allocation is gone or no longer `Active`.
 - A boot service identity for one site cannot accept or serve a boot
   admission for another site's operation, and cannot read SealedPayload.
 - The first-boot service cannot read a payload without a matching fetch
@@ -567,7 +578,3 @@ one SealedPayload write and one delete.
 Testing needs one provider project, two consumer projects, one site, a central
 boot service, and an artifact registry. The local VM and Redfish lab modes can
 prove the install path without hardware.
-
-[pxe-pr]: https://github.com/datum-cloud/fleet/pull/59
-[boot-delivery-pr]: https://github.com/datum-cloud/fleet/pull/227
-[milo-policybinding]: https://github.com/milo-os/milo/blob/cd469ff4235c0847d9863a132bdb58f3ff8d3845/pkg/apis/iam/v1alpha1/policybinding_types.go

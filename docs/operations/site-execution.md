@@ -176,9 +176,10 @@ describes. An unset `powerState` leaves power unmanaged. A Machine that sets
 create the Machine without it, then an Installation that names the Machine.
 The simulator overlay does not serve power and still refuses `powerState: On`.
 
-The cell has no worker that wipes physical drives, so no server can show a
-verified wipe. `--physical-unverified-handoff` binds a server without one and
-admits its installations; without the flag such a bind is refused. For the same
+The cell has no worker for the release wipe of physical drives, so no server
+can show a verified wipe. `--physical-unverified-handoff` binds a server
+without one and admits its installations; without the flag such a bind is
+refused. For the same
 reason the release of an installed server stops at its cleaning gate and the
 server stays held until staff resolve it. Only a listed lab root may turn the
 flag on, and a render check fails any other root that does; see
@@ -560,13 +561,13 @@ reads the begun record:
 | What the new process finds | Before the deadline | After the deadline |
 | --- | --- | --- |
 | No begun record | It runs the operation from its first step, however old it is | `Stale`: nothing ran, nothing sent |
-| A begun record, and the kind is an install, a burn-in or a power operation | It recovers the operation and never runs it again. `StepFailed`, outcome unknown | The same recovery. `DeadlineExceeded`, outcome unknown |
+| A begun record, and the kind is an install, a burn-in, a disk wipe or a power operation | It recovers the operation and never runs it again. `StepFailed`, outcome unknown | The same recovery. `DeadlineExceeded`, outcome unknown |
 | A begun record, and the kind is written to run again (virtual media installs, wipes, the other commissioning methods, the local VM kinds) | It runs the operation again from its first step, as before | `DeadlineExceeded` |
 
 Nothing resumes work that was in flight: the record does not say which
-steps reached the hardware. An install, a burn-in or a power operation that
-was in flight when the process died ends `Failed`, and stays failed: Fleet
-does not retry it. Create it again. Running an operation that no site
+steps reached the hardware. An install, a burn-in, a disk wipe or a power
+operation that was in flight when the process died ends `Failed`, and stays
+failed: Fleet does not retry it. Create it again. Running an operation that no site
 process began is not a retry.
 
 An install or a burn-in arms a one-time boot in the server's firmware and

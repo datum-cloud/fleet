@@ -7,6 +7,9 @@ latest-milestone: "v0.1"
 <!-- omit from toc -->
 # Fleet service architecture
 
+> **Provenance.** This page is a pinned design proposal, kept as imported. The
+> implementation can differ, and the code wins. For current behavior see the [architecture guide](../../architecture/README.md).
+
 Part of the [Fleet infrastructure management service](README.md). Fleet turns
 verified infrastructure into capacity that customers and managed clusters can
 use. This document follows a request through the service and explains the

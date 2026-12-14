@@ -51,14 +51,14 @@ boundaries and their rationale.
 ## What exists today
 
 The repository includes alpha APIs, Kubernetes custom resource definitions
-(CRDs), machine lifecycle code, and a provider simulator. Test environments
-exercise allocation, installation, cleanup, and reuse. They do not prove that
-Fleet can operate production hardware.
-
-Production authorization and event handling remain incomplete. No real provider
-integration exists. The production manager remains unready and makes no provider
-changes. See [implementation status](development/README.md) for details and the
-[roadmap](development/roadmap.md) for planned work.
+(CRDs), machine lifecycle code, a provider simulator, site workers for local
+VMs and Redfish BMCs, an HTTPS boot and install path, and two portal plugins.
+Test environments exercise allocation, installation, cleanup and reuse. The
+physical paths are built and lab-tested, and they are not qualified for
+production allocation. The [implementation status](development/README.md)
+lists each subsystem's state, how it was verified and what is missing. The
+[roadmap](development/roadmap.md) lists planned work. The
+[glossary](glossary.md) defines the terms used across these pages.
 
 ## Explore the documentation
 
@@ -67,19 +67,13 @@ Each topic folder has a `README.md` entry point:
 | Folder | Contents |
 | --- | --- |
 | [Functionality](functionality/README.md) | Capabilities and user journeys |
-| [Architecture](architecture/README.md) | API boundaries, ownership, and design context |
-| [Operations](operations/README.md) | Deployment, validation, and local smoke tests |
-| [Troubleshooting](troubleshooting/README.md) | Common problems and safe recovery |
-| [Development](development/README.md) | Implementation status, local commands, and roadmap |
-| [Enhancements](enhancements/machine-lifecycle/README.md) | Focused machine lifecycle contracts and acceptance requirements |
-| [Device operations](enhancements/device-operations/README.md) | Proposed custody and operations for every physical action on a server |
-| [OS images and bootstrap data](enhancements/machine-images/README.md) | Proposed image catalog and sealed bootstrap data for installs |
-| [Boot delivery](enhancements/boot-delivery/README.md) | Proposed network boot and virtual media behind one install contract |
-| [Capacity supply](enhancements/capacity-supply/README.md) | Proposed provider view of available machines, and offer, withdraw and supply hold actions |
-| [Planned capacity](enhancements/planned-capacity/README.md) | Reservation of planned machines for a project before delivery |
-| [BMC hardware telemetry](enhancements/hardware-telemetry/README.md) | Proposed operator and tenant hardware metrics from server BMCs |
-| [Talos installs](enhancements/install-talos/README.md) | How the HTTPS install puts Talos on a server, and what has run |
-| [Proposals](proposals/fleet-management/README.md) | Broader service proposals, examples, diagrams, and provenance |
+| [Architecture](architecture/README.md) | API boundaries, planes, ownership and design context |
+| [Operations](operations/README.md) | Runbooks, binaries and deployment |
+| [Troubleshooting](troubleshooting/README.md) | Symptoms and where to look |
+| [Development](development/README.md) | Implementation status, local commands and contracts |
+| [Enhancements](enhancements/README.md) | One design per feature, with its implementation state |
+| [Glossary](glossary.md) | Terms and kinds |
+| [Proposals](proposals/fleet-management/README.md) | Broader service proposals, examples, diagrams and provenance |
 
 ## Read implementation and design separately
 
