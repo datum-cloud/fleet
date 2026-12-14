@@ -190,6 +190,8 @@ spec:
               message: expectedMachineProfileRef is required while no Device is attached
             - rule: self.cleaningPolicyRef.name != '' || self.allocationPolicy == 'Disabled'
               message: unconfigured cleaning policy is permitted only for Disabled records
+            - rule: '!has(self.adoption) || (has(self.deviceRef) && self.allocationPolicy == ''Disabled'' && (!has(self.reservationReleasePolicy) || self.reservationReleasePolicy == ''Retain''))'
+              message: adopted capacity has a Device, stays Disabled and keeps the Retain reservation release policy
             properties:
               # The DeviceClaim, the planned slot, the capacity belongs to.
               # The capacity name is derived from it.
@@ -249,6 +251,36 @@ spec:
               # beside reservedFor so it is still read after the reservation
               # is cleared.
               reservationReleasePolicy: {type: string, enum: [Retain, Reclaim], default: Retain}
+              # Marks a reserved server already running the consumer's
+              # workload: a reserved-only Machine of the reserved Project
+              # binds it without commissioning and with no hardware effect.
+              # Registration admission sets the rest of the rules: a Project
+              # reservation, a resolving cleaning policy, and no allocation
+              # holding the capacity.
+              adoption:
+                type: object
+                required: [hardware]
+                properties:
+                  # Declared, not inspected: BMC discovery records no CPU or
+                  # memory. CPU and memory are required; the rest of the
+                  # hardware shape is optional.
+                  hardware:
+                    type: object
+                    required: [cpu, memory]
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      cpu:
+                        type: object
+                        required: [architecture, cores]
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          architecture: {type: string, minLength: 1, maxLength: 63}
+                          cores: {type: integer, format: int64, minimum: 1}
+                      memory:
+                        type: object
+                        required: [capacity]
+                        properties:
+                          capacity: {type: string, minLength: 1, maxLength: 63}
           status:
             type: object
             properties:
@@ -461,9 +493,13 @@ spec:
             - {rule: 'self == oldSelf', message: MachineAllocation identity and endpoints are immutable}
             # Every allocation pins its boot and install inputs, except one
             # marked allocation-only, which pins neither and an empty drive
-            # manifest.
-            - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && has(self.targetDisks)'
-              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither
+            # manifest, and an adopted one, which pins no target disks.
+            - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && (has(self.targetDisks) || has(self.adoption))'
+              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither, or adopted, which pins no target disks
+            # An adopted allocation pins the boot interface and the drives
+            # its release wipes, and no install target.
+            - rule: '!has(self.adoption) || (!(has(self.allocationOnly) && self.allocationOnly) && has(self.bootInterface) && size(self.drives) > 0 && !has(self.targetDisks) && !has(self.httpsInstall) && !has(self.cleanHandoff))'
+              message: an adopted allocation pins a boot interface and at least one drive to wipe, and no install target
             properties:
               # No spec holds an object UID. The allocation's name hashes the
               # consumer and Machine UIDs, and its labels record them.
@@ -623,6 +659,31 @@ spec:
                     capacityBytes: {type: integer, minimum: 0}
                     rule: {type: string, maxLength: 63}
               allocationOnly: {type: boolean}
+              # The capacity's adoption, pinned at allocation.
+              adoption:
+                type: object
+                required: [hardware]
+                properties:
+                  # Declared, not inspected: BMC discovery records no CPU or
+                  # memory. CPU and memory are required; the rest of the
+                  # hardware shape is optional.
+                  hardware:
+                    type: object
+                    required: [cpu, memory]
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      cpu:
+                        type: object
+                        required: [architecture, cores]
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          architecture: {type: string, minLength: 1, maxLength: 63}
+                          cores: {type: integer, format: int64, minimum: 1}
+                      memory:
+                        type: object
+                        required: [capacity]
+                        properties:
+                          capacity: {type: string, minLength: 1, maxLength: 63}
               cleanHandoff:
                 type: object
                 required: [wipe, fence]

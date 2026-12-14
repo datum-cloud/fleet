@@ -245,6 +245,28 @@ type MachineCapacitySpec struct {
 	// ReservedFor, not inside it, so it is still read once the reservation
 	// is cleared. Empty means Retain.
 	ReservationReleasePolicy string `json:"reservationReleasePolicy,omitempty"`
+	// Adoption marks reserved capacity whose server already runs the
+	// consumer's workload, installed by another tool. A Machine of a
+	// reserved-only offering of the project in ReservedFor binds it without
+	// commissioning and without any hardware effect: no power, boot, wipe,
+	// install, network attachment or address claim. Nothing else is ever
+	// given it. Staff set it only while AllocationPolicy is Disabled,
+	// ReservedFor names a Project, the ReservationReleasePolicy is Retain
+	// and no allocation holds the capacity; it cannot change while one
+	// does. The release of an adopted Machine always wipes the server, and
+	// the server rejoins the pool only through a commissioning that passes
+	// after the adoption.
+	Adoption *MachineAdoption `json:"adoption,omitempty"`
+}
+
+// MachineAdoption is the adoption of a server already in use. BMC discovery
+// records no CPU or memory and Fleet has inspected nothing, so the hardware
+// staff declare is what a Machine's profile is matched against and what the
+// Machine reports.
+type MachineAdoption struct {
+	// Hardware is the declared hardware. CPU architecture and cores and the
+	// memory capacity are required.
+	Hardware Hardware `json:"hardware"`
 }
 
 type HTTPSInstallTarget struct {
@@ -621,7 +643,8 @@ type MachineAllocationSpec struct {
 	Drives []ops.ManifestDrive `json:"drives"`
 	// BootInterface and TargetDisks are what installations and wipes for
 	// this allocation use. Every allocation that is not AllocationOnly
-	// carries both.
+	// carries both, except an adopted one, which carries only the boot
+	// interface its release wipes through.
 	BootInterface string   `json:"bootInterface,omitempty"`
 	TargetDisks   []string `json:"targetDisks,omitempty"`
 	// AllocationOnly marks an allocation that binds its Device without boot
@@ -635,6 +658,19 @@ type MachineAllocationSpec struct {
 	// the capacity's ReservationReleasePolicy decides whether losing the
 	// reservation releases it.
 	ReservedOnly bool `json:"reservedOnly,omitempty"`
+	// Adoption is the capacity's adoption this allocation was made under,
+	// pinned at allocation, so later capacity edits cannot change how it is
+	// treated. An adopted allocation pins the cleaning policy, the drive
+	// manifest and a boot interface, so its release always wipes, and it
+	// pins no install target. Fleet does not install on, power or attach
+	// the network of its server.
+	Adoption *MachineAdoption `json:"adoption,omitempty"`
+}
+
+// Adopted reports whether the allocation adopted a server that runs a
+// workload Fleet did not install.
+func (s MachineAllocationSpec) Adopted() bool {
+	return s.Adoption != nil
 }
 
 type CleanHandoff struct {

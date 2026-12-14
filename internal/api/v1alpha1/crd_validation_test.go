@@ -560,3 +560,44 @@ func TestMachineClassIsOnlyAPublishedView(t *testing.T) {
 		}
 	}
 }
+
+// TestCapacityAdoptionStaysDisabledAndRetained: adopted capacity has a
+// Device, stays Disabled and keeps Retain, and declares CPU and memory.
+func TestCapacityAdoptionStaysDisabledAndRetained(t *testing.T) {
+	crd := loadCRDs(t)["machinecapacities.metal.datumapis.com"]
+	hardware := func() map[string]any {
+		return map[string]any{"cpu": map[string]any{"architecture": "amd64", "cores": int64(24)}, "memory": map[string]any{"capacity": "128Gi"}}
+	}
+	for _, test := range []struct {
+		name    string
+		mutate  func(spec map[string]any)
+		allowed bool
+	}{
+		{"adopted", func(map[string]any) {}, true},
+		{"Enabled", func(spec map[string]any) {
+			spec["allocationPolicy"], spec["cleaningPolicyRef"] = "Enabled", map[string]any{"name": "policy"}
+		}, false},
+		{"Reclaim", func(spec map[string]any) { spec["reservationReleasePolicy"] = ReservationReleaseReclaim }, false},
+		{"planned", func(spec map[string]any) {
+			delete(spec, "deviceRef")
+			spec["expectedMachineProfileRef"] = map[string]any{"name": "profile"}
+		}, false},
+		{"no hardware", func(spec map[string]any) { spec["adoption"] = map[string]any{} }, false},
+		{"no cores", func(spec map[string]any) {
+			spec["adoption"].(map[string]any)["hardware"].(map[string]any)["cpu"] = map[string]any{"architecture": "amd64"}
+		}, false},
+		{"no memory", func(spec map[string]any) {
+			delete(spec["adoption"].(map[string]any)["hardware"].(map[string]any), "memory")
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec := map[string]any{"deviceClaimRef": map[string]any{"name": "slot"}, "deviceRef": map[string]any{"name": "device"}, "allocationPolicy": "Disabled", "cleaningPolicyRef": map[string]any{"name": "policy"}, "reclaimPolicy": "Retain",
+				"reservedFor": map[string]any{"apiGroup": "resourcemanager.miloapis.com", "kind": "Project", "name": "consumer-example"}, "adoption": map[string]any{"hardware": hardware()}}
+			test.mutate(spec)
+			object := map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineCapacity", "metadata": map[string]any{"name": "record", "namespace": "default"}, "spec": spec}
+			if errs := validateObject(t, crd, object, nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+}
