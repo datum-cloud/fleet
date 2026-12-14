@@ -26,6 +26,7 @@ type Reconciler struct {
 	Namespace string
 	Project   string
 	BMC       BMC
+	Requests  client.Reader
 	// Interval, RetryBase and MinContact are Config's durations.
 	Interval, RetryBase, MinContact time.Duration
 	Now                             func() time.Time
@@ -69,11 +70,11 @@ func (r *Reconciler) credentialsFor(ctx context.Context, key types.NamespacedNam
 
 // due reports whether the Device's BMC should be contacted now, or else how
 // long until it should be.
-func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, now time.Time) (bool, time.Duration) {
+func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, now time.Time, requested bool) (bool, time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t := r.targets[key]
-	if t != nil && t.version == version && t.endpoint == endpoint && now.Before(t.next) {
+	if !requested && t != nil && t.version == version && t.endpoint == endpoint && now.Before(t.next) {
 		return false, t.next.Sub(now)
 	}
 	if last, ok := r.contacts[endpoint]; ok && now.Before(last.Add(r.MinContact)) {
@@ -83,7 +84,7 @@ func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, now
 }
 
 // record schedules the next attempt after one finished.
-func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, uncertain bool, now time.Time) time.Duration {
+func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, uncertain, requested bool, now time.Time) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.targets == nil {
@@ -94,6 +95,9 @@ func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, 
 	if t == nil || t.version != version || t.endpoint != endpoint {
 		t = &target{version: version, endpoint: endpoint}
 		r.targets[key] = t
+	}
+	if requested {
+		t.failures = 0
 	}
 	wait := r.Interval
 	if uncertain {
@@ -140,10 +144,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	now := r.now()
 	endpoint := device.Spec.BMC.Endpoint
 	status := &device.DeepCopyObject().(*inventory.Device).Status
-	contactNow, wait := r.due(req.NamespacedName, endpoint, cred.Version, now)
+	requested, err := r.refreshRequested(ctx, &device)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	contactNow, wait := r.due(req.NamespacedName, endpoint, cred.Version, now, requested)
 	if contactNow {
 		a := contact(ctx, r.BMC, endpoint, cred, credErr, now)
-		wait = r.record(req.NamespacedName, endpoint, cred.Version, a.uncertain, now)
+		wait = r.record(req.NamespacedName, endpoint, cred.Version, a.uncertain, requested, now)
 		apply(status, a, device.Generation)
 	}
 	var all inventory.DeviceList

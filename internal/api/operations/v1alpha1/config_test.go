@@ -286,6 +286,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-wipe-requester":     slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 		"fleet.datumapis.com-device-disk-wipe-operator": p(group+"devicediskwipes", "create"),
 		"fleet.datumapis.com-device-session-requester":  slices.Concat(p(group+"devicemanagementsessions", "create", "get", "list", "watch", "update", "patch"), p(group+"devicecustodies", read...)),
+		"fleet.datumapis.com-discovery-refresh-reader":  p(group+"deviceinstallations", read...),
 	}
 	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{secretRead}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
 	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes", "devicemanagementsessions"} {
