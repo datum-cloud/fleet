@@ -348,6 +348,8 @@ status:
                  protocol: NVMe, mediaType: SSD, capacityBytes: 3840755982336, encryptionStatus: Unencrypted}
               - {id: Storage/1/Drives/1, serialNumber: EXAMPLE-SN-0002, protocol: SATA, mediaType: HDD,
                  capacityBytes: 8001563222016, inVolume: true}
+          processors: {model: Example CPU 32-Core, sockets: 1, cores: 32, threads: 64}
+          memoryMiB: 524288
   conditions: [...]
 ```
 
@@ -380,6 +382,14 @@ match, not proof, and `encryptionStatus` cannot tell always-on encryption from
 encryption a customer enabled. Nothing allocates on drives yet; the [cleaning
 proposal](https://github.com/datum-cloud/fleet/pull/183) uses them for the
 drive manifest.
+
+`processors` and `memoryMiB` come from the System document's
+`ProcessorSummary` and `MemorySummary`, so they cost no extra request.
+`processors` holds the CPU model and the socket, core and thread counts;
+`memoryMiB` is `TotalSystemMemoryGiB` in MiB. A summary the BMC omits, or
+reports off-schema, is left out, and so is a count or size outside its bound
+(64 sockets, 8192 cores, 16384 threads, 64 TiB). An absent field means
+unknown, not zero.
 
 ### Conditions
 

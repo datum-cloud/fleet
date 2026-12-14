@@ -352,6 +352,21 @@ type ObservedSystem struct {
 	// Storage is the System's drives. Nil means the BMC reported no Storage
 	// collection, which is unknown, not a verified empty list.
 	Storage *ObservedStorage `json:"storage,omitempty"`
+	// Processors is the System's processor summary. Nil means the BMC
+	// reported none, which is unknown.
+	Processors *ObservedProcessors `json:"processors,omitempty"`
+	// MemoryMiB is the System's total memory in MiB. Zero means the BMC
+	// reported none, which is unknown.
+	MemoryMiB int64 `json:"memoryMiB,omitempty"`
+}
+
+// ObservedProcessors is a System's Redfish ProcessorSummary. A count of zero
+// means the BMC did not report it.
+type ObservedProcessors struct {
+	Model   string `json:"model,omitempty"`
+	Sockets int32  `json:"sockets,omitempty"`
+	Cores   int32  `json:"cores,omitempty"`
+	Threads int32  `json:"threads,omitempty"`
 }
 
 // ObservedStorage is every drive a System's Storage collection reports.

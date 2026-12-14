@@ -66,6 +66,21 @@ type InventorySystem struct {
 	// and no Chassis lists a Drives collection.
 	Drives          []Drive
 	StorageReported bool
+	// Processors is the System's ProcessorSummary, nil when the BMC reports
+	// none or reports it off-schema.
+	Processors *ProcessorSummary
+	// MemoryGiB is the System's MemorySummary.TotalSystemMemoryGiB, nil when
+	// the BMC reports none or reports it off-schema.
+	MemoryGiB *float64
+}
+
+// ProcessorSummary is a System's Redfish ProcessorSummary. A count the BMC
+// omits is nil, so a reader can tell unknown from zero.
+type ProcessorSummary struct {
+	Model                 string
+	Count                 *int
+	CoreCount             *int
+	LogicalProcessorCount *int
 }
 
 // Drive is one Redfish Drive under a System's Storage or its Chassis.
@@ -178,6 +193,9 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 				// Decoded on its own below, so an off-schema action
 				// annotation cannot fail the rest of the System.
 				Actions json.RawMessage
+				// Decoded on their own for the same reason.
+				ProcessorSummary json.RawMessage
+				MemorySummary    json.RawMessage
 			}
 			if err := getJSON(api, p, &doc); err != nil {
 				return Inventory{}, err
@@ -197,7 +215,8 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 				}
 			}
 			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
-				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics, Drives: drives, StorageReported: reported}
+				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics, Drives: drives, StorageReported: reported,
+				Processors: processorSummary(doc.ProcessorSummary), MemoryGiB: memoryGiB(doc.MemorySummary)}
 			if system.ResetTypes, system.ResetTypesAdvertised, system.ResetTypesUnread, err = systemResetTypes(api, p, doc.Actions); err != nil {
 				return Inventory{}, err
 			}
@@ -585,4 +604,36 @@ func canonicalUUID(s string) string {
 		}
 	}
 	return s
+}
+
+// processorSummary decodes a ProcessorSummary, returning nil when it is
+// absent, off-schema, or carries nothing.
+func processorSummary(raw json.RawMessage) *ProcessorSummary {
+	var doc struct {
+		Model                 *string
+		Count                 *int
+		CoreCount             *int
+		LogicalProcessorCount *int
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	out := &ProcessorSummary{Count: doc.Count, CoreCount: doc.CoreCount, LogicalProcessorCount: doc.LogicalProcessorCount}
+	if doc.Model != nil {
+		out.Model = *doc.Model
+	}
+	if out.Model == "" && out.Count == nil && out.CoreCount == nil && out.LogicalProcessorCount == nil {
+		return nil
+	}
+	return out
+}
+
+// memoryGiB decodes MemorySummary.TotalSystemMemoryGiB, returning nil when it
+// is absent or off-schema.
+func memoryGiB(raw json.RawMessage) *float64 {
+	var doc struct{ TotalSystemMemoryGiB *float64 }
+	if len(raw) == 0 || json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	return doc.TotalSystemMemoryGiB
 }

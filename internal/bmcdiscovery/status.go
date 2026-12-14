@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -274,7 +275,7 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (
 			types, observed, reason, why := resetTypes(s.ResetTypes, s.ResetTypesAdvertised, s.ResetTypesUnread)
 			out.Systems = append(out.Systems, inventory.ObservedSystem{ID: clip(s.ID, 253), UUID: canonicalUUIDOrEmpty(s.UUID), Manufacturer: clip(s.Manufacturer, 253),
 				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), NetworkInterfaces: nics(s.NetworkInterfaces),
-				Storage: storage(s), ResetTypes: types, ResetTypesObserved: observed})
+				Storage: storage(s), ResetTypes: types, ResetTypesObserved: observed, Processors: processors(s.Processors), MemoryMiB: memoryMiB(s.MemoryGiB)})
 			if reason != "" {
 				if len(unread) == 0 {
 					read.Reason = reason
@@ -344,6 +345,43 @@ func storage(s redfish.InventorySystem) *inventory.ObservedStorage {
 			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume, Absent: d.Absent})
 	}
 	return out
+}
+
+// Bounds on a System's processor and memory summary. A value outside them is
+// dropped as unknown rather than recorded.
+const (
+	maxSockets   = 64
+	maxCores     = 8192
+	maxThreads   = 16384
+	maxMemoryMiB = 64 << 20
+)
+
+// processors keeps a System's processor summary. A count outside its bound,
+// or one the BMC omitted, is left zero; a summary with nothing left is nil.
+func processors(p *redfish.ProcessorSummary) *inventory.ObservedProcessors {
+	if p == nil {
+		return nil
+	}
+	count := func(v *int, limit int) int32 {
+		if v == nil || *v <= 0 || *v > limit {
+			return 0
+		}
+		return int32(*v)
+	}
+	out := &inventory.ObservedProcessors{Model: clip(p.Model, 253), Sockets: count(p.Count, maxSockets), Cores: count(p.CoreCount, maxCores), Threads: count(p.LogicalProcessorCount, maxThreads)}
+	if *out == (inventory.ObservedProcessors{}) {
+		return nil
+	}
+	return out
+}
+
+// memoryMiB converts a System's total memory to MiB, or zero when the BMC
+// omitted it or reported a value outside the bound.
+func memoryMiB(gib *float64) int64 {
+	if gib == nil || math.IsNaN(*gib) || *gib <= 0 || *gib*1024 > maxMemoryMiB {
+		return 0
+	}
+	return int64(math.Round(*gib * 1024))
 }
 
 func clip(s string, n int) string {
