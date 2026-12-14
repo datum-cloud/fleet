@@ -424,6 +424,9 @@ func ValidateBurnInStatus(s InstallerStatus) error {
 	if len(s.Wiped) > 0 {
 		return errors.New("httpsboot: a burn-in status lists no wiped disks")
 	}
+	if len(s.Overwritten) > 0 {
+		return errors.New("httpsboot: a burn-in status lists no overwritten members")
+	}
 	switch s.State {
 	case InstallerStarted, BurnInRunning:
 		if s.Code != "" {

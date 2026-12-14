@@ -441,7 +441,15 @@ type InstallationEvidence struct {
 	// FirstBoot is the report the installed OS posted from its first boot,
 	// as the boot endpoint received it and the worker checked it. A staff
 	// installation succeeds only with it.
-	FirstBoot *FirstBootEvidence `json:"firstBoot,omitempty"`
+	FirstBoot          *FirstBootEvidence          `json:"firstBoot,omitempty"`
+	OverwrittenMembers []OverwrittenMemberEvidence `json:"overwrittenMembers,omitempty"`
+}
+
+type OverwrittenMemberEvidence struct {
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	UUID   string `json:"uuid"`
+	Volume string `json:"volume,omitempty"`
 }
 
 // FirstBootEvidence is what the freshly installed OS measured about itself

@@ -858,6 +858,17 @@ console. An installer from before this change posts the code alone, and
 the [rollout order](../development/https-install-contract.md#rolling-out-refusal-detail)
 applies.
 
+A target that holds a stale LVM physical volume or md RAID member is
+installed over when every member of its volume group or array is on the
+target, and nothing has it active, mounted or open. The installer reads
+the LVM and md metadata itself and never activates anything. It refuses
+`target-disk-member` when a member is on another disk, naming that device,
+its NVMe serial and the volume group or array, and when a member is on no
+disk it can see. A `written` install lists the members it overwrote in the
+`BootWindow`'s `status.installer.overwritten` and in the installation's
+evidence as `overwrittenMembers`; see
+[installer step 7](../../hack/installer/README.md#what-the-installer-does).
+
 The codes for the image download:
 
 | Code | What failed | Where to look |

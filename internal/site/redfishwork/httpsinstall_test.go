@@ -970,6 +970,49 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallRecordsTheOverwrittenMembersOnlyWhenAccepted(t *testing.T) {
+	var members []httpsboot.OverwrittenMember
+	for i := range httpsboot.MaxOverwrittenMembers {
+		members = append(members, httpsboot.OverwrittenMember{Device: strings.Repeat(string(rune('a'+i)), 63), Type: strings.Repeat("T", 32), UUID: strings.Repeat("u", 64), Volume: strings.Repeat("v", 128)})
+	}
+	for _, accepted := range []bool{true, false} {
+		t.Run(fmt.Sprint("accepted ", accepted), func(t *testing.T) {
+			r := newInstallRun(t)
+			if accepted {
+				r.work.Snapshot.Extra[custody.SnapshotInstallOverwritten] = custody.InstallOverwrittenAccepted
+			}
+			r.bmc.installer = func(l *installLab) {
+				time.Sleep(10 * time.Millisecond)
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
+				})
+				time.Sleep(10 * time.Millisecond)
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Overwritten: members}
+				})
+				l.powerOff()
+			}
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded {
+				t.Fatalf("%+v", result)
+			}
+			want := []ops.OverwrittenMemberEvidence(nil)
+			if accepted {
+				for _, member := range members {
+					want = append(want, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+				}
+			}
+			if !slices.Equal(evidence.OverwrittenMembers, want) {
+				t.Fatalf("overwritten members %+v; want %+v", evidence.OverwrittenMembers, want)
+			}
+			if !accepted && strings.Contains(string(result.Evidence), "overwritten") {
+				t.Fatalf("evidence for a manager that does not accept it carries the field: %s", result.Evidence)
+			}
+		})
+	}
+}
+
 func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	r := newInstallRun(t)
 	result, evidence := r.run(t)

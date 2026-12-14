@@ -200,8 +200,24 @@ the operation's `status`, which a status writer could change. Evidence of
 every kind that records evidence.
 
 The evidence also keeps its existing bounds: at most 10 steps, no
-`installerVerifiedBootstrap`, 4 KiB in all, no unknown field. No CRD changes:
+`installerVerifiedBootstrap`, 8 KiB in all, no unknown field. No CRD changes:
 the status `evidence` field already preserves unknown fields.
+
+An install that overwrote stale LVM or md members also records them in the
+evidence as `overwrittenMembers`, each with `device`, `type`, `uuid` and an
+optional `volume`, under the installer status's `overwritten` bounds: at
+most 8, each device once. The evidence limit is 8 KiB because 8 of the
+widest members come to about 2.7 KiB on top of the rest. Rolling the coordinator back to an earlier
+build brings back its 4 KiB limit, which refuses up to 8 KiB of evidence
+from an installation this build admitted and that is still in flight, so
+let in-flight installations finish before rolling the coordinator back. The site copies them from the installer's written
+status when it intends the disk boot, keeps them in a site record rather
+than the journal's 1 KiB step payload, and sends the field only when the
+admitted snapshot sets `installEvidenceOverwritten` to `accepted`. This
+build's coordinator always sets it, because an earlier coordinator refuses
+evidence with a field it does not know. If the endpoint cannot be read at
+that moment and the installation names no bootstrap data, the disk boot goes
+ahead without the list; the window still holds it until it is evicted.
 
 ## No source address lists
 
@@ -578,6 +594,32 @@ a member conflict with no UUID: an earlier endpoint writes the stored
 conflict back with an empty `uuid`, which the CRD refuses, so that window
 can no longer be updated. Let such windows close before rolling back.
 
+A `written` status lists the stale LVM physical volumes and md RAID members
+the installer erased on the target, each from a volume group or array with
+every member on the target
+([installer step 7](../../hack/installer/README.md#what-the-installer-does)):
+
+```json
+{
+  "state": "written",
+  "overwritten": [
+    {"device": "nvme0n1p3", "type": "LVM2_member", "uuid": "<PV UUID>", "volume": "<VG name>"},
+    {"device": "nvme0n1p4", "type": "linux_raid_member", "uuid": "<array UUID>"}
+  ]
+}
+```
+
+It is new in the request body under the same rule. The `BootWindow` keeps
+it in `status.installer.overwritten`, and the installation's evidence keeps
+it as `overwrittenMembers` (see the evidence bounds above). Only this
+build's installer posts it, and a published site names its own build's
+installer digest, which the endpoint serves alone. So an endpoint that
+moves before a site serves that site's windows the earlier installer, which
+refuses the stale member as before, and an earlier site never reads a
+window that carries `overwritten`. The `BootWindow` CRD ships with the
+endpoint; the coordinator must accept `overwrittenMembers` before a site
+of this build sends it, which the snapshot gate below ensures.
+
 ### Wipe windows
 
 A [disk wipe](device-custody.md#device-disk-wipes) boots the same installer
@@ -634,6 +676,7 @@ The installer's `written` status may carry the digest it verified on disk:
 | `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
 | `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |
 | Installer status `bootstrap` | `sha256:<64 lowercase hex>`, on `written` only. A burn-in status carries none | `only a written installer status names a bootstrap digest`; `an installer status bootstrap digest is sha256:<hex>`; `a burn-in status names no bootstrap digest` |
+| Installer status `overwritten` | Optional, on `written` only, in an install window. 1 to 8 entries, each device once. `device` is a kernel name as in `conflict`, `type` is `[A-Za-z0-9_]{1,32}`, `uuid` is `[0-9A-Za-z:-]{1,64}`, and `volume` is optional, `[A-Za-z0-9+_.:-]{1,128}`. A wipe or burn-in status carries none | `only a written installer status lists overwritten members`; `a status lists at most 8 overwritten members`; `a status lists each overwritten device once`; `an overwritten member names its device by kernel name`; `a wipe window's status lists no overwritten members`; `a burn-in status lists no overwritten members` |
 | Installer status `conflict` | Optional, on `failed` with code `target-disk-member`, `fs-uuid-collision` or `part-uuid-collision` only, the device behind it. `target` and `device` are kernel names of 1 to 63 characters, `A-Z`, `a-z`, `0-9` and `/_.:-`, starting with a letter or digit. `serial` is optional, 1 to 64 of `A-Z`, `a-z`, `0-9`, space and `._:+/-`. `uuid` is `[0-9A-Za-z:-]{1,64}`, required when `device` is not `target`; `device` equals `target` only on `target-disk-member`. `type` is optional, `[A-Za-z0-9_]{1,32}`. A burn-in status carries none | `only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict`; `a disk conflict names its devices by kernel name`; `a disk conflict's serial is 1 to 64 plain characters`; `a disk conflict with another device names the identifier they share`; `only target-disk-member names a conflict on the target itself`; `a disk conflict's UUID is [0-9A-Za-z:-]{1,64}`; `a disk conflict's type is [A-Za-z0-9_]{1,32}`; `a burn-in status names no disk conflict` |
 
 Limits. A body is refused over its limit, never truncated, with `the body is
@@ -643,7 +686,7 @@ over <limit> bytes`:
 |---|---|---|
 | `config.json`, as the installer decodes it and as the contract validates it | 8 KiB (8192) | 192 KiB (196608) |
 | Window open request, as the endpoint reads and decodes it | 16 KiB (16384) | 208 KiB (212992) |
-| Installer status | 512 bytes | 512 bytes |
+| Installer status | 4 KiB (4096); a burn-in status 512 bytes | 4 KiB (4096) |
 
 The endpoint reads an open request up to 208 KiB, then refuses one with no
 `bootstrap` that is over 16 KiB, so a request without bootstrap data keeps

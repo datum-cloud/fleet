@@ -657,7 +657,7 @@ func TestAnInstallationThatNamesNoSecretIsUnchanged(t *testing.T) {
 			t.Fatalf("resolvedBootstrap = %+v", status.ResolvedBootstrap)
 		}
 		keys := slices.Sorted(maps.Keys(status.Snapshot.Extra))
-		if !slices.Equal(keys, []string{ExtraDeliveryMethod, SnapshotSystemID}) {
+		if !slices.Equal(keys, []string{ExtraDeliveryMethod, SnapshotInstallOverwritten, SnapshotSystemID}) {
 			t.Fatalf("snapshot fields = %v", keys)
 		}
 	}

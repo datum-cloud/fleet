@@ -197,9 +197,17 @@ type InstallerStatus struct {
 	Code  string         `json:"code,omitempty"`
 	// Bootstrap is the digest of the bootstrap data a written installer
 	// says it wrote.
-	Bootstrap string        `json:"bootstrap,omitempty"`
-	Conflict  *DiskConflict `json:"conflict,omitempty"`
-	Wiped     []WipedDisk   `json:"wiped,omitempty"`
+	Bootstrap   string              `json:"bootstrap,omitempty"`
+	Conflict    *DiskConflict       `json:"conflict,omitempty"`
+	Wiped       []WipedDisk         `json:"wiped,omitempty"`
+	Overwritten []OverwrittenMember `json:"overwritten,omitempty"`
+}
+
+type OverwrittenMember struct {
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	UUID   string `json:"uuid"`
+	Volume string `json:"volume,omitempty"`
 }
 
 type WipedDisk struct {

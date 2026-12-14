@@ -381,6 +381,17 @@ POST /boot/v1/w/{capability}/status application/json {"code":"string","conflict"
   -> 204
   sent again -> 204
 
+# an install that overwrites stale members on the target
+GET /boot/v1/w/{capability}/config.json
+  -> 200 application/json {"image":{"digest":"string","url":"string"},"operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","targetDisk":{"minBytes":"number","serial":"string"},"trustPEM":"string","version":"string"}
+  sent again -> 200 application/json {"image":{"digest":"string","url":"string"},"operation":"string","report":{"token":"string","url":"string"},"status":{"url":"string"},"systemUUID":"string","targetDisk":{"minBytes":"number","serial":"string"},"trustPEM":"string","version":"string"}
+POST /boot/v1/w/{capability}/status application/json {"state":"started"}
+  -> 204
+  sent again -> 204
+POST /boot/v1/w/{capability}/status application/json {"overwritten":[{"device":"string","type":"string","uuid":"string","volume":"string"}],"state":"written"}
+  -> 204
+  sent again -> 204
+
 # the installed OS reports its first boot
 POST /boot/v1/report/{key} application/json {"bootID":"string","bootMode":"string","imageDigest":"string","rootDiskSerial":"string","systemUUID":"string","token":"string"}
   -> 200 application/json {"report":"string"}

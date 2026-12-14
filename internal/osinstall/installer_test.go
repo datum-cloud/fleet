@@ -581,6 +581,11 @@ func TestTheInstallerSendsWhatEarlierGenerationsSend(t *testing.T) {
 	if err := conflicting.run(); RefusalCode(err) != CodeFSUUIDCollision {
 		t.Fatalf("the install that was to collide: %v", err)
 	}
+	stale := newFixture(t)
+	stale.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA)))
+	if err := stale.run(); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := runReportScript(t, []int{http.StatusOK}); err != nil {
 		t.Fatal(err)
 	}
@@ -588,6 +593,7 @@ func TestTheInstallerSendsWhatEarlierGenerationsSend(t *testing.T) {
 		{Name: "an install that succeeds", Lines: passing.requests},
 		{Name: "an install that fails before it writes", Lines: failing.requests},
 		{Name: "an install refused for a disk that conflicts with the target", Lines: conflicting.requests},
+		{Name: "an install that overwrites stale members on the target", Lines: stale.requests},
 		{Name: "the installed OS reports its first boot", Lines: []string{reportRequest}},
 	}))
 }

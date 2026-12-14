@@ -90,7 +90,8 @@ func TestTheEndpointAnswersEarlierGenerationsAsBefore(t *testing.T) {
 			return []string{`{"state":"started"}`, `{"state":"running"}`, `{"state":"failed","code":"cpu-affinity"}`, encoded(t, passed(operation)), encoded(t, fault)}
 		}
 		return []string{`{"state":"started"}`, `{"state":"written"}`, `{"state":"failed","code":"uuid-mismatch"}`,
-			`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"9FD7-B211","type":"vfat"}}`, encoded(t, installReport(operation))}
+			`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","uuid":"9FD7-B211","type":"vfat"}}`, encoded(t, installReport(operation)),
+			`{"state":"written","overwritten":[{"device":"nvme0n1p3","type":"LVM2_member","uuid":"Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk","volume":"vg0"}]}`}
 	}
 	for _, image := range []struct {
 		file   string

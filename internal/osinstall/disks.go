@@ -176,33 +176,37 @@ func validateInactiveDisk(ctx context.Context, run Runner, target disk) error {
 // checkTarget selects the target and refuses one that is in use, carries a
 // member signature, shares a filesystem with another device, or is smaller
 // than minBytes.
-func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minBytes int64) (disk, error) {
+func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minBytes int64) (disk, []staleMember, error) {
 	target, err := selectTarget(sys, serial)
 	if err != nil {
-		return disk{}, err
+		return disk{}, nil, err
 	}
 	if err := validateInactiveDisk(ctx, run, target); err != nil {
-		return disk{}, err
+		return disk{}, nil, err
 	}
 	own, err := probeSignatures(ctx, sys, run, target)
 	if err != nil {
-		return disk{}, err
+		return disk{}, nil, err
+	}
+	stale, err := traceStaleMembers(sys, target, own)
+	if err != nil {
+		return disk{}, nil, err
 	}
 	others, err := probeOthers(ctx, run)
 	if err != nil {
-		return disk{}, refuse(CodeDiskProbe, err)
+		return disk{}, nil, refuse(CodeDiskProbe, err)
 	}
 	disks, err := nvmeDisks(sys)
 	if err != nil {
-		return disk{}, refuse(CodeDiskProbe, err)
+		return disk{}, nil, refuse(CodeDiskProbe, err)
 	}
 	if err := checkSharedFilesystems(target, disks, own, others); err != nil {
-		return disk{}, err
+		return disk{}, nil, err
 	}
 	if target.SizeBytes < minBytes {
-		return disk{}, refuse(CodeDiskTooSmall, fmt.Errorf("%s holds %d bytes, fewer than the %d required", target.Name, target.SizeBytes, minBytes))
+		return disk{}, nil, refuse(CodeDiskTooSmall, fmt.Errorf("%s holds %d bytes, fewer than the %d required", target.Name, target.SizeBytes, minBytes))
 	}
-	return target, nil
+	return target, stale, nil
 }
 
 // systemUUID reads DMI's product UUID in lowercase.

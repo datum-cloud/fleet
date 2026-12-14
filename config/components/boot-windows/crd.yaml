@@ -182,6 +182,17 @@ spec:
                           maxItems: 32
                           items: {type: string, pattern: '^[A-Za-z0-9_.-]{1,32}$'}
                         bootEntry: {type: string, pattern: '^[0-9A-F]{4}$'}
+                  overwritten:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      required: [device, type, uuid]
+                      properties:
+                        device: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$'}
+                        type: {type: string, pattern: '^[A-Za-z0-9_]{1,32}$'}
+                        uuid: {type: string, pattern: '^[0-9A-Za-z:-]{1,64}$'}
+                        volume: {type: string, pattern: '^[A-Za-z0-9+_.:-]{1,128}$'}
               burnIn:
                 type: object
                 properties:
