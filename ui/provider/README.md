@@ -357,9 +357,11 @@ Machine reads **In use**; API phase names stay in popovers.
   column (datum-ui's selection column), a selection that survives filters
   and grouping, **Select group** in the bar when grouped, and the rack page's
   **Select rack servers**, which opens the list with the rack's servers
-  selected (`select=shown`). The bar offers Put up for sale, Take off sale
-  and Power (on, force off, force restart, cycle); Qualify, Retry discovery
-  and Retire are shown disabled until slices 13 to 15. The dialog runs
+  selected (`select=shown`). The bar holds the count, Clear and one
+  **Actions (N)** menu grouped Sale (Put up for sale, Take off sale), Power
+  (On, Force off, Force restart, Cycle) and Lifecycle (Qualify, Retry
+  discovery and Retire, disabled until slices 13 to 15); an action the staff
+  member cannot run is disabled with its reason under it. The dialog runs
   preflight before any write: each server is Will change, Already done or
   Skipped with its reason, then **Check with the API** sends every change as
   a server-side dry run (`dryRun=All`), moves refusals to Skipped and shows

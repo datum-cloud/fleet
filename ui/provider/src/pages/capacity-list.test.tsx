@@ -2584,18 +2584,26 @@ describe('CapacityList names', () => {
 
 describe('bulk actions (slice P3)', () => {
   const bar = () => screen.getByTestId('fleet-plugin-bulk-bar');
+  const actionsButton = () => within(bar()).getByTestId('fleet-plugin-bulk-actions');
+  /** Opens the bar's Actions menu from the keyboard, as Enter on its trigger does. */
+  const openActions = async () => {
+    fireEvent.keyDown(actionsButton(), { key: 'Enter' });
+    return screen.findByRole('menu', { name: /^Actions \(/ });
+  };
 
   it('selects rows into one selection that the bar counts, keeps it across filters, and clears it', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
     expect(bar()).toHaveAttribute('data-count', '0');
     // With nothing selected, no action can start.
-    expect(within(bar()).getByTestId('fleet-plugin-bulk-takeOff')).toBeDisabled();
+    expect(actionsButton()).toBeDisabled();
+    expect(actionsButton()).toHaveTextContent('Actions (0)');
     const boxes = screen.getAllByTestId('fleet-plugin-select-row');
     fireEvent.click(boxes[0]);
     fireEvent.click(boxes[1]);
     expect(bar()).toHaveAttribute('data-count', '2');
-    expect(within(bar()).getByTestId('fleet-plugin-bulk-takeOff')).toBeEnabled();
+    expect(actionsButton()).toBeEnabled();
+    expect(actionsButton()).toHaveTextContent('Actions (2)');
     // A filter that hides a selected row keeps it selected.
     fireEvent.click(within(facet('health')).getByRole('checkbox', { name: 'Needs action' }));
     expect(bar()).toHaveAttribute('data-count', '2');
@@ -2609,9 +2617,39 @@ describe('bulk actions (slice P3)', () => {
     const listed = within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('row').length - 1;
     await waitFor(() => expect(bar()).toHaveAttribute('data-count', String(listed)));
     expect(listed).toBeGreaterThan(0);
-    const qualify = within(bar()).getByRole('button', { name: 'Qualify' });
-    expect(qualify).toBeDisabled();
+    const menu = await openActions();
+    const qualify = within(menu).getByTestId('fleet-plugin-bulk-qualify');
+    expect(qualify).toHaveAttribute('aria-disabled', 'true');
     expect(qualify).toHaveAccessibleDescription('Bulk qualification comes with slice 13.');
+    expect(qualify).toHaveTextContent('Bulk qualification comes with slice 13.');
+  });
+
+  it('holds only the count, Clear and one Actions menu grouped Sale, Power and Lifecycle', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    const boxes = screen.getAllByTestId('fleet-plugin-select-row');
+    [0, 1, 2].forEach((index) => fireEvent.click(boxes[index]));
+    expect(within(bar()).getAllByRole('button').map((button) => button.textContent)).toEqual(['Clear', 'Actions (3)']);
+    const menu = await openActions();
+    const groups = within(menu).getAllByRole('group').map((group) => ({
+      name: group.getAttribute('aria-labelledby') && document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent,
+      items: within(group).getAllByRole('menuitem').map((item) => `${item.firstElementChild?.textContent ?? ''}${item.getAttribute('aria-disabled') === 'true' ? ' (disabled)' : ''}`),
+    }));
+    expect(groups).toEqual([
+      { name: 'Sale', items: ['Put up for sale', 'Take off sale'] },
+      { name: 'Power', items: ['On (disabled)', 'Force off (disabled)', 'Force restart (disabled)', 'Cycle (disabled)'] },
+      { name: 'Lifecycle', items: ['Qualify (disabled)', 'Retry discovery (disabled)', 'Retire (disabled)'] },
+    ]);
+    // This role has no power operator permission: each power item is disabled with that reason, readable under it.
+    const cycle = within(menu).getByTestId('fleet-plugin-bulk-power-PowerCycle');
+    expect(cycle).toHaveAccessibleDescription(/^(Power operator permission is not available\.|Checking permission…)$/);
+    expect(cycle.querySelector('.fleet-row-menu-reason')).toHaveTextContent(/permission/);
+    // A sale item opens the bulk dialog for the selection.
+    fireEvent.click(within(menu).getByTestId('fleet-plugin-bulk-takeOff'));
+    expect(await screen.findByTestId('fleet-plugin-bulk-dialog')).toHaveAttribute('data-action', 'takeOff');
+    expect(screen.getByRole('dialog', { name: 'Take off sale · 3 servers' })).toBeInTheDocument();
+    const preflight = ['change', 'done', 'skip'].map((state) => Number(screen.getByTestId(`fleet-plugin-bulk-preflight-${state}`).dataset.count));
+    expect(preflight.reduce((a, b) => a + b, 0)).toBe(3);
   });
 
   it('sorts the selection into will change, already done and skipped before any write', async () => {
@@ -2620,7 +2658,7 @@ describe('bulk actions (slice P3)', () => {
     fireEvent.click(screen.getByTestId('fleet-plugin-select-all'));
     const count = Number(bar().dataset.count);
     expect(count).toBeGreaterThan(2);
-    fireEvent.click(within(bar()).getByTestId('fleet-plugin-bulk-takeOff'));
+    fireEvent.click(within(await openActions()).getByTestId('fleet-plugin-bulk-takeOff'));
     const dialog = await screen.findByTestId('fleet-plugin-bulk-dialog');
     const counts = ['change', 'done', 'skip'].map((state) => Number(within(dialog).getByTestId(`fleet-plugin-bulk-preflight-${state}`).dataset.count));
     expect(counts.reduce((a, b) => a + b, 0)).toBe(count);

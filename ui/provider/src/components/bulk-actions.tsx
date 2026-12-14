@@ -9,7 +9,7 @@
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@datum-cloud/datum-ui/dropdown';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@datum-cloud/datum-ui/dropdown';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { Textarea } from '@datum-cloud/datum-ui/textarea';
@@ -27,7 +27,7 @@ import {
 } from '../lib/bulk';
 import { powerWriter, saleImpact, saleWriter, type BulkWriter } from '../lib/bulk-writers';
 import { POOL_PATTERN, registrationLocations } from '../lib/capacity-registration';
-import { ACTION_WORDS, POWER_ACTIONS, fetchCaller, fetchCustody, fetchPowerOperations } from '../lib/device-power';
+import { POWER_ACTIONS, fetchCaller, fetchCustody, fetchPowerOperations } from '../lib/device-power';
 import { displayLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { choiceProblem, fetchCleaningPolicies, newRequestId, refusalOf, type SaleChoice } from '../lib/sale-settings';
@@ -44,9 +44,17 @@ export type BulkBlocks = Partial<Record<'all' | 'sale' | 'power', string>>;
 
 const LATER = ['qualify', 'retryDiscovery', 'retire'] as const;
 
+/** One Actions menu item; `action` is absent for an action whose slice is not built yet. */
+interface BulkMenuItem { key: string; action?: BulkAction; label: string; reason?: string; testId: string }
+
+/** The staff menu's power actions; GracefulRestart is a customer restart's, so the menu has no word for it. */
+const STAFF_POWER = POWER_ACTIONS.filter((action): action is keyof typeof B.menu.power => action in B.menu.power);
+
 /**
- * "20 selected · YUL3 › A01", Clear, and the actions. Qualify, Retry
- * discovery and Retire are shown disabled with the slice that brings them.
+ * "20 selected · YUL3 › A01", Clear, and one Actions menu grouped Sale,
+ * Power and Lifecycle. An action this staff member cannot run is listed
+ * disabled with its reason under it, as in a row's menu; Qualify, Retry
+ * discovery and Retire are disabled with the slice that brings them.
  * Grouped, "Select group" lists the groups: a group header is the group's
  * open-and-close button, so it cannot hold a second control.
  */
@@ -60,6 +68,11 @@ export function BulkBar({ count, scope, onClear, onAction, blocks, groups, onSel
   onSelectGroup: (group: BulkGroup) => void;
 }) {
   const none = count === 0;
+  const menu: { id: keyof typeof B.menu.groups; items: BulkMenuItem[] }[] = [
+    { id: 'sale', items: (['putUp', 'takeOff'] as const).map((action) => ({ key: action, action, label: B.actions[action], reason: blocks.all ?? blocks.sale, testId: `fleet-plugin-bulk-${action}` })) },
+    { id: 'power', items: STAFF_POWER.map((action) => ({ key: action, action, label: B.menu.power[action], reason: blocks.all ?? blocks.power, testId: `fleet-plugin-bulk-power-${action}` })) },
+    { id: 'lifecycle', items: LATER.map((later) => ({ key: later, label: B.actions[later], reason: B.later[later], testId: `fleet-plugin-bulk-${later}` })) },
+  ];
   return (
     <div role="toolbar" aria-label={B.selected(count)} className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5" data-testid="fleet-plugin-bulk-bar" data-count={count}>
       <Text size="sm" weight="semibold" data-testid="fleet-plugin-bulk-count">{B.selected(count)}{scope && <Text as="span" size="sm" textColor="muted" weight="normal"> · {scope}</Text>}</Text>
@@ -74,20 +87,25 @@ export function BulkBar({ count, scope, onClear, onAction, blocks, groups, onSel
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      <span className="ml-auto flex flex-wrap items-center gap-2">
-        {(['putUp', 'takeOff'] as const).map((action) => (
-          <Button key={action} type="secondary" theme="outline" size="small" htmlType="button" disabled={none || !!(blocks.all ?? blocks.sale)} title={blocks.all ?? blocks.sale} onClick={() => onAction(action)} data-testid={`fleet-plugin-bulk-${action}`}>{B.actions[action]}</Button>
-        ))}
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={none || !!(blocks.all ?? blocks.power)} title={blocks.all ?? blocks.power} icon={<ChevronDown size={14} aria-hidden="true" />} iconPosition="right" data-testid="fleet-plugin-bulk-power">{B.actions.power}</Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="fleet-row-menu">
-            {POWER_ACTIONS.map((action) => <DropdownMenuItem key={action} className="fleet-row-menu-item" onSelect={() => onAction(action)} data-testid={`fleet-plugin-bulk-power-${action}`}>{ACTION_WORDS[action]}</DropdownMenuItem>)}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {LATER.map((action) => <span key={action} title={B.later[action]}><Button type="secondary" theme="outline" size="small" htmlType="button" disabled aria-description={B.later[action]}>{B.actions[action]}</Button></span>)}
-      </span>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button type="secondary" theme="outline" size="small" htmlType="button" className="ml-auto" disabled={none} title={blocks.all} icon={<ChevronDown size={14} aria-hidden="true" />} iconPosition="right" data-testid="fleet-plugin-bulk-actions">{B.menu.trigger(count)}</Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="fleet-row-menu">
+          {menu.map((group, index) => (
+            <DropdownMenuGroup key={group.id} aria-labelledby={`fleet-plugin-bulk-menu-${group.id}`}>
+              {index > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuLabel id={`fleet-plugin-bulk-menu-${group.id}`} className="text-xs text-muted-foreground">{B.menu.groups[group.id]}</DropdownMenuLabel>
+              {group.items.map((item) => (
+                <DropdownMenuItem key={item.key} disabled={!!item.reason || !item.action} onSelect={() => item.action && onAction(item.action)} className="fleet-row-menu-item" aria-description={item.reason} data-testid={item.testId}>
+                  <span>{item.label}</span>
+                  {item.reason && <span className="fleet-row-menu-reason">{item.reason}</span>}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

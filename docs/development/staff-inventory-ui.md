@@ -1481,8 +1481,9 @@ it.
   the height). **Servers in this rack** counts them by stage, each chip
   opening All servers at this rack and stage, and **Select rack servers**
   opens All servers filtered to the rack (the Servers list's Rack facet) with
-  the rack's servers selected (`select=shown`), ready for a bulk action: Put
-  up for sale, Take off sale or Power, each with a preflight, a server-side
+  the rack's servers selected (`select=shown`), ready for a bulk action from
+  the bar's one Actions menu: Put up for sale, Take off sale or a power
+  action, each with a preflight, a server-side
   dry run and results failed first (slice P3; the Servers list and its bulk
   actions are described in `ui/provider/README.md`). A Facility's Racks tab
   and the Racks list show Used, Planned and Not recorded per rack, and the

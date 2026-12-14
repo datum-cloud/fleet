@@ -850,14 +850,15 @@ export const BULK_WORDS = {
   actions: {
     putUp: 'Put up for sale',
     takeOff: 'Take off sale',
-    power: 'Power',
-    On: 'Power on',
-    ForceOff: 'Force off',
-    ForceRestart: 'Force restart',
-    PowerCycle: 'Power cycle',
     qualify: 'Qualify',
     retryDiscovery: 'Retry discovery',
     retire: 'Retire',
+  },
+  /** The bar's one Actions menu: its trigger, and its groups. */
+  menu: {
+    trigger: (count: number) => `Actions (${count.toLocaleString('en-US')})`,
+    groups: { sale: 'Sale', power: 'Power', lifecycle: 'Lifecycle' },
+    power: { On: 'On', ForceOff: 'Force off', ForceRestart: 'Force restart', PowerCycle: 'Cycle' },
   },
   /** Actions whose slices are not built yet: shown disabled with the reason. */
   later: {

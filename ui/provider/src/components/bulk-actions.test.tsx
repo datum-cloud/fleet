@@ -1,4 +1,4 @@
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +6,7 @@ import { FIXTURE_CAPACITIES } from '../lib/fixtures';
 import { toMachineCapacity } from '../types';
 import { startBatch, type Batch, type BulkTarget } from '../lib/bulk';
 import { ApiError } from '../lib/api';
-import { BulkDialog, BulkResults, resetBulkRun, useBulkRun, type BulkStart } from './bulk-actions';
+import { BulkBar, BulkDialog, BulkResults, resetBulkRun, useBulkRun, type BulkStart } from './bulk-actions';
 
 // Synthetic fixture records only. The API is a stub: no request leaves the test.
 const raw = (name: string) => FIXTURE_CAPACITIES.find((item) => item.metadata.name === name)!;
@@ -173,5 +173,33 @@ describe('a different action on the failed servers', () => {
     await waitFor(() => expect(result.current.batch?.requestId).toBe('r-00000011'));
     expect(result.current.batch!.action).toBe('On');
     resetBulkRun();
+  });
+});
+
+describe('the bulk bar', () => {
+  const renderBar = (blocks: Parameters<typeof BulkBar>[0]['blocks'], onAction = vi.fn()) => {
+    render(<BulkBar count={3} onClear={() => {}} onAction={onAction} blocks={blocks} onSelectGroup={() => {}} />);
+    fireEvent.keyDown(screen.getByTestId('fleet-plugin-bulk-actions'), { key: 'Enter' });
+    return { onAction, menu: screen.getByRole('menu', { name: 'Actions (3)' }) };
+  };
+
+  it('starts each power action from its item when the staff member may run it', () => {
+    const { onAction, menu } = renderBar({});
+    const items = ['On', 'ForceOff', 'ForceRestart', 'PowerCycle'].map((action) => within(menu).getByTestId(`fleet-plugin-bulk-power-${action}`));
+    items.forEach((item) => expect(item).not.toHaveAttribute('aria-disabled'));
+    fireEvent.click(within(menu).getByTestId('fleet-plugin-bulk-power-ForceOff'));
+    expect(onAction).toHaveBeenCalledWith('ForceOff');
+  });
+
+  it('disables only the blocked group, with its reason, and names a block on every action on the trigger', () => {
+    const { onAction, menu } = renderBar({ power: 'Power operator permission is not available.' });
+    expect(within(menu).getByTestId('fleet-plugin-bulk-power-On')).toHaveAccessibleDescription('Power operator permission is not available.');
+    expect(within(menu).getByTestId('fleet-plugin-bulk-power-On')).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(within(menu).getByTestId('fleet-plugin-bulk-putUp'));
+    expect(onAction).toHaveBeenCalledWith('putUp');
+    cleanup();
+    renderBar({ all: 'A bulk batch is already running.' });
+    expect(screen.getByTestId('fleet-plugin-bulk-actions')).toHaveAttribute('title', 'A bulk batch is already running.');
+    expect(screen.getByTestId('fleet-plugin-bulk-takeOff')).toHaveAttribute('aria-disabled', 'true');
   });
 });
