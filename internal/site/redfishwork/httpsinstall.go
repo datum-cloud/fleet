@@ -2148,6 +2148,8 @@ func (k HTTPSInstall) readWindow(ctx context.Context, work *site.Work, plan inst
 func (k HTTPSInstall) readWindowFrom(ctx context.Context, endpoint InstallEndpoint, work *site.Work, plan installPlan, window installWindow) (httpsboot.WindowStatus, bool, error) {
 	status, found, err := endpoint.Window(ctx, plan.key)
 	switch {
+	case errors.Is(err, httpsboot.ErrWindowUnreadable):
+		return status, false, &site.Cause{Message: "the boot endpoint serves a window status this site's build cannot read, so the endpoint runs a newer build: roll the sites before or with the endpoint", Err: err}
 	case err != nil:
 		return status, false, nil
 	case !found || !window.holds(status):
@@ -2188,7 +2190,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			case status.Report != nil:
 				return &site.Cause{Message: "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install"}
 			case status.Installer.State == httpsboot.InstallerFailed:
-				return &site.Cause{Message: custody.InstallerFailedPrefix + installerCode(status.Installer.Code) + diskConflict(status.Installer.Conflict)}
+				return &site.Cause{Message: custody.InstallerFailedPrefix + installerCode(status.Installer.Code) + diskConflict(status.Installer.Code, status.Installer.Conflict)}
 			case status.Installer.State == "" && !k.now().Before(window.Request.FetchExpires):
 				if status.Served.Config {
 					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
@@ -2390,17 +2392,39 @@ func superseded(work *site.Work) bool {
 	return err != nil || current > work.Fence
 }
 
-func diskConflict(conflict httpsboot.DiskConflict) string {
-	if conflict == (httpsboot.DiskConflict{}) || conflict.Validate() != nil {
+func diskConflict(code string, conflict httpsboot.DiskConflict) string {
+	if conflict == (httpsboot.DiskConflict{}) || conflict.ValidateFor(code) != nil {
 		return ""
-	}
-	other := "another device, " + conflict.Device + ","
-	if conflict.Serial != "" {
-		other = "the disk with serial " + conflict.Serial + ", as " + conflict.Device + ","
 	}
 	kind := "filesystem"
 	if conflict.Type != "" {
 		kind = conflict.Type + " filesystem"
+	}
+	if code == "target-disk-member" && conflict.Device == conflict.Target {
+		disk, member := "", "a member"
+		if conflict.Serial != "" {
+			disk = `, on the disk with serial "` + conflict.Serial + `",`
+		}
+		if conflict.Type != "" {
+			member = "a " + conflict.Type
+		}
+		if conflict.UUID != "" {
+			member += " with UUID " + conflict.UUID
+		}
+		return "; the target's " + conflict.Device + disk + " is " + member + ", so erasing the target would damage the volume, array or pool it belongs to, " +
+			"such as an old OS mirrored across disks. Fleet erases no disk but the target"
+	}
+	other := "another device, " + conflict.Device + ","
+	if conflict.Serial != "" {
+		other = `the disk with serial "` + conflict.Serial + `", as ` + conflict.Device + ","
+	}
+	switch code {
+	case "fs-uuid-collision":
+		return "; " + other + " already carries " + kind + " UUID " + conflict.UUID + ", which the image gives a filesystem on the target " + conflict.Target +
+			", so the installed OS could mount the other disk"
+	case "part-uuid-collision":
+		return "; " + other + " already carries GUID " + conflict.UUID + ", which the image gives a partition or the partition table on the target " + conflict.Target +
+			", so the installed OS could boot or mount the other disk"
 	}
 	return "; " + other + " carries " + kind + " UUID " + conflict.UUID + ", as the target's " + conflict.Target + " does, " +
 		"so erasing the target would break a filesystem that spans both disks, such as an old OS mirrored across them. Fleet erases no disk but the target"

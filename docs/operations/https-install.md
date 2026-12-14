@@ -847,6 +847,17 @@ report the server's drives, which an install does not. A field that does
 not fit its form is left out, and an installer from before this change posts
 the code alone.
 
+`target-disk-member` for a member signature on the target itself, such as
+one half of an old OS's md mirror or an LVM physical volume, names the
+target's device, its disk serial, the member type and its UUID, for example
+`the target's nvme0n1p1, on the disk with serial "<serial>", is a
+linux_raid_member with UUID <uuid>`. `fs-uuid-collision` and
+`part-uuid-collision` name the other device and the identifier it already
+carries. No other code carries detail; the full error is on the server's
+console. An installer from before this change posts the code alone, and
+the [rollout order](../development/https-install-contract.md#rolling-out-refusal-detail)
+applies.
+
 The codes for the image download:
 
 | Code | What failed | Where to look |

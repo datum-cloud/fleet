@@ -1156,6 +1156,9 @@ func TestEvidenceClientMapsStatusCodes(t *testing.T) {
 		t.Fatalf("read a window from an endpoint without boot secrets: %v", err)
 	}
 	set(200, `{"operation":"x","secret":"y"}`)
+	if _, _, err := client.Window(context.Background(), key); !errors.Is(err, ErrWindowUnreadable) || errors.Is(err, ErrEndpointUnavailable) {
+		t.Fatalf("a status this build cannot read is not ErrWindowUnreadable: %v", err)
+	}
 	if _, _, err := client.Window(context.Background(), key); err == nil {
 		t.Fatal("accepted a status with an unknown field")
 	}
