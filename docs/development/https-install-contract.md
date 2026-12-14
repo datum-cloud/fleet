@@ -551,11 +551,14 @@ every member on the target
 
 It is new in the request body under the same rule. The `BootWindow` keeps
 it in `status.installer.overwritten`, and the installation's evidence keeps
-it as `overwrittenMembers` (see the evidence bounds above). Roll out the
-`BootWindow` CRD and the coordinator, then the sites, then the boot endpoint
-with the installer it carries: an earlier CRD prunes the field, and an
-earlier site's strict window status decoder refuses a window that carries
-it.
+it as `overwrittenMembers` (see the evidence bounds above). Only this
+build's installer posts it, and a published site names its own build's
+installer digest, which the endpoint serves alone. So an endpoint that
+moves before a site serves that site's windows the earlier installer, which
+refuses the stale member as before, and an earlier site never reads a
+window that carries `overwritten`. The `BootWindow` CRD ships with the
+endpoint; the coordinator must accept `overwrittenMembers` before a site
+of this build sends it, which the snapshot gate below ensures.
 
 ### Wipe windows
 
