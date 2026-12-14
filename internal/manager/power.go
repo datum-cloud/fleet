@@ -52,12 +52,12 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 	return Outcome{RetryError: requestPower(ctx, p.Requests, machine, current)}
 }
 
-// requestPower asks the allocator for the Machine's power intent. The
-// allocator decides whether an operation is due. A Machine that is being
-// deleted, holds no active allocation, or holds a server Fleet does no work
-// on asks for nothing.
+// requestPower asks the allocator for the Machine's power intent and its
+// restart request. The allocator decides whether an operation is due. A
+// Machine that is being deleted, asks for neither, holds no active
+// allocation, or holds a server Fleet does no work on asks for nothing.
 func requestPower(ctx context.Context, allocator *allocation.Allocator, machine allocation.Machine, current *fleetv1.Machine) error {
-	if current.DeletionTimestamp != nil || current.Spec.PowerState == "" {
+	if current.DeletionTimestamp != nil || (current.Spec.PowerState == "" && current.Spec.RestartRequest == "") {
 		return nil
 	}
 	held, err := allocator.Get(ctx, machine)
@@ -77,7 +77,7 @@ func requestPower(ctx context.Context, allocator *allocation.Allocator, machine 
 		// none of them, and a retry error would repeat the whole project's
 		// provider replay, so the refusal is logged and the next event for
 		// the Machine asks again.
-		log.FromContext(ctx).Error(err, "power request refused", "namespace", current.Namespace, "machine", current.Name, "generation", current.Generation, "powerState", current.Spec.PowerState)
+		log.FromContext(ctx).Error(err, "power request refused", "namespace", current.Namespace, "machine", current.Name, "generation", current.Generation, "powerState", current.Spec.PowerState, "restartRequest", current.Spec.RestartRequest)
 		return nil
 	}
 	return err

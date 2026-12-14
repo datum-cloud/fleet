@@ -3,6 +3,7 @@ package staging
 import (
 	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
@@ -22,7 +23,8 @@ func (s *stack) adopt(device, project string) {
 	capacity := s.capacity(device)
 	reference := tenancy.Project(project)
 	capacity.Spec.AllocationPolicy, capacity.Spec.ReservedFor = "Disabled", &reference
-	capacity.Spec.Adoption = &fleetv1.MachineAdoption{Hardware: fleetv1.Hardware{CPU: fleetv1.HardwareCPU{Architecture: "amd64", Cores: 24}, Memory: fleetv1.HardwareMemory{Capacity: "128Gi"}}}
+	capacity.Spec.Adoption = &fleetv1.MachineAdoption{Hardware: fleetv1.Hardware{Firmware: &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI},
+		CPU: fleetv1.HardwareCPU{Architecture: "amd64", Cores: 24}, Memory: fleetv1.HardwareMemory{Capacity: "128Gi"}}}
 	if err := s.admin.Update(s.ctx, capacity); err != nil {
 		s.t.Fatal(err)
 	}
@@ -30,14 +32,16 @@ func (s *stack) adopt(device, project string) {
 
 // TestAReservedMachineBindsAnAdoptedServerAndReportsAdopted adopts a server
 // for a project, as the reserve flow then delivers a Machine of the
-// reserved-only class. The Machine is Bound and not Ready, with reason
-// Adopted, with the declared hardware; deleting the Machine wipes the
-// server before it is free.
+// reserved-only class. The Machine is Bound and Ready with reason Adopted,
+// with the declared hardware, and nothing ran on the server. A Machine that
+// requests interfaces would report them not attached, and not be Ready.
+// Deleting the Machine wipes the server before it is free.
 func TestAReservedMachineBindsAnAdoptedServerAndReportsAdopted(t *testing.T) {
 	s := startStack(t)
 	s.dedicatedOffering()
 	device := s.server(1)
 	s.adopt(device.Name, consumerProject.RouteName)
+	before := s.operationNames(device.Name)
 	s.publish(s.public, consumerProject)
 
 	handler := s.handler()
@@ -46,14 +50,29 @@ func TestAReservedMachineBindsAnAdoptedServerAndReportsAdopted(t *testing.T) {
 	drive(t, s.ctx, handler, consumerProject, claim, 2)
 	got := s.get(claim)
 	assertCondition(t, got, "Bound", metav1.ConditionTrue, "MachineAllocationActive")
-	assertCondition(t, got, "Ready", metav1.ConditionFalse, ReasonAdopted)
+	assertCondition(t, got, "NetworkReady", metav1.ConditionTrue, "NoAttachmentsRequired")
+	assertCondition(t, got, "Ready", metav1.ConditionTrue, ReasonAdopted)
+	if got.Status.Phase != "Ready" {
+		t.Fatalf("phase = %q", got.Status.Phase)
+	}
 	record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
-	if err != nil || record == nil || !record.Spec.Adopted() || record.Spec.DeviceRef.Name != device.Name {
+	if err != nil || record == nil || !record.Spec.Adopted() || record.Spec.DeviceRef.Name != device.Name || record.Spec.MachineGeneration != claim.Generation {
 		t.Fatalf("allocation = %+v, %v", record, err)
 	}
 	if hardware := got.Status.AllocatedHardware; hardware == nil || hardware.Hardware.CPU.Cores != 24 || hardware.Hardware.Memory.Capacity != "128Gi" {
 		t.Fatalf("allocated hardware = %+v", hardware)
 	}
+	s.requireNoNewOperations(device.Name, before)
+
+	// The same Machine with interfaces: Fleet does not attach them.
+	withInterfaces := got.DeepCopyObject().(*fleetv1.Machine)
+	withInterfaces.Spec.NetworkInterfaces = []fleetv1.NetworkInterfaceRequest{{Name: "primary", Network: fleetv1.NamespacedReference{Name: "network-example"}}}
+	if out := handler.adopted(s.ctx, withInterfaces, record, time.Now()); out.RetryError != nil {
+		t.Fatal(out.RetryError)
+	}
+	assertCondition(t, withInterfaces, "NetworkReady", metav1.ConditionFalse, ReasonAdoptedNetwork)
+	assertCondition(t, withInterfaces, "Ready", metav1.ConditionFalse, ReasonAdoptedNetwork)
+	got = s.get(claim)
 
 	if err := s.public.Delete(s.ctx, got); err != nil {
 		t.Fatal(err)
@@ -102,5 +121,79 @@ func TestAMachineWaitsForItsAdoptedServerAndSaysWhy(t *testing.T) {
 	}
 	if holder := s.custody(other.Name).Spec.Holder; holder.Type != ops.HolderNone {
 		t.Fatalf("the Machine bound the other server: %+v", holder)
+	}
+}
+
+// operationNames returns the kind and name of every operation that names
+// the Device.
+func (s *stack) operationNames(device string) map[string]bool {
+	s.t.Helper()
+	names := map[string]bool{}
+	for kind, list := range map[string]client.ObjectList{"DeviceCommissioning": &ops.DeviceCommissioningList{}, "DevicePowerOperation": &ops.DevicePowerOperationList{},
+		"DeviceWipe": &ops.DeviceWipeList{}, "DeviceInstallation": &ops.DeviceInstallationList{}, "DeviceDiskWipe": &ops.DeviceDiskWipeList{}} {
+		if err := s.admin.List(s.ctx, list, client.InNamespace(providerNamespace)); err != nil {
+			s.t.Fatal(err)
+		}
+		items, err := apiMeta.ExtractList(list)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		for _, item := range items {
+			if operation := item.(ops.Operation); operation.Envelope().DeviceRef.Name == device {
+				names[kind+"/"+operation.GetName()] = true
+			}
+		}
+	}
+	return names
+}
+
+// requireNoNewOperations checks that no operation names the Device beyond
+// those it had before the adoption.
+func (s *stack) requireNoNewOperations(device string, before map[string]bool) {
+	s.t.Helper()
+	for name := range s.operationNames(device) {
+		if !before[name] {
+			s.t.Fatalf("operation %s runs on the adopted server", name)
+		}
+	}
+}
+
+// TestAnAdoptedMachineInstallsWhenItsCustomerAsks binds an adopted server
+// and finds nothing ran on it. Its customer then asks for an Installation,
+// which is admitted, runs through the simulator and names the Machine's
+// current installation, like any bound Machine's.
+func TestAnAdoptedMachineInstallsWhenItsCustomerAsks(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	device := s.server(1)
+	s.adopt(device.Name, consumerProject.RouteName)
+	before := s.operationNames(device.Name)
+	i := s.installer()
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	machine := dedicatedClaim("adopted")
+	s.createIn(i.public, machine)
+	drive(t, s.ctx, s.handlerFor(i.public, consumerProject), consumerProject, machine, 2)
+	bound := s.getIn(i.public, machine)
+	assertCondition(t, bound, "Ready", metav1.ConditionTrue, ReasonAdopted)
+	for range 3 {
+		if err := s.loop.Pass(s.ctx); err != nil {
+			t.Logf("pass: %v", err)
+		}
+	}
+	s.requireNoNewOperations(device.Name, before)
+
+	installation := i.ask(bound, imageName, "")
+	i.reconcile(installation)
+	i.reconcile(installation)
+	if created := i.operations(); len(created) != 1 {
+		t.Fatalf("operations = %d, want 1", len(created))
+	}
+	s.until("the Installation is Ready", func() bool {
+		i.reconcile(installation)
+		return i.current(installation).Status.Phase == InstallationReady
+	})
+	assertInstallation(t, i.current(installation), InstallationReady, "InstallationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
+	if ref := s.getIn(i.public, machine).Status.CurrentInstallationRef; ref == nil || ref.Name != installation.Name {
+		t.Fatalf("currentInstallationRef = %v", ref)
 	}
 }

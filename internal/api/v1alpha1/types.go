@@ -373,6 +373,11 @@ type MachineSpec struct {
 	InitialInstallationRef *LocalReference           `json:"initialInstallationRef,omitempty"`
 	NetworkInterfaces      []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
 	PowerState             string                    `json:"powerState,omitempty"`
+	// RestartRequest asks for one restart of the Machine's server. Each new
+	// value asks for one restart; setting the same value again, or clearing
+	// it, asks for nothing. A value the Machine already carried when Fleet
+	// bound its server asks for nothing either.
+	RestartRequest string `json:"restartRequest,omitempty"`
 	// Creator is the authenticated caller that created the Machine. Fleet's
 	// admission webhooks set it on create and refuse any other value or any
 	// change, so a client cannot choose it.
@@ -646,8 +651,7 @@ type MachineAllocationSpec struct {
 	Drives []ops.ManifestDrive `json:"drives"`
 	// BootInterface and TargetDisks are what installations and wipes for
 	// this allocation use. Every allocation that is not AllocationOnly
-	// carries both, except an adopted one, which carries only the boot
-	// interface its release wipes through.
+	// carries both.
 	BootInterface string   `json:"bootInterface,omitempty"`
 	TargetDisks   []string `json:"targetDisks,omitempty"`
 	// AllocationOnly marks an allocation that binds its Device without boot
@@ -665,9 +669,18 @@ type MachineAllocationSpec struct {
 	// pinned at allocation, so later capacity edits cannot change how it is
 	// treated. An adopted allocation pins the cleaning policy, the drive
 	// manifest and a boot interface, so its release always wipes, and it
-	// pins no install target. Fleet does not install on, power or attach
-	// the network of its server.
+	// pins the install target like any allocation, and no clean handoff:
+	// the disks hold its own consumer's workload. Fleet runs nothing on its
+	// server that the Machine's owner did not ask for after the bind, and
+	// does not attach its network.
 	Adoption *MachineAdoption `json:"adoption,omitempty"`
+	// MachineGeneration is the Machine's generation when Fleet made the
+	// allocation, and InitialRestartRequest its spec.restartRequest then.
+	// That restart request asks for nothing. An adopted allocation serves
+	// only power requests of a later generation, so binding a server that
+	// runs a workload changes nothing on it.
+	MachineGeneration     int64  `json:"machineGeneration,omitempty"`
+	InitialRestartRequest string `json:"initialRestartRequest,omitempty"`
 }
 
 // Adopted reports whether the allocation adopted a server that runs a

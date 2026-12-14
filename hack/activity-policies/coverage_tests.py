@@ -587,6 +587,8 @@ t("Machine clears optional power state", "Machine", audit("Machine", "patch", "w
 t("Machine tested then turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST,
   req=[{"op": "test", "path": "/spec/powerState", "value": "On"}, {"op": "replace", "path": "/spec/powerState", "value": "Off"}],
   resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
+t("Machine restart asked", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"restartRequest": "restart-1"}},
+  resp=obj("Machine", "web-1", dict(mspec, restartRequest="restart-1"))), "restart", f"{CUST} asked to restart machine web-1")
 t("Machine turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "Off"}},
   resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
 t("Machine turned on", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "On"}},

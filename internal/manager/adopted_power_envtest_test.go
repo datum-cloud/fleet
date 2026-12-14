@@ -1,0 +1,331 @@
+package manager
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.datum.net/fleet/internal/allocation"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/controller"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/site/simwork"
+)
+
+// allocateAdopted adopts a simulated server that is on, as a server
+// running a workload is, for the consumer of Machine n. The Machine asks
+// for the power state and restart request given when it is created and
+// bound, through a reserved-only offering.
+func (e *env) allocateAdopted(n int, state, restart string) *powered {
+	e.t.Helper()
+	device := e.server(n)
+	key := namespace + "/" + device.Name
+	server, err := simwork.ReadServer(e.store, key)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	server.Power = "On"
+	if err := simwork.WriteServer(e.store, key, server); err != nil {
+		e.t.Fatal(err)
+	}
+	consumer := machine(n).Consumer
+	capacity := &fleetv1.MachineCapacity{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: "capacity-" + device.Name}, capacity); err != nil {
+		e.t.Fatal(err)
+	}
+	capacity.Spec.AllocationPolicy, capacity.Spec.ReservedFor = "Disabled", &consumer
+	capacity.Spec.Adoption = &fleetv1.MachineAdoption{Hardware: fleetv1.Hardware{Firmware: &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI},
+		CPU: fleetv1.HardwareCPU{Architecture: "amd64", Cores: 2}, Memory: fleetv1.HardwareMemory{Capacity: "2Gi"}}}
+	if err := e.admin.Update(e.ctx, capacity); err != nil {
+		e.t.Fatal(err)
+	}
+	object := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("machine-%d", n), Namespace: "default"}, Spec: fleetv1.MachineSpec{
+		MachineClassRef: fleetv1.LocalReference{Name: e.class.Name}, MachineProfileRef: fleetv1.LocalReference{Name: e.profile.Name},
+		LocationRef: fleetv1.LocalReference{Name: "location-example"}, PowerState: state, RestartRequest: restart,
+	}}
+	e.create(object)
+	owner := machine(n)
+	owner.Name, owner.UID = object.Name, object.UID
+	request := e.request(n)
+	request.Machine = owner
+	offered := e.offering.DeepCopyObject().(*providerv1.MachineOffering)
+	offered.Spec.Capacity.ReservedOnly = true
+	request.Offering = offered
+	request.MachineGeneration, request.RestartRequest = object.Generation, object.Spec.RestartRequest
+	bound, err := e.allocator.Allocate(e.ctx, request)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if !bound.Spec.Adopted() || bound.Spec.DeviceRef.Name != device.Name {
+		e.t.Fatalf("allocation = %+v", bound.Spec)
+	}
+	p := &powered{e: e, n: n, device: device.Name, deviceUID: string(device.UID), allocation: bound, machine: object, owner: owner}
+	time.Sleep(1100 * time.Millisecond)
+	e.discover(p.device)
+	p.project()
+	return p
+}
+
+// event runs the power projector for the Machine, with the allocator that
+// makes power requests, as the manager does on every Machine, custody,
+// allocation and Device event.
+func (p *powered) event() {
+	p.e.t.Helper()
+	project := controller.ProjectIdentity{AuthorityID: "authority-example", RouteName: p.owner.Consumer.Name, UID: p.owner.ConsumerUID}
+	request := ProjectRequest{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: p.machine.Namespace, Name: p.machine.Name, UID: p.machine.UID}
+	projector := PowerProjector{Client: p.e.admin, Project: project, Provider: p.e.admin, Namespace: namespace, Requests: p.e.allocator}
+	if outcome := projector.ReconcileEvent(p.e.ctx, request); outcome.RetryError != nil {
+		p.e.t.Fatal(outcome.RetryError)
+	}
+}
+
+// operations returns the allocation's power operations by name.
+func (p *powered) operations() map[string]*ops.DevicePowerOperation {
+	p.e.t.Helper()
+	var list ops.DevicePowerOperationList
+	if err := p.e.admin.List(p.e.ctx, &list, client.InNamespace(namespace)); err != nil {
+		p.e.t.Fatal(err)
+	}
+	out := map[string]*ops.DevicePowerOperation{}
+	for index := range list.Items {
+		if reference := list.Items[index].Spec.Authority.AllocationRef; reference != nil && reference.Name == p.allocation.Name {
+			out[list.Items[index].Name] = &list.Items[index]
+		}
+	}
+	return out
+}
+
+// ask changes the Machine's spec, which raises its generation.
+func (p *powered) ask(change func(*fleetv1.MachineSpec)) {
+	p.e.t.Helper()
+	if err := p.e.admin.Get(p.e.ctx, client.ObjectKeyFromObject(p.machine), p.machine); err != nil {
+		p.e.t.Fatal(err)
+	}
+	change(&p.machine.Spec)
+	if err := p.e.admin.Update(p.e.ctx, p.machine); err != nil {
+		p.e.t.Fatal(err)
+	}
+}
+
+// settle runs events and coordinator passes, so anything Fleet would start
+// on its own has the chance to.
+func (p *powered) settle() {
+	p.e.t.Helper()
+	for range 3 {
+		p.event()
+		if err := p.e.loop.Pass(p.e.ctx); err != nil {
+			p.e.t.Logf("pass: %v", err)
+		}
+	}
+}
+
+// requireOperations checks the allocation has exactly the named power
+// operations.
+func (p *powered) requireOperations(names ...string) {
+	p.e.t.Helper()
+	got := p.operations()
+	if len(got) != len(names) {
+		p.e.t.Fatalf("power operations = %v, want %v", keys(got), names)
+	}
+	for _, name := range names {
+		if got[name] == nil {
+			p.e.t.Fatalf("power operations = %v, want %v", keys(got), names)
+		}
+	}
+}
+
+func keys(operations map[string]*ops.DevicePowerOperation) []string {
+	var out []string
+	for name := range operations {
+		out = append(out, name)
+	}
+	return out
+}
+
+// TestAdoptedMachinePower binds a server that is on and runs a workload to
+// a Machine created asking for Off and carrying a restart request. Binding
+// changes nothing on the server: no operation of any kind, however many
+// events and passes run. After the bind the customer's power changes, a
+// restart and a reinstall each run once. Attaching the network is still
+// refused, and the release wipes the server.
+func TestAdoptedMachinePower(t *testing.T) {
+	e := startEnv(t)
+	p := e.allocateAdopted(61, "Off", "restart-at-create")
+	fence := e.custody(p.device).Spec.Fence
+	if observed := p.project(); observed != "On" {
+		t.Fatalf("observed power = %q", observed)
+	}
+	p.settle()
+	p.requireOperations()
+	if state := e.custody(p.device); state.Spec.Fence != fence || state.Spec.ActiveOperation != nil {
+		t.Fatalf("custody after the bind = %+v (fence was %d)", state.Spec, fence)
+	}
+	if simwork.State(p.server()) != ops.PowerStateOn {
+		t.Fatalf("server after the bind = %+v", p.server())
+	}
+	var installations ops.DeviceInstallationList
+	if err := e.admin.List(e.ctx, &installations, client.InNamespace(namespace)); err != nil || len(installations.Items) != 0 {
+		t.Fatalf("installations after the bind = %d, %v", len(installations.Items), err)
+	}
+
+	// The customer asks for On, which the server already is: nothing is
+	// due. Then Off, then On: one operation each.
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "On" })
+	p.settle()
+	p.requireOperations()
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "Off" })
+	p.event()
+	off := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(off)
+	if operation := p.operations()[off]; operation.Spec.Action != ops.PowerForceOff || e.ended(operation) != ops.PhaseSucceeded {
+		t.Fatalf("off = %+v %+v", operation.Spec, operation.Status)
+	}
+	p.settle()
+	p.requireOperations(off)
+	if simwork.State(p.server()) != ops.PowerStateOff {
+		t.Fatalf("server = %+v", p.server())
+	}
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "On" })
+	p.event()
+	on := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(off, on)
+	if operation := p.operations()[on]; operation.Spec.Action != ops.PowerOn || e.ended(operation) != ops.PhaseSucceeded {
+		t.Fatalf("on = %+v %+v", operation.Spec, operation.Status)
+	}
+	p.settle()
+	p.requireOperations(off, on)
+
+	// A restart request: one restart, never repeated, by more events or
+	// by an allocator that starts again.
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-1" })
+	p.event()
+	restart := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(off, on, restart)
+	operation := p.operations()[restart]
+	if operation.Spec.Action != ops.PowerGracefulRestart || operation.Spec.RestartRequest != "restart-1" || e.ended(operation) != ops.PhaseSucceeded {
+		t.Fatalf("restart = %+v %+v", operation.Spec, operation.Status)
+	}
+	// A restart succeeds only with proof of the reset.
+	if p.server().LastReset == nil || simwork.State(p.server()) != ops.PowerStateOn {
+		t.Fatalf("server after the restart = %+v", p.server())
+	}
+	p.settle()
+	restarted := *e.allocator
+	if again, err := restarted.Power(e.ctx, p.allocation, p.owner, p.machine); err != nil || again != nil {
+		t.Fatalf("a restarted allocator = %v, %v", again, err)
+	}
+	p.requireOperations(off, on, restart)
+	// Clearing it and setting the same value again asks for nothing.
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "" })
+	p.settle()
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-1" })
+	p.settle()
+	p.requireOperations(off, on, restart)
+
+	// An unset powerState and no restart request ask for nothing.
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState, spec.RestartRequest = "", "" })
+	p.setServer(func(s *simwork.Server) { s.Power = "Off" })
+	time.Sleep(1100 * time.Millisecond)
+	e.discover(p.device)
+	p.settle()
+	p.requireOperations(off, on, restart)
+
+	// The customer reinstalls: the installation runs on the pinned target.
+	install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(61, "debian-12", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phase := e.ended(install); phase != ops.PhaseSucceeded {
+		t.Fatalf("installation ended %s: %s", phase, install.Status.Message)
+	}
+
+	// Fleet still does not attach the adopted server's network.
+	withInterfaces := p.machine.DeepCopyObject().(*fleetv1.Machine)
+	withInterfaces.Spec.NetworkInterfaces = []fleetv1.NetworkInterfaceRequest{{Name: "primary", Network: fleetv1.NamespacedReference{Name: "network-example"}}}
+	e.allocator.Network = refusingNetwork{}
+	if _, _, err := e.allocator.Attach(e.ctx, p.allocation, withInterfaces); !errors.Is(err, allocation.ErrAdopted) {
+		t.Fatalf("attach = %v, want %v", err, allocation.ErrAdopted)
+	}
+	e.allocator.Network = nil
+
+	// The release wipes the server, after the power and the installation.
+	e.release(p.allocation, p.owner)
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(p.allocation.Name, 1)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseSucceeded {
+		t.Fatalf("release wipe = %+v, %v", wipe.Status, err)
+	}
+}
+
+// refusingNetwork is a network owner that is never asked: Fleet refuses to
+// attach an adopted server before it calls the owner.
+type refusingNetwork struct{ allocation.Networks }
+
+// TestCustomerRestart restarts a Machine bound the ordinary way: one
+// operation per restart request, the graceful restart the simulated BMC
+// offers, none for the request it carried when it was bound, and a restart
+// of a server that is off fails at the site and is not repeated.
+func TestCustomerRestart(t *testing.T) {
+	e := startEnv(t)
+	p := e.allocateWithPower(62, "")
+	p.setServer(func(s *simwork.Server) { s.Power = "On" })
+	time.Sleep(1100 * time.Millisecond)
+	e.discover(p.device)
+	p.project()
+	p.settle()
+	p.requireOperations()
+
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-1" })
+	p.event()
+	restart := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(restart)
+	if operation := p.operations()[restart]; operation.Spec.Action != ops.PowerGracefulRestart || e.ended(operation) != ops.PhaseSucceeded {
+		t.Fatalf("restart = %+v %+v", operation.Spec, operation.Status)
+	}
+	p.settle()
+	p.requireOperations(restart)
+
+	// A restart of a server that is off is refused by the site and ends
+	// Failed, and it is not asked again.
+	p.setServer(func(s *simwork.Server) { s.Power = "Off" })
+	time.Sleep(1100 * time.Millisecond)
+	e.discover(p.device)
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-2" })
+	p.event()
+	refused := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(restart, refused)
+	if operation := p.operations()[refused]; e.ended(operation) != ops.PhaseFailed || operation.Status.Reason != custody.ReasonNotPoweredOn {
+		t.Fatalf("restart of a server that is off = %+v", operation.Status)
+	}
+	p.settle()
+	p.requireOperations(restart, refused)
+
+	// A restart request and a power change in one update: the restart runs,
+	// and the power change waits for the generation after it.
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState, spec.RestartRequest = "On", "restart-3" })
+	p.event()
+	both := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(restart, refused, both)
+	if operation := p.operations()[both]; operation.Spec.RestartRequest != "restart-3" {
+		t.Fatalf("operation = %+v", operation.Spec)
+	}
+	p.settle()
+	p.requireOperations(restart, refused, both)
+
+	// A Machine bound with a restart request: that request asks for
+	// nothing.
+	q := e.allocateWithPower(63, "")
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(q.machine), q.machine); err != nil {
+		t.Fatal(err)
+	}
+	q.allocation.Spec.InitialRestartRequest = "restart-at-create"
+	q.machine.Spec.RestartRequest = "restart-at-create"
+	if operation, err := e.allocator.Power(e.ctx, q.allocation, q.owner, q.machine); err != nil || operation != nil {
+		t.Fatalf("the restart request carried at the bind = %v, %v", operation, err)
+	}
+}

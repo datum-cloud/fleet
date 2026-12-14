@@ -1029,6 +1029,7 @@ spec:
                 - ForceOff
                 - ForceRestart
                 - PowerCycle
+                - GracefulRestart
               expectedSystemUUID:
                 type: string
                 pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
@@ -1036,6 +1037,10 @@ spec:
                 type: integer
                 format: int64
                 minimum: 1
+              restartRequest:
+                type: string
+                minLength: 1
+                maxLength: 63
             required:
             - creator
             - deviceRef
@@ -1048,6 +1053,10 @@ spec:
               message: a staff operation sets expectedSystemUUID, and a provider operation omits it
             - rule: has(self.authority.allocationRef) == has(self.machineGeneration)
               message: a provider operation sets machineGeneration, and a staff operation omits it
+            - rule: '!has(self.restartRequest) || (has(self.authority.allocationRef) && (self.action == "ForceRestart" || self.action == "GracefulRestart"))'
+              message: only a provider restart carries a restartRequest
+            - rule: self.action != "GracefulRestart" || has(self.restartRequest)
+              message: only a customer restart is graceful
             - rule: '!has(self.authority.allocationRef) || size(self.authority.allocationRef.name) <= 200'
               message: a provider operation's allocation name is at most 200 characters, so its name and retry names fit
           status:

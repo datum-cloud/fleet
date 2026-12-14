@@ -110,3 +110,21 @@ func TestCustomerPreflight(t *testing.T) {
 		})
 	}
 }
+
+// TestCustomerChecksRefuseARestartRequestOnCreate refuses a Machine created
+// with a restart request: a value present when the Machine is bound asks for
+// nothing, so admission says so instead of accepting a request that never
+// runs.
+func TestCustomerChecksRefuseARestartRequestOnCreate(t *testing.T) {
+	request := func(spec string) admission.Request {
+		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Namespace: "ns",
+			Resource: metav1.GroupVersionResource{Group: "metal.datumapis.com", Version: "v1alpha1", Resource: "machines"},
+			Object:   runtime.RawExtension{Raw: []byte(`{"metadata":{"name":"request","namespace":"ns"},"spec":{"machineClassRef":{"name":"class"},"machineProfileRef":{"name":"profile"}` + spec + `}}`)}}}
+	}
+	if _, err := customerChecks(request(`,"powerState":"Off"`)); err != nil {
+		t.Fatalf("a Machine created with powerState Off: %v", err)
+	}
+	if _, err := customerChecks(request(`,"restartRequest":"restart-1"`)); err == nil {
+		t.Fatal("a Machine created with a restart request was admitted")
+	}
+}

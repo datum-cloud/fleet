@@ -96,6 +96,12 @@ func PowerRules() []Rule {
 	}
 }
 
+// DiscoveredSystem returns the system discovery read with the Device's
+// recorded system UUID, or nil.
+func DiscoveredSystem(device *inventory.Device) *inventory.ObservedSystem {
+	return discoveredSystem(device)
+}
+
 // discoveredSystem returns the system discovery read with the Device's
 // recorded system UUID, or nil.
 func discoveredSystem(device *inventory.Device) *inventory.ObservedSystem {

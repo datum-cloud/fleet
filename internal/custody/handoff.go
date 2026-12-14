@@ -65,11 +65,15 @@ func WipeProvesHandoff(device *inventory.Device, policy ops.PinnedCleaningPolicy
 // admitted on a proof that names a wipe which is missing, failed, for
 // another server or superseded by a later wipe of this one.
 //
-// An allocation with no proof is admitted only under UnverifiedHandoff. A
-// proof that is recorded is always checked.
+// An allocation with no proof is admitted only under UnverifiedHandoff, or
+// when it adopted its server: a clean handoff proves the last tenant's data
+// is gone, and an adopted server's disks hold its own consumer's workload.
+// The adoption is the allocation's immutable spec, which only the allocator
+// writes, from a marker only staff set. A proof that is recorded is always
+// checked.
 func checkCleanHandoff(ctx context.Context, admission *Admission, allocation *metal.MachineAllocation) *Refusal {
 	proof := allocation.Spec.CleanHandoff
-	if proof == nil && admission.UnverifiedHandoff {
+	if proof == nil && (admission.UnverifiedHandoff || allocation.Spec.Adopted()) {
 		return nil
 	}
 	if proof == nil || proof.Wipe == "" || proof.Fence < 1 {

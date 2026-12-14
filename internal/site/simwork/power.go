@@ -15,7 +15,7 @@ import (
 )
 
 // ResetTypes are the power actions the simulated server offers.
-var ResetTypes = []string{string(ops.PowerOn), string(ops.PowerForceOff), string(ops.PowerForceRestart), string(ops.PowerCycle)}
+var ResetTypes = []string{string(ops.PowerOn), string(ops.PowerForceOff), string(ops.PowerForceRestart), string(ops.PowerCycle), string(ops.PowerGracefulRestart)}
 
 // Power is the simulator's DevicePowerOperation worker. Like the Redfish
 // worker, it reads the server's power before it sends anything, sends at

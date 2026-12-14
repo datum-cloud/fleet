@@ -388,6 +388,8 @@ spec:
                             properties: {name: {type: string, minLength: 1}}
                     reclaimPolicy: {type: string, enum: [Delete, Retain], default: Delete}
               powerState: {type: string, enum: ["On", "Off"]}
+              # Each new value asks for one restart of the server.
+              restartRequest: {type: string, minLength: 1, maxLength: 63, pattern: '^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'}
           status:
             type: object
             x-kubernetes-validations:
@@ -497,13 +499,14 @@ spec:
             - {rule: 'self == oldSelf', message: MachineAllocation identity and endpoints are immutable}
             # Every allocation pins its boot and install inputs, except one
             # marked allocation-only, which pins neither and an empty drive
-            # manifest, and an adopted one, which pins no target disks.
-            - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && (has(self.targetDisks) || has(self.adoption))'
-              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither, or adopted, which pins no target disks
-            # An adopted allocation pins the boot interface and the drives
-            # its release wipes, and no install target.
-            - rule: '!has(self.adoption) || (!(has(self.allocationOnly) && self.allocationOnly) && has(self.bootInterface) && size(self.drives) > 0 && !has(self.targetDisks) && !has(self.httpsInstall) && !has(self.cleanHandoff))'
-              message: an adopted allocation pins a boot interface and at least one drive to wipe, and no install target
+            # manifest.
+            - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && has(self.targetDisks)'
+              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither
+            # An adopted allocation pins the drives its release wipes and the
+            # Machine generation it was bound at, and no clean handoff: its
+            # disks hold its own consumer's workload.
+            - rule: '!has(self.adoption) || (!(has(self.allocationOnly) && self.allocationOnly) && size(self.drives) > 0 && !has(self.cleanHandoff) && has(self.machineGeneration))'
+              message: an adopted allocation pins at least one drive to wipe and the Machine generation it was bound at, and no clean handoff
             properties:
               # No spec holds an object UID. The allocation's name hashes the
               # consumer and Machine UIDs, and its labels record them.
@@ -701,6 +704,12 @@ spec:
                         required: [capacity]
                         properties:
                           capacity: {type: string, minLength: 1, maxLength: 63}
+              # The Machine's generation and restart request when the
+              # allocation was made. That restart request asks for nothing,
+              # and an adopted allocation serves only power requests of a
+              # later generation.
+              machineGeneration: {type: integer, format: int64, minimum: 1}
+              initialRestartRequest: {type: string, minLength: 1, maxLength: 63}
               cleanHandoff:
                 type: object
                 required: [wipe, fence]

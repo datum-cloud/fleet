@@ -30,6 +30,33 @@ spec:
     apiGroup: metal.datumapis.com
     kind: Machine
   auditRules:
+    - name: restart
+      match: >-
+        !actor.startsWith('system:')
+        && audit.verb == 'patch'
+        && !has(audit.objectRef.subresource)
+        && !audit.requestURI.contains('dryRun=')
+        && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
+        && has(audit.requestObject.spec.restartRequest)
+        : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/restartRequest' || op.path.startsWith('/spec/restartRequest/'))))
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.spec.restartRequest)
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ link(actor, actorRef) }} asked to restart machine {{
+        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
+        && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
+        && 'fleet.datumapis.com/change-reason'
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
+        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
+        : '' }}
+
     - name: turn-off
       match: >-
         !actor.startsWith('system:')

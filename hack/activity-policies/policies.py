@@ -407,6 +407,8 @@ policies.append(policy(METAL, "Machine",
     "these sentences use customer words only.",
     crud("machine",
          specific=[
+             rule("restart", [HUMAN, PATCH, MAIN, *OK, touches("restartRequest"), BODY, f"has({R}.spec.restartRequest)"],
+                  f"{WHO} asked to restart machine {NAME}{REASON}"),
              rule("turn-off", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY,
                                f"has({R}.spec.powerState)", f"{R}.spec.powerState == 'Off'"],
                   f"{WHO} turned machine {NAME} off{REASON}"),

@@ -56,10 +56,10 @@ func TestStaffOperationsAreRefusedOnAdoptedCapacityUntilItsReleaseWiped(t *testi
 	e.requirePhase(wiped, ops.PhaseAdmitted, "")
 }
 
-// adoptedSpec makes an allocation fixture the adopted kind: no install
-// target, the capacity's declaration.
+// adoptedSpec makes an allocation fixture the adopted kind: the
+// capacity's declaration and the Machine generation it was bound at.
 func adoptedSpec(capacity *metal.MachineCapacity) func(*metal.MachineAllocationSpec) {
 	return func(spec *metal.MachineAllocationSpec) {
-		spec.Adoption, spec.TargetDisks = capacity.Spec.Adoption, nil
+		spec.Adoption, spec.MachineGeneration = capacity.Spec.Adoption, 1
 	}
 }

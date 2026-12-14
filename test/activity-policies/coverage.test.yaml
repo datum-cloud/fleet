@@ -50106,6 +50106,123 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "Off"
     exp_no_match: true
+  - name: "Machine restart asked"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          restartRequest: "restart-1"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "restart"
+    exp_summary: "carol@example.com asked to restart machine web-1"
+  - name: "Machine restart asked, as a dry run"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          restartRequest: "restart-1"
+    exp_no_match: true
+  - name: "Machine restart asked, refused"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 422}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Machine restart asked, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          restartRequest: "restart-1"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "restart"
+    exp_summary: "eve@fleet.datumapis.com asked to restart machine web-1"
+  - name: "Machine restart asked, sent to status"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1/status"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          restartRequest: "restart-1"
+    exp_no_match: true
   - name: "Machine turned off"
     policy: "metal.datumapis.com-machine"
     audit:

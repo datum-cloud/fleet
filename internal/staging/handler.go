@@ -114,7 +114,8 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if existing != nil && allocation.Reclaimed(existing) {
 		return h.reclaimed(ctx, &claim, existing)
 	}
-	allocate := allocation.Request{Machine: h.machine(&claim), Location: claim.Spec.LocationRef.Name, Authority: authority}
+	allocate := allocation.Request{Machine: h.machine(&claim), Location: claim.Spec.LocationRef.Name, Authority: authority,
+		MachineGeneration: claim.Generation, RestartRequest: claim.Spec.RestartRequest}
 	if existing == nil {
 		// A new allocation is a new acquisition: it is checked against the
 		// catalog and the project's current grants. An existing allocation
@@ -179,8 +180,11 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		return manager.Outcome{RetryError: err}
 	}
 	now := h.Now().UTC()
-	if record.Spec.AllocationOnly || record.Spec.Adopted() {
+	if record.Spec.AllocationOnly {
 		return h.allocationOnly(ctx, &claim, record, now)
+	}
+	if record.Spec.Adopted() && !allocation.AttachesAdopted {
+		return h.adopted(ctx, &claim, record, now)
 	}
 	networkStatus, networkReady, networkErr := h.Allocator.Attach(ctx, record, &claim)
 	networkCondition := allocation.NetworkCondition(&claim, networkReady, networkErr)
@@ -402,27 +406,51 @@ func publishedPair(class *fleetv1.MachineClass, offered *providerv1.MachineOffer
 	return false
 }
 
-// allocationOnly reports a Machine bound to a server Fleet does no work on,
-// allocation-only or adopted: it is Bound, and it is not Ready, because
-// nothing powers, installs or attaches it.
+// allocationOnly reports a Machine bound to a server Fleet does no work on:
+// it is Bound, and it is not Ready, because nothing powers, installs or
+// attaches it.
 func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time) manager.Outcome {
 	ready := condition("Ready", metav1.ConditionFalse, claim.Generation, "AllocationOnly", "The server is bound. Fleet does not power it, install it or attach its network.")
-	if record.Spec.Adopted() {
-		ready = condition("Ready", metav1.ConditionFalse, claim.Generation, ReasonAdopted, "The server is bound with the workload it already runs. Fleet does not power it, install it or attach its network.")
+	return h.boundWithoutNetwork(ctx, claim, record, now, "Pending", nil, ready)
+}
+
+// adopted reports a Machine bound to an adopted server. Its owner powers,
+// restarts and installs it as any bound Machine's owner does, so it is
+// Ready as a bound Machine with no interfaces is, with reason Adopted: Fleet
+// did not install the workload the server runs and does not vouch for it.
+// Fleet does not attach an adopted server's network, so a Machine that
+// requests interfaces reports NetworkReady False, and is not Ready.
+func (h Handler) adopted(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time) manager.Outcome {
+	if len(claim.Spec.NetworkInterfaces) == 0 {
+		network := condition("NetworkReady", metav1.ConditionTrue, claim.Generation, "NoAttachmentsRequired", "No network interfaces were requested.")
+		ready := condition("Ready", metav1.ConditionTrue, claim.Generation, ReasonAdopted, "The server is bound to this Machine with the workload it already ran. Fleet did not install that workload.")
+		return h.boundWithoutNetwork(ctx, claim, record, now, "Ready", &network, ready)
 	}
+	message := "Fleet does not attach the interfaces of an adopted server; another tool owns its switch ports."
+	network := condition("NetworkReady", metav1.ConditionFalse, claim.Generation, ReasonAdoptedNetwork, message)
+	ready := condition("Ready", metav1.ConditionFalse, claim.Generation, ReasonAdoptedNetwork, message)
+	return h.boundWithoutNetwork(ctx, claim, record, now, "Pending", &network, ready)
+}
+
+// boundWithoutNetwork writes the status of a bound Machine whose network
+// Fleet does not attach.
+func (h Handler) boundWithoutNetwork(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time, phase string, network *metav1.Condition, ready metav1.Condition) manager.Outcome {
 	observed := metav1.NewTime(now)
 	if claim.Status.AllocatedHardware != nil && claim.Status.AllocatedHardware.ObservedAt != nil {
 		observed = *claim.Status.AllocatedHardware.ObservedAt
 	}
+	conditions := []metav1.Condition{
+		condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
+		condition("Bound", metav1.ConditionTrue, claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
+	}
+	if network != nil {
+		conditions = append(conditions, *network)
+	}
 	status := fleetv1.MachineStatus{
-		Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
+		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
 		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
-		Conditions: []metav1.Condition{
-			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
-			condition("Bound", metav1.ConditionTrue, claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
-			ready,
-		},
+		Conditions:         append(conditions, ready),
 	}
 	status = preserveRequest(claim.Status, status)
 	if sameStatus(claim.Status, status) {
@@ -434,6 +462,11 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 
 // ReasonAdopted is the Ready reason of a Machine bound to an adopted server.
 const ReasonAdopted = "Adopted"
+
+// ReasonAdoptedNetwork is the NetworkReady and Ready reason of a Machine
+// that requests interfaces on an adopted server, which Fleet does not
+// attach.
+const ReasonAdoptedNetwork = "AdoptedNetworkNotAttached"
 
 // Messages of a Machine whose server the provider reclaimed.
 const (

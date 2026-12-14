@@ -72,8 +72,11 @@ func DiscoverPower(ctx context.Context, api client.Client, enrollment Enrollment
 				failed = errors.Join(failed, err)
 				continue
 			}
+			// The observer read the reset types the simulated server
+			// offers, as BMC discovery marks a system whose ActionInfo it
+			// read.
 			system := &device.Status.Discovery.Inventory.Systems[0]
-			system.PowerState, system.ResetTypes = state, offered
+			system.PowerState, system.ResetTypes, system.ResetTypesObserved = state, offered, true
 		}
 		status, reason := metav1.ConditionTrue, "FixtureEnrollment"
 		if !matched {
