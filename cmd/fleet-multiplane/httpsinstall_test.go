@@ -113,7 +113,7 @@ func admitted(t *testing.T, kind string, spec any) site.Assignment {
 func refusedBeforeTheBMC(t *testing.T, install *redfishwork.HTTPSInstall, says string) {
 	t.Helper()
 	store := site.NewStore(nil)
-	runner := hardware.Runner("cell-example", store, site.NewResults(store), t.TempDir(), nil)
+	runner := hardware.Runner("cell-example", store, site.NewResults(store), t.TempDir(), nil, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")})
 	runner.Begun = &site.ProcessBeginnings{}
 	runner.Kinds["DeviceInstallation"] = *install
 	runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}

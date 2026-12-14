@@ -270,6 +270,7 @@ Git. The Pod does not start until the two required objects exist.
 | | `dispatch` | `true` for the site to start delivered assignments; see [dispatch](#dispatch) |
 | Secret `fleet-site-bmc` | `<namespace>_<device>.username`, `<namespace>_<device>.password`, `<namespace>_<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved; see [credential names](#credential-names) |
 | ConfigMap `fleet-site-bmc-proxy`, optional | `url` | One [proxy](#reaching-bmcs) for every BMC connection |
+| ConfigMap `fleet-site-bmc-networks` | `networks` | The [BMC management networks](#bmc-management-networks). The Pod starts without it, but refuses every BMC assignment |
 
 A new server needs one thing at the site, to be powered or installed: its
 three keys in `fleet-site-bmc`. Its BMC endpoint, Redfish System and system
@@ -390,6 +391,32 @@ that is cancelled or runs out of time while the proxy is still answering the
 
 The proxy and whatever network path it uses belong to the environment. This repository ships none. No proxy has run against a real
 BMC network.
+
+### BMC management networks
+
+A hardware site connects only to a BMC endpoint inside the management
+networks configured for it: key `networks` of the ConfigMap
+`fleet-site-bmc-networks`, which the Deployment passes as
+`FLEET_BMC_NETWORKS`. It is a comma-separated list of IPv4 networks in CIDR
+form with their host bits zero, such as `192.0.2.0/24,198.51.100.0/25`. A
+network that spans every address, `0.0.0.0/0`, or a value in any other form
+stops the site at start.
+
+The site checks the endpoint the admitted snapshot names before it reads the
+Device's credential or opens any connection, and checks it whether or not a
+[proxy](#reaching-bmcs) carries the connection. An endpoint outside the
+networks is refused with `NotEnrolled`: `the BMC endpoint is outside this
+site's management networks`. Without the ConfigMap the site still starts and
+runs no BMC work: it refuses every assignment with `NotEnrolled`, `this site
+has no BMC management networks configured, so it connects to no BMC`.
+
+The check keeps an inventory record from turning the site into a connection
+source towards any host it can reach. List only the networks that hold BMCs:
+the site's own credentials go only to the BMC whose key an operator approved,
+but the networks decide which hosts it opens a TCP connection to.
+
+A Redfish lab site reads the same variable and applies it when set. Unset,
+it reaches any endpoint, as the lab's emulated BMC needs no list.
 
 ### Commissioning at a hardware cell
 

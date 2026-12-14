@@ -403,7 +403,14 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if err != nil {
 			return nil, nil, errors.New("FLEET_BMC_PROXY must be http://host:port or socks5://host:port")
 		}
-		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy)
+		networks, err := bmcNetworks()
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(networks) == 0 {
+			ctrl.Log.Info("FLEET_BMC_NETWORKS is unset: the site refuses every BMC assignment until it names the BMC management networks")
+		}
+		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy, networks)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
 		// Staff OS installs run only at a site configured for the HTTPS
 		// install, on any Device.
@@ -456,7 +463,11 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	if err != nil {
 		return nil, nil, err
 	}
-	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: site.StaticTargets{}}
+	networks, err := bmcNetworks()
+	if err != nil {
+		return nil, nil, err
+	}
+	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: site.StaticTargets{}, Networks: networks}
 	// A Redfish site that serves no network boot runs power operations only,
 	// on the target each admitted snapshot names. It needs no installer
 	// artifacts, boot evidence or console capture.
@@ -526,6 +537,17 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 // boot diagnostic reads nothing of the enrollment, so it also runs for a
 // Device absent from it, on the target its admitted snapshot names. Every
 // other kind and method needs the enrollment.
+// bmcNetworks reads FLEET_BMC_NETWORKS, the comma-separated management
+// networks a site's BMCs live in. A hardware site with none refuses every
+// BMC assignment; a Redfish lab site with none reaches any endpoint.
+func bmcNetworks() ([]netip.Prefix, error) {
+	networks, err := site.ParseNetworks(os.Getenv("FLEET_BMC_NETWORKS"))
+	if err != nil {
+		return nil, fmt.Errorf("FLEET_BMC_NETWORKS: %w", err)
+	}
+	return networks, nil
+}
+
 func enrolledAccess(access site.RedfishAccess, enrollment redfish.Enrollment) site.RedfishAccess {
 	targets := site.StaticTargets{}
 	for _, target := range enrollment.Targets {

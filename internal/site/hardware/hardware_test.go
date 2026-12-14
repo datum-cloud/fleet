@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,7 +144,7 @@ func TestADeviceRunsOnItsSnapshotTarget(t *testing.T) {
 	dir := t.TempDir()
 	credentialFiles(t, dir, "server-example-031", pin)
 	store := site.NewStore(nil)
-	runner := Runner("example", store, site.NewResults(store), dir, nil)
+	runner := Runner("example", store, site.NewResults(store), dir, nil, []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
 	if len(runner.Kinds) != 0 || runner.Site != "example" {
 		t.Fatalf("the site runs %v before a kind is registered", runner.Kinds)
 	}
@@ -247,7 +248,7 @@ func TestRunnerDialsThroughTheSiteProxy(t *testing.T) {
 	}
 	dir := t.TempDir()
 	store := site.NewStore(nil)
-	access := Runner("example", store, site.NewResults(store), dir, proxy).Access.(site.RedfishAccess)
+	access := Runner("example", store, site.NewResults(store), dir, proxy, nil).Access.(site.RedfishAccess)
 	pin := redfish.PublicKeySHA256(bmc.Certificate())
 	target := redfish.Target{Device: "default/server-example-041", Endpoint: endpoint, SystemID: "Self", SystemUUID: systemUUID}
 	client, err := access.Dial(endpoint, "operator", "synthetic-secret", pin)
@@ -267,11 +268,68 @@ func TestRunnerDialsThroughTheSiteProxy(t *testing.T) {
 	opened := tunnels.Load()
 	_, port, _ := net.SplitHostPort(bmc.Listener.Addr().String())
 	target.Endpoint = "https://127.0.0.1:" + port
-	direct := Runner("example", store, site.NewResults(store), dir, nil).Access.(site.RedfishAccess)
+	direct := Runner("example", store, site.NewResults(store), dir, nil, nil).Access.(site.RedfishAccess)
 	if client, err = direct.Dial(target.Endpoint, "operator", "synthetic-secret", pin); err != nil {
 		t.Fatal(err)
 	}
 	if system, err := client.Identify(t.Context(), target); err != nil || system.UUID != systemUUID || tunnels.Load() != opened {
 		t.Fatalf("with no proxy = %+v, %v, %d more tunnels", system, err, tunnels.Load()-opened)
+	}
+}
+
+// A snapshot endpoint outside the site's management networks is refused
+// before any credential is read or connection opened, whether the site
+// dials the BMC itself or through its proxy. A site that names no network
+// refuses every assignment.
+func TestTheSiteRefusesABMCOutsideItsNetworks(t *testing.T) {
+	bmc, requests := bmcServer(t)
+	address, tunnels := connectProxy(t, bmc.Listener.Addr().String())
+	proxy, err := redfish.ProxyDial("http://"+address, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(bmc.Listener.Addr().String())
+	pin := redfish.PublicKeySHA256(bmc.Certificate())
+	dir := t.TempDir()
+	credentialFiles(t, dir, "server-example-031", pin)
+	store := site.NewStore(nil)
+	assignment := func(device, endpoint string) site.Assignment {
+		return site.Assignment{Device: device, Operation: ops.OperationReference{Kind: "DevicePowerOperation", Name: "example"},
+			Snapshot: ops.DeviceSnapshot{BMCEndpoint: endpoint, SystemUUID: systemUUID, BMCPublicKeySHA256: pin,
+				Extra: map[string]string{custody.SnapshotSystemID: "Self"}}}
+	}
+	management := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/25")}
+	for name, test := range map[string]struct {
+		proxy    redfish.Dial
+		networks []netip.Prefix
+		endpoint string
+		message  string
+	}{
+		"direct-outside":     {nil, management, "https://127.0.0.1:" + port, "outside this site's management networks"},
+		"direct-unset":       {nil, nil, "https://127.0.0.1:" + port, "no BMC management networks configured"},
+		"proxy-outside":      {proxy, management, "https://203.0.113.41:443", "outside this site's management networks"},
+		"proxy-next-network": {proxy, management, "https://198.51.100.200:443", "outside this site's management networks"},
+		"proxy-unset":        {proxy, nil, "https://192.0.2.41:443", "no BMC management networks configured"},
+	} {
+		runner := Runner("example", store, site.NewResults(store), dir, test.proxy, test.networks)
+		// The second Device has no credential files: the same refusal, never
+		// CredentialMissing, shows no credential was read first.
+		for _, device := range []string{"default/server-example-031", "default/server-example-099"} {
+			_, refusal := runner.Access.Prepare(t.Context(), assignment(device, test.endpoint))
+			if refusal == nil || refusal.Reason != site.ReasonNotEnrolled || !strings.Contains(refusal.Message, test.message) {
+				t.Errorf("%s for %s = %+v", name, device, refusal)
+			}
+		}
+	}
+	if requests.Load() != 0 || tunnels.Load() != 0 {
+		t.Fatalf("a refused endpoint sent %d requests over %d tunnels", requests.Load(), tunnels.Load())
+	}
+	direct := Runner("example", store, site.NewResults(store), dir, nil, []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
+	if _, refusal := direct.Access.Prepare(t.Context(), assignment("default/server-example-031", "https://127.0.0.1:"+port)); refusal != nil {
+		t.Fatalf("a BMC inside the site's networks = %+v", refusal)
+	}
+	proxied := Runner("example", store, site.NewResults(store), dir, proxy, management)
+	if _, refusal := proxied.Access.Prepare(t.Context(), assignment("default/server-example-031", "https://192.0.2.41:443")); refusal != nil || tunnels.Load() == 0 {
+		t.Fatalf("a BMC inside the site's networks through the proxy = %+v, %d tunnels", refusal, tunnels.Load())
 	}
 }

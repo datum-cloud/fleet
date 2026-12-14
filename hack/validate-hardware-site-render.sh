@@ -52,7 +52,8 @@ assert deployment.get("progressDeadlineSeconds", 600) >= pod["terminationGracePe
 assert site["env"] == [
     {"name": "FLEET_SITE_PROVIDER", "value": "hardware"},
     {"name": "FLEET_BMC_PROXY", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-proxy", "key": "url", "optional": True}}},
-], "the site names no Device and no BMC route but one optional proxy for all of them: %s" % site["env"]
+    {"name": "FLEET_BMC_NETWORKS", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-networks", "key": "networks", "optional": True}}},
+], "the site names no Device and no BMC route but one optional proxy and the BMC networks for all of them: %s" % site["env"]
 restricted = site["securityContext"]
 assert not restricted.get("privileged") and restricted["allowPrivilegeEscalation"] is False and restricted["readOnlyRootFilesystem"] is True, restricted
 assert restricted["capabilities"] == {"drop": ["ALL"]}, restricted
