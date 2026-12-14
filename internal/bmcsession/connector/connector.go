@@ -282,7 +282,12 @@ func Serve(ctx context.Context, stream net.Conn, key ed25519.PrivateKey, session
 	case err := <-served:
 		cancel(err)
 	}
-	// The session is over either way, so local connections close at once.
+	// The session is over either way. A reply already read from the gateway,
+	// such as the one saying why the session ended, still reaches its local
+	// client; idle local connections close at once.
+	drain, stop := context.WithTimeout(context.Background(), drainTimeout)
+	_ = server.Shutdown(drain)
+	stop()
 	_ = server.Close()
 	fwd.transport.CloseIdleConnections()
 	if cause := context.Cause(ctx); errors.Is(cause, ErrStreamClosed) {
@@ -290,6 +295,10 @@ func Serve(ctx context.Context, stream net.Conn, key ed25519.PrivateKey, session
 	}
 	return nil
 }
+
+// drainTimeout bounds how long a closing connector waits for local
+// replies already in flight.
+const drainTimeout = 5 * time.Second
 
 // forwarder signs and forwards a local request to the gateway.
 type forwarder struct {
