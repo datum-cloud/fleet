@@ -855,11 +855,9 @@ otherwise.
 
 `NOTICE` lists the licenses of the third-party Go modules in Fleet's binaries,
 of the pinned idrac_exporter and its Go modules, and of the npm packages in the
-portal plugins. It does not yet cover the boot image's iPXE and Debian
-components ([#557](https://github.com/datum-cloud/fleet/issues/557)). A
-change to `go.mod`, a portal plugin's lockfile or the pinned idrac_exporter
-revision needs `task notice`, which runs `hack/notice.sh` with Go, jq and the
-plugins' pinned pnpm. CI fails a pull request whose `NOTICE`
+portal plugins. A change to `go.mod`, a portal plugin's lockfile or the pinned
+idrac_exporter revision needs `task notice`, which runs `hack/notice.sh` with
+Go, jq and the plugins' pinned pnpm. CI fails a pull request whose `NOTICE`
 differs from a fresh generation, and a release tag with a stale `NOTICE`
 publishes nothing.
 
@@ -871,6 +869,23 @@ An npm package that ships no license file fails the script. Add its upstream
 license text, with the copyright line, as
 `hack/notice-licenses/<name>@<version>`, with `/` in the name written as `%`.
 The script also fails when a file there names no installed package version.
+
+The boot image carries its own notices in `/usr/share/doc/fleet-boot-https/`,
+outside the `/boot` tree it serves. The Dockerfile's `licenses` stage builds
+them from the image's own inputs with `hack/boot-https/collect-licenses`:
+`COMPONENTS.tsv` lists iPXE and every Debian package in the installer and
+burn-in images with its version, source package and licenses; `ipxe/` holds
+iPXE's license files, the source tree of the pinned commit and the loader's
+build inputs; `debian/` holds each package's copyright file, the license
+texts they refer to and `SOURCES.tsv`, the source package versions on the
+pinned Debian snapshot; `SOURCE-OFFER` is the written offer for the Debian
+sources; `NOTICE` is the file above. The stage fails the build, and so the
+publish, when a shipped package has no copyright file, a copyright file names
+a license text the image lacks, or iPXE's license files or source are missing.
+A copyright file that names a license text Debian never shipped goes in
+`build/boot-https/license-reference-exceptions` as package and file name;
+the stage also fails on an entry no copyright file needs.
+`hack/boot-https/test-collect-licenses.sh` tests these checks.
 
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
