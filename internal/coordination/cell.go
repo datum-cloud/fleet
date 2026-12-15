@@ -862,15 +862,13 @@ func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocation
 // answer is such a change.
 //
 // The site sets the published entry before the write, because the write's
-// event can arrive before its answer. If the API server refuses the write,
-// the write did not land, and the site puts back the entry that it replaced.
-// If the outcome is unknown, the write can have landed, so the entry stays
-// until a read shows the status. The Kubernetes ReplicaSet controller
-// handles an expected create in the same way. It removes the expectation of
-// a create that failed:
-// https://github.com/kubernetes/kubernetes/blob/v1.33.0/pkg/controller/replicaset/replica_set.go#L614-L619
-// Version 1.13.0 kept the expectation after a timeout:
-// https://github.com/kubernetes/kubernetes/blob/v1.13.0/pkg/controller/replicaset/replica_set.go#L497-L506
+// event can arrive before its answer. The entry has no time-to-live, so the
+// outcome of the write decides if it stays. If the API server refuses the
+// write, the write did not land, and the site puts back the entry that it
+// replaced. If the outcome is unknown, the write can have landed, so the
+// entry stays until a read shows the status. An entry that the status does
+// not show sends the next read to the API server (see read). So an entry
+// that stays after a write that did not land costs at most one live read.
 func (r *SiteReconciler) writeStatus(ctx context.Context, handoff *MachineAllocationHandoff, observation Observation) error {
 	replaced := r.setPublished(handoff.Name, observation)
 	updated := handoff.DeepCopy()
