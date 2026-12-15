@@ -319,7 +319,7 @@ func storage(s redfish.InventorySystem) *inventory.ObservedStorage {
 			return nil
 		}
 		out.Drives = append(out.Drives, inventory.ObservedDrive{ID: clip(d.ID, 253), SerialNumber: clip(d.SerialNumber, 253), Model: clip(d.Model, 253), Firmware: clip(d.Revision, 63),
-			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume})
+			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume, Absent: d.Absent})
 	}
 	return out
 }

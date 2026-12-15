@@ -363,7 +363,8 @@ yields no drive, discovery reads the `Drives` collection of each Chassis the
 System links in `Links.Chassis` or, when it links none, of each Chassis whose
 `Links.ComputerSystems` names it. Such a drive's `id` is its path under the
 service root, such as `Chassis/1/Drives/M.2-1`, and a bay reported `Absent` is
-skipped. A System whose Storage lists any drive is recorded from Storage alone,
+skipped. A Storage drive whose `Status.State` is `Absent` is recorded with
+`absent: true`. A System whose Storage lists any drive is recorded from Storage alone,
 so no drive is recorded twice. Storage is never truncated: a System with more
 than 8 Storage resources or linked Chassis, 32 drives or 32 volumes fails the
 whole inventory, as does an unreadable Chassis or Chassis drive. A System that
