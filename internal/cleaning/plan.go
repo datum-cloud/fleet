@@ -9,6 +9,8 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var (
@@ -175,6 +177,17 @@ func Plan(policy ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *
 // Cleanable reports whether every planned drive can be cleaned.
 func Cleanable(plan []ops.PlannedDrive) bool {
 	return !slices.ContainsFunc(plan, func(d ops.PlannedDrive) bool { return d.State != "" })
+}
+
+func StorageUnread(device *inventory.Device) *metav1.Condition {
+	if device == nil || StorageOf(device) != nil {
+		return nil
+	}
+	read := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDocumentsRead)
+	if read == nil || read.Status != metav1.ConditionFalse || read.Reason != inventory.ReasonStorageUnread {
+		return nil
+	}
+	return read
 }
 
 // StorageOf returns the drives discovery last observed for the Device's

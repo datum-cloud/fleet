@@ -17,8 +17,6 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/sealed"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -266,7 +264,7 @@ func checkTargetSerial(device *inventory.Device, serial string) *Refusal {
 		return refuse(ReasonTargetDisks, "discovery has not read the system with the recorded UUID, so the target disk cannot be checked")
 	}
 	if system.Storage == nil {
-		if read := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDocumentsRead); read != nil && read.Status == metav1.ConditionFalse && read.Reason == inventory.ReasonStorageUnread {
+		if read := cleaning.StorageUnread(device); read != nil {
 			refusal := refuse(ReasonTargetDisks, "waiting for discovery to read the server's storage, so the target disk can be checked: %s", read.Message)
 			refusal.Retry = true
 			return refusal

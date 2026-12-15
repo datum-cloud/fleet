@@ -222,7 +222,7 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 	}
 	var inv Inventory
 	omit := func(section string, err error) bool {
-		if !omittable(err) {
+		if ctx.Err() != nil || !omittable(err) {
 			return false
 		}
 		inv.Unread = append(inv.Unread, UnreadDocument{Section: section, Err: err})

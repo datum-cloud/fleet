@@ -126,3 +126,17 @@ func TestInventoryStillFailsOnADocumentItNeeds(t *testing.T) {
 		})
 	}
 }
+
+func TestInventoryFailsWhenItsOwnDeadlinePasses(t *testing.T) {
+	last := "/redfish/v1/Systems/B"
+	b := newStub()
+	b.docs[last].(map[string]any)["EthernetInterfaces"] = map[string]string{"@odata.id": last + "/EthernetInterfaces"}
+	b.docs[last+"/EthernetInterfaces"] = map[string]any{"Members": []any{}}
+	b.hold["GET "+last+"/EthernetInterfaces"] = 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(ctx)
+	if err == nil {
+		t.Fatalf("a read cut short was recorded as one unreadable document: %+v", inv.Unread)
+	}
+}

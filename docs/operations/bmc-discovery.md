@@ -550,14 +550,18 @@ sets `DocumentsRead` False with each document and its outcome:
   no `storage`, and `DocumentsRead` then has reason `StorageUnread`. Storage
   is never partial, so disk wipe and cleaning refuse until a read lists every
   drive. An install that names its target disk by serial waits in `Pending`
-  with `TargetDisksUnknown` until the serial can be checked. A System whose BMC reports no
-  Storage at all is different: no document failed, so a staff install is
-  admitted and the installer's match on the host is the guard.
+  with `TargetDisksUnknown` until the serial can be checked. An allocation
+  that has not claimed its server yet waits too, and is not withdrawn. The
+  reason does not name the System, so on a BMC that serves several, unread
+  storage on one also holds an install on another that reports none. A System
+  whose BMC reports no Storage at all is different: no document failed, so a
+  staff install is admitted and the installer's match on the host is the
+  guard.
 
 The inventory's `observedAt` then moves forward, so power operations are not
 held back by a fault in a document they do not use. HTTP 401 or 403, a pin
-mismatch, a link outside its owner and a list beyond a bound still fail the
-whole read. A read that leaves a part out is retried on the transient-failure
+mismatch, a link outside its owner, a list beyond a bound and the read's own
+deadline still fail the whole read. A read that leaves a part out is retried on the transient-failure
 backoff. An example message:
 
 ```text
