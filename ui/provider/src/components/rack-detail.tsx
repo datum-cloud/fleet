@@ -18,14 +18,14 @@ import { Title } from '@datum-cloud/datum-ui/typography';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
-import { modelLabel, slotKey, type Inventory } from '../inventory';
+import { slotKey, type Inventory } from '../inventory';
 import { deviceConnections, linkStateWords, localLabel, peerLabel, type CableRef, type ConnectionLink, type LinkState } from '../lib/device-connections';
 import { lanesOverlap } from '../lib/cable-ends';
 import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
 import { depthLabel, equipmentDepth } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
-import { deviceModelLabel } from '../lib/hardware-catalog';
+import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
 import { DeviceFaceplate } from './faceplate-drawing';
 import { inventoryHref, rackPlacements, RackOverview } from './inventory-location';
 import { RackPowerRedundancy } from './rack-power';
@@ -156,7 +156,7 @@ function SelectedPanel({ slot, rack, inventory, phone, onClose }: { slot?: Equip
       {/* One line of facts; lifecycle only when it is not the normal state. */}
       <p className="inventory-rack-panel-facts">
         {[
-          device ? deviceModelLabel(device, inventory) : claim ? `${modelLabel(claim.spec.expectedIdentity)} (expected)` : undefined,
+          device ? deviceModelLabel(device, inventory) : claim ? `${claimModelLabel(claim, inventory)} (expected)` : undefined,
           unitsLabel(slot, rack),
           slot.placement.face,
           depthLabel(equipmentDepth(slot, inventory)).toLowerCase(),

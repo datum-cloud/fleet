@@ -142,7 +142,7 @@ describe('the register picker', () => {
   it('finds a server’s site through its placement, its installation plan, or a rack', () => {
     const site: PhysicalRecord = { kind: 'Site', metadata: { name: 'site-a', namespace: 'default' }, spec: { displayName: 'Example site', code: 'EX1', facilityRefs: [{ name: 'facility-a' }] } };
     const rack: PhysicalRecord = { kind: 'Rack', metadata: { name: 'rack-a', namespace: 'default' }, spec: { displayName: 'Rack A', facilityRef: { name: 'facility-a' } } };
-    const claim = (name: string, placement: DeviceClaim['spec']['placement']): DeviceClaim => ({ metadata: { name, namespace: 'default' }, spec: { expectedIdentity: { model: 'x' }, lifecycle: 'Installation', placement } });
+    const claim = (name: string, placement: DeviceClaim['spec']['placement']): DeviceClaim => ({ metadata: { name, namespace: 'default' }, spec: { deviceTypeRef: { name: 'x' }, lifecycle: 'Installation', placement } });
     const records = { sites: [site], racks: [rack], claims: [claim('plan-by-rack', { scope: 'RackUnits', rackRef: { name: 'rack-a' } }), claim('plan-elsewhere', { scope: 'Facility', facilityRef: { name: 'facility-b' } })] };
     expect(deviceSite(server('by-rack', '1'), records)?.spec.code).toBe('EX1');
     expect(deviceSite(server('elsewhere', '2'), records)).toBeUndefined();
@@ -158,7 +158,7 @@ describe('the register picker', () => {
 });
 
 describe('a planned slot', () => {
-  const claim: DeviceClaim = { metadata: { name: 'example-plan-u20', namespace: 'default' }, spec: { lifecycle: 'Installation', expectedIdentity: { manufacturer: 'Example', model: 'EX-G1' }, placement: { scope: 'RackUnits', rackRef: { name: 'rack-a' }, position: 20, height: 1, face: 'front' } } };
+  const claim: DeviceClaim = { metadata: { name: 'example-plan-u20', namespace: 'default' }, spec: { lifecycle: 'Installation', deviceTypeRef: { name: 'example-ex-g1' }, placement: { scope: 'RackUnits', rackRef: { name: 'rack-a' }, position: 20, height: 1, face: 'front' } } };
   const PLANNED = { pool: 'gpu-metal', location: 'example-location', profile: 'gpu-8x', expectedDelivery: '2027-03-01' };
 
   it('is marked as Disabled capacity named after its claim, with the expected profile and no Device', async () => {

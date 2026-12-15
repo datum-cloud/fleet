@@ -297,12 +297,17 @@ export const MACHINE_FINALIZER = 'fleet.datumapis.com/machine-protection';
 export const INVENTORY_API_GROUP = 'fleet.datumapis.com';
 export const INVENTORY_API_VERSION = 'v1alpha1';
 
+/** What a Device is deployed as, or what a hardware model is built as. */
+export type DeviceFunction = 'server' | 'network' | 'power' | 'passive';
+
 export interface DeviceClaim {
   apiVersion?: string;
   kind?: string;
   metadata: ObjectMeta;
   spec: {
-    expectedIdentity: { manufacturer?: string; model: string; serial?: string };
+    /** The planned hardware model: a DeviceType in the claim's namespace. Its class says what the slot is for. */
+    deviceTypeRef: LocalReference;
+    expectedSerial?: string;
     lifecycle: 'Installation';
     displayName?: string;
     cableRefs?: LocalReference[];
@@ -335,8 +340,8 @@ export interface Device {
     // lifecycle defaults to Active. Active and Decommissioning move between
     // each other, Decommissioning moves to Retired, and Retired is terminal.
     lifecycle?: DeviceLifecycle;
-    /** What the asset is for; unset means nobody has said. */
-    role?: 'server' | 'network' | 'power' | 'passive';
+    /** What this box is deployed as; unset means its DeviceType's class decides. */
+    function?: DeviceFunction;
   };
   status?: DeviceStatus;
 }
@@ -499,6 +504,8 @@ export interface PhysicalRecord {
     // Device's own value overrides it.
     componentTemplates?: ComponentTemplate[];
     faceplate?: Faceplate;
+    // DeviceType only. What the model is built as; unset means nobody has said.
+    class?: DeviceFunction;
     facilityRefs?: LocalReference[];
     identifiers?: { provider: string; type: 'PremisesCode' | 'PremisesAlias' | 'PremisesID'; value: string }[];
     facilityRef?: LocalReference;

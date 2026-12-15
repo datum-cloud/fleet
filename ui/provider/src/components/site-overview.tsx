@@ -1,10 +1,10 @@
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@datum-cloud/datum-ui/table';
 import { Link } from 'react-router';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
-import { modelLabel, slotKey, type Inventory } from '../inventory';
+import { slotKey, type Inventory } from '../inventory';
 import { devicePlacement, placementFacility } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
-import { deviceModelLabel } from '../lib/hardware-catalog';
+import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
 import { siteFacilities } from '../lib/site-membership';
 import { DeviceTable, inventoryHref, RacksTable } from './inventory-location';
 import { RecordSummary, RecordTabs, SummaryParts, type RecordTab } from './inventory-record-layout';
@@ -95,7 +95,7 @@ export function SiteOverview({ site, inventory }: { site: PhysicalRecord; invent
           return <TableRow key={slot.key}>
             <TableCell>{link('DeviceClaim', slot.claim)}</TableCell>
             <TableCell>{[multiple || !placement.rackRef ? (facilityRecord ? displayLabel(facilityRecord) : facility) : undefined, inventory.issues?.Rack ? 'Rack unavailable' : rack ? displayLabel(rack) : placement.rackRef?.name, units].filter(Boolean).join(' · ')}</TableCell>
-            <TableCell>{modelLabel(slot.claim.spec.expectedIdentity)}</TableCell>
+            <TableCell>{claimModelLabel(slot.claim, inventory)}</TableCell>
             <TableCell>{inventory.issues?.Device ? '?' : slot.devices.length ? slot.devices.map((device, index) => <span key={device.metadata.name}>{index > 0 && ', '}{link('Device', device)}</span>) : '—'}</TableCell>
           </TableRow>;
         })}</TableBody>

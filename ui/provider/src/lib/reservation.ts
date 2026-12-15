@@ -2,6 +2,7 @@ import type { Device, DeviceClaim, ObjectMeta, PhysicalRecord } from '../../../s
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch } from './api';
 import { displayLabel, type Named } from './display-names';
 import { projectRef, sameConsumer, type BindingPhase, type CapacityStateView, type MachineReclaim } from './capacity-state';
+import { namedType } from './hardware-catalog';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { ensureReservedOffering, type EnsuredOffering, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
@@ -116,8 +117,12 @@ export function useCapacityDevices(enabled: boolean): { devices: Map<string, Dev
   return { devices: map, loaded: !!data, list: data, failed: devices.isError };
 }
 
-/** The records that place a planned slot: its DeviceClaim, its Rack and the Site of its facility. */
-export interface SlotRecords { claims: DeviceClaim[]; racks: PhysicalRecord[]; sites: PhysicalRecord[] }
+/**
+ * The records that place a planned slot: its DeviceClaim, its Rack and the
+ * Site of its facility. `types`, the hardware models, name the model expected
+ * in it; they are read on their own (useHardwareModels).
+ */
+export interface SlotRecords { claims: DeviceClaim[]; racks: PhysicalRecord[]; sites: PhysicalRecord[]; types?: PhysicalRecord[] }
 
 export async function capacitySlots(): Promise<SlotRecords> {
   if (USE_FIXTURES) {
@@ -142,17 +147,33 @@ export function useCapacitySlots(enabled: boolean): { records?: SlotRecords; fai
   return { records: slots.data, failed: slots.isError };
 }
 
+export async function hardwareModels(): Promise<PhysicalRecord[]> {
+  if (USE_FIXTURES) return (await import('./inventory-fixtures')).inventoryFixture.physical.filter((record) => record.kind === 'DeviceType');
+  return fetchInventoryCollection<PhysicalRecord>('devicetypes');
+}
+
+/**
+ * The hardware models (DeviceTypes), which say which Devices and planned
+ * slots are servers. `types` is undefined until read and when they cannot be
+ * read; `failed` tells the two apart.
+ */
+export function useHardwareModels(enabled: boolean): { types?: PhysicalRecord[]; failed: boolean } {
+  const models = useQuery({ queryKey: [PLUGIN_ID, 'hardware-models', PROVIDER_PROJECT, INVENTORY_NAMESPACE], queryFn: hardwareModels, enabled, staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
+  return { types: models.data, failed: models.isError };
+}
+
 /** Where a planned slot is: the code of the Site of its facility, its Rack's name and position, and the model expected in it. */
-export function slotPlace(claim: DeviceClaim, records: Pick<SlotRecords, 'racks' | 'sites'> | undefined): { site?: string; rack?: string; position?: number; model: string } {
+export function slotPlace(claim: DeviceClaim, records: Pick<SlotRecords, 'racks' | 'sites' | 'types'> | undefined): { site?: string; rack?: string; position?: number; model: string } {
   const placement = claim.spec.placement;
   const rack = placement.rackRef ? records?.racks.find((record) => record.metadata.name === placement.rackRef!.name) : undefined;
   const facility = placement.facilityRef?.name ?? rack?.spec.facilityRef?.name;
+  const type = namedType(claim.metadata.namespace, claim.spec.deviceTypeRef?.name, records?.types ?? []);
   const site = facility ? records?.sites.find((record) => !record.metadata.deletionTimestamp && record.spec.facilityRefs?.some((reference) => reference.name === facility)) : undefined;
   return {
     ...(site && { site: site.spec.code || displayLabel(site) }),
     ...(placement.rackRef && { rack: rack ? displayLabel(rack) : placement.rackRef.name }),
     ...(placement.position !== undefined && { position: placement.position }),
-    model: [claim.spec.expectedIdentity.manufacturer, claim.spec.expectedIdentity.model].filter(Boolean).join(' '),
+    model: type ? displayLabel(type) : claim.spec.deviceTypeRef?.name ?? '',
   };
 }
 

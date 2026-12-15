@@ -7,7 +7,10 @@ import { InventoryOperationScope } from './inventory-operation';
 const values: InventoryFormValues = { name: 'synthetic', namespace: 'default', displayName: 'Synthetic hardware', height: '', facility: '', model: 'Example', serial: 'SYNTHETIC-1', claim: { name: 'plan', uid: 'plan-uid', resourceVersion: '1' }, components: [{ id: 'port', name: 'Port', type: 'NetworkPort', positions: 1 }] };
 const endpoint: ReferencedEndpoint = { kind: 'Device', name: 'synthetic-device', uid: 'device-uid', resourceVersion: '1', componentID: 'port', position: 1 };
 const cableValues: InventoryFormValues = { ...values, medium: 'Copper', cableLanes: [{ id: 'lane-1', a: endpoint, b: { ...endpoint, name: 'other', uid: 'other-uid' } }] };
-const planValues: InventoryFormValues = { ...values, planLocation: { kind: 'Rack', name: 'rack', uid: 'rack-uid', resourceVersion: '1' } };
+const planModel = { metadata: { namespace: 'default', name: 'example-2u', uid: 'plan-model-uid', resourceVersion: '7' }, spec: { manufacturerRef: { name: 'example-vendor' }, class: 'server', modelShape: { heightUnits: 2 } } };
+const planMaker = { metadata: { namespace: 'default', name: 'example-vendor', uid: 'plan-maker-uid', resourceVersion: '8' } };
+const planCatalog = { namespace: 'default', name: 'example-2u', uid: 'plan-model-uid', resourceVersion: '7', manufacturer: { name: 'example-vendor', uid: 'plan-maker-uid', resourceVersion: '8' } };
+const planValues: InventoryFormValues = { ...values, catalog: planCatalog, planLocation: { kind: 'Rack', name: 'rack', uid: 'rack-uid', resourceVersion: '1' } };
 const common = inventoryPayload('Facility', values);
 const claim = { metadata: { namespace: 'default', name: 'plan', uid: 'plan-uid', resourceVersion: '1' }, spec: { lifecycle: 'Installation' } };
 const device = { ...hardwarePayload('Device', values, common), metadata: { name: 'synthetic-device', namespace: 'default', uid: 'device-uid', resourceVersion: '1', managedFields: [{ manager: INVENTORY_FIELD_MANAGER }] } };
@@ -70,12 +73,16 @@ describe('catalog selection for new devices', () => {
 
 describe('physical record creation', () => {
   it.each(['Facility', 'Rack'] as const)('creates a new observational plan at a %s without inventing geometry', async kind => {
-    const planValues = { ...values, planLocation: { kind, name: 'location', uid: 'location-uid', resourceVersion: '1' } };
-    const requests = vi.fn().mockResolvedValueOnce(response({ status: { allowed: true } })).mockResolvedValueOnce(response({ metadata: { namespace: 'default', uid: 'location-uid', resourceVersion: '1' } })).mockResolvedValueOnce(response({ metadata: { namespace: 'default', uid: 'plan-uid' } }));
+    const planValues = { ...values, catalog: planCatalog, planLocation: { kind, name: 'location', uid: 'location-uid', resourceVersion: '1' } };
+    const requests = vi.fn().mockResolvedValueOnce(response({ status: { allowed: true } })).mockResolvedValueOnce(response({ metadata: { namespace: 'default', uid: 'location-uid', resourceVersion: '1' } })).mockResolvedValueOnce(response(planModel)).mockResolvedValueOnce(response(planMaker)).mockResolvedValueOnce(response({ metadata: { namespace: 'default', uid: 'plan-uid' } }));
     vi.stubGlobal('fetch', requests);
     await createInventoryRecord('DeviceClaim', planValues, new InventoryOperationScope().begin());
-    const payload = JSON.parse(requests.mock.calls[2][1].body);
+    const payload = JSON.parse(requests.mock.calls[4][1].body);
     expect(payload.spec.lifecycle).toBe('Installation');
+    // The slot names its catalog model; manufacturer and model are never repeated as text.
+    expect(payload.spec.deviceTypeRef).toEqual({ name: 'example-2u' });
+    expect(payload.spec.expectedSerial).toBe('SYNTHETIC-1');
+    expect(payload.spec.expectedIdentity).toBeUndefined();
     expect(payload.spec.placement).toEqual(kind === 'Facility' ? { scope: 'Facility', facilityRef: { name: 'location' } } : { scope: 'RackMembership', rackRef: { name: 'location' } });
     expect(payload.status).toBeUndefined();
   });
@@ -90,6 +97,17 @@ describe('physical record creation', () => {
     expect(body.spec.components[0].type).toBe('NetworkPort');
     expect(Object.keys(body.spec).sort()).toEqual(['claimRef', 'components', 'displayName', 'identity', 'topologyAuthority'].sort());
     expect(body.status).toBeUndefined();
+  });
+  it('refuses a plan without a catalog model, before any request', () => {
+    expect(() => hardwarePayload('DeviceClaim', { ...planValues, catalog: undefined }, common)).toThrow(/hardware model from the catalog/);
+    expect(() => hardwarePayload('DeviceClaim', { ...planValues, catalog: { ...planCatalog, namespace: 'other' } }, common)).toThrow(/hardware model from the catalog/);
+  });
+  it.each(['changed', 'deleted'])('does not create a plan for a %s catalog model', async mode => {
+    const changed = { ...planModel, metadata: { ...planModel.metadata, ...(mode === 'changed' && { resourceVersion: '9' }), ...(mode === 'deleted' && { deletionTimestamp: 'now' }) } };
+    const requests = vi.fn().mockResolvedValueOnce(response({ status: { allowed: true } })).mockResolvedValueOnce(response({ metadata: { namespace: 'default', uid: 'rack-uid', resourceVersion: '1' } })).mockResolvedValueOnce(response(changed));
+    vi.stubGlobal('fetch', requests);
+    await expect(createInventoryRecord('DeviceClaim', planValues, new InventoryOperationScope().begin())).rejects.toMatchObject({ status: 409 });
+    expect(requests).toHaveBeenCalledTimes(3);
   });
   it.each([{ serial: '', systemUUID: '' }, { model: '' }, { systemUUID: 'invented' }, { components: [{ id: 'a', name: 'A', type: 'NetworkPort', positions: 0 }] }, { components: [values.components![0], values.components![0]] }])('rejects incomplete or invalid hardware: %j', invalid => {
     expect(() => hardwarePayload('Device', { ...values, ...invalid } as InventoryFormValues, common)).toThrow();

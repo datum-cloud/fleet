@@ -26,16 +26,17 @@ const POOL = 'example-gpu-metal';
 const PROFILES = fixtureProfiles.list().map(toMachineProfile);
 const PROFILE = PROFILES[0].name;
 
-const claim = (position: number, model = 'EX-G1'): DeviceClaim => ({
+const claim = (position: number, type = 'example-ex-g1'): DeviceClaim => ({
   metadata: { name: `example-plan-u${position}`, namespace: 'default' },
-  spec: { displayName: `GPU slot U${position}`, lifecycle: 'Installation', expectedIdentity: { manufacturer: 'Example', model }, placement: { scope: 'RackUnits', rackRef: { name: 'example-rack-z' }, position, height: 1, face: 'front' } },
+  spec: { displayName: `GPU slot U${position}`, lifecycle: 'Installation', deviceTypeRef: { name: type }, placement: { scope: 'RackUnits', rackRef: { name: 'example-rack-z' }, position, height: 1, face: 'front' } },
 });
 const CLAIMS = [20, 21, 22, 23, 24].map((position) => claim(position));
 const RACK: PhysicalRecord = { kind: 'Rack', metadata: { name: 'example-rack-z', namespace: 'default' }, spec: { displayName: 'Rack Z', facilityRef: { name: 'example-facility-z' } } };
+const MODEL: PhysicalRecord = { kind: 'DeviceType', metadata: { name: 'example-ex-g1', namespace: 'default' }, spec: { displayName: 'Example EX-G1', manufacturerRef: { name: 'example' }, model: 'ex-g1', class: 'server' } };
 const SITE: PhysicalRecord = { kind: 'Site', metadata: { name: 'example-site-z', namespace: 'default' }, spec: { displayName: 'Example site Z', code: 'EX9', facilityRefs: [{ name: 'example-facility-z' }] } };
 const ARRIVED: Device = {
   metadata: { name: 'example-arrived-01', namespace: 'default', uid: 'uid-arrived-01', resourceVersion: '5' },
-  spec: { displayName: 'Arrived GPU 01', claimRef: { name: 'example-plan-u21' }, bmc: { endpoint: 'https://192.0.2.21:443' }, identity: { manufacturer: 'Example', model: 'EX-G1', serial: 'SYNTH-ARRIVED-01', systemUUID: '00000000-0000-4000-8000-000000000121' } },
+  spec: { displayName: 'Arrived GPU 01', claimRef: { name: 'example-plan-u21' }, deviceTypeRef: { name: 'example-ex-g1' }, bmc: { endpoint: 'https://192.0.2.21:443' }, identity: { manufacturer: 'Example', model: 'EX-G1', serial: 'SYNTH-ARRIVED-01', systemUUID: '00000000-0000-4000-8000-000000000121' } },
 };
 
 const delivered = (reason: string, message: string) => [{ type: 'Delivered', status: 'False' as const, reason, message }];
@@ -75,6 +76,7 @@ function serve() {
     if (url.includes('/deviceclaims?')) return data({ items: CLAIMS });
     if (url.includes('/racks?')) return data({ items: [RACK] });
     if (url.includes('/sites?')) return data({ items: [SITE] });
+    if (url.includes('/devicetypes?')) return data({ items: [MODEL] });
     if (url.includes('/locations?')) return data({ items: [location] });
     if (url.includes('/machineallocations?')) return data({ items: [] });
     if (url.includes('/machines?')) return data({ items: [] });

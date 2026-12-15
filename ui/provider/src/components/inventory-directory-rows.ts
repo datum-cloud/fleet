@@ -10,7 +10,7 @@ import type { CableEndpoint, Device, DeviceClaim, PhysicalRecord } from '../../.
 import { modelLabel, slotKey, type Inventory } from '../inventory';
 import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
 import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, type Placement } from '../lib/device-placement';
-import { deviceCatalog } from '../lib/hardware-catalog';
+import { claimCatalog, deviceCatalog } from '../lib/hardware-catalog';
 import { catalogLabel, manufacturerInventory } from '../lib/manufacturer-inventory';
 import { feedCapacity, formatPower, loadLevel, LOAD_WORDS } from '../lib/power-capacity';
 import { classifyFeeds, FEED_CLASS_WORDS, psuFeeds } from '../lib/power-paths';
@@ -201,10 +201,8 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         const slot = inventory.slots.find(item => item.key === slotKey(namespace, claim.metadata.name));
         Object.assign(row.cells, where(claim.spec.placement, namespace));
         if (claim.spec.placement.scope === 'RackUnits' && claim.spec.placement.position === undefined) row.cells.U = unknown('Position not recorded', 'unavailable');
-        const { manufacturer, model } = claim.spec.expectedIdentity;
-        const type = inventory.issues?.DeviceType ? undefined : inventory.physical.find(item => item.kind === 'DeviceType' && item.metadata.namespace === namespace && item.spec.model === model && (!manufacturer || item.spec.manufacturerRef?.name === manufacturer));
-        const maker = manufacturer && !inventory.issues?.Manufacturer ? record('Manufacturer', namespace, manufacturer) : undefined;
-        row.cells.Model = { text: type ? label('DeviceType', type) : maker ? `${label('Manufacturer', maker)} ${model}` : modelLabel(claim.spec.expectedIdentity) };
+        const catalog = claimCatalog(claim, inventory);
+        row.cells.Model = { text: catalog ? label('DeviceType', catalog.model) : claim.spec.deviceTypeRef?.name ?? '' };
         const registered = slot?.devices ?? [];
         row.cells.Device = inventory.issues?.Device ? unknown('Device records unavailable')
           : registered.length === 1 ? { text: label('Device', registered[0]), to: inventoryHref('Device', namespace, registered[0].metadata.name) }

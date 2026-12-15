@@ -396,6 +396,8 @@ describe('CapacityList names', () => {
     status: { phase: 'Active' },
   };
 
+  /** The server hardware model the unsold server below names. */
+  const SERVER_MODEL = { kind: 'DeviceType', metadata: { name: 'example-2u', namespace: 'default' }, spec: { displayName: 'Example 2U', manufacturerRef: { name: 'example-vendor' }, model: 'example-2u', class: 'server' } };
   const deviceRecord = (name: string, uid: string) => ({ metadata: { name, namespace: 'default', uid }, spec: { displayName: 'Example server 01', claimRef: { name: 'plan' }, identity: { model: 'example' } } });
 
   /** The capacity as the dialog reads it again: a raw record at a version. */
@@ -405,7 +407,7 @@ describe('CapacityList names', () => {
     spec: { ...FIXTURE_CAPACITIES[0].spec, deviceRef: { name: DEVICE }, ...(reservedFor && { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: reservedFor } }) },
   });
 
-  function respond({ devices = 'ok', allocations = [], extraDevices = [], assignments, current = live(), patch, create, offering = publishedOffering(), machines = [], locations = [location('example-location')], providerLocations = [location('example-location')], machine }: { devices?: 'ok' | 'denied'; allocations?: unknown[]; extraDevices?: unknown[]; assignments?: unknown[]; current?: unknown; patch?: () => Response; create?: () => Response; offering?: unknown; machines?: unknown[]; locations?: unknown[]; providerLocations?: unknown[]; machine?: () => Response } = {}) {
+  function respond({ models = [SERVER_MODEL], devices = 'ok', allocations = [], extraDevices = [], assignments, current = live(), patch, create, offering = publishedOffering(), machines = [], locations = [location('example-location')], providerLocations = [location('example-location')], machine }: { models?: unknown[] | 'denied'; devices?: 'ok' | 'denied'; allocations?: unknown[]; extraDevices?: unknown[]; assignments?: unknown[]; current?: unknown; patch?: () => Response; create?: () => Response; offering?: unknown; machines?: unknown[]; locations?: unknown[]; providerLocations?: unknown[]; machine?: () => Response } = {}) {
     // The reservation the last accepted write set: a project, null once released, undefined while none was written.
     let written: string | null | undefined;
     fetcher.mockImplementation(async (input, init) => {
@@ -430,6 +432,7 @@ describe('CapacityList names', () => {
         if (url.includes(`/projects/${project}/control-plane/apis/locations.miloapis.com/v1alpha1/locations?`)) return data({ items: locations });
       }
       if (url.includes('/projects/datum-cloud/control-plane/apis/locations.miloapis.com/v1alpha1/locations?')) return data({ items: providerLocations });
+      if (url.includes('/devicetypes?')) return models === 'denied' ? Response.json({ error: 'forbidden' }, { status: 403 }) : data({ items: models });
       if (url.includes('/devices?')) {
         if (devices === 'denied') return Response.json({ error: 'forbidden' }, { status: 403 });
         return data({ items: [deviceRecord(DEVICE, UID), ...extraDevices] });
@@ -2286,7 +2289,7 @@ describe('CapacityList names', () => {
     // none (it records a BMC endpoint), a switch with neither, and a sale
     // record that names no Device.
     const UNSOLD = 'example-unsold-server';
-    const unsold = { metadata: { name: UNSOLD, namespace: 'default', uid: '0a1b2c3d-0000-4000-8000-000000000003', resourceVersion: '4' }, spec: { displayName: 'Example server 02', claimRef: { name: 'plan-2' }, identity: { model: 'example-2u', serial: 'EX-SN-0002', systemUUID: '0a1b2c3d-0000-4000-8000-0000000000aa' }, bmc: { endpoint: 'https://192.0.2.12' } } };
+    const unsold = { metadata: { name: UNSOLD, namespace: 'default', uid: '0a1b2c3d-0000-4000-8000-000000000003', resourceVersion: '4' }, spec: { displayName: 'Example server 02', claimRef: { name: 'plan-2' }, deviceTypeRef: { name: 'example-2u' }, identity: { model: 'example-2u', serial: 'EX-SN-0002', systemUUID: '0a1b2c3d-0000-4000-8000-0000000000aa' }, bmc: { endpoint: 'https://192.0.2.12' } } };
     const SWITCH = { metadata: { name: 'example-switch', namespace: 'default', uid: '0a1b2c3d-0000-4000-8000-000000000004' }, spec: { displayName: 'Example switch', claimRef: { name: 'plan-3' }, identity: { model: 'example-switch' } } };
     const orphan = { ...base, name: 'example-orphan-capacity', namespace: 'default', device: undefined };
     const servers = () => within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByTestId('fleet-plugin-capacity-name').map((cell) => cell.textContent);
@@ -2332,6 +2335,18 @@ describe('CapacityList names', () => {
       renderPage();
       expect(await screen.findByTestId('fleet-plugin-capacity-devices-unread')).toHaveTextContent('Devices could not be read, so servers without a sale record are not listed.');
       expect(servers().sort()).toEqual([CAPACITY, 'example-orphan-capacity'].sort());
+    });
+
+    it('says the hardware models are unreadable instead of guessing which unsold Devices are servers', async () => {
+      const ownFunction = { ...unsold, metadata: { ...unsold.metadata, name: 'example-own-function', uid: '0a1b2c3d-0000-4000-8000-000000000005' }, spec: { ...unsold.spec, displayName: 'Example server 03', function: 'server' } };
+      respond({ models: 'denied', extraDevices: [unsold, ownFunction, SWITCH] });
+      mockResult({ data: [registered] });
+      renderPage();
+      expect(await screen.findByTestId('fleet-plugin-capacity-models-unread')).toHaveTextContent('Hardware models could not be read, so planned slots and Devices without a sale record or a function are not listed.');
+      await within(screen.getByTestId('fleet-plugin-capacity-table')).findByRole('link', { name: 'Example server 03' });
+      // The sold server and the Device that says it is a server; never the unsold Device whose model decides.
+      expect(servers().sort()).toEqual(['Example server 01', 'Example server 03']);
+      expect(screen.queryByTestId('fleet-plugin-capacity-empty')).toBeNull();
     });
 
     it('narrows to one server from the address, as the Devices list links, and filters servers with no sale record by state', async () => {
