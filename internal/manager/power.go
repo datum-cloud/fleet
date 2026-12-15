@@ -95,11 +95,18 @@ func requestPower(ctx context.Context, allocator *allocation.Allocator, machine 
 	return err
 }
 
-// reportedAdopted reports a Machine whose Ready condition carries the reason
-// of a Machine bound to an adopted server.
+// reportedAdopted reports a Machine whose Ready condition carries a reason
+// the staging handler writes for a Machine bound to an adopted server.
 func reportedAdopted(machine *fleetv1.Machine) bool {
 	ready := apimeta.FindStatusCondition(machine.Status.Conditions, "Ready")
-	return ready != nil && (ready.Reason == "Adopted" || ready.Reason == "AdoptedUnobserved")
+	if ready == nil {
+		return false
+	}
+	switch ready.Reason {
+	case "Adopted", "AdoptedUnobserved", "AdoptedNetworkNotAttached":
+		return true
+	}
+	return false
 }
 
 // ProjectPower writes one Machine's status.power. The harness runners call

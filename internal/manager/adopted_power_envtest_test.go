@@ -372,8 +372,9 @@ func TestCustomerRestart(t *testing.T) {
 
 // legacy replaces the bound allocation with one as an earlier build stored it:
 // no Machine generation and no bind-time power state. The Machine's Ready
-// condition reports the adopted server, as the staging handler wrote it then.
-func (p *powered) legacy() {
+// condition is False with the given reason. An earlier build wrote Adopted;
+// the current handler may already have rewritten it before the first event.
+func (p *powered) legacy(reason string) {
 	p.e.t.Helper()
 	ctx, admin := p.e.ctx, p.e.admin
 	stored := &fleetv1.MachineAllocation{}
@@ -405,7 +406,7 @@ func (p *powered) legacy() {
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(p.machine), p.machine); err != nil {
 		p.e.t.Fatal(err)
 	}
-	apimeta.SetStatusCondition(&p.machine.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Adopted", ObservedGeneration: p.machine.Generation})
+	apimeta.SetStatusCondition(&p.machine.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, ObservedGeneration: p.machine.Generation})
 	if err := admin.Status().Update(ctx, p.machine); err != nil {
 		p.e.t.Fatal(err)
 	}
@@ -417,9 +418,15 @@ func (p *powered) legacy() {
 // finds the Machine stating nothing and records that; the owner's Off for a
 // server that is on is then a request and runs once.
 func TestAnEarlierAdoptedAllocationRecordsItsFirstEmptyReadThroughTheProjector(t *testing.T) {
+	for n, reason := range map[int]string{65: "Adopted", 66: "AdoptedNetworkNotAttached"} {
+		t.Run(reason, func(t *testing.T) { earlierAdoptedFirstRead(t, n, reason) })
+	}
+}
+
+func earlierAdoptedFirstRead(t *testing.T, n int, reason string) {
 	e := startEnv(t)
-	p := e.allocateAdopted(65, "", "")
-	p.legacy()
+	p := e.allocateAdopted(n, "", "")
+	p.legacy(reason)
 
 	p.event()
 	held := &fleetv1.MachineAllocation{}
