@@ -166,7 +166,10 @@ which `config/milo` installs. A create, or an update that changes
   `modelShape.heightUnits`, when the model records one. A zero-U model cannot
   take rack units.
 
-Other claim updates do not reach the webhook. Deleting a DeviceType does not
+Other claim updates do not reach the webhook, except on a claim stored without
+a `deviceTypeRef`: every update to it does. While the registration service is
+down, that claim's finalizers cannot be removed. Delete and re-import such
+claims rather than editing them. Deleting a DeviceType does not
 check the claims that name it. Roots without the registration webhook, such as
 `config/standalone` and `config/milo-synthetic`, do not run these checks; the
 staff portal offers only catalog models when it creates a claim. Record the
