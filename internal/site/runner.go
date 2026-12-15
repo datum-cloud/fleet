@@ -857,7 +857,13 @@ func (r *Runner) prepare(ctx context.Context, work *Work, first bool) *custody.R
 	}
 	work.payload = payload
 	var connection any
-	if access, ok := r.Access.(FirstRunAccess); ok && first {
+	if _, manager := kind.(ManagerKind); manager {
+		access, ok := r.Access.(ManagerAccess)
+		if !ok {
+			return &custody.Refusal{Reason: ReasonUnsupportedKind, Message: "this site does not reach the server's BMC over Redfish"}
+		}
+		connection, refusal = access.PrepareManager(ctx, assignment, first)
+	} else if access, ok := r.Access.(FirstRunAccess); ok && first {
 		connection, refusal = access.PrepareFirstRun(ctx, assignment)
 	} else {
 		connection, refusal = r.Access.Prepare(ctx, assignment)

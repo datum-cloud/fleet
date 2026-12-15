@@ -2,6 +2,7 @@ package allocation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -60,6 +62,29 @@ func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
 	state := env.custody(device.Name)
 	if err := env.allocator.Custody.ClaimAfterWipe(env.ctx, device.Name, device.UID, "wrong-handoff", state.Spec.LastResult.Name, state.Spec.Fence-1); !errors.Is(err, custody.ErrUnavailable) {
 		t.Fatalf("stale wipe fence: %v", err)
+	}
+	reset := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-bmcreset-", Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}, Spec: ops.DeviceBMCResetSpec{
+		OperationEnvelope:  ops.OperationEnvelope{Creator: ops.Creator{Username: "staff@example.com", UID: "staff-uid"}, DeviceRef: ops.DeviceReference{Name: device.Name}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "the BMC stopped answering"}}},
+		ExpectedSystemUUID: device.Spec.Identity.SystemUUID}}
+	if err := env.admin.Create(env.ctx, reset); err != nil {
+		t.Fatal(err)
+	}
+	for env.custody(device.Name).Spec.ActiveOperation == nil {
+		if outcome, err := env.loop.Coordinator.Reconcile(env.ctx, device.Name); err != nil || !outcome.Changed {
+			t.Fatalf("the BMC reset was not admitted: %+v, %v", outcome, err)
+		}
+	}
+	active := env.custody(device.Name).Spec.ActiveOperation
+	sent, answered := metav1.NewTime(time.Now().Add(-time.Minute)), metav1.Now()
+	evidence, err := json.Marshal(ops.BMCResetEvidence{SystemBefore: ops.BMCSystemUnanswered, ResetType: ops.ManagerForceRestart, RequestSentAt: &sent, SystemAnsweredAt: &answered, Proof: ops.BMCResetSystemRecovered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.loop.Coordinator.AcceptResult(env.ctx, custody.SiteResult{Site: siteName, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseSucceeded, Evidence: evidence}); err != nil {
+		t.Fatal(err)
+	}
+	if after := env.custody(device.Name).Spec; after.Fence <= state.Spec.Fence || after.LastBMCResult == nil || after.LastBMCResult.Phase != ops.PhaseSucceeded {
+		t.Fatalf("the BMC reset did not run between the wipe and the next allocation: %+v", after)
 	}
 	allocation, err := env.allocator.Allocate(env.ctx, env.request(2))
 	if err != nil {

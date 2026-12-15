@@ -74,6 +74,7 @@ type Kind struct {
 	// authority. Its objects implement ops.Stoppable, and its digest covers
 	// only their InputSpec. See Coordinator.stopActive.
 	Stoppable bool
+	BMCOnly   bool
 	// AdmitWithin, when positive, is how long after its create an operation
 	// of this kind may wait for admission. One still pending then is
 	// cancelled with Expired.

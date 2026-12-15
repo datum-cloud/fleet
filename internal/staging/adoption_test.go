@@ -131,7 +131,7 @@ func (s *stack) operationNames(device string) map[string]bool {
 	s.t.Helper()
 	names := map[string]bool{}
 	for kind, list := range map[string]client.ObjectList{"DeviceCommissioning": &ops.DeviceCommissioningList{}, "DevicePowerOperation": &ops.DevicePowerOperationList{},
-		"DeviceWipe": &ops.DeviceWipeList{}, "DeviceInstallation": &ops.DeviceInstallationList{}, "DeviceDiskWipe": &ops.DeviceDiskWipeList{}} {
+		"DeviceWipe": &ops.DeviceWipeList{}, "DeviceInstallation": &ops.DeviceInstallationList{}, "DeviceDiskWipe": &ops.DeviceDiskWipeList{}, "DeviceBMCReset": &ops.DeviceBMCResetList{}} {
 		if err := s.admin.List(s.ctx, list, client.InNamespace(providerNamespace)); err != nil {
 			s.t.Fatal(err)
 		}

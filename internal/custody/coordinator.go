@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -392,7 +393,10 @@ func admissionFence(operation ops.Operation) int64 {
 // operation status. Custody is written first, so after a crash this copies
 // again. A missing operation is skipped.
 func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody) (bool, error) {
-	if result := custody.Spec.LastResult; result != nil {
+	for _, result := range []*ops.OperationResult{custody.Spec.LastResult, custody.Spec.LastBMCResult} {
+		if result == nil {
+			continue
+		}
 		operation, _, err := c.get(ctx, result.OperationReference, result.Fence)
 		if err != nil {
 			return false, err
@@ -419,7 +423,7 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	// the Admitted status. Withdraw it.
 	if active.Phase == ops.PhaseAdmitted && (operation == nil || operation.OperationStatus().Phase.Ended()) {
 		custody.Spec.ActiveOperation = nil
-		custody.Spec.LastResult = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: "the operation ended or was deleted before its admission was recorded", FinishedAt: metav1.NewTime(c.now())}
+		*c.resultSlot(&custody.Spec, active.Kind) = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: "the operation ended or was deleted before its admission was recorded", FinishedAt: metav1.NewTime(c.now())}
 		_, err := c.writeCustody(ctx, custody)
 		return true, err
 	}
@@ -587,13 +591,29 @@ func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (i
 func (c *Coordinator) finishActive(custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte) {
 	spec := &custody.Spec
 	spec.ActiveOperation = nil
-	spec.LastResult = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
+	result := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
 	if evidence != nil {
-		spec.LastResult.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
+		result.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
 	}
+	*c.resultSlot(spec, active.Kind) = result
 	if spec.Holder.Type == ops.HolderService {
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
 	}
+}
+
+func (c *Coordinator) resultSlot(spec *ops.DeviceCustodySpec, kind string) **ops.OperationResult {
+	if entry := c.Registry.Kind(kind); entry != nil && entry.BMCOnly {
+		return &spec.LastBMCResult
+	}
+	return &spec.LastResult
+}
+
+func CurrentResult(spec *ops.DeviceCustodySpec) *ops.OperationResult {
+	last, bmc := spec.LastResult, spec.LastBMCResult
+	if last == nil || last.Fence == spec.Fence || (bmc != nil && bmc.Fence > last.Fence) {
+		return last
+	}
+	return nil
 }
 
 // failActive ends the active operation Failed when the coordinator has no
@@ -836,7 +856,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	row := rows[0]
 	// A staff operation never runs on a server that adopted capacity
 	// protects, before its Machine binds it or after.
-	if class == CreatorStaff {
+	if class == CreatorStaff && !kind.BMCOnly {
 		if d := c.adoptionFence(ctx, device); d != nil {
 			return *d
 		}
@@ -901,7 +921,7 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 		}
 	}
 	// Preconditions 5 and 6: current discovery and a unique BMC key.
-	if refusal := c.identityCurrent(device, now); refusal != nil {
+	if refusal := c.identityCurrent(kind, device, now); refusal != nil {
 		if row.Queue || refusal.Retry {
 			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: refusal.Retry && !row.Queue}
 		}
@@ -936,8 +956,10 @@ func fail(reason, format string, args ...any) decision {
 // behind another operation does not use the bound up.
 func waitingSince(operation ops.Operation, custody *ops.DeviceCustody) time.Time {
 	since := operation.GetCreationTimestamp().Time
-	if last := custody.Spec.LastResult; last != nil && last.FinishedAt.After(since) {
-		since = last.FinishedAt.Time
+	for _, last := range []*ops.OperationResult{custody.Spec.LastResult, custody.Spec.LastBMCResult} {
+		if last != nil && last.FinishedAt.After(since) {
+			since = last.FinishedAt.Time
+		}
 	}
 	return since
 }
@@ -946,8 +968,12 @@ func waitingSince(operation ops.Operation, custody *ops.DeviceCustody) time.Time
 // BMC discovery matched the recorded identity against this Device
 // generation, completed an inventory read within DiscoveryMaxAge, and
 // recorded the BMC key at the current endpoint.
-func (c *Coordinator) identityCurrent(device *inventory.Device, now time.Time) *Refusal {
-	return identityRefusal(device, now, c.config().DiscoveryMaxAge)
+func (c *Coordinator) identityCurrent(kind *Kind, device *inventory.Device, now time.Time) *Refusal {
+	maxAge := c.config().DiscoveryMaxAge
+	if kind.BMCOnly {
+		maxAge = math.MaxInt64
+	}
+	return identityRefusal(device, now, maxAge)
 }
 
 // DiscoveryCurrent reports whether discovery evidence for the Device is

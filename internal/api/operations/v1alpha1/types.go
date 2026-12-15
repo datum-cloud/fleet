@@ -69,6 +69,7 @@ type DeviceCustodySpec struct {
 	Fence           int64            `json:"fence"`
 	ActiveOperation *ActiveOperation `json:"activeOperation,omitempty"`
 	LastResult      *OperationResult `json:"lastResult,omitempty"`
+	LastBMCResult   *OperationResult `json:"lastBMCResult,omitempty"`
 }
 
 // DeviceReference names the Device. No spec holds an object UID: the Device
@@ -579,6 +580,9 @@ func addKnown(s *runtime.Scheme) error {
 		return err
 	}
 	if err := addDiskWipe(s); err != nil {
+		return err
+	}
+	if err := addBMCReset(s); err != nil {
 		return err
 	}
 	if err := addSession(s); err != nil {
