@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 )
 
 const pinIndex = "status.discovery.tls.publicKeySHA256"
@@ -38,6 +39,9 @@ const pinIndex = "status.discovery.tls.publicKeySHA256"
 func NewScheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	if err := ops.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
 	return scheme, inventory.AddToScheme(scheme)
@@ -127,11 +131,26 @@ func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc 
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}}}
 	})
-	err = builder.ControllerManagedBy(mgr).
+	controllerBuilder := builder.ControllerManagedBy(mgr).
 		Named("bmc-discovery").
 		For(&inventory.Device{}).
 		Watches(&inventory.Device{}, sharedKey).
-		WatchesRawSource(source.Kind(secrets.GetCache(), client.Object(&corev1.Secret{}), credential)).
+		WatchesRawSource(source.Kind(secrets.GetCache(), client.Object(&corev1.Secret{}), credential))
+	if c.RefreshForInstallations {
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &ops.DeviceInstallation{}, RequestDeviceIndex, RequestDevice); err != nil {
+			return nil, err
+		}
+		r.Requests = mgr.GetClient()
+		request := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
+			installation, ok := o.(*ops.DeviceInstallation)
+			if !ok || !WantsRefresh(installation.Status) || installation.Spec.DeviceRef.Name == "" {
+				return nil
+			}
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: installation.Namespace, Name: installation.Spec.DeviceRef.Name}}}
+		})
+		controllerBuilder = controllerBuilder.Watches(&ops.DeviceInstallation{}, request)
+	}
+	err = controllerBuilder.
 		WithOptions(controller.Options{MaxConcurrentReconciles: c.Concurrency}).
 		Complete(r)
 	if err != nil {

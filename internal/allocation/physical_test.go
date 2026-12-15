@@ -110,7 +110,7 @@ func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
 	if err := env.admin.Status().Update(env.ctx, current); err != nil {
 		t.Fatal(err)
 	}
-	if err := courier.Deliver(env.ctx, device.Name); !errors.As(err, &refusal) || refusal.Reason != custody.ReasonDeviceIdentityMismatch || remote.deliveries != 0 {
+	if err := courier.Deliver(env.ctx, device.Name); !errors.As(err, &refusal) || refusal.Reason != custody.ReasonDiscoveryNotCurrent || remote.deliveries != 0 {
 		t.Fatalf("dispatch with stale matching inventory: delivered=%d err=%v", remote.deliveries, err)
 	}
 	current.Status.Discovery.Inventory.ObservedAt = observed

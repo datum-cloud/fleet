@@ -137,7 +137,17 @@ A staff installation is refused, ending `Failed` with nothing sent, when:
 | Every check an installation already has: delivery offered and qualified, boot interface with a MAC, current identity, unique BMC key | as before |
 
 A read of the allocations that fails decides nothing: the installation stays
-`Pending` and is checked again until the staff expiry cancels it.
+`Pending` and is checked again until the staff expiry cancels it. So does
+discovery that is not current, such as while a BMC stops answering and its
+last inventory read grows older than two hours: the installation stays
+`Pending` with `DiscoveryNotCurrent` and a message that it waits for
+discovery, and is admitted once discovery reads the BMC again. BMC discovery
+running with
+[`refreshForInstallations`](../operations/bmc-discovery.md#scheduling) reads
+the BMC at once for it. Discovery that found another identity ends it `Failed`
+with `DeviceIdentityMismatch`. If no read completes within the five-minute
+staff expiry, it ends `Cancelled` with `Expired`, and the message names the
+discovery it waited for.
 
 ### When the operator's serial is not checked
 

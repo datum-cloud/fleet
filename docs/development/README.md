@@ -57,7 +57,8 @@ is implemented on the same custody, and nothing creates power operations yet.
 [Management sessions](device-custody.md#device-management-sessions) are
 implemented on the same custody: the kind, the stop rule for stoppable kinds,
 the site's relay endpoint, the site worker, and progress results that publish
-a session's connection. Nothing creates sessions yet.
+a session's connection. The Fleet provider for Metal creates them for a
+customer's `MachineManagementSession`.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
@@ -86,8 +87,13 @@ The [BMC session data path](bmc-session-datapath.md) is **implemented and
 tested in process**: the customer's connector, the session relay, the site
 gateway, and the virtual Redfish service it serves. A site with its
 [relay flags](../operations/bmc-session-relay.md) set runs it for each session,
-and `config/components/bmc-session-relay` packages the relay. The session API
-does not exist, so nothing creates sessions yet.
+and `config/components/bmc-session-relay` packages the relay.
+
+The customer's [BMC management session API](bmc-management-sessions.md) is
+**implemented behind a flag**: `MachineManagementSession`, the session
+profiles on an offering, admission and status in fleet-manager with
+`--management-sessions`, the session roles, and the connector's use of the API
+through datumctl or a kubeconfig. Tested against a real API server.
 
 Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated
@@ -620,7 +626,16 @@ allocator selects again. An `Active` allocation that lost custody is not repaire
 
 Installation admission creates a `DeviceInstallation` named from the allocation
 and the Installation UID. The Installation's predecessor must be the Machine's
-current installation, and bootstrap data goes through the sealed store. Response-loss
+current installation, and bootstrap data goes through the sealed store. An
+Installation waits in `Pending`, with the reason on its `Accepted` and `Ready`
+conditions, for a condition that clears by itself: its MachineImage does not exist
+yet (`ImageNotFound`), the image's publication record is not written yet
+(`ImageNotEntitled`), the image-use check could not complete
+(`AuthorizationUnavailable`, retried with backoff), or the predecessor it names is
+an Installation of the same Machine that has not finished (`PredecessorInstalling`).
+A MachineImage event or the predecessor's status change wakes it. It fails for an
+outcome that cannot change: a withdrawn or incompatible image, a denial, or a
+predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
 holder to `Release`, closes the gates, wipes the Device, deletes the quota claim,
 and only then returns the Device to `None`. The allocation, installations and
@@ -799,10 +814,8 @@ reservation, deletion safety, adoption or new hardware-effect path is establishe
 
 [Activity policies](activity-policies.md) are **implemented and tested
 offline**: one ActivityPolicy per Fleet kind in `config/milo/activity/policies`,
-so each change reads as a sentence with actor and reason. No Milo applies them
-yet, and Milo records Fleet's API groups without request bodies, so until the
-deployment
-changes both only the shorter sentences appear.
+so each change reads as a sentence with actor and reason. Deployments that
+record only audit metadata get shorter sentences without request details.
 
 ## Boot endpoint windows
 

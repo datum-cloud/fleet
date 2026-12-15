@@ -16,7 +16,7 @@
 # its type check. Fleet's controllers authenticate as
 # system:<name>@fleet.datumapis.com and read as "Fleet".
 #
-# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
 # links carry the Device's UID so the History tab can find them, and map
 # lookups turn an action or phase into words.
@@ -36,10 +36,12 @@ spec:
         && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
-        && has(audit.requestObject.spec.state)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/state')))
+        && has(audit.requestObject.spec.state) : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/state' || op.path.startsWith('/spec/state/'))))
         && has(audit.responseObject.spec)
         && audit.responseObject.spec.state == 'Suspended'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} suspended the access of
         {{ has(audit.responseObject.spec.audience.projectRef)
@@ -49,8 +51,11 @@ spec:
         link(audit.objectRef.name, audit.objectRef) }}){{ type(audit.requestObject) ==
         map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -61,10 +66,12 @@ spec:
         && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
-        && has(audit.requestObject.spec.state)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/state')))
+        && has(audit.requestObject.spec.state) : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/state' || op.path.startsWith('/spec/state/'))))
         && has(audit.responseObject.spec)
         && audit.responseObject.spec.state == 'Active'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} resumed the access of
         {{ has(audit.responseObject.spec.audience.projectRef)
@@ -74,8 +81,11 @@ spec:
         link(audit.objectRef.name, audit.objectRef) }}){{ type(audit.requestObject) ==
         map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -94,8 +104,11 @@ spec:
         audit.responseObject.spec.machineOfferingRef.name }}{{ type(audit.requestObject)
         == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -111,8 +124,11 @@ spec:
         link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
         map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -123,14 +139,18 @@ spec:
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.metadata)
+        && has(audit.responseObject.metadata.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
         ? 'Fleet' : link(actor, actorRef) }} added access grant {{
         link(audit.responseObject.metadata.name, audit.responseObject) }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -139,6 +159,7 @@ spec:
         audit.verb == 'delete'
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
         ? 'Fleet' : link(actor, actorRef) }} revoked access grant
@@ -152,12 +173,16 @@ spec:
         && !has(audit.objectRef.subresource)
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} changed access grant {{ link(audit.objectRef.name,
         audit.objectRef) }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}

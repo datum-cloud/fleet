@@ -119,7 +119,8 @@ func startStack(t *testing.T) *stack {
 	store := site.NewStore(nil)
 	enrollment := fixture.Enrollment{}
 	runner := &site.Runner{Begun: &site.ProcessBeginnings{}, Site: siteName, Store: store, Results: site.NewResults(store), Access: fixture.Access{Enrollment: enrollment},
-		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{}}, Poll: 20 * time.Millisecond}
+		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{},
+			"DeviceManagementSession": servingGateway{}}, Poll: 20 * time.Millisecond}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx}
 	server := httptest.NewServer(siteapi.Handler(dispatcher, store, runner.Results, custody.NetworkBootOnly, "", func() (string, error) { return siteToken, nil }))
 	t.Cleanup(func() { cancel(); server.Close(); dispatcher.Wait() })
@@ -344,7 +345,7 @@ func (s *stack) handler() Handler {
 // handlerFor is the staging handler for one consumer project; the provider
 // project's objects live on the stack's API server.
 func (s *stack) handlerFor(public client.Client, project controller.ProjectIdentity) Handler {
-	return Handler{Public: public, Live: public, Provider: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
+	return Handler{Public: public, Live: public, Provider: s.admin, ProviderLive: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
 }
 
 // claim creates a powered-off Machine in the default consumer's default

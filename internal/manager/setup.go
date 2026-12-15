@@ -33,6 +33,8 @@ type Handlers struct {
 	Installation          Handler
 	MachineProjector      Handler
 	InstallationProjector Handler
+	// Session serves MachineManagementSessions. Nil leaves them inert.
+	Session Handler
 }
 
 // SetupOptions configures the manager's controllers. Projects are not part of
@@ -116,6 +118,10 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 		if handlers.Machine == nil || handlers.Installation == nil || handlers.MachineProjector == nil || handlers.InstallationProjector == nil {
 			return nil, ErrEventWiringUnavailable
 		}
+		session := handlers.Session
+		if session == nil {
+			session = BlockedHandler
+		}
 		return &ProjectRuntime{
 			Binding:      binding,
 			Reader:       reader,
@@ -123,12 +129,14 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			Mappers:      Mappers{Reader: reader, Project: binding.Project, ClusterName: binding.ClusterName},
 			Machine:      NewLifecycleOwner(handlers.Machine, handlers.MachineProjector),
 			Installation: NewLifecycleOwner(handlers.Installation, handlers.InstallationProjector),
+			Session:      NewLifecycleOwner(session, BlockedHandler),
 		}, nil
 	}
 	projects.mu.Unlock()
 
 	machineOwner := func(r *ProjectRuntime) *LifecycleOwner { return r.Machine }
 	installationOwner := func(r *ProjectRuntime) *LifecycleOwner { return r.Installation }
+	sessionOwner := func(r *ProjectRuntime) *LifecycleOwner { return r.Session }
 
 	claim := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
 		Named("fleet-machine-events").
@@ -162,6 +170,9 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			// An installation's phase and result wake the consumer's
 			// Installation that asked for it.
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceInstallation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			// A management session's phase, connection and result wake the
+			// customer's session that asked for it.
+			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceManagementSession{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
 			// An offering or assignment change can grant or withdraw a
 			// pending Machine's access.
 			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&providerv1.MachineOffering{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
@@ -176,9 +187,17 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 	if err := installation.Complete(ClusterProjectReconciler{Projects: projects, Owner: installationOwner}); err != nil {
 		return err
 	}
+	sessions := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
+		Named("fleet-session-events").
+		Watches(&fleetv1.MachineManagementSession{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...)
+	if err := sessions.Complete(ClusterProjectReconciler{Projects: projects, Owner: sessionOwner}); err != nil {
+		return err
+	}
 	installationRoutes := mcbuilder.TypedControllerManagedBy[RouteRequest](mgr).
 		Named("fleet-installation-routes").
-		Watches(&fleetv1.Machine{}, routeHandler(projects, RouteMachine), watchOptions(PrimaryPredicate())...)
+		Watches(&fleetv1.Machine{}, routeHandler(projects, RouteMachine), watchOptions(PrimaryPredicate())...).
+		Watches(&fleetv1.MachineImage{}, routeHandler(projects, RouteImage), watchOptions(DependencyPredicate())...).
+		Watches(&fleetv1.Installation{}, routeHandler(projects, RoutePredecessor), watchOptions(DependencyPredicate())...)
 	return installationRoutes.Complete(ClusterRouteReconciler{Projects: projects, Owner: installationOwner})
 }
 

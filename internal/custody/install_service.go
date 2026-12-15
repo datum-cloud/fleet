@@ -16,6 +16,7 @@ import (
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/sealed"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -166,8 +167,13 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 		return refuse(ReasonDeviceNotActive, "the Device is not Active")
 	}
 	allocation := &metal.MachineAllocation{}
-	if admission.Reader == nil || admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: ref.Name}, allocation) != nil {
+	if admission.Reader == nil {
 		return refuse(ReasonHolderMismatch, "the allocation's pinned HTTPS install inputs cannot be read")
+	}
+	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: ref.Name}, allocation); apierrors.IsNotFound(err) {
+		return refuse(ReasonHolderMismatch, "no allocation %s holds the pinned HTTPS install inputs", ref.Name)
+	} else if err != nil {
+		return undecided(ReasonHolderMismatch, "waiting: the allocation's pinned HTTPS install inputs could not be read: %v", err)
 	}
 	if allocation.Status.Phase != metal.AllocationActive || !allocation.DeletionTimestamp.IsZero() || allocation.Spec.AllocationOnly || allocation.Spec.DeviceRef.Name != device.Name || string(device.UID) == "" || allocation.Labels[ops.LabelDeviceUID] != string(device.UID) || allocation.Spec.HTTPSInstall == nil {
 		return refuse(ReasonHolderMismatch, "no active HTTPS install allocation names this Device incarnation")

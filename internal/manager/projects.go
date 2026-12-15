@@ -47,6 +47,7 @@ type ProjectRuntime struct {
 	Mappers      Mappers
 	Machine      *LifecycleOwner
 	Installation *LifecycleOwner
+	Session      *LifecycleOwner
 
 	reconcileMu sync.RWMutex
 	stopped     bool

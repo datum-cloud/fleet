@@ -204,6 +204,11 @@ func TestOfferingSchema(t *testing.T) {
 		{"without capacity", map[string]any{"profilePolicy": policy}, false},
 		{"without a capacity namespace", map[string]any{"profilePolicy": policy, "capacity": map[string]any{"machineCapacities": map[string]any{}}}, false},
 		{"duplicate profiles", map[string]any{"profilePolicy": map[string]any{"allowedProfiles": []any{map[string]any{"name": "small"}, map[string]any{"name": "small"}}}, "capacity": capacity}, false},
+		{"observe sessions without power control", map[string]any{"profilePolicy": policy, "access": map[string]any{"managementSessionProfiles": []any{"Observe"}}, "capacity": capacity}, true},
+		{"every session profile with power control", map[string]any{"profilePolicy": policy, "access": map[string]any{"powerControl": true, "managementSessionProfiles": []any{"Observe", "Power", "Boot"}}, "capacity": capacity}, true},
+		{"power sessions without power control", map[string]any{"profilePolicy": policy, "access": map[string]any{"managementSessionProfiles": []any{"Observe", "Power"}}, "capacity": capacity}, false},
+		{"boot sessions with power control off", map[string]any{"profilePolicy": policy, "access": map[string]any{"powerControl": false, "managementSessionProfiles": []any{"Boot"}}, "capacity": capacity}, false},
+		{"an unknown session profile", map[string]any{"profilePolicy": policy, "access": map[string]any{"powerControl": true, "managementSessionProfiles": []any{"Admin"}}, "capacity": capacity}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if errs := validateObject(t, crd, offering(test.spec), nil); (len(errs) == 0) != test.allowed {
