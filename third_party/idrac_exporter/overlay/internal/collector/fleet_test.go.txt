@@ -85,6 +85,7 @@ func admitFixture(t *testing.T, source *FleetCollector) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	store.Now = func() time.Time { return source.now() }
 	if err := source.SetAdmission(store); err != nil {
 		t.Fatal(err)
 	}
@@ -518,21 +519,21 @@ func TestFleetAuthBackoffRetriesAndRearms(t *testing.T) {
 			expect(6, "fleet_hardware_collection_success 1", healthy)
 			server.reject(status, "")
 			expect(7, failed, backing)
-			for _, step := range []time.Duration{time.Second, 5 * time.Minute, fleetAuthBackoff - 5*time.Minute - 2*time.Second} {
+			for _, step := range []time.Duration{time.Second, 5 * time.Minute, hardwaretelemetryadmission.RetryAfter - 5*time.Minute - 2*time.Second} {
 				clock.Advance(step)
 				expect(7, failed, backing)
 			}
 			clock.Advance(time.Second)
 			expect(8, failed, backing)
-			clock.Advance(fleetAuthBackoff / 2)
+			clock.Advance(hardwaretelemetryadmission.RetryAfter / 2)
 			expect(8, failed, backing)
-			clock.Advance(fleetAuthBackoff / 2)
+			clock.Advance(hardwaretelemetryadmission.RetryAfter / 2)
 			server.reject(0, "")
 			expect(14, "fleet_hardware_collection_success 1", "fleet_hardware_coverage_complete 1", "idrac_sensors_temperature", "fleet_hardware_collection_started_timestamp_seconds", healthy)
 			expect(19, "fleet_hardware_collection_success 1", healthy)
 			server.reject(status, "/redfish/v1/Chassis/Self/Thermal")
 			expect(24, failed, backing)
-			clock.Advance(fleetAuthBackoff - time.Nanosecond)
+			clock.Advance(hardwaretelemetryadmission.RetryAfter - time.Nanosecond)
 			expect(24, failed, backing)
 		})
 	}
@@ -566,7 +567,7 @@ func TestFleetBusyScrapeReportsBackoff(t *testing.T) {
 	if output := fleetGather(t, collector); !strings.Contains(output, "fleet_hardware_credentials_rejected 1") || !strings.Contains(output, "fleet_hardware_collection_success 0") {
 		t.Fatal(output)
 	}
-	clock.Advance(fleetAuthBackoff)
+	clock.Advance(hardwaretelemetryadmission.RetryAfter)
 	if output := fleetGather(t, collector); !strings.Contains(output, "fleet_hardware_credentials_rejected 0") {
 		t.Fatal(output)
 	}
@@ -604,6 +605,6 @@ func TestFleetConcurrentScrapesOneRejectionPerWindow(t *testing.T) {
 		if got := fixture.server.requests.Load(); got != window {
 			t.Fatalf("requests=%d in window %d", got, window)
 		}
-		clock.Advance(fleetAuthBackoff)
+		clock.Advance(hardwaretelemetryadmission.RetryAfter)
 	}
 }

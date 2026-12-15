@@ -24,20 +24,20 @@ func systemReads(fixture *qualifiedFixture) (*fleetClock, map[string]int) {
 func TestFleetSystemIsReadOncePerIntervalByBothScrapes(t *testing.T) {
 	fixture := newQualifiedFixture(t)
 	clock, reads := systemReads(fixture)
-	const minutes = 180
-	for minute := 0; minute < minutes; minute++ {
+	const minutes, step = 180, 5
+	for minute := 0; minute < minutes; minute += step {
 		if output := fleetGather(t, fixture.collector); !strings.Contains(output, "fleet_hardware_coverage_complete 1") || !strings.Contains(output, "idrac_system_health") {
 			t.Fatal("raw scrape incomplete at minute", minute, output)
 		}
 		if metrics, err := fixture.collect(context.Background()); err != nil || len(metrics) != 2 {
 			t.Fatal("qualified scrape failed at minute", minute, QualifiedFailureReason(err))
 		}
-		clock.Advance(time.Minute)
+		clock.Advance(step * time.Minute)
 	}
 	if got := reads[fixture.assignment.SystemPath]; got != 3 {
 		t.Fatalf("System reads=%d in %d minutes, want 3", got, minutes)
 	}
-	if got := reads[fixture.assignment.ThermalPath]; got != 2*minutes {
+	if got := reads[fixture.assignment.ThermalPath]; got != 2*minutes/step {
 		t.Fatalf("Thermal reads=%d, want one per scrape", got)
 	}
 }

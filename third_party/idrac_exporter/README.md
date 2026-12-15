@@ -134,12 +134,13 @@ BMC. The first scrape after the backoff tries again. If the BMC now accepts the
 credentials, collection resumes without a restart; this covers a credential
 corrected on the BMC. A credential corrected in configuration still needs a
 restart, because configuration is read once. Another rejection starts a new
-backoff. At most one rejected request is sent per target per backoff window,
-with one exception: a rejection that arrives after the scrape timed out or the
-caller disconnected is not seen, so it starts no backoff and the next scrape
-sends again. The state is in memory, so a restarted process tries once
-immediately. The gauge reads 0 once the backoff ends, which does not by itself
-show that the credentials were accepted.
+backoff. The [admission store](../../docs/enhancements/hardware-telemetry/sole-executor.md)
+keeps the backoff, so it survives a restart and covers discovery too: a BMC meets
+at most one rejected request per 10 minutes from this exporter. A request that
+timed out, lost its connection or was cancelled after it was sent blocks the
+target for the same 10 minutes, without setting the gauge. A block an operator
+enrolled never ends by itself. The gauge reads 0 once the backoff ends, which
+does not by itself show that the credentials were accepted.
 Other targets are unaffected. There is no session creation and no password,
 target URL or raw-body logging.
 

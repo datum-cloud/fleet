@@ -14,6 +14,7 @@ import (
 	"time"
 
 	qualification "github.com/mrlhansen/idrac_exporter/internal/hardwarequalification"
+	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )
@@ -341,7 +342,10 @@ func TestFleetQualifiedDiagnosticReasons(t *testing.T) {
 				f.collector.gate <- struct{}{}
 				defer func() { <-f.collector.gate }()
 			case "prior":
-				f.collector.rejectedAt = f.collector.now()
+				f.server.reject(http.StatusUnauthorized, "")
+				fleetGather(t, f.collector)
+				f.server.reject(0, "")
+				calls = 0
 			case "guard":
 				f.guard.Invalidate()
 			case "selection":
@@ -410,7 +414,7 @@ func TestFleetQualifiedAuthBackoff(t *testing.T) {
 				t.Fatal("rejection not reported", QualifiedFailureReason(err))
 			}
 			sent := fixture.server.requests.Load()
-			for _, step := range []time.Duration{0, time.Minute, fleetAuthBackoff - time.Minute - time.Nanosecond} {
+			for _, step := range []time.Duration{0, time.Minute, hardwaretelemetryadmission.RetryAfter - time.Minute - time.Nanosecond} {
 				clock.Advance(step)
 				if metrics, err := fixture.collect(context.Background()); err != QualifiedPriorAuthBlock || len(metrics) != 0 {
 					t.Fatal("backoff not reported", QualifiedFailureReason(err))

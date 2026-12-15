@@ -15,9 +15,16 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 var ErrUnavailable = errors.New("hardware request admission unavailable")
+
+// RetryAfter is how long a device gets no request after the store records that
+// its BMC refused one or did not finish answering one. Then it admits a single
+// request, and what that request meets decides again. One refused login per
+// window stays far below the lockout limits of BMC accounts.
+const RetryAfter = 10 * time.Minute
 
 type State string
 
@@ -45,6 +52,22 @@ type record struct {
 	State       State  `json:"state"`
 	Revision    uint64 `json:"revision"`
 	InputDigest string `json:"input_digest,omitempty"`
+	// BlockedAt is when this store recorded the outcome that blocks the
+	// device, or when it sent a request still InFlight. A block without it was
+	// enrolled by an operator, or written before the store kept the time, and
+	// never ends by itself.
+	BlockedAt time.Time `json:"blocked_at,omitzero"`
+}
+
+// blocked reports whether the record admits no request at now.
+func (entry record) blocked(now time.Time) bool {
+	switch entry.State {
+	case Allowed:
+		return false
+	case Denied, Unknown:
+		return entry.BlockedAt.IsZero() || now.Sub(entry.BlockedAt) < RetryAfter
+	}
+	return true
 }
 
 type snapshot struct {
@@ -59,6 +82,9 @@ type envelope struct {
 }
 
 type Store struct {
+	// Now is the clock that times RetryAfter, time.Now when nil. Set it before
+	// the first request.
+	Now       func() time.Time
 	mu        sync.Mutex
 	cond      *sync.Cond
 	directory string
@@ -152,6 +178,12 @@ func Open(directory, expectedStoreID string) (*Store, error) {
 		physical[entry.PhysicalUUID] = true
 		origins[entry.BMCOrigin] = true
 		pins[entry.SPKISHA256] = true
+		// The exclusive lock proves that the process which sent this request
+		// is gone, so its outcome is unknown.
+		if entry.State == InFlight && !entry.BlockedAt.IsZero() {
+			entry.State = Unknown
+			store.state.Records[scope] = entry
+		}
 	}
 	store.last = body
 	return store, nil
@@ -206,6 +238,22 @@ func (store *Store) Validate(binding Binding) error {
 	return nil
 }
 
+func (store *Store) now() time.Time {
+	if store.Now != nil {
+		return store.Now()
+	}
+	return time.Now()
+}
+
+// Denied reports whether the device's BMC refused a request and the store
+// admits no other yet.
+func (store *Store) Denied(binding Binding) bool {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	entry := store.state.Records[binding.ScopeID]
+	return entry.Binding == binding && entry.State == Denied && entry.blocked(store.now())
+}
+
 func (store *Store) Do(binding Binding, inputDigest string, client *http.Client, request *http.Request) (*http.Response, error) {
 	if client == nil || request == nil || request.URL == nil || request.Method != http.MethodGet || request.Body != nil || request.Context().Err() != nil || !digest.MatchString(inputDigest) || request.URL.Scheme+"://"+request.URL.Host != binding.BMCOrigin || request.URL.User != nil || request.URL.Opaque != "" || (request.Host != "" && request.Host != request.URL.Host) {
 		return nil, ErrUnavailable
@@ -222,7 +270,7 @@ func (store *Store) Do(binding Binding, inputDigest string, client *http.Client,
 	}
 	store.mu.Lock()
 	entry := store.state.Records[binding.ScopeID]
-	if !store.intact() || !binding.Valid() || entry.Binding != binding || entry.State != Allowed || entry.Revision == ^uint64(0) {
+	if !store.intact() || !binding.Valid() || entry.Binding != binding || entry.blocked(store.now()) || entry.Revision == ^uint64(0) {
 		store.mu.Unlock()
 		return nil, ErrUnavailable
 	}
@@ -230,7 +278,7 @@ func (store *Store) Do(binding Binding, inputDigest string, client *http.Client,
 		store.mu.Unlock()
 		return nil, ErrUnavailable
 	}
-	entry.State, entry.InputDigest, entry.Revision = InFlight, sum(inputs), entry.Revision+1
+	entry.State, entry.InputDigest, entry.Revision, entry.BlockedAt = InFlight, sum(inputs), entry.Revision+1, store.now().UTC()
 	store.state.Records[binding.ScopeID] = entry
 	if store.save() != nil {
 		store.mu.Unlock()
@@ -264,7 +312,10 @@ func (store *Store) Do(binding Binding, inputDigest string, client *http.Client,
 	if readErr != nil || !bytes.Equal(body, store.last) {
 		store.failed = true
 	}
-	entry.State = outcome
+	entry.State, entry.BlockedAt = outcome, store.now().UTC()
+	if outcome == Allowed {
+		entry.BlockedAt = time.Time{}
+	}
 	store.state.Records[binding.ScopeID] = entry
 	saveErr := store.save()
 	store.mu.Unlock()

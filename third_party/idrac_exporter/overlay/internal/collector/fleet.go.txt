@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
@@ -24,14 +23,6 @@ import (
 const fleetMaxBody = 2 << 20
 const fleetMaxRequests = 128
 const fleetMaxMembers = 1024
-
-// fleetAuthBackoff is how long a target makes no BMC request after the BMC
-// rejects its credentials. It limits failed logins to one per window so a
-// scrape loop cannot drive BMC account or address lockout. When the window
-// ends the next scrape tries again, so a credential corrected on the BMC
-// recovers without a process restart. Credentials in configuration are read
-// once at startup, so correcting those still needs a restart.
-const fleetAuthBackoff = 10 * time.Minute
 
 // fleetSystemInterval is how long one read of the selected System serves every
 // scrape of its target. Some BMC firmware stops serving that resource after a
@@ -68,8 +59,6 @@ type FleetCollector struct {
 	gate        chan struct{}
 	timeout     time.Duration
 	now         func() time.Time
-	mu          sync.Mutex
-	rejectedAt  time.Time
 
 	// system is the last System read and systemAt when it was made, zero when
 	// none may be used. Only the holder of gate touches them.
@@ -144,20 +133,14 @@ func (collector *FleetCollector) resolve(from *url.URL, link string) (*url.URL, 
 	return resolved, nil
 }
 
-// backingOff reports whether the BMC rejected this target's credentials less
-// than fleetAuthBackoff ago. State is in memory, so a new process tries once.
+// backingOff reports whether the BMC rejected this target's credentials and the
+// admission store admits no request yet. The store keeps that across restarts
+// and shares it with discovery, so failed logins stay at one per window for the
+// BMC whoever sends them. A credential corrected on the BMC recovers at the
+// next try. Credentials in configuration are read once at startup, so
+// correcting those still needs a restart.
 func (collector *FleetCollector) backingOff() bool {
-	collector.mu.Lock()
-	defer collector.mu.Unlock()
-	return !collector.rejectedAt.IsZero() && collector.now().Sub(collector.rejectedAt) < fleetAuthBackoff
-}
-
-func (collector *FleetCollector) recordAuthResult(status int) {
-	collector.mu.Lock()
-	defer collector.mu.Unlock()
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		collector.rejectedAt = collector.now()
-	}
+	return collector.admission != nil && collector.admission.Denied(collector.binding())
 }
 
 type fleetRead struct {
@@ -192,7 +175,6 @@ func (read *fleetRead) get(from *url.URL, link string, result any) (*url.URL, er
 		return nil, errFleetRead
 	}
 	defer response.Body.Close()
-	read.collector.recordAuthResult(response.StatusCode)
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 		return nil, errFleetRejected
 	}
