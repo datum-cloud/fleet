@@ -500,12 +500,17 @@ type installLab struct {
 
 	unrendered func() bool
 	armFault   string
+
+	systemReads atomic.Int64
 }
 
 const systemPath = "/redfish/v1/Systems/A"
 
 func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
+	if r.Method == http.MethodGet && path == systemPath {
+		l.systemReads.Add(1)
+	}
 	if r.Method == http.MethodGet && path == systemPath && l.unrendered != nil && l.unrendered() {
 		w.WriteHeader(http.StatusInternalServerError)
 		return

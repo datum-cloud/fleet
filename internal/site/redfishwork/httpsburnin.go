@@ -551,10 +551,10 @@ func (k HTTPSBurnIn) burnInWindow(ctx context.Context, work *site.Work, core HTT
 // running by the end of the fetch window, or a server that powers off
 // first, is an unknown outcome.
 func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
-	connection := conn(work)
+	watch := core.watchPower(work)
 	var offSince time.Time
 	for {
-		power, powerErr := connection.Observe(ctx)
+		power, powerErr := watch.read(ctx, false)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return nil, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
 		}
@@ -628,10 +628,10 @@ func (k HTTPSBurnIn) bootNIC(work *site.Work, core HTTPSInstall, plan burnInPlan
 // a lost window, a report window that ends, an image whose last status is
 // stale, or a server that powers off without a verdict.
 func (k HTTPSBurnIn) awaitVerdict(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
-	connection := conn(work)
+	watch := core.watchPower(work)
 	var offSince time.Time
 	for {
-		power, powerErr := connection.Observe(ctx)
+		power, powerErr := watch.read(ctx, false)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return nil, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
 		}

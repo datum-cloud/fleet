@@ -68,6 +68,10 @@ type HTTPSInstall struct {
 	// Poll is how often the worker reads the endpoint and the BMC while it
 	// waits. It defaults to httpsboot.WindowPollInterval.
 	Poll time.Duration
+	// PowerPoll is how often the worker reads a powered-on server's power
+	// while it waits for the image the server booted. It defaults to six
+	// times Poll.
+	PowerPoll time.Duration
 	// EndpointWait is how long a call the endpoint could not answer is
 	// repeated, EndpointRetry apart. They default to 45 and 3 seconds.
 	EndpointWait  time.Duration
@@ -343,6 +347,13 @@ func (k HTTPSInstall) poll() time.Duration {
 		return k.Poll
 	}
 	return httpsboot.WindowPollInterval
+}
+
+func (k HTTPSInstall) powerPoll() time.Duration {
+	if k.PowerPoll > 0 {
+		return k.PowerPoll
+	}
+	return 6 * k.poll()
 }
 
 // endpointWait is how long a call the endpoint could not answer is repeated.
@@ -2188,10 +2199,10 @@ func (k HTTPSInstall) readWindowFrom(ctx context.Context, endpoint InstallEndpoi
 // server is off. The installer failing, no config fetched within the fetch
 // window, or the server off without the disk written, fails the install.
 func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan installPlan, window installWindow) error {
-	connection := conn(work)
+	watch, written := k.watchPower(work), false
 	var offSince time.Time
 	for {
-		power, powerErr := connection.Observe(ctx)
+		power, powerErr := watch.read(ctx, written)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return &site.Cause{Message: "the BMC reports another system", Err: powerErr}
 		}
@@ -2222,9 +2233,10 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 				return &site.Cause{Message: "the fetch window ended with no installer running: " + k.nothingFetched(ctx, work, plan, status), Err: errNothingFetched}
 			}
 		}
+		written = read && status.Installer.State == httpsboot.InstallerWritten
 		if read && powerErr == nil {
 			if power.State == "Off" {
-				if status.Installer.State == httpsboot.InstallerWritten {
+				if written {
 					return nil
 				}
 				if offSince.IsZero() {
