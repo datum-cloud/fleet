@@ -108,6 +108,20 @@ func TestBMCResets(t *testing.T) {
 		}
 	})
 
+	t.Run("Fleet may reset only a BMC that still hangs", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		spec := bmcResetSpec(device)
+		spec.Creator = ops.Creator{Username: releaseUser, UID: releaseUser + "-uid"}
+		refused := e.bmcReset(spec)
+		e.settle(device.Name)
+		e.requirePhase(refused, ops.PhaseFailed, ReasonCreatorNotPermitted)
+		spec.OnlyIfHung = true
+		admitted := e.bmcReset(spec)
+		e.settle(device.Name)
+		e.requirePhase(admitted, ops.PhaseAdmitted, "")
+	})
+
 	t.Run("a reset never overlaps another operation", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)

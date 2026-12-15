@@ -76,6 +76,9 @@ func BMCResetRules() []Rule {
 }
 
 func checkBMCReset(_ context.Context, admission *Admission) *Refusal {
+	if admission.Row.Creator == CreatorReleaseController && !admission.Operation.(*ops.DeviceBMCReset).Spec.OnlyIfHung {
+		return refuse(ReasonCreatorNotPermitted, "the release controller may reset a BMC only with onlyIfHung")
+	}
 	recorded := admission.Device.Spec.Identity.SystemUUID
 	if recorded == "" {
 		return refuse(ReasonSystemUUIDNotRecorded, "the Device has no system UUID on record")

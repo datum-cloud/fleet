@@ -2354,7 +2354,8 @@ the BMC again.
 - It orders one at most an hour after the last, and two in 24 hours. It counts
   the reset records, staff resets included, so the limit holds across a
   restart. Deleting a Device's reset records clears its count.
-- The reset sets `onlyIfHung`. If the BMC answers by the time the site runs it,
+- The reset sets `onlyIfHung`, and custody refuses one from the release
+  controller without it. If the BMC answers by the time the site runs it,
   the site sends nothing and the reset ends `Failed` with `BMCAnswered`, which
   the limit does not count.
 - The release controller's identity creates it. Its row queues, and it runs
@@ -2382,7 +2383,10 @@ interval later.
 
 **Rollout.** Apply the CRDs first, because custody needs `lastBMCResult`. Then
 roll the coordinator, then the sites. A site that does not know the kind
-refuses it with `UnsupportedKind` and sends nothing.
+refuses it with `UnsupportedKind` and sends nothing. Name a model under
+`bmcRecovery` only once every site runs a version that knows `onlyIfHung` and
+`method`. An older site ignores both, so it resets a BMC that answers again and
+tries Redfish where IPMI was asked for.
 
 **Rollback.** End every `DeviceBMCReset` before rolling the coordinator back,
 because an older one does not know the kind. An older coordinator also ignores
