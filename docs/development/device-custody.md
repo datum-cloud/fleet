@@ -1211,13 +1211,26 @@ lab's targets each have one emulated NVMe drive.
 - **Manifest.** The allocator pins every drive the server reports, named
   `disk-0`, `disk-1` and so on by protocol and serial number, with the rule
   that covers it. A server whose drives are unknown, back a RAID volume, lack
-  a serial number, or have no planned method is skipped as uncovered.
+  a serial number or capacity, or have no planned method is skipped as
+  uncovered.
+- **Empty bays and BMC virtual media.** Two kinds of drive with no capacity
+  are left out of the manifest, the plan and the comparison before an
+  install. One is a drive the BMC reports `Absent`, an empty bay. The other is
+  a USB drive whose model is exactly one the BMC gives its own emulated
+  virtual media, even when it reports `Enabled`. Some BMCs list these under
+  the System's Storage as `Virtual Cdrom Device` and `Virtual HDisk Device`,
+  with no capacity, even with no media mounted. Those two strings are
+  the whole list, matched exactly. Any other drive with no capacity, such
+  as a USB stick or SD module whose BMC omits it, is uncovered. So is a drive
+  reported `Absent` that still reports a capacity, because Fleet cannot tell
+  whether it is there.
   Installation target disks must be names in the manifest.
 - **Plan.** One shared planner turns the pin and current discovery into one
   step per drive. It matches a pinned drive by serial number and requires
   the same model, protocol, media type and capacity; firmware may change but
   must still be qualified. A drive that shares its serial number with another,
-  or reports none, is `Uncovered`. The release controller writes the plan into
+  reports no serial number or capacity, or is reported `Absent` with a
+  capacity, is `Uncovered`. The release controller writes the plan into
   each `DeviceWipe`, and admission plans again and refuses a wipe whose plan
   differs, with reason `PlanMismatch`. Such a refusal does not count toward
   the release's three failed steps, but a release stops after 16 steps. A

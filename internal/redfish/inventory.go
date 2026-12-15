@@ -80,6 +80,7 @@ type Drive struct {
 	EncryptionStatus string
 	// InVolume means a Volume with a RAID type links the drive.
 	InVolume bool
+	Absent   bool
 }
 
 // NetworkInterface is one Redfish EthernetInterface.
@@ -371,7 +372,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			if len(out) == MaxInventoryDrives {
 				return nil, errors.New("redfish: the System reports more drives than Fleet reads")
 			}
-			found, _, err := readDrive(api, p, strings.TrimPrefix(p, owner+"/"))
+			found, err := readDrive(api, p, strings.TrimPrefix(p, owner+"/"))
 			if err != nil {
 				return nil, err
 			}
@@ -415,9 +416,8 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 	return out, nil
 }
 
-// readDrive reads one Drive and records it under id. absent reports a bay
-// the BMC lists with no drive in it.
-func readDrive(api *gofish.APIClient, path, id string) (found Drive, absent bool, err error) {
+// readDrive reads one Drive and records it under id.
+func readDrive(api *gofish.APIClient, path, id string) (found Drive, err error) {
 	var drive struct {
 		SerialNumber     string
 		Model            string
@@ -429,16 +429,16 @@ func readDrive(api *gofish.APIClient, path, id string) (found Drive, absent bool
 		Status           struct{ State string }
 	}
 	if err := getJSON(api, path, &drive); err != nil {
-		return Drive{}, false, err
+		return Drive{}, err
 	}
 	found = Drive{ID: id, SerialNumber: strings.TrimSpace(drive.SerialNumber), Model: strings.TrimSpace(drive.Model), Revision: strings.TrimSpace(drive.Revision),
-		Protocol: drive.Protocol, MediaType: drive.MediaType, EncryptionStatus: drive.EncryptionStatus}
+		Protocol: drive.Protocol, MediaType: drive.MediaType, EncryptionStatus: drive.EncryptionStatus, Absent: drive.Status.State == "Absent"}
 	if drive.CapacityBytes != nil {
 		if v, err := drive.CapacityBytes.Int64(); err == nil && v > 0 {
 			found.CapacityBytes = v
 		}
 	}
-	return found, drive.Status.State == "Absent", nil
+	return found, nil
 }
 
 // chassisDrives reads the Drives collection of each Chassis that holds a
@@ -455,11 +455,11 @@ func chassisDrives(api *gofish.APIClient, system string, linked []link, collecti
 	}
 	out = []Drive{}
 	for _, p := range paths {
-		found, absent, err := readDrive(api, p, strings.TrimPrefix(p, "/redfish/v1/"))
+		found, err := readDrive(api, p, strings.TrimPrefix(p, "/redfish/v1/"))
 		if err != nil {
 			return nil, false, err
 		}
-		if absent {
+		if found.Absent {
 			continue
 		}
 		if len(out) == MaxInventoryDrives {

@@ -367,6 +367,7 @@ type ObservedDrive struct {
 	// InVolume means the drive backs a RAID volume, so the host does not
 	// address it directly.
 	InVolume bool `json:"inVolume,omitempty"`
+	Absent   bool `json:"absent,omitempty"`
 }
 
 // ObservedNetworkInterface is one Redfish EthernetInterface.
