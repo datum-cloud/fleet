@@ -3,7 +3,7 @@ import type { RawMachineCapacity as MachineCapacity } from '../types';
 import { writeFailure } from './failure';
 import { ApiError, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, proxyFetch } from './api';
 import { displayLabel } from './display-names';
-import { namedType } from './hardware-catalog';
+import { effectiveFunction } from './hardware-catalog';
 import type { InventoryOperation } from './inventory-operation';
 import { fetchProjectLocations, type ProjectLocation } from './machines';
 import { usableLocations } from './reserved-machine';
@@ -139,7 +139,7 @@ export function isServer(device: Device, namedByCapacity = false): boolean {
  */
 export function offeredServer(device: Device, types: PhysicalRecord[] | undefined): boolean {
   if (!isServer(device)) return false;
-  const effective = device.spec.function ?? (types ? namedType(device.metadata.namespace, device.spec.deviceTypeRef?.name, types)?.spec.class : undefined);
+  const effective = effectiveFunction(device, types);
   return !effective || effective === 'server';
 }
 

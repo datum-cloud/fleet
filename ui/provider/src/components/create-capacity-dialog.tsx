@@ -209,7 +209,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   }
   const status = message ? <p role="alert">{message}</p> : null;
   const hint = available ? undefined : { id: hintID, text: permission.isPending ? 'Checking registration permission…' : permission.error ? 'Registration unavailable: authorization could not be checked.' : 'Registration denied or unavailable for this session.' };
-  const loading = devices.isPending || capacities.isPending || locations.isPending;
+  const loading = devices.isPending || capacities.isPending || locations.isPending || models.isPending;
   const empty = registrationEmpty({ devicesError: devices.error, capacitiesError: capacities.error, devices: devices.data, choices, types: models.data }) ?? locationsEmpty(locations.error, locations.data);
   const blocked = empty?.kind === 'unread';
   const readAgain = () => { if (devices.error) void devices.refetch(); if (capacities.error) void capacities.refetch(); if (locations.error || locations.data?.length === 0) void locations.refetch(); };
