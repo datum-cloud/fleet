@@ -1,9 +1,15 @@
 package manager
 
 import (
+	"context"
+
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -16,10 +22,10 @@ import (
 )
 
 // A release can add a kind whose definition is installed only after this
-// manager is ready. Both sources below are controller-runtime's own, which
-// logs a kind its API server does not serve and tries it again until the
-// kind is installed. multicluster-runtime's source fails on one instead, and
-// that failure stops the manager or the project's engagement.
+// manager is ready. controller-runtime's source logs a kind its API server
+// does not serve and tries it again until the kind is installed.
+// multicluster-runtime's source fails on one, and that failure stops the
+// manager or the project's engagement.
 
 // watchProvider watches a kind of the provider project. Hiding the source's
 // WaitForSync keeps a kind that is not installed from failing the controller
@@ -29,18 +35,42 @@ func watchProvider(options SetupOptions, object client.Object) source.TypedSourc
 }
 
 type projectKind[request mcreconcile.ClusterAware[request]] struct {
-	object     client.Object
-	handler    mchandler.TypedEventHandlerFunc[client.Object, request]
-	predicates []predicate.Predicate
+	mcsource.TypedSource[client.Object, request]
+	object client.Object
 }
 
 // watchProjects watches a kind in every engaged project.
 func watchProjects[request mcreconcile.ClusterAware[request]](object client.Object, handler mchandler.TypedEventHandlerFunc[client.Object, request], predicates ...predicate.Predicate) mcsource.TypedSource[client.Object, request] {
-	return projectKind[request]{object: object, handler: handler, predicates: predicates}
+	return projectKind[request]{TypedSource: mcsource.TypedKind(object, handler, predicates...), object: object}
 }
 
+// ForCluster starts multicluster-runtime's source, which detaches when the
+// project leaves. Only where the project does not serve the kind does it
+// first wait, on a controller-runtime source that enqueues nothing.
 func (k projectKind[request]) ForCluster(name multicluster.ClusterName, cl ctrlcluster.Cluster) (source.TypedSource[request], bool, error) {
-	return source.TypedKind(cl.GetCache(), k.object, k.handler(name, cl), k.predicates...), true, nil
+	watch, engage, err := k.TypedSource.ForCluster(name, cl)
+	if err != nil {
+		return nil, engage, err
+	}
+	return source.TypedFunc[request](func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[request]) error {
+		err := watch.Start(ctx, queue)
+		if !apiMeta.IsNoMatchError(err) {
+			return err
+		}
+		installed := source.TypedKind(cl.GetCache(), k.object, handler.TypedFuncs[client.Object, request]{})
+		if err := installed.Start(ctx, queue); err != nil {
+			return err
+		}
+		go func() {
+			if installed.WaitForSync(ctx) != nil {
+				return
+			}
+			if err := watch.Start(ctx, queue); err != nil && ctx.Err() == nil {
+				log.FromContext(ctx).Error(err, "a kind installed after the manager started is not watched", "project", name)
+			}
+		}()
+		return nil
+	}), engage, nil
 }
 
 // addController registers a controller over the engaged projects. The
