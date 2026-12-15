@@ -130,8 +130,7 @@ type SiteReconciler struct {
 	Now           func() time.Time
 	// Writer names this site process in each begun record it writes; see
 	// NewWriter. A record that names it is this process's, also when the
-	// answer to its write was lost. A process with no Writer knows no
-	// record as its own.
+	// answer to its write was lost.
 	Writer string
 
 	once     sync.Once
@@ -222,8 +221,8 @@ func (r *SiteReconciler) retryInterval() time.Duration {
 // for it, so the manager returns only once no worker runs. A site that lets
 // running operations finish calls Drain before it stops the manager.
 func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.Client == nil || r.Reader == nil || r.Runner == nil || r.Runner.Store == nil || r.Runner.Results == nil || r.Namespace == "" || r.Cell == "" {
-		return errors.New("coordination: the site reconciler needs a client, an API reader, a runner, a namespace and a cell")
+	if !r.complete() {
+		return errors.New("coordination: the site reconciler needs a client, an API reader, a runner, a namespace, a cell and a writer")
 	}
 	r.init()
 	if err := mgr.Add(manager.RunnableFunc(r.shutdown)); err != nil {
@@ -240,6 +239,13 @@ func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// minute bounds an API server that stopped answering.
 		WithOptions(controller.Options{ReconciliationTimeout: time.Minute}).
 		Complete(r)
+}
+
+// complete reports whether the reconciler has what a site process needs. A
+// site with no writer would take a record that names none, an older
+// build's, for its own.
+func (r *SiteReconciler) complete() bool {
+	return r.Client != nil && r.Reader != nil && r.Runner != nil && r.Runner.Store != nil && r.Runner.Results != nil && r.Namespace != "" && r.Cell != "" && r.Writer != ""
 }
 
 // handoffChanged passes every event but an update that leaves the site
@@ -607,7 +613,7 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.mine(*began) {
+	if began.Writer == r.Writer {
 		// The write reached the API server though its answer did not come
 		// back. It is confirmed now.
 		r.began[handoff.Name] = *began
@@ -615,12 +621,6 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 	}
 	r.seen[handoff.Name] = *began
 	return true, nil
-}
-
-// mine reports whether this process wrote the record. See "The begun record"
-// in docs/operations/site-execution.md.
-func (r *SiteReconciler) mine(began Began) bool {
-	return r.Writer != "" && began.Writer == r.Writer
 }
 
 func sameBegan(a, b Began) bool {
@@ -671,7 +671,7 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		// may be running the assignment now.
 		r.mu.Lock()
 		earlier, read := r.seen[name]
-		known := r.mine(*began) || (read && sameBegan(earlier, *began))
+		known := began.Writer == r.Writer || (read && sameBegan(earlier, *began))
 		if known {
 			r.began[name] = *began
 		}
