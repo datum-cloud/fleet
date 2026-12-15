@@ -112,8 +112,11 @@ func (a RedfishAccess) unanswered(ctx context.Context, assignment Assignment, ta
 	controller, err := client.Controller(ctx, target)
 	if err != nil {
 		cause = fmt.Errorf("%w; read the Manager: %w", cause, err)
-		if errors.Is(err, redfish.ErrUnsupported) {
+		switch {
+		case errors.Is(err, redfish.ErrManagerUnproven):
 			return refuse("the site cannot show that the manager serves this server alone, so reset it out of band")
+		case errors.Is(err, redfish.ErrUnsupported):
+			return refuse("the BMC does not describe a manager reset the site can send, so reset it out of band")
 		}
 		return redfish.System{}, "", &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read", Cause: cause}
 	}

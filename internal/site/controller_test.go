@@ -36,6 +36,8 @@ type hungBMC struct {
 	unlinked      bool
 	otherSystem   bool
 	otherLinked   bool
+	onlyOther     bool
+	noReset       bool
 	managerType   string
 	recover       bool
 	resetTypes    []string
@@ -105,7 +107,7 @@ func (b *hungBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case b.hung && path == system:
+	case b.hung && (path == system || b.onlyOther && path == "/redfish/v1/Systems/B"):
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusInternalServerError)
 		io.WriteString(w, "<pre>[web.lua] Error in RequestHandler, thread: 0x7485b640 is dead.\n</pre>")
@@ -117,6 +119,9 @@ func (b *hungBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	systems, links := []any{map[string]string{"@odata.id": system}}, map[string]any{"ManagerForServers": []any{map[string]string{"@odata.id": system}}}
 	if b.otherSystem {
 		systems = append(systems, map[string]string{"@odata.id": "/redfish/v1/Systems/B"})
+	}
+	if b.onlyOther {
+		systems = []any{map[string]string{"@odata.id": "/redfish/v1/Systems/B"}}
 	}
 	if b.unlinked {
 		links = map[string]any{}
@@ -143,6 +148,9 @@ func (b *hungBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/redfish/v1/TaskService":         map[string]any{"Tasks": map[string]string{"@odata.id": "/redfish/v1/TaskService/Tasks"}},
 		"/redfish/v1/TaskService/Tasks":   map[string]any{"Members": []any{map[string]string{"@odata.id": "/redfish/v1/TaskService/Tasks/1"}}},
 		"/redfish/v1/TaskService/Tasks/1": map[string]any{"Id": "1", "TaskState": b.taskState},
+	}
+	if b.noReset {
+		docs[manager].(map[string]any)["Actions"] = map[string]any{}
 	}
 	if b.otherSystem {
 		docs["/redfish/v1/Systems/B"] = map[string]any{"@odata.id": "/redfish/v1/Systems/B", "Id": "B", "UUID": "11111111-2222-3333-4444-555555555555"}
@@ -290,14 +298,18 @@ func TestControllerResetRecoversABMCWhoseManagerNamesNoServer(t *testing.T) {
 	}
 }
 
-func TestControllerResetNeedsAManagerOfThisServerAlone(t *testing.T) {
+func TestControllerResetNeedsAProvenManagerAndReset(t *testing.T) {
+	const unproven = "cannot show that the manager serves this server alone"
 	cases := map[string]struct {
 		change func(*hungBMC)
+		says   string
 		logged string
 	}{
-		"no server named and two systems": {func(b *hungBMC) { b.unlinked, b.otherSystem = true, true }, "the Systems collection lists 2 Systems"},
-		"another server named":            {func(b *hungBMC) { b.otherLinked = true }, "the Manager names a System other than the enrolled one"},
-		"no manager type":                 {func(b *hungBMC) { b.unlinked, b.managerType = true, "" }, "the Manager does not report type BMC"},
+		"no server named and two systems":     {func(b *hungBMC) { b.unlinked, b.otherSystem = true, true }, unproven, "the Systems collection lists 2 Systems"},
+		"no server named and another system":  {func(b *hungBMC) { b.unlinked, b.onlyOther = true, true }, unproven, "the Systems collection lists a System other than the enrolled one"},
+		"another server named":                {func(b *hungBMC) { b.otherLinked = true }, unproven, "the Manager names a System other than the enrolled one"},
+		"no manager type":                     {func(b *hungBMC) { b.unlinked, b.managerType = true, "" }, unproven, "the Manager does not report type BMC"},
+		"this server alone, no reset offered": {func(b *hungBMC) { b.noReset = true }, "does not describe a manager reset the site can send", "read the Manager"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -306,7 +318,7 @@ func TestControllerResetNeedsAManagerOfThisServerAlone(t *testing.T) {
 			f.runner.Logger = slog.New(slog.NewTextHandler(&log, nil))
 			f.bmc.set(c.change)
 			result := f.run(t, 1, "op-ambiguous")
-			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonBMCSystemUnanswered || !strings.Contains(result.Message, "cannot show that the manager serves this server alone") {
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonBMCSystemUnanswered || !strings.Contains(result.Message, c.says) {
 				t.Fatalf("result = %+v", result)
 			}
 			if !strings.Contains(log.String(), c.logged) {
