@@ -17,6 +17,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -253,6 +254,13 @@ const siteStopGrace = 150 * time.Second
 // reaches it.
 const probeAddress = "127.0.0.1:8090"
 
+// processID is this site process's own ID: the UUID tells two site
+// processes apart, and the host name tells a person which Pod wrote a record.
+func processID() string {
+	host, _ := os.Hostname()
+	return host + "_" + string(uuid.NewUUID())
+}
+
 // serveSite is the cell's one site process, a controller manager. It owns
 // the site store, which lives in its memory: its handoff controller runs
 // every delivered assignment and reports fences and results on the
@@ -301,7 +309,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	// payloads, so it reads them from the API server, never a cache.
 	runner.Payloads = coordination.HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell}
 	reconciler := &coordination.SiteReconciler{
-		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Identity: processID(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
 		Dispatch: options.dispatching, ConfigFiles: []string{options.dispatchFile, options.deliveryFile}, BootstrapPayloads: options.bootstrapPayloads,
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			data, err := os.ReadFile(options.deliveryFile)

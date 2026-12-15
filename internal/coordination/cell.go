@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -21,7 +20,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -130,6 +128,11 @@ type SiteReconciler struct {
 	// It defaults to DefaultRetryInterval.
 	RetryInterval time.Duration
 	Now           func() time.Time
+	// Identity is this site process's own ID, which it writes as the writer
+	// of each begun record. A record whose writer is Identity is this
+	// process's, also when the answer to its write was lost. A process with
+	// no Identity knows no record as its own.
+	Identity string
 
 	once     sync.Once
 	base     context.Context
@@ -160,10 +163,6 @@ type SiteReconciler struct {
 	// that the site last wrote to it. A status that no longer carries it was
 	// changed by another writer.
 	published map[string]Observation
-	// identity names this process in each begun record it writes, so a
-	// record whose writer is identity is this process's own, also when the
-	// answer to its write was lost.
-	identity string
 	// began holds the begun record this process confirmed for each handoff.
 	// seen is the record of an earlier process that this one read when its
 	// worker started, and so has already acted on.
@@ -181,11 +180,6 @@ func (r *SiteReconciler) init() {
 		r.settling, r.changed = map[string]int64{}, make(chan struct{}, 1)
 		r.published = map[string]Observation{}
 		r.began, r.seen = map[string]Began{}, map[string]Began{}
-		// The form of controller-runtime's leader election identity. The
-		// UUID makes it unique; the host name only tells a person which Pod
-		// wrote a record, so a host name that cannot be read leaves it out.
-		host, _ := os.Hostname()
-		r.identity = host + "_" + string(uuid.NewUUID())
 		if r.Runner != nil && r.Runner.Begun == nil {
 			r.Runner.Begun = r
 		}
@@ -613,7 +607,7 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if began.Writer == r.identity {
+	if r.mine(*began) {
 		// The write reached the API server though its answer did not come
 		// back. It is confirmed now.
 		r.began[handoff.Name] = *began
@@ -621,6 +615,12 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 	}
 	r.seen[handoff.Name] = *began
 	return true, nil
+}
+
+// mine reports whether this process wrote the record. See "The begun record"
+// in docs/operations/site-execution.md.
+func (r *SiteReconciler) mine(began Began) bool {
+	return r.Identity != "" && began.Writer == r.Identity
 }
 
 func sameBegan(a, b Began) bool {
@@ -671,7 +671,7 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		// may be running the assignment now.
 		r.mu.Lock()
 		earlier, read := r.seen[name]
-		known := began.Writer == r.identity || (read && sameBegan(earlier, *began))
+		known := r.mine(*began) || (read && sameBegan(earlier, *began))
 		if known {
 			r.began[name] = *began
 		}
@@ -681,7 +681,7 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		}
 		return nil
 	}
-	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second), Writer: r.identity}
+	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second), Writer: r.Identity}
 	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON), Began: &began, ObservedAt: r.now()}
 	seen, err := r.Runner.Store.Peek(assignment.Device)
 	if err != nil {

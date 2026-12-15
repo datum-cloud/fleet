@@ -274,46 +274,6 @@ func TestAnotherProcessesRecordIsNotThisOnes(t *testing.T) {
 	}
 }
 
-// TestARecordWrittenInTheSameSecondIsNotThisOnes: two site processes begin
-// one assignment in the same second. The other process's record lands
-// between this one's read and its write, so this one's write conflicts. Its
-// next try finds a record for the same operation, fence and second. It must
-// not take that record for its own and run: it stops, and sends nothing.
-func TestARecordWrittenInTheSameSecondIsNotThisOnes(t *testing.T) {
-	f, other := newFixture(t), newFixture(t)
-	now := time.Now().UTC()
-	f.cell.Now, other.cell.Now = func() time.Time { return now }, func() time.Time { return now }
-	other.cell.Client, other.cell.Reader = f.fed.cell, f.fed.cell
-	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000312")
-	name := f.deliverWipe(assignment)
-	var raced atomic.Bool
-	f.cell.Client = interceptor.NewClient(f.fed.cell.(ctrlclient.WithWatch), interceptor.Funcs{
-		SubResourcePatch: func(ctx context.Context, client ctrlclient.Client, subResource string, object ctrlclient.Object, patch ctrlclient.Patch, options ...ctrlclient.SubResourcePatchOption) error {
-			if raced.CompareAndSwap(false, true) {
-				if err := other.cell.Begin(ctx, assignment); err != nil {
-					t.Errorf("the other process could not write its record: %v", err)
-				}
-			}
-			return client.SubResource(subResource).Patch(ctx, object, patch, options...)
-		},
-	})
-	kind := &recoverable{}
-	f.runner.Kinds = map[string]site.Kind{"DeviceWipe": kind}
-	if err := f.work(name); !errors.Is(err, ErrBegunElsewhere) {
-		t.Fatalf("the worker returned %v, want ErrBegunElsewhere", err)
-	}
-	if kind.runs.Load() != 0 || kind.recovers.Load() != 0 {
-		t.Fatalf("this process took the other's record for its own: %d runs, %d recoveries", kind.runs.Load(), kind.recovers.Load())
-	}
-	if _, found, _ := f.results.Get(device, assignment.Operation, assignment.Fence); found {
-		t.Fatal("a result was stored")
-	}
-	// The other process's record stands, and it is the other process's own.
-	if err := other.cell.Begin(f.ctx, assignment); err != nil {
-		t.Fatalf("the other process does not know its record: %v", err)
-	}
-}
-
 // TestARecordTheCacheHasNotShownIsKept: the worker's record reaches the API
 // server while a reconcile still reads the handoff as it was before. That
 // reconcile keeps the record, because the worker goes on to its first

@@ -116,9 +116,8 @@ type Began struct {
 	Operation ops.OperationReference `json:"operation"`
 	Fence     int64                  `json:"fence"`
 	At        time.Time              `json:"at"`
-	// Writer is the identity of the site process that wrote the record. Two
-	// site processes that overlap can write a record in the same second, so
-	// only the writer tells which process a record is.
+	// Writer is the per-process ID of the site process that wrote the
+	// record. A process knows a record as its own only by it.
 	Writer string `json:"writer,omitempty"`
 }
 
