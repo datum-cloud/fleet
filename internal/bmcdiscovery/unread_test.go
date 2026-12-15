@@ -1,6 +1,7 @@
 package bmcdiscovery
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -90,5 +91,30 @@ func TestAnUnreadableDriveLeavesDiscoveryCurrentAndNamesTheDocument(t *testing.T
 	}
 	if !custody.DiscoveryCurrent(got, h.now, maxAge) {
 		t.Fatalf("an unreadable drive must not hold back power: %+v", got.Status.Conditions)
+	}
+}
+
+func TestADeniedReadIsNotRetriedSoonerForAnUnreadableDocument(t *testing.T) {
+	drive := []redfish.UnreadDocument{{Section: "System 1 storage", Storage: true, Err: redfish.Status{Code: http.StatusInternalServerError}}}
+	for name, tc := range map[string]struct {
+		resetTypes error
+		soon       bool
+	}{
+		"only a drive failed":                  {nil, true},
+		"a drive failed and a read was denied": {redfish.Status{Code: http.StatusForbidden}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bmc := newFakeBMC()
+			bmc.inv = redfish.Inventory{Systems: []redfish.InventorySystem{{ID: "1", ResetTypesUnread: tc.resetTypes}}, Unread: drive}
+			a := contact(context.Background(), bmc, "https://192.0.2.10:443", Credential{Username: "operator", Password: "synthetic-secret", Pin: pinA}, nil, t0)
+			if a.uncertain != tc.soon {
+				t.Fatalf("retried on the short backoff = %t, want %t", a.uncertain, tc.soon)
+			}
+			var status inventory.DeviceStatus
+			apply(&status, a, 1)
+			if c := condition(t, status, inventory.ConditionDocumentsRead); c.Reason != inventory.ReasonStorageUnread {
+				t.Fatalf("DocumentsRead = %+v", c)
+			}
+		})
 	}
 }

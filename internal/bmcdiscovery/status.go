@@ -191,17 +191,18 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 			cond(inventory.ConditionDiscovered, metav1.ConditionUnknown, ReasonReadFailed, "the inventory read did not complete; earlier observations are retained: "+safe(err)))
 	}
 	a.inv = &inv
+	denied := false
 	auth := cond(inventory.ConditionAuthenticated, metav1.ConditionTrue, ReasonCredentialAccepted, "the credentialed inventory read completed over the pinned connection")
 	for _, system := range inv.Systems {
 		if errors.Is(system.ResetTypesUnread, redfish.Status{Code: http.StatusForbidden}) {
 			auth = cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonInventoryAccessDenied, "the optional reset capability read was denied: "+safe(system.ResetTypesUnread))
-			a.uncertain = false
+			a.uncertain, denied = false, true
 			break
 		}
 	}
 	a = set(reachable, auth,
 		cond(inventory.ConditionDiscovered, metav1.ConditionTrue, ReasonInventoryRead, "managers, systems and their Ethernet interfaces were read"))
-	if len(inv.Unread) > 0 {
+	if len(inv.Unread) > 0 && !denied {
 		a.uncertain = true
 	}
 	a.conditions = append(a.conditions, documentsRead(inv.Unread))
