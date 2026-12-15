@@ -198,10 +198,11 @@ func TestOnlyTheProviderReservesAndOnlyFleetReleases(t *testing.T) {
 }
 
 // TestOpeningABMCSessionNeedsMoreThanReadAccess: a viewer sees sessions but
-// cannot open or close one; the session operator and the consumer can; no
-// customer role can update a session, which would let it drop the finalizer
-// that records the result, or write its status. Milo authorizes the create,
-// so a caller without the permission never reaches Fleet's admission.
+// cannot open or close one; the session operator, the claimant and the
+// consumer can; no customer role can update a session, which would let it
+// drop the finalizer that records the result, or write its status. Milo
+// authorizes the create, so a caller without the permission never reaches
+// Fleet's admission.
 func TestOpeningABMCSessionNeedsMoreThanReadAccess(t *testing.T) {
 	const prefix = "metal.datumapis.com/machinemanagementsessions."
 	all := roles(t)
@@ -211,14 +212,14 @@ func TestOpeningABMCSessionNeedsMoreThanReadAccess(t *testing.T) {
 			t.Errorf("a viewer cannot %s sessions", verb)
 		}
 	}
-	for _, role := range []string{"metal.datumapis.com-viewer", "metal.datumapis.com-claimant", "metal.datumapis.com-provider-viewer"} {
+	for _, role := range []string{"metal.datumapis.com-viewer", "metal.datumapis.com-provider-viewer"} {
 		for _, verb := range []string{"create", "delete"} {
 			if holds(role, verb) {
 				t.Errorf("%s can %s a session", role, verb)
 			}
 		}
 	}
-	for _, role := range []string{"metal.datumapis.com-session-operator", "metal.datumapis.com-consumer"} {
+	for _, role := range []string{"metal.datumapis.com-session-operator", "metal.datumapis.com-claimant", "metal.datumapis.com-consumer"} {
 		for _, verb := range []string{"create", "delete", "get", "watch"} {
 			if !holds(role, verb) {
 				t.Errorf("%s cannot %s a session", role, verb)
