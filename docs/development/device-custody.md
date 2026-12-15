@@ -2312,7 +2312,7 @@ and what the site saw.
 | Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. |
 | Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. |
 | Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise. It is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
-| Evidence | Whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. A failure after the reset was sent keeps the rest. |
+| Evidence | Whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. `SystemRecovered` does not show that the BMC restarted, since a hung BMC may also have recovered by itself. A failure after the reset was sent keeps the rest. |
 | Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. |
 | Deadline | 15 minutes. |
 | Roles | The **device BMC reset operator** creates `DeviceBMCReset` and inherits the viewer. |
@@ -2337,7 +2337,9 @@ bmcRecovery:
 
 Name a model and firmware only after a reset has recovered it on real
 hardware. The values are the ones discovery recorded for the System and its
-one Manager.
+one Manager. Fleet resets the BMC of any such server of this cell, a customer's
+included, so check first that the host keeps its network through a reset. A BMC
+that shares a port with the host can drop it.
 
 - It orders none while another operation runs, and discovery must have seen
   the hang after the last reset ended.
@@ -2372,6 +2374,12 @@ discovery interval later.
 **Rollout.** Apply the CRDs first, because custody needs `lastBMCResult`. Then
 roll the coordinator, then the sites. A site that does not know the kind
 refuses it with `UnsupportedKind` and sends nothing.
+
+**Rollback.** End every `DeviceBMCReset` before rolling the coordinator back,
+because an older one does not know the kind. An older coordinator also ignores
+`lastBMCResult`, so a server that was reset after its wipe needs a new wipe
+before its next allocation, and a customer's power state is unknown until the
+next power operation.
 
 ## Tests
 

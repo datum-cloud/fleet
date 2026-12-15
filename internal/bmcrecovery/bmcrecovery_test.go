@@ -170,6 +170,15 @@ func TestNoResetIsOrdered(t *testing.T) {
 	}
 }
 
+func TestAServerOfAnotherSiteIsLeftAlone(t *testing.T) {
+	f := setup(t)
+	serves := false
+	f.recovery.Serves = func(device *inventory.Device) bool { return serves && device.Name == f.device.Name }
+	f.pass(0)
+	serves = true
+	f.pass(1)
+}
+
 func TestHungBMCsAreCountedWithNoPolicy(t *testing.T) {
 	f := setup(t)
 	f.recovery.Policies = nil

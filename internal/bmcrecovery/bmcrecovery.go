@@ -76,6 +76,7 @@ type Recovery struct {
 	Creator   ops.Creator
 	Namespace string
 	Policies  []Policy
+	Serves    func(*inventory.Device) bool
 	Attempts  int
 	Window    time.Duration
 	Spacing   time.Duration
@@ -122,7 +123,7 @@ func (r *Recovery) Recover(ctx context.Context, devices []inventory.Device) erro
 		model, firmware := observed(device)
 		state := State(device)
 		bmcs.WithLabelValues(model, state).Inc()
-		if state != stateHung || !r.allowed(model, firmware) {
+		if state != stateHung || !r.allowed(model, firmware) || r.Serves != nil && !r.Serves(device) {
 			continue
 		}
 		order, gaveUp := r.due(device, resetsOf(device, list.Items), now)
