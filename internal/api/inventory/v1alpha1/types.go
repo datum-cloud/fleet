@@ -98,26 +98,38 @@ type DeviceSpec struct {
 	// Decommissioning to move to Retired, which is terminal. Only an Active
 	// Device can back new capacity.
 	Lifecycle DeviceLifecycle `json:"lifecycle,omitempty"`
-	// Role is what the asset is for: server, network, power or passive. It is
-	// optional and mutable; unset means nobody has said. A writer that cannot
-	// tell leaves it unset rather than guessing. It is a field selector.
-	Role DeviceRole `json:"role,omitempty"`
+	// Function is what this box is deployed as: server, network, power or
+	// passive. It is optional and mutable.
+	//
+	// Unset means the device is deployed as its DeviceType's class. Set it
+	// only when this box is used differently from its model, such as an
+	// appliance model deployed as a router in one rack and a compute host in
+	// the next.
+	//
+	// A Device with no function whose DeviceType has no class, or that names
+	// no DeviceType, has no function at all. Consumers such as the capacity
+	// registration picker must treat it as not offerable (see IsServer).
+	// Read the effective function with FunctionOf, never this field or the
+	// class alone. It is a field selector.
+	Function DeviceFunction `json:"function,omitempty"`
 }
 
-// DeviceRole is what a Device is for.
-type DeviceRole string
+// DeviceFunction is one of the four kinds of rack equipment. It is the value
+// of both DeviceType.spec.class, what kind of hardware a model is, and
+// Device.spec.function, what one box is deployed as.
+type DeviceFunction string
 
 const (
-	// DeviceRoleServer is a host Fleet can qualify and sell, with or without a
-	// BMC recorded yet.
-	DeviceRoleServer DeviceRole = "server"
-	// DeviceRoleNetwork is a switch, router, firewall or console server.
-	DeviceRoleNetwork DeviceRole = "network"
-	// DeviceRolePower is a PDU, ATS or other power distribution unit.
-	DeviceRolePower DeviceRole = "power"
-	// DeviceRolePassive is unpowered rack equipment: a patch panel, cable
+	// DeviceFunctionServer is a host Fleet can qualify and sell, with or
+	// without a BMC recorded yet.
+	DeviceFunctionServer DeviceFunction = "server"
+	// DeviceFunctionNetwork is a switch, router, firewall or console server.
+	DeviceFunctionNetwork DeviceFunction = "network"
+	// DeviceFunctionPower is a PDU, ATS or other power distribution unit.
+	DeviceFunctionPower DeviceFunction = "power"
+	// DeviceFunctionPassive is unpowered rack equipment: a patch panel, cable
 	// manager or blanking panel.
-	DeviceRolePassive DeviceRole = "passive"
+	DeviceFunctionPassive DeviceFunction = "passive"
 )
 
 // DeviceLifecycle is the service state of a Device.
@@ -128,6 +140,40 @@ const (
 	DeviceDecommissioning DeviceLifecycle = "Decommissioning"
 	DeviceRetired         DeviceLifecycle = "Retired"
 )
+
+// FunctionOf returns the Device's effective function: its own spec.function
+// when set, else the class of the DeviceType its deviceTypeRef names, else
+// none. Every consumer that asks what a box does (the capacity registration
+// picker, the Servers list's "is this a server" test, facility card counts)
+// must read this, never DeviceType.spec.class directly: two boxes of one
+// model can be deployed differently.
+//
+// deviceType is the DeviceType the caller read for the Device's reference; it
+// may be nil when the Device sets its own function. A nil or differently
+// named DeviceType contributes no class rather than another model's.
+func FunctionOf(device *Device, deviceType *DeviceType) DeviceFunction {
+	if device == nil {
+		return ""
+	}
+	if device.Spec.Function != "" {
+		return device.Spec.Function
+	}
+	if device.Spec.DeviceTypeRef == nil || deviceType == nil ||
+		deviceType.Name != device.Spec.DeviceTypeRef.Name || deviceType.Namespace != device.Namespace {
+		return ""
+	}
+	return deviceType.Spec.Class
+}
+
+// IsServer reports whether the Device's effective function (FunctionOf) is
+// server. It is the test the capacity registration picker and the Servers
+// list's "is this a server" check must use. A Device with no effective
+// function, because it sets no function and its DeviceType has no class or
+// was not read, is not a server and is not offerable as capacity: an unknown
+// deployment is never assumed to be compute.
+func IsServer(device *Device, deviceType *DeviceType) bool {
+	return FunctionOf(device, deviceType) == DeviceFunctionServer
+}
 
 // LifecycleOf returns the Device's lifecycle, treating an unset value as
 // Active, which is the CRD default.
