@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,6 +60,7 @@ type bmcStub struct {
 	hold     map[string]time.Duration
 	requests []string
 	ifMatch  []string
+	bodies   []string
 	agents   []string
 }
 
@@ -91,6 +94,8 @@ func (b *bmcStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.agents = append(b.agents, r.Header.Get("User-Agent"))
 	if r.Method != http.MethodGet {
 		b.ifMatch = append(b.ifMatch, r.Header.Get("If-Match"))
+		body, _ := io.ReadAll(r.Body)
+		b.bodies = append(b.bodies, string(body))
 	}
 	doc, ok := b.docs[key]
 	code, coded := b.status[r.Method+" "+key]
@@ -493,5 +498,41 @@ func TestObserveReadsTheLastResetTime(t *testing.T) {
 		if err != nil || !power.LastResetTime.Equal(want) {
 			t.Fatalf("LastResetTime %v: got %v, %v", value, power.LastResetTime, err)
 		}
+	}
+}
+
+// The boot override carries the boot mode the System reports, unchanged:
+// AMI MegaRAC answers 400 to an override without it. A System that reports
+// no mode gets none.
+func TestBootOverrideCarriesTheSystemsBootMode(t *testing.T) {
+	for name, mode := range map[string]string{"uefi": "UEFI", "legacy": "Legacy", "none": ""} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			if mode != "" {
+				b.docs["/redfish/v1/Systems/A"].(map[string]any)["Boot"].(map[string]any)["BootSourceOverrideMode"] = mode
+			}
+			c := stubClient(t, b, time.Second)
+			sys, err := c.Discover(context.Background(), Target{SystemID: "A", SystemUUID: uuidA})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = c.SetBootOnce(context.Background(), sys, "Pxe")
+			if len(b.bodies) != 1 {
+				t.Fatalf("PATCH bodies = %v", b.bodies)
+			}
+			var sent struct {
+				Boot map[string]string
+			}
+			if err := json.Unmarshal([]byte(b.bodies[0]), &sent); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Pxe"}
+			if mode != "" {
+				want["BootSourceOverrideMode"] = mode
+			}
+			if !maps.Equal(sent.Boot, want) {
+				t.Fatalf("sent %v, want %v", sent.Boot, want)
+			}
+		})
 	}
 }
