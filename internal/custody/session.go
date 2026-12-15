@@ -74,7 +74,7 @@ func DeviceManagementSessionKind() Kind {
 		AdmitWithin:      SessionAdmitWithin,
 		Check:            checkSession,
 		SnapshotExtra:    sessionSnapshot,
-		Reasons:          []Reason{{Name: ReasonSessionInputs, RaisedBy: RaisedByBoth}},
+		Reasons:          []Reason{{Name: ReasonSessionInputs, RaisedBy: RaisedByBoth}, {Name: ReasonDiscoveryNotCurrent, RaisedBy: RaisedByCoordinator}},
 		Evidence:         StrictEvidence(sessionEvidenceLimit, validateSessionEvidence),
 		EvidenceRequired: true,
 		ProvesSuccess:    TypedProof(proveSessionSuccess),
