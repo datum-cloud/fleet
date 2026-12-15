@@ -2,16 +2,15 @@
 
 [Implementation status](README.md) · [Configuration](../../config/README.md)
 
-Fleet ships one Milo ActivityPolicy for each of 26 kinds, so every change to a
+Fleet ships one Milo ActivityPolicy for each of 28 kinds, so every change to a
 server, an inventory record, an offering or a customer's machine reads as one
 sentence with who made it and, when the writer gave one, why. They are slice 10
 of the asset-clarity proposal. The History tab (slice P5) and `datumctl
 activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
-every policy and runs 2,142 sentence tests that cover every rule. No Milo
-applies the policies yet, and until Milo records request and response bodies
-for Fleet's API groups, only the shorter sentences below appear. See
+every policy and runs sentence tests that cover every rule. Where Milo
+records only audit metadata, only the shorter sentences below appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
 
 ## What a change reads like
@@ -65,7 +64,8 @@ Any other write can carry a reason in the annotation
 `fleet.datumapis.com/change-reason`, **in the same request** that makes the
 change: a create, or a merge or apply patch that sets it. A JSON Patch request
 carries no reason the policies read. The policies read it only from the request
-body, never from the stored object, so a later write never inherits an old
+body, never from the stored object. Clearing the annotations or the reason
+with a null merge-patch value supplies no reason. A later write never inherits an old
 reason. A write without one reads without
 the `: <reason>` suffix. This is a **proposed contract**: today no Fleet writer
 sends the annotation. Put up for sale (slice 7) and bulk actions (slice P3)
@@ -84,8 +84,12 @@ should send it, and P3 should put its request ID in it.
   finalizers, labels, custody rewrites, or a lifecycle or sale change. Only
   people's changes are described; Fleet's creates and deletes are described
   too.
-- A create with `generateName` when Milo records no bodies, because the request
-  names nothing.
+- Reads and collection deletes, including those by netbox-provider. Import
+  rules require a named create, patch or update. A 201 response includes
+  server-side apply creation; only patches and updates can describe changes
+  or releases. Named deletes use the ordinary delete rule.
+- Unnamed updates, patches and deletes. A `generateName` create can use the
+  response name. Without bodies only operation requests have an unnamed fallback.
 - netbox-provider's second write after each create, which records only its
   applied digest. It is recognised because the record's generation is still 1;
   an importer write that changes only labels on a record whose spec never
@@ -142,6 +146,10 @@ Device and filtering on their names.
 Rules are tried in order and the first match wins, so each policy lists its
 most specific rules first: netbox-provider's writes, then a person's named
 action (put up for sale, retire), then the plain create, delete and change.
+
+For JSON Patch, a specific action requires a non-`test` operation targeting
+the exact field or a child path. A test alone or a similarly named sibling
+can still fall through to a generic change, not a specific action.
 
 Every rule requires no `dryRun=` in the request URI, and a status code below
 300 unless it reads the object, because the activity processor evaluates failed

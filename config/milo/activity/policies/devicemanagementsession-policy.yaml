@@ -18,7 +18,7 @@
 # its type check. Fleet's controllers authenticate as
 # system:<name>@fleet.datumapis.com and read as "Fleet".
 #
-# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
 # links carry the Device's UID so the History tab can find them, and map
 # lookups turn an action or phase into words.
@@ -72,9 +72,12 @@ spec:
         && has(audit.responseObject.spec)
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
         && has(audit.requestObject.spec.stopRequested)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/stopRequested')))
+        : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/stopRequested' || op.path.startsWith('/spec/stopRequested/'))))
         && audit.responseObject.spec.stopRequested == true
         && !(actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com'))
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} asked to end management session
         {{ link(audit.objectRef.name, audit.objectRef) }}
@@ -84,6 +87,7 @@ spec:
         audit.verb == 'delete'
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
         ? 'Fleet' : link(actor, actorRef) }} deleted management session
@@ -103,6 +107,7 @@ spec:
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Succeeded'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link('Management session', audit.responseObject) }} on server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
@@ -123,6 +128,7 @@ spec:
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Failed'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link('Management session', audit.responseObject) }} on server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
@@ -146,6 +152,7 @@ spec:
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Cancelled'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link('Management session', audit.responseObject) }} on server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
@@ -167,6 +174,7 @@ spec:
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase in ['Succeeded', 'Failed', 'Cancelled']
+        && has(audit.objectRef.name)
       summary: >-
         Management session {{ audit.objectRef.name }} on server
         {{ audit.responseObject.spec.deviceRef.name }} {{ {'Succeeded': 'ended',

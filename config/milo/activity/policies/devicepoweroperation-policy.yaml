@@ -18,7 +18,7 @@
 # its type check. Fleet's controllers authenticate as
 # system:<name>@fleet.datumapis.com and read as "Fleet".
 #
-# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
 # links carry the Device's UID so the History tab can find them, and map
 # lookups turn an action or phase into words.
@@ -87,6 +87,7 @@ spec:
         audit.verb == 'delete'
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
         ? 'Fleet' : link(actor, actorRef) }} deleted power operation
@@ -106,6 +107,7 @@ spec:
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Succeeded'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link({'On': 'Power on', 'ForceOff': 'Force off', 'ForceRestart':
         'Force restart', 'PowerCycle': 'Power cycle'}[audit.responseObject.spec.action],
@@ -128,6 +130,7 @@ spec:
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Failed'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link({'On': 'Power on', 'ForceOff': 'Force off', 'ForceRestart':
         'Force restart', 'PowerCycle': 'Power cycle'}[audit.responseObject.spec.action],
@@ -153,6 +156,7 @@ spec:
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Cancelled'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link({'On': 'Power on', 'ForceOff': 'Force off', 'ForceRestart':
         'Force restart', 'PowerCycle': 'Power cycle'}[audit.responseObject.spec.action],
@@ -176,6 +180,7 @@ spec:
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase in ['Succeeded', 'Failed', 'Cancelled']
+        && has(audit.objectRef.name)
       summary: >-
         {{ link({'On': 'Power on', 'ForceOff': 'Force off', 'ForceRestart':
         'Force restart', 'PowerCycle': 'Power cycle'}[audit.responseObject.spec.action],
