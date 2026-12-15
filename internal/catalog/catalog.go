@@ -44,12 +44,19 @@ const (
 type Refusal struct {
 	Reason  string
 	Message string
+	Wait bool
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
 
 func refuse(reason, format string, args ...any) *Refusal {
 	return &Refusal{Reason: reason, Message: fmt.Sprintf(format, args...)}
+}
+
+func wait(reason, format string, args ...any) *Refusal {
+	refusal := refuse(reason, format, args...)
+	refusal.Wait = true
+	return refusal
 }
 
 // ErrAuthorizationUnavailable is what an Authorizer returns when it could
@@ -101,7 +108,7 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 	}
 	local := &fleetv1.MachineImage{}
 	if err := consumer.Client.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.ImageRef.Name}, local); apierrors.IsNotFound(err) {
-		return Image{}, refuse(ReasonImageNotFound, "no MachineImage %q in this namespace", installation.Spec.ImageRef.Name)
+		return Image{}, wait(ReasonImageNotFound, "waiting for MachineImage %q to exist in this namespace", installation.Spec.ImageRef.Name)
 	} else if err != nil {
 		return Image{}, err
 	}
@@ -123,7 +130,7 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 	}
 	record := &fleetv1.MachineImagePublication{}
 	if err := c.Provider.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: PublicationName(consumer, local, source)}, record); apierrors.IsNotFound(err) {
-		return Image{}, notEntitled
+		return Image{}, wait(ReasonImageNotEntitled, "waiting for MachineImage %q to be recorded as published to this project", local.Name)
 	} else if err != nil {
 		return Image{}, err
 	}
@@ -137,7 +144,7 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 		return Image{}, refuse(ReasonAuthorizationUnavailable, "no image authorizer is configured")
 	}
 	if err := c.Authorize(ctx, installation, local, source); errors.Is(err, ErrAuthorizationUnavailable) {
-		return Image{}, refuse(ReasonAuthorizationUnavailable, "the image-use check could not complete")
+		return Image{}, wait(ReasonAuthorizationUnavailable, "waiting: the image-use check could not complete")
 	} else if err != nil {
 		return Image{}, refuse(ReasonImageNotEntitled, "the creator may not use MachineImage %q", local.Name)
 	}

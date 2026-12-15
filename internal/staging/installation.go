@@ -93,11 +93,18 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 			operation, err = h.Allocator.Install(ctx, held, allocation.Installation{Installation: &installation, Current: previous, Image: image})
 		}
 		if refusal := (*catalog.Refusal)(nil); errors.As(err, &refusal) {
-			return h.refused(ctx, &installation, refusal.Reason, refusal.Message)
+			if !refusal.Wait {
+				return h.refused(ctx, &installation, refusal.Reason, refusal.Message)
+			}
+			outcome := h.waiting(ctx, &installation, refusal.Reason, refusal.Message)
+			if outcome.RetryError == nil && refusal.Reason == catalog.ReasonAuthorizationUnavailable {
+				outcome.RetryError = manager.InProgressError{Reason: refusal.Message}
+			}
+			return outcome
 		}
 		switch {
 		case errors.Is(err, allocation.ErrPredecessor):
-			return h.refused(ctx, &installation, "PredecessorMismatch", "expectedPredecessor does not name the Machine's current installation.")
+			return h.predecessorMismatch(ctx, &installation, &machine)
 		case errors.Is(err, allocation.ErrConflict):
 			return h.refused(ctx, &installation, "InstallationConflict", "Another installation exists under this Installation's name with other inputs.")
 		case errors.Is(err, allocation.ErrAllocationOnly):
@@ -150,6 +157,40 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 		}
 	}
 	return manager.Outcome{RetryError: h.write(ctx, installation, status)}
+}
+
+func (h InstallationHandler) predecessorMismatch(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine) manager.Outcome {
+	expected := installation.Spec.ExpectedPredecessor
+	mismatch := func() manager.Outcome {
+		return h.refused(ctx, installation, "PredecessorMismatch", "expectedPredecessor does not name the Machine's current installation.")
+	}
+	if expected.Type != "Installation" || expected.Name == "" || expected.Name == installation.Name {
+		return mismatch()
+	}
+	var predecessor fleetv1.Installation
+	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: expected.Name}, &predecessor); apierrors.IsNotFound(err) {
+		return mismatch()
+	} else if err != nil {
+		return manager.Outcome{RetryError: err}
+	}
+	if predecessor.Spec.MachineRef.Name != installation.Spec.MachineRef.Name || predecessor.DeletionTimestamp != nil || predecessor.Status.Phase == InstallationFailed {
+		return mismatch()
+	}
+	if predecessor.Status.Phase == InstallationReady {
+		var reader client.Reader = h.Public
+		if h.Live != nil {
+			reader = h.Live
+		}
+		var live fleetv1.Machine
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(machine), &live); err != nil {
+			return manager.Outcome{RetryError: err}
+		}
+		if ref := live.Status.CurrentInstallationRef; ref == nil || ref.Name != predecessor.Name {
+			return mismatch()
+		}
+		return manager.Outcome{RetryError: manager.InProgressError{Reason: "the Machine names the expected predecessor as current, and the cache has not caught up"}}
+	}
+	return h.waiting(ctx, installation, "PredecessorInstalling", "Waiting for Installation "+predecessor.Name+", the expected predecessor, to finish installing.")
 }
 
 // waiting reports an Installation whose Machine cannot be installed yet. A

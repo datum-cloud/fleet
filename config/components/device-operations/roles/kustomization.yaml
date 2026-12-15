@@ -14,3 +14,4 @@ resources:
   - power-requester.yaml
   - device-disk-wipe-operator.yaml
   - session-requester.yaml
+  - discovery-refresh-reader.yaml

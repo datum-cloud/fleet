@@ -16,6 +16,7 @@ import (
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/sealed"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -258,10 +259,10 @@ func DeviceInstallationKind() Kind {
 					return refuse(ReasonBootstrapUnsupported, "a site serving the Device cannot receive bootstrap data")
 				}
 				payload := &ops.SealedPayload{}
-				if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: reference.Ref}, payload); err != nil {
-					// Like every kind check, a read that fails refuses: the
-					// operation ends Failed and nothing is sent.
+				if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: reference.Ref}, payload); apierrors.IsNotFound(err) {
 					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload cannot be read")
+				} else if err != nil {
+					return undecided(ReasonBootstrapUnavailable, "waiting: the sealed bootstrap payload could not be read: %v", err)
 				}
 				if sealed.Verify(payload, installation.Name, *reference) != nil {
 					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload does not match the operation")

@@ -176,7 +176,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 		e.discover(device, fmt.Sprintf("%064x", n), e.clock.Now().Add(-DefaultDiscoveryMaxAge-time.Minute))
 		old := e.staffOp(device, "ok")
 		e.settle(device.Name)
-		e.requirePhase(old, ops.PhaseFailed, ReasonDeviceIdentityMismatch)
+		e.requirePhase(old, ops.PhasePending, ReasonDiscoveryNotCurrent)
 		// Discovery that did not match identity.
 		e.discover(device, fmt.Sprintf("%064x", n), e.clock.Now())
 		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
@@ -189,6 +189,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 		mismatched := e.staffOp(device, "ok")
 		e.settle(device.Name)
 		e.requirePhase(mismatched, ops.PhaseFailed, ReasonDeviceIdentityMismatch)
+		e.requirePhase(old, ops.PhaseFailed, ReasonDeviceIdentityMismatch)
 		e.requireUntouched(device.Name, fence)
 	})
 

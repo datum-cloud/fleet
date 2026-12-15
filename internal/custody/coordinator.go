@@ -804,7 +804,11 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	class := cfg.Principals.Classify(envelope.Creator)
 	pending := operation.OperationStatus().Phase == ops.PhasePending
 	if class == CreatorStaff && !now.Before(operation.GetCreationTimestamp().Add(cfg.StaffExpiry)) {
-		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a staff operation must be admitted within " + cfg.StaffExpiry.String()}
+		message := "a staff operation must be admitted within " + cfg.StaffExpiry.String()
+		if current := operation.OperationStatus(); pending && current.Reason != "" {
+			message += "; it was still pending with " + current.Reason + ": " + current.Message
+		}
+		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: BoundMessage(message)}
 	}
 	if stoppable, ok := operation.(ops.Stoppable); ok && kind.Stoppable && stoppable.StopRequested() {
 		return decision{phase: ops.PhaseCancelled, reason: ReasonStopped, message: "the requester asked to stop it before it was admitted"}
@@ -898,12 +902,15 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 	}
 	// Preconditions 5 and 6: current discovery and a unique BMC key.
 	if refusal := c.identityCurrent(device, now); refusal != nil {
-		if row.Queue {
-			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message}
+		if row.Queue || refusal.Retry {
+			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: refusal.Retry && !row.Queue}
 		}
 		return fail(refusal.Reason, "%s", refusal.Message)
 	}
 	if refusal := c.sharedKey(ctx, device); refusal != nil {
+		if refusal.Retry {
+			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: true}
+		}
 		return fail(refusal.Reason, "%s", refusal.Message)
 	}
 	// Kind fields for the snapshot come from the same Device and clock the
@@ -954,17 +961,26 @@ func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Durati
 		return refuse(ReasonDeviceIdentityMismatch, "the Device records no BMC endpoint or system UUID")
 	}
 	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
+	if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == device.Generation {
+		return refuse(ReasonDeviceIdentityMismatch, "discovery found that the BMC reports another identity than the Device records")
+	}
 	if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != device.Generation {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery has not matched the Device identity at its current generation")
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to match the Device identity at its current generation")
 	}
 	discovery := device.Status.Discovery
 	if discovery == nil || discovery.Inventory == nil || now.Sub(discovery.Inventory.ObservedAt.Time) > maxAge {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery is older than %s", maxAge)
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s", maxAge)
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery has not recorded the BMC key at the current endpoint")
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to record the BMC key at the current endpoint")
 	}
 	return nil
+}
+
+func undecided(reason, format string, args ...any) *Refusal {
+	refusal := refuse(reason, format, args...)
+	refusal.Retry = true
+	return refusal
 }
 
 // sharedKey is precondition 6: no other Device that is not retired records
@@ -973,7 +989,7 @@ func (c *Coordinator) sharedKey(ctx context.Context, device *inventory.Device) *
 	digest := device.Status.Discovery.TLS.PublicKeySHA256
 	var devices inventory.DeviceList
 	if err := c.Client.List(ctx, &devices); err != nil {
-		return refuse(ReasonSharedPublicKey, "the other Devices could not be read, so the BMC key cannot be shown unique")
+		return undecided(ReasonSharedPublicKey, "waiting: the other Devices could not be read, so the BMC key cannot be shown unique")
 	}
 	for index := range devices.Items {
 		other := &devices.Items[index]

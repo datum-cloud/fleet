@@ -45,6 +45,21 @@ func (m Mappers) installationsForClaimE(ctx context.Context, object client.Objec
 	return uniqueRequests(result), nil
 }
 
+func (m Mappers) installationsByFieldE(ctx context.Context, field, value string) ([]ProjectRequest, error) {
+	if m.Reader == nil || value == "" {
+		return nil, ErrEventWiringUnavailable
+	}
+	var list fleetv1.InstallationList
+	if err := m.Reader.List(ctx, &list, client.MatchingFields{field: value}); err != nil {
+		return nil, err
+	}
+	result := make([]ProjectRequest, 0, len(list.Items))
+	for i := range list.Items {
+		result = append(result, m.RequestFor(ctx, &list.Items[i])...)
+	}
+	return uniqueRequests(result), nil
+}
+
 func (m Mappers) claimsByFieldE(ctx context.Context, field, value string) ([]ProjectRequest, error) {
 	if m.Reader == nil || value == "" {
 		return nil, ErrEventWiringUnavailable

@@ -145,6 +145,7 @@ and volume snippet to merge into that pod's template. In that case:
 | `requestTimeout` | `20s` | Timeout of each HTTP request to a BMC. |
 | `concurrency` | `4` | BMCs contacted at once (1–64). |
 | `healthProbeAddress` | off | Serves `/healthz` and `/readyz`; the base sets `:8081`. |
+| `refreshForInstallations` | `false` | Reads a Device's BMC at once when an installation for it waits for current discovery. See [Scheduling](#scheduling). Needs the role in [Milo access](#milo-access). |
 
 ### Milo access
 
@@ -157,7 +158,12 @@ in the project. It grants exactly:
 | `fleet.datumapis.com/devices.updateStatus` | Status writes when the authorizer maps status to this verb, as Fleet's metal roles assume. |
 | `fleet.datumapis.com/devices/status.update`, `/status.patch` | Status writes when Milo's subresource authorization is enabled. |
 
-It grants no `devices.update`, `devices.patch` or any other kind, and inherits
+With `refreshForInstallations`, also bind
+`fleet.datumapis.com-discovery-refresh-reader`, which grants only
+`fleet.datumapis.com/deviceinstallations.get`, `.list` and `.watch`. Without
+the binding, discovery cannot sync its cache and does not start.
+
+The discoverer role grants no `devices.update`, `devices.patch` or any other kind, and inherits
 no role. Discovery writes with a JSON merge patch on `devices/status` and an
 optimistic lock. If an authorizer were to check `devices.patch` for a status
 patch, the write would be denied, so a misconfiguration fails closed.
@@ -399,6 +405,13 @@ is `StaleObservation`.
 - An uncertain attempt (no handshake, an interrupted read) is retried after
   `retryBase`, doubling to `interval`.
 - A Secret change or an endpoint change triggers an attempt at once.
+- With `refreshForInstallations`, a `DeviceInstallation` for the Device that
+  waits in `Pending` with `DiscoveryNotCurrent` triggers an attempt at once,
+  if none was made since the installation was created, and restarts the
+  backoff at `retryBase`. Without it, a server whose last complete read is
+  older than the coordinator's two-hour limit waits up to `interval` for the
+  next attempt, and a staff installation expires first. Each installation
+  asks once; later attempts follow the schedule above.
 - No endpoint is contacted twice within `minContactInterval`, whatever the
   trigger.
 - Other events, such as another Device's key changing, re-derive conditions

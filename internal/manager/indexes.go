@@ -10,13 +10,15 @@ import (
 )
 
 const (
-	IndexClaimUID          = "fleet.manager/claim-uid"
-	IndexClaimClassName    = "fleet.manager/claim-class-name"
-	IndexClaimProfileName  = "fleet.manager/claim-profile-name"
-	IndexClaimLocationName = "fleet.manager/claim-location-name"
-	IndexClaimInstallation = "fleet.manager/claim-installation-name"
-	IndexClaimNetwork      = "fleet.manager/claim-network"
-	IndexInstallationClaim = "fleet.manager/installation-claim-name"
+	IndexClaimUID                = "fleet.manager/claim-uid"
+	IndexClaimClassName          = "fleet.manager/claim-class-name"
+	IndexClaimProfileName        = "fleet.manager/claim-profile-name"
+	IndexClaimLocationName       = "fleet.manager/claim-location-name"
+	IndexClaimInstallation       = "fleet.manager/claim-installation-name"
+	IndexClaimNetwork            = "fleet.manager/claim-network"
+	IndexInstallationClaim       = "fleet.manager/installation-claim-name"
+	IndexInstallationImage       = "fleet.manager/installation-image-name"
+	IndexInstallationPredecessor = "fleet.manager/installation-predecessor-name"
 )
 
 type indexRegistration struct {
@@ -60,6 +62,20 @@ func RegisterProjectIndexes(ctx context.Context, indexer client.FieldIndexer) er
 				return nil
 			}
 			return one(installation.Namespace + "/" + installation.Spec.MachineRef.Name)
+		}},
+		{&fleetv1.Installation{}, IndexInstallationImage, func(o client.Object) []string {
+			installation := o.(*fleetv1.Installation)
+			if installation.Namespace == "" || installation.Spec.ImageRef.Name == "" {
+				return nil
+			}
+			return one(installation.Namespace + "/" + installation.Spec.ImageRef.Name)
+		}},
+		{&fleetv1.Installation{}, IndexInstallationPredecessor, func(o client.Object) []string {
+			installation := o.(*fleetv1.Installation)
+			if installation.Namespace == "" || installation.Spec.ExpectedPredecessor.Type != "Installation" || installation.Spec.ExpectedPredecessor.Name == "" {
+				return nil
+			}
+			return one(installation.Namespace + "/" + installation.Spec.ExpectedPredecessor.Name)
 		}},
 	})
 }
