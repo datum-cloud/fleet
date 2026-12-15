@@ -104,13 +104,18 @@ func (a RedfishAccess) PrepareFirstRun(ctx context.Context, assignment Assignmen
 	return a.prepare(ctx, assignment, true)
 }
 
-func (a RedfishAccess) unanswered(ctx context.Context, assignment Assignment, target redfish.Target, client *redfish.Client, first bool) (redfish.System, string, *custody.Refusal) {
+func (a RedfishAccess) unanswered(ctx context.Context, assignment Assignment, target redfish.Target, client *redfish.Client, first bool, systemErr error) (redfish.System, string, *custody.Refusal) {
+	cause := fmt.Errorf("read the System: %w", systemErr)
+	refuse := func(why string) (redfish.System, string, *custody.Refusal) {
+		return redfish.System{}, "", &custody.Refusal{Reason: ReasonSystemUnanswered, Message: systemUnanswered + "; " + why, Cause: cause}
+	}
 	controller, err := client.Controller(ctx, target)
 	if err != nil {
-		return redfish.System{}, "", &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read"}
-	}
-	refuse := func(why string) (redfish.System, string, *custody.Refusal) {
-		return redfish.System{}, "", &custody.Refusal{Reason: ReasonSystemUnanswered, Message: systemUnanswered + "; " + why}
+		cause = fmt.Errorf("%w; read the Manager: %w", cause, err)
+		if errors.Is(err, redfish.ErrUnsupported) {
+			return refuse("the site cannot show that the manager serves this server alone, so reset it out of band")
+		}
+		return redfish.System{}, "", &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read", Cause: cause}
 	}
 	resets := a.ControllerResets
 	switch {
@@ -124,6 +129,7 @@ func (a RedfishAccess) unanswered(ctx context.Context, assignment Assignment, ta
 		return refuse("the operation's deadline leaves too little time to reset the BMC and wait for it")
 	}
 	if err := client.ControllerIdle(ctx, controller); err != nil {
+		cause = fmt.Errorf("%w; check the Manager is idle: %w", cause, err)
 		if errors.Is(err, redfish.ErrControllerBusy) {
 			return refuse("the site did not reset it, because the BMC shows virtual media inserted, an update or a task running")
 		}

@@ -408,7 +408,9 @@ it reads the service root and the one Manager. If they answer, the operation
 fails with reason `BMCSystemUnanswered` and says so, instead of
 `BMCUnavailable`. When a running operation fails and the System then answers
 5xx while the Manager answers, the result's message says the same, beside the
-operation's own reason.
+operation's own reason. When the Manager answers but the site cannot show that
+it serves this server alone, the reason is still `BMCSystemUnanswered`. The
+site's log line for the failed operation carries the error of each read.
 
 **Recovery.** It is off by default. A site sets `FLEET_BMC_CONTROLLER_RESET`
 to `Enabled`, from key `mode` of the optional ConfigMap
@@ -422,7 +424,9 @@ advertises it and `ForceRestart` otherwise, only when all of these hold:
 - no site process began the operation: a resumed, recovered or stopping
   operation never resets the BMC;
 - the service has exactly one Manager, of type `BMC`, serving the enrolled
-  System alone, and it advertises one of the two reset types;
+  System alone, and it advertises one of the two reset types. Some BMCs leave
+  `ManagerForServers` out of the Manager; the site then requires the enrolled
+  System to be the only member of the `Systems` collection;
 - the Manager's virtual media shows nothing inserted, and the update service
   and task service, where the service root lists them, show nothing running.
   One that cannot be read counts as busy;

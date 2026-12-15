@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -167,7 +168,7 @@ func (a RedfishAccess) prepare(ctx context.Context, assignment Assignment, first
 	note := ""
 	if redfish.SystemFault(err) {
 		var refusal *custody.Refusal
-		if system, note, refusal = a.unanswered(ctx, assignment, target, client, first); refusal != nil {
+		if system, note, refusal = a.unanswered(ctx, assignment, target, client, first, err); refusal != nil {
 			return nil, refusal
 		}
 		err = nil
@@ -178,7 +179,7 @@ func (a RedfishAccess) prepare(ctx context.Context, assignment Assignment, first
 	case errors.Is(err, redfish.ErrIdentity):
 		return nil, &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the BMC reports another system"}
 	case err != nil:
-		return nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read"}
+		return nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read", Cause: fmt.Errorf("read the System: %w", err)}
 	}
 	return &RedfishConnection{Target: target, System: system, BMC: client, identity: a.MediaIdentity, device: assignment.Device, note: note}, nil
 }
