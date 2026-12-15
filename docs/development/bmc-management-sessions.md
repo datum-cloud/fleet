@@ -11,12 +11,13 @@ in the provider project. It then copies the session's phase, deadline and
 connection details back to the customer, and records the result when the
 session ends.
 
-**Status:** the API, admission, status mirroring, the end of a session and the
-connector's use of the API are implemented and tested against a real API
-server. fleet-manager serves them behind `--management-sessions`. They are
-not usable end to end yet: nothing in fleet-manager reads the gateway's
-connection details, so an admitted session stays `Pending` with
-`AwaitingGateway` until its deadline. No site runs a session worker either.
+**Status:** **implemented and verified end to end** in the
+[standalone smoke](../operations/standalone-smoke.md#management-session): a
+customer's connector opens a session, power cycles the simulated server, sets a
+one-time network boot through standard Redfish, and loses access when the
+Machine is deleted. The API, admission, status mirroring and the connector's
+use of the API are also tested against a real API server. fleet-manager serves
+sessions behind `--management-sessions`. No physical site has served one yet.
 
 ## The customer API
 
@@ -72,7 +73,7 @@ session's UID and the consumer project's UID; no spec holds either.
    then for the gateway to publish its connection (`AwaitingGateway`). A
    session not admitted within five minutes ends `Cancelled` with `Expired`.
 2. **Ready.** The connection details are set and the customer's connector can
-   reach the gateway.
+   reach the gateway. See [Where the connection comes from](#where-the-connection-comes-from).
 3. **Ending.** The customer deleted the session, or the provider asked it to
    stop. The device operation is stopping.
 4. **Ended.** The device operation finished. The result records the outcome
@@ -86,6 +87,31 @@ Machine starts the release, which stops the session as well.
 
 A session that ends leaves the Machine's power `Unknown` until discovery next
 reads the server, since a session may have changed it.
+
+## Where the connection comes from
+
+A session's connection has two sources, and fleet-manager joins them each time
+it reconciles the session:
+
+| Field | Source |
+| --- | --- |
+| `relayURLs` | The relay endpoint the serving site reports for the Device, over the site API or the handoff. It is read when needed and never stored. |
+| `routeID`, `gatewayPin` | `status.evidence.connection` on the `DeviceManagementSession`. The site's gateway publishes it as progress once the relay holds its route, and custody copies it to the operation's status. |
+
+A session is `Ready` only while its operation runs, its status evidence holds a
+connection, and the site reports a relay endpoint. Until then it stays
+`Pending` with `AwaitingGateway`.
+
+The connection counts only for the operation's current fence. Custody accepts
+the site's progress only at that fence and writes it to the operation's status
+together with the fence, so fleet-manager takes the fence from the same
+status. It reads no connection from an operation that is stopping, since the
+stopped worker's progress may carry the stop's fence instead.
+
+fleet-manager watches
+`DeviceManagementSession` in the provider project, so the customer's session
+becomes `Ready` as soon as custody records the connection. Nothing polls. An
+error reading the site's endpoint retries the session with backoff.
 
 ## Permissions
 
@@ -125,15 +151,31 @@ that ends first reports its result.
 fleet-manager --physical-customer-lifecycle --management-sessions ...
 ```
 
-`--management-sessions` requires `--physical-customer-lifecycle`.
+`--management-sessions` requires `--physical-customer-lifecycle` or
+`--synthetic-staging`. In both modes the session controller reads relay
+endpoints from the same site routing the custody coordinator delivers through.
+Each serving site must run its session worker, which needs the relay; see the
+[relay runbook](../operations/bmc-session-relay.md).
+
+To use a session, the customer runs the connector, picks a profile their
+offering allows, and points any Redfish tool at the local endpoint it prints:
+
+```sh
+datumctl metal bmc --profile Boot my-machine
+```
 
 ## Tests
 
 ```sh
-go test -race ./internal/staging -run Session
+go test -race ./internal/staging -run 'Session|SiteGateways'
 go test -race ./internal/bmcsession/sessionclient ./cmd/datumctl-metal-bmc
 go test ./internal/api/... -run 'Session|Offering|IAM'
+task standalone:test
 ```
+
+The standalone smoke's `session` phase is the end-to-end check. It runs the
+same session controller fleet-manager runs, on watches, with the real
+connector binary, relay and site worker against the simulator's BMC.
 
 The staging and session client tests need `KUBEBUILDER_ASSETS`; see
 [Build, test and run](README.md#build-test-and-run).

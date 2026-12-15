@@ -24,6 +24,7 @@ Each component has its own identity, and the phases run as the Metal provider:
 | Custody coordinator | `fleet-custody-coordinator` | Custody and operation status |
 | Metal provider | `fleet-standalone-smoke` | MachineAllocations and DeviceInstallations |
 | Release controller | `fleet-release-controller` | DeviceWipes |
+| Session customer | `fleet-session-customer` | MachineManagementSessions in `fleet-project-a` |
 
 A ValidatingAdmissionPolicy (`config/standalone/site.yaml`) requires each
 operation's `spec.creator` to be the caller that creates it: its username, and
@@ -43,7 +44,10 @@ on the same allocation. Another simulator restart and retry find that exact
 successor operation. The restarted simulator holds no fence and no simulated
 server; each later operation is admitted above the fence custody holds.
 
-Project B remains pending throughout. The scenario then releases project A. The
+Project B remains pending throughout. Project A's customer then opens a BMC
+management session on its Machine and deletes the Machine while the session
+serves; see [Management session](#management-session). The scenario then
+finishes releasing project A. The
 release wipes the Device once through a `DeviceWipe`, under a fence above both
 installations. Custody then names project B's new allocation, and project B
 becomes `Ready`. Project A's allocation is `Released`.
@@ -55,10 +59,46 @@ No network interface is requested. The `NETWORK` and `ADDRESS` columns are
 therefore intentionally blank; this environment does not deploy or impersonate
 NSO, IPAM, or Galactic programming.
 
+## Management session
+
+The root deploys the [BMC session relay](bmc-session-relay.md) from
+`config/components/bmc-session-relay`, running from the smoke image. The
+script makes the relay's certificate for each run with `openssl`, for the
+relay Service's cluster name, and stores it as the relay's TLS Secret and as
+the `fleet-site-bmc-session-relay-ca` ConfigMap the site and the connector
+trust. The relay and site tokens are fixed synthetic values in
+`config/standalone/bmc-session-relay.yaml`. The simulator runs with the four
+relay flags, so it serves sessions on its simulated BMC. The offering allows
+the `Boot` profile.
+
+The `session` phase is fleet-manager's session controller and the customer:
+
+1. It runs the controller fleet-manager runs, on watches of the customer's
+   `MachineManagementSession` and the provider's `DeviceManagementSession`. It
+   reads the relay endpoint from the simulator site, as fleet-manager does.
+2. It runs the `datumctl-metal-bmc` binary with a kubeconfig for the
+   `fleet-session-customer` ServiceAccount, which may only open, read and
+   delete sessions in `fleet-project-a`.
+3. Through the connector's local Redfish endpoint it reads the System, sends
+   `ComputerSystem.Reset` with `PowerCycle`, and sets a one-time `Pxe` boot. A
+   read of the simulated BMC after each shows the effect. A read of
+   `/redfish/v1/AccountService` is refused.
+4. It deletes the Machine and begins the release, which stops the session.
+   The operation ends `Succeeded` with `Stopped` and both commands proven, the
+   next command fails, and the connector exits. The customer's session records
+   the same result before it is deleted, and its status never shows the BMC's
+   address, key digest, the server's identity, the Device, the provider
+   namespace or the connector's password.
+5. The release's wipe is admitted only after the session ended, at a higher
+   fence.
+
+The release phase then completes the release.
+
 ## Run with kind and Colima
 
 For a complete disposable run, install Docker with a Linux container engine,
-kind, kubectl, kustomize, Git, and Python 3, then run from the repository:
+kind, kubectl, kustomize, Git, OpenSSL, and Python 3, then run from the
+repository:
 
 ```sh
 ./hack/run-standalone-smoke.sh
