@@ -31,9 +31,9 @@ spec:
     - name: Position
       type: integer
       jsonPath: .spec.placement.position
-    - name: Model
+    - name: Device Type
       type: string
-      jsonPath: .spec.expectedIdentity.model
+      jsonPath: .spec.deviceTypeRef.name
     - name: Age
       type: date
       jsonPath: .metadata.creationTimestamp
@@ -53,28 +53,26 @@ spec:
             type: object
             required:
             - lifecycle
-            - expectedIdentity
+            - deviceTypeRef
             - placement
             x-kubernetes-validations:
             - rule: self.placement == oldSelf.placement
               message: installation placement is immutable; migration requires an explicit handover
             properties:
-              expectedIdentity:
+              deviceTypeRef:
                 type: object
                 required:
-                - model
+                - name
                 properties:
-                  manufacturer:
-                    type: string
-                    maxLength: 253
-                  model:
+                  name:
                     type: string
                     minLength: 1
                     maxLength: 253
-                  serial:
-                    type: string
-                    minLength: 1
-                    maxLength: 253
+                    pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+              expectedSerial:
+                type: string
+                minLength: 1
+                maxLength: 253
               placement:
                 type: object
                 required:

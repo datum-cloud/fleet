@@ -36,6 +36,7 @@ func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerw
 	serve("/validate-device-uuid", admission.HandlerFunc(handler.completeUUID))
 	serve("/validate-registration", handler)
 	serve(ClaimDeletionPath, admission.HandlerFunc(handler.guardClaimDeletion))
+	serve(ClaimModelPath, admission.HandlerFunc(handler.checkClaimModel))
 	serve(creatorwebhook.Path, creator)
 	serve(powerwebhook.Path, power)
 	serve(machineadmission.ProtectPath, protection)

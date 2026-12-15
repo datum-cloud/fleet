@@ -188,11 +188,11 @@ func TestAttach(t *testing.T) {
 			if err := api.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "slot-a01"}, claim); err != nil {
 				t.Fatal(err)
 			}
-			claim.Spec.ExpectedIdentity = inventory.ExpectedIdentity{Manufacturer: "Example Vendor", Model: "Example 2U"}
+			claim.Spec.DeviceTypeRef = inventory.LocalReference{Name: "example-2u"}
 			if err := api.Update(context.Background(), claim); err != nil {
 				t.Fatal(err)
 			}
-		}, want: "not the \"Example Vendor Example 2U\" its DeviceClaim expects"},
+		}, want: "Device server is hardware model test, but the slot expects example-2u"},
 		"a second candidate at the slot": {setup: func(handler *Handler, device *inventory.Device) {
 			second := device.DeepCopyObject().(*inventory.Device)
 			second.Name, second.UID, second.ResourceVersion = "second", "device-second", ""

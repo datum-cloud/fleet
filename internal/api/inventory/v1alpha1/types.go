@@ -30,22 +30,22 @@ type DeviceClaim struct {
 type DeviceClaimSpec struct {
 	DisplayName string `json:"displayName,omitempty"`
 	// Lifecycle is required and is always ClaimInstallation.
-	Lifecycle        string           `json:"lifecycle"`
-	CableRefs        []LocalReference `json:"cableRefs,omitempty"`
-	ExpectedIdentity ExpectedIdentity `json:"expectedIdentity"`
-	Placement        Placement        `json:"placement"`
+	Lifecycle string           `json:"lifecycle"`
+	CableRefs []LocalReference `json:"cableRefs,omitempty"`
+	// DeviceTypeRef is the planned hardware model: a DeviceType in the
+	// claim's namespace. It is required. What the model is for, its class,
+	// comes from the DeviceType. Registration admission refuses a create, or
+	// an update that changes it, when the DeviceType does not exist or a
+	// RackUnits placement's height differs from the model's recorded height.
+	DeviceTypeRef LocalReference `json:"deviceTypeRef"`
+	// ExpectedSerial is the serial number of the planned unit. It is usually
+	// unknown at plan time and is optional.
+	ExpectedSerial string    `json:"expectedSerial,omitempty"`
+	Placement      Placement `json:"placement"`
 }
 
 // ClaimInstallation is the only DeviceClaim lifecycle.
 const ClaimInstallation = "Installation"
-
-// ExpectedIdentity is the planned equipment. Serial is usually unknown at plan
-// time and is optional.
-type ExpectedIdentity struct {
-	Manufacturer string `json:"manufacturer,omitempty"`
-	Model        string `json:"model"`
-	Serial       string `json:"serial,omitempty"`
-}
 
 // Placement is the typed installation scope. Facility scope names a
 // FacilityRef; the rack scopes name a RackRef. RackUnits also needs Position,

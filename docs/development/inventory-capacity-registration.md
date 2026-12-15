@@ -247,9 +247,9 @@ duplicates and Devices already backing capacity. It also requires:
 
 - named `deviceclaims.get`, and the DeviceClaim exists and is not being
   deleted;
-- the Device matches the identity the claim expects: the same model and, when
-  the claim names one, the same manufacturer, compared trimmed and without
-  regard to case. Staff accept a substitute by correcting the claim;
+- the Device is of the hardware model the claim expects: its `deviceTypeRef`
+  names the claim's `deviceTypeRef`. A Device that names no DeviceType does
+  not match. Staff accept a substitute by correcting the claim;
 - the Device is the only candidate at the claim: no other Device recorded at
   the claim is identified, not `Retired` and not being deleted.
 
@@ -319,6 +319,21 @@ The guard and a planned create are separate reads, so a claim deleted at the
 moment its capacity is created can leave capacity naming a missing claim. Such
 capacity cannot be attached, because attaching reads the claim, and it can be
 deleted.
+
+### DeviceClaim hardware model
+
+A third webhook in the same configuration checks the hardware model a
+DeviceClaim names. A match condition routes every claim `CREATE` and every
+`UPDATE` that changes `spec.deviceTypeRef`, and nothing else, so an outage
+blocks only those writes. The service refuses the write from a project outside
+the provider scope, when the DeviceType does not exist in the claim's
+namespace or is being deleted, when it cannot read the DeviceType, and when a
+`RackUnits` placement's `height` differs from the model's
+`modelShape.heightUnits`. A model with no recorded height fits any span. It
+reads the DeviceType with the service's credentials and needs no
+SubjectAccessReview: the answer says only whether a model the caller named
+exists and fits. See
+[physical inventory](../operations/physical-inventory.md#writers-and-validation).
 
 ## Physical identity and duplicates
 
@@ -644,11 +659,13 @@ webhook was installed.
   capacity create, update and delete, and capacity status writes, in every
   namespace, with no match condition or selectors; see
   [Scope: every capacity](#scope-every-capacity). Its second entry matches
-  DeviceClaim deletes; see [DeviceClaim deletion](#deviceclaim-deletion). An
-  unreachable service blocks every capacity write, including the projector's
-  status writes, and every DeviceClaim delete, and nothing else: Device,
-  other DeviceClaim, namespace and Project writes do not pass through the
-  registration webhook.
+  DeviceClaim deletes; see [DeviceClaim deletion](#deviceclaim-deletion). Its
+  third matches DeviceClaim creates and the updates that change the claim's
+  hardware model; see [DeviceClaim hardware model](#deviceclaim-hardware-model).
+  An unreachable service blocks every capacity write, including the
+  projector's status writes, every DeviceClaim delete, and those DeviceClaim
+  writes, and nothing else: Device, other DeviceClaim, namespace and Project
+  writes do not pass through the registration webhook.
 - Capacity status writes stay fail closed on purpose: the check is what makes
   the projector the only writer of capacity status, and a check that failed
   open would let any identity that may write status mark capacity available
@@ -703,8 +720,9 @@ Environment-owned inputs, none of which this repository supplies:
 1. Keep the existing `fleet-manager-config` authority and discovery paths.
    Supply `fleet-registration-milo-kubeconfig` (Project reads) and
    `fleet-registration-project-kubeconfig` (Device and capacity get/list
-   across the complete provider scope, DeviceClaim, MachineProfile,
-   CleaningPolicy and Namespace get, and SubjectAccessReview create). It
+   across the complete provider scope, DeviceClaim, DeviceType,
+   MachineProfile, CleaningPolicy and Namespace get, and SubjectAccessReview
+   create). Without DeviceType get, every DeviceClaim create is refused. It
    needs no public writes, allocation permissions or provider credentials.
 2. Supply `fleet-registration-tls` with `tls.crt`, `tls.key` and a dedicated
    `client-ca.crt`. Configure Milo's admission webhook client with an
@@ -1072,7 +1090,11 @@ webhooks and checks that:
   capacity is then deleted, the claim is deleted, and a planned create for
   the missing claim is refused;
 - of two concurrent attaches of one capacity exactly one persists and the
-  other gets a conflict.
+  other gets a conflict;
+- a DeviceClaim for a model not in the catalog, or at a height that differs
+  from the model's, is refused, as is an update to a missing model; with the
+  service gone, an update that keeps the model is still admitted and a create
+  fails closed.
 
 `internal/registration/tenancy_envtest_test.go` installs the same packaged
 webhook with a handler whose project client and SubjectAccessReview fail the
@@ -1123,7 +1145,8 @@ Unit tests cover the remaining negative cases, the handler's own scope test
 (misnamed create, update and status are refused before any read, and a
 misnamed delete is judged by the delete rules; annotation additions, removals
 and changes are denied), the planned create, attach, planned update and
-DeviceClaim guard cases in `planned_test.go`, normalization, cross-project
+DeviceClaim guard cases in `planned_test.go`, the DeviceClaim model check in
+`claim_model_test.go`, normalization, cross-project
 duplicates, project lifetime and the packaged webhook shape.
 `cmd/fleet-registration` tests reject unauthenticated and untrusted webhook
 transport. `internal/api/inventory/v1alpha1/lifecycle_test.go` runs the

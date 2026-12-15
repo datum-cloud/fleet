@@ -152,9 +152,9 @@ func syntheticClaim() DeviceClaim {
 		TypeMeta:   metav1.TypeMeta{APIVersion: GroupVersion.String(), Kind: "DeviceClaim"},
 		ObjectMeta: metav1.ObjectMeta{Name: "rack-01-u12", Namespace: "fleet-system"},
 		Spec: DeviceClaimSpec{
-			Lifecycle:        ClaimInstallation,
-			ExpectedIdentity: ExpectedIdentity{Manufacturer: "Example Vendor", Model: "Example 1U"},
-			Placement:        Placement{Scope: "RackUnits", RackRef: &LocalReference{Name: "rack-01"}, Position: 12, Height: 1, Face: "front"},
+			Lifecycle:     ClaimInstallation,
+			DeviceTypeRef: LocalReference{Name: "example-1u"},
+			Placement:     Placement{Scope: "RackUnits", RackRef: &LocalReference{Name: "rack-01"}, Position: 12, Height: 1, Face: "front"},
 		},
 	}
 }
@@ -207,7 +207,8 @@ func TestClaimDoesNotRequireSerialOrInventHeight(t *testing.T) {
 
 func TestInvalidClaimsAreRejected(t *testing.T) {
 	for name, mutate := range map[string]func(*DeviceClaim){
-		"missing model":     func(c *DeviceClaim) { c.Spec.ExpectedIdentity.Model = "" },
+		"missing model":     func(c *DeviceClaim) { c.Spec.DeviceTypeRef.Name = "" },
+		"malformed model":   func(c *DeviceClaim) { c.Spec.DeviceTypeRef.Name = "Example 1U" },
 		"missing lifecycle": func(c *DeviceClaim) { c.Spec.Lifecycle = "" },
 		"unknown lifecycle": func(c *DeviceClaim) { c.Spec.Lifecycle = "Slot" },
 		"missing scope":     func(c *DeviceClaim) { c.Spec.Placement.Scope = "" },

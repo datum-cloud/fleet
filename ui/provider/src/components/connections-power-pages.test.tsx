@@ -128,15 +128,23 @@ describe('Planned slot page', () => {
     expect(document.querySelector('.inventory-claim-mismatch')).toBeNull();
   });
 
-  it('marks a registered device that reports another model', () => {
+  it('marks a registered device of another hardware model', () => {
     const inventory = fixtureInventory();
     const slot = inventory.slots.find(item => item.claim.metadata.name === 'example-srv-a01-01-install')!;
-    slot.devices[0] = { ...slot.devices[0], spec: { ...slot.devices[0].spec, identity: { ...slot.devices[0].spec.identity, model: 'EX-OTHER' } } };
+    slot.devices[0] = { ...slot.devices[0], spec: { ...slot.devices[0].spec, deviceTypeRef: { name: 'example-server-2u' } } };
     show(PLAN, inventory);
     const mismatch = document.querySelector('.inventory-claim-mismatch')!;
     expect(mismatch).toHaveAttribute('data-state', 'conflict');
-    expect(mismatch).toHaveAttribute('title', expect.stringMatching(/^Reports example-compute EX-OTHER; the plan expects example-compute /));
-    expect(mismatch).toHaveTextContent(/Records disagree: Reports example-compute EX-OTHER/);
+    expect(mismatch).toHaveAttribute('title', expect.stringMatching(/^Is .*2U.*; the plan expects .*1U/));
+    expect(mismatch).toHaveTextContent(/Records disagree: Is /);
     expect(within(mismatch as HTMLElement).getByRole('link', { name: 'Compute a01-01' })).toBeInTheDocument();
+  });
+
+  it('marks a registered device that names no hardware model', () => {
+    const inventory = fixtureInventory();
+    const slot = inventory.slots.find(item => item.claim.metadata.name === 'example-srv-a01-01-install')!;
+    slot.devices[0] = { ...slot.devices[0], spec: { ...slot.devices[0].spec, deviceTypeRef: undefined } };
+    show(PLAN, inventory);
+    expect(document.querySelector('.inventory-claim-mismatch')).toHaveAttribute('title', expect.stringMatching(/^Names no hardware model; the plan expects /));
   });
 });

@@ -37,13 +37,15 @@ func testScheme(t *testing.T) *runtime.Scheme {
 
 func fixture(t *testing.T) (*Handler, *inventory.Device) {
 	t.Helper()
-	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-1", ResourceVersion: "1"}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot-a01"}, Identity: inventory.DeviceIdentity{Serial: "SERIAL-1", SystemUUID: "11111111-1111-1111-1111-111111111111", Model: "test"}}}
-	// The slot the Device is recorded at, and a profile a planned capacity
-	// for a slot can expect.
-	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: "slot-a01", Namespace: "default"}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation, ExpectedIdentity: inventory.ExpectedIdentity{Model: "test"}}}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-1", ResourceVersion: "1"}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot-a01"}, DeviceTypeRef: &inventory.LocalReference{Name: "test"}, Identity: inventory.DeviceIdentity{Serial: "SERIAL-1", SystemUUID: "11111111-1111-1111-1111-111111111111", Model: "test"}}}
+	// The slot the Device is recorded at, its hardware model, and a profile
+	// a planned capacity for a slot can expect.
+	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: "slot-a01", Namespace: "default"}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation, DeviceTypeRef: inventory.LocalReference{Name: "test"}}}
+	height := 1.0
+	model := &inventory.DeviceType{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"}, Spec: inventory.DeviceTypeSpec{ManufacturerRef: inventory.LocalReference{Name: "example-vendor"}, Model: "test", Class: inventory.DeviceFunctionServer, ModelShape: &inventory.ModelShape{HeightUnits: &height}}}
 	profile := &metal.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
-	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device, claim, profile, namespace).Build()
+	api := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(device, claim, model, profile, namespace).Build()
 	return &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
 		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "provider", UID: "project-1"}, Client: api}, nil
 	}, Authorize: func(context.Context, Project, authenticationv1.UserInfo, authorizationv1.ResourceAttributes) error {

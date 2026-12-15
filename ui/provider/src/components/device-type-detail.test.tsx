@@ -61,12 +61,18 @@ describe('DeviceType page', () => {
     expect(screen.getByRole('button', { name: /^PSU 1/ })).toHaveAttribute('data-highlight');
   });
 
-  it('shows the facts strip once: manufacturer, model key, size; no footer model identity', () => {
+  it('shows the facts strip once: manufacturer, model key, class, size; no footer model identity', () => {
     const { container } = show('example-server-1u');
     const summary = container.querySelector('.inventory-record-summary') as HTMLElement;
-    expect(summary).toHaveTextContent(/^Example Compute Co. · EX-C1 · 1U · Full depth$/);
+    expect(summary).toHaveTextContent(/^Example Compute Co. · EX-C1 · Server · 1U · Full depth$/);
     expect(within(summary).getByText('EX-C1')).toHaveAttribute('title', 'Model key');
+    expect(within(summary).getByText('Server')).toHaveAttribute('title', 'Class');
     expect(screen.getByRole('region', { name: 'Record' }).textContent).not.toMatch(/Normalized model identity|EX-C1/);
+  });
+
+  it('says when a model has no class recorded', () => {
+    const { container } = show('example-appliance-2u');
+    expect(container.querySelector('.inventory-record-summary')).toHaveTextContent(/ · Class unknown · 2U/);
   });
 
   it('says Zero-U for a zero-U strip and drops the depth', () => {

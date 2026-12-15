@@ -32,7 +32,7 @@ import { inventoryHref } from './inventory-location';
 import { RackDetail, RackSummary } from './rack-detail';
 import { devicePlacement, placementFacility, reportedPlacementLabel } from '../lib/device-placement';
 import { facilitySites } from '../lib/site-membership';
-import { deviceCatalog } from '../lib/hardware-catalog';
+import { deviceCatalog, listedTypes } from '../lib/hardware-catalog';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { InventoryDirectoryHeading, InventoryToolbar } from './inventory-directory-heading';
 import { InventoryPageTitle, inventoryDirectoryPath, inventoryReturnSearch } from './inventory-page-title';
@@ -179,7 +179,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const capacity = useDeviceCapacity(section.kind === 'Device' && !inventory.issues?.Device && !unauthenticatedRead(inventory));
   const listedDevices = entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : []);
   const projectLabel = useProjectLabels([...(capacity.byDevice?.values() ?? [])].flat().flatMap(item => [item.reservedFor, item.machineProject]));
-  const usage = (device: RawDevice) => section.kind === 'Device' ? deviceUsage(device, capacity, listedDevices, { projectLabel }) : undefined;
+  const usage = (device: RawDevice) => section.kind === 'Device' ? deviceUsage(device, capacity, listedDevices, { projectLabel }, listedTypes(inventory)) : undefined;
   const rows = directoryRows(records, inventory, telemetry, usage);
   const columns = directoryColumns(section.kind, inventory).filter(column => !column.optional || records.some(entry => { const cell = rows.get(entry)?.cells[column.head]; return cell && !cell.pending; }));
   const searchText = (entry: RecordEntry) => {
