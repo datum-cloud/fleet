@@ -645,31 +645,22 @@ func (r *SiteReconciler) Begin(ctx context.Context, assignment site.Assignment) 
 		return nil
 	}
 	// Another status write between the read and the record's own write is a
-	// conflict. It is read again and tried again, a few times: that write
-	// may have been another process's record.
-	var err error
-	for range beginAttempts {
-		var done bool
-		if done, err = r.begin(ctx, name, assignment); done || !apierrors.IsConflict(err) {
-			return err
-		}
-	}
-	return err
+	// conflict. That write can be the record of another process, so each try
+	// of begin reads the handoff again. Begin uses the same retry as
+	// reconcileHandoff. After the last try, the worker stops with the
+	// conflict, and starts again after its retry interval.
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error { return r.begin(ctx, name, assignment) })
 }
 
-// beginAttempts is how often Begin writes a record whose write conflicted.
-const beginAttempts = 5
-
 // begin reads the handoff from the API server and writes the begun record
-// unless one is there. done is false only when the write should be tried
-// again.
-func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site.Assignment) (done bool, err error) {
+// unless one is there.
+func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site.Assignment) error {
 	handoff, err := r.live(ctx, assignment)
 	if err != nil {
-		return true, err
+		return err
 	}
 	if standingResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
-		return true, ErrResultPublished
+		return ErrResultPublished
 	}
 	if began := begunRecord(handoff, r.Cell, assignment); began != nil {
 		// A record is already there. It lets this worker go on in two
@@ -686,15 +677,15 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		}
 		r.mu.Unlock()
 		if !known {
-			return true, ErrBegunElsewhere
+			return ErrBegunElsewhere
 		}
-		return true, nil
+		return nil
 	}
 	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second)}
 	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON), Began: &began, ObservedAt: r.now()}
 	seen, err := r.Runner.Store.Peek(assignment.Device)
 	if err != nil {
-		return true, err
+		return err
 	}
 	observation.Fence = FenceReport{Seen: seen}
 	// The site keeps the record in wrote before the write, so it knows the
@@ -702,17 +693,17 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
-		return true, ErrNotServing
+		return ErrNotServing
 	}
 	r.wrote[name] = began
 	r.mu.Unlock()
 	if err := r.writeStatus(ctx, handoff, observation); err != nil {
-		return false, err
+		return err
 	}
 	r.mu.Lock()
 	r.began[name] = began
 	r.mu.Unlock()
-	return true, nil
+	return nil
 }
 
 func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {
