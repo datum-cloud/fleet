@@ -828,7 +828,9 @@ operations guide describes how it runs in the [Redfish lab](../operations/redfis
 `internal/coordination` carries one site assignment per `MachineAllocationHandoff`
 (`spec.device` and `assignmentJSON`), or a request for a Device's fence report.
 The cell's site process writes the fence report and the stored result to the
-handoff's status. The coordinator accepts only this cell's observation of exactly the
+handoff's status. A result that the status already carries for the assignment
+stands, and the site does not write another over it. The coordinator accepts
+only this cell's observation of exactly the
 assignment the handoff carries. It then labels the handoff answered, and the cell
 forgets its copy of the result.
 

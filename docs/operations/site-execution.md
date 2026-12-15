@@ -4,8 +4,8 @@ The [multi-plane acceptance](multiplane.md) runs each selected cell's work in
 one long-lived site process, as a site of
 [Device custody](../development/device-custody.md). The cell's Flux owns the
 site's one Deployment. The site process watches the handoffs Karmada
-delivers to its cell, runs each assignment itself, and reports what it holds
-on the handoff's status.
+delivers to its cell, runs each assignment itself, and writes its reports
+to the handoff's status.
 
 This is an **implemented local acceptance composition**, not a production
 deployment. The [PXE installation proposal](../enhancements/pxe-installation/README.md#location-execution)
@@ -78,7 +78,11 @@ controller, for the cell's handoffs.
   delivered assignment with no worker and no stored result it starts the
   worker, in the site process. It then writes the Device's fence and the
   stored result to the handoff's status, only if they differ from what the
-  status already holds.
+  status already holds. The write carries the resourceVersion it read. On a
+  conflict the site reads the handoff from the API server and decides again.
+  A result that the status already holds for the assignment stands, as
+  custody keeps the first. A second site process does not write its own
+  result over it.
 - **Holds.** A worker that stops trying an effect until something changes,
   as when a firmware setting did not apply, writes a hold to the Device's
   report handoff status, `status.observation.holds`, read back from the API
@@ -517,11 +521,14 @@ endpoint. They do not qualify a server or a cluster.
   assignment's handoff status and waits for the API server to confirm it. A
   worker whose record is not confirmed sends nothing and is started again.
   See [The begun record](#the-begun-record).
-- **The site reports only what it holds.** It publishes the Device's fence,
-  its delivery declaration and the stored result of the assignment. The coordinator accepts only this cell's observation of exactly
-  the assignment the handoff carries, at its fence, and then labels
-  the handoff answered. The site forgets a result once its handoff is
-  answered.
+- **The site reports the result that stands.** It publishes the Device's
+  fence, its delivery declaration and the result of the assignment. A result
+  that the handoff's status already carries for the assignment stands. The
+  site publishes it, also when its own stored result differs, and keeps its
+  own copy. Otherwise the site publishes its stored result. The coordinator
+  accepts only this cell's observation of exactly the assignment the handoff
+  carries, at its fence, and then labels the handoff answered. The site
+  forgets a result once its handoff is answered.
 - **A finished process is not readiness.** During the acceptance's hub
   partition the site has finished the install while the public Machine stays
   not Ready, until the result is reflected and custody accepts it.
