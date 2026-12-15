@@ -95,6 +95,7 @@ type attempt struct {
 	// retried quickly, so discovery cannot lock out the BMC account.
 	uncertain                bool
 	sent, accepted, rejected bool
+	stuck                    bool
 	credential               *inventory.CredentialAttempt
 }
 
@@ -153,8 +154,9 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 	stage := redfish.ReadStage(err)
 	a.sent = !errors.Is(err, redfish.ErrPinMismatch)
 	a.accepted = err == nil || (stage != "" && stage != "authenticated-root")
+	a.stuck = rootRefused && stage == "authenticated-root" && errors.Is(err, redfish.ErrUnauthorized)
 	var answer redfish.Status
-	a.rejected = !a.accepted && (errors.Is(err, redfish.ErrUnauthorized) || errors.As(err, &answer) && answer.Code == http.StatusLocked)
+	a.rejected = !a.accepted && !a.stuck && (errors.Is(err, redfish.ErrUnauthorized) || errors.As(err, &answer) && answer.Code == http.StatusLocked)
 	switch {
 	case errors.Is(err, redfish.ErrPinMismatch):
 		return refuse(ReasonPinMismatch, "the BMC presented a public key other than the approved pin")

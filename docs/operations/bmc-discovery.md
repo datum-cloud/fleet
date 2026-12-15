@@ -429,7 +429,9 @@ is `StaleObservation`.
   applies only once the BMC accepted that credential at that endpoint, and
   then only for one retry: a second failure of the first credentialed request
   marks the credential not accepted and holds it for `interval`. A `423`
-  there is a refusal at once, like a `401` or `403`.
+  there is a refusal at once, like a `401` or `403`. A stuck Redfish service
+  (`BMCRedfishStuck`) waits `interval` but leaves the credential's accepted
+  state as it was.
 - A Secret change or an endpoint change triggers an attempt at once.
 - With `refreshForInstallations`, a `DeviceInstallation` for the Device that
   waits in `Pending` with `DiscoveryNotCurrent` triggers an attempt at once,

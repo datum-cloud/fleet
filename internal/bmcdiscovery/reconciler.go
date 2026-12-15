@@ -136,6 +136,7 @@ func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, 
 		t.accepted, t.refused, t.misses = true, false, 0
 	case a.rejected:
 		t.accepted, t.refused, t.misses = false, true, 0
+	case a.stuck:
 	case a.sent && t.accepted && t.misses < acceptedRetries:
 		t.misses++
 	case a.sent:

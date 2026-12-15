@@ -132,6 +132,7 @@ func TestAnInstallationRequestDoesNotResendARejectedCredential(t *testing.T) {
 type loginBMC struct {
 	mu     sync.Mutex
 	fail   func(http.ResponseWriter)
+	stuck  bool
 	logins int
 	server *httptest.Server
 }
@@ -147,12 +148,12 @@ func newLoginBMC(t *testing.T) *loginBMC {
 	b.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _, authed := r.BasicAuth()
 		b.mu.Lock()
-		fail := b.fail
+		fail, stuck := b.fail, b.stuck
 		if authed && r.URL.Path == "/redfish/v1/" {
 			b.logins++
 		}
 		b.mu.Unlock()
-		if authed && fail != nil {
+		if (authed || stuck) && fail != nil {
 			fail(w)
 			return
 		}
@@ -320,5 +321,22 @@ func TestAWaitingInstallationRespectsTheHoldAfterAnAcceptedLogin(t *testing.T) {
 				t.Fatalf("logins = %d, want a waiting installation held like the schedule (%d)", n, logins)
 			}
 		})
+	}
+}
+
+func TestAStuckRedfishServiceIsNotACredentialRefusal(t *testing.T) {
+	h, b, _ := acceptedThenFailing(t, status(http.StatusUnauthorized))
+	b.mu.Lock()
+	b.stuck = true
+	b.mu.Unlock()
+	if res := h.reconcile(t, resendDevice); res.RequeueAfter != time.Hour {
+		t.Fatalf("requeue = %v, want the interval", res.RequeueAfter)
+	}
+	got := h.get(t, resendDevice).Status
+	if c := condition(t, got, inventory.ConditionAuthenticated); c.Reason != ReasonRedfishStuck {
+		t.Fatalf("Authenticated = %+v", c)
+	}
+	if last := got.Discovery.LastCredential; last == nil || !last.Accepted || !last.SentAt.Time.Equal(h.now) {
+		t.Fatalf("lastCredential = %+v, want the credential still accepted", last)
 	}
 }
