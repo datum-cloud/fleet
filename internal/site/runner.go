@@ -696,7 +696,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return fail(reason, message, err)
 	}
 	if refusal != nil {
-		return fail(refusal.Reason, refusal.Message, nil)
+		return fail(refusal.Reason, refusal.Message, refusal.Cause)
 	}
 	// The record is written and confirmed before the kind runs, so before
 	// its first effect. A worker that cannot confirm it sends nothing and

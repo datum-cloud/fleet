@@ -175,6 +175,7 @@ type Refusal struct {
 	// it reads is unreachable. The operation stays Pending and is checked
 	// again; it is never admitted on an undecided check.
 	Retry bool
+	Cause error
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
