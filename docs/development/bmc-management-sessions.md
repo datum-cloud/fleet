@@ -119,6 +119,7 @@ error reading the site's endpoint retries the session with backoff.
 | --- | --- |
 | `metal.datumapis.com-viewer` | `list`, `get` and `watch` on sessions. |
 | `metal.datumapis.com-session-operator` | The viewer, and `create` and `delete` on sessions. Opening a session needs this role. |
+| `metal.datumapis.com-claimant` | Inherits the session operator, so a project that claims capacity can open sessions on its Machines. |
 | `metal.datumapis.com-consumer` | Inherits the session operator. |
 | `metal.datumapis.com-controller` | `update`, `patch` and `updateStatus` on sessions, for the Fleet provider for Metal. |
 
