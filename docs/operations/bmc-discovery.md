@@ -380,11 +380,23 @@ drive manifest.
 | Type | Reasons |
 | --- | --- |
 | `Reachable` | `ServiceRootRead`; `ServiceRootUnreadable` (handshake completed, anonymous read failed); False `ConnectFailed`, `EndpointInvalid` |
-| `Authenticated` | `CredentialAccepted`; False `PinNotApproved`, `PinMismatch`, `CredentialRejected`, `CredentialConflict`, `CredentialInvalid`; Unknown `NotAttempted`, `ReadFailed`, `InventoryAccessDenied` |
-| `Discovered` | `InventoryRead`; False for a definite refusal, including `InventoryAccessDenied` on a required read; Unknown `Unreachable`, `ReadFailed` |
+| `Authenticated` | `CredentialAccepted`; False `PinNotApproved`, `PinMismatch`, `CredentialRejected`, `CredentialConflict`, `CredentialInvalid`; Unknown `NotAttempted`, `ReadFailed`, `InventoryAccessDenied`, `BMCRedfishStuck` |
+| `Discovered` | `InventoryRead`; False for a definite refusal, including `InventoryAccessDenied` on a required read and `BMCRedfishStuck`; Unknown `Unreachable`, `ReadFailed` |
 | `IdentityMatched` | `Matched`; False `SystemUUIDMismatch`, `SerialMismatch`, `ModelMismatch`; Unknown `NotObserved`, `StaleObservation`, `AmbiguousSystem` |
 | `PublicKeyUnique` | `Unique`; False `SharedPublicKey`; Unknown `NotObserved` |
 | `ResetTypesRead` | `ResetTypesRead`; False `ResetActionMalformed`, `ActionInfoNotFound`, `ActionInfoUnreadable`, `ActionInfoMalformed`, `TooManyResetTypes`. Set with each recorded inventory; see [What is read](#what-is-read) |
+
+A BMC that refuses the anonymous service root with HTTP 401 or 403 and then
+refuses the credentialed service root too is reported as `BMCRedfishStuck`,
+not `CredentialRejected`: the Redfish standard serves the service root to
+anyone, so a service that refuses both refuses everyone and the credential was
+never judged. The usual cause is a BMC whose Redfish service stopped while the
+rest of the controller kept working. Fleet cannot reset a BMC through a Redfish
+service that refuses it and does not drive IPMI, so the condition asks for an
+out-of-band reset, such as an IPMI cold reset. Discovery keeps the normal
+interval, so the credential is not resent sooner than for a rejection, and an
+install waiting on stale discovery names the stuck service instead of the age
+of the last read.
 
 Messages never carry a URL, credential, header or response body.
 
@@ -521,7 +533,8 @@ real roots and fails on a stray Secret in each kind of credential namespace.
   `devices/status` patch has not been observed; the role carries both forms.
 - **Anonymous service root.** Some BMCs may require authentication on
   `/redfish/v1/`. That is reported as `ServiceRootUnreadable` and does not
-  block the pinned read.
+  block the pinned read. If such a BMC also refuses the credential, discovery
+  reports `BMCRedfishStuck` rather than `CredentialRejected`.
 - **Key rotation.** There is no workflow beyond re-approving a new pin.
 - **NetworkAdapters.** MACs from `Chassis/NetworkAdapters` are not read.
 - **Credential lifecycle.** Secrets are long-lived; rotation and a broker are
