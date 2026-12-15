@@ -93,9 +93,9 @@ type attempt struct {
 	// uncertain attempts are retried with backoff; definite refusals wait for
 	// the interval or a credential change. A rejected credential is never
 	// retried quickly, so discovery cannot lock out the BMC account.
-	uncertain bool
+	uncertain                bool
 	sent, accepted, rejected bool
-	credential *inventory.CredentialAttempt
+	credential               *inventory.CredentialAttempt
 }
 
 func cond(kind string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
@@ -153,7 +153,8 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 	stage := redfish.ReadStage(err)
 	a.sent = !errors.Is(err, redfish.ErrPinMismatch)
 	a.accepted = err == nil || (stage != "" && stage != "authenticated-root")
-	a.rejected = !a.accepted && errors.Is(err, redfish.ErrUnauthorized)
+	var answer redfish.Status
+	a.rejected = !a.accepted && (errors.Is(err, redfish.ErrUnauthorized) || errors.As(err, &answer) && answer.Code == http.StatusLocked)
 	switch {
 	case errors.Is(err, redfish.ErrPinMismatch):
 		return refuse(ReasonPinMismatch, "the BMC presented a public key other than the approved pin")

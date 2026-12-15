@@ -192,7 +192,9 @@ func dropConnection(w http.ResponseWriter) {
 
 func loginHarness(t *testing.T, b *loginBMC) *harness {
 	t.Helper()
-	h := newHarness(t, device(resendDevice, b.server.URL), secret(resendDevice, redfish.PublicKeySHA256(b.server.Certificate())))
+	d := device(resendDevice, b.server.URL)
+	d.UID = "device-requested"
+	h := newHarness(t, d, secret(resendDevice, redfish.PublicKeySHA256(b.server.Certificate())))
 	h.r.BMC = RedfishBMC{Timeout: 5 * time.Second}
 	return h
 }
@@ -253,5 +255,70 @@ func TestATransientFailureAfterAnAcceptedLoginBacksOff(t *testing.T) {
 		if res := h.reconcile(t, resendDevice); res.RequeueAfter != 30*time.Second {
 			t.Fatalf("restart %v: retry after %v, want the first backoff step for a credential the BMC accepted", restart, res.RequeueAfter)
 		}
+	}
+}
+
+func acceptedThenFailing(t *testing.T, fail func(http.ResponseWriter)) (*harness, *loginBMC, int) {
+	t.Helper()
+	b := newLoginBMC(t)
+	h := loginHarness(t, b)
+	h.reconcile(t, resendDevice)
+	if c := condition(t, h.get(t, resendDevice).Status, inventory.ConditionAuthenticated); c.Reason != ReasonCredentialAccepted {
+		t.Fatalf("Authenticated = %+v", c)
+	}
+	b.set(fail)
+	h.now = t0.Add(time.Hour)
+	return h, b, b.count()
+}
+
+func TestALockedAccountAfterAnAcceptedLoginIsHeld(t *testing.T) {
+	h, b, before := acceptedThenFailing(t, status(http.StatusLocked))
+	h.runFor(t, 59*time.Minute)
+	if n := b.count() - before; n != 1 {
+		t.Fatalf("logins in the hour after the first 423 = %d, want 1", n)
+	}
+	if last := h.get(t, resendDevice).Status.Discovery.LastCredential; last == nil || last.Accepted {
+		t.Fatalf("lastCredential = %+v, want it no longer accepted", last)
+	}
+}
+
+func TestRepeatedServerErrorsAfterAnAcceptedLoginAreHeld(t *testing.T) {
+	for name, fail := range map[string]func(http.ResponseWriter){"503": status(http.StatusServiceUnavailable), "dropped connection": dropConnection} {
+		t.Run(name, func(t *testing.T) {
+			h, b, before := acceptedThenFailing(t, fail)
+			h.runFor(t, 59*time.Minute)
+			if n := b.count() - before; n != 1+acceptedRetries {
+				t.Fatalf("logins in the hour after the first failure = %d, want %d", n, 1+acceptedRetries)
+			}
+			if last := h.get(t, resendDevice).Status.Discovery.LastCredential; last == nil || last.Accepted {
+				t.Fatalf("lastCredential = %+v, want it no longer accepted", last)
+			}
+		})
+	}
+}
+
+func TestAWaitingInstallationRespectsTheHoldAfterAnAcceptedLogin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fail     func(http.ResponseWriter)
+		failures int
+	}{
+		"423":              {status(http.StatusLocked), 1},
+		"503 past retries": {status(http.StatusServiceUnavailable), 1 + acceptedRetries},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, b, before := acceptedThenFailing(t, tc.fail)
+			var last time.Time
+			for b.count() < before+tc.failures {
+				last = h.now
+				h.now = h.now.Add(h.reconcile(t, resendDevice).RequeueAfter)
+			}
+			logins := b.count()
+			h.request(t, waitingInstallation("install-a", "device-requested", last.Add(time.Minute), waitingForDiscovery))
+			h.now = last.Add(2 * time.Minute)
+			h.reconcile(t, resendDevice)
+			if n := b.count(); n != logins {
+				t.Fatalf("logins = %d, want a waiting installation held like the schedule (%d)", n, logins)
+			}
+		})
 	}
 }

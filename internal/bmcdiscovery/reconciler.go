@@ -39,6 +39,8 @@ type Reconciler struct {
 	contacts map[string]time.Time
 }
 
+const acceptedRetries = 1
+
 // target is the in-memory attempt schedule of one Device.
 type target struct {
 	next      time.Time
@@ -47,6 +49,7 @@ type target struct {
 	endpoint  string
 	accepted  bool
 	refused   bool
+	misses    int
 	unwritten *attempt
 }
 
@@ -102,7 +105,7 @@ func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, sta
 	defer r.mu.Unlock()
 	r.seed(key, endpoint, version, status)
 	t := r.targets[key]
-	if t != nil && (!requested || t.refused) && t.version == version && t.endpoint == endpoint && now.Before(t.next) {
+	if t != nil && (!requested || t.refused || t.misses > 0) && t.version == version && t.endpoint == endpoint && now.Before(t.next) {
 		return false, t.next.Sub(now)
 	}
 	if last, ok := r.contacts[endpoint]; ok && now.Before(last.Add(r.MinContact)) {
@@ -130,14 +133,16 @@ func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, 
 	}
 	switch {
 	case a.accepted:
-		t.accepted, t.refused = true, false
+		t.accepted, t.refused, t.misses = true, false, 0
 	case a.rejected:
-		t.accepted, t.refused = false, true
+		t.accepted, t.refused, t.misses = false, true, 0
+	case a.sent && t.accepted && t.misses < acceptedRetries:
+		t.misses++
 	case a.sent:
-		t.refused = !t.accepted
+		t.accepted, t.refused, t.misses = false, true, 0
 	}
 	if a.sent {
-		a.credential = &inventory.CredentialAttempt{SentAt: a.at, Endpoint: endpoint, SecretVersionSHA256: versionSHA256(version), Accepted: t.accepted}
+		a.credential = &inventory.CredentialAttempt{SentAt: a.at, Endpoint: endpoint, SecretVersionSHA256: versionSHA256(version), Accepted: t.accepted && t.misses == 0}
 	}
 	wait := r.Interval
 	if a.uncertain && !(a.sent && t.refused) {
