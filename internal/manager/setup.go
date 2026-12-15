@@ -12,11 +12,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/source"
-	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+	mcsource "sigs.k8s.io/multicluster-runtime/pkg/source"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -77,8 +76,6 @@ func (p *Projects) Aware(mgr mcmanager.Manager) multicluster.Aware {
 	return p
 }
 
-var providerClustersOnly = []mcbuilder.EngageOptions{mcbuilder.WithEngageWithLocalCluster(false), mcbuilder.WithEngageWithProviderClusters(true)}
-
 // Setup wires every Fleet controller over the engaged projects. Each request
 // carries its cluster name and is reconciled only through that project's
 // runtime, with that project's identity, client, and verifier.
@@ -138,75 +135,64 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 	installationOwner := func(r *ProjectRuntime) *LifecycleOwner { return r.Installation }
 	sessionOwner := func(r *ProjectRuntime) *LifecycleOwner { return r.Session }
 
-	claim := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
-		Named("fleet-machine-events").
-		Watches(&fleetv1.Machine{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...)
-	if err := claim.Complete(ClusterProjectReconciler{Projects: projects, Owner: machineOwner}); err != nil {
+	requestFor := projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor })
+	route := func(object client.Object, kind RouteKind, when predicate.Predicate) mcsource.TypedSource[client.Object, RouteRequest] {
+		return watchProjects(object, routeHandler(projects, kind), when)
+	}
+	if _, err := addController(mgr, "fleet-machine-events", ClusterProjectReconciler{Projects: projects, Owner: machineOwner},
+		watchProjects(&fleetv1.Machine{}, requestFor, PrimaryPredicate())); err != nil {
 		return err
 	}
-	claimRoutes := mcbuilder.TypedControllerManagedBy[RouteRequest](mgr).
-		Named("fleet-machine-routes").
-		Watches(&fleetv1.MachineClass{}, routeHandler(projects, RouteClass), watchOptions(DependencyPredicate())...).
-		Watches(&fleetv1.MachineProfile{}, routeHandler(projects, RouteProfile), watchOptions(DependencyPredicate())...).
-		Watches(&fleetv1.Installation{}, routeHandler(projects, RouteInstallation), watchOptions(PrimaryPredicate())...).
-		Watches(&networkingv1.Network{}, routeHandler(projects, RouteNetwork), watchOptions(DependencyPredicate())...).
-		Watches(&networkingv1.NetworkInterfaceClaim{}, routeHandler(projects, RouteInterfaceClaim), watchOptions(DependencyPredicate())...).
-		Watches(&quotav1alpha1.ResourceClaim{}, routeHandler(projects, RouteQuota), watchOptions(DependencyPredicate())...).
-		Watches(&locationsv1alpha1.Location{}, routeHandler(projects, RouteLocation), watchOptions(DependencyPredicate())...).
-		Watches(&servicesv1alpha1.ServiceAvailability{}, routeHandler(projects, RouteAvailability), watchOptions(DependencyPredicate())...)
-	if err := claimRoutes.Complete(ClusterRouteReconciler{Projects: projects, Owner: machineOwner}); err != nil {
+	if _, err := addController(mgr, "fleet-machine-routes", ClusterRouteReconciler{Projects: projects, Owner: machineOwner},
+		route(&fleetv1.MachineClass{}, RouteClass, DependencyPredicate()),
+		route(&fleetv1.MachineProfile{}, RouteProfile, DependencyPredicate()),
+		route(&fleetv1.Installation{}, RouteInstallation, PrimaryPredicate()),
+		route(&networkingv1.Network{}, RouteNetwork, DependencyPredicate()),
+		route(&networkingv1.NetworkInterfaceClaim{}, RouteInterfaceClaim, DependencyPredicate()),
+		route(&quotav1alpha1.ResourceClaim{}, RouteQuota, DependencyPredicate()),
+		route(&locationsv1alpha1.Location{}, RouteLocation, DependencyPredicate()),
+		route(&servicesv1alpha1.ServiceAvailability{}, RouteAvailability, DependencyPredicate())); err != nil {
 		return err
 	}
 	if options.ProviderCluster != nil {
-		providerEvents := mcbuilder.TypedControllerManagedBy[ProviderEventRequest](mgr).
-			Named("fleet-provider-machinecapacity-events").
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineCapacity{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+		events, err := addController[ProviderEventRequest](mgr, "fleet-provider-machinecapacity-events", ClusterProviderEventReconciler{Projects: projects, Provider: options.ProviderProject, ProviderVerifier: options.ProviderVerifier})
+		if err != nil {
+			return err
+		}
+		for _, object := range []client.Object{
+			&fleetv1.MachineCapacity{},
 			// Custody, allocation and Device changes wake the consumer's
 			// Machines, so the power projector reports a finished operation
 			// or a discovered power change without a Machine event.
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceCustody{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&fleetv1.MachineAllocation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&inventory.Device{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			&ops.DeviceCustody{}, &fleetv1.MachineAllocation{}, &inventory.Device{},
 			// An installation's phase and result wake the consumer's
 			// Installation that asked for it.
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceInstallation{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			&ops.DeviceInstallation{},
 			// A management session's phase, connection and result wake the
 			// customer's session that asked for it.
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&ops.DeviceManagementSession{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
+			&ops.DeviceManagementSession{},
 			// An offering or assignment change can grant or withdraw a
 			// pending Machine's access.
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&providerv1.MachineOffering{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate())).
-			WatchesRawSource(source.TypedKind(options.ProviderCluster.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), typedProviderEventMap(options.ProviderProject), DependencyPredicate()))
-		if err := providerEvents.Complete(ClusterProviderEventReconciler{Projects: projects, Provider: options.ProviderProject, ProviderVerifier: options.ProviderVerifier}); err != nil {
-			return err
+			&providerv1.MachineOffering{}, &providerv1.MachineOfferingAssignment{},
+		} {
+			if err := events.Watch(watchProvider(options, object)); err != nil {
+				return err
+			}
 		}
 	}
-	installation := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
-		Named("fleet-installation-events").
-		Watches(&fleetv1.Installation{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...)
-	if err := installation.Complete(ClusterProjectReconciler{Projects: projects, Owner: installationOwner}); err != nil {
+	if _, err := addController(mgr, "fleet-installation-events", ClusterProjectReconciler{Projects: projects, Owner: installationOwner},
+		watchProjects(&fleetv1.Installation{}, requestFor, PrimaryPredicate())); err != nil {
 		return err
 	}
-	sessions := mcbuilder.TypedControllerManagedBy[ProjectRequest](mgr).
-		Named("fleet-session-events").
-		Watches(&fleetv1.MachineManagementSession{}, projectHandler(projects, func(m Mappers) func(context.Context, client.Object) []ProjectRequest { return m.RequestFor }), watchOptions(PrimaryPredicate())...)
-	if err := sessions.Complete(ClusterProjectReconciler{Projects: projects, Owner: sessionOwner}); err != nil {
+	if _, err := addController(mgr, "fleet-session-events", ClusterProjectReconciler{Projects: projects, Owner: sessionOwner},
+		watchProjects(&fleetv1.MachineManagementSession{}, requestFor, PrimaryPredicate())); err != nil {
 		return err
 	}
-	installationRoutes := mcbuilder.TypedControllerManagedBy[RouteRequest](mgr).
-		Named("fleet-installation-routes").
-		Watches(&fleetv1.Machine{}, routeHandler(projects, RouteMachine), watchOptions(PrimaryPredicate())...).
-		Watches(&fleetv1.MachineImage{}, routeHandler(projects, RouteImage), watchOptions(DependencyPredicate())...).
-		Watches(&fleetv1.Installation{}, routeHandler(projects, RoutePredecessor), watchOptions(DependencyPredicate())...)
-	return installationRoutes.Complete(ClusterRouteReconciler{Projects: projects, Owner: installationOwner})
-}
-
-func watchOptions(predicates ...predicate.Predicate) []mcbuilder.WatchesOption {
-	options := []mcbuilder.WatchesOption{mcbuilder.WithPredicates(predicates...)}
-	for _, engage := range providerClustersOnly {
-		options = append(options, engage)
-	}
-	return options
+	_, err := addController(mgr, "fleet-installation-routes", ClusterRouteReconciler{Projects: projects, Owner: installationOwner},
+		route(&fleetv1.Machine{}, RouteMachine, PrimaryPredicate()),
+		route(&fleetv1.MachineImage{}, RouteImage, DependencyPredicate()),
+		route(&fleetv1.Installation{}, RoutePredecessor, DependencyPredicate()))
+	return err
 }
 
 // projectHandler maps an object in one engaged project through that

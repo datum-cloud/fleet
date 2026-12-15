@@ -775,6 +775,18 @@ metrics off. A deployment can alert on these series:
 Only the elected leader runs controllers, so a standby replica reports no
 reconciles.
 
+## Order of CRDs and manager
+
+Install a release's CRDs before its manager. The manager watches every kind
+the release defines, in each engaged project and in the provider project.
+
+The other order also works, for an environment that installs the CRDs only
+once the manager is ready. The manager logs `if kind is a CRD, it should be
+installed before calling Start` with the kind, reports ready, and serves the
+other kinds. It looks for the missing kind every 10 seconds and serves it once
+it is installed, with no restart. v0.0.17 and earlier exit or never become
+ready in that order (#701).
+
 ## Current readiness boundary
 
 `/readyz` on port `health` (8081) reports discovery and cache health, not

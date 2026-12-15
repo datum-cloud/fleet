@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -174,7 +175,9 @@ func (r ProviderEventReconciler) wakeInstallations(ctx context.Context) []error 
 // its handler: a session's operation changes only in the provider project.
 func (r ProviderEventReconciler) wakeSessions(ctx context.Context) []error {
 	var sessions fleetv1.MachineManagementSessionList
-	if err := r.Reader.List(ctx, &sessions); err != nil {
+	if err := r.Reader.List(ctx, &sessions); apiMeta.IsNoMatchError(err) {
+		return nil
+	} else if err != nil {
 		return []error{err}
 	}
 	var retryErrors []error
