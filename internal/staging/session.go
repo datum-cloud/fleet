@@ -18,6 +18,7 @@ import (
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
+	"go.datum.net/fleet/internal/tenancy"
 )
 
 // SessionGateway is where a connector meets an admitted session's gateway,
@@ -60,6 +61,17 @@ type SessionHandler struct {
 	// Gateways reads the connection details the site reports. Nil leaves
 	// every admitted session Pending.
 	Gateways SessionGateways
+	// Consumer is the tenant whose Machines the sessions name. Nil is the
+	// engaged project, as fleet-manager serves it. The standalone smoke,
+	// where a namespace stands in for a project, names the namespace.
+	Consumer *tenancy.Consumer
+}
+
+func (h SessionHandler) consumer() tenancy.Consumer {
+	if h.Consumer != nil {
+		return *h.Consumer
+	}
+	return manager.ProjectConsumer(h.Project, h.Public)
 }
 
 // Admission refusals and status reasons a customer reads.
@@ -114,7 +126,7 @@ func (h SessionHandler) ReconcileEvent(ctx context.Context, request manager.Proj
 		}
 		return manager.Outcome{}
 	}
-	consumer := manager.ProjectConsumer(h.Project, h.Public)
+	consumer := h.consumer()
 	operation, err := h.Allocator.Session(ctx, consumer.UID, session.UID)
 	if err != nil {
 		return manager.Outcome{RetryError: err}
@@ -194,7 +206,7 @@ func (h SessionHandler) open(ctx context.Context, session *fleetv1.MachineManage
 	if machine.DeletionTimestamp != nil {
 		return nil, SessionReasonMachineNotAllocated, nil
 	}
-	owner := h.machine(machine)
+	owner := allocation.MachineOf(h.consumer(), machine)
 	held, err := h.Allocator.Get(ctx, owner)
 	if errors.Is(err, allocation.ErrConflict) {
 		// The Machine and its allocation disagree on identity. A cache
@@ -323,7 +335,7 @@ func (h SessionHandler) stopGone(ctx context.Context, request manager.ProjectReq
 			return err
 		}
 	}
-	operation, err := h.Allocator.Session(ctx, manager.ProjectConsumer(h.Project, h.Public).UID, request.UID)
+	operation, err := h.Allocator.Session(ctx, h.consumer().UID, request.UID)
 	if err != nil || operation == nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 )
 
@@ -74,7 +75,10 @@ const (
 	ReasonActionInfoUnreadable  = "ActionInfoUnreadable"
 	ReasonActionInfoMalformed   = "ActionInfoMalformed"
 	ReasonTooManyResetTypes     = "TooManyResetTypes"
+	ReasonRedfishStuck          = custody.ReasonBMCRedfishStuck
 )
+
+const redfishStuck = "the BMC's Redfish service refuses every request, the anonymous service root as well as the credentialed one, which a wrong password does not explain; Fleet cannot reset a BMC through a Redfish service that refuses it, so reset the BMC out of band, for example with an IPMI cold reset"
 
 // attempt is the outcome of contacting one BMC once.
 type attempt struct {
@@ -120,9 +124,11 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 	}
 	a.cert = &cert
 	reachable := cond(inventory.ConditionReachable, metav1.ConditionTrue, ReasonServiceRootRead, "TLS handshake completed and the anonymous service root was read")
+	rootRefused := false
 	if err != nil {
 		var response redfish.Status
 		a.uncertain = !errors.As(err, &response) || (response.Code != http.StatusUnauthorized && response.Code != http.StatusForbidden)
+		rootRefused = !a.uncertain
 		reachable = cond(inventory.ConditionReachable, metav1.ConditionTrue, ReasonServiceRootUnreadable, "TLS handshake completed; the anonymous service root read failed: "+safe(err))
 	} else {
 		a.root = &root
@@ -147,6 +153,10 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 		return refuse(ReasonPinMismatch, "the BMC presented a public key other than the approved pin")
 	case errors.Is(err, redfish.ErrUnauthorized):
 		a.uncertain = false
+		if rootRefused && redfish.ReadStage(err) == "authenticated-root" {
+			return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonRedfishStuck, redfishStuck+"; the credential was not judged"),
+				cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonRedfishStuck, redfishStuck+"; earlier observations are retained"))
+		}
 		if redfish.ReadStage(err) == "authenticated-root" {
 			msg := "the BMC refused the credentialed service-root request: " + safe(err)
 			return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionFalse, ReasonCredentialRejected, msg),
@@ -319,7 +329,7 @@ func storage(s redfish.InventorySystem) *inventory.ObservedStorage {
 			return nil
 		}
 		out.Drives = append(out.Drives, inventory.ObservedDrive{ID: clip(d.ID, 253), SerialNumber: clip(d.SerialNumber, 253), Model: clip(d.Model, 253), Firmware: clip(d.Revision, 63),
-			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume})
+			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume, Absent: d.Absent})
 	}
 	return out
 }

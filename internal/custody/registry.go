@@ -226,6 +226,8 @@ const (
 
 const ReasonBMCSystemUnanswered = "BMCSystemUnanswered"
 
+const ReasonBMCRedfishStuck = "BMCRedfishStuck"
+
 // Unproven reports an operation that ended Failed after it was admitted
 // without proof that nothing ran: a failed or unobserved step, a passed
 // deadline, or a result custody could not accept. Its effects, such as a

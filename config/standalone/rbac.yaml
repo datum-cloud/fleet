@@ -8,7 +8,7 @@ metadata: {name: fleet-standalone-fixture-reader}
 rules:
   - apiGroups: [""]
     resources: [namespaces]
-    resourceNames: [fleet-project-a, fleet-project-b]
+    resourceNames: [fleet-provider, fleet-project-a, fleet-project-b]
     verbs: [get]
   - apiGroups: [metal.datumapis.com]
     resources: [machineclasses]
@@ -69,6 +69,15 @@ rules:
   - apiGroups: [fleet.datumapis.com]
     resources: [devices, devicecustodies, devicecommissionings, devicecommissioningplans, devicecommissioningplanapprovals]
     verbs: [get, list]
+  # As the device session requester, it creates a customer session's
+  # operation, watches it for the connection and result, and asks it to
+  # stop. It reads the release's wipe to see it waits for the session.
+  - apiGroups: [fleet.datumapis.com]
+    resources: [devicemanagementsessions]
+    verbs: [get, list, watch, create, patch]
+  - apiGroups: [fleet.datumapis.com]
+    resources: [devicewipes]
+    verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -114,6 +123,15 @@ rules:
   - apiGroups: [metal.datumapis.com]
     resources: [installations/status]
     resourceNames: [debian-12, debian-12-reinstall]
+    verbs: [get, update]
+  # Fleet-manager's session controller admits the customer's sessions,
+  # holds each with a finalizer until its result is recorded, and writes
+  # their status.
+  - apiGroups: [metal.datumapis.com]
+    resources: [machinemanagementsessions]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [metal.datumapis.com]
+    resources: [machinemanagementsessions/status]
     verbs: [get, update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

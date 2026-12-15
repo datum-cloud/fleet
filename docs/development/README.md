@@ -90,10 +90,15 @@ gateway, and the virtual Redfish service it serves. A site with its
 and `config/components/bmc-session-relay` packages the relay.
 
 The customer's [BMC management session API](bmc-management-sessions.md) is
-**implemented behind a flag**: `MachineManagementSession`, the session
-profiles on an offering, admission and status in fleet-manager with
-`--management-sessions`, the session roles, and the connector's use of the API
-through datumctl or a kubeconfig. Tested against a real API server.
+**implemented behind a flag and verified end to end** in the standalone smoke:
+`MachineManagementSession`, the session profiles on an offering, admission and
+status in fleet-manager with `--management-sessions`, the connection joined
+from the operation's progress and the site's relay endpoint, the session
+roles, and the connector's use of the API through datumctl or a kubeconfig.
+The smoke's `session` phase opens a session with the real connector, power
+cycles the simulated server, sets a one-time network boot, and deletes the
+Machine, which stops the session before the release's wipe. No physical site
+has served a session yet.
 
 Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated

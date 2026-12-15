@@ -307,3 +307,18 @@ func TestInventoryKeepsStorageEmptyWhenChassisListsNoDrives(t *testing.T) {
 		t.Fatalf("a Chassis Drives collection with no members is a reported empty list: %+v", s)
 	}
 }
+
+func TestInventoryRecordsAStorageBayReportedAbsent(t *testing.T) {
+	b := newStub()
+	withStorage(b)
+	a := "/redfish/v1/Systems/A"
+	b.docs[a+"/Storage/1/Drives/1"] = map[string]any{"Id": "1", "Protocol": "USB", "MediaType": "HDD", "Status": map[string]any{"State": "Absent"}}
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drives := inv.Systems[0].Drives
+	if len(drives) != 2 || drives[0].Absent || !drives[1].Absent || drives[1].CapacityBytes != 0 {
+		t.Fatalf("drives = %+v", drives)
+	}
+}
