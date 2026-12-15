@@ -852,7 +852,7 @@ func carriesResult(handoff *MachineAllocationHandoff) bool {
 }
 
 func answeredWithResult(handoff *MachineAllocationHandoff) bool {
-	return handoff.Labels[AnsweredLabel] == "true" && carriesResult(handoff)
+	return answered(handoff) && carriesResult(handoff)
 }
 
 // noReconcileError fails the test when a reconcile of a handoff returned an
@@ -1102,4 +1102,75 @@ func TestARefusedHoldPutsBackThePublishedEntry(t *testing.T) {
 	if report := liveReport(t); report == nil || len(report.Holds) != 0 {
 		t.Fatalf("the report carries %+v", report)
 	}
+}
+
+// writeObservation writes the observation to the handoff's status, as
+// another site process does.
+func (s *managedSite) writeObservation(name string, observation *Observation) error {
+	live := &MachineAllocationHandoff{}
+	if err := s.admin.Get(s.ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, live); err != nil {
+		return err
+	}
+	live.Status.Observation = observation
+	return s.admin.Status().Update(s.ctx, live)
+}
+
+// unknownOutcome is the observation of a site process that found the begun
+// record and no journal: it reports the outcome of the assignment unknown.
+func unknownOutcome(observation *Observation) *Observation {
+	theirs := observation.deepCopy()
+	theirs.Result.Phase, theirs.Result.Reason, theirs.Result.Message, theirs.Result.Evidence = ops.PhaseFailed, site.ReasonStep, "the outcome is unknown", nil
+	theirs.ObservedAt = time.Now().UTC()
+	return theirs
+}
+
+// stands fails the test unless the named handoff carries the result of
+// unknownOutcome at the fence: the first result, which stands.
+func (s *managedSite) stands(name string, fence int64, when string) {
+	s.t.Helper()
+	var result *custody.SiteResult
+	if observation := s.handoff(name).Status.Observation; observation != nil {
+		result = observation.Result
+	}
+	if result == nil || !resultIs(*result, ops.PhaseFailed, site.ReasonStep, fence) {
+		s.t.Fatalf("%s, the first result does not stand: %+v", when, result)
+	}
+}
+
+func resultIs(result custody.SiteResult, phase ops.Phase, reason string, fence int64) bool {
+	return result.Phase == phase && result.Reason == reason && result.Fence == fence
+}
+
+// TestTheFirstResultOnAHandoffStands: two site processes overlap, and each
+// stored its own result for one assignment. The other process writes its
+// result between this one's read and its write. The same reconcile reads
+// the handoff again. The first result on it stands, as custody keeps the
+// first. This process reports that result and never writes its own over it.
+func TestTheFirstResultOnAHandoffStands(t *testing.T) {
+	var raced atomic.Bool
+	s := startSite(t, nil, func(s *managedSite) {
+		s.reconciler.Client = onStatusWrite(s.reconciler.Client, func(handoff *MachineAllocationHandoff, write func() error) error {
+			if carriesResult(handoff) && raced.CompareAndSwap(false, true) {
+				if err := s.writeObservation(handoff.Name, unknownOutcome(handoff.Status.Observation)); err != nil {
+					t.Errorf("the other site process could not write its result: %v", err)
+				}
+			}
+			return write()
+		})
+	})
+	failed := reconcileErrors(t)
+	assignment := s.wipe(3, "00000000-0000-4000-8000-000000000216")
+	name := s.deliverAssignment(assignment)
+	eventually(t, "the site reports the handoff's result", func() bool {
+		live := s.handoff(name)
+		return raced.Load() && carriesResult(live) && !s.reconciler.overwritten(live)
+	})
+	s.stands(name, assignment.Fence, "after the race")
+	before := reconciles(t)
+	s.label(name, "example.invalid/touched", "a")
+	eventually(t, "the touched handoff is reconciled", func() bool { return reconciles(t) > before })
+	s.stands(name, assignment.Fence, "after a later reconcile")
+	// The reconciles of one handoff run one at a time, so the reconcile of
+	// the race has ended.
+	noReconcileError(t, failed)
 }

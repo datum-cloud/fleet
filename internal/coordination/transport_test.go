@@ -781,11 +781,12 @@ func TestAResultIsWrittenOnce(t *testing.T) {
 }
 
 // TestAResultAnotherWriterTookIsWrittenAgain: a reconcile whose cache is
-// behind writes a result again that another writer cleared or changed.
+// behind writes a result again that another writer cleared, or replaced with
+// a result of another fence. Only a result of this assignment's fence stands.
 func TestAResultAnotherWriterTookIsWrittenAgain(t *testing.T) {
 	for name, take := range map[string]func(*CellStatus){
-		"cleared": func(status *CellStatus) { status.Observation = nil },
-		"changed": func(status *CellStatus) { status.Observation.Result.Phase = ops.PhaseFailed },
+		"cleared":  func(status *CellStatus) { status.Observation = nil },
+		"replaced": func(status *CellStatus) { status.Observation.Result.Fence-- },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -803,10 +804,26 @@ func TestAResultAnotherWriterTookIsWrittenAgain(t *testing.T) {
 	}
 }
 
+// progress stores a progress result of the assignment's running worker, and
+// has the site put it on the named handoff.
+func (f *rig) progress(name string, assignment site.Assignment) {
+	f.t.Helper()
+	progress := custody.SiteResult{Site: cellName, Device: "server-example-001", Operation: assignment.Operation, Fence: assignment.Fence, Phase: ops.PhaseDispatched}
+	if err := f.results.Progress(device, progress); err != nil {
+		f.t.Fatal(err)
+	}
+	f.observe()
+	if f.handoff(name).Status.Observation.Progress == nil {
+		f.t.Fatal("the running worker's progress is not on the handoff")
+	}
+}
+
 // TestAnotherProcessesResultIsKept: two site processes overlap, and the
 // other one wrote the assignment's result. A reconcile whose cache shows
 // neither that result nor its own last write keeps the result until the
-// coordinator has answered it.
+// coordinator has answered it. Its own worker still runs, and the handoff
+// carries the worker's progress neither beside that result nor after the
+// answer.
 func TestAnotherProcessesResultIsKept(t *testing.T) {
 	for answered, kept := range map[string]bool{"false": true, "true": false} {
 		t.Run("answered "+answered, func(t *testing.T) {
@@ -814,7 +831,7 @@ func TestAnotherProcessesResultIsKept(t *testing.T) {
 			assignment := f.wipe(3, "00000000-0000-4000-8000-000000000311")
 			name := f.deliverWipe(assignment)
 			was := f.handoff(name)
-			f.observe()
+			f.progress(name, assignment)
 			if err := other.work(other.deliverWipe(assignment)); err != nil {
 				t.Fatal(err)
 			}
@@ -830,7 +847,7 @@ func TestAnotherProcessesResultIsKept(t *testing.T) {
 			}
 			f.cell.Client = staleCache{f.fed.cell, was}
 			f.observe()
-			if after := f.handoff(name).Status.Observation; (after.Result != nil) != kept || after.Began == nil {
+			if after := f.handoff(name).Status.Observation; (after.Result != nil) != kept || after.Began == nil || after.Progress != nil {
 				t.Fatalf("the handoff carries %+v", after)
 			}
 		})

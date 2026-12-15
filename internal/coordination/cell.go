@@ -457,45 +457,9 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON)}
 	// The begun record stays on the handoff through every later write.
 	observation.Began = r.recorded(handoff, assignment)
-	result, found, err := r.Runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence)
+	wait, err := r.reconcileResult(ctx, handoff, assignment, &observation)
 	if err != nil {
 		return reconcile.Result{}, err
-	}
-	answered := handoff.Labels[AnsweredLabel] == "true"
-	var wait time.Duration
-	switch {
-	case found && answered:
-		// The coordinator answered the result, so the site deletes its copy.
-		if err := r.Runner.Results.Forget(assignment.Device, result); err != nil {
-			return reconcile.Result{}, err
-		}
-	case found:
-		observation.Result = &result
-	case !answered:
-		prior := earlierResult(handoff, r.Cell, assignment, observation.AssignmentDigest)
-		if prior == nil {
-			wait = r.start(ctx, handoff, assignment)
-			break
-		}
-		// An earlier site process reported this assignment's result and
-		// then lost its store. The result stands; running the assignment
-		// again could repeat its effects on the server.
-		stored, err := r.Runner.Results.Put(assignment.Device, *prior)
-		if err != nil {
-			return reconcile.Result{}, err
-		}
-		observation.Result = &stored
-	}
-	// A running worker's progress stays on the handoff until its final
-	// result replaces it.
-	if observation.Result == nil && !answered {
-		progress, found, err := r.Runner.Results.Progressed(assignment.Device, assignment.Operation, assignment.Fence)
-		if err != nil {
-			return reconcile.Result{}, err
-		}
-		if found {
-			observation.Progress = &progress
-		}
 	}
 	if err := r.publish(ctx, handoff, assignment.Device, observation); err != nil {
 		return reconcile.Result{}, err
@@ -503,9 +467,72 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 	return reconcile.Result{RequeueAfter: wait}, nil
 }
 
-// earlierResult is the result the handoff's status already carries for this
-// exact assignment, or nil.
-func earlierResult(handoff *MachineAllocationHandoff, cell string, assignment site.Assignment, digest string) *custody.SiteResult {
+// reconcileResult sets the result or the progress that the handoff's status
+// carries for the assignment. It also brings the site's store and worker in
+// line. After the coordinator answered, the status carries neither, and the
+// site deletes its copy of the result. Before the answer, the status carries
+// the standing result, or else the site's own result. With neither, the site
+// starts the worker, and the status carries the worker's progress until its
+// final result replaces it. wait is how long the site waits before it
+// reconciles the handoff again.
+func (r *SiteReconciler) reconcileResult(ctx context.Context, handoff *MachineAllocationHandoff, assignment site.Assignment, observation *Observation) (time.Duration, error) {
+	result, found, err := r.Runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence)
+	if err != nil {
+		return 0, err
+	}
+	var own *custody.SiteResult
+	if found {
+		own = &result
+	}
+	standing := standingResult(handoff, r.Cell, assignment, observation.AssignmentDigest)
+	switch {
+	case answered(handoff):
+		if own != nil {
+			return 0, r.Runner.Results.Forget(assignment.Device, *own)
+		}
+		return 0, nil
+	case standing != nil:
+		observation.Result = standing
+		return 0, r.storeStanding(assignment.Device, *standing, own)
+	case own != nil:
+		observation.Result = own
+		return 0, nil
+	}
+	wait := r.start(ctx, handoff, assignment)
+	progress, found, err := r.Runner.Results.Progressed(assignment.Device, assignment.Operation, assignment.Fence)
+	if err != nil {
+		return 0, err
+	}
+	if found {
+		observation.Progress = &progress
+	}
+	return wait, nil
+}
+
+// answered reports whether the coordinator answered the handoff.
+func answered(handoff *MachineAllocationHandoff) bool {
+	return handoff.Labels[AnsweredLabel] == "true"
+}
+
+// storeStanding gives the site's store the standing result when the store
+// holds no result of its own. A store that holds its own result keeps it
+// until the coordinator answers.
+func (r *SiteReconciler) storeStanding(device string, standing custody.SiteResult, own *custody.SiteResult) error {
+	if own != nil {
+		return nil
+	}
+	_, err := r.Runner.Results.Put(device, standing)
+	return err
+}
+
+// standingResult is the result that the handoff's status already carries for
+// this exact assignment, or nil. That result stands, as custody keeps the
+// first final result of an operation. An earlier site process can have
+// written it and lost its store. A new run could then repeat the effects of
+// the assignment on the server. Or a site process that overlaps this one
+// wrote it first. A write of this process's result would then report a
+// second outcome.
+func standingResult(handoff *MachineAllocationHandoff, cell string, assignment site.Assignment, digest string) *custody.SiteResult {
 	prior := handoff.Status.Observation
 	if prior == nil || prior.Result == nil || prior.Cell != cell || prior.AssignmentDigest != digest {
 		return nil
@@ -576,7 +603,7 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 	if err != nil {
 		return false, err
 	}
-	if earlierResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
+	if standingResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
 		return false, ErrResultPublished
 	}
 	began := begunRecord(handoff, r.Cell, assignment)
@@ -641,7 +668,7 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 	if err != nil {
 		return true, err
 	}
-	if earlierResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
+	if standingResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
 		return true, ErrResultPublished
 	}
 	if began := begunRecord(handoff, r.Cell, assignment); began != nil {

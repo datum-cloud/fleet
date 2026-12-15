@@ -80,6 +80,9 @@ controller, for the cell's handoffs.
   stored result to the handoff's status, only if they differ from what the
   status already holds. The write carries the resourceVersion it read. On a
   conflict the site reads the handoff from the API server and decides again.
+  A result that the status already holds for the assignment stands, as
+  custody keeps the first. A second site process does not write its own
+  result over it.
 - **Holds.** A worker that stops trying an effect until something changes,
   as when a firmware setting did not apply, writes a hold to the Device's
   report handoff status, `status.observation.holds`, read back from the API
