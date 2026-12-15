@@ -726,6 +726,14 @@ spec:
                                       encryptionStatus: {type: string, maxLength: 63}
                                       inVolume: {type: boolean}
                                       absent: {type: boolean}
+                            processors:
+                              type: object
+                              properties:
+                                model: {type: string, maxLength: 253}
+                                sockets: {type: integer, format: int32, minimum: 0, maximum: 64}
+                                cores: {type: integer, format: int32, minimum: 0, maximum: 8192}
+                                threads: {type: integer, format: int32, minimum: 0, maximum: 16384}
+                            memoryMiB: {type: integer, format: int64, minimum: 0, maximum: 67108864}
               conditions:
                 type: array
                 maxItems: 8
