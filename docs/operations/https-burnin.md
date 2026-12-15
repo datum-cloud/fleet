@@ -408,6 +408,19 @@ status:
 | A pass on fewer CPUs than the plan's cores | `the burn-in reported 96 CPUs loaded, under the 128 this plan requires` |
 | A pass over less than a quarter of the plan's memory | `the burn-in reported 12Gi tested, under the 128Gi this plan requires` |
 
+When firmware never fetched the loader and the Device records a primary
+interface MAC, the message also says which NIC firmware's HTTP boot used.
+Some BMCs bind an `HttpBootUri` arm to the first NIC whatever the operation
+asked for, as the [HTTPS install](https-install.md) describes. The worker
+reads the System's `BootOptions` at each poll of the fetch window until it
+finds the option whose `UefiDevicePath` carries this window's loader URL,
+the loader is served or the window ends, and journals that option's MAC as
+`netburnin-arm NIC`. A bound NIC other than the primary interface is named
+with both MACs. A BMC that lists no such option, or fails the read, gets
+`the BMC listed no HTTP boot option for this window's loader, so the NIC
+firmware booted from is unknown`. This is a diagnosis, never a refusal: the
+other NIC may reach the boot network too.
+
 An image that did not run tested nothing, so its code says nothing about the
 server's hardware:
 
