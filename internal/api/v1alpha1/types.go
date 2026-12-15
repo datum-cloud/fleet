@@ -683,10 +683,11 @@ type MachineAllocationSpec struct {
 	// workload changes nothing on it.
 	//
 	// InstallationsAtBind names the Installations that named the Machine
-	// when it was bound. An adopted allocation installs none of them, since
-	// their owner asked before the bind and did not know which server the
-	// Machine would hold. Nil on an adopted allocation means the record was
-	// not made, and then no Installation is served.
+	// just before it was bound. An adopted allocation installs none of them,
+	// since their owner asked before the bind and did not know which server
+	// the Machine would hold. Nil on an adopted allocation means the record
+	// was not made, and then no Installation is served. One created while
+	// the allocation was being made is in status.installationsSeenAfterBind.
 	MachineGeneration     int64  `json:"machineGeneration,omitempty"`
 	InitialRestartRequest string `json:"initialRestartRequest,omitempty"`
 	InitialPowerState     string `json:"initialPowerState,omitempty"`
@@ -782,11 +783,13 @@ type MachineAllocationStatus struct {
 	// the Machine's powerState is the owner's request, whatever value it
 	// takes, so setting it back to the bind-time value asks for that state.
 	PowerStateChanged bool `json:"powerStateChanged,omitempty"`
-	// FirstSeenInstallations names the Installations that named the Machine
-	// when Fleet first read an adopted allocation that records none at the
-	// bind, which only an allocation made before they were recorded lacks.
-	// They stand in for that record. Nil means none was read yet.
-	FirstSeenInstallations *[]string `json:"firstSeenInstallations,omitempty"`
+	// InstallationsSeenAfterBind names the Installations that named an
+	// adopted allocation's Machine when Fleet first listed them after the
+	// allocation existed. An adopted allocation installs none of them, so an
+	// Installation created while the Machine was being bound never runs. It
+	// is written once, with the resource version it was decided on. Nil
+	// means the list was not taken yet, and then no Installation is served.
+	InstallationsSeenAfterBind *[]string `json:"installationsSeenAfterBind,omitempty"`
 	// LastRestartRequest is the newest restartRequest Fleet decided to serve.
 	// It is written before the restart operation is created, so a token is
 	// served at most once, whether or not the operation still exists.

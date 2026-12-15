@@ -125,6 +125,17 @@ func TestAnAdoptedAllocationStoredBeforeCustomerControlStillUpdates(t *testing.T
 	if err := admin.Status().Patch(ctx, get(), client.RawPatch(types.MergePatchType, []byte(`{"status":{"wipe":{"name":"wipe-1","step":1}}}`))); err != nil {
 		t.Fatalf("a status patch: %v", err)
 	}
+	// The Installations seen after the bind are recorded on the stored
+	// allocation once, and never rewritten.
+	if err := admin.Status().Patch(ctx, get(), client.RawPatch(types.MergePatchType, []byte(`{"status":{"installationsSeenAfterBind":["install-1"]}}`))); err != nil {
+		t.Fatalf("recording the Installations seen after the bind: %v", err)
+	}
+	if err := admin.Status().Patch(ctx, get(), client.RawPatch(types.MergePatchType, []byte(`{"status":{"installationsSeenAfterBind":[]}}`))); !apierrors.IsInvalid(err) {
+		t.Fatalf("rewriting the Installations seen after the bind = %v, want invalid", err)
+	}
+	if err := admin.Status().Patch(ctx, get(), client.RawPatch(types.MergePatchType, []byte(`{"status":{"installationsSeenAfterBind":null}}`))); !apierrors.IsInvalid(err) {
+		t.Fatalf("removing the Installations seen after the bind = %v, want invalid", err)
+	}
 	if err := admin.Delete(ctx, get()); err != nil {
 		t.Fatalf("delete: %v", err)
 	}

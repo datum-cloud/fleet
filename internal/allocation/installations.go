@@ -38,6 +38,35 @@ func ListInstallations(ctx context.Context, reader client.Reader, namespace, mac
 	return &names, nil
 }
 
+// RecordInstallationsAfterBind lists the Installations that name an adopted
+// allocation's Machine and writes them, once, to its
+// status.installationsSeenAfterBind, with the resource version the
+// allocation was read at. The caller calls it only once the allocation
+// exists, so an Installation created while the Machine was being bound,
+// after its caller listed the Installations for the spec, is in this list.
+// The reader must read the consumer project past any cache. A record already
+// written is kept, a stale read of the allocation fails on its resource
+// version, and on success the allocation holds the record.
+func (a *Allocator) RecordInstallationsAfterBind(ctx context.Context, allocation *fleetv1.MachineAllocation, reader client.Reader) error {
+	if !allocation.Spec.Adopted() || allocation.Status.InstallationsSeenAfterBind != nil {
+		return nil
+	}
+	if reader == nil {
+		return fmt.Errorf("%w: Fleet could not read the Machine's Installations", ErrCreatedBeforeAdoption)
+	}
+	names, err := ListInstallations(ctx, reader, allocation.Spec.MachineRef.Namespace, allocation.Spec.MachineRef.Name)
+	if err != nil {
+		return err
+	}
+	record := allocation.DeepCopyObject().(*fleetv1.MachineAllocation)
+	record.Status.InstallationsSeenAfterBind = names
+	if err := a.Provider.Status().Patch(ctx, record, client.MergeFromWithOptions(allocation, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	*allocation = *record
+	return nil
+}
+
 // checkCreatedAfterBind refuses an Installation that existed before the
 // Machine was bound to an adopted server. The customer asked for it without
 // knowing the server would be one that runs a workload, and Fleet runs
@@ -45,44 +74,35 @@ func ListInstallations(ctx context.Context, reader client.Reader, namespace, mac
 //
 // The Installation is in the consumer project and the allocation is in the
 // provider project, which can be another API server, so creation times are
-// never compared. The allocation records the names of the Installations that
-// existed when it was made, in its immutable spec, and the Installation is
-// refused when its name is among them. Binding adopted capacity needs that
-// record, and an allocation without it serves no Installation.
+// never compared. Two records name the Installations to refuse. The
+// allocation's immutable spec.installationsAtBind lists those that existed
+// just before it was made. status.installationsSeenAfterBind lists those
+// that existed once it was made, which also covers one created between that
+// first list and the allocation's create. An Installation named in either is
+// refused. One created after the bind but before the second list is refused
+// too; its owner creates a new one.
 //
-// An adopted allocation made before the record existed has no machineGeneration
-// either. The first Installation read for it lists the Machine's
-// Installations, writes them to the allocation's status with the resource
-// version the decision was made on, and then judges against that list. A read
-// or write that fails returns its error and installs nothing; a reader that
-// is missing refuses. Fleet never installs on a missing record. That list can hold the very Installation being read,
-// which is then refused, and its owner creates a new one.
+// The Machine's handler takes the second list as soon as the allocation
+// exists. Until it is written, the first Installation read takes it here,
+// and judges against it: a failed read or write returns its error and
+// installs nothing, and a missing reader refuses. An adopted allocation made
+// before the spec record existed has no machineGeneration either; it is
+// judged by the second list alone. Fleet never installs on a missing record.
 func (a *Allocator) checkCreatedAfterBind(ctx context.Context, allocation *fleetv1.MachineAllocation, request Installation) error {
-	name := request.Installation.Name
-	recorded := allocation.Spec.InstallationsAtBind
-	if allocation.Spec.MachineGeneration == 0 {
-		recorded = allocation.Status.FirstSeenInstallations
-		if recorded == nil {
-			if request.Consumer == nil {
-				return fmt.Errorf("%w: Fleet could not read the Machine's Installations", ErrCreatedBeforeAdoption)
-			}
-			names, err := ListInstallations(ctx, request.Consumer, request.Installation.Namespace, request.Installation.Spec.MachineRef.Name)
-			if err != nil {
-				return err
-			}
-			record := allocation.DeepCopyObject().(*fleetv1.MachineAllocation)
-			record.Status.FirstSeenInstallations = names
-			if err := a.Provider.Status().Patch(ctx, record, client.MergeFromWithOptions(allocation, client.MergeFromWithOptimisticLock{})); err != nil {
-				return err
-			}
-			recorded = names
-		}
-	}
-	if recorded == nil {
+	if allocation.Spec.MachineGeneration != 0 && allocation.Spec.InstallationsAtBind == nil {
 		return fmt.Errorf("%w: the allocation records no Installations from the bind", ErrCreatedBeforeAdoption)
 	}
-	if slices.Contains(*recorded, name) {
-		return ErrCreatedBeforeAdoption
+	if err := a.RecordInstallationsAfterBind(ctx, allocation, request.Consumer); err != nil {
+		return err
+	}
+	if allocation.Status.InstallationsSeenAfterBind == nil {
+		return errors.New("allocation: the Installations seen after the bind are not recorded yet")
+	}
+	name := request.Installation.Name
+	for _, recorded := range []*[]string{allocation.Spec.InstallationsAtBind, allocation.Status.InstallationsSeenAfterBind} {
+		if recorded != nil && slices.Contains(*recorded, name) {
+			return ErrCreatedBeforeAdoption
+		}
 	}
 	return nil
 }

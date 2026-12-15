@@ -567,18 +567,28 @@ Machine, and Fleet still starts nothing on it by itself.
   that server that its owner did not ask for after the bind. The
   Installation is in the consumer project and the allocation in the provider
   project, which can be another API server, so no creation times are
-  compared. The allocation's immutable `spec.installationsAtBind` lists, by
-  name, the Installations that named the Machine when it was bound, and one
-  of them is refused for good, reason `CreatedBeforeAdoption`, whose
-  message tells the customer to create a new Installation under a new name.
-  A new Installation under an old name is refused too. An allocation of the
-  adoption release before this one has no such record and no Machine
-  generation. The first Installation read for it lists the Machine's
-  Installations, writes them to `status.firstSeenInstallations` with the
-  version it read, and refuses each of them, the one being read included
-  when it is one of them; a later one installs. A missing record, or a
-  caller that cannot read the consumer project, refuses rather than
-  installs, and a failed read or write is retried.
+  compared. Two records on the allocation name the Installations to refuse.
+  The immutable `spec.installationsAtBind` lists the Installations that
+  named the Machine when its handler read them, just before it created the
+  allocation. An Installation created between that read and the create is
+  not in it, so the handler lists them again once the allocation exists, in
+  the same reconcile, and writes that list once to
+  `status.installationsSeenAfterBind` with the resource version it read.
+  The API server refuses any change to that list once it is written. An
+  Installation named in either record is refused for good, reason
+  `CreatedBeforeAdoption`, whose message tells the customer to create a new
+  Installation under a new name. A new Installation under an old name is
+  refused too, and so is one created after the bind but before the second
+  list, which costs its owner a new Installation and never runs anything
+  unasked. Until the second list is written, as after a lost write or a
+  manager that stopped between the create and the list, the first
+  Installation read takes and writes it, then judges against it: a failed
+  read or write is retried and installs nothing, and a caller that cannot
+  read the consumer project refuses. An allocation of the adoption release
+  before the spec record existed has no Machine generation and is judged by
+  the second list alone, taken at its first Installation read. A Machine
+  binds adopted capacity only through a reserved-only offering, so only
+  such a Machine's handler reads its Installations before the bind.
 - **Network attach stays refused.** Fleet does not attach an adopted
   server's interfaces until the system that manages its switch ports hands
   them over, because attaching sooner would create a second writer. The
