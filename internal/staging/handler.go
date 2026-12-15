@@ -117,17 +117,13 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	}
 	allocate := allocation.Request{Machine: h.machine(&claim), Location: claim.Spec.LocationRef.Name, Authority: authority,
 		MachineGeneration: claim.Generation, RestartRequest: claim.Spec.RestartRequest, PowerState: claim.Spec.PowerState}
+	// The consumer project read past any cache, for the Installations that
+	// name the Machine.
+	var live client.Reader = h.Live
+	if live == nil {
+		live = h.Public
+	}
 	if existing == nil {
-		// An adopted server records the Installations that already name the
-		// Machine, read past the cache, and installs none of them.
-		reader := h.Live
-		if reader == nil {
-			reader = h.Public
-		}
-		var err error
-		if allocate.Installations, err = allocation.ListInstallations(ctx, reader, claim.Namespace, claim.Name); err != nil {
-			return manager.Outcome{RetryError: err}
-		}
 		// A new allocation is a new acquisition: it is checked against the
 		// catalog and the project's current grants. An existing allocation
 		// keeps its accepted contract and is never checked again, so
@@ -142,6 +138,15 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		// allocated silently under the old snapshot.
 		if pinned := claim.Status.RequestedHardware; pinned != nil && !controller.SameRequestedHardware(pinned, accepted.profile.Spec) {
 			return h.rejected(ctx, &claim, "RequestedHardwareConflict", "The current MachineProfile no longer requests the pinned CPU and memory.")
+		}
+		// Adopted capacity binds only through a reserved-only offering. Its
+		// allocation records the Installations that already name the
+		// Machine, and installs none of them.
+		if accepted.offering.Spec.Capacity.ReservedOnly {
+			var err error
+			if allocate.Installations, err = allocation.ListInstallations(ctx, live, claim.Namespace, claim.Name); err != nil {
+				return manager.Outcome{RetryError: err}
+			}
 		}
 	}
 	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
@@ -188,6 +193,12 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if err != nil {
 		// ErrNotAccepted included: an allocation that never held its Device
 		// was withdrawn, and the retry checks access again.
+		return manager.Outcome{RetryError: err}
+	}
+	// An Installation created after the list above and before the
+	// allocation existed is in neither record yet. Listing again now that
+	// the allocation exists records it, and Install refuses it.
+	if err := h.Allocator.RecordInstallationsAfterBind(ctx, record, live); err != nil {
 		return manager.Outcome{RetryError: err}
 	}
 	now := h.Now().UTC()

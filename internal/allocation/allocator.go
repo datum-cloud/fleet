@@ -171,7 +171,8 @@ type Request struct {
 	// read from the consumer project past any cache just before the bind
 	// (see ListInstallations). A new adopted allocation records them, and
 	// installs none of them. Adopted capacity binds only a request that
-	// carries them; nil is not an empty list.
+	// carries them; nil is not an empty list. One created after this read is
+	// covered by RecordInstallationsAfterBind.
 	Installations *[]string
 }
 
@@ -822,9 +823,8 @@ type Installation struct {
 	Bootstrap    *sealed.Payload
 	Installation *fleetv1.Installation
 	// Consumer reads the consumer project past any cache. An adopted
-	// allocation made before it recorded the Installations that preceded the
-	// bind lists them through it. Without it such an allocation installs
-	// nothing.
+	// allocation that has not recorded the Installations seen after its bind
+	// lists them through it. Without it such an allocation installs nothing.
 	Consumer client.Reader
 	// Current is the Machine's current installation, or empty.
 	Current string
@@ -844,13 +844,13 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if allocation.Spec.Adopted() && len(allocation.Spec.TargetDisks) == 0 {
 		return nil, ErrAdoptedNoTarget
 	}
+	if allocation.Status.Phase != fleetv1.AllocationActive {
+		return nil, ErrReleased
+	}
 	if allocation.Spec.Adopted() {
 		if err := a.checkCreatedAfterBind(ctx, allocation, request); err != nil {
 			return nil, err
 		}
-	}
-	if allocation.Status.Phase != fleetv1.AllocationActive {
-		return nil, ErrReleased
 	}
 	if (installation.Spec.BootstrapConfigRef != nil) != (request.Bootstrap != nil) {
 		return nil, fmt.Errorf("%w: the bootstrap data is not read", ErrUnsupported)

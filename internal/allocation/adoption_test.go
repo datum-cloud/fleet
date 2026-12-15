@@ -1,6 +1,7 @@
 package allocation
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -267,7 +269,7 @@ func TestAnAdoptedServerReinstallsOnlyOnTheDiskStaffDeclared(t *testing.T) {
 	if want := []string{httpsboot.TargetDisk(storage.Drives[0].SerialNumber)}; !slices.Equal(bound.Spec.TargetDisks, want) || bound.Spec.HTTPSInstall == nil || bound.Spec.CleanHandoff != nil {
 		t.Fatalf("the adopted allocation's install target = %+v", bound.Spec)
 	}
-	request := Installation{Installation: e.installation(1, "reinstall", ""), Image: image()}
+	request := Installation{Installation: e.installation(1, "reinstall", ""), Consumer: e.admin, Image: image()}
 	request.Image.Definition.HTTPSInstall = &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
 	operation, err := e.allocator.Install(e.ctx, bound, request)
 	if err != nil {
@@ -324,14 +326,14 @@ func TestAnAdoptedServerInstallsOnlyWhatWasAskedForAfterTheBind(t *testing.T) {
 	if got := e.operations(e.read(bound).Spec.DeviceRef.Name)["DeviceInstallation"]; got != 0 {
 		t.Fatalf("a refused Installation created %d operations", got)
 	}
-	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(2, "asked-after", ""), Image: picked}); err != nil || operation == nil {
+	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(2, "asked-after", ""), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
 		t.Fatalf("an Installation asked for after the bind = %v, %v", operation, err)
 	}
 
 	// An allocation that records nothing installs nothing.
 	unrecorded := e.read(bound)
 	unrecorded.Spec.InstallationsAtBind = nil
-	if _, err := e.allocator.Install(e.ctx, unrecorded, Installation{Installation: e.installation(3, "asked-later", ""), Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+	if _, err := e.allocator.Install(e.ctx, unrecorded, Installation{Installation: e.installation(3, "asked-later", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
 		t.Fatalf("an allocation with no record = %v, want %v", err, ErrCreatedBeforeAdoption)
 	}
 }
@@ -355,9 +357,9 @@ func TestAnAdoptedBindNeedsTheMachinesInstallations(t *testing.T) {
 // TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt
 // stores an adopted allocation as #664 made it, with no Machine generation
 // and no record of Installations. The first Installation read lists the
-// Machine's, records them on the status, and refuses every one of them; one
-// created after the record installs. A reader that cannot list them, or a
-// record lost with its write, installs nothing.
+// Machine's, records them as seen after the bind, and refuses every one of
+// them; one created after the record installs. A reader that cannot list
+// them installs nothing.
 func TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt(t *testing.T) {
 	e := startEnv(t)
 	bound, picked := e.adoptedTarget(&[]string{})
@@ -379,7 +381,7 @@ func TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt(t *test
 	if _, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(1, "old-one", ""), Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
 		t.Fatalf("no consumer reader = %v, want %v", err, ErrCreatedBeforeAdoption)
 	}
-	if e.read(bound).Status.FirstSeenInstallations != nil {
+	if e.read(bound).Status.InstallationsSeenAfterBind != nil {
 		t.Fatal("a record was written with no reader")
 	}
 
@@ -387,7 +389,7 @@ func TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt(t *test
 	if _, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(1, "old-one", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
 		t.Fatalf("an Installation that preceded the upgrade = %v, want %v", err, ErrCreatedBeforeAdoption)
 	}
-	if got := e.read(bound).Status.FirstSeenInstallations; got == nil || !slices.Equal(*got, []string{"old-one", "old-two"}) {
+	if got := e.read(bound).Status.InstallationsSeenAfterBind; got == nil || !slices.Equal(*got, []string{"old-one", "old-two"}) {
 		t.Fatalf("the recorded Installations = %v", got)
 	}
 
@@ -767,4 +769,106 @@ func TestAnAdoptedServerThatIsBlockedForNowIsWaitedFor(t *testing.T) {
 	if existing, err := e.allocator.Get(e.ctx, owner.Machine); err != nil || existing != nil {
 		t.Fatalf("allocation = %+v, %v", existing, err)
 	}
+}
+
+// TestAnInstallationCreatedAsTheAllocationIsMadeNeverRuns creates an
+// Installation after the caller listed the Machine's Installations for the
+// bind and before the allocation exists, so the allocation's spec does not
+// name it. The list taken once the allocation exists does, and the
+// Installation is refused with no operation. One created after that list
+// installs.
+func TestAnInstallationCreatedAsTheAllocationIsMadeNeverRuns(t *testing.T) {
+	e := startEnv(t)
+	bound, picked := e.adoptedTarget(&[]string{})
+	racer := e.installation(1, "racer", "")
+	racer.UID = ""
+	if err := e.admin.Create(e.ctx, racer); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.allocator.RecordInstallationsAfterBind(e.ctx, e.read(bound), e.admin); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.read(bound).Status.InstallationsSeenAfterBind; got == nil || !slices.Equal(*got, []string{"racer"}) {
+		t.Fatalf("the Installations seen after the bind = %v", got)
+	}
+	if _, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(1, "racer", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("an Installation created as the allocation was made = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if got := e.operations(bound.Spec.DeviceRef.Name)["DeviceInstallation"]; got != 0 {
+		t.Fatalf("a refused Installation created %d operations", got)
+	}
+	// The record is written once: a later list does not replace it.
+	late := e.installation(2, "late", "")
+	late.UID = ""
+	if err := e.admin.Create(e.ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.allocator.RecordInstallationsAfterBind(e.ctx, e.read(bound), e.admin); err != nil {
+		t.Fatal(err)
+	}
+	rewritten := e.read(bound)
+	rewritten.Status.InstallationsSeenAfterBind = &[]string{"racer", "late"}
+	if err := e.admin.Status().Update(e.ctx, rewritten); err == nil {
+		t.Fatal("the API server let the record be rewritten")
+	}
+	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(2, "late", ""), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
+		t.Fatalf("an Installation created after the record = %v, %v", operation, err)
+	}
+}
+
+// TestAnAdoptedAllocationWithoutItsRecordWaits loses the status write of the
+// list taken after the bind, and then reads the allocation from before
+// another writer recorded it. Neither installs: the first returns the write's
+// error, and the second fails on the allocation's resource version.
+func TestAnAdoptedAllocationWithoutItsRecordWaits(t *testing.T) {
+	e := startEnv(t)
+	bound, picked := e.adoptedTarget(&[]string{})
+	created := e.installation(1, "pending", "")
+	created.UID = ""
+	if err := e.admin.Create(e.ctx, created); err != nil {
+		t.Fatal(err)
+	}
+	lost := errors.New("the status write was lost")
+	provider := e.allocator.Provider
+	e.allocator.Provider = losingStatus{Client: provider, err: lost}
+	if _, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(1, "pending", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, lost) {
+		t.Fatalf("a lost record = %v, want %v", err, lost)
+	}
+	e.allocator.Provider = provider
+	if got := e.read(bound).Status.InstallationsSeenAfterBind; got != nil {
+		t.Fatalf("a lost write recorded %v", *got)
+	}
+
+	stale := e.read(bound)
+	if err := e.allocator.RecordInstallationsAfterBind(e.ctx, e.read(bound), e.admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.allocator.Install(e.ctx, stale, Installation{Installation: e.installation(2, "after", ""), Consumer: e.admin, Image: picked}); !apierrors.IsConflict(err) {
+		t.Fatalf("a stale allocation = %v, want a conflict", err)
+	}
+	if got := e.operations(bound.Spec.DeviceRef.Name)["DeviceInstallation"]; got != 0 {
+		t.Fatalf("an unrecorded allocation created %d operations", got)
+	}
+	if _, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(1, "pending", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("the Installation the record names = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+}
+
+// losingStatus is a client whose status patches fail.
+type losingStatus struct {
+	client.Client
+	err error
+}
+
+func (c losingStatus) Status() client.SubResourceWriter {
+	return losingWriter{SubResourceWriter: c.Client.Status(), err: c.err}
+}
+
+type losingWriter struct {
+	client.SubResourceWriter
+	err error
+}
+
+func (w losingWriter) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	return w.err
 }
