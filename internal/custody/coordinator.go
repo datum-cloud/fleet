@@ -610,7 +610,10 @@ func (c *Coordinator) resultSlot(spec *ops.DeviceCustodySpec, kind string) **ops
 
 func CurrentResult(spec *ops.DeviceCustodySpec) *ops.OperationResult {
 	last, bmc := spec.LastResult, spec.LastBMCResult
-	if last == nil || last.Fence == spec.Fence || (bmc != nil && bmc.Fence > last.Fence) {
+	if last == nil || last.Fence == spec.Fence {
+		return last
+	}
+	if bmc != nil && bmc.Fence > last.Fence && (bmc.Fence == spec.Fence || bmc.Phase == ops.PhaseFailed && bmc.Fence+1 == spec.Fence) {
 		return last
 	}
 	return nil

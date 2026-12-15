@@ -62,7 +62,7 @@ func newBMC(t *testing.T) *bmc {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &bmc{recovers: true, outage: 2, uuid: uuid, types: []string{"ForceRestart"}, serves: system, status: http.StatusNoContent}
+	b := &bmc{recovers: true, outage: 4, uuid: uuid, types: []string{"ForceRestart"}, serves: system, status: http.StatusNoContent}
 	b.server = httptest.NewUnstartedServer(b)
 	b.server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	b.server.StartTLS()
@@ -239,6 +239,7 @@ func TestAnUnprovenResetFailsWithWhatWasSent(t *testing.T) {
 	}{
 		"the System stays hung":          {func(b *bmc) { b.hung, b.recovers = true, false }, custody.ReasonBMCSystemUnanswered},
 		"the BMC never went away":        {func(b *bmc) { b.outage = 0 }, custody.ReasonBMCResetUnproven},
+		"the BMC misses one read":        {func(b *bmc) { b.outage = 1 }, custody.ReasonBMCResetUnproven},
 		"the BMC refuses the reset":      {func(b *bmc) { b.status = http.StatusBadRequest }, custody.ReasonResetTypeNotOffered},
 		"another server answers instead": {func(b *bmc) { b.after = otherUUID }, custody.ReasonDeviceIdentityMismatch},
 	} {

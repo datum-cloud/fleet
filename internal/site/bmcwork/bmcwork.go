@@ -20,6 +20,7 @@ const Kind = "DeviceBMCReset"
 const (
 	DefaultWithin = 10 * time.Minute
 	defaultPoll   = 10 * time.Second
+	outagePolls   = 3
 	resetStep     = "reset-bmc"
 )
 
@@ -173,7 +174,7 @@ func send(ctx context.Context, bmc *redfish.Client, controller redfish.Controlle
 func (r Reset) observe(ctx context.Context, connection *site.ManagerConnection, reset sent) (*ops.BMCResetEvidence, error) {
 	within := positive(r.Within, DefaultWithin)
 	until := reset.At.Add(within)
-	outage, answered := false, false
+	outage, answered, missed := false, false, 0
 	var last error
 	for {
 		timer := time.NewTimer(positive(r.Poll, defaultPoll))
@@ -190,7 +191,7 @@ func (r Reset) observe(ctx context.Context, connection *site.ManagerConnection, 
 		case errors.Is(err, redfish.ErrIdentity):
 			return nil, refuse(custody.ReasonDeviceIdentityMismatch, "after the reset, the BMC reports another system")
 		case err == nil:
-			answered = true
+			answered, missed = true, 0
 			evidence := reset.evidence()
 			at := metav1.NewTime(r.now().Truncate(time.Second))
 			evidence.SystemAnsweredAt = &at
@@ -207,7 +208,12 @@ func (r Reset) observe(ctx context.Context, connection *site.ManagerConnection, 
 			return nil, context.Cause(ctx)
 		default:
 			last = err
-			outage = outage || !redfish.SystemFault(err) && !errors.Is(err, redfish.ErrUnauthorized)
+			if redfish.SystemFault(err) || errors.Is(err, redfish.ErrUnauthorized) {
+				missed = 0
+			} else {
+				missed++
+			}
+			outage = outage || missed >= outagePolls
 			answered = false
 		}
 		if r.now().Before(until) {

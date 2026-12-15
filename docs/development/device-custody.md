@@ -2312,7 +2312,7 @@ and what the site saw.
 | Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. |
 | Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. |
 | Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise. It is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
-| Evidence | Whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. A failure after the reset was sent keeps the rest. |
+| Evidence | Whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. A failure after the reset was sent keeps the rest. |
 | Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. |
 | Deadline | 15 minutes. |
 | Roles | The **device BMC reset operator** creates `DeviceBMCReset` and inherits the viewer. |
@@ -2321,10 +2321,13 @@ and what the site saw.
 goes to `lastBMCResult`, not `lastResult`. `lastResult` keeps the last
 operation on the server itself, so a reset between a release's wipe and the
 next allocation does not void the wipe's clean handoff, and a customer's power
-state stays known.
+state stays known. `lastResult` counts as current only while the fence is the
+one a BMC reset left: its own, or one more when the coordinator failed it. Any
+other raise of the fence makes `lastResult` stale.
 
-**Limits.** Only staff create a reset today. A BMC that refuses every Redfish
-request, or does not answer at all, still needs a reset out of band.
+**Limits.** Only staff create a reset today, and nothing limits how often, so a
+script that orders them must set its own limit. A BMC that refuses every
+Redfish request, or does not answer at all, still needs a reset out of band.
 
 **Rollout.** Apply the CRDs first, because custody needs `lastBMCResult`. Then
 roll the coordinator, then the sites. A site that does not know the kind
