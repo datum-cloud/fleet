@@ -16,6 +16,7 @@ import (
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -40,6 +41,7 @@ const leaseName = "fleet-manager.fleet.datumapis.com"
 
 type managerFlags struct {
 	configPath, leaderElectionNamespace string
+	metricsAddress                      string
 	physicalConfig                      string
 	physicalCatalog                     bool
 	physicalLifecycle                   bool
@@ -67,6 +69,7 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.BoolVar(&f.managementSessions, "management-sessions", false, "admit consumer projects' MachineManagementSessions and create their DeviceManagementSessions; the physical site must run the session gateway (requires --physical-customer-lifecycle)")
 	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server without a verified wipe, and admit its installations; for a site with no physical wipe worker (requires --physical-customer-lifecycle)")
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
+	flags.StringVar(&f.metricsAddress, "metrics-bind-address", ":8080", "address the manager serves controller-runtime metrics on, over plain HTTP; 0 disables them")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.hardwareTelemetryConfigPath, "hardware-telemetry-config", "", "optional hardware telemetry desired-configuration JSON file; disabled when omitted")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
@@ -172,7 +175,7 @@ func main() {
 		})
 	}
 	projects := eventmanager.NewProjects(resolve, verifierFor)
-	mgr, tracker, err := projectdiscovery.NewManager(hostConfig, selection.Provider, ctrl.Options{Scheme: scheme, Cache: eventmanager.ProjectCacheOptions(), LeaderElection: true, LeaderElectionID: leaseName, LeaderElectionNamespace: flags.leaderElectionNamespace, HealthProbeBindAddress: ":8081"}, projects.Aware)
+	mgr, tracker, err := projectdiscovery.NewManager(hostConfig, selection.Provider, ctrl.Options{Scheme: scheme, Cache: eventmanager.ProjectCacheOptions(), LeaderElection: true, LeaderElectionID: leaseName, LeaderElectionNamespace: flags.leaderElectionNamespace, HealthProbeBindAddress: ":8081", Metrics: metricsserver.Options{BindAddress: flags.metricsAddress}}, projects.Aware)
 	must(err)
 	for _, runnable := range selection.LocalRunnables {
 		must(mgr.GetLocalManager().Add(runnable))
