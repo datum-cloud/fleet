@@ -115,3 +115,45 @@ func TestFleetFailedSystemReadIsNotKept(t *testing.T) {
 		t.Fatal(output)
 	}
 }
+
+// A scrape refused after its reads succeeded says nothing about whether the BMC
+// went away, so it neither drops the kept System nor spends another read.
+func TestFleetRefusalAfterTheReadsKeepsTheSystem(t *testing.T) {
+	for name, refuse := range map[string]func(*qualifiedFixture) (undo func(), want QualifiedFailure){
+		"association": func(fixture *qualifiedFixture) (func(), QualifiedFailure) {
+			path := fixture.assignment.ThermalPath
+			fixture.assignment.ThermalPath = "/redfish/v1/Chassis/Other/Thermal"
+			return func() { fixture.assignment.ThermalPath = path }, QualifiedAssociations
+		},
+		"sensor tuple": func(fixture *qualifiedFixture) (func(), QualifiedFailure) {
+			sensor := fixture.assignment.Sensors[0].Name
+			fixture.assignment.Sensors[0].Name = "different"
+			return func() { fixture.assignment.Sensors[0].Name = sensor }, QualifiedSensorTuple
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newQualifiedFixture(t)
+			clock, reads := systemReads(fixture)
+			undo, want := refuse(fixture)
+			for range 5 {
+				if metrics, err := fixture.collect(context.Background()); err != want || len(metrics) != 0 {
+					t.Fatal("refusal not reported", QualifiedFailureReason(err))
+				}
+			}
+			undo()
+			if metrics, err := fixture.collect(context.Background()); err != nil || len(metrics) != 2 {
+				t.Fatal("no recovery", QualifiedFailureReason(err))
+			}
+			if got := reads[fixture.assignment.SystemPath]; got != 1 {
+				t.Fatalf("System reads=%d within the interval, want 1", got)
+			}
+			clock.Advance(fleetSystemInterval)
+			if _, err := fixture.collect(context.Background()); err != nil {
+				t.Fatal(QualifiedFailureReason(err))
+			}
+			if got := reads[fixture.assignment.SystemPath]; got != 2 {
+				t.Fatalf("System reads=%d after the interval, want 2", got)
+			}
+		})
+	}
+}

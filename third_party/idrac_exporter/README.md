@@ -210,9 +210,16 @@ temperature or fan value is kept between scrapes.
 - A mismatched UUID is kept like any other, so its scrapes fail for up to an hour
   without a read each time.
 - A System read that fails is tried again on the next scrape.
+- A scrape refused after its reads succeeded, such as for a changed sensor, keeps
+  the System read.
 
-A restarted source reads the System on its first scrape. Discovery, installs and other
-Fleet operations also read the System, and are not limited here.
+This limits one source process, and a restarted one reads the System on its first
+scrape. Other readers spend the same count and are not limited here:
+
+- BMC discovery reads the System about once per pass, hourly by default. With
+  this source that is about two reads an hour on an idle server.
+- Installs, wipes, power operations and BMC sessions read it repeatedly while
+  they wait for the server's power state.
 
 Synthetic tests exercise missing/null/zero/negative readings, unhealthy and
 unknown status, missing sections after success, identity selection, pagination,
