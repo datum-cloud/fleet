@@ -73,6 +73,7 @@ func DeviceManagementSessionKind() Kind {
 		Stoppable:        true,
 		AdmitWithin:      SessionAdmitWithin,
 		Check:            checkSession,
+		SnapshotExtra:    sessionSnapshot,
 		Reasons:          []Reason{{Name: ReasonSessionInputs, RaisedBy: RaisedByBoth}},
 		Evidence:         StrictEvidence(sessionEvidenceLimit, validateSessionEvidence),
 		EvidenceRequired: true,
@@ -99,6 +100,16 @@ func checkSession(_ context.Context, admission *Admission) *Refusal {
 	}
 	if ttl := spec.TTL.Duration; ttl <= 0 || ttl > ops.MaxSessionTTL {
 		return refuse(ReasonSessionInputs, "the lifetime must be positive and at most %s", ops.MaxSessionTTL)
+	}
+	return nil
+}
+
+// sessionSnapshot names the Redfish System discovery read with the
+// Device's recorded UUID, as power records it. A site serves a session from
+// the snapshot, so without it the site refuses the session as not enrolled.
+func sessionSnapshot(admission *Admission) map[string]string {
+	if system := discoveredSystem(admission.Device); system != nil && system.ID != "" {
+		return map[string]string{SnapshotSystemID: system.ID}
 	}
 	return nil
 }
