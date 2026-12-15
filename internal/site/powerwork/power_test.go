@@ -460,8 +460,11 @@ func TestAGracefulRestartWaitsLongerThanOtherActions(t *testing.T) {
 	if got := (Power{ObserveTimeout: time.Second}).observeWindow(ops.PowerGracefulRestart); got != time.Second {
 		t.Errorf("an explicit timeout is overridden: %s", got)
 	}
-	if custody.PowerDeadline < 2*time.Minute+DefaultGracefulObserveTimeout {
-		t.Errorf("the power deadline %s ends before a graceful restart's window", custody.PowerDeadline)
+	if custody.GracefulRestartDeadline < 2*time.Minute+DefaultGracefulObserveTimeout {
+		t.Errorf("the graceful restart deadline %s ends before its window", custody.GracefulRestartDeadline)
+	}
+	if custody.PowerDeadline < 2*time.Minute+DefaultObserveTimeout {
+		t.Errorf("the power deadline %s ends before the other actions' window", custody.PowerDeadline)
 	}
 }
 

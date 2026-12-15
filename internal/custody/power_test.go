@@ -823,6 +823,30 @@ func TestPowerEvidenceIsTypedAndBounded(t *testing.T) {
 	}
 }
 
+// TestOnlyAGracefulRestartGetsTheLongerPowerDeadline gives every power action
+// eight minutes except a graceful restart, whose longer observation of the
+// operating system's shutdown gets fifteen.
+func TestOnlyAGracefulRestartGetsTheLongerPowerDeadline(t *testing.T) {
+	registry, err := DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := registry.Kind(powerKind)
+	for action, want := range map[ops.PowerAction]time.Duration{
+		ops.PowerOn: 8 * time.Minute, ops.PowerForceOff: 8 * time.Minute, ops.PowerForceRestart: 8 * time.Minute,
+		ops.PowerCycle: 8 * time.Minute, ops.PowerGracefulRestart: 15 * time.Minute,
+	} {
+		operation := &ops.DevicePowerOperation{Spec: ops.DevicePowerOperationSpec{Action: action}}
+		got := kind.Deadline
+		if d := kind.DeadlineFor(operation); d > 0 {
+			got = d
+		}
+		if got != want {
+			t.Errorf("%s deadline = %s, want %s", action, got, want)
+		}
+	}
+}
+
 // TestPowerRegistration checks the registry entry and rows.
 func TestPowerRegistration(t *testing.T) {
 	registry, err := DefaultRegistry()
