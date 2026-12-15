@@ -409,7 +409,8 @@ fails with reason `BMCSystemUnanswered` and says so, instead of
 `BMCUnavailable`. When a running operation fails and the System then answers
 5xx while the Manager answers, the result's message says the same, beside the
 operation's own reason. When the Manager answers but the site cannot show that
-it serves this server alone, the reason is still `BMCSystemUnanswered`. The
+it serves this server alone, or the Manager describes no reset the site can
+send, the reason is still `BMCSystemUnanswered` and the message says which. The
 site's log line for the failed operation carries the error of each read.
 
 **Recovery.** It is off by default. A site sets `FLEET_BMC_CONTROLLER_RESET`
