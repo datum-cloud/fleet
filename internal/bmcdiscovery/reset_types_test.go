@@ -219,7 +219,8 @@ func TestPinnedReadDiagnosis(t *testing.T) {
 				if wantDiscovery != metav1.ConditionTrue && status.Discovery.Inventory != nil {
 					t.Fatal("failed required read published inventory")
 				}
-				if code != 503 && delay != time.Hour || code == 503 && wantDiscovery == metav1.ConditionUnknown && delay >= time.Hour {
+				wantInterval := code != 503 || tc.stage == "authenticated-root"
+				if wantInterval && delay != time.Hour || !wantInterval && wantDiscovery == metav1.ConditionUnknown && delay >= time.Hour {
 					t.Fatalf("unexpected retry %v", delay)
 				}
 				for _, c := range status.Conditions {
@@ -258,6 +259,76 @@ func TestResetTypesTransitionsThroughTheStatusPatch(t *testing.T) {
 		bmc.mu.Unlock()
 		if tail := afterPowerState(t, reconcile()); tail != step.want {
 			t.Fatalf("stored System ends %s, want %s", tail, step.want)
+		}
+	}
+}
+
+func TestStuckRedfishIsNotAWrongPassword(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			var mu sync.Mutex
+			stuck := true
+			bmc := &resetBMC{actions: infoReset}
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				refuse := stuck
+				mu.Unlock()
+				if refuse {
+					w.WriteHeader(code)
+					return
+				}
+				bmc.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			name := "example-device-01"
+			h := newHarness(t, device(name, server.URL), secret(name, redfish.PublicKeySHA256(server.Certificate())))
+			h.r.BMC = RedfishBMC{Timeout: time.Second}
+			if delay := h.reconcile(t, name).RequeueAfter; delay != time.Hour {
+				t.Fatalf("next attempt after %v, want the normal interval", delay)
+			}
+			status := h.get(t, name).Status
+			auth, discovered := condition(t, status, inventory.ConditionAuthenticated), condition(t, status, inventory.ConditionDiscovered)
+			if auth.Status != metav1.ConditionUnknown || auth.Reason != ReasonRedfishStuck {
+				t.Fatalf("Authenticated = %+v, want the credential left unjudged", auth)
+			}
+			if discovered.Status != metav1.ConditionFalse || discovered.Reason != ReasonRedfishStuck || !strings.Contains(discovered.Message, "refuses every request") ||
+				!strings.Contains(discovered.Message, "out of band") || strings.Contains(discovered.Message, server.URL) {
+				t.Fatalf("Discovered = %+v", discovered)
+			}
+			mu.Lock()
+			stuck = false
+			mu.Unlock()
+			h.now = h.now.Add(time.Hour)
+			h.reconcile(t, name)
+			if c := condition(t, h.get(t, name).Status, inventory.ConditionDiscovered); c.Status != metav1.ConditionTrue {
+				t.Fatalf("after the BMC reset, Discovered = %+v", c)
+			}
+		})
+	}
+}
+
+func TestWrongPasswordIsStillRejected(t *testing.T) {
+	bmc := &resetBMC{actions: infoReset}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, pass, authed := r.BasicAuth(); authed && (user != "operator" || pass != "synthetic-secret") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		bmc.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	name := "example-device-01"
+	credential := secret(name, redfish.PublicKeySHA256(server.Certificate()))
+	credential.Data[PasswordKey] = []byte("synthetic-wrong")
+	h := newHarness(t, device(name, server.URL), credential)
+	h.r.BMC = RedfishBMC{Timeout: time.Second}
+	if delay := h.reconcile(t, name).RequeueAfter; delay != time.Hour {
+		t.Fatalf("next attempt after %v, want the normal interval", delay)
+	}
+	status := h.get(t, name).Status
+	for _, kind := range []string{inventory.ConditionAuthenticated, inventory.ConditionDiscovered} {
+		if c := condition(t, status, kind); c.Status != metav1.ConditionFalse || c.Reason != ReasonCredentialRejected {
+			t.Fatalf("%s = %+v, want CredentialRejected", kind, c)
 		}
 	}
 }

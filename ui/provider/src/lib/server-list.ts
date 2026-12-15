@@ -8,18 +8,18 @@
 // once one is attached. A planned capacity, with no Device, is its slot's
 // row; the Devices recorded at that slot sit on that row, as candidates to
 // attach, and never on a row of their own. A planned slot with no Device and
-// no capacity is a row too, so it can be marked as capacity.
+// no capacity is a row too, so it can be marked as capacity, but only when
+// its hardware model's class is server.
 //
-// Which Devices are servers is a heuristic until Devices carry a role
-// (proposal slice N9): a Device with a BMC endpoint, a Device a
-// MachineCapacity names, or a Device of the same model as one of those. The
-// Devices list's "All servers" filter uses the same test (deviceUsage), so
-// both pages count the same servers.
+// A Device is a server when a MachineCapacity names it, or when its effective
+// function, its own or else its hardware model's class, is server. A BMC
+// endpoint alone does not make one. The Devices list's "All servers" filter
+// uses the same test (deviceUsage), so both pages count the same servers.
 
-import type { Device, DeviceClaim } from '../../../shared/fleet-api';
+import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import type { MachineCapacity } from '../types';
-import { isServer } from './capacity-registration';
-import { sameModelAsServer } from './device-capacity';
+import { serverDevice } from './device-capacity';
+import { slotClass } from './hardware-catalog';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 
 type Joinable = Pick<MachineCapacity, 'name' | 'namespace' | 'device' | 'deviceClaim' | 'planned'>;
@@ -41,28 +41,26 @@ export interface ServerJoin<C extends Joinable = MachineCapacity> {
   arrived?: Device[];
 }
 
-const modelOf = (identity: { manufacturer?: string; model?: string }) => `${(identity.manufacturer ?? '').trim().toLowerCase()}/${(identity.model ?? '').trim().toLowerCase()}`;
-
 /**
- * Whether a planned slot with no Device is for a server: its expected model is
- * one a listed server Device has, or no listed Device has it at all (a model
- * not delivered anywhere yet). A model only switches, PDUs or panels have is
- * not a server.
+ * Whether a planned slot with no Device is for a server: its hardware model's
+ * class is server. A model with another class, or none, or one that is not
+ * listed, is not; nothing is inferred from other Devices. False too when the
+ * models could not be read: the Servers page says so instead.
  */
-export function plannedServerSlot(claim: Pick<DeviceClaim, 'spec'>, devices: Device[]): boolean {
-  const model = modelOf(claim.spec.expectedIdentity);
-  const same = devices.filter((device) => modelOf(device.spec.identity) === model);
-  if (!same.length) return true;
-  return same.some((device) => device.spec.role === 'server' || isServer(device) || sameModelAsServer(device, devices));
+export function plannedServerSlot(claim: DeviceClaim, types: PhysicalRecord[] | undefined): boolean {
+  return slotClass(claim, types) === 'server';
 }
 
 /**
  * Joins capacities to Devices and planned slots. `devices` undefined means
  * the Device list has not been read (or could not be): every capacity is then
  * its own row, and nothing is said about a Device it may or may not have.
- * `claims` undefined lists no planned slot without a capacity.
+ * `claims` undefined lists no planned slot without a capacity. `types` are
+ * the listed hardware models, which say what Devices and slots are for;
+ * undefined, until read or when they cannot be read, lists neither a Device
+ * that sets no function nor a planned slot without a capacity.
  */
-export function joinServers<C extends Joinable>(capacities: C[], devices: Device[] | undefined, claims?: DeviceClaim[]): ServerJoin<C>[] {
+export function joinServers<C extends Joinable>(capacities: C[], devices: Device[] | undefined, claims?: DeviceClaim[], types?: PhysicalRecord[]): ServerJoin<C>[] {
   const slots = new Map((claims ?? []).filter((claim) => claim.metadata.namespace === INVENTORY_NAMESPACE).map((claim) => [claim.metadata.name, claim]));
   const local = (capacity: C) => capacity.namespace === INVENTORY_NAMESPACE;
   if (!devices) return capacities.map((capacity) => ({ capacity, ...(local(capacity) && capacity.planned && capacity.deviceClaim && slots.has(capacity.deviceClaim) && { slot: slots.get(capacity.deviceClaim) }) }));
@@ -87,7 +85,7 @@ export function joinServers<C extends Joinable>(capacities: C[], devices: Device
       if ((device.spec.lifecycle ?? 'Active') !== 'Retired') arrived.set(planned.deviceClaim!, [...(arrived.get(planned.deviceClaim!) ?? []), device]);
       continue;
     }
-    if (!isServer(device, named.length > 0) && !sameModelAsServer(device, devices)) continue;
+    if (!serverDevice(device, types, named.length > 0)) continue;
     const [capacity, ...extra] = named;
     for (const item of named) joined.add(item);
     rows.push({ device, ...(capacity && { capacity }), ...(extra.length && { extra }) });
@@ -100,7 +98,7 @@ export function joinServers<C extends Joinable>(capacities: C[], devices: Device
     rows.push({ capacity, ...(slot && { slot }), ...(candidates && { arrived: candidates }) });
   }
   for (const slot of slots.values()) {
-    if (occupied.has(slot.metadata.name) || named.has(slot.metadata.name) || slot.metadata.deletionTimestamp || !plannedServerSlot(slot, devices)) continue;
+    if (occupied.has(slot.metadata.name) || named.has(slot.metadata.name) || slot.metadata.deletionTimestamp || !plannedServerSlot(slot, types)) continue;
     rows.push({ slot });
   }
   return rows;

@@ -42,3 +42,24 @@ webhooks:
         operations: [DELETE]
         resources: [deviceclaims]
         scope: Namespaced
+  # Checks the DeviceType a claim names on create and when the reference changes.
+  - name: models.deviceclaims.registration.fleet.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 20
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-deviceclaim-model
+    rules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [CREATE, UPDATE]
+        resources: [deviceclaims]
+        scope: Namespaced
+    matchConditions:
+      - name: sets-the-model
+        expression: >-
+          request.operation == 'CREATE'
+          || !has(oldObject.spec.deviceTypeRef)
+          || (has(object.spec.deviceTypeRef) && object.spec.deviceTypeRef != oldObject.spec.deviceTypeRef)

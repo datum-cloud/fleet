@@ -303,6 +303,11 @@ status:
   discovery:
     lastAttemptAt: "2026-01-02T03:04:05Z"
     lastAttemptEndpoint: https://192.0.2.10:443
+    lastCredential:
+      sentAt: "2026-01-02T03:04:05Z"
+      endpoint: https://192.0.2.10:443
+      secretVersionSHA256: <64 hex digits>
+      accepted: true
     tls:
       observedAt: "2026-01-02T03:04:05Z"
       endpoint: https://192.0.2.10:443
@@ -343,6 +348,8 @@ status:
                  protocol: NVMe, mediaType: SSD, capacityBytes: 3840755982336, encryptionStatus: Unencrypted}
               - {id: Storage/1/Drives/1, serialNumber: EXAMPLE-SN-0002, protocol: SATA, mediaType: HDD,
                  capacityBytes: 8001563222016, inVolume: true}
+          processors: {model: Example CPU 32-Core, sockets: 1, cores: 32, threads: 64}
+          memoryMiB: 524288
   conditions: [...]
 ```
 
@@ -362,7 +369,8 @@ yields no drive, discovery reads the `Drives` collection of each Chassis the
 System links in `Links.Chassis` or, when it links none, of each Chassis whose
 `Links.ComputerSystems` names it. Such a drive's `id` is its path under the
 service root, such as `Chassis/1/Drives/M.2-1`, and a bay reported `Absent` is
-skipped. A System whose Storage lists any drive is recorded from Storage alone,
+skipped. A Storage drive whose `Status.State` is `Absent` is recorded with
+`absent: true`. A System whose Storage lists any drive is recorded from Storage alone,
 so no drive is recorded twice. Storage is never truncated: a System with more
 than 8 Storage resources or linked Chassis, 32 drives or 32 volumes fails the
 whole inventory. A System whose storage cannot be read is recorded with no
@@ -375,17 +383,37 @@ encryption a customer enabled. Nothing allocates on drives yet; the [cleaning
 proposal](https://github.com/datum-cloud/fleet/pull/183) uses them for the
 drive manifest.
 
+`processors` and `memoryMiB` come from the System document's
+`ProcessorSummary` and `MemorySummary`, so they cost no extra request.
+`processors` holds the CPU model and the socket, core and thread counts;
+`memoryMiB` is `TotalSystemMemoryGiB` in MiB. A summary the BMC omits, or
+reports off-schema, is left out, and so is a count or size outside its bound
+(64 sockets, 8192 cores, 16384 threads, 64 TiB). An absent field means
+unknown, not zero.
+
 ### Conditions
 
 | Type | Reasons |
 | --- | --- |
 | `Reachable` | `ServiceRootRead`; `ServiceRootUnreadable` (handshake completed, anonymous read failed); False `ConnectFailed`, `EndpointInvalid` |
-| `Authenticated` | `CredentialAccepted`; False `PinNotApproved`, `PinMismatch`, `CredentialRejected`, `CredentialConflict`, `CredentialInvalid`; Unknown `NotAttempted`, `ReadFailed`, `InventoryAccessDenied` |
-| `Discovered` | `InventoryRead`; False for a definite refusal, including `InventoryAccessDenied` on a required read; Unknown `Unreachable`, `ReadFailed`, `BMCSystemUnanswered` |
+| `Authenticated` | `CredentialAccepted`; False `PinNotApproved`, `PinMismatch`, `CredentialRejected`, `CredentialConflict`, `CredentialInvalid`; Unknown `NotAttempted`, `ReadFailed`, `InventoryAccessDenied`, `BMCRedfishStuck` |
+| `Discovered` | `InventoryRead`; False for a definite refusal, including `InventoryAccessDenied` on a required read and `BMCRedfishStuck`; Unknown `Unreachable`, `ReadFailed`, `BMCSystemUnanswered` |
 | `IdentityMatched` | `Matched`; False `SystemUUIDMismatch`, `SerialMismatch`, `ModelMismatch`; Unknown `NotObserved`, `StaleObservation`, `AmbiguousSystem` |
 | `PublicKeyUnique` | `Unique`; False `SharedPublicKey`; Unknown `NotObserved` |
 | `ResetTypesRead` | `ResetTypesRead`; False `ResetActionMalformed`, `ActionInfoNotFound`, `ActionInfoUnreadable`, `ActionInfoMalformed`, `TooManyResetTypes`. Set with each recorded inventory; see [What is read](#what-is-read) |
-| `DocumentsRead` | `DocumentsRead`; False `DocumentUnreadable`, `DocumentMalformed`. Set with each recorded inventory; see [One unreadable document](#one-unreadable-document) |
+| `DocumentsRead` | `DocumentsRead`; False `StorageUnread`, `DocumentUnreadable`, `DocumentMalformed`. Set with each recorded inventory; see [One unreadable document](#one-unreadable-document) |
+
+A BMC that refuses the anonymous service root with HTTP 401 or 403 and then
+refuses the credentialed service root too is reported as `BMCRedfishStuck`,
+not `CredentialRejected`: the Redfish standard serves the service root to
+anyone, so a service that refuses both refuses everyone and the credential was
+never judged. The usual cause is a BMC whose Redfish service stopped while the
+rest of the controller kept working. Fleet cannot reset a BMC through a Redfish
+service that refuses it and does not drive IPMI, so the condition asks for an
+out-of-band reset, such as an IPMI cold reset. Discovery keeps the normal
+interval, so the credential is not resent sooner than for a rejection, and an
+install waiting on stale discovery names the stuck service instead of the age
+of the last read.
 
 Messages never carry a URL, credential, header or response body.
 
@@ -403,13 +431,26 @@ is `StaleObservation`.
 - A completed attempt, including a definite refusal, is repeated after
   `interval`. A rejected credential is not retried sooner, so discovery cannot
   lock out the BMC account.
+- A credential the BMC has not accepted is not sent again within `interval`
+  of the last time it was sent. That covers a `401` or `403`, and also any
+  other answer to the first credentialed request: another status such as
+  `423`, `429` or `5xx`, a dropped connection or a timeout. Some BMCs answer a
+  bad login or a locked account that way, and count it as a failed login.
 - An uncertain attempt (no handshake, an interrupted read) is retried after
-  `retryBase`, doubling to `interval`.
+  `retryBase`, doubling to `interval`. After the credential was sent, this
+  applies only once the BMC accepted that credential at that endpoint, and
+  then only for one retry: a second failure of the first credentialed request
+  marks the credential not accepted and holds it for `interval`. A `423`
+  there is a refusal at once, like a `401` or `403`. A stuck Redfish service
+  (`BMCRedfishStuck`) waits `interval` but leaves the credential's accepted
+  state as it was.
 - A Secret change or an endpoint change triggers an attempt at once.
 - With `refreshForInstallations`, a `DeviceInstallation` for the Device that
   waits in `Pending` with `DiscoveryNotCurrent` triggers an attempt at once,
   if none was made since the installation was created, and restarts the
-  backoff at `retryBase`. Without it, a server whose last complete read is
+  backoff at `retryBase`. It does not resend a credential the BMC has not
+  accepted, or one whose first credentialed request has just failed after
+  an earlier acceptance. Without it, a server whose last complete read is
   older than the coordinator's two-hour limit waits up to `interval` for the
   next attempt, and a staff installation expires first. Each installation
   asks once; later attempts follow the schedule above.
@@ -417,8 +458,14 @@ is `StaleObservation`.
   trigger.
 - Other events, such as another Device's key changing, re-derive conditions
   from retained status without contacting the BMC.
-- The schedule is in memory. A restart contacts each BMC once, within the
-  `concurrency` bound.
+- The schedule is in memory, except `status.discovery.lastCredential`: when
+  and to which endpoint the credential was last sent, a SHA-256 of the
+  Secret's UID and resourceVersion, and whether the BMC accepted it. After a
+  restart a credential the BMC did not accept still waits out `interval`,
+  unless the Secret or endpoint changed. Otherwise a restart contacts each
+  BMC once, within the `concurrency` bound.
+- A failed status write keeps the attempt in memory and writes it on the next
+  reconcile, without contacting the BMC again before its schedule.
 
 ## What is read
 
@@ -500,8 +547,12 @@ sets `DocumentsRead` False with each document and its outcome:
 - a Manager, which is left out of `managers`;
 - a Manager's or System's EthernetInterfaces, which are recorded as none;
 - a System's Storage, Volume, Chassis or Drive, which records the System with
-  no `storage`. Storage is never partial, so disk wipe and install still
-  refuse until a read lists every drive.
+  no `storage`, and `DocumentsRead` then has reason `StorageUnread`. Storage
+  is never partial, so disk wipe and cleaning refuse until a read lists every
+  drive. An install that names its target disk by serial waits in `Pending`
+  with `TargetDisksUnknown` until the serial can be checked. A System whose BMC reports no
+  Storage at all is different: no document failed, so a staff install is
+  admitted and the installer's match on the host is the guard.
 
 The inventory's `observedAt` then moves forward, so power operations are not
 held back by a fault in a document they do not use. HTTP 401 or 403, a pin
@@ -562,7 +613,8 @@ real roots and fails on a stray Secret in each kind of credential namespace.
   `devices/status` patch has not been observed; the role carries both forms.
 - **Anonymous service root.** Some BMCs may require authentication on
   `/redfish/v1/`. That is reported as `ServiceRootUnreadable` and does not
-  block the pinned read.
+  block the pinned read. If such a BMC also refuses the credential, discovery
+  reports `BMCRedfishStuck` rather than `CredentialRejected`.
 - **Key rotation.** There is no workflow beyond re-approving a new pin.
 - **NetworkAdapters.** MACs from `Chassis/NetworkAdapters` are not read.
 - **Credential lifecycle.** Secrets are long-lived; rotation and a broker are

@@ -7,10 +7,10 @@ import { RadioGroup, RadioGroupItem } from '@datum-cloud/datum-ui/radio-group';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { Device } from '../../../shared/fleet-api';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import {
-  capacityNameFor, isServer, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationLocations, registrationPermission,
-  registrationPools, registrationSiteRecords, RegistrationUnknown, searchChoices, type RegistrationChoice,
+  capacityNameFor, offeredServer, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationLocations, registrationPermission,
+  registrationModels, registrationPools, registrationSiteRecords, RegistrationUnknown, searchChoices, type RegistrationChoice,
 } from '../lib/capacity-registration';
 import { InventoryOperationContext, InventoryOperationReadyContext, InventoryOperationScope, type InventoryOperation } from '../lib/inventory-operation';
 import { useInventoryRead } from '../lib/inventory-read';
@@ -41,11 +41,11 @@ function UnavailableTrigger({ reason }: { reason: string }) {
 export type RegistrationEmpty = { kind: 'unread'; text: string } | { kind: 'no-servers' | 'all-registered' };
 
 /** Undefined while there is something to pick, or the reads have not answered. */
-export function registrationEmpty({ devicesError, capacitiesError, devices, choices }: { devicesError?: unknown; capacitiesError?: unknown; devices?: Device[]; choices?: RegistrationChoice[] }): RegistrationEmpty | undefined {
+export function registrationEmpty({ devicesError, capacitiesError, devices, choices, types }: { devicesError?: unknown; capacitiesError?: unknown; devices?: Device[]; choices?: RegistrationChoice[]; types?: PhysicalRecord[] }): RegistrationEmpty | undefined {
   if (devicesError) return { kind: 'unread', text: `Inventory could not be read: ${readFailure(devicesError).reason}.` };
   if (capacitiesError) return { kind: 'unread', text: `Registered servers could not be read: ${readFailure(capacitiesError).reason}.` };
   if (!devices || !choices || choices.length) return undefined;
-  return { kind: devices.some(device => isServer(device)) ? 'all-registered' : 'no-servers' };
+  return { kind: devices.some(device => offeredServer(device, types)) ? 'all-registered' : 'no-servers' };
 }
 
 // One line in place of the list, saying what to do next: read again, or add servers in Inventory, where they come from.
@@ -166,7 +166,11 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   const readLocations = useInventoryRead(registrationLocations);
   const locations = useQuery({ queryKey: ['capacity-registration-locations'], queryFn: readLocations, enabled: reading, retry: false, refetchOnWindowFocus: false });
   const location = registrationLocation(locations.data, locationChoice);
-  const choices = useMemo(() => devices.data && capacities.data ? registrationChoices(devices.data, capacities.data, sites.data) : undefined, [devices.data, capacities.data, sites.data]);
+  // Models exclude a Device whose class is not server; unreadable, they exclude nothing.
+  const readModels = useInventoryRead(registrationModels);
+  const models = useQuery({ queryKey: ['capacity-registration-models'], queryFn: readModels, enabled: reading, retry: false, refetchOnWindowFocus: false });
+  const modelsSettled = !!models.data || models.isError;
+  const choices = useMemo(() => devices.data && capacities.data && modelsSettled ? registrationChoices(devices.data, capacities.data, sites.data, models.data) : undefined, [devices.data, capacities.data, sites.data, models.data, modelsSettled]);
   const pools = useMemo(() => registrationPools(capacities.data ?? []), [capacities.data]);
   useLayoutEffect(() => { scope.startLifecycle(); return () => scope.invalidate(); }, [scope]);
   // The pool starts as the only existing one, or a new one when there is none.
@@ -205,8 +209,8 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   }
   const status = message ? <p role="alert">{message}</p> : null;
   const hint = available ? undefined : { id: hintID, text: permission.isPending ? 'Checking registration permission…' : permission.error ? 'Registration unavailable: authorization could not be checked.' : 'Registration denied or unavailable for this session.' };
-  const loading = devices.isPending || capacities.isPending || locations.isPending;
-  const empty = registrationEmpty({ devicesError: devices.error, capacitiesError: capacities.error, devices: devices.data, choices }) ?? locationsEmpty(locations.error, locations.data);
+  const loading = devices.isPending || capacities.isPending || locations.isPending || models.isPending;
+  const empty = registrationEmpty({ devicesError: devices.error, capacitiesError: capacities.error, devices: devices.data, choices, types: models.data }) ?? locationsEmpty(locations.error, locations.data);
   const blocked = empty?.kind === 'unread';
   const readAgain = () => { if (devices.error) void devices.refetch(); if (capacities.error) void capacities.refetch(); if (locations.error || locations.data?.length === 0) void locations.refetch(); };
   const locationLabel = (name: string) => { const found = locations.data?.find(item => item.metadata.name === name); return found ? displayLabel(found) : name; };

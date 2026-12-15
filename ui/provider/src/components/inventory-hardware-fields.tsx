@@ -28,13 +28,25 @@ export function InventoryHardwareFields({ kind, values, onChange, namespace, cla
     return manufacturer ? [{ model, manufacturer }] : [];
   });
   const places = locations.filter(current);
+  const listed = models.some(({ model }) => model.metadata.uid === values.catalog?.uid);
+  const modelField = (required: boolean, hint: ReactNode) => <div className="inventory-field">
+    <Label>Hardware model<FieldSelect required={required} aria-describedby={hint ? `${id}-catalog` : undefined} value={listed ? values.catalog?.uid ?? '' : values.catalog ? 'unavailable' : ''} onValueChange={value => {
+      const choice = models.find(({ model }) => model.metadata.uid === value);
+      field('catalog', choice ? { namespace, name: choice.model.metadata.name, uid: choice.model.metadata.uid!, resourceVersion: choice.model.metadata.resourceVersion!, manufacturer: { name: choice.manufacturer.metadata.name, uid: choice.manufacturer.metadata.uid!, resourceVersion: choice.manufacturer.metadata.resourceVersion! } } : undefined);
+    }} {...required ? { placeholder: 'Choose a hardware model' } : { none: 'No hardware model' }} options={[
+      ...values.catalog && !listed ? [{ value: 'unavailable', disabled: true, label: 'Selected hardware model unavailable · clear or refresh' }] : [],
+      ...models.map(({ model, manufacturer }) => ({ value: model.metadata.uid!, label: `${catalogLabel(manufacturer, models.map(choice => choice.manufacturer))} · ${catalogLabel(model, models.filter(choice => choice.manufacturer.metadata.name === manufacturer.metadata.name).map(choice => choice.model))}` })),
+    ]} /></Label>
+    {hint && <Hint id={`${id}-catalog`}>{hint}</Hint>}
+  </div>;
   if (kind === 'DeviceClaim') return <>
     <div className="inventory-field">
       <Label>Location<FieldSelect required aria-describedby={`${id}-location`} value={values.planLocation?.uid ?? ''} onValueChange={value => { const location = places.find(record => record.metadata.uid === value); field('planLocation', location ? { kind: location.kind, name: location.metadata.name, uid: location.metadata.uid!, resourceVersion: location.metadata.resourceVersion! } : undefined); }} placeholder="Choose a facility or rack"
         groups={([['Facility', 'Facilities'], ['Rack', 'Racks']] as const).map(([group, label]) => ({ label, options: places.filter(record => record.kind === group).map(record => ({ value: record.metadata.uid!, label: record.spec.displayName })) }))} /></Label>
       <Hint id={`${id}-location`}>Location can't be changed later.</Hint>
     </div>
-    <div className="inventory-form-grid">{([['manufacturer', 'Expected manufacturer'], ['model', 'Expected model'], ['serial', 'Expected serial']] as const).map(([name, label]) => <Label key={name}>{label}<Input required={name === 'model'} maxLength={253} value={values[name] ?? ''} onChange={event => field(name, event.target.value)} /></Label>)}</div>
+    {modelField(true, !models.length && 'Record the model in the hardware catalog first.')}
+    <Label>Expected serial<Input maxLength={253} value={values.serial ?? ''} onChange={event => field('serial', event.target.value)} /></Label>
   </>;
   if (kind === 'Device') {
     const problems = deviceIdentityProblems(values);
@@ -55,16 +67,7 @@ export function InventoryHardwareFields({ kind, values, onChange, namespace, cla
           <Hint id={`${id}-plan`}>Can't be changed later.</Hint>
         </div>
         {names}
-        <div className="inventory-field">
-          <Label>Hardware model<FieldSelect aria-describedby={`${id}-catalog`} value={models.some(({ model }) => model.metadata.uid === values.catalog?.uid) ? values.catalog?.uid ?? '' : values.catalog ? 'unavailable' : ''} onValueChange={value => {
-            const choice = models.find(({ model }) => model.metadata.uid === value);
-            field('catalog', choice ? { namespace, name: choice.model.metadata.name, uid: choice.model.metadata.uid!, resourceVersion: choice.model.metadata.resourceVersion!, manufacturer: { name: choice.manufacturer.metadata.name, uid: choice.manufacturer.metadata.uid!, resourceVersion: choice.manufacturer.metadata.resourceVersion! } } : undefined);
-          }} none="No hardware model" options={[
-            ...values.catalog && !models.some(({ model }) => model.metadata.uid === values.catalog?.uid) ? [{ value: 'unavailable', disabled: true, label: 'Selected hardware model unavailable · clear or refresh' }] : [],
-            ...models.map(({ model, manufacturer }) => ({ value: model.metadata.uid!, label: `${catalogLabel(manufacturer, models.map(choice => choice.manufacturer))} · ${catalogLabel(model, models.filter(choice => choice.manufacturer.metadata.name === manufacturer.metadata.name).map(choice => choice.model))}` })),
-          ]} /></Label>
-          <Hint id={`${id}-catalog`}>Can't be changed later.</Hint>
-        </div>
+        {modelField(false, "Can't be changed later.")}
         <div className="inventory-form-grid">
           <div className="inventory-field">
             <Label>Serial number<Input data-problem={problems.serial} maxLength={253} aria-describedby={`${id}-serial`} value={values.serial ?? ''} onChange={event => field('serial', event.target.value)} /></Label>

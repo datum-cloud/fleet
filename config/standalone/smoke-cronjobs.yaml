@@ -112,6 +112,47 @@ spec:
             - {name: coordinator-token, secret: {secretName: fleet-custody-coordinator-token, defaultMode: 0440, items: [{key: token, path: token}]}}
             - {name: release-token, secret: {secretName: fleet-release-controller-token, defaultMode: 0440, items: [{key: token, path: token}]}}
 ---
+# The session phase is fleet-manager's session controller, with the site
+# credential it reads the relay endpoint with, and the customer, whose
+# connector holds only the customer's token. The connector writes its
+# kubeconfig and local credentials to the scratch directory.
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: fleet-smoke-session, namespace: fleet-system}
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          serviceAccountName: fleet-standalone-smoke
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: smoke
+              image: ghcr.io/datum-cloud/fleet-standalone-smoke:v0.0.0-dev
+              imagePullPolicy: Never
+              args: [--phase=session, --coordinator-token-file=/var/run/fleet/coordinator/token, --release-token-file=/var/run/fleet/release/token, --site-token-file=/var/run/fleet/site/token, --customer-token-file=/var/run/fleet/customer/token, --relay-ca-file=/etc/fleet/bmc-session-relay-ca/ca.pem, --enrollment-file=/etc/fleet/enrollment/enrollment.json]
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+              volumeMounts:
+                - {name: coordinator-token, mountPath: /var/run/fleet/coordinator, readOnly: true}
+                - {name: release-token, mountPath: /var/run/fleet/release, readOnly: true}
+                - {name: site-token, mountPath: /var/run/fleet/site, readOnly: true}
+                - {name: customer-token, mountPath: /var/run/fleet/customer, readOnly: true}
+                - {name: relay-ca, mountPath: /etc/fleet/bmc-session-relay-ca, readOnly: true}
+                - {name: enrollment, mountPath: /etc/fleet/enrollment, readOnly: true}
+                - {name: scratch, mountPath: /tmp}
+          volumes:
+            - {name: coordinator-token, secret: {secretName: fleet-custody-coordinator-token, defaultMode: 0440, items: [{key: token, path: token}]}}
+            - {name: release-token, secret: {secretName: fleet-release-controller-token, defaultMode: 0440, items: [{key: token, path: token}]}}
+            - {name: site-token, secret: {secretName: fleet-simulator-runtime, defaultMode: 0440, items: [{key: token, path: token}]}}
+            - {name: customer-token, secret: {secretName: fleet-session-customer-token, defaultMode: 0440, items: [{key: token, path: token}]}}
+            - {name: relay-ca, configMap: {name: fleet-site-bmc-session-relay-ca, defaultMode: 0440, items: [{key: ca.pem, path: ca.pem}]}}
+            - {name: enrollment, configMap: {name: fleet-simulator-enrollment, defaultMode: 0440}}
+            - {name: scratch, emptyDir: {sizeLimit: 16Mi}}
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata: {name: fleet-smoke-release, namespace: fleet-system}

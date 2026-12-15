@@ -1,0 +1,52 @@
+# Management sessions in the standalone smoke. The relay comes from
+# ../components/bmc-session-relay. The simulator site registers routes with
+# it under its --site name, and a customer's connector reaches it at the
+# relay Service's cluster name. hack/standalone-smoke.sh makes the relay's
+# certificate when it runs, so no key is kept here. Synthetic data only.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fleet-bmc-session-relay-site-tokens
+  namespace: fleet-bmc-session-relay
+type: Opaque
+stringData:
+  simulator: standalone-synthetic-relay-token-not-for-production
+---
+# The simulator site's copy of its relay token.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fleet-site-bmc-session-relay
+  namespace: fleet-system
+type: Opaque
+stringData:
+  token: standalone-synthetic-relay-token-not-for-production
+---
+# The customer of the first consumer namespace. Its connector opens,
+# watches and deletes sessions there, and reads nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: fleet-session-customer, namespace: fleet-system}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fleet-session-customer-token
+  namespace: fleet-system
+  annotations: {kubernetes.io/service-account.name: fleet-session-customer}
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: fleet-session-customer, namespace: fleet-project-a}
+rules:
+  - apiGroups: [metal.datumapis.com]
+    resources: [machinemanagementsessions]
+    verbs: [get, list, watch, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: fleet-session-customer, namespace: fleet-project-a}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: fleet-session-customer}
+subjects:
+  - {kind: ServiceAccount, name: fleet-session-customer, namespace: fleet-system}

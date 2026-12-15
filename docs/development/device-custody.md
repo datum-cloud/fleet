@@ -21,7 +21,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
 | Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
-| Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented; nothing creates sessions yet.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Metal API that creates sessions does not exist. |
+| Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). The standalone smoke verifies the whole path with the simulator site. |
 
 ## What Increment A adds
 
@@ -1211,13 +1211,26 @@ lab's targets each have one emulated NVMe drive.
 - **Manifest.** The allocator pins every drive the server reports, named
   `disk-0`, `disk-1` and so on by protocol and serial number, with the rule
   that covers it. A server whose drives are unknown, back a RAID volume, lack
-  a serial number, or have no planned method is skipped as uncovered.
+  a serial number or capacity, or have no planned method is skipped as
+  uncovered.
+- **Empty bays and BMC virtual media.** Two kinds of drive with no capacity
+  are left out of the manifest, the plan and the comparison before an
+  install. One is a drive the BMC reports `Absent`, an empty bay. The other is
+  a USB drive whose model is exactly one the BMC gives its own emulated
+  virtual media, even when it reports `Enabled`. Some BMCs list these under
+  the System's Storage as `Virtual Cdrom Device` and `Virtual HDisk Device`,
+  with no capacity, even with no media mounted. Those two strings are
+  the whole list, matched exactly. Any other drive with no capacity, such
+  as a USB stick or SD module whose BMC omits it, is uncovered. So is a drive
+  reported `Absent` that still reports a capacity, because Fleet cannot tell
+  whether it is there.
   Installation target disks must be names in the manifest.
 - **Plan.** One shared planner turns the pin and current discovery into one
   step per drive. It matches a pinned drive by serial number and requires
   the same model, protocol, media type and capacity; firmware may change but
   must still be qualified. A drive that shares its serial number with another,
-  or reports none, is `Uncovered`. The release controller writes the plan into
+  reports no serial number or capacity, or is reported `Absent` with a
+  capacity, is `Uncovered`. The release controller writes the plan into
   each `DeviceWipe`, and admission plans again and refuses a wipe whose plan
   differs, with reason `PlanMismatch`. Such a refusal does not count toward
   the release's three failed steps, but a release stops after 16 steps. A
@@ -1865,8 +1878,8 @@ bounded time, through the site's gateway and the session relay described in
 the [BMC session data path](bmc-session-datapath.md). This section covers the
 kind, the stop rule it needs, the site's handling of a stop, where the site
 reports its relay, the site worker, and how the session's connection reaches
-the requester. Nothing creates sessions yet: the Metal API that does is
-separate work.
+the requester. The Fleet provider for Metal creates sessions for a customer's
+[`MachineManagementSession`](bmc-management-sessions.md).
 
 | Piece | Decision |
 | --- | --- |
@@ -2007,7 +2020,8 @@ project.
 
 A later progress result of the same phase changes nothing. The Fleet
 provider for Metal reads `status.evidence.connection` and the site's relay
-endpoint to give the customer the session's connection details.
+endpoint to give the customer the session's connection details; see
+[Where the connection comes from](bmc-management-sessions.md#where-the-connection-comes-from).
 
 ### A draining site
 

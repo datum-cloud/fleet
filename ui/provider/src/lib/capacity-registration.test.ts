@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Device, DeviceClaim, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
-import { attachDevice, attachPatch, attachRefusal, capacityNameFor, deviceSite, isRegistered, isServer, plannedCapacityBody, registerCapacity, registerPlannedCapacity, ineligibleReason, REGISTRATION_OPERATION, registrationAction, registrationChoices, registrationPools, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown, searchChoices } from './capacity-registration';
+import { attachDevice, attachPatch, attachRefusal, capacityNameFor, deviceSite, isRegistered, isServer, offeredServer, plannedCapacityBody, registerCapacity, registerPlannedCapacity, ineligibleReason, REGISTRATION_OPERATION, registrationAction, registrationChoices, registrationPools, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown, searchChoices } from './capacity-registration';
 import { InventoryOperationScope } from './inventory-operation';
 
 const device: Device = { metadata: { name: 'chosen-hardware', namespace: 'default', uid: 'device-1', resourceVersion: '7' }, spec: { claimRef: { name: 'installation' }, identity: { model: 'test', serial: 'serial-1', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
@@ -139,10 +139,28 @@ describe('the register picker', () => {
     expect(searchChoices(choices, 'example 1u')).toHaveLength(3);
   });
 
+  it('offers a BMC Device unless its effective function is something other than server', () => {
+    const model = (name: string, kind: 'server' | 'passive'): PhysicalRecord => ({ kind: 'DeviceType', metadata: { name, namespace: 'default' }, spec: { displayName: name, manufacturerRef: { name: 'example-vendor' }, model: name, class: kind } });
+    const types = [model('example-1u', 'server'), model('example-blank', 'passive')];
+    const devices = [
+      server('own-network', '1', { function: 'network' }),
+      server('passive-model', '2', { deviceTypeRef: { name: 'example-blank' } }),
+      server('unset', '3'),
+      server('own-server', '4', { function: 'server', deviceTypeRef: { name: 'example-blank' } }),
+    ];
+    expect(offeredServer(devices[0], types)).toBe(false);
+    expect(offeredServer(devices[1], types)).toBe(false);
+    expect(offeredServer(devices[2], types)).toBe(true);
+    expect(offeredServer(devices[3], types)).toBe(true);
+    expect(registrationChoices(devices, [], undefined, types).map(choice => choice.label)).toEqual(['own-server', 'unset']);
+    // Models unread: nothing is excluded on class, an own function still is.
+    expect(registrationChoices(devices, [], undefined, undefined).map(choice => choice.label)).toEqual(['own-server', 'passive-model', 'unset']);
+  });
+
   it('finds a server’s site through its placement, its installation plan, or a rack', () => {
     const site: PhysicalRecord = { kind: 'Site', metadata: { name: 'site-a', namespace: 'default' }, spec: { displayName: 'Example site', code: 'EX1', facilityRefs: [{ name: 'facility-a' }] } };
     const rack: PhysicalRecord = { kind: 'Rack', metadata: { name: 'rack-a', namespace: 'default' }, spec: { displayName: 'Rack A', facilityRef: { name: 'facility-a' } } };
-    const claim = (name: string, placement: DeviceClaim['spec']['placement']): DeviceClaim => ({ metadata: { name, namespace: 'default' }, spec: { expectedIdentity: { model: 'x' }, lifecycle: 'Installation', placement } });
+    const claim = (name: string, placement: DeviceClaim['spec']['placement']): DeviceClaim => ({ metadata: { name, namespace: 'default' }, spec: { deviceTypeRef: { name: 'x' }, lifecycle: 'Installation', placement } });
     const records = { sites: [site], racks: [rack], claims: [claim('plan-by-rack', { scope: 'RackUnits', rackRef: { name: 'rack-a' } }), claim('plan-elsewhere', { scope: 'Facility', facilityRef: { name: 'facility-b' } })] };
     expect(deviceSite(server('by-rack', '1'), records)?.spec.code).toBe('EX1');
     expect(deviceSite(server('elsewhere', '2'), records)).toBeUndefined();
@@ -158,7 +176,7 @@ describe('the register picker', () => {
 });
 
 describe('a planned slot', () => {
-  const claim: DeviceClaim = { metadata: { name: 'example-plan-u20', namespace: 'default' }, spec: { lifecycle: 'Installation', expectedIdentity: { manufacturer: 'Example', model: 'EX-G1' }, placement: { scope: 'RackUnits', rackRef: { name: 'rack-a' }, position: 20, height: 1, face: 'front' } } };
+  const claim: DeviceClaim = { metadata: { name: 'example-plan-u20', namespace: 'default' }, spec: { lifecycle: 'Installation', deviceTypeRef: { name: 'example-ex-g1' }, placement: { scope: 'RackUnits', rackRef: { name: 'rack-a' }, position: 20, height: 1, face: 'front' } } };
   const PLANNED = { pool: 'gpu-metal', location: 'example-location', profile: 'gpu-8x', expectedDelivery: '2027-03-01' };
 
   it('is marked as Disabled capacity named after its claim, with the expected profile and no Device', async () => {

@@ -274,6 +274,30 @@ func TestServiceInstallation(t *testing.T) {
 		e.requirePhase(operation, ops.PhaseAdmitted, "")
 	})
 
+	t.Run("a staff install waiting on a stuck Redfish service names it", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		e.discover(device, device.Status.Discovery.TLS.PublicKeySHA256, e.clock.Now().Add(-DefaultDiscoveryMaxAge-time.Minute))
+		device.Status.Conditions = append(device.Status.Conditions, metav1.Condition{Type: inventory.ConditionDiscovered, Status: metav1.ConditionFalse,
+			Reason: ReasonBMCRedfishStuck, Message: "refused", ObservedGeneration: device.Generation, LastTransitionTime: metav1.NewTime(e.clock.Now())})
+		if err := e.admin.Status().Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		status := e.requirePhase(operation, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		for _, want := range []string{"Redfish service", "refuses every request", "out of band"} {
+			if !strings.Contains(status.Message, want) {
+				t.Fatalf("message = %q, want it to name the stuck Redfish service", status.Message)
+			}
+		}
+		if strings.Contains(status.Message, "older than") || strings.Contains(status.Message, "credential") {
+			t.Fatalf("message = %q, want neither stale discovery nor a credential blamed", status.Message)
+		}
+		e.requireUntouched(device.Name, fence)
+	})
+
 	t.Run("a staff install waiting for discovery expires with what it waited for", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
@@ -614,6 +638,32 @@ func TestCheckTargetSerial(t *testing.T) {
 				t.Fatalf("reason = %s", refusal.Reason)
 			}
 		})
+	}
+}
+
+func TestAnInstallWaitsForStorageDiscoveryCouldNotRead(t *testing.T) {
+	device := func(status metav1.ConditionStatus, reason string, storage *inventory.ObservedStorage) *inventory.Device {
+		return &inventory.Device{
+			Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(7)}},
+			Status: inventory.DeviceStatus{
+				Discovery:  &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(7), Storage: storage}}}},
+				Conditions: []metav1.Condition{{Type: inventory.ConditionDocumentsRead, Status: status, Reason: reason, Message: "System 1 storage left out, Drive 0: redfish: HTTP 500"}},
+			},
+		}
+	}
+	listed := &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{{ID: "0", SerialNumber: "SN-A"}}}
+	refusal := checkTargetSerial(device(metav1.ConditionFalse, inventory.ReasonStorageUnread, nil), "SN-A")
+	if refusal == nil || refusal.Reason != ReasonTargetDisks || !refusal.Retry || !strings.Contains(refusal.Message, "Drive 0: redfish: HTTP 500") {
+		t.Fatalf("refusal = %+v", refusal)
+	}
+	for name, admitted := range map[string]*inventory.Device{
+		"the BMC reports no storage":       device(metav1.ConditionTrue, "DocumentsRead", nil),
+		"only another document failed":     device(metav1.ConditionFalse, "DocumentUnreadable", nil),
+		"this server's drives were listed": device(metav1.ConditionFalse, inventory.ReasonStorageUnread, listed),
+	} {
+		if refusal := checkTargetSerial(admitted, "SN-A"); refusal != nil {
+			t.Errorf("%s: refusal = %+v", name, refusal)
+		}
 	}
 }
 

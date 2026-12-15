@@ -1,0 +1,18 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: ProtectedResource
+metadata:
+  name: metal.datumapis.com-machinemanagementsession
+spec:
+  serviceRef:
+    name: metal.datumapis.com
+  kind: MachineManagementSession
+  plural: machinemanagementsessions
+  singular: machinemanagementsession
+  # Reading a session shows only where its connector meets the gateway, which
+  # is no credential. Opening and closing one are create and delete, which no
+  # viewer holds. Update and patch stay with Fleet: a customer who removed
+  # the session's finalizer would skip recording its result.
+  permissions: [list, get, watch, create, update, patch, delete, updateStatus]
+  parentResources:
+    - apiGroup: resourcemanager.miloapis.com
+      kind: Project

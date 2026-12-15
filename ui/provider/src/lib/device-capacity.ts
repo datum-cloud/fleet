@@ -6,12 +6,13 @@
 
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { Device } from '../../../shared/fleet-api';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { CAPACITY_TONE_BADGE, type BadgeType } from '../components/status-badge';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { type ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from './api';
 import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, capacityState, type CapacityStateContext, type CapacityStateKey, type CapacityStateView } from './capacity-state';
 import { ineligibleReason, isServer } from './capacity-registration';
+import { effectiveFunction } from './hardware-catalog';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { useInventoryRead } from './inventory-read';
 import { allocationRecords, withBinding } from './reservation';
@@ -196,29 +197,34 @@ export type DeviceUsage =
   | { kind: 'capacity'; capacity: MachineCapacity; usage: Usage }
   | { kind: 'none'; usage: Usage; steps: RegistrationStep[] };
 
-/** The models of the listed Devices that have a management controller: a Device of one of them is a server too. */
-const serverModels = new WeakMap<Device[], Set<string>>();
-const modelKey = (device: Device) => device.spec.deviceTypeRef?.name ? `type:${device.spec.deviceTypeRef.name}` : `model:${device.spec.identity.manufacturer ?? ''}/${device.spec.identity.model ?? ''}`;
-/** Whether the Device is of a model another listed Device with a management controller has: a server whose BMC is not recorded yet. */
-export function sameModelAsServer(device: Device, listed: Device[]): boolean {
-  let models = serverModels.get(listed);
-  if (!models) {
-    models = new Set(listed.filter(other => isServer(other)).map(modelKey));
-    serverModels.set(listed, models);
-  }
-  return !!(device.spec.deviceTypeRef?.name || device.spec.identity.model) && models.has(modelKey(device));
+/**
+ * Whether a listed Device is a server. A Device a MachineCapacity names is
+ * one, whatever its function. Otherwise its effective function decides: its
+ * own, else its hardware model's class. A Device with neither is not a
+ * server, even with a BMC. Undefined when it sets no function and the
+ * hardware models could not be read (`types` undefined).
+ */
+export function serverDevice(device: Device, types: PhysicalRecord[] | undefined, namedByCapacity = false): boolean | undefined {
+  if (namedByCapacity) return true;
+  const effective = effectiveFunction(device, types);
+  return effective === null ? undefined : effective === 'server';
 }
+
+const MODELS_UNREAD = 'Hardware models could not be read, so whether this Device is a server is unknown.';
 
 const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet qualifies a server and checks its health through its management controller.' };
 
-export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'bySlot' | 'error' | 'pending'>, listed: Device[] = [], context: CapacityStateContext = {}): DeviceUsage | undefined {
+/** `types` are the listed hardware models; undefined means they could not be read. */
+export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'bySlot' | 'error' | 'pending'>, listed: Device[], context: CapacityStateContext, types: PhysicalRecord[] | undefined): DeviceUsage | undefined {
   const capacities = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name) ?? [] : [];
   // A Device at a planned capacity's slot is that capacity's arrival, attached from the Servers page, never registered on its own.
   const planned = !capacities.length && device.metadata.namespace === INVENTORY_NAMESPACE ? read.bySlot?.get(device.spec.claimRef?.name ?? '') : undefined;
   if (planned && !read.error) return { kind: 'capacity', capacity: planned, usage: capacityUsage(planned, context) };
-  // A Device of a server's model without a management controller recorded is a server that cannot be registered yet.
-  const noBmc = !isServer(device, capacities.length > 0) && sameModelAsServer(device, listed);
-  if (!isServer(device, capacities.length > 0) && !noBmc) return undefined;
+  const server = serverDevice(device, types, capacities.length > 0);
+  if (server === undefined) return { kind: 'unreadable', denied: false, reason: MODELS_UNREAD };
+  if (!server) return undefined;
+  // A server without a management controller recorded cannot be registered yet.
+  const noBmc = !isServer(device, capacities.length > 0);
   if (read.error) return { kind: 'unreadable', ...readFailure(read.error) };
   if (!read.byDevice) return { kind: 'pending' };
   if (!capacities.length) {

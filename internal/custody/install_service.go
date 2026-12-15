@@ -17,6 +17,8 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/sealed"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -256,13 +258,19 @@ func checkNoOccupant(ctx context.Context, admission *Admission) *Refusal {
 // checkTargetSerial requires discovery's System to report exactly one drive
 // with the serial, not in a RAID volume. A System whose Storage the BMC did
 // not report is unknown, so the operator's serial stands and the installer's
-// on-host match is the guard.
+// on-host match is the guard. Storage the BMC reports but discovery could not
+// read is undecided, so the installation waits for the next read.
 func checkTargetSerial(device *inventory.Device, serial string) *Refusal {
 	system := discoveredSystem(device)
 	if system == nil {
 		return refuse(ReasonTargetDisks, "discovery has not read the system with the recorded UUID, so the target disk cannot be checked")
 	}
 	if system.Storage == nil {
+		if read := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDocumentsRead); read != nil && read.Status == metav1.ConditionFalse && read.Reason == inventory.ReasonStorageUnread {
+			refusal := refuse(ReasonTargetDisks, "waiting for discovery to read the server's storage, so the target disk can be checked: %s", read.Message)
+			refusal.Retry = true
+			return refusal
+		}
 		return nil
 	}
 	var matched []inventory.ObservedDrive

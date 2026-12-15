@@ -562,6 +562,11 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 		if err != nil {
 			return nil, err
 		}
+		if read && !status.Served.Loader && core.now().Before(window.Request.FetchExpires) {
+			if err := core.armedNIC(ctx, work, window, max(core.poll(), time.Second)); err != nil {
+				return nil, err
+			}
+		}
 		if read {
 			if _, err := core.servedLoader(status); err != nil {
 				return nil, err
@@ -581,7 +586,7 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 				case status.Served.Loader:
 					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware fetched the loader, and the image never fetched its config"}
 				}
-				return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware never fetched the loader; it may have refused it or booted something else"}
+				return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware never fetched the loader; it may have refused it or booted something else" + k.bootNIC(work, core, plan)}
 			}
 		}
 		if read && powerErr == nil {
@@ -600,6 +605,19 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 			return nil, err
 		}
 	}
+}
+
+func (k HTTPSBurnIn) bootNIC(work *site.Work, core HTTPSInstall, plan burnInPlan) string {
+	if plan.boot.bootMAC == "" {
+		return ""
+	}
+	if note := core.otherNIC(work, plan.boot); note != "" {
+		return "; " + note
+	}
+	if _, recorded, err := journalEntry(work, burnInFlow.arm+armNIC); err == nil && !recorded {
+		return "; the BMC listed no HTTP boot option for this window's loader, so the NIC firmware booted from is unknown"
+	}
+	return ""
 }
 
 // awaitVerdict waits for the image's one verdict and proves it: one report,

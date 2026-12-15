@@ -81,7 +81,7 @@ export const depthDevices: RawDevice[] = [
 
 export const depthClaims: RawDeviceClaim[] = depthDevices.map(record => ({
   metadata: { name: record.spec.claimRef.name, namespace: NS, creationTimestamp: '2026-10-01T00:00:00Z' },
-  spec: { lifecycle: 'Installation', displayName: `${record.spec.displayName} installation`, expectedIdentity: { manufacturer: 'Example Vendor', model: record.spec.identity.model }, placement: { scope: 'RackMembership', rackRef: { name: DEPTH_RACK } } },
+  spec: { lifecycle: 'Installation', displayName: `${record.spec.displayName} installation`, deviceTypeRef: { name: record.spec.deviceTypeRef?.name ?? 'example-appliance-2u' }, placement: { scope: 'RackMembership', rackRef: { name: DEPTH_RACK } } },
 }));
 
 const D = (name: string, componentID: string, position = 1): CableEndpoint => ({ deviceRef: { name }, componentID, position });

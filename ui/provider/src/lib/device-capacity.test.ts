@@ -12,7 +12,8 @@ import { FIXTURE_NAMES, fixtureInventory, inventoryFixture } from './inventory-f
 const devices = inventoryFixture.devices;
 const named = (name: string) => devices.find(item => item.metadata.name === name)!;
 const read = { byDevice: capacitiesByDevice(FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity), FIXTURE_ALLOCATIONS), error: null, pending: false };
-const usage = (name: string) => deviceUsage(named(name), read, devices);
+const types = inventoryFixture.physical.filter(item => item.kind === 'DeviceType');
+const usage = (name: string) => deviceUsage(named(name), read, devices, {}, types);
 
 const capacity = (patch: Partial<MachineCapacity> = {}): MachineCapacity => ({
   name: 'c', namespace: 'default', device: 'd', allocationPolicy: 'Enabled', location: 'example-location',
@@ -107,15 +108,21 @@ describe('deviceUsage on the preview fixtures', () => {
   });
 
   it('is pending, then unreadable without failing the page', () => {
-    expect(deviceUsage(named(FIXTURE_NAMES.server), { byDevice: undefined, error: null, pending: true })).toEqual({ kind: 'pending' });
-    expect(deviceUsage(named(FIXTURE_NAMES.server), { byDevice: undefined, error: new ApiError(403, 'internal detail'), pending: false })).toEqual({ kind: 'unreadable', denied: true, reason: 'Permission denied (403)' });
+    expect(deviceUsage(named(FIXTURE_NAMES.server), { byDevice: undefined, error: null, pending: true }, devices, {}, types)).toEqual({ kind: 'pending' });
+    expect(deviceUsage(named(FIXTURE_NAMES.server), { byDevice: undefined, error: new ApiError(403, 'internal detail'), pending: false }, devices, {}, types)).toEqual({ kind: 'unreadable', denied: true, reason: 'Permission denied (403)' });
     // A non-server is never unreadable: it has no capacity block.
-    expect(deviceUsage(named(FIXTURE_NAMES.leaf), { byDevice: undefined, error: new ApiError(500, 'x'), pending: false })).toBeUndefined();
+    expect(deviceUsage(named(FIXTURE_NAMES.leaf), { byDevice: undefined, error: new ApiError(500, 'x'), pending: false }, devices, {}, types)).toBeUndefined();
+  });
+
+  it('is unreadable, never guessed, for a Device that sets no function while the hardware models are unread', () => {
+    expect(deviceUsage(named(FIXTURE_NAMES.leaf), read, devices, {}, undefined)).toMatchObject({ kind: 'unreadable', reason: expect.stringContaining('Hardware models could not be read') });
+    // A Device a sale record names is a server whatever its model says.
+    expect(deviceUsage(named(FIXTURE_NAMES.availableServer), read, devices, {}, undefined)?.kind).toBe('capacity');
   });
 
   it('flags more than one capacity for a Device instead of picking a state', () => {
     const twice = capacitiesByDevice([capacity({ name: 'a', device: FIXTURE_NAMES.availableServer }), capacity({ name: 'b', device: FIXTURE_NAMES.availableServer })]);
-    expect(usageOf(deviceUsage(named(FIXTURE_NAMES.availableServer), { byDevice: twice, error: null, pending: false }))).toMatchObject({ label: 'Unknown', reason: '2 MachineCapacities name this Device: a, b' });
+    expect(usageOf(deviceUsage(named(FIXTURE_NAMES.availableServer), { byDevice: twice, error: null, pending: false }, devices, {}, types))).toMatchObject({ label: 'Unknown', reason: '2 MachineCapacities name this Device: a, b' });
   });
 
   it('joins capacity only in the inventory namespace', () => {
@@ -188,9 +195,9 @@ describe('a Device at a planned capacity\'s slot', () => {
   it('reads as that capacity\'s arrival, never as a server to register', () => {
     const server = named(FIXTURE_NAMES.availableServer);
     const planned = capacity({ name: server.spec.claimRef.name, device: undefined, deviceClaim: server.spec.claimRef.name, planned: true, allocationPolicy: 'Disabled', delivered: { state: 'False', reason: 'Arrived' } });
-    const entry = deviceUsage(server, { byDevice: new Map(), bySlot: plannedBySlot([planned]), error: null, pending: false }, devices);
+    const entry = deviceUsage(server, { byDevice: new Map(), bySlot: plannedBySlot([planned]), error: null, pending: false }, devices, {}, types);
     expect(entry).toMatchObject({ kind: 'capacity', capacity: { name: server.spec.claimRef.name }, usage: { key: 'arrived', label: 'Arrived', next: 'Attach server' } });
     // Without a planned capacity at its slot it is still registered on its own.
-    expect(deviceUsage(server, { byDevice: new Map(), bySlot: new Map(), error: null, pending: false }, devices)?.kind).toBe('none');
+    expect(deviceUsage(server, { byDevice: new Map(), bySlot: new Map(), error: null, pending: false }, devices, {}, types)?.kind).toBe('none');
   });
 });

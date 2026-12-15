@@ -28,7 +28,7 @@ where facts came from on its own labels and annotations.
 
 | Kind | What it is | Writer |
 | --- | --- | --- |
-| `DeviceClaim` | An observational installation plan with expected model, typed placement and Cable references. | Installation planner, through the record's explicitly assigned writer |
+| `DeviceClaim` | An observational installation plan: the hardware model it expects, as a `DeviceType` in the hardware catalog, an optional expected serial, typed placement and Cable references. | Installation planner, through the record's explicitly assigned writer |
 | `Device` | One actual asset, bound to exactly one DeviceClaim when detected hardware is registered. It carries the serial and SMBIOS system UUID, or an explicit marker that neither is on record, the model, an optional BMC endpoint, and interfaces. | The registrar (an operator, for now) |
 | `Facility` / `Rack` | Explicit premises and rack definitions; membership is not free-capacity evidence. | Inventory operator through the environment's existing writer |
 | `Cable` / `PowerFeed` | Typed termination/lane topology and physical supply dependencies. | Inventory operator through the environment's existing writer |
@@ -142,7 +142,8 @@ in the provider project. The plugin never writes.
 | `claimRef` is required and immutable | Device | A Device binds to exactly one claim, and moving hardware to another installation is not an edit. |
 | `identity` is immutable, including adding missing fields; requires a serial or system UUID, or `unidentified: true` with a reason and neither | Device | Neither proves chassis identity. Hardware handover is not automated. See [Devices without hardware identity](#devices-without-hardware-identity). |
 | An unidentified Device cannot record a `bmc` endpoint | Device | Equipment that cannot be matched to a chassis must not be enrolled as machine capacity. |
-| Serial is optional | DeviceClaim | It is usually unknown at plan time. |
+| `deviceTypeRef` is required and names a `DeviceType` in the same namespace | DeviceClaim | The plan names its model from the hardware catalog. The model's class says what the slot is for; see [Device class and function](#device-class-and-function). |
+| `expectedSerial` is optional | DeviceClaim | It is usually unknown at plan time. |
 | `lifecycle` is required and is `Installation` | DeviceClaim | Every claim describes one installation. |
 | `placement.scope` is required and names exactly its reference: `Facility` takes `facilityRef`; `RackMembership`, `RackUnits` and `NonRackUnitMount` take `rackRef`. Only `RackUnits` takes `position`, `height` and `face`, all three required; only `NonRackUnitMount` takes `mount`, and requires it | DeviceClaim | Partial placement cannot assert rack units. |
 | `placement` is immutable | DeviceClaim | Moving an installation is a new claim, not an edit. |
@@ -155,6 +156,24 @@ in the provider project. The plugin never writes.
 The CRDs cannot check that `claimRef` names an existing DeviceClaim, because
 CEL cannot read other objects. Until a registrar enforces it, the operator
 creates the claim first.
+
+A DeviceClaim's model is checked across objects by the registration webhook,
+which `config/milo` installs. A create, or an update that changes
+`deviceTypeRef`, is refused unless:
+
+- the DeviceType exists in the claim's namespace and is not being deleted; and
+- for `RackUnits` placement, `height` equals the model's
+  `modelShape.heightUnits`, when the model records one. A zero-U model cannot
+  take rack units.
+
+Other claim updates do not reach the webhook, except on a claim stored without
+a `deviceTypeRef`: every update to it does. While the registration service is
+down, that claim's finalizers cannot be removed. Delete and re-import such
+claims rather than editing them. Deleting a DeviceType does not
+check the claims that name it. Roots without the registration webhook, such as
+`config/standalone` and `config/milo-synthetic`, do not run these checks; the
+staff portal offers only catalog models when it creates a claim. Record the
+Manufacturer and DeviceType before the claim.
 
 ## Devices without hardware identity
 
@@ -215,8 +234,8 @@ API group and CEL cannot read other objects, so such capacity can still be
 created. It stays ineligible; do not create it.
 
 A marked Device still binds to a DeviceClaim through `claimRef`. Do not bind it
-to a claim whose `expectedIdentity.serial` is set; that claim expects
-identified hardware. Admission cannot check this across objects.
+to a claim whose `expectedSerial` is set; that claim expects identified
+hardware. Admission cannot check this across objects.
 
 Use `unmappedMACAddresses` for MACs detected on the asset that cannot yet be
 attributed to a named port. Do not guess a mapping; #63 requires an
@@ -231,8 +250,10 @@ authenticated, complete NIC mapping before any network path depends on it.
 2. Enter the Facility and Rack facts you actually know. Leave unknown
    dimensions absent. Rack
    membership is not a reserved footprint or evidence of available space.
-3. For each installation, set `DeviceClaim.spec.lifecycle: Installation` and
-   typed placement. Use `Facility` when only the premises are known,
+3. For each installation, record its hardware model as a Manufacturer and
+   DeviceType if the catalog lacks it, giving the model its class. Then set
+   `DeviceClaim.spec.lifecycle: Installation`, `deviceTypeRef` and typed
+   placement. Use `Facility` when only the premises are known,
    `RackMembership` when the rack is known, or explicitly reviewed `RackUnits`
    with position, height and face. Never guess a rack position. Use a new record
    only for a genuinely new installation, not to evade an existing immutable binding.
@@ -241,7 +262,9 @@ authenticated, complete NIC mapping before any network path depends on it.
    was recorded, use the explicit
    [no-hardware-identity marker](#devices-without-hardware-identity); otherwise
    keep the plan and defer registration. Provider host IDs and asset tags are
-   not serials. Use typed `components` and `topologyAuthority: Cable`; put expected
+   not serials. Set the Device's `deviceTypeRef` to the claim's model; a
+   planned server is attached only to a Device of the model its claim names.
+   Use typed `components` and `topologyAuthority: Cable`; put expected
    connections in Cable records, the only topology authority.
    Add PowerFeed facts without inferring usable power or independent redundancy.
 5. Review every reference in the same namespace, component type and position,
@@ -257,8 +280,9 @@ authenticated, complete NIC mapping before any network path depends on it.
    inspect the record before retrying. Portal forms expose only the subset
    documented in the [staff UI scope](../development/staff-inventory-ui.md).
 
-The [complete synthetic six-record example](../../hack/testdata/physical/manual.yaml)
-shows this workflow without external sources or credentials. It includes a partial rack
+The [complete synthetic eight-record example](../../hack/testdata/physical/manual.yaml)
+shows this workflow without external sources or credentials. It includes a
+catalog model with its class, a partial rack
 placement, typed network and power components, and one Cable from a PowerFeed to
 the Device. It is a test fixture, not an automatically installed overlay. Copy
 its shape into private configuration and replace synthetic facts only after
@@ -370,34 +394,68 @@ Network attachment needs a recorded switch interface. A server interface
 cabled to a breakout lane is reported as attachment unknown, because which
 switch interface carries a lane is the switch's configuration.
 
-## Device role
+## Device class and function
 
-`Device.spec.role` says what the asset is for:
+Two fields record what rack equipment is, with the same four values:
 
-| Role | For |
+| Value | For |
 | --- | --- |
 | `server` | A host Fleet can qualify and sell, with or without a BMC recorded yet |
 | `network` | Switches, routers, firewalls and console servers |
 | `power` | PDUs and other power distribution |
 | `passive` | Unpowered rack equipment: patch panels, cable managers, blanking panels |
 
-The role is optional and mutable. Unset means nobody has said; a writer that
-cannot tell leaves it unset rather than guessing. Admission rejects any other
-value. `kubectl get devices` shows it as the **Role** column, and it is a field
-selector:
+- `DeviceType.spec.class` is what kind of hardware a model is. It is the
+  default for every Device of that model.
+- `Device.spec.function` is what one box is deployed as. **Unset means the
+  device is deployed as its DeviceType's class.** Set it only when this box is
+  used differently from its model, such as an appliance model deployed as a
+  router in one rack and a compute host in the next.
+
+A Device's **effective function** is its `spec.function` when set, else its
+DeviceType's class, else none. In Go, `FunctionOf(device, deviceType)` in
+`internal/api/inventory/v1alpha1` returns it, and gives no class when the
+DeviceType passed is not the one the Device names. Every consumer that asks
+what a box does reads the effective function, never the class alone: the
+capacity registration picker, the Servers list's "is this a server" test, and
+facility card counts of PDUs and switches.
+
+A Device with no function whose DeviceType has no class, or that names no
+DeviceType, has **no function**. It is not a server, whatever else it records,
+such as a BMC endpoint. `IsServer(device, deviceType)` is the test the
+registration picker must use, and it excludes such a Device, so an
+unclassified deployment is never offered as capacity. Give the model a class,
+or the box a function, to make it offerable.
+
+Both fields are optional and mutable. Unset means nobody has said; a writer
+that cannot tell leaves them unset rather than guessing. Admission rejects any
+other value. Both are a default printer column and a field selector:
 
 ```sh
-kubectl get devices -n <inventory-namespace> --field-selector spec.role=power
-kubectl get devices -n <inventory-namespace> --field-selector spec.role=   # no role yet
+kubectl get devicetypes -n <inventory-namespace> --field-selector spec.class=power
+kubectl get devices -n <inventory-namespace> --field-selector spec.function=network
+kubectl get devices -n <inventory-namespace> --field-selector spec.function=   # follows its class
 ```
 
-The role is a typed field rather than a label so admission can check it and
-the field selector can use it. The field selector needs CRD selectable fields,
-which are generally available from Kubernetes 1.32. Milo's API server is 1.37,
-and the tests run envtest 1.37. Registration does not read it yet: a capacity
+A field selector reads one stored field, so it cannot return the effective
+function: a Device with no `spec.function` lists as empty even when its class
+says what it is. To list every Device whose effective function is power, list
+the Devices with `spec.function=power`, then the Devices with no function whose
+`spec.deviceTypeRef.name` names a DeviceType with `spec.class=power`.
+
+The staff Servers page lists a planned slot that has no Device only when the
+slot's DeviceType has class `server`. A slot for a passive, network, power or
+unclassified model is never listed there. A Device is listed when a sale
+record names it or its effective function is `server`.
+
+The fields are typed rather than labels so admission can check them and field
+selectors can use them. Field selectors need CRD selectable fields, which are
+generally available from Kubernetes 1.32. Milo's API server is 1.37, and the
+tests run envtest 1.37. The staff Register picker does not offer a Device
+whose effective function is network, power or passive; an unset one is still
+offered. The registration service does not read either field yet: a capacity
 still needs the identity and BMC checks in
-[capacity registration](../development/inventory-capacity-registration.md),
-not a role.
+[capacity registration](../development/inventory-capacity-registration.md).
 
 ## Replacing hardware
 

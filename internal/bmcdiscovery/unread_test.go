@@ -73,7 +73,7 @@ func TestAnUnreadableDriveLeavesDiscoveryCurrentAndNamesTheDocument(t *testing.T
 		t.Fatalf("Discovered = %+v", c)
 	}
 	c := condition(t, got.Status, inventory.ConditionDocumentsRead)
-	if c.Status != metav1.ConditionFalse || c.Reason != ReasonDocumentUnreadable || !strings.Contains(c.Message, "System 1 storage left out, Drive 0: redfish: HTTP 500") {
+	if c.Status != metav1.ConditionFalse || c.Reason != inventory.ReasonStorageUnread || !strings.Contains(c.Message, "System 1 storage left out, Drive 0: redfish: HTTP 500") {
 		t.Fatalf("DocumentsRead = %+v", c)
 	}
 	for _, bad := range []string{"synthetic-secret", "example.invalid", "/redfish/", server.URL} {

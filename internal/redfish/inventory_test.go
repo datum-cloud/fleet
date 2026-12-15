@@ -303,3 +303,43 @@ func TestInventoryKeepsStorageEmptyWhenChassisListsNoDrives(t *testing.T) {
 		t.Fatalf("a Chassis Drives collection with no members is a reported empty list: %+v", s)
 	}
 }
+
+func TestInventoryReadsProcessorAndMemorySummaries(t *testing.T) {
+	b := newStub()
+	a := b.docs["/redfish/v1/Systems/A"].(map[string]any)
+	a["ProcessorSummary"] = map[string]any{"Model": "Example CPU", "Count": 2, "CoreCount": 64, "LogicalProcessorCount": 128, "Status": map[string]any{"Health": "OK"}}
+	a["MemorySummary"] = map[string]any{"TotalSystemMemoryGiB": 512}
+	sysB := b.docs["/redfish/v1/Systems/B"].(map[string]any)
+	sysB["ProcessorSummary"] = map[string]any{"Count": "two"}
+	sysB["MemorySummary"] = map[string]any{"TotalSystemMemoryGiB": "lots"}
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := inv.Systems[0]
+	if got.Processors == nil || got.Processors.Model != "Example CPU" || *got.Processors.Count != 2 || *got.Processors.CoreCount != 64 || *got.Processors.LogicalProcessorCount != 128 {
+		t.Fatalf("processors = %+v", got.Processors)
+	}
+	if got.MemoryGiB == nil || *got.MemoryGiB != 512 {
+		t.Fatalf("memory = %v", got.MemoryGiB)
+	}
+	other := inv.Systems[1]
+	if other.Processors != nil || other.MemoryGiB != nil || other.ID != "B" {
+		t.Fatalf("off-schema summaries = %+v, %v", other.Processors, other.MemoryGiB)
+	}
+}
+
+func TestInventoryRecordsAStorageBayReportedAbsent(t *testing.T) {
+	b := newStub()
+	withStorage(b)
+	a := "/redfish/v1/Systems/A"
+	b.docs[a+"/Storage/1/Drives/1"] = map[string]any{"Id": "1", "Protocol": "USB", "MediaType": "HDD", "Status": map[string]any{"State": "Absent"}}
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drives := inv.Systems[0].Drives
+	if len(drives) != 2 || drives[0].Absent || !drives[1].Absent || drives[1].CapacityBytes != 0 {
+		t.Fatalf("drives = %+v", drives)
+	}
+}

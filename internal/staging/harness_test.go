@@ -119,9 +119,10 @@ func startStack(t *testing.T) *stack {
 	store := site.NewStore(nil)
 	enrollment := fixture.Enrollment{}
 	runner := &site.Runner{Begun: &site.ProcessBeginnings{}, Site: siteName, Store: store, Results: site.NewResults(store), Access: fixture.Access{Enrollment: enrollment},
-		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{}}, Poll: 20 * time.Millisecond}
+		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{},
+			"DeviceManagementSession": servingGateway{}}, Poll: 20 * time.Millisecond}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(siteapi.Handler(dispatcher, store, runner.Results, custody.NetworkBootOnly, "", func() (string, error) { return siteToken, nil }))
+	server := httptest.NewServer(siteapi.Handler(dispatcher, store, runner.Results, custody.NetworkBootOnly, exampleConnection.RelayURLs[0], func() (string, error) { return siteToken, nil }))
 	t.Cleanup(func() { cancel(); server.Close(); dispatcher.Wait() })
 	remote, err := siteapi.NewClient(server.URL, func() (string, error) { return siteToken, nil }, server.Client())
 	if err != nil {
@@ -272,10 +273,11 @@ func (s *stack) record(n int, claim string) *inventory.Device {
 	name := fmt.Sprintf("server-example-%03d", n)
 	mac := fmt.Sprintf("02:00:00:00:00:%02x", n)
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace, Labels: map[string]string{"fleet.datumapis.com/hardware-model": "example"}}, Spec: inventory.DeviceSpec{
-		ClaimRef:   inventory.LocalReference{Name: claim},
-		Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uid(100 + n)},
-		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://192.0.2.%d:443", n)},
-		Interfaces: []inventory.Interface{{Name: "primary", MACAddress: mac}},
+		ClaimRef:      inventory.LocalReference{Name: claim},
+		DeviceTypeRef: &inventory.LocalReference{Name: "example"},
+		Identity:      inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uid(100 + n)},
+		BMC:           &inventory.BMC{Endpoint: fmt.Sprintf("https://192.0.2.%d:443", n)},
+		Interfaces:    []inventory.Interface{{Name: "primary", MACAddress: mac}},
 	}}
 	s.create(device)
 	target := fixture.Target{BMCEndpoint: device.Spec.BMC.Endpoint, SystemUUID: uid(100 + n), BootMACAddress: mac, BMCPublicKeySHA256: fmt.Sprintf("%064x", n), Disks: []string{"disk-0"},
@@ -343,7 +345,7 @@ func (s *stack) handler() Handler {
 // handlerFor is the staging handler for one consumer project; the provider
 // project's objects live on the stack's API server.
 func (s *stack) handlerFor(public client.Client, project controller.ProjectIdentity) Handler {
-	return Handler{Public: public, Live: public, Provider: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
+	return Handler{Public: public, Live: public, Provider: s.admin, ProviderLive: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now}
 }
 
 // claim creates a powered-off Machine in the default consumer's default

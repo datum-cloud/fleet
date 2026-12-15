@@ -1,6 +1,7 @@
 package site
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,6 +12,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -30,6 +33,13 @@ type hungBMC struct {
 	mu            sync.Mutex
 	hung          bool
 	managerDown   bool
+	unlinked      bool
+	otherSystem   bool
+	otherLinked   bool
+	onlyOther     bool
+	noReset       bool
+	mediaOutside  bool
+	managerType   string
 	recover       bool
 	resetTypes    []string
 	resetCode     int
@@ -51,7 +61,7 @@ func newHungBMC(t *testing.T) *hungBMC {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &hungBMC{hung: true, recover: true, resetTypes: []string{"ForceRestart"}, resetCode: http.StatusNoContent, taskState: "Completed"}
+	b := &hungBMC{hung: true, recover: true, resetTypes: []string{"ForceRestart"}, resetCode: http.StatusNoContent, taskState: "Completed", managerType: "BMC"}
 	b.server = httptest.NewUnstartedServer(b)
 	b.server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	b.server.StartTLS()
@@ -98,24 +108,39 @@ func (b *hungBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case b.hung && path == system:
+	case b.hung && (path == system || b.onlyOther && path == "/redfish/v1/Systems/B"):
+		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, "<pre>[web.lua] Error in RequestHandler, thread: 0x7485b640 is dead.\n</pre>")
 		return
 	case b.managerDown && strings.HasPrefix(path, "/redfish/v1/Managers"):
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+	systems, links := []any{map[string]string{"@odata.id": system}}, map[string]any{"ManagerForServers": []any{map[string]string{"@odata.id": system}}}
+	if b.otherSystem {
+		systems = append(systems, map[string]string{"@odata.id": "/redfish/v1/Systems/B"})
+	}
+	if b.onlyOther {
+		systems = []any{map[string]string{"@odata.id": "/redfish/v1/Systems/B"}}
+	}
+	if b.unlinked {
+		links = map[string]any{}
+	}
+	if b.otherLinked {
+		links = map[string]any{"ManagerForServers": []any{map[string]string{"@odata.id": "/redfish/v1/Systems/B"}}}
+	}
 	docs := map[string]any{
 		"/redfish/v1": map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"},
 			"Managers": map[string]string{"@odata.id": "/redfish/v1/Managers"}, "UpdateService": map[string]string{"@odata.id": "/redfish/v1/UpdateService"},
 			"Tasks": map[string]string{"@odata.id": "/redfish/v1/TaskService"}},
-		"/redfish/v1/Systems": map[string]any{"Members": []any{map[string]string{"@odata.id": system}}},
+		"/redfish/v1/Systems": map[string]any{"Members": systems},
 		system: map[string]any{"@odata.id": system, "Id": "A", "UUID": testUUID, "PowerState": "On",
 			"Boot":    map[string]any{"BootSourceOverrideEnabled": "Disabled", "BootSourceOverrideTarget": "None", "BootSourceOverrideTarget@Redfish.AllowableValues": []string{"Pxe", "Hdd"}},
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": system + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "ForceOff"}}}},
 		"/redfish/v1/Managers": map[string]any{"Members": []any{map[string]string{"@odata.id": manager}}},
-		manager: map[string]any{"@odata.id": manager, "Id": "M", "ManagerType": "BMC",
-			"Links":        map[string]any{"ManagerForServers": []any{map[string]string{"@odata.id": system}}},
+		manager: map[string]any{"@odata.id": manager, "Id": "M", "ManagerType": b.managerType,
+			"Links":        links,
 			"VirtualMedia": map[string]string{"@odata.id": manager + "/VirtualMedia"},
 			"Actions":      map[string]any{"#Manager.Reset": map[string]any{"target": manager + "/Actions/Manager.Reset", "ResetType@Redfish.AllowableValues": b.resetTypes}}},
 		manager + "/VirtualMedia":         map[string]any{"Members": []any{map[string]string{"@odata.id": manager + "/VirtualMedia/CD"}}},
@@ -124,6 +149,15 @@ func (b *hungBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/redfish/v1/TaskService":         map[string]any{"Tasks": map[string]string{"@odata.id": "/redfish/v1/TaskService/Tasks"}},
 		"/redfish/v1/TaskService/Tasks":   map[string]any{"Members": []any{map[string]string{"@odata.id": "/redfish/v1/TaskService/Tasks/1"}}},
 		"/redfish/v1/TaskService/Tasks/1": map[string]any{"Id": "1", "TaskState": b.taskState},
+	}
+	if b.mediaOutside {
+		docs[manager].(map[string]any)["VirtualMedia"] = map[string]string{"@odata.id": "/redfish/v1/Chassis/C/VirtualMedia"}
+	}
+	if b.noReset {
+		docs[manager].(map[string]any)["Actions"] = map[string]any{}
+	}
+	if b.otherSystem {
+		docs["/redfish/v1/Systems/B"] = map[string]any{"@odata.id": "/redfish/v1/Systems/B", "Id": "B", "UUID": "11111111-2222-3333-4444-555555555555"}
 	}
 	doc, ok := docs[path]
 	if !ok {
@@ -253,6 +287,73 @@ func TestControllerResetRecoversTheSystem(t *testing.T) {
 				t.Fatalf("resets %v, posts %d, sends %d", resets, posts, f.kind.sends.Load())
 			}
 		})
+	}
+}
+
+func TestControllerResetRecoversABMCWhoseManagerNamesNoServer(t *testing.T) {
+	f := newControllerFixture(t, true)
+	f.bmc.set(func(b *hungBMC) { b.unlinked = true })
+	result := f.run(t, 1, "op-unlinked")
+	if result.Phase != ops.PhaseSucceeded || !strings.Contains(result.Message, "the site reset the BMC's manager with ForceRestart") {
+		t.Fatalf("result = %+v", result)
+	}
+	if resets, _ := f.bmc.counts(); len(resets) != 1 {
+		t.Fatalf("resets %v", resets)
+	}
+}
+
+func TestControllerResetNeedsAProvenManagerAndReset(t *testing.T) {
+	const unproven = "cannot show that the manager serves this server alone"
+	cases := map[string]struct {
+		change func(*hungBMC)
+		says   string
+		logged string
+	}{
+		"no server named and two systems":     {func(b *hungBMC) { b.unlinked, b.otherSystem = true, true }, unproven, "the Systems collection lists 2 Systems"},
+		"no server named and another system":  {func(b *hungBMC) { b.unlinked, b.onlyOther = true, true }, unproven, "the Systems collection lists a System other than the enrolled one"},
+		"another server named":                {func(b *hungBMC) { b.otherLinked = true }, unproven, "the Manager names a System other than the enrolled one"},
+		"no manager type":                     {func(b *hungBMC) { b.unlinked, b.managerType = true, "" }, unproven, "the Manager does not report type BMC"},
+		"this server alone, no reset offered": {func(b *hungBMC) { b.noReset = true }, "does not describe a manager reset the site can send", "read the Manager"},
+		"virtual media outside the manager":   {func(b *hungBMC) { b.mediaOutside = true }, "links its virtual media outside its manager", "virtual media outside the Manager"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			f := newControllerFixture(t, true)
+			f.runner.Logger = slog.New(slog.NewTextHandler(&log, nil))
+			f.bmc.set(c.change)
+			result := f.run(t, 1, "op-ambiguous")
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonBMCSystemUnanswered || !strings.Contains(result.Message, c.says) {
+				t.Fatalf("result = %+v", result)
+			}
+			if !strings.Contains(log.String(), c.logged) {
+				t.Fatalf("log misses %q: %s", c.logged, log.String())
+			}
+			if resets, posts := f.bmc.counts(); len(resets) != 0 || posts != 0 {
+				t.Fatalf("resets %v, posts %d", resets, posts)
+			}
+		})
+	}
+}
+
+func TestUnreadableBMCLogsTheUnderlyingError(t *testing.T) {
+	var log bytes.Buffer
+	f := newControllerFixture(t, true)
+	f.runner.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	f.bmc.set(func(b *hungBMC) { b.managerDown = true })
+	result := f.run(t, 1, "op-down")
+	if result.Reason != custody.ReasonBMCUnavailable || strings.Contains(result.Message, "HTTP 500") {
+		t.Fatalf("result = %+v", result)
+	}
+	for _, want := range []string{"read the System: redfish: HTTP 500", "read the Manager: collection: redfish: HTTP 500"} {
+		if !strings.Contains(log.String(), want) {
+			t.Fatalf("log misses %q: %s", want, log.String())
+		}
+	}
+	for _, leak := range []string{"web.lua", "synthetic-secret", f.bmc.server.URL} {
+		if strings.Contains(log.String(), leak) {
+			t.Fatalf("log carries %q: %s", leak, log.String())
+		}
 	}
 }
 

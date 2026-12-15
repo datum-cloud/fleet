@@ -9,6 +9,10 @@ import (
 	"github.com/stmcginnis/gofish/schemas"
 )
 
+var ErrManagerUnproven = fmt.Errorf("%w: the Manager is not shown to serve the enrolled System alone", ErrUnsupported)
+
+var ErrManagerMedia = fmt.Errorf("%w: virtual media outside the Manager", ErrUnsupported)
+
 var ErrControllerBusy = errors.New("redfish: the manager shows virtual media inserted, an update or a task running")
 
 var controllerResetPreference = []string{"GracefulRestart", "ForceRestart"}
@@ -43,8 +47,11 @@ func (c *Client) Controller(ctx context.Context, t Target) (Controller, error) {
 	if err := getJSON(api, schemas.DefaultServiceRoot, &root); err != nil {
 		return Controller{}, err
 	}
-	if root.Managers.ID == "" || root.Systems.ID == "" {
-		return Controller{}, fmt.Errorf("%w: service root has no Managers or no Systems collection", ErrUnsupported)
+	if root.Managers.ID == "" {
+		return Controller{}, fmt.Errorf("%w: service root has no Managers collection", ErrUnsupported)
+	}
+	if root.Systems.ID == "" {
+		return Controller{}, fmt.Errorf("%w: service root has no Systems collection", ErrManagerUnproven)
 	}
 	systems, err := cleanPath(root.Systems.ID)
 	if err != nil {
@@ -55,7 +62,7 @@ func (c *Client) Controller(ctx context.Context, t Target) (Controller, error) {
 		return Controller{}, err
 	}
 	if more || len(paths) != 1 {
-		return Controller{}, fmt.Errorf("%w: the service does not have exactly one Manager", ErrUnsupported)
+		return Controller{}, fmt.Errorf("%w: the service does not have exactly one Manager", ErrManagerUnproven)
 	}
 	var doc struct {
 		ManagerType  string
@@ -72,9 +79,28 @@ func (c *Client) Controller(ctx context.Context, t Target) (Controller, error) {
 	if err := getJSON(api, paths[0], &doc); err != nil {
 		return Controller{}, err
 	}
-	servers := doc.Links.ManagerForServers
-	if doc.ManagerType != "BMC" || len(servers) != 1 || strings.TrimSuffix(servers[0].ID, "/") != systems+"/"+t.SystemID {
-		return Controller{}, fmt.Errorf("%w: the Manager is not shown to be the BMC of the enrolled System alone", ErrUnsupported)
+	if doc.ManagerType != "BMC" {
+		return Controller{}, fmt.Errorf("%w: the Manager does not report type BMC", ErrManagerUnproven)
+	}
+	source := "the Manager names"
+	var served []string
+	for _, server := range doc.Links.ManagerForServers {
+		served = append(served, strings.TrimSuffix(server.ID, "/"))
+	}
+	if len(served) == 0 {
+		source = "the Manager names no server and the Systems collection lists"
+		if served, more, err = walkMembers(api, root.Systems.ID, maxInventoryMembers, maxCollectionPages); err != nil {
+			return Controller{}, err
+		}
+		if more {
+			return Controller{}, fmt.Errorf("%w: the service has more Systems than the site reads", ErrManagerUnproven)
+		}
+	}
+	if len(served) != 1 {
+		return Controller{}, fmt.Errorf("%w: %s %d Systems, not one", ErrManagerUnproven, source, len(served))
+	}
+	if served[0] != systems+"/"+t.SystemID {
+		return Controller{}, fmt.Errorf("%w: %s a System other than the enrolled one", ErrManagerUnproven, source)
 	}
 	var raw resetAction
 	raw.Actions.Reset.Target = doc.Actions.Reset.Target
@@ -87,7 +113,7 @@ func (c *Client) Controller(ctx context.Context, t Target) (Controller, error) {
 	controller := Controller{Path: paths[0], ResetTypes: types, target: target}
 	if doc.VirtualMedia.ID != "" {
 		if controller.media, err = cleanPath(doc.VirtualMedia.ID); err != nil || !strings.HasPrefix(controller.media, paths[0]+"/") {
-			return Controller{}, fmt.Errorf("%w: virtual media outside the Manager", ErrUnsupported)
+			return Controller{}, ErrManagerMedia
 		}
 	}
 	return controller, nil

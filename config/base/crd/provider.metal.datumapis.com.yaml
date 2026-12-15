@@ -51,12 +51,22 @@ spec:
                       enabled: {type: boolean}
               access:
                 type: object
+                x-kubernetes-validations:
+                # A Power or Boot session changes power, which the offering
+                # must include.
+                - rule: '!has(self.managementSessionProfiles) || !self.managementSessionProfiles.exists(p, p != "Observe") || (has(self.powerControl) && self.powerControl)'
+                  message: Power and Boot management sessions require powerControl
                 properties:
                   consoleModes:
                     type: array
                     maxItems: 8
                     items: {type: string, minLength: 1}
                   powerControl: {type: boolean}
+                  managementSessionProfiles:
+                    type: array
+                    maxItems: 3
+                    x-kubernetes-list-type: set
+                    items: {type: string, enum: [Observe, Power, Boot]}
               # Fleet's supply selection. It is never published to a consumer.
               capacity:
                 type: object

@@ -175,6 +175,7 @@ type Refusal struct {
 	// it reads is unreachable. The operation stays Pending and is checked
 	// again; it is never admitted on an undecided check.
 	Retry bool
+	Cause error
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
@@ -225,6 +226,8 @@ const (
 )
 
 const ReasonBMCSystemUnanswered = "BMCSystemUnanswered"
+
+const ReasonBMCRedfishStuck = "BMCRedfishStuck"
 
 // Unproven reports an operation that ended Failed after it was admitted
 // without proof that nothing ran: a failed or unobserved step, a passed

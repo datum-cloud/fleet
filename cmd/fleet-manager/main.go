@@ -16,6 +16,7 @@ import (
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -40,10 +41,12 @@ const leaseName = "fleet-manager.fleet.datumapis.com"
 
 type managerFlags struct {
 	configPath, leaderElectionNamespace string
+	metricsAddress                      string
 	physicalConfig                      string
 	physicalCatalog                     bool
 	physicalLifecycle                   bool
 	physicalUnverifiedHandoff           bool
+	managementSessions                  bool
 	hardwareTelemetryConfigPath         string
 
 	syntheticStaging                                     bool
@@ -63,8 +66,10 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
 	flags.BoolVar(&f.physicalCatalog, "physical-catalog-publication", false, "publish the physical staging provider's granted catalog without synthetic customer lifecycle handlers (requires --physical-site-config)")
 	flags.BoolVar(&f.physicalLifecycle, "physical-customer-lifecycle", false, "serve consumer projects' Machines and Installations on the physical site: bind a Machine to capacity its project is granted, and install on the boot interface and disk that capacity names (requires --physical-catalog-publication)")
+	flags.BoolVar(&f.managementSessions, "management-sessions", false, "admit consumer projects' MachineManagementSessions, create their DeviceManagementSessions, and give each ready session the relay endpoint its site reports; the site must run the session gateway (requires --physical-customer-lifecycle or --synthetic-staging)")
 	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server without a verified wipe, and admit its installations; for a site with no physical wipe worker (requires --physical-customer-lifecycle)")
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
+	flags.StringVar(&f.metricsAddress, "metrics-bind-address", ":8080", "address the manager serves controller-runtime metrics on, over plain HTTP; 0 disables them")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.hardwareTelemetryConfigPath, "hardware-telemetry-config", "", "optional hardware telemetry desired-configuration JSON file; disabled when omitted")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
@@ -102,6 +107,9 @@ func (f *managerFlags) validate() error {
 	}
 	if f.physicalLifecycle && (!f.physicalCatalog || f.syntheticStaging) {
 		return errors.Join(errFlags, errors.New("--physical-customer-lifecycle requires --physical-catalog-publication without --synthetic-staging"))
+	}
+	if f.managementSessions && !f.physicalLifecycle && !f.syntheticStaging {
+		return errors.Join(errFlags, errors.New("--management-sessions requires --physical-customer-lifecycle or --synthetic-staging"))
 	}
 	if f.physicalUnverifiedHandoff && !f.physicalLifecycle {
 		return errors.Join(errFlags, errors.New("--physical-unverified-handoff requires --physical-customer-lifecycle"))
@@ -167,7 +175,7 @@ func main() {
 		})
 	}
 	projects := eventmanager.NewProjects(resolve, verifierFor)
-	mgr, tracker, err := projectdiscovery.NewManager(hostConfig, selection.Provider, ctrl.Options{Scheme: scheme, Cache: eventmanager.ProjectCacheOptions(), LeaderElection: true, LeaderElectionID: leaseName, LeaderElectionNamespace: flags.leaderElectionNamespace, HealthProbeBindAddress: ":8081"}, projects.Aware)
+	mgr, tracker, err := projectdiscovery.NewManager(hostConfig, selection.Provider, ctrl.Options{Scheme: scheme, Cache: eventmanager.ProjectCacheOptions(), LeaderElection: true, LeaderElectionID: leaseName, LeaderElectionNamespace: flags.leaderElectionNamespace, HealthProbeBindAddress: ":8081", Metrics: metricsserver.Options{BindAddress: flags.metricsAddress}}, projects.Aware)
 	must(err)
 	for _, runnable := range selection.LocalRunnables {
 		must(mgr.GetLocalManager().Add(runnable))
@@ -214,7 +222,11 @@ func main() {
 				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 				must(staging.SetupOrphans(mgr, projects, providerCluster, allocator))
-				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
+				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderLive: providerCluster.GetAPIReader(), ProviderProject: providerProject}
+				// A session's route and pin come from its operation; its relay
+				// URL is the endpoint the serving site reports.
+				template.ServeSessions = flags.managementSessions
+				template.Gateways = staging.SiteGateways{Sites: loop.Courier.Sites}
 				if flags.physicalLifecycle {
 					// A physical site runs the power worker.
 					template.ServePower = true
