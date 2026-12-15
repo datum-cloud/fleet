@@ -19,6 +19,8 @@ var (
 	ErrStorageUnknown = errors.New("the server's drives are not known")
 )
 
+var virtualMediaModels = []string{"Virtual Cdrom Device", "Virtual HDisk Device"}
+
 // MaxDrives bounds a manifest and a plan.
 const MaxDrives = 16
 
@@ -196,7 +198,9 @@ func StorageOf(device *inventory.Device) *inventory.ObservedStorage {
 	if found == nil || found.Storage == nil {
 		return nil
 	}
-	empty := func(drive inventory.ObservedDrive) bool { return drive.Absent && drive.CapacityBytes == 0 }
+	empty := func(drive inventory.ObservedDrive) bool {
+		return drive.CapacityBytes == 0 && (drive.Absent || drive.Protocol == "USB" && slices.Contains(virtualMediaModels, drive.Model))
+	}
 	if !slices.ContainsFunc(found.Storage.Drives, empty) {
 		return found.Storage
 	}

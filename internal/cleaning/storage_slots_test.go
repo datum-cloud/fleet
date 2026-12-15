@@ -2,6 +2,7 @@ package cleaning
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -65,6 +66,28 @@ func TestDrivesWithoutCapacityOrReportedAbsentAreUncovered(t *testing.T) {
 		}
 		if len(plan) != 1 || plan[0].State != ops.DriveUncovered {
 			t.Errorf("%s pinned: plan = %+v", name, plan)
+		}
+	}
+}
+
+func TestStorageOfOmitsTheBMCsOwnVirtualMedia(t *testing.T) {
+	for _, model := range []string{"Virtual Cdrom Device", "Virtual HDisk Device"} {
+		virtual := inventory.ObservedDrive{ID: "virtual", Model: model, Protocol: "USB", MediaType: "HDD"}
+		withCapacity, otherBus := virtual, virtual
+		withCapacity.ID, withCapacity.CapacityBytes = "with-capacity", 1
+		otherBus.ID, otherBus.Protocol = "other-bus", "SATA"
+		nearMiss := inventory.ObservedDrive{ID: "near-miss", Model: model + " 2", Protocol: "USB", MediaType: "HDD"}
+		otherCase := inventory.ObservedDrive{ID: "other-case", Model: strings.ToLower(model), Protocol: "USB", MediaType: "HDD"}
+		device := &inventory.Device{}
+		device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{Storage: &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{
+			nvme("SN-A", "EX1.3"), virtual, withCapacity, otherBus, nearMiss, otherCase,
+		}}}}}}
+		var ids []string
+		for _, d := range StorageOf(device).Drives {
+			ids = append(ids, d.ID)
+		}
+		if strings.Join(ids, ",") != "SN-A,with-capacity,other-bus,near-miss,other-case" {
+			t.Errorf("%s: drives %v", model, ids)
 		}
 	}
 }

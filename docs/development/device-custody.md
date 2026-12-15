@@ -1213,9 +1213,14 @@ lab's targets each have one emulated NVMe drive.
   that covers it. A server whose drives are unknown, back a RAID volume, lack
   a serial number or capacity, or have no planned method is skipped as
   uncovered.
-- **Empty bays.** Only a drive the BMC reports `Absent` with no capacity is
-  left out of the manifest, the plan and the comparison before an install, as
-  an empty bay or virtual media slot. Any other drive with no capacity, such
+- **Empty bays and BMC virtual media.** Two kinds of drive with no capacity
+  are left out of the manifest, the plan and the comparison before an
+  install. One is a drive the BMC reports `Absent`, an empty bay. The other is
+  a USB drive whose model is exactly one the BMC gives its own emulated
+  virtual media, even when it reports `Enabled`. Some BMCs list these under
+  the System's Storage as `Virtual Cdrom Device` and `Virtual HDisk Device`,
+  with no capacity, even with no media mounted. Those two strings are
+  the whole list, matched exactly. Any other drive with no capacity, such
   as a USB stick or SD module whose BMC omits it, is uncovered. So is a drive
   reported `Absent` that still reports a capacity, because Fleet cannot tell
   whether it is there.
