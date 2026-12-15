@@ -21,7 +21,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
 | Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
-| Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). |
+| Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). The standalone smoke verifies the whole path with the simulator site. |
 
 ## What Increment A adds
 
@@ -2020,7 +2020,8 @@ project.
 
 A later progress result of the same phase changes nothing. The Fleet
 provider for Metal reads `status.evidence.connection` and the site's relay
-endpoint to give the customer the session's connection details.
+endpoint to give the customer the session's connection details; see
+[Where the connection comes from](bmc-management-sessions.md#where-the-connection-comes-from).
 
 ### A draining site
 

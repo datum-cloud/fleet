@@ -4,3 +4,6 @@ metadata:
   name: fleet-bmc-session-relay
   labels:
     pod-security.kubernetes.io/enforce: restricted
+  # The standalone root deploys this same relay.
+  annotations:
+    fleet.datumapis.com/shared-with-standalone: "true"

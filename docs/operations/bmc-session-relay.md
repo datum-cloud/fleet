@@ -8,9 +8,9 @@ customer's connector dials the relay, and the site's gateway dials the relay
 too. The relay splices the two. This page covers deploying the relay and
 configuring a site to serve sessions through it.
 
-**Status:** the relay, the site worker and their packaging are implemented
-and tested in process against a fake BMC. Nothing creates sessions until the
-Metal session API exists, so a configured site serves none yet.
+**Status:** implemented and verified end to end in the
+[standalone smoke](standalone-smoke.md#management-session), which deploys this
+relay with a simulator site. No physical site has served a session yet.
 
 ## Deploy the relay
 
@@ -57,6 +57,44 @@ The component names the synthetic `relay.example.invalid`. The environment
 replaces both relay values with its own. The site's Pod stays
 `ContainerCreating` until both objects exist.
 
+## Enable sessions end to end
+
+A customer's session becomes `Ready` only when all of these hold:
+
+1. The relay runs, with its TLS Secret and a token for each site that serves
+   sessions.
+2. Each such site runs with the four relay flags above, and can reach the
+   relay's address.
+3. fleet-manager runs with `--management-sessions`, beside
+   `--physical-customer-lifecycle` or `--synthetic-staging`. It reads each
+   session's route and gateway pin from the `DeviceManagementSession` and the
+   relay URL from the serving site's report.
+4. The deploying repository binds `fleet.datumapis.com-device-session-requester`
+   to the Fleet provider for Metal in the provider project, so it can create,
+   read and stop `DeviceManagementSession` objects.
+5. The offering allows the profile in `access.managementSessionProfiles`.
+   `Power` and `Boot` also need `powerControl`.
+
+The relay's public endpoint must be reachable from where customers run the
+connector, and its certificate must chain to roots the connector trusts.
+Connectors use the system roots unless the customer passes
+`--relay-ca-file`.
+
+A synthetic example, with the relay at `relay.example.com`:
+
+```sh
+fleet-multiplane site --cell ex1 \
+  --bmc-session-relay=relay.example.com:7443 \
+  --bmc-session-relay-endpoint=https://relay.example.com:7443 \
+  --bmc-session-relay-token-file=/var/run/fleet/bmc-session-relay/token \
+  --bmc-session-relay-ca=/etc/fleet-bmc-session-relay/ca.pem ...
+fleet-manager --physical-catalog-publication --physical-customer-lifecycle \
+  --management-sessions ...
+```
+
+The relay's token Secret then has the key `ex1`, holding the same token as
+the site's file.
+
 ## What a site needs to reach
 
 The site dials the relay's address over TLS 1.3. It never accepts an inbound
@@ -70,6 +108,7 @@ customer's connector and the site's gateway, which it cannot read.
 kustomize build config/components/bmc-session-relay
 kustomize build config/site/bmc-session-relay/example
 go test -race ./internal/site/sessionwork ./internal/bmcsession/...
+task standalone:test
 ```
 
 A session the site serves reports its route and gateway pin in the
