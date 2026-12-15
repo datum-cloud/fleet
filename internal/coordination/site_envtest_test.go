@@ -19,13 +19,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -235,10 +238,17 @@ func (s *managedSite) handoff(name string) *MachineAllocationHandoff {
 // label changes one of the handoff's labels, which wakes its reconcile.
 func (s *managedSite) label(name, key, value string) {
 	s.t.Helper()
-	patch := []byte(`{"metadata":{"labels":{"` + key + `":"` + value + `"}}}`)
-	if err := s.admin.Patch(s.ctx, &MachineAllocationHandoff{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}, ctrlclient.RawPatch(types.MergePatchType, patch)); err != nil {
+	if err := s.relabel(name, key, value); err != nil {
 		s.t.Fatal(err)
 	}
+}
+
+// relabel changes one of the handoff's labels with a merge patch, as the
+// coordinator's answer does. It returns the error, so a hook in the site's
+// goroutine can call it: only the test's goroutine can stop the test.
+func (s *managedSite) relabel(name, key, value string) error {
+	patch := []byte(`{"metadata":{"labels":{"` + key + `":"` + value + `"}}}`)
+	return s.admin.Patch(s.ctx, &MachineAllocationHandoff{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}, ctrlclient.RawPatch(types.MergePatchType, patch))
 }
 
 // result waits for the named handoff's status to carry a result.
@@ -267,13 +277,26 @@ func eventually(t *testing.T, what string, condition func() bool) {
 // reconciles counts the handoff controller's finished reconciles.
 func reconciles(t *testing.T) float64 {
 	t.Helper()
+	return handoffCounter(t, "controller_runtime_reconcile_total")
+}
+
+// reconcileErrors counts the handoff controller's reconciles that returned
+// an error.
+func reconcileErrors(t *testing.T) float64 {
+	t.Helper()
+	return handoffCounter(t, "controller_runtime_reconcile_errors_total")
+}
+
+// handoffCounter sums the handoff controller's series of one counter.
+func handoffCounter(t *testing.T, name string) float64 {
+	t.Helper()
 	families, err := metrics.Registry.Gather()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var total float64
 	for _, family := range families {
-		if family.GetName() != "controller_runtime_reconcile_total" {
+		if family.GetName() != name {
 			continue
 		}
 		for _, metric := range family.GetMetric() {
@@ -799,5 +822,263 @@ func TestASecondSiteRunsNothingUntilTheFirstReleasesTheLease(t *testing.T) {
 	close(secondKind.release)
 	if result := second.result(name); result.Fence != 3 {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+// unwatched lets the interceptor wrap the manager's client, which serves no
+// watch. The site starts none through its client.
+type unwatched struct{ ctrlclient.Client }
+
+func (unwatched) Watch(context.Context, ctrlclient.ObjectList, ...ctrlclient.ListOption) (watch.Interface, error) {
+	return nil, errors.New("the site's client serves no watch")
+}
+
+// onStatusWrite returns c, and gives each status write to around, with the
+// handoff that the site writes and the write itself. around can put another
+// writer between the site's read and its write, or fail the write. After the
+// write, the handoff holds the API server's answer.
+func onStatusWrite(c ctrlclient.Client, around func(handoff *MachineAllocationHandoff, write func() error) error) ctrlclient.Client {
+	return interceptor.NewClient(unwatched{c}, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, client ctrlclient.Client, subResource string, object ctrlclient.Object, patch ctrlclient.Patch, options ...ctrlclient.SubResourcePatchOption) error {
+			return around(object.(*MachineAllocationHandoff), func() error {
+				return client.SubResource(subResource).Patch(ctx, object, patch, options...)
+			})
+		},
+	})
+}
+
+func carriesResult(handoff *MachineAllocationHandoff) bool {
+	return handoff.Status.Observation != nil && handoff.Status.Observation.Result != nil
+}
+
+func answeredWithResult(handoff *MachineAllocationHandoff) bool {
+	return handoff.Labels[AnsweredLabel] == "true" && carriesResult(handoff)
+}
+
+// noReconcileError fails the test when a reconcile of a handoff returned an
+// error since before. A reconcile that does not decide again on the handoff
+// the API server holds returns its last conflict.
+func noReconcileError(t *testing.T, before float64) {
+	t.Helper()
+	if after := reconcileErrors(t); after != before {
+		t.Fatalf("%v reconciles returned an error: the site did not decide again on the handoff the API server holds", after-before)
+	}
+}
+
+// TestAnAnswerDuringTheWriteIsDecidedAgain: the coordinator answers the
+// handoff between the site's read and its result write. The same reconcile
+// decides again on the answered handoff: it forgets the result and never
+// writes it over the answer.
+func TestAnAnswerDuringTheWriteIsDecidedAgain(t *testing.T) {
+	var answered, overAnswer atomic.Bool
+	s := startSite(t, nil, func(s *managedSite) {
+		s.reconciler.Client = onStatusWrite(s.reconciler.Client, func(handoff *MachineAllocationHandoff, write func() error) error {
+			if carriesResult(handoff) && answered.CompareAndSwap(false, true) {
+				if err := s.relabel(handoff.Name, AnsweredLabel, "true"); err != nil {
+					t.Errorf("the coordinator could not answer: %v", err)
+				}
+			}
+			err := write()
+			// After the write, the handoff is the API server's answer.
+			if err == nil && answeredWithResult(handoff) {
+				overAnswer.Store(true)
+			}
+			return err
+		})
+	})
+	before := reconcileErrors(t)
+	assignment := s.wipe(3, "00000000-0000-4000-8000-000000000215")
+	name := s.deliverAssignment(assignment)
+	eventually(t, "the answered result is forgotten", func() bool {
+		_, found, _ := s.results.Get(device, assignment.Operation, assignment.Fence)
+		live := s.handoff(name)
+		return answered.Load() && !found && !carriesResult(live) && !s.reconciler.overwritten(live)
+	})
+	if overAnswer.Load() {
+		t.Fatal("the site wrote its result over the coordinator's answer")
+	}
+	noReconcileError(t, before)
+}
+
+var errNoAnswer = errors.New("the API server did not answer")
+
+// unmanagedCell is another cell's label: no site manager of these tests
+// caches its handoffs.
+const unmanagedCell = "cell-example-unmanaged"
+
+// unmanaged creates the handoff, and returns a site reconciler of
+// unmanagedCell for it. The reconciler has no manager, so a test calls its
+// Reconcile itself. Each status write passes through around. reads counts
+// the reconciler's reads of the handoff from the API server.
+func unmanaged(t *testing.T, handoff *MachineAllocationHandoff, around func(*MachineAllocationHandoff, func() error) error) (r *SiteReconciler, reads *atomic.Int32) {
+	t.Helper()
+	_, admin := cellAPI(t)
+	if err := admin.Create(context.Background(), handoff); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := admin.Delete(context.Background(), handoff); err != nil && !apierrors.IsNotFound(err) {
+			t.Error(err)
+		}
+	})
+	reads = &atomic.Int32{}
+	reader := interceptor.NewClient(unwatched{admin}, interceptor.Funcs{
+		Get: func(ctx context.Context, client ctrlclient.WithWatch, key ctrlclient.ObjectKey, object ctrlclient.Object, options ...ctrlclient.GetOption) error {
+			if key.Name == handoff.Name {
+				reads.Add(1)
+			}
+			return client.Get(ctx, key, object, options...)
+		},
+	})
+	store := site.NewStore(nil)
+	r = &SiteReconciler{Client: onStatusWrite(admin, around), Reader: reader, Namespace: namespace, Cell: unmanagedCell, Runner: &site.Runner{Store: store, Results: site.NewResults(store)}}
+	r.init()
+	return r, reads
+}
+
+// answerLost lets the status write land and loses its answer.
+func answerLost(_ *MachineAllocationHandoff, write func() error) error {
+	if err := write(); err != nil {
+		return err
+	}
+	return errNoAnswer
+}
+
+// timeout lets the status write land, and then answers with a timeout.
+func timeout(_ *MachineAllocationHandoff, write func() error) error {
+	if err := write(); err != nil {
+		return err
+	}
+	return apierrors.NewTimeoutError("the write did not finish in time", 0)
+}
+
+// refuse has the API server refuse the status write. It sends the handoff
+// that the site writes as an identity with no grant, so the API server
+// answers Forbidden.
+func refuse(t *testing.T) func(*MachineAllocationHandoff, func() error) error {
+	t.Helper()
+	config, _ := cellAPI(t)
+	nobody := rest.CopyConfig(config)
+	nobody.Impersonate = rest.ImpersonationConfig{UserName: "example-nobody"}
+	scheme := runtime.NewScheme()
+	if err := AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	client, err := ctrlclient.New(nobody, ctrlclient.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(handoff *MachineAllocationHandoff, _ func() error) error {
+		err := client.Status().Patch(context.Background(), handoff.DeepCopy(), ctrlclient.Merge)
+		if !apierrors.IsForbidden(err) {
+			t.Errorf("the API server answered %v, want Forbidden", err)
+		}
+		return err
+	}
+}
+
+// conflict has another writer change the handoff before the status write.
+func conflict(t *testing.T) func(*MachineAllocationHandoff, func() error) error {
+	_, admin := cellAPI(t)
+	return func(handoff *MachineAllocationHandoff, write func() error) error {
+		patch := []byte(`{"metadata":{"labels":{"example.invalid/touched":"a"}}}`)
+		if err := admin.Patch(context.Background(), handoff.DeepCopy(), ctrlclient.RawPatch(types.MergePatchType, patch)); err != nil {
+			return err
+		}
+		return write()
+	}
+}
+
+// readsAfterAFailedWrite has a site of unmanagedCell write its report of
+// the Device. change then makes the site write again, and fail lets that
+// write fail. The site reconciles the report once more. It returns how often
+// the site read the report from the API server from change on, and the
+// error of change.
+func readsAfterAFailedWrite(t *testing.T, fail func(*MachineAllocationHandoff, func() error) error, change func(*SiteReconciler, reconcile.Request) error) (int32, error) {
+	t.Helper()
+	var armed atomic.Bool
+	handoff := &MachineAllocationHandoff{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: ReportName(device), Labels: map[string]string{CellLabel: unmanagedCell, RoleLabel: RoleReport}}, Spec: Spec{Cell: unmanagedCell, Device: device}}
+	r, reads := unmanaged(t, handoff, func(handoff *MachineAllocationHandoff, write func() error) error {
+		if armed.CompareAndSwap(true, false) {
+			return fail(handoff, write)
+		}
+		return write()
+	})
+	request := reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(handoff)}
+	if _, err := r.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	before := reads.Load()
+	armed.Store(true)
+	err := change(r, request)
+	if armed.Load() {
+		t.Fatal("no status write failed")
+	}
+	if _, err := r.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	return reads.Load() - before, err
+}
+
+// changeRelay gives the site a relay endpoint, so that its reconcile writes
+// a changed report.
+func changeRelay(r *SiteReconciler, request reconcile.Request) error {
+	r.Relay = func() (string, error) { return "https://relay.example.invalid", nil }
+	_, err := r.Reconcile(context.Background(), request)
+	return err
+}
+
+// liveReport reads the status of the report handoff of unmanagedCell.
+func liveReport(t *testing.T) *Observation {
+	t.Helper()
+	_, admin := cellAPI(t)
+	handoff := &MachineAllocationHandoff{}
+	if err := admin.Get(context.Background(), ctrlclient.ObjectKey{Namespace: namespace, Name: ReportName(device)}, handoff); err != nil {
+		t.Fatal(err)
+	}
+	return handoff.Status.Observation
+}
+
+// TestARefusedStatusWritePutsBackThePublishedEntry: the site sets its
+// published entry before a status write. The API server refuses the write,
+// so the write did not land. The site puts back the entry of its last
+// write, and its next reconcile reads the cache. After a conflict, the retry
+// reads the handoff from the API server once. It fails if the site keeps or
+// drops the entry of a refused write.
+func TestARefusedStatusWritePutsBackThePublishedEntry(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		fail  func(*MachineAllocationHandoff, func() error) error
+		reads int32
+	}{
+		{name: "the write is forbidden", fail: refuse(t), reads: 0},
+		{name: "the write conflicts", fail: conflict(t), reads: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if reads, _ := readsAfterAFailedWrite(t, c.fail, changeRelay); reads != c.reads {
+				t.Fatalf("the site read the handoff from the API server %d times, want %d", reads, c.reads)
+			}
+			if report := liveReport(t); report == nil || report.Relay == nil {
+				t.Fatalf("the changed report did not land: %+v", report)
+			}
+		})
+	}
+}
+
+// TestAnUnknownOutcomeKeepsThePublishedEntry: a status write lands, but the
+// site gets no answer, or a timeout. The site cannot know that the write
+// landed, so it keeps its published entry. The entry matches the status,
+// and the next reconcile reads the cache. It fails if the site puts back the
+// entry after every failed write.
+func TestAnUnknownOutcomeKeepsThePublishedEntry(t *testing.T) {
+	for name, fail := range map[string]func(*MachineAllocationHandoff, func() error) error{
+		"the answer is lost":      answerLost,
+		"the answer is a timeout": timeout,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if reads, _ := readsAfterAFailedWrite(t, fail, changeRelay); reads != 0 {
+				t.Fatalf("the site read the handoff from the API server %d times, want 0", reads)
+			}
+		})
 	}
 }

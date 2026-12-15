@@ -78,7 +78,8 @@ controller, for the cell's handoffs.
   delivered assignment with no worker and no stored result it starts the
   worker, in the site process. It then writes the Device's fence and the
   stored result to the handoff's status, only if they differ from what the
-  status already holds.
+  status already holds. The write carries the resourceVersion it read. On a
+  conflict the site reads the handoff from the API server and decides again.
 - **Holds.** A worker that stops trying an effect until something changes,
   as when a firmware setting did not apply, writes a hold to the Device's
   report handoff status, `status.observation.holds`, read back from the API

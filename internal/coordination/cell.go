@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -153,8 +154,9 @@ type SiteReconciler struct {
 	// retryAt is when a worker that stopped without a result may start
 	// again.
 	retryAt map[string]time.Time
-	// published is the observation the site last wrote to each handoff. A
-	// status that no longer carries it was changed by another writer.
+	// published holds the published entry of each handoff: the observation
+	// that the site last wrote to it. A status that no longer carries it was
+	// changed by another writer.
 	published map[string]Observation
 	// began holds the begun record this process confirmed for each handoff,
 	// and wrote the one it sent and could not confirm. A record found later
@@ -268,7 +270,7 @@ func (r *SiteReconciler) overwritten(object client.Object) bool {
 	if !known || current == nil {
 		return known || current != nil
 	}
-	return !current.ObservedAt.Equal(wrote.ObservedAt) || !sameObservation(*current, wrote)
+	return !sameWrite(*current, wrote)
 }
 
 // Drain stops the site starting workers and returns once every worker that
@@ -361,15 +363,7 @@ func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Reques
 		}
 		return reconcile.Result{}, err
 	}
-	var result reconcile.Result
-	switch handoff.Labels[RoleLabel] {
-	case RoleAssignment:
-		result, err = r.reconcileAssignment(ctx, handoff)
-	case RoleReport:
-		result, err = r.reconcileReport(ctx, handoff)
-	default:
-		err = ErrNotDelivered
-	}
+	result, err := r.reconcileHandoff(ctx, handoff)
 	if stoppedWorker && (err == nil || errors.Is(err, ErrNotDelivered)) {
 		r.settled(request.Name, stop)
 	}
@@ -391,8 +385,46 @@ func (r *SiteReconciler) read(ctx context.Context, key client.ObjectKey) (*Machi
 	if err := r.Client.Get(ctx, key, handoff); err != nil || !r.overwritten(handoff) {
 		return handoff, err
 	}
-	live := &MachineAllocationHandoff{}
-	return live, r.Reader.Get(ctx, key, live)
+	return r.readLive(ctx, key)
+}
+
+// readLive reads a handoff from the API server.
+func (r *SiteReconciler) readLive(ctx context.Context, key client.ObjectKey) (*MachineAllocationHandoff, error) {
+	handoff := &MachineAllocationHandoff{}
+	return handoff, r.Reader.Get(ctx, key, handoff)
+}
+
+// reconcileHandoff brings the handoff's status to what the site holds. A
+// status write conflicts when the handoff changed after the read (see
+// writeStatus). Each try after a conflict reads the handoff from the API
+// server and decides again. client-go's default retry allows five tries in
+// all. After the last one, the reconcile returns the conflict, and
+// controller-runtime reconciles the handoff again with backoff.
+func (r *SiteReconciler) reconcileHandoff(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {
+	var result reconcile.Result
+	tried := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if tried {
+			// The cache may not show the change that conflicted yet.
+			live, err := r.readLive(ctx, client.ObjectKeyFromObject(handoff))
+			if err != nil {
+				return err
+			}
+			handoff = live
+		}
+		tried = true
+		var err error
+		switch handoff.Labels[RoleLabel] {
+		case RoleAssignment:
+			result, err = r.reconcileAssignment(ctx, handoff)
+		case RoleReport:
+			result, err = r.reconcileReport(ctx, handoff)
+		default:
+			return ErrNotDelivered
+		}
+		return err
+	})
+	return result, err
 }
 
 // assignment validates one delivered assignment handoff.
@@ -638,21 +670,16 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		return true, err
 	}
 	observation.Fence = FenceReport{Seen: seen}
-	// Recorded before the write, so the write's own event is recognised and
-	// a record whose answer is lost is known as this process's own.
+	// The site keeps the record in wrote before the write, so it knows the
+	// record as its own if the answer is lost.
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
 		return true, ErrNotServing
 	}
 	r.wrote[name] = began
-	r.published[name] = *observation.deepCopy()
 	r.mu.Unlock()
-	updated := handoff.DeepCopy()
-	updated.Status.Observation = &observation
-	// The write names the version it read, so a record another process wrote
-	// in between is a conflict and is never overwritten.
-	if err := r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := r.writeStatus(ctx, handoff, observation); err != nil {
 		return false, err
 	}
 	r.mu.Lock()
@@ -813,22 +840,83 @@ func (r *SiteReconciler) publish(ctx context.Context, handoff *MachineAllocation
 	if current != nil && sameObservation(*current, observation) {
 		// The site adopts an equal observation as its own, for example
 		// one a site process before this one wrote.
-		r.mu.Lock()
-		r.published[handoff.Name] = *current.deepCopy()
-		r.mu.Unlock()
+		r.setPublished(handoff.Name, *current)
 		return nil
 	}
 	observation.ObservedAt = r.now()
-	// Recorded before the write, so the write's own event is recognised.
-	r.mu.Lock()
-	r.published[handoff.Name] = *observation.deepCopy()
-	r.mu.Unlock()
+	return r.writeStatus(ctx, handoff, observation)
+}
+
+// writeStatus writes the observation to the handoff's status. The write
+// names the version that the site read. If the handoff changed after the
+// read, the API server refuses the write with a conflict. The coordinator's
+// answer is such a change.
+//
+// The site sets the published entry before the write, because the write's
+// event can arrive before its answer. If the API server refuses the write,
+// the write did not land, and the site puts back the entry that it replaced.
+// If the outcome is unknown, the write can have landed, so the entry stays
+// until a read shows the status. The Kubernetes ReplicaSet controller
+// handles an expected create in the same way. It removes the expectation of
+// a create that failed:
+// https://github.com/kubernetes/kubernetes/blob/v1.33.0/pkg/controller/replicaset/replica_set.go#L614-L619
+// Version 1.13.0 kept the expectation after a timeout:
+// https://github.com/kubernetes/kubernetes/blob/v1.13.0/pkg/controller/replicaset/replica_set.go#L497-L506
+func (r *SiteReconciler) writeStatus(ctx context.Context, handoff *MachineAllocationHandoff, observation Observation) error {
+	replaced := r.setPublished(handoff.Name, observation)
 	updated := handoff.DeepCopy()
-	updated.Status.Observation = &observation
-	// A merge patch of the status alone carries no resourceVersion, so it
-	// cannot conflict with the coordinator's label change. Any error is
-	// returned and the handoff is reconciled again with backoff.
-	return r.Client.Status().Patch(ctx, updated, client.MergeFrom(handoff))
+	updated.Status.Observation = observation.deepCopy()
+	err := r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{}))
+	if refused(err) {
+		r.restorePublished(handoff.Name, observation, replaced)
+	}
+	return err
+}
+
+// refused reports whether the API server refused a write, so that the write
+// did not land. A refusal is a client error, such as Conflict, Invalid,
+// NotFound or Forbidden. After a timeout, a server error or a lost answer,
+// the outcome is unknown.
+func refused(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	code := status.Status().Code
+	return code >= http.StatusBadRequest && code < http.StatusInternalServerError
+}
+
+// setPublished sets the published entry of the named handoff. It returns the
+// entry that it replaced, or nil.
+func (r *SiteReconciler) setPublished(name string, observation Observation) (replaced *Observation) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry, ok := r.published[name]; ok {
+		replaced = &entry
+	}
+	r.published[name] = *observation.deepCopy()
+	return replaced
+}
+
+// restorePublished puts back the entry that the observation replaced, unless
+// a later write replaced the observation in turn.
+func (r *SiteReconciler) restorePublished(name string, observation Observation, replaced *Observation) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry, ok := r.published[name]; !ok || !sameWrite(entry, observation) {
+		return
+	}
+	if replaced == nil {
+		delete(r.published, name)
+		return
+	}
+	r.published[name] = *replaced
+}
+
+// sameWrite reports whether two observations are one write: equal, and made
+// at the same time.
+func sameWrite(a, b Observation) bool {
+	return a.ObservedAt.Equal(b.ObservedAt) && sameObservation(a, b)
 }
 
 // sameObservation compares two observations apart from when they were made.
