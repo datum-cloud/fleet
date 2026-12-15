@@ -72,6 +72,16 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 		allocation.Labels[fleetv1.LabelMachineUID] != string(owner.UID) || allocation.Labels[fleetv1.LabelConsumerUID] != string(owner.ConsumerUID) {
 		return nil, ErrConflict
 	}
+	// An adopted allocation made before the bind-time value was recorded
+	// keeps the first value read, empty or not, so a request that follows an
+	// empty first read is still a change from it.
+	if allocation.Spec.Adopted() && allocation.Spec.MachineGeneration == 0 && allocation.Status.FirstSeenPowerState == nil && !allocation.Status.PowerStateChanged {
+		recorded, err := a.recordFirstSeenPower(ctx, allocation, machine)
+		if err != nil {
+			return nil, err
+		}
+		allocation = recorded
+	}
 	if machine.Spec.PowerState == "" && machine.Spec.RestartRequest == "" {
 		return nil, nil
 	}
@@ -130,27 +140,48 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 // powerState alone.
 //
 // An adopted allocation made before the bind-time value was recorded has
-// none. The first value Fleet reads from its Machine stands in for it, is
-// written to the status, and asks for nothing.
+// none. The first value Fleet reads from its Machine, including an empty
+// one, stands in for it, is written to the status before anything else
+// happens, and asks for nothing.
 func (a *Allocator) adoptedPowerAsked(ctx context.Context, allocation *fleetv1.MachineAllocation, machine *fleetv1.Machine) (bool, error) {
 	if allocation.Status.PowerStateChanged {
 		return true, nil
 	}
 	initial := allocation.Spec.InitialPowerState
-	record := allocation.DeepCopyObject().(*fleetv1.MachineAllocation)
 	if allocation.Spec.MachineGeneration == 0 {
 		if allocation.Status.FirstSeenPowerState == nil {
-			value := machine.Spec.PowerState
-			record.Status.FirstSeenPowerState = &value
-			return false, a.Provider.Status().Patch(ctx, record, client.MergeFrom(allocation))
+			if _, err := a.recordFirstSeenPower(ctx, allocation, machine); err != nil {
+				return false, err
+			}
+			return false, nil
 		}
 		initial = *allocation.Status.FirstSeenPowerState
 	}
 	if machine.Spec.PowerState == initial {
 		return false, nil
 	}
+	record := allocation.DeepCopyObject().(*fleetv1.MachineAllocation)
 	record.Status.PowerStateChanged = true
 	return true, a.Provider.Status().Patch(ctx, record, client.MergeFrom(allocation))
+}
+
+// recordFirstSeenPower writes the powerState the Machine carries as the
+// value an adopted allocation of an earlier build never recorded, and
+// returns the allocation as written. The write carries the resource version
+// it was decided on, so a stale read cannot replace a value another pass
+// recorded, and a conflict is returned to be retried against a fresh read.
+func (a *Allocator) recordFirstSeenPower(ctx context.Context, allocation *fleetv1.MachineAllocation, machine *fleetv1.Machine) (*fleetv1.MachineAllocation, error) {
+	record := allocation.DeepCopyObject().(*fleetv1.MachineAllocation)
+	value := machine.Spec.PowerState
+	record.Status.FirstSeenPowerState = &value
+	if err := a.Provider.Status().Patch(ctx, record, client.MergeFromWithOptions(allocation, client.MergeFromWithOptimisticLock{})); err != nil {
+		return nil, err
+	}
+	// The caller's allocation with the value and the version just written,
+	// so its next write is checked against what is stored.
+	recorded := allocation.DeepCopyObject().(*fleetv1.MachineAllocation)
+	recorded.Status.FirstSeenPowerState, recorded.ResourceVersion = &value, record.ResourceVersion
+	return recorded, nil
 }
 
 // RestartAction is the action a customer restart sends to a server: a

@@ -124,3 +124,26 @@ func TestAnAdoptedServerOfAnEarlierBuildServesNoPowerUntilTheOwnerChangesIt(t *t
 		t.Fatalf("Off after the owner changed powerState = %v, %v", operation, err)
 	}
 }
+
+// TestAnAdoptedServerOfAnEarlierBuildRecordsAnEmptyFirstRead reads an adopted
+// allocation of an earlier build while its Machine states no powerState, and
+// then reads the owner's Off for a server that is on. The empty first read
+// is recorded, so the Off is a change from it and is served exactly once.
+func TestAnAdoptedServerOfAnEarlierBuildRecordsAnEmptyFirstRead(t *testing.T) {
+	e := startEnv(t)
+	ask, powerOperations := e.adoptedPower("", true)
+
+	if operation, err := ask(1, "", ""); err != nil || operation != nil {
+		t.Fatalf("the empty first read = %v, %v", operation, err)
+	}
+	operation, err := ask(2, "Off", "")
+	if err != nil || operation == nil || operation.Spec.Action != ops.PowerForceOff {
+		t.Fatalf("Off after an empty first read = %v, %v", operation, err)
+	}
+	if again, err := ask(2, "Off", ""); err != nil || again == nil || again.Name != operation.Name {
+		t.Fatalf("the same generation again = %v, %v", again, err)
+	}
+	if count := powerOperations(); count != 1 {
+		t.Fatalf("power operations = %d, want exactly one ForceOff", count)
+	}
+}
