@@ -101,10 +101,17 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	if err != nil {
 		return nil, qualifiedReadFailure(ctx, err, QualifiedObservationFailed)
 	}
-	if batch.systems != 1 || !fleetUUIDMatches(batch.system.UUID, assignment.SystemUUID) {
+	// The System is read after the readings, or was read within
+	// fleetSystemInterval with every scrape since then succeeding over the same
+	// pinned TLS key.
+	system, err := collector.readSystem(ctx, batch)
+	if err != nil {
+		return nil, qualifiedReadFailure(ctx, err, QualifiedFinalReadFailed)
+	}
+	if batch.systems != 1 || !fleetUUIDMatches(system.UUID, assignment.SystemUUID) {
 		return nil, QualifiedPhysicalIdentity
 	}
-	if !collector.associationsMatch(assignment, batch) {
+	if !collector.associationsMatch(assignment, system, batch) {
 		return nil, QualifiedAssociations
 	}
 	thermalURL, err := collector.resolve(collector.base, assignment.ThermalPath)
@@ -114,14 +121,6 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	observations, err := collector.qualifiedObservations(assignment, batch)
 	if err != nil {
 		return nil, QualifiedSensorTuple
-	}
-	var afterSystem fleetSystem
-	read := fleetRead{collector: collector, ctx: ctx, requests: batch.requests}
-	if _, err = read.get(collector.base, collector.target.SystemPath, &afterSystem); err != nil {
-		return nil, qualifiedReadFailure(ctx, err, QualifiedFinalReadFailed)
-	}
-	if !fleetUUIDMatches(afterSystem.UUID, assignment.SystemUUID) {
-		return nil, QualifiedPhysicalIdentity
 	}
 	if guard.Check() != nil {
 		return nil, QualifiedGuardChanged
@@ -154,7 +153,7 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	return metrics, nil
 }
 
-func (collector *FleetCollector) associationsMatch(assignment qualification.Assignment, batch fleetBatch) bool {
+func (collector *FleetCollector) associationsMatch(assignment qualification.Assignment, system fleetSystem, batch fleetBatch) bool {
 	type reference struct {
 		OdataID string `json:"@odata.id"`
 	}
@@ -164,7 +163,7 @@ func (collector *FleetCollector) associationsMatch(assignment qualification.Assi
 	var chassisLinks struct {
 		ComputerSystems []reference `json:"ComputerSystems"`
 	}
-	if len(batch.system.Links) > 0 && json.Unmarshal(batch.system.Links, &systemLinks) != nil {
+	if len(system.Links) > 0 && json.Unmarshal(system.Links, &systemLinks) != nil {
 		return false
 	}
 	if len(batch.chassis.Links) > 0 && json.Unmarshal(batch.chassis.Links, &chassisLinks) != nil {

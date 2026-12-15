@@ -122,7 +122,9 @@ For one target, under one nonblocking gate and one request-derived deadline:
    unexpected sensor identities/changed qualified tuples reject the qualified
    batch; a missing or disabled mapped sensor is simply absent. Partial coverage
    can therefore publish remaining valid sensors. Do not require coverage=1.
-5. Re-read the selected System UUID after thermal collection, then re-read Project
+5. Read the selected System UUID after thermal collection, unless a read from the
+   past hour still stands (see [How often the System is read](../../../third_party/idrac_exporter/README.md#how-often-the-system-is-read)),
+   then re-read Project
    and Device and the accepted configuration/bundle. All final inventory reads
    must follow all sensor observations. Require unchanged UIDs/resourceVersions,
    unchanged physical/mapping qualification, and valid time bounds. Recheck the

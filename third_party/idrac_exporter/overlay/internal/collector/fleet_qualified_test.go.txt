@@ -141,7 +141,7 @@ func TestFleetQualifiedLateFailuresNoMetrics(t *testing.T) {
 				fixture.collector.client.Transport = fleetRoundTripper(func(request *http.Request) (*http.Response, error) {
 					if request.URL.Path == fixture.assignment.SystemPath {
 						systems++
-						if systems == 2 {
+						if systems == 1 {
 							fixture.responses[fixture.assignment.SystemPath] = `{"UUID":"00000000-0000-4000-8000-000000000002"}`
 						}
 					}
@@ -320,17 +320,17 @@ func TestFleetQualifiedDiagnosticReasons(t *testing.T) {
 				if r.URL.Path == f.assignment.SystemPath {
 					systems++
 				}
-				if scenario.name == "observation" || (scenario.name == "final read" && systems == 2) {
+				if scenario.name == "observation" || (scenario.name == "final read" && systems == 1) {
 					return nil, fmt.Errorf("synthetic-secret URL https://private.invalid assignment certificate pin")
 				}
-				if scenario.name == "auth401" || scenario.name == "auth403" || (scenario.name == "final auth" && systems == 2) {
+				if scenario.name == "auth401" || scenario.name == "auth403" || (scenario.name == "final auth" && systems == 1) {
 					status := 401
 					if scenario.name == "auth403" {
 						status = 403
 					}
 					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("synthetic-secret")), Header: make(http.Header)}, nil
 				}
-				if scenario.name == "final uuid" && systems == 2 {
+				if scenario.name == "final uuid" && systems == 1 {
 					f.responses[f.assignment.SystemPath] = `{"UUID":"00000000-0000-4000-8000-000000000002"}`
 				}
 				return original.RoundTrip(r)
@@ -391,13 +391,13 @@ func TestFleetQualifiedAuthBackoff(t *testing.T) {
 			clock := &fleetClock{now: time.Unix(1000, 0)}
 			fixture.collector.now = clock.Now
 			if path != "" {
-				// Reject only the final System read, after observation succeeded.
+				// Reject only the System read, after observation succeeded.
 				original := fixture.collector.client.Transport
 				systems := 0
 				fixture.collector.client.Transport = fleetRoundTripper(func(request *http.Request) (*http.Response, error) {
 					if request.URL.Path == path {
 						systems++
-						if systems == 2 {
+						if systems == 1 {
 							fixture.server.reject(http.StatusForbidden, path)
 						}
 					}
