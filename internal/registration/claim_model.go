@@ -20,11 +20,14 @@ const ClaimModelPath = "/validate-deviceclaim-model"
 // DeviceType, only when the DeviceType exists in the claim's namespace, is
 // not being deleted, and fits the claim's placement: a RackUnits placement
 // spans the model's recorded height. An update that keeps the reference,
-// including one to a stored claim that has none, is admitted. The packaged
-// webhook routes no other update of a claim that names a model, so an outage
-// never blocks such an edit, such as a finalizer removal. The DeviceType is read with the service's
-// credentials, as the deletion guard reads capacities: the check reveals only
-// whether a model the caller named exists and fits.
+// including one to a stored claim that has none, is admitted. For a claim
+// that names a model, the packaged webhook routes no other update, so an
+// outage never blocks an edit that keeps it, such as a finalizer removal. A
+// claim stored without a model sends every update through the webhook, so an
+// outage blocks its finalizer removal until it is re-imported or deleted.
+// The DeviceType is read with the service's credentials, as the deletion
+// guard reads capacities: the check reveals only whether a model the caller
+// named exists and fits.
 func (handler *Handler) checkClaimModel(ctx context.Context, request admission.Request) admission.Response {
 	if request.Resource.Group != inventory.GroupVersion.Group || request.Resource.Resource != "deviceclaims" || request.SubResource != "" || (request.Operation != admissionv1.Create && request.Operation != admissionv1.Update) {
 		return admission.Denied("the DeviceClaim model check admits only DeviceClaim creates and updates")

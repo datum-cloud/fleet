@@ -33,7 +33,7 @@ type DeviceClaimSpec struct {
 	Lifecycle string           `json:"lifecycle"`
 	CableRefs []LocalReference `json:"cableRefs,omitempty"`
 	// DeviceTypeRef is the planned hardware model: a DeviceType in the
-	// claim's namespace. It is required. What the model is for, its role,
+	// claim's namespace. It is required. What the model is for, its class,
 	// comes from the DeviceType. Registration admission refuses a create, or
 	// an update that changes it, when the DeviceType does not exist or a
 	// RackUnits placement's height differs from the model's recorded height.

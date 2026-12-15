@@ -2027,7 +2027,7 @@ model can be deployed differently (`effectiveFunction` in
 | --- | --- |
 | `serverDevice` in `provider/src/lib/device-capacity.ts`: the Servers page rows (`joinServers`), the Devices list Capacity column and "All servers" filter, and the Device page capacity strip (`deviceUsage`) | A MachineCapacity names the Device; otherwise effective function `server`. A Device with no effective function is not a server, even with a BMC. A server without a BMC gets the "Record its BMC endpoint" step |
 | `plannedServerSlot` in `provider/src/lib/server-list.ts`: a planned slot with no Device and no capacity on the Servers page | The slot's DeviceType has class `server`. Nothing is inferred from other Devices; an unlisted or unclassified model is not a server |
-| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device. It does not read the function yet |
+| `offeredServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationChoices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, and the effective function is `server` or unset. A Device whose function or model class says network, power or passive is not offered; an unclassified one still is. When DeviceTypes cannot be read, only the Device's own function excludes it |
 
 A Device a MachineCapacity names still shows its capacity whatever its
 function, so a mistaken value cannot hide a server that is sold. The Servers

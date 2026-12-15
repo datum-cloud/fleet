@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Device, DeviceClaim, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
-import { attachDevice, attachPatch, attachRefusal, capacityNameFor, deviceSite, isRegistered, isServer, plannedCapacityBody, registerCapacity, registerPlannedCapacity, ineligibleReason, REGISTRATION_OPERATION, registrationAction, registrationChoices, registrationPools, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown, searchChoices } from './capacity-registration';
+import { attachDevice, attachPatch, attachRefusal, capacityNameFor, deviceSite, isRegistered, isServer, offeredServer, plannedCapacityBody, registerCapacity, registerPlannedCapacity, ineligibleReason, REGISTRATION_OPERATION, registrationAction, registrationChoices, registrationPools, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown, searchChoices } from './capacity-registration';
 import { InventoryOperationScope } from './inventory-operation';
 
 const device: Device = { metadata: { name: 'chosen-hardware', namespace: 'default', uid: 'device-1', resourceVersion: '7' }, spec: { claimRef: { name: 'installation' }, identity: { model: 'test', serial: 'serial-1', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
@@ -137,6 +137,24 @@ describe('the register picker', () => {
     ]);
     expect(searchChoices(choices, 'SRV-1').map(choice => choice.label)).toEqual(['srv-10']);
     expect(searchChoices(choices, 'example 1u')).toHaveLength(3);
+  });
+
+  it('offers a BMC Device unless its effective function is something other than server', () => {
+    const model = (name: string, kind: 'server' | 'passive'): PhysicalRecord => ({ kind: 'DeviceType', metadata: { name, namespace: 'default' }, spec: { displayName: name, manufacturerRef: { name: 'example-vendor' }, model: name, class: kind } });
+    const types = [model('example-1u', 'server'), model('example-blank', 'passive')];
+    const devices = [
+      server('own-network', '1', { function: 'network' }),
+      server('passive-model', '2', { deviceTypeRef: { name: 'example-blank' } }),
+      server('unset', '3'),
+      server('own-server', '4', { function: 'server', deviceTypeRef: { name: 'example-blank' } }),
+    ];
+    expect(offeredServer(devices[0], types)).toBe(false);
+    expect(offeredServer(devices[1], types)).toBe(false);
+    expect(offeredServer(devices[2], types)).toBe(true);
+    expect(offeredServer(devices[3], types)).toBe(true);
+    expect(registrationChoices(devices, [], undefined, types).map(choice => choice.label)).toEqual(['own-server', 'unset']);
+    // Models unread: nothing is excluded on class, an own function still is.
+    expect(registrationChoices(devices, [], undefined, undefined).map(choice => choice.label)).toEqual(['own-server', 'passive-model', 'unset']);
   });
 
   it('finds a server’s site through its placement, its installation plan, or a rack', () => {

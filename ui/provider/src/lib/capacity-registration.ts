@@ -3,6 +3,7 @@ import type { RawMachineCapacity as MachineCapacity } from '../types';
 import { writeFailure } from './failure';
 import { ApiError, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, proxyFetch } from './api';
 import { displayLabel } from './display-names';
+import { namedType } from './hardware-catalog';
 import type { InventoryOperation } from './inventory-operation';
 import { fetchProjectLocations, type ProjectLocation } from './machines';
 import { usableLocations } from './reserved-machine';
@@ -129,6 +130,25 @@ export function isServer(device: Device, namedByCapacity = false): boolean {
   return namedByCapacity || !!device.spec.bmc?.endpoint?.trim();
 }
 
+/**
+ * Whether the Register picker offers a Device: it has a BMC endpoint, and its
+ * effective function (its own, else its model's class) is server or unset.
+ * Unset stays eligible so an unclassified server can still be registered.
+ * `types` undefined means the models could not be read: nothing is then
+ * excluded on its model's class.
+ */
+export function offeredServer(device: Device, types: PhysicalRecord[] | undefined): boolean {
+  if (!isServer(device)) return false;
+  const effective = device.spec.function ?? (types ? namedType(device.metadata.namespace, device.spec.deviceTypeRef?.name, types)?.spec.class : undefined);
+  return !effective || effective === 'server';
+}
+
+/** The hardware models, which can exclude a Device from the picker. */
+export async function registrationModels(): Promise<PhysicalRecord[]> {
+  if (FIXTURES) return [];
+  return fetchInventoryCollection<PhysicalRecord>('devicetypes');
+}
+
 /** Whether capacity already exists for the Device: one names it, or its slot already has one (a planned server is attached, not registered). */
 export function isRegistered(device: Device, capacities: MachineCapacity[]): boolean {
   const slot = capacityNameFor(device);
@@ -162,13 +182,13 @@ export interface RegistrationChoice {
 }
 
 /**
- * The servers the dialog offers: Devices with a management controller that
- * no capacity names yet. Registrable servers come first, then the rest, each
+ * The servers the dialog offers: Devices offeredServer accepts that no
+ * capacity names yet. `types` undefined excludes nothing on model class. Registrable servers come first, then the rest, each
  * sorted by name.
  */
-export function registrationChoices(devices: Device[], capacities: MachineCapacity[], records?: SiteRecords): RegistrationChoice[] {
+export function registrationChoices(devices: Device[], capacities: MachineCapacity[], records?: SiteRecords, types?: PhysicalRecord[]): RegistrationChoice[] {
   return devices
-    .filter(device => isServer(device) && !isRegistered(device, capacities))
+    .filter(device => offeredServer(device, types) && !isRegistered(device, capacities))
     .map(device => {
       const site = deviceSite(device, records);
       return { device, label: displayLabel(device), site: site && (site.spec.code || site.spec.displayName), model: [device.spec.identity.manufacturer, device.spec.identity.model].filter(Boolean).join(' '), action: registrationAction(device, devices) };

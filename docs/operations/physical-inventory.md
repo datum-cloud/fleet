@@ -448,7 +448,9 @@ record names it or its effective function is `server`.
 The fields are typed rather than labels so admission can check them and field
 selectors can use them. Field selectors need CRD selectable fields, which are
 generally available from Kubernetes 1.32. Milo's API server is 1.37, and the
-tests run envtest 1.37. Registration does not read either field yet: a capacity
+tests run envtest 1.37. The staff Register picker does not offer a Device
+whose effective function is network, power or passive; an unset one is still
+offered. The registration service does not read either field yet: a capacity
 still needs the identity and BMC checks in
 [capacity registration](../development/inventory-capacity-registration.md).
 
