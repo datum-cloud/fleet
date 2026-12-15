@@ -969,6 +969,9 @@ func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Durati
 	}
 	discovery := device.Status.Discovery
 	if discovery == nil || discovery.Inventory == nil || now.Sub(discovery.Inventory.ObservedAt.Time) > maxAge {
+		if last := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered); last != nil && last.Status != metav1.ConditionTrue && last.Message != "" {
+			return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s; its last read failed (%s): %s", maxAge, last.Reason, last.Message)
+		}
 		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s", maxAge)
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {

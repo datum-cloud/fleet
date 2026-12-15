@@ -56,8 +56,6 @@ func TestInventoryRefusesForeignOrPartialStorage(t *testing.T) {
 		"drive outside the system": func(b *bmcStub) {
 			b.docs[a+"/Storage/1"].(map[string]any)["Drives"] = []any{map[string]string{"@odata.id": "/redfish/v1/Systems/B/Storage/1/Drives/0"}}
 		},
-		"unreadable drive":  func(b *bmcStub) { delete(b.docs, a+"/Storage/1/Drives/1") },
-		"unreadable volume": func(b *bmcStub) { delete(b.docs, a+"/Storage/1/Volumes/1") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newStub()
@@ -251,8 +249,6 @@ func TestInventoryRefusesForeignOrPartialChassisDrives(t *testing.T) {
 		"drives outside the chassis": func(b *bmcStub) {
 			b.docs[c].(map[string]any)["Drives"] = map[string]string{"@odata.id": "/redfish/v1/Chassis/0/Drives"}
 		},
-		"unreadable chassis": func(b *bmcStub) { delete(b.docs, c) },
-		"unreadable drive":   func(b *bmcStub) { delete(b.docs, c+"/Drives/M.2-2") },
 		"more drives than the bound": func(b *bmcStub) {
 			var drives []any
 			for i := 0; i <= MaxInventoryDrives; i++ {

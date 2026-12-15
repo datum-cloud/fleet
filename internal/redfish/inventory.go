@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -30,7 +32,18 @@ const (
 type Inventory struct {
 	Managers []Manager
 	Systems  []InventorySystem
+	Unread   []UnreadDocument
 }
+
+type UnreadDocument struct {
+	Section string
+	Err     error
+}
+
+const (
+	KindManager = "Manager"
+	KindSystem  = "ComputerSystem"
+)
 
 // Manager is one Redfish Manager: the BMC itself.
 type Manager struct {
@@ -91,8 +104,10 @@ type NetworkInterface struct {
 }
 
 type readFailure struct {
-	stage string
-	err   error
+	stage    string
+	kind     string
+	resource string
+	err      error
 }
 
 func (failure readFailure) Error() string { return failure.stage + ": " + failure.err.Error() }
@@ -102,7 +117,59 @@ func readAt(stage string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return readFailure{stage, err}
+	return readFailure{stage: stage, err: err}
+}
+
+func ReadResource(err error) string {
+	var failure readFailure
+	if errors.As(err, &failure) {
+		return failure.resource
+	}
+	return ""
+}
+
+func ReadKind(err error) string {
+	var failure readFailure
+	if errors.As(err, &failure) {
+		return failure.kind
+	}
+	return ""
+}
+
+func memberName(path string) string {
+	name := path[strings.LastIndex(path, "/")+1:]
+	if name == "" || len(name) > 63 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-") != "" {
+		return ""
+	}
+	return name
+}
+
+func resourceName(kind, path string) string {
+	if name := memberName(path); name != "" {
+		return kind + " " + name
+	}
+	return kind
+}
+
+func omittable(err error) bool {
+	var status Status
+	if errors.As(err, &status) {
+		return status.Code != http.StatusUnauthorized && status.Code != http.StatusForbidden
+	}
+	return errors.Is(err, ErrMalformed) || errors.Is(err, errTransport)
+}
+
+func malformed(err error) bool {
+	var syntax *json.SyntaxError
+	var typed *json.UnmarshalTypeError
+	return errors.As(err, &syntax) || errors.As(err, &typed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func decodeRaw(raw json.RawMessage, out any, kind, path string) error {
+	if len(raw) == 0 || json.Unmarshal(raw, out) == nil {
+		return nil
+	}
+	return readFailure{stage: "member", kind: kind, resource: resourceName(kind, path), err: ErrMalformed}
 }
 
 // ReadStage returns a fixed operation label, never a BMC-supplied resource path.
@@ -118,11 +185,13 @@ func ReadStage(err error) string {
 // with their EthernetInterfaces. It issues GETs only and never follows an
 // action, so it cannot change power, boot or any setting. Documents are
 // decoded leniently: only the named properties are read, and a vendor
-// property with an off-schema type elsewhere in a document is ignored. Any
-// failed read fails the whole observation; nothing partial is returned. The
-// optional reset types are the exception: an unreadable reset action is
-// recorded per System, and only HTTP 401, a pin or identity failure fails
-// the read.
+// property with an off-schema type elsewhere in a document is ignored. A
+// failed read of the service root, a collection or a ComputerSystem fails
+// the whole observation. A Manager, or a System's EthernetInterfaces or
+// storage, that answers an HTTP error other than 401 or 403, or a malformed
+// or unreadable document, is left out and named in Unread; storage left out
+// is unknown, never partial. The optional reset types are recorded per
+// System. HTTP 401, a pin or identity failure always fails the read.
 func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -135,6 +204,13 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 		return Inventory{}, err
 	}
 	var inv Inventory
+	omit := func(section string, err error) bool {
+		if !omittable(err) {
+			return false
+		}
+		inv.Unread = append(inv.Unread, UnreadDocument{Section: section, Err: err})
+		return true
+	}
 	if root.Managers.ID != "" {
 		paths, err := members(api, root.Managers.ID, maxInventoryMembers)
 		if err != nil {
@@ -147,11 +223,14 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 				FirmwareVersion    string
 				EthernetInterfaces link
 			}
-			if err := getJSON(api, p, &doc); err != nil {
+			if err := readDoc(api, p, &doc, KindManager); err != nil {
+				if omit("", err) {
+					continue
+				}
 				return Inventory{}, err
 			}
 			nics, err := interfaces(api, p, doc.EthernetInterfaces.ID)
-			if err != nil {
+			if err != nil && !omit(section("Manager", doc.ID, "EthernetInterfaces"), err) {
 				return Inventory{}, err
 			}
 			inv.Managers = append(inv.Managers, Manager{ID: doc.ID, Model: doc.Model, FirmwareVersion: doc.FirmwareVersion, NetworkInterfaces: nics})
@@ -171,29 +250,31 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 				SerialNumber       string
 				SKU                string
 				PowerState         string
-				EthernetInterfaces link
-				Storage            link
-				Links              struct{ Chassis []link }
+				EthernetInterfaces json.RawMessage
+				Storage            json.RawMessage
+				Links              json.RawMessage
 				// Decoded on its own below, so an off-schema action
 				// annotation cannot fail the rest of the System.
 				Actions json.RawMessage
 			}
-			if err := getJSON(api, p, &doc); err != nil {
+			if err := readDoc(api, p, &doc, KindSystem); err != nil {
 				return Inventory{}, err
 			}
-			nics, err := interfaces(api, p, doc.EthernetInterfaces.ID)
+			var nicLink link
+			err := decodeRaw(doc.EthernetInterfaces, &nicLink, KindSystem, p)
+			var nics []NetworkInterface
+			if err == nil {
+				nics, err = interfaces(api, p, nicLink.ID)
+			}
+			if err != nil && !omit(section("System", doc.ID, "EthernetInterfaces"), err) {
+				return Inventory{}, err
+			}
+			drives, reported, err := systemDrives(api, p, doc.Storage, doc.Links, root.Chassis.ID)
 			if err != nil {
-				return Inventory{}, err
-			}
-			drives, err := storageDrives(api, p, doc.Storage.ID)
-			if err != nil {
-				return Inventory{}, err
-			}
-			reported := doc.Storage.ID != ""
-			if reported && len(drives) == 0 {
-				if drives, reported, err = chassisDrives(api, p, doc.Links.Chassis, root.Chassis.ID); err != nil {
+				if !omit(section("System", doc.ID, "storage"), err) {
 					return Inventory{}, err
 				}
+				drives, reported = nil, false
 			}
 			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
 				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics, Drives: drives, StorageReported: reported}
@@ -206,6 +287,32 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 	return inv, nil
 }
 
+func section(kind, id, part string) string {
+	if name := memberName(id); name != "" {
+		return kind + " " + name + " " + part
+	}
+	return kind + " " + part
+}
+
+func systemDrives(api *gofish.APIClient, system string, storageLink, links json.RawMessage, chassis string) ([]Drive, bool, error) {
+	var storage link
+	if err := decodeRaw(storageLink, &storage, KindSystem, system); err != nil {
+		return nil, false, err
+	}
+	drives, err := storageDrives(api, system, storage.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if storage.ID == "" || len(drives) != 0 {
+		return drives, storage.ID != "", nil
+	}
+	var linked struct{ Chassis []link }
+	if err := decodeRaw(links, &linked, KindSystem, system); err != nil {
+		return nil, false, err
+	}
+	return chassisDrives(api, system, linked.Chassis, chassis)
+}
+
 type link struct {
 	ID string `json:"@odata.id"`
 }
@@ -215,15 +322,35 @@ func getJSON(api *gofish.APIClient, path string, out any) error {
 }
 
 func getJSONAt(api *gofish.APIClient, path string, out any, stage string) error {
+	return getDocument(api, path, out, stage, "", false)
+}
+
+func readDoc(api *gofish.APIClient, path string, out any, kind string) error {
+	return getDocument(api, path, out, "member", kind, true)
+}
+
+func getDocument(api *gofish.APIClient, path string, out any, stage, kind string, strict bool) error {
 	if _, err := cleanPath(path); err != nil {
 		return err
 	}
 	resp, err := api.Get(path)
 	if err == nil {
-		err = json.NewDecoder(resp.Body).Decode(out)
+		if err = json.NewDecoder(resp.Body).Decode(out); strict && malformed(err) {
+			err = ErrMalformed
+		}
 	}
 	schemas.DeferredCleanupHTTPResponse(resp)
-	return readAt(stage, classify(err))
+	if !errors.Is(err, ErrMalformed) {
+		err = classify(err)
+	}
+	if err == nil {
+		return nil
+	}
+	failure := readFailure{stage: stage, kind: kind, err: err}
+	if kind != "" {
+		failure.resource = resourceName(kind, path)
+	}
+	return failure
 }
 
 // members returns up to limit member paths of a collection, following
@@ -266,7 +393,7 @@ func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (ou
 		}
 		schemas.DeferredCleanupHTTPResponse(resp)
 		if err != nil {
-			return nil, false, readAt("collection", classify(err))
+			return nil, false, readFailure{stage: "collection", kind: "collection", resource: collectionName(base), err: classify(err)}
 		}
 		for _, m := range doc.Members {
 			p, err := cleanPath(m.ID)
@@ -314,7 +441,7 @@ func interfacesFrom(api *gofish.APIClient, owner, collection string, list func(*
 			SpeedMbps            *json.Number
 			InterfaceEnabledFlag *bool `json:"InterfaceEnabled"`
 		}
-		if err := getJSON(api, p, &doc); err != nil {
+		if err := getDocument(api, p, &doc, "member", "EthernetInterface", false); err != nil {
 			return nil, err
 		}
 		mac := canonicalMAC(doc.PermanentMACAddress)
@@ -357,7 +484,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			Drives  []link
 			Volumes link
 		}
-		if err := getJSON(api, storage, &doc); err != nil {
+		if err := readDoc(api, storage, &doc, "Storage"); err != nil {
 			return nil, err
 		}
 		for _, d := range doc.Drives {
@@ -395,7 +522,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 				RAIDType string
 				Links    struct{ Drives []link }
 			}
-			if err := getJSON(api, v, &volume); err != nil {
+			if err := readDoc(api, v, &volume, "Volume"); err != nil {
 				return nil, err
 			}
 			if volume.RAIDType == "" || volume.RAIDType == "None" {
@@ -428,7 +555,7 @@ func readDrive(api *gofish.APIClient, path, id string) (found Drive, absent bool
 		EncryptionStatus string
 		Status           struct{ State string }
 	}
-	if err := getJSON(api, path, &drive); err != nil {
+	if err := readDoc(api, path, &drive, "Drive"); err != nil {
 		return Drive{}, false, err
 	}
 	found = Drive{ID: id, SerialNumber: strings.TrimSpace(drive.SerialNumber), Model: strings.TrimSpace(drive.Model), Revision: strings.TrimSpace(drive.Revision),
@@ -477,7 +604,7 @@ func chassisDrivePaths(api *gofish.APIClient, system string, linked []link, coll
 	}
 	for _, c := range chassis {
 		var doc struct{ Drives link }
-		if err := getJSON(api, c, &doc); err != nil {
+		if err := readDoc(api, c, &doc, "Chassis"); err != nil {
 			return nil, false, err
 		}
 		if doc.Drives.ID == "" {
@@ -530,7 +657,7 @@ func systemChassis(api *gofish.APIClient, system string, linked []link, collecti
 		var doc struct {
 			Links struct{ ComputerSystems []link }
 		}
-		if err := getJSON(api, c, &doc); err != nil {
+		if err := readDoc(api, c, &doc, "Chassis"); err != nil {
 			return nil, err
 		}
 		for _, s := range doc.Links.ComputerSystems {
@@ -585,4 +712,11 @@ func canonicalUUID(s string) string {
 		}
 	}
 	return s
+}
+
+func collectionName(path string) string {
+	if name := memberName(path); name != "" {
+		return name + " collection"
+	}
+	return "collection"
 }

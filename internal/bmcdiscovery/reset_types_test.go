@@ -174,8 +174,9 @@ func TestResetTypesStatus(t *testing.T) {
 }
 
 func TestPinnedReadDiagnosis(t *testing.T) {
-	for _, tc := range []struct{ path, stage string }{
-		{"/redfish/v1/", "authenticated-root"}, {"/redfish/v1/Systems", "collection"}, {"/redfish/v1/Systems/1", "member"}, {"/redfish/v1/Systems/1/ResetActionInfo", "reset-action-info"},
+	for _, tc := range []struct{ path, stage, label string }{
+		{"/redfish/v1/", "authenticated-root", "authenticated-root"}, {"/redfish/v1/Systems", "collection", "Systems collection"}, {"/redfish/v1/Systems/1", "member", "ComputerSystem 1"},
+		{"/redfish/v1/Systems/1/ResetActionInfo", "reset-action-info", "reset-action-info"},
 	} {
 		for _, code := range []int{401, 403, 503} {
 			t.Run(fmt.Sprintf("%s/%d", tc.stage, code), func(t *testing.T) {
@@ -205,12 +206,14 @@ func TestPinnedReadDiagnosis(t *testing.T) {
 					if diagnosis.Status != metav1.ConditionFalse || diagnosis.Reason != ReasonActionInfoUnreadable || afterPowerState(t, h.get(t, name)) != "}" {
 						t.Fatal(diagnosis)
 					}
+				} else if code == 503 && tc.stage == "member" {
+					wantDiscovery, reason = metav1.ConditionUnknown, ReasonSystemUnanswered
 				} else if code == 503 {
 					wantDiscovery, reason = metav1.ConditionUnknown, ReasonReadFailed
 				} else if tc.stage == "authenticated-root" {
 					wantAuth, reason = metav1.ConditionFalse, ReasonCredentialRejected
 				}
-				if auth.Status != wantAuth || discovered.Status != wantDiscovery || discovered.Reason != reason || !strings.Contains(diagnosis.Message, fmt.Sprintf("%s: redfish: HTTP %d", tc.stage, code)) {
+				if auth.Status != wantAuth || discovered.Status != wantDiscovery || discovered.Reason != reason || !strings.Contains(diagnosis.Message, fmt.Sprintf("%s: redfish: HTTP %d", tc.label, code)) {
 					t.Fatalf("auth=%+v discovered=%+v diagnosis=%+v", auth, discovered, diagnosis)
 				}
 				if wantDiscovery != metav1.ConditionTrue && status.Discovery.Inventory != nil {

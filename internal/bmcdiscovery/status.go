@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 )
 
@@ -74,7 +75,13 @@ const (
 	ReasonActionInfoUnreadable  = "ActionInfoUnreadable"
 	ReasonActionInfoMalformed   = "ActionInfoMalformed"
 	ReasonTooManyResetTypes     = "TooManyResetTypes"
+	ReasonDocumentsRead         = "DocumentsRead"
+	ReasonDocumentUnreadable    = "DocumentUnreadable"
+	ReasonDocumentMalformed     = "DocumentMalformed"
+	ReasonSystemUnanswered      = custody.ReasonBMCSystemUnanswered
 )
+
+const maxUnreadListed = 8
 
 // attempt is the outcome of contacting one BMC once.
 type attempt struct {
@@ -155,6 +162,10 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 		msg := "the BMC denied an inventory read: " + safe(err)
 		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonInventoryAccessDenied, msg),
 			cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonInventoryAccessDenied, msg+"; earlier inventory is retained"))
+	case redfish.ReadKind(err) == redfish.KindSystem && redfish.SystemFault(err):
+		a.uncertain = true
+		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonReadFailed, "the authenticated read did not complete: "+safe(err)),
+			cond(inventory.ConditionDiscovered, metav1.ConditionUnknown, ReasonSystemUnanswered, "the BMC answered for the rest of its Redfish service but not for the System, as a management controller that stopped answering after a host boot does; a reset of the BMC's manager recovers it and leaves the host running; earlier observations are retained: "+safe(err)))
 	case err != nil:
 		a.uncertain = true
 		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonReadFailed, "the authenticated read did not complete: "+safe(err)),
@@ -169,14 +180,45 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 			break
 		}
 	}
-	return set(reachable, auth,
+	a = set(reachable, auth,
 		cond(inventory.ConditionDiscovered, metav1.ConditionTrue, ReasonInventoryRead, "managers, systems and their Ethernet interfaces were read"))
+	if len(inv.Unread) > 0 {
+		a.uncertain = true
+	}
+	a.conditions = append(a.conditions, documentsRead(inv.Unread))
+	return a
+}
+
+func documentsRead(unread []redfish.UnreadDocument) metav1.Condition {
+	if len(unread) == 0 {
+		return cond(inventory.ConditionDocumentsRead, metav1.ConditionTrue, ReasonDocumentsRead, "every document the inventory reads was read")
+	}
+	reason := ReasonDocumentUnreadable
+	if errors.Is(unread[0].Err, redfish.ErrMalformed) {
+		reason = ReasonDocumentMalformed
+	}
+	var parts []string
+	for i, u := range unread {
+		if i == maxUnreadListed {
+			parts = append(parts, fmt.Sprintf("and %d more", len(unread)-i))
+			break
+		}
+		part := safe(u.Err)
+		if u.Section != "" {
+			part = u.Section + " left out, " + part
+		}
+		parts = append(parts, part)
+	}
+	return cond(inventory.ConditionDocumentsRead, metav1.ConditionFalse, reason, "the inventory was recorded without what these documents hold: "+strings.Join(parts, "; "))
 }
 
 // safe keeps only redfish's own outcome classes, which never carry a URL,
 // header or response body.
 func safe(err error) string {
-	prefix := redfish.ReadStage(err)
+	prefix := redfish.ReadResource(err)
+	if prefix == "" {
+		prefix = redfish.ReadStage(err)
+	}
 	if prefix != "" {
 		prefix += ": "
 	}
@@ -186,6 +228,8 @@ func safe(err error) string {
 		return prefix + status.Error()
 	case errors.Is(err, redfish.ErrIdentity):
 		return "the BMC returned a link outside the Redfish service"
+	case errors.Is(err, redfish.ErrMalformed):
+		return prefix + "the document is not valid JSON of the expected shape"
 	default:
 		return prefix + "transport failure or unreadable response"
 	}
