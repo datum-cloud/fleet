@@ -1082,3 +1082,24 @@ func TestAnUnknownOutcomeKeepsThePublishedEntry(t *testing.T) {
 		})
 	}
 }
+
+// TestARefusedHoldPutsBackThePublishedEntry: the API server refuses the
+// write of a hold. The site puts back the published entry of its last
+// report, so its next reconcile of the report reads the cache. It fails if
+// the hold's write keeps its entry.
+func TestARefusedHoldPutsBackThePublishedEntry(t *testing.T) {
+	hold := site.Hold{Name: "httpboot-firmware", Setting: "NWSK006", Digest: "digest-a", Message: "held", Since: time.Now().UTC().Truncate(time.Second)}
+	reads, err := readsAfterAFailedWrite(t, refuse(t), func(r *SiteReconciler, _ reconcile.Request) error {
+		return r.Hold(context.Background(), device, hold)
+	})
+	if !apierrors.IsForbidden(err) {
+		t.Fatalf("the hold returned %v, want Forbidden", err)
+	}
+	// The hold itself reads the report from the API server once.
+	if reads != 1 {
+		t.Fatalf("the site read the report from the API server %d times, want only the hold's own read", reads)
+	}
+	if report := liveReport(t); report == nil || len(report.Holds) != 0 {
+		t.Fatalf("the report carries %+v", report)
+	}
+}

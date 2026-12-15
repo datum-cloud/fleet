@@ -797,17 +797,8 @@ func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change 
 		if equality.Semantic.DeepEqual(holds, observation.Holds) {
 			return nil
 		}
-		seen, err := r.Runner.Store.Peek(device)
-		if err != nil {
-			return err
-		}
-		observation.Holds, observation.Fence, observation.ObservedAt = holds, FenceReport{Seen: seen}, r.now()
-		r.mu.Lock()
-		r.published[handoff.Name] = *observation.deepCopy()
-		r.mu.Unlock()
-		updated := handoff.DeepCopy()
-		updated.Status.Observation = &observation
-		return r.Client.Status().Patch(ctx, updated, client.MergeFromWithOptions(handoff, client.MergeFromWithOptimisticLock{}))
+		observation.Holds = holds
+		return r.publish(ctx, handoff, device, observation)
 	})
 }
 
