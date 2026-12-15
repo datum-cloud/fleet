@@ -593,13 +593,12 @@ begun record is what tells it.
 - **Where it is.** The record is the `began` field of the status of the
   assignment's own `MachineAllocationHandoff`, beside the fence and the
   result. It names the operation and the fence the site ran it under, when
-  it was written, and the site process that wrote it: a host name and a
-  UUID, in the form of a leader election identity. A handoff is one
-  admission of one operation, so a record can never be taken for another
-  attempt: one that names another operation, another fence, another
-  assignment digest or another cell is ignored. Two site processes that
-  overlap can write a record in the same second, so a process knows a
-  record as its own only by the writer.
+  it was written, and the site process that wrote it, by a per-process ID:
+  the host name and a UUID. A handoff is one admission of one operation, so
+  a record can never be taken for another attempt: one that names another
+  operation, another fence, another assignment digest or another cell is
+  ignored. Two site processes that overlap can write a record in the same
+  second, so a process knows a record as its own only by the writer.
 - **Who writes it.** Only the site, through the status subresource it
   already writes the result through. It needs no new permission and no new
   kind. Karmada reflects it to the hub with the rest of the observation;
@@ -714,6 +713,11 @@ An install the old build left with its window still open at the boot
 endpoint is caught regardless: the new run finds the window, undoes it and
 ends unknown. After the first rollout every site process writes the record,
 and this section no longer applies.
+
+The build that first names the record's writer needs no such steps, but
+while an older build overlaps it, the older build still knows a record as
+its own by the second it was written in, so it can take the newer build's
+record for its own.
 
 ## Secrets
 
