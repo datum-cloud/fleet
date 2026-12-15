@@ -216,7 +216,8 @@ func TestPinnedReadDiagnosis(t *testing.T) {
 				if wantDiscovery != metav1.ConditionTrue && status.Discovery.Inventory != nil {
 					t.Fatal("failed required read published inventory")
 				}
-				if code != 503 && delay != time.Hour || code == 503 && wantDiscovery == metav1.ConditionUnknown && delay >= time.Hour {
+				wantInterval := code != 503 || tc.stage == "authenticated-root"
+				if wantInterval && delay != time.Hour || !wantInterval && wantDiscovery == metav1.ConditionUnknown && delay >= time.Hour {
 					t.Fatalf("unexpected retry %v", delay)
 				}
 				for _, c := range status.Conditions {

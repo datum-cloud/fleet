@@ -285,7 +285,15 @@ type DeviceDiscovery struct {
 	// ServiceRoot is the last anonymous read of /redfish/v1.
 	ServiceRoot *ObservedServiceRoot `json:"serviceRoot,omitempty"`
 	// Inventory is the last complete authenticated read.
-	Inventory *ObservedInventory `json:"inventory,omitempty"`
+	Inventory      *ObservedInventory `json:"inventory,omitempty"`
+	LastCredential *CredentialAttempt `json:"lastCredential,omitempty"`
+}
+
+type CredentialAttempt struct {
+	SentAt              metav1.Time `json:"sentAt"`
+	Endpoint            string      `json:"endpoint"`
+	SecretVersionSHA256 string      `json:"secretVersionSHA256"`
+	Accepted            bool        `json:"accepted,omitempty"`
 }
 
 // ObservedTLS identifies the BMC's TLS key. PublicKeySHA256 is the value an

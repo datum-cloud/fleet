@@ -309,11 +309,12 @@ func TestIdentityComparison(t *testing.T) {
 
 // harness is a reconciler over a fake Milo client that records every write.
 type harness struct {
-	r      *Reconciler
-	c      client.Client
-	bmc    *fakeBMC
-	now    time.Time
-	writes []string
+	r         *Reconciler
+	c         client.Client
+	bmc       *fakeBMC
+	now       time.Time
+	writes    []string
+	statusErr error
 }
 
 func newHarness(t *testing.T, objects ...client.Object) *harness {
@@ -356,6 +357,9 @@ func newHarness(t *testing.T, objects ...client.Object) *harness {
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, o client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
 			record(sub + " patch")
+			if h.statusErr != nil {
+				return h.statusErr
+			}
 			return c.SubResource(sub).Patch(ctx, o, p, opts...)
 		},
 	}).Build()
