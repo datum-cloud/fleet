@@ -30,14 +30,20 @@ import (
 	"go.datum.net/fleet/internal/site/fixture"
 )
 
-// servingGateway stands in for the site's session gateway. It serves until
-// it is stopped or reaches its deadline. At its deadline it reports one
-// proven power cycle, so a result carries a step.
+// servingGateway stands in for the site's session gateway. It publishes
+// the example connection as progress, as the gateway does once the relay
+// holds its route, then serves until it is stopped or reaches its
+// deadline. At its deadline it reports one proven power cycle, so a result
+// carries a step.
 type servingGateway struct{}
 
 func (servingGateway) Check(context.Context, *site.Work) *custody.Refusal { return nil }
 
-func (servingGateway) Run(ctx context.Context, _ *site.Work) (any, error) {
+func (servingGateway) Run(ctx context.Context, work *site.Work) (any, error) {
+	connection := ops.SessionConnection{Route: exampleConnection.RouteID, GatewayPin: exampleConnection.GatewayPin}
+	if err := work.Publish(ops.PhaseDispatched, ops.SessionEvidence{Connection: &connection}); err != nil {
+		return nil, err
+	}
 	<-ctx.Done()
 	if site.DeadlinePassed(ctx) {
 		return ops.SessionEvidence{Commands: []ops.SessionCommandEvidence{{Command: ops.SessionPowerCycle, SentAt: metav1.Now(), Proven: true}}}, nil

@@ -138,6 +138,10 @@ func TestPhysicalCustomerLifecycleFlagsNeedTheirPrerequisites(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// Synthetic staging's simulator site serves sessions too.
+	if err := parse(t, append(append(append([]string{}, required...), synthetic...), "--management-sessions")...); err != nil {
+		t.Fatalf("management sessions with synthetic staging: %v", err)
+	}
 }
 
 func TestSyntheticFlagsRequireAndScopeStaging(t *testing.T) {
