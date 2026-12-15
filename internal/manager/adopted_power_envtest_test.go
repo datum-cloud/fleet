@@ -8,7 +8,9 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/allocation"
@@ -365,5 +367,79 @@ func TestCustomerRestart(t *testing.T) {
 	q.machine.Spec.RestartRequest = "restart-at-create"
 	if operation, err := e.allocator.Power(e.ctx, q.allocation, q.owner, q.machine); err != nil || operation != nil {
 		t.Fatalf("the restart request carried at the bind = %v, %v", operation, err)
+	}
+}
+
+// legacy replaces the bound allocation with one as an earlier build stored it:
+// no Machine generation and no bind-time power state. The Machine's Ready
+// condition reports the adopted server, as the staging handler wrote it then.
+func (p *powered) legacy() {
+	p.e.t.Helper()
+	ctx, admin := p.e.ctx, p.e.admin
+	stored := &fleetv1.MachineAllocation{}
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(p.allocation), stored); err != nil {
+		p.e.t.Fatal(err)
+	}
+	status := stored.Status
+	if err := admin.Patch(ctx, stored, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
+		p.e.t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, stored); err != nil {
+		p.e.t.Fatal(err)
+	}
+	old := stored.DeepCopyObject().(*fleetv1.MachineAllocation)
+	old.ResourceVersion, old.UID, old.Finalizers, old.DeletionTimestamp, old.Status = "", "", nil, nil, fleetv1.MachineAllocationStatus{}
+	old.Spec.MachineGeneration, old.Spec.InitialPowerState, old.Spec.InitialRestartRequest = 0, "", ""
+	p.e.until("the allocation is gone", func() bool {
+		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKeyFromObject(old), &fleetv1.MachineAllocation{}))
+	})
+	if err := admin.Create(ctx, old); err != nil {
+		p.e.t.Fatal(err)
+	}
+	old.Status = status
+	old.Status.FirstSeenPowerState, old.Status.PowerStateChanged = nil, false
+	if err := admin.Status().Update(ctx, old); err != nil {
+		p.e.t.Fatal(err)
+	}
+	p.allocation = old
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(p.machine), p.machine); err != nil {
+		p.e.t.Fatal(err)
+	}
+	apimeta.SetStatusCondition(&p.machine.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Adopted", ObservedGeneration: p.machine.Generation})
+	if err := admin.Status().Update(ctx, p.machine); err != nil {
+		p.e.t.Fatal(err)
+	}
+}
+
+// TestAnEarlierAdoptedAllocationRecordsItsFirstEmptyReadThroughTheProjector
+// runs the power projector, the only production caller of the allocator's
+// Power, on an adopted allocation stored by an earlier build. The first event
+// finds the Machine stating nothing and records that; the owner's Off for a
+// server that is on is then a request and runs once.
+func TestAnEarlierAdoptedAllocationRecordsItsFirstEmptyReadThroughTheProjector(t *testing.T) {
+	e := startEnv(t)
+	p := e.allocateAdopted(65, "", "")
+	p.legacy()
+
+	p.event()
+	held := &fleetv1.MachineAllocation{}
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(p.allocation), held); err != nil {
+		t.Fatal(err)
+	}
+	if held.Status.FirstSeenPowerState == nil || *held.Status.FirstSeenPowerState != "" {
+		t.Fatalf("first seen after an empty first event = %v", held.Status.FirstSeenPowerState)
+	}
+	p.requireOperations()
+
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "Off" })
+	p.settle()
+	operations := p.operations()
+	if len(operations) != 1 {
+		t.Fatalf("power operations = %v, want exactly one ForceOff", keys(operations))
+	}
+	for _, operation := range operations {
+		if operation.Spec.Action != ops.PowerForceOff {
+			t.Fatalf("operation = %+v", operation.Spec)
+		}
 	}
 }

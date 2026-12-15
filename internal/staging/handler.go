@@ -420,9 +420,9 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 // install the workload the server runs and does not vouch for it, so the
 // Machine is Ready with reason Adopted only while the latest BMC discovery
 // attempt succeeded and matched the server's identity, and Ready is Unknown
-// with reason AdoptedUnobserved otherwise. Fleet does not attach an adopted server's
-// network, so a Machine that requests interfaces reports NetworkReady
-// False, and is not Ready.
+// with reason AdoptedUnobserved otherwise. Fleet does not attach an adopted
+// server's network, so a Machine that requests interfaces reports
+// NetworkReady False, and is not Ready.
 func (h Handler) adopted(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time) manager.Outcome {
 	if len(claim.Spec.NetworkInterfaces) > 0 {
 		message := "Fleet does not attach the interfaces of an adopted server; another tool owns its switch ports."
@@ -439,7 +439,7 @@ func (h Handler) adopted(ctx context.Context, claim *fleetv1.Machine, record *fl
 		ready := condition("Ready", metav1.ConditionTrue, claim.Generation, ReasonAdopted, "The server is bound to this Machine with the workload it already ran. Fleet did not install that workload.")
 		return h.boundWithoutNetwork(ctx, claim, record, now, "Ready", &network, ready)
 	}
-	ready := condition("Ready", metav1.ConditionUnknown, claim.Generation, ReasonAdoptedUnobserved, "Fleet has no current read of this server's BMC that matches its identity.")
+	ready := condition("Ready", metav1.ConditionUnknown, claim.Generation, ReasonAdoptedUnobserved, "The latest BMC discovery attempt failed or did not match this server.")
 	// A Device status change, which every discovery attempt makes, wakes
 	// this Machine when discovery recovers.
 	return h.boundWithoutNetwork(ctx, claim, record, now, "Pending", &network, ready)

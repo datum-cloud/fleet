@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,7 +58,15 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 // Machine that is being deleted, asks for neither, holds no active
 // allocation, or holds a server Fleet does no work on asks for nothing.
 func requestPower(ctx context.Context, allocator *allocation.Allocator, machine allocation.Machine, current *fleetv1.Machine) error {
-	if current.DeletionTimestamp != nil || (current.Spec.PowerState == "" && current.Spec.RestartRequest == "") {
+	if current.DeletionTimestamp != nil {
+		return nil
+	}
+	// A Machine that states nothing asks for nothing, except that an adopted
+	// allocation of an earlier build records the powerState its Machine first
+	// carried, empty included, so the owner's first request is a change from
+	// it. Only a Machine already reported adopted reads its allocation then.
+	idle := current.Spec.PowerState == "" && current.Spec.RestartRequest == ""
+	if idle && !reportedAdopted(current) {
 		return nil
 	}
 	held, err := allocator.Get(ctx, machine)
@@ -65,6 +74,9 @@ func requestPower(ctx context.Context, allocator *allocation.Allocator, machine 
 		return nil
 	} else if err != nil {
 		return err
+	}
+	if idle && !allocation.AwaitsFirstPowerRead(held) {
+		return nil
 	}
 	_, err = allocator.Power(ctx, held, machine, current)
 	switch {
@@ -81,6 +93,13 @@ func requestPower(ctx context.Context, allocator *allocation.Allocator, machine 
 		return nil
 	}
 	return err
+}
+
+// reportedAdopted reports a Machine whose Ready condition carries the reason
+// of a Machine bound to an adopted server.
+func reportedAdopted(machine *fleetv1.Machine) bool {
+	ready := apimeta.FindStatusCondition(machine.Status.Conditions, "Ready")
+	return ready != nil && (ready.Reason == "Adopted" || ready.Reason == "AdoptedUnobserved")
 }
 
 // ProjectPower writes one Machine's status.power. The harness runners call

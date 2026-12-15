@@ -75,7 +75,7 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 	// An adopted allocation made before the bind-time value was recorded
 	// keeps the first value read, empty or not, so a request that follows an
 	// empty first read is still a change from it.
-	if allocation.Spec.Adopted() && allocation.Spec.MachineGeneration == 0 && allocation.Status.FirstSeenPowerState == nil && !allocation.Status.PowerStateChanged {
+	if AwaitsFirstPowerRead(allocation) {
 		recorded, err := a.recordFirstSeenPower(ctx, allocation, machine)
 		if err != nil {
 			return nil, err
@@ -129,6 +129,13 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 		}
 	}
 	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DevicePowerOperation{})
+}
+
+// AwaitsFirstPowerRead reports an adopted allocation of an earlier build
+// that has not yet recorded the powerState its Machine first carried. Power
+// must see its Machine once even when the Machine states nothing.
+func AwaitsFirstPowerRead(allocation *fleetv1.MachineAllocation) bool {
+	return allocation.Spec.Adopted() && allocation.Spec.MachineGeneration == 0 && allocation.Status.FirstSeenPowerState == nil && !allocation.Status.PowerStateChanged
 }
 
 // adoptedPowerAsked reports whether the Machine's powerState is a request
