@@ -336,6 +336,9 @@ type System struct {
 	noOnce       bool
 	qualifiedPXE bool
 	uefiOverride bool
+	// overrideModes is the BootSourceOverrideMode@Redfish.AllowableValues
+	// list, nil when the System reports none.
+	overrideModes []string
 }
 
 func (s System) ExplicitPXEOnce() bool { return s.qualifiedPXE }
@@ -479,6 +482,7 @@ func (c *Client) Identify(ctx context.Context, t Target) (System, error) {
 		sys.BootMode = "BIOS"
 	}
 	sys.uefiOverride = uefiOverride(string(s.Boot.BootSourceOverrideMode), raw.Boot.Modes)
+	sys.overrideModes = raw.Boot.Modes
 	return sys, nil
 }
 
@@ -531,8 +535,9 @@ func (c *Client) SetBootOnce(ctx context.Context, sys System, target string) err
 	}
 	boot := map[string]string{"BootSourceOverrideTarget": target, "BootSourceOverrideEnabled": "Once"}
 	// The System's own boot mode goes with the override, unchanged. Some
-	// BMCs, AMI MegaRAC among them, answer 400 to an override without it.
-	if before.mode != "" {
+	// BMCs, AMI MegaRAC among them, answer 400 to an override without it. A
+	// mode the System does not list as allowed is left out, as before.
+	if before.mode != "" && (sys.overrideModes == nil || contains(sys.overrideModes, before.mode)) {
 		boot["BootSourceOverrideMode"] = before.mode
 	}
 	resp, err := api.PatchWithHeaders(sys.Path, map[string]any{"Boot": boot}, headers)

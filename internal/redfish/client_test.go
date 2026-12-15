@@ -503,13 +503,27 @@ func TestObserveReadsTheLastResetTime(t *testing.T) {
 
 // The boot override carries the boot mode the System reports, unchanged:
 // AMI MegaRAC answers 400 to an override without it. A System that reports
-// no mode gets none.
+// no mode, or a mode its allowable list leaves out, gets none.
 func TestBootOverrideCarriesTheSystemsBootMode(t *testing.T) {
-	for name, mode := range map[string]string{"uefi": "UEFI", "legacy": "Legacy", "none": ""} {
+	for name, check := range map[string]struct {
+		mode, sent string
+		allowed    []string
+	}{
+		"uefi":             {mode: "UEFI", sent: "UEFI"},
+		"legacy":           {mode: "Legacy", sent: "Legacy"},
+		"none":             {},
+		"listed":           {mode: "UEFI", sent: "UEFI", allowed: []string{"Legacy", "UEFI"}},
+		"not listed":       {mode: "UEFI", allowed: []string{"Legacy"}},
+		"empty allow list": {mode: "UEFI", allowed: []string{}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			b := newStub()
-			if mode != "" {
-				b.docs["/redfish/v1/Systems/A"].(map[string]any)["Boot"].(map[string]any)["BootSourceOverrideMode"] = mode
+			boot := b.docs["/redfish/v1/Systems/A"].(map[string]any)["Boot"].(map[string]any)
+			if check.mode != "" {
+				boot["BootSourceOverrideMode"] = check.mode
+			}
+			if check.allowed != nil {
+				boot["BootSourceOverrideMode@Redfish.AllowableValues"] = check.allowed
 			}
 			c := stubClient(t, b, time.Second)
 			sys, err := c.Discover(context.Background(), Target{SystemID: "A", SystemUUID: uuidA})
@@ -527,8 +541,8 @@ func TestBootOverrideCarriesTheSystemsBootMode(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := map[string]string{"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Pxe"}
-			if mode != "" {
-				want["BootSourceOverrideMode"] = mode
+			if check.sent != "" {
+				want["BootSourceOverrideMode"] = check.sent
 			}
 			if !maps.Equal(sent.Boot, want) {
 				t.Fatalf("sent %v, want %v", sent.Boot, want)
