@@ -38,6 +38,7 @@ type hungBMC struct {
 	otherLinked   bool
 	onlyOther     bool
 	noReset       bool
+	mediaOutside  bool
 	managerType   string
 	recover       bool
 	resetTypes    []string
@@ -148,6 +149,9 @@ func (b *hungBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/redfish/v1/TaskService":         map[string]any{"Tasks": map[string]string{"@odata.id": "/redfish/v1/TaskService/Tasks"}},
 		"/redfish/v1/TaskService/Tasks":   map[string]any{"Members": []any{map[string]string{"@odata.id": "/redfish/v1/TaskService/Tasks/1"}}},
 		"/redfish/v1/TaskService/Tasks/1": map[string]any{"Id": "1", "TaskState": b.taskState},
+	}
+	if b.mediaOutside {
+		docs[manager].(map[string]any)["VirtualMedia"] = map[string]string{"@odata.id": "/redfish/v1/Chassis/C/VirtualMedia"}
 	}
 	if b.noReset {
 		docs[manager].(map[string]any)["Actions"] = map[string]any{}
@@ -310,6 +314,7 @@ func TestControllerResetNeedsAProvenManagerAndReset(t *testing.T) {
 		"another server named":                {func(b *hungBMC) { b.otherLinked = true }, unproven, "the Manager names a System other than the enrolled one"},
 		"no manager type":                     {func(b *hungBMC) { b.unlinked, b.managerType = true, "" }, unproven, "the Manager does not report type BMC"},
 		"this server alone, no reset offered": {func(b *hungBMC) { b.noReset = true }, "does not describe a manager reset the site can send", "read the Manager"},
+		"virtual media outside the manager":   {func(b *hungBMC) { b.mediaOutside = true }, "links its virtual media outside its manager", "virtual media outside the Manager"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

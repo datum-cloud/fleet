@@ -115,6 +115,8 @@ func (a RedfishAccess) unanswered(ctx context.Context, assignment Assignment, ta
 		switch {
 		case errors.Is(err, redfish.ErrManagerUnproven):
 			return refuse("the site cannot show that the manager serves this server alone, so reset it out of band")
+		case errors.Is(err, redfish.ErrManagerMedia):
+			return refuse("the site did not reset it, because the BMC links its virtual media outside its manager and the site cannot show that none is inserted, so reset it out of band")
 		case errors.Is(err, redfish.ErrUnsupported):
 			return refuse("the BMC does not describe a manager reset the site can send, so reset it out of band")
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -34,5 +35,25 @@ func TestControllerAcceptsTheRecordedManagerThatNamesNoServer(t *testing.T) {
 	controller, err := c.Controller(context.Background(), target)
 	if err != nil || controller.Path != "/redfish/v1/Managers/Self" || controller.ResetType() != "ForceRestart" {
 		t.Fatalf("controller %+v: %v", controller, err)
+	}
+}
+
+func TestControllerNeedsBothCollections(t *testing.T) {
+	managers, systems := map[string]string{"@odata.id": "/redfish/v1/Managers"}, map[string]string{"@odata.id": "/redfish/v1/Systems"}
+	for name, test := range map[string]struct {
+		root     map[string]any
+		unproven bool
+	}{
+		"no Systems":  {map[string]any{"Managers": managers}, true},
+		"no Managers": {map[string]any{"Systems": systems}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := cx171Stub(t, nil)
+			b.docs["/redfish/v1/"] = test.root
+			_, err := stubClient(t, b, time.Second).Controller(context.Background(), Target{SystemID: "Self", SystemUUID: cx171UUID})
+			if !errors.Is(err, ErrUnsupported) || errors.Is(err, ErrManagerUnproven) != test.unproven {
+				t.Fatalf("error = %v", err)
+			}
+		})
 	}
 }

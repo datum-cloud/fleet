@@ -11,6 +11,8 @@ import (
 
 var ErrManagerUnproven = fmt.Errorf("%w: the Manager is not shown to serve the enrolled System alone", ErrUnsupported)
 
+var ErrManagerMedia = fmt.Errorf("%w: virtual media outside the Manager", ErrUnsupported)
+
 var ErrControllerBusy = errors.New("redfish: the manager shows virtual media inserted, an update or a task running")
 
 var controllerResetPreference = []string{"GracefulRestart", "ForceRestart"}
@@ -45,8 +47,11 @@ func (c *Client) Controller(ctx context.Context, t Target) (Controller, error) {
 	if err := getJSON(api, schemas.DefaultServiceRoot, &root); err != nil {
 		return Controller{}, err
 	}
-	if root.Managers.ID == "" || root.Systems.ID == "" {
-		return Controller{}, fmt.Errorf("%w: service root has no Managers or no Systems collection", ErrUnsupported)
+	if root.Managers.ID == "" {
+		return Controller{}, fmt.Errorf("%w: service root has no Managers collection", ErrUnsupported)
+	}
+	if root.Systems.ID == "" {
+		return Controller{}, fmt.Errorf("%w: service root has no Systems collection", ErrManagerUnproven)
 	}
 	systems, err := cleanPath(root.Systems.ID)
 	if err != nil {
@@ -108,7 +113,7 @@ func (c *Client) Controller(ctx context.Context, t Target) (Controller, error) {
 	controller := Controller{Path: paths[0], ResetTypes: types, target: target}
 	if doc.VirtualMedia.ID != "" {
 		if controller.media, err = cleanPath(doc.VirtualMedia.ID); err != nil || !strings.HasPrefix(controller.media, paths[0]+"/") {
-			return Controller{}, fmt.Errorf("%w: virtual media outside the Manager", ErrUnsupported)
+			return Controller{}, ErrManagerMedia
 		}
 	}
 	return controller, nil
