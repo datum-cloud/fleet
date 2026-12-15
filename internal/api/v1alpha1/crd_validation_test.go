@@ -709,6 +709,8 @@ func TestARestartRequestAndAPowerStateChangeNeedSeparateUpdates(t *testing.T) {
 		{"restart alone", with("restart-1", ""), with("", ""), true},
 		{"restart alone, power unchanged", with("restart-2", "On"), with("restart-1", "On"), true},
 		{"power alone", with("", "Off"), with("", "On"), true},
+		{"a Machine stored before restarts existed, updated", with("", "On"), with("", "On"), true},
+		{"a Machine with a token, updated with no change", with("restart-1", "On"), with("restart-1", "On"), true},
 		{"power with the same token", with("restart-1", "Off"), with("restart-1", "On"), true},
 		{"power with the token cleared", with("", "Off"), with("restart-1", "On"), true},
 		{"restart and power at once", with("restart-1", "Off"), with("", "On"), false},
@@ -726,11 +728,11 @@ func TestARestartRequestAndAPowerStateChangeNeedSeparateUpdates(t *testing.T) {
 	}
 }
 
-// TestAnAdoptedAllocationPinsItsGenerationAndAnInstallTargetOnlyWhenStaffDeclaredOne
-// requires an adopted allocation to pin the Machine generation it was bound
-// at and never a clean handoff, and to pin target disks exactly when it pins
-// the HTTPS install target staff declared for its server.
-func TestAnAdoptedAllocationPinsItsGenerationAndAnInstallTargetOnlyWhenStaffDeclaredOne(t *testing.T) {
+// TestAnAdoptedAllocationPinsAnInstallTargetOnlyWhenStaffDeclaredOne refuses a
+// clean handoff for an adopted allocation, and requires it to pin target
+// disks exactly when it pins the HTTPS install target staff declared for its
+// server.
+func TestAnAdoptedAllocationPinsAnInstallTargetOnlyWhenStaffDeclaredOne(t *testing.T) {
 	crd := loadCRDs(t)["machineallocations.metal.datumapis.com"]
 	for _, test := range []struct {
 		name       string
@@ -748,7 +750,9 @@ func TestAnAdoptedAllocationPinsItsGenerationAndAnInstallTargetOnlyWhenStaffDecl
 		}, false},
 		{"an initial power state", func(spec map[string]any) { delete(spec, "targetDisks"); spec["initialPowerState"] = "Off" }, true},
 		{"another initial power state", func(spec map[string]any) { delete(spec, "targetDisks"); spec["initialPowerState"] = "Restart" }, false},
-		{"no generation", func(spec map[string]any) { delete(spec, "targetDisks"); delete(spec, "machineGeneration") }, false},
+		// An allocation stored before the generation existed has none, and
+		// the allocator, not a rule that its own updates would fail, binds it.
+		{"no generation", func(spec map[string]any) { delete(spec, "targetDisks"); delete(spec, "machineGeneration") }, true},
 		{"clean handoff", func(spec map[string]any) {
 			delete(spec, "targetDisks")
 			spec["cleanHandoff"] = map[string]any{"wipe": "wipe-1", "fence": int64(1)}
