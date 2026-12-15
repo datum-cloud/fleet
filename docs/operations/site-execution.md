@@ -592,11 +592,14 @@ begun record is what tells it.
 
 - **Where it is.** The record is the `began` field of the status of the
   assignment's own `MachineAllocationHandoff`, beside the fence and the
-  result. It names the operation and the fence the site ran it under, and
-  when it was written. A handoff is one admission of one operation, so a
-  record can never be taken for another attempt: one that names another
-  operation, another fence, another assignment digest or another cell is
-  ignored.
+  result. It names the operation and the fence the site ran it under, when
+  it was written, and the site process that wrote it: a host name and a
+  UUID, in the form of a leader election identity. A handoff is one
+  admission of one operation, so a record can never be taken for another
+  attempt: one that names another operation, another fence, another
+  assignment digest or another cell is ignored. Two site processes that
+  overlap can write a record in the same second, so a process knows a
+  record as its own only by the writer.
 - **Who writes it.** Only the site, through the status subresource it
   already writes the result through. It needs no new permission and no new
   kind. Karmada reflects it to the hub with the rest of the observation;

@@ -107,14 +107,19 @@ type RelayDeclaration struct {
 }
 
 // Began is the site's record that it began one assignment: the operation and
-// the fence it ran under, and when the record was written. The site writes
-// it, and waits for the API server to confirm the write, before the
-// assignment's first effect on a server or a boot endpoint. A handoff with
-// no record and no result was begun by no site process, so nothing ran.
+// the fence it ran under, when the record was written, and the site process
+// that wrote it. The site writes it, and waits for the API server to confirm
+// the write, before the assignment's first effect on a server or a boot
+// endpoint. A handoff with no record and no result was begun by no site
+// process, so nothing ran.
 type Began struct {
 	Operation ops.OperationReference `json:"operation"`
 	Fence     int64                  `json:"fence"`
 	At        time.Time              `json:"at"`
+	// Writer is the identity of the site process that wrote the record. Two
+	// site processes that overlap can write a record in the same second, so
+	// only the writer tells which process a record is.
+	Writer string `json:"writer,omitempty"`
 }
 
 // DeliveryDeclaration is the delivery methods the site's enrollment
