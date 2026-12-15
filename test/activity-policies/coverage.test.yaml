@@ -44378,6 +44378,168 @@ tests:
           machineOfferingRef: {"name": "o"}
           audience: {"projectRef": {"name": "p"}}
     exp_no_match: true
+  - name: "DevicePowerOperation graceful restart requested for an allocation"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations"
+      user: {"username": "system:fleet-release-controller@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata:
+          name: "node7-rack9-ex1-devicepoweroperation-graceful"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "GracefulRestart"
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+    exp_policy: "fleet.datumapis.com-devicepoweroperation"
+    exp_rule: "request-for-allocation"
+    exp_summary: "Fleet asked to gracefully restart server node7-rack9-ex1 for allocation alloc-8f2c1"
+  - name: "DevicePowerOperation graceful restart requested for an allocation, as a dry run"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations?dryRun=All"
+      user: {"username": "system:fleet-release-controller@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata:
+          name: "node7-rack9-ex1-devicepoweroperation-graceful"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "GracefulRestart"
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+    exp_no_match: true
+  - name: "DevicePowerOperation graceful restart requested for an allocation, refused"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations"
+      user: {"username": "system:fleet-release-controller@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DevicePowerOperation graceful restart requested for an allocation, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata:
+          name: "node7-rack9-ex1-devicepoweroperation-graceful"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "GracefulRestart"
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+    exp_policy: "fleet.datumapis.com-devicepoweroperation"
+    exp_rule: "request-for-allocation"
+    exp_summary: "eve@fleet.datumapis.com asked to gracefully restart server node7-rack9-ex1 for allocation alloc-8f2c1"
+  - name: "DevicePowerOperation graceful restart ended Succeeded"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-graceful/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-graceful"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata:
+          name: "node7-rack9-ex1-devicepoweroperation-graceful"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "GracefulRestart"
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+        status: {"phase": "Succeeded"}
+    exp_policy: "fleet.datumapis.com-devicepoweroperation"
+    exp_rule: "succeeded"
+    exp_summary: "Graceful restart of server node7-rack9-ex1 succeeded"
+  - name: "DevicePowerOperation graceful restart ended Succeeded, as a dry run"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-graceful/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-graceful"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata:
+          name: "node7-rack9-ex1-devicepoweroperation-graceful"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "GracefulRestart"
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+        status: {"phase": "Succeeded"}
+    exp_no_match: true
+  - name: "DevicePowerOperation graceful restart ended Succeeded, refused"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-graceful/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-graceful"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
   - name: "DeviceManagementSession opened for an allocation"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -50105,6 +50267,123 @@ tests:
           machineProfileRef: {"name": "c3-large"}
           locationRef: {"name": "us-central-1"}
           powerState: "Off"
+    exp_no_match: true
+  - name: "Machine restart asked"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          restartRequest: "restart-1"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "restart"
+    exp_summary: "carol@example.com asked to restart machine web-1"
+  - name: "Machine restart asked, as a dry run"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          restartRequest: "restart-1"
+    exp_no_match: true
+  - name: "Machine restart asked, refused"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 422}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Machine restart asked, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          restartRequest: "restart-1"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "restart"
+    exp_summary: "eve@fleet.datumapis.com asked to restart machine web-1"
+  - name: "Machine restart asked, sent to status"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1/status"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          restartRequest: "restart-1"
     exp_no_match: true
   - name: "Machine turned off"
     policy: "metal.datumapis.com-machine"

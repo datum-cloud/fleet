@@ -51,7 +51,7 @@ func (a *Allocator) Attach(ctx context.Context, allocation *fleetv1.MachineAlloc
 	if allocation.Spec.AllocationOnly {
 		return nil, false, ErrAllocationOnly
 	}
-	if allocation.Spec.Adopted() {
+	if allocation.Spec.Adopted() && !AttachesAdopted {
 		return nil, false, ErrAdopted
 	}
 	if allocation.Status.Phase != fleetv1.AllocationActive {

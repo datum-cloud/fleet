@@ -25,13 +25,19 @@ const (
 	PowerForceOff     PowerAction = "ForceOff"
 	PowerForceRestart PowerAction = "ForceRestart"
 	PowerCycle        PowerAction = "PowerCycle"
+	// PowerGracefulRestart asks the operating system to shut down and the
+	// server to start again. Only a customer restart uses it.
+	PowerGracefulRestart PowerAction = "GracefulRestart"
 )
 
-// PowerActions is every action, in the order the staff menu lists them.
-var PowerActions = []PowerAction{PowerOn, PowerForceOff, PowerForceRestart, PowerCycle}
+// PowerActions is every action: the staff menu's, in its order, then the
+// customer restart's graceful action.
+var PowerActions = []PowerAction{PowerOn, PowerForceOff, PowerForceRestart, PowerCycle, PowerGracefulRestart}
 
 // Resets reports whether the action resets a running server.
-func (a PowerAction) Resets() bool { return a == PowerForceRestart || a == PowerCycle }
+func (a PowerAction) Resets() bool {
+	return a == PowerForceRestart || a == PowerCycle || a == PowerGracefulRestart
+}
 
 type DevicePowerOperationSpec struct {
 	OperationEnvelope `json:",inline"`
@@ -45,6 +51,10 @@ type DevicePowerOperationSpec struct {
 	// refused operation is not created again until the generation changes.
 	// A staff operation omits it.
 	MachineGeneration int64 `json:"machineGeneration,omitempty"`
+	// RestartRequest is the Machine's spec.restartRequest a provider restart
+	// carries out. Fleet creates at most one operation for each value, so a
+	// restart is never repeated. Staff operations omit it.
+	RestartRequest string `json:"restartRequest,omitempty"`
 }
 
 // ObservedPowerState is a Redfish ComputerSystem PowerState.

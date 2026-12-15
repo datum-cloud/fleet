@@ -3,6 +3,9 @@ package allocation
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,7 +17,10 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/catalog"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site/fixture"
 )
 
@@ -107,11 +113,13 @@ func (e *env) requireNoEffect(device string, fence int64, allocation *fleetv1.Ma
 // that was never commissioned. A reserved-only Machine of the reserved
 // project binds it and Fleet runs nothing on it: no commissioning, power,
 // wipe, install, boot claim or network attachment, before or after more
-// coordinator passes, and installing, powering or attaching is refused.
+// coordinator passes. The power state and restart request the Machine
+// carried when it was bound ask for nothing, and attaching is refused.
 func TestAReservedOnlyMachineBindsAnAdoptedServerWithNoEffect(t *testing.T) {
 	e := startEnv(t)
 	device := e.inUse(1)
 	owner := e.reservedOnly(1)
+	owner.RestartRequest, owner.PowerState = "restart-at-create", "Off"
 	e.adopt(device.Name, owner.Machine.Consumer)
 	if offered, _, err := e.projector.Offer(e.ctx, e.capacity(device.Name)); err != nil || offered {
 		t.Fatalf("the adopted server is offered: %v, %v", offered, err)
@@ -124,7 +132,8 @@ func TestAReservedOnlyMachineBindsAnAdoptedServerWithNoEffect(t *testing.T) {
 	}
 	spec := bound.Spec
 	if bound.Status.Phase != fleetv1.AllocationActive || spec.DeviceRef.Name != device.Name || !spec.Adopted() || spec.AllocationOnly || !spec.ReservedOnly ||
-		spec.BootInterface != "primary" || spec.TargetDisks != nil || spec.HTTPSInstall != nil || len(spec.Drives) == 0 || spec.Hardware.CPU.Cores != 2 || spec.Hardware.Memory.Capacity != "2Gi" {
+		spec.BootInterface != "primary" || len(spec.TargetDisks) != 0 || spec.InitialPowerState != "Off" || spec.HTTPSInstall != nil || spec.CleanHandoff != nil || len(spec.Drives) == 0 ||
+		spec.Hardware.CPU.Cores != 2 || spec.Hardware.Memory.Capacity != "2Gi" || spec.MachineGeneration != 1 || spec.InitialRestartRequest != "restart-at-create" {
 		t.Fatalf("adopted allocation = %+v, %s", spec, bound.Status.Phase)
 	}
 	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderAllocation || holder.AllocationRef.Name != bound.Name {
@@ -137,20 +146,285 @@ func TestAReservedOnlyMachineBindsAnAdoptedServerWithNoEffect(t *testing.T) {
 	}
 	e.requireNoEffect(device.Name, fence, bound)
 
-	if _, err := e.allocator.Install(e.ctx, bound, Installation{Installation: e.installation(1, "first", ""), Image: image()}); !errors.Is(err, ErrAdopted) {
-		t.Fatalf("install = %v, want %v", err, ErrAdopted)
+	// The Machine as it was bound: it asks for Off, and the server is on. It
+	// carries a restart request. Neither asks for anything, at the bind
+	// generation or at a later one that leaves them alone.
+	for _, generation := range []int64{1, 2} {
+		machine := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: owner.Machine.Namespace, Name: owner.Machine.Name, UID: owner.Machine.UID, Generation: generation},
+			Spec:   fleetv1.MachineSpec{PowerState: "Off", RestartRequest: "restart-at-create"},
+			Status: fleetv1.MachineStatus{Power: &fleetv1.PowerStatus{State: "On"}}}
+		if operation, err := e.allocator.Power(e.ctx, bound, owner.Machine, machine); err != nil || operation != nil {
+			t.Fatalf("power at generation %d = %v, %v", generation, operation, err)
+		}
 	}
 	machine := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: owner.Machine.Namespace, Name: owner.Machine.Name, UID: owner.Machine.UID, Generation: 2},
-		Spec:   fleetv1.MachineSpec{PowerState: "On", NetworkInterfaces: []fleetv1.NetworkInterfaceRequest{{Name: "primary"}}},
-		Status: fleetv1.MachineStatus{Power: &fleetv1.PowerStatus{State: "Off"}}}
-	if _, err := e.allocator.Power(e.ctx, bound, owner.Machine, machine); !errors.Is(err, ErrAdopted) {
-		t.Fatalf("power = %v, want %v", err, ErrAdopted)
-	}
+		Spec: fleetv1.MachineSpec{NetworkInterfaces: []fleetv1.NetworkInterfaceRequest{{Name: "primary"}}}}
 	e.allocator.Network = refusingNetwork{}
 	if _, _, err := e.allocator.Attach(e.ctx, bound, machine); !errors.Is(err, ErrAdopted) {
 		t.Fatalf("attach = %v, want %v", err, ErrAdopted)
 	}
 	e.requireNoEffect(device.Name, fence, bound)
+}
+
+// TestAnAdoptedServerIsNotReinstalledOnTheGlobalTargetDisks binds an adopted
+// server at a site whose allocator names global target disks, and finds
+// nothing ran and no target was pinned from them. A reinstall is refused
+// with a reason, and creates nothing, because staff declared no install
+// target for this server. The release still wipes the server, and the
+// commissioning that predates the adoption still does not prepare it.
+func TestAnAdoptedServerIsNotReinstalledOnTheGlobalTargetDisks(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	owner := e.reservedOnly(1)
+	e.adopt(device.Name, owner.Machine.Consumer)
+	// Staff declare the firmware mode, which the image must boot in.
+	capacity := e.capacity(device.Name)
+	capacity.Spec.Adoption.Hardware.Firmware = &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI}
+	if err := e.admin.Update(e.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.allocator.TargetDisks) == 0 {
+		t.Fatal("the fixture allocator names no global target disks, so the test proves nothing")
+	}
+	// The commissioning that predates the adoption is the only operation.
+	fence, before := e.custody(device.Name).Spec.Fence, e.operations(device.Name)
+	bound, err := e.allocator.Allocate(e.ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bound.Spec.TargetDisks) != 0 || bound.Spec.HTTPSInstall != nil || bound.Spec.CleanHandoff != nil {
+		t.Fatalf("the adopted allocation pins an install target: %+v", bound.Spec)
+	}
+	for range 5 {
+		if err := e.loop.Pass(e.ctx); err != nil {
+			t.Logf("pass: %v", err)
+		}
+	}
+	if after := e.operations(device.Name); !maps.Equal(after, before) {
+		t.Fatalf("operations after the bind = %v, before %v", after, before)
+	}
+	if state := e.custody(device.Name); state.Spec.Fence != fence || state.Spec.ActiveOperation != nil {
+		t.Fatalf("custody after the bind = %+v (fence was %d)", state.Spec, fence)
+	}
+
+	if _, err := e.allocator.Install(e.ctx, bound, Installation{Installation: e.installation(1, "reinstall", ""), Image: image()}); !errors.Is(err, ErrAdoptedNoTarget) || !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("install = %v, want %v", err, ErrAdoptedNoTarget)
+	}
+	if after := e.operations(device.Name); !maps.Equal(after, before) {
+		t.Fatalf("operations after the refused install = %v, before %v", after, before)
+	}
+
+	e.release(bound, owner.Machine)
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(bound.Name, 1)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseSucceeded {
+		t.Fatalf("release wipe = %+v, %v", wipe.Status, err)
+	}
+	if prepared := e.projectedPrepared(device.Name); prepared == nil || prepared.Status != metav1.ConditionFalse || prepared.Reason != custody.ReasonAdopted {
+		t.Fatalf("Prepared after the release = %+v", prepared)
+	}
+	again := e.reservedOnly(1)
+	again.Machine.UID, again.Machine.Name = "00000000-0000-4000-8000-000000000995", "again"
+	if _, err := e.allocator.Allocate(e.ctx, again); !errors.Is(err, ErrInsufficientCapacity) || !errors.Is(err, ErrAdoptionBlocked) {
+		t.Fatalf("a second adoption of the released server: %v", err)
+	}
+}
+
+// TestAnAdoptedServerReinstallsOnlyOnTheDiskStaffDeclared binds an adopted
+// server at a physical site. Its target is the disk serial staff declared
+// for the server, checked against the drives discovery lists, and a serial
+// discovery does not list refuses the bind. The reinstall targets that one
+// disk, and the allocation records no clean handoff.
+func TestAnAdoptedServerReinstallsOnlyOnTheDiskStaffDeclared(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	storage := cleaning.StorageOf(device)
+	storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	owner := e.reservedOnly(1)
+	e.adopt(device.Name, owner.Machine.Consumer)
+	e.allocator.PhysicalHTTPS = true
+	declare := func(serial string) {
+		capacity := e.capacity(device.Name)
+		capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: serial}
+		if err := e.admin.Update(e.ctx, capacity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	declare("SERIAL-NOT-IN-DISCOVERY")
+	if _, err := e.allocator.Allocate(e.ctx, owner); !errors.Is(err, ErrPhysicalInputs) {
+		t.Fatalf("a declared disk discovery does not list: %v", err)
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("custody = %+v", holder)
+	}
+	declare(storage.Drives[0].SerialNumber)
+	bound, err := e.allocator.Allocate(e.ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{httpsboot.TargetDisk(storage.Drives[0].SerialNumber)}; !slices.Equal(bound.Spec.TargetDisks, want) || bound.Spec.HTTPSInstall == nil || bound.Spec.CleanHandoff != nil {
+		t.Fatalf("the adopted allocation's install target = %+v", bound.Spec)
+	}
+	request := Installation{Installation: e.installation(1, "reinstall", ""), Image: image()}
+	request.Image.Definition.HTTPSInstall = &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
+	operation, err := e.allocator.Install(e.ctx, bound, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(operation.Spec.TargetDisks, bound.Spec.TargetDisks) || operation.Spec.HTTPSInstall == nil {
+		t.Fatalf("installation = %+v", operation.Spec)
+	}
+}
+
+// adoptedTarget binds an adopted server with a declared install target at a
+// physical site, with the given Installations recorded as existing at the
+// bind, and returns the allocation and an HTTPS image to install.
+func (e *env) adoptedTarget(recorded *[]string) (*fleetv1.MachineAllocation, catalog.Image) {
+	e.t.Helper()
+	device := e.server(1)
+	storage := cleaning.StorageOf(device)
+	storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	owner := e.reservedOnly(1)
+	owner.Installations = recorded
+	e.adopt(device.Name, owner.Machine.Consumer)
+	e.allocator.PhysicalHTTPS = true
+	capacity := e.capacity(device.Name)
+	capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+	if err := e.admin.Update(e.ctx, capacity); err != nil {
+		e.t.Fatal(err)
+	}
+	bound, err := e.allocator.Allocate(e.ctx, owner)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	picked := image()
+	picked.Definition.HTTPSInstall = &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
+	return bound, picked
+}
+
+// TestAnAdoptedServerInstallsOnlyWhatWasAskedForAfterTheBind refuses an
+// Installation that existed when the Machine was bound, with no operation
+// created, and installs one created later. The record is the allocation's
+// own, so it holds across a restart of the manager, and an allocation that
+// lacks it installs nothing.
+func TestAnAdoptedServerInstallsOnlyWhatWasAskedForAfterTheBind(t *testing.T) {
+	e := startEnv(t)
+	bound, picked := e.adoptedTarget(&[]string{"asked-before"})
+	if bound.Spec.InstallationsAtBind == nil || !slices.Equal(*bound.Spec.InstallationsAtBind, []string{"asked-before"}) {
+		t.Fatalf("the allocation records %v", bound.Spec.InstallationsAtBind)
+	}
+	if _, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(1, "asked-before", ""), Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("an Installation asked for before the bind = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if got := e.operations(e.read(bound).Spec.DeviceRef.Name)["DeviceInstallation"]; got != 0 {
+		t.Fatalf("a refused Installation created %d operations", got)
+	}
+	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(2, "asked-after", ""), Image: picked}); err != nil || operation == nil {
+		t.Fatalf("an Installation asked for after the bind = %v, %v", operation, err)
+	}
+
+	// An allocation that records nothing installs nothing.
+	unrecorded := e.read(bound)
+	unrecorded.Spec.InstallationsAtBind = nil
+	if _, err := e.allocator.Install(e.ctx, unrecorded, Installation{Installation: e.installation(3, "asked-later", ""), Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("an allocation with no record = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+}
+
+// TestAnAdoptedBindNeedsTheMachinesInstallations refuses to bind adopted
+// capacity for a caller that did not read the Machine's Installations.
+func TestAnAdoptedBindNeedsTheMachinesInstallations(t *testing.T) {
+	e := startEnv(t)
+	device := e.inUse(1)
+	owner := e.reservedOnly(1)
+	owner.Installations = nil
+	e.adopt(device.Name, owner.Machine.Consumer)
+	if _, err := e.allocator.Allocate(e.ctx, owner); !errors.Is(err, errAdoptedInstallations) {
+		t.Fatalf("allocate = %v, want %v", err, errAdoptedInstallations)
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("custody = %+v", holder)
+	}
+}
+
+// TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt
+// stores an adopted allocation as #664 made it, with no Machine generation
+// and no record of Installations. The first Installation read lists the
+// Machine's, records them on the status, and refuses every one of them; one
+// created after the record installs. A reader that cannot list them, or a
+// record lost with its write, installs nothing.
+func TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt(t *testing.T) {
+	e := startEnv(t)
+	bound, picked := e.adoptedTarget(&[]string{})
+	device := bound.Spec.DeviceRef.Name
+	for _, name := range []string{"old-one", "old-two"} {
+		installation := e.installation(1, name, "")
+		installation.UID = ""
+		if err := e.admin.Create(e.ctx, installation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	earlier := func() *fleetv1.MachineAllocation {
+		current := e.read(bound)
+		current.Spec.MachineGeneration, current.Spec.InitialPowerState, current.Spec.InstallationsAtBind = 0, "", nil
+		return current
+	}
+
+	// No reader: nothing is read, so nothing installs.
+	if _, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(1, "old-one", ""), Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("no consumer reader = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if e.read(bound).Status.FirstSeenInstallations != nil {
+		t.Fatal("a record was written with no reader")
+	}
+
+	// The first read records both, and refuses the one it was asked for.
+	if _, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(1, "old-one", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("an Installation that preceded the upgrade = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if got := e.read(bound).Status.FirstSeenInstallations; got == nil || !slices.Equal(*got, []string{"old-one", "old-two"}) {
+		t.Fatalf("the recorded Installations = %v", got)
+	}
+
+	// The record stands as the first read left it, as for a manager that
+	// restarted: the other old one is refused, and a new one installs.
+	created := e.installation(2, "new-one", "")
+	created.UID = ""
+	if err := e.admin.Create(e.ctx, created); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(1, "old-two", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("the other old Installation = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if got := e.operations(device)["DeviceInstallation"]; got != 0 {
+		t.Fatalf("refused Installations created %d operations", got)
+	}
+	if operation, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(2, "new-one", ""), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
+		t.Fatalf("an Installation created after the record = %v, %v", operation, err)
+	}
+}
+
+// TestAnAdoptedBindNeedsTheMachineGeneration refuses to bind adopted
+// capacity for a caller that did not say which Machine generation it read:
+// without it, the power request the Machine carried at the bind could run
+// on the server.
+func TestAnAdoptedBindNeedsTheMachineGeneration(t *testing.T) {
+	e := startEnv(t)
+	device := e.inUse(1)
+	owner := e.reservedOnly(1)
+	owner.MachineGeneration = 0
+	e.adopt(device.Name, owner.Machine.Consumer)
+	if _, err := e.allocator.Allocate(e.ctx, owner); !errors.Is(err, errAdoptedGeneration) {
+		t.Fatalf("allocate = %v, want %v", err, errAdoptedGeneration)
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("custody = %+v", holder)
+	}
 }
 
 // TestOnlyAReservedOnlyMachineOfTheProjectBindsAdoptedCapacity offers an

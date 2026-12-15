@@ -460,6 +460,17 @@ for kind, word, spec, request, result in ops:
       no_match=True)
     negatives(kind, name)
 
+# A graceful restart is worded like the other power actions.
+graceful = {"deviceRef": {"name": dev}, "action": "GracefulRestart"}
+graceful_name = f"{dev}-devicepoweroperation-graceful"
+t("DevicePowerOperation graceful restart requested for an allocation", "DevicePowerOperation",
+  audit("DevicePowerOperation", "create", None, user=FLEET_USER, resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid)),
+  "request-for-allocation", f"Fleet asked to gracefully restart server {dev} for allocation {alloc}")
+t("DevicePowerOperation graceful restart ended Succeeded", "DevicePowerOperation",
+  audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
+        resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid, status={"phase": "Succeeded"})),
+  "succeeded", f"Graceful restart of server {dev} succeeded")
+
 # ---- management sessions -------------------------------------------------
 kind = "DeviceManagementSession"
 name = f"{alloc}-session-1"
@@ -587,6 +598,8 @@ t("Machine clears optional power state", "Machine", audit("Machine", "patch", "w
 t("Machine tested then turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST,
   req=[{"op": "test", "path": "/spec/powerState", "value": "On"}, {"op": "replace", "path": "/spec/powerState", "value": "Off"}],
   resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
+t("Machine restart asked", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"restartRequest": "restart-1"}},
+  resp=obj("Machine", "web-1", dict(mspec, restartRequest="restart-1"))), "restart", f"{CUST} asked to restart machine web-1")
 t("Machine turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "Off"}},
   resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
 t("Machine turned on", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "On"}},

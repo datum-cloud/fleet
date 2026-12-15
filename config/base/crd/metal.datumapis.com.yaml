@@ -344,6 +344,14 @@ spec:
                 (!has(self.creator) && !has(oldSelf.creator)) ||
                 (has(self.creator) && has(oldSelf.creator) && self.creator == oldSelf.creator)
               message: creator is immutable
+            # A new restart request takes the one power operation of its
+            # update, so a powerState changed in the same update would be
+            # dropped without a word.
+            - rule: >-
+                !has(self.restartRequest) ||
+                (has(oldSelf.restartRequest) && self.restartRequest == oldSelf.restartRequest) ||
+                (has(self.powerState) ? self.powerState : '') == (has(oldSelf.powerState) ? oldSelf.powerState : '')
+              message: ask for a restart and change powerState in separate updates; the restart takes the update's one power operation
             properties:
               creator:
                 type: object
@@ -388,6 +396,8 @@ spec:
                             properties: {name: {type: string, minLength: 1}}
                     reclaimPolicy: {type: string, enum: [Delete, Retain], default: Delete}
               powerState: {type: string, enum: ["On", "Off"]}
+              # Each new value asks for one restart of the server.
+              restartRequest: {type: string, minLength: 1, maxLength: 63, pattern: '^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'}
           status:
             type: object
             x-kubernetes-validations:
@@ -497,13 +507,21 @@ spec:
             - {rule: 'self == oldSelf', message: MachineAllocation identity and endpoints are immutable}
             # Every allocation pins its boot and install inputs, except one
             # marked allocation-only, which pins neither and an empty drive
-            # manifest, and an adopted one, which pins no target disks.
+            # manifest, and an adopted one, which pins target disks only with
+            # the HTTPS install target its capacity declares.
             - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && (has(self.targetDisks) || has(self.adoption))'
-              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither, or adopted, which pins no target disks
-            # An adopted allocation pins the boot interface and the drives
-            # its release wipes, and no install target.
-            - rule: '!has(self.adoption) || (!(has(self.allocationOnly) && self.allocationOnly) && has(self.bootInterface) && size(self.drives) > 0 && !has(self.targetDisks) && !has(self.httpsInstall) && !has(self.cleanHandoff))'
-              message: an adopted allocation pins a boot interface and at least one drive to wipe, and no install target
+              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither, or adopted, which pins target disks only with an HTTPS install target
+            # An adopted allocation pins the drives its release wipes and no
+            # clean handoff: its disks hold its own consumer's workload. It
+            # installs only on a disk staff declared for the server, so it
+            # pins target disks exactly when it pins an HTTPS install target.
+            # The Machine generation it was bound at is not a rule here: an
+            # allocation stored before that field existed carries none, and
+            # any rule it fails would refuse its status and finalizer updates
+            # while it releases. The allocator binds a generation and the
+            # schema's minimum keeps it positive.
+            - rule: '!has(self.adoption) || (!(has(self.allocationOnly) && self.allocationOnly) && size(self.drives) > 0 && !has(self.cleanHandoff) && has(self.targetDisks) == has(self.httpsInstall))'
+              message: an adopted allocation pins at least one drive to wipe, no clean handoff, and target disks only with an HTTPS install target
             properties:
               # No spec holds an object UID. The allocation's name hashes the
               # consumer and Machine UIDs, and its labels record them.
@@ -701,6 +719,21 @@ spec:
                         required: [capacity]
                         properties:
                           capacity: {type: string, minLength: 1, maxLength: 63}
+              # The Machine's generation and restart request when the
+              # allocation was made. That restart request asks for nothing.
+              # An adopted allocation serves powerState only once it differs
+              # from initialPowerState, whatever the generation.
+              machineGeneration: {type: integer, format: int64, minimum: 1}
+              initialRestartRequest: {type: string, minLength: 1, maxLength: 63}
+              # The Machine's powerState when the allocation was made. An
+              # adopted allocation serves powerState only once it differs.
+              initialPowerState: {type: string, enum: ["On", "Off"]}
+              # The Installations that named the Machine when it was bound.
+              # An adopted allocation installs none of them.
+              installationsAtBind:
+                type: array
+                maxItems: 256
+                items: {type: string, minLength: 1, maxLength: 253}
               cleanHandoff:
                 type: object
                 required: [wipe, fence]
@@ -730,6 +763,22 @@ spec:
               message: a released MachineAllocation is terminal
             properties:
               phase: {type: string, enum: [Pending, Active, Releasing, Released, Unknown]}
+              # The powerState a Machine carried when Fleet first read an
+              # adopted allocation that records no bind-time value, empty for
+              # none.
+              firstSeenPowerState: {type: string, enum: ["", "On", "Off"]}
+              # Set once the Machine's powerState differed from that value;
+              # the Machine's powerState is then the owner's request.
+              powerStateChanged: {type: boolean}
+              # The Installations that named the Machine when Fleet first read
+              # an adopted allocation that records none at the bind.
+              firstSeenInstallations:
+                type: array
+                maxItems: 256
+                items: {type: string, minLength: 1, maxLength: 253}
+              # The newest restartRequest Fleet decided to serve, written
+              # before its operation is created.
+              lastRestartRequest: {type: string, minLength: 1, maxLength: 63}
               wipe:
                 type: object
                 required: [name, step]

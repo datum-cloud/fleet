@@ -24,10 +24,40 @@ var (
 	// ErrAdoptionBlocked means adopted capacity cannot bind the Machine
 	// now. The search skips it and says why.
 	ErrAdoptionBlocked = errors.New("allocation: adopted capacity cannot be bound now")
-	// ErrAdopted means the allocation adopted a server that runs a
-	// workload Fleet did not install. Fleet does not install on it, power
-	// it or attach its network.
-	ErrAdopted = fmt.Errorf("%w: the allocation adopted a running server", ErrUnsupported)
+	// ErrAdopted means the allocation adopted a server whose network
+	// Fleet does not attach. An external tool manages the customer switch
+	// ports of adopted servers, and an attachment would make Fleet a second
+	// writer of them. Fleet attaches once that tool hands the ports over.
+	// See AttachesAdopted.
+	ErrAdopted = fmt.Errorf("%w: Fleet does not attach the network of an adopted server", ErrUnsupported)
+	// ErrAdoptedNoTarget means staff declared no install target for an
+	// adopted server. A reinstall on it writes only to a disk staff declared
+	// for that server and checked against discovery, and never to the
+	// disks the allocator names for servers Fleet provisioned.
+	ErrAdoptedNoTarget = fmt.Errorf("%w: no install target is declared for this adopted server; staff must declare its HTTPS install target disk before it can be reinstalled", ErrUnsupported)
+	// ErrCreatedBeforeAdoption means an Installation was asked for before
+	// the Machine's server was bound, or Fleet cannot tell it was not. The
+	// customer did not know which server the Machine would hold, and it runs
+	// a workload, so Fleet installs only an Installation created after the
+	// bind. It is terminal for that Installation.
+	ErrCreatedBeforeAdoption = errors.New("allocation: the Installation was created before the Machine's server was bound")
+)
+
+// AttachesAdopted reports whether Fleet attaches the interfaces of an
+// adopted server. It is the one switch for that refusal: lifting it needs
+// the network owner of the adopted servers' switch ports to hand them to
+// Fleet first.
+const AttachesAdopted = false
+
+var (
+	// errAdoptedGeneration means the caller did not say which Machine
+	// generation it read, so the allocation could not record the point the
+	// bind was made at.
+	errAdoptedGeneration = errors.New("allocation: binding adopted capacity needs the Machine generation the caller read")
+	// errAdoptedInstallations means the caller did not read the Machine's
+	// Installations, so the allocation could not record which ones were asked
+	// for before the bind.
+	errAdoptedInstallations = errors.New("allocation: binding adopted capacity needs the Installations the caller read for the Machine")
 )
 
 // adoptionBlock is why adopted capacity cannot bind the Machine now. It is
@@ -91,6 +121,12 @@ func (a *Allocator) adoptedCandidate(ctx context.Context, request Request, tried
 		machine := &capacities.Items[index]
 		if tried[machine.Name] || machine.Spec.Adoption == nil || !reservedFor(machine, request.Machine.Consumer, true) || !inLocation(machine, request.Location) || !selector.Matches(labels.Set(machine.Labels)) {
 			continue
+		}
+		if request.MachineGeneration < 1 {
+			return nil, nil, none, nil, errAdoptedGeneration
+		}
+		if request.Installations == nil {
+			return nil, nil, none, nil, errAdoptedInstallations
 		}
 		device, hardware, err := a.adoptable(ctx, request, machine)
 		if errors.Is(err, ErrAdoptionBlocked) {
@@ -216,8 +252,8 @@ func adoptionUsable(machine *fleetv1.MachineCapacity, allocation *fleetv1.Machin
 }
 
 // adoptedBoot is the boot interface an adopted allocation's release wipes
-// through. Fleet installs nothing, so it pins no target disk. A server
-// Fleet cannot wipe is not adopted: its release could never free it.
+// through, and its consumer's installations boot from. A server Fleet
+// cannot wipe is not adopted: its release could never free it.
 func (a *Allocator) adoptedBoot(machine *fleetv1.MachineCapacity) (string, error) {
 	switch {
 	case a.PhysicalHTTPS && machine.Spec.HTTPSInstall == nil:

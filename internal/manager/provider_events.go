@@ -45,6 +45,13 @@ func (r ProviderEventRequest) valid() bool {
 	return r.AuthorityID != "" && r.ProjectUID != "" && r.Name != "" && r.UID != ""
 }
 
+// ProviderEventHandler is the event handler that wakes a consumer's Machines
+// when a provider-project object changes, for wiring a controller to the
+// provider cluster's cache.
+func ProviderEventHandler(project controller.ProjectIdentity) handler.TypedEventHandler[client.Object, ProviderEventRequest] {
+	return typedProviderEventMap(project)
+}
+
 func typedProviderEventMap(project controller.ProjectIdentity) handler.TypedEventHandler[client.Object, ProviderEventRequest] {
 	mapObject := func(object client.Object) []ProviderEventRequest {
 		if object == nil || !project.Valid() || object.GetName() == "" || object.GetUID() == "" {

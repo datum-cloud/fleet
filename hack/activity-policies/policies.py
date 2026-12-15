@@ -277,9 +277,9 @@ FAILURE = (f"{{{{ has({R}.status.message) ? ': ' + {R}.status.message"
            f" : has({R}.status.reason) ? ': ' + {R}.status.reason : '' }}}}")
 ACTION = f"{R}.spec.action"
 POWER_VERB = (f"{{'On': 'power on', 'ForceOff': 'force off', 'ForceRestart': 'force-restart',"
-              f" 'PowerCycle': 'power-cycle'}}[{ACTION}]")
+              f" 'GracefulRestart': 'gracefully restart', 'PowerCycle': 'power-cycle'}}[{ACTION}]")
 POWER_NOUN = (f"{{'On': 'Power on', 'ForceOff': 'Force off', 'ForceRestart': 'Force restart',"
-              f" 'PowerCycle': 'Power cycle'}}[{ACTION}]")
+              f" 'GracefulRestart': 'Graceful restart', 'PowerCycle': 'Power cycle'}}[{ACTION}]")
 STAFF = f"has({R}.spec.authority.serviceRequest)"
 STAFF_REASON = f": {{{{ {R}.spec.authority.serviceRequest.reason }}}}"
 FOR_ALLOCATION = f" for allocation {{{{ {R}.spec.authority.allocationRef.name }}}}"
@@ -407,6 +407,8 @@ policies.append(policy(METAL, "Machine",
     "these sentences use customer words only.",
     crud("machine",
          specific=[
+             rule("restart", [HUMAN, PATCH, MAIN, *OK, touches("restartRequest"), BODY, f"has({R}.spec.restartRequest)"],
+                  f"{WHO} asked to restart machine {NAME}{REASON}"),
              rule("turn-off", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY,
                                f"has({R}.spec.powerState)", f"{R}.spec.powerState == 'Off'"],
                   f"{WHO} turned machine {NAME} off{REASON}"),

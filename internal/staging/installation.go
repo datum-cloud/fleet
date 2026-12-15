@@ -90,7 +90,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		}
 		image, err := h.Images.Resolve(ctx, manager.ProjectConsumer(h.Project, h.Public), &installation)
 		if err == nil {
-			operation, err = h.Allocator.Install(ctx, held, allocation.Installation{Installation: &installation, Current: previous, Image: image})
+			operation, err = h.Allocator.Install(ctx, held, allocation.Installation{Installation: &installation, Consumer: h.consumerReader(), Current: previous, Image: image})
 		}
 		if refusal := (*catalog.Refusal)(nil); errors.As(err, &refusal) {
 			if !refusal.Wait {
@@ -107,10 +107,10 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 			return h.predecessorMismatch(ctx, &installation, &machine)
 		case errors.Is(err, allocation.ErrConflict):
 			return h.refused(ctx, &installation, "InstallationConflict", "Another installation exists under this Installation's name with other inputs.")
+		case allocation.IsCreatedBeforeAdoption(err):
+			return h.refused(ctx, &installation, "CreatedBeforeAdoption", "This Installation was created before the Machine was bound to its server, which runs an existing workload, so Fleet does not install it. Create a new Installation, with a new name, to install on this Machine.")
 		case errors.Is(err, allocation.ErrAllocationOnly):
 			return h.refused(ctx, &installation, "AllocationOnly", "Fleet does not install on this Machine's server.")
-		case errors.Is(err, allocation.ErrAdopted):
-			return h.refused(ctx, &installation, ReasonAdopted, "Fleet does not install on this Machine's adopted server.")
 		case errors.Is(err, allocation.ErrUnsupported), errors.Is(err, allocation.ErrPhysicalInputs), errors.Is(err, allocation.ErrNoDeliveryMethod):
 			return h.refused(ctx, &installation, "UnsupportedInstallation", err.Error())
 		case err != nil:
@@ -120,6 +120,14 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		return manager.Outcome{RetryError: err}
 	}
 	return h.report(ctx, &installation, &machine, operation)
+}
+
+// consumerReader reads the consumer project past any cache.
+func (h InstallationHandler) consumerReader() client.Reader {
+	if h.Live != nil {
+		return h.Live
+	}
+	return h.Public
 }
 
 // report writes the operation's state on the Installation and, once it
