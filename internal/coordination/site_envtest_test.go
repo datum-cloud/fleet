@@ -18,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
@@ -174,7 +173,7 @@ func startSite(t *testing.T, kind site.Kind, configure func(*managedSite)) *mana
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			return []custody.OfferedMethod{{Method: ops.DeliveryNetworkBoot}}, nil
 		},
-		RetryInterval: 100 * time.Millisecond, Identity: "site-example_" + string(uuid.NewUUID()),
+		RetryInterval: 100 * time.Millisecond, Writer: newWriter(t),
 	}
 	if configure != nil {
 		configure(s)

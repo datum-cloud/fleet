@@ -128,11 +128,11 @@ type SiteReconciler struct {
 	// It defaults to DefaultRetryInterval.
 	RetryInterval time.Duration
 	Now           func() time.Time
-	// Identity is this site process's own ID, which it writes as the writer
-	// of each begun record. A record whose writer is Identity is this
-	// process's, also when the answer to its write was lost. A process with
-	// no Identity knows no record as its own.
-	Identity string
+	// Writer names this site process in each begun record it writes; see
+	// NewWriter. A record that names it is this process's, also when the
+	// answer to its write was lost. A process with no Writer knows no
+	// record as its own.
+	Writer string
 
 	once     sync.Once
 	base     context.Context
@@ -620,7 +620,7 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 // mine reports whether this process wrote the record. See "The begun record"
 // in docs/operations/site-execution.md.
 func (r *SiteReconciler) mine(began Began) bool {
-	return r.Identity != "" && began.Writer == r.Identity
+	return r.Writer != "" && began.Writer == r.Writer
 }
 
 func sameBegan(a, b Began) bool {
@@ -681,7 +681,7 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		}
 		return nil
 	}
-	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second), Writer: r.Identity}
+	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second), Writer: r.Writer}
 	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON), Began: &began, ObservedAt: r.now()}
 	seen, err := r.Runner.Store.Peek(assignment.Device)
 	if err != nil {
