@@ -492,8 +492,12 @@ func (r *SiteReconciler) reconcileResult(ctx context.Context, handoff *MachineAl
 		}
 		return 0, nil
 	case standing != nil:
+		// Put stores the standing result only when the store holds none. A
+		// store that holds its own result keeps it until the coordinator
+		// answers.
 		observation.Result = standing
-		return 0, r.storeStanding(assignment.Device, *standing, own)
+		_, err = r.Runner.Results.Put(assignment.Device, *standing)
+		return 0, err
 	case own != nil:
 		observation.Result = own
 		return 0, nil
@@ -512,17 +516,6 @@ func (r *SiteReconciler) reconcileResult(ctx context.Context, handoff *MachineAl
 // answered reports whether the coordinator answered the handoff.
 func answered(handoff *MachineAllocationHandoff) bool {
 	return handoff.Labels[AnsweredLabel] == "true"
-}
-
-// storeStanding gives the site's store the standing result when the store
-// holds no result of its own. A store that holds its own result keeps it
-// until the coordinator answers.
-func (r *SiteReconciler) storeStanding(device string, standing custody.SiteResult, own *custody.SiteResult) error {
-	if own != nil {
-		return nil
-	}
-	_, err := r.Runner.Results.Put(device, standing)
-	return err
 }
 
 // standingResult is the result that the handoff's status already carries for
