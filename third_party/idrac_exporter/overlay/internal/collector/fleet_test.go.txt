@@ -391,8 +391,9 @@ func TestFleetIncompleteThermalArraysFailClosed(t *testing.T) {
 	}
 }
 
-// The fixture reads these paths in this order on every ordinary scrape.
-var fleetReadOrder = []string{"/redfish/v1/", "/redfish/v1/Systems", "/redfish/v1/Chassis", "/redfish/v1/Systems/Self", "/redfish/v1/Chassis/Self", "/redfish/v1/Chassis/Self/Thermal"}
+// The fixture reads these paths in this order on its first scrape. Later ones
+// leave out the System until fleetSystemInterval has passed.
+var fleetReadOrder = []string{"/redfish/v1/", "/redfish/v1/Systems", "/redfish/v1/Chassis", "/redfish/v1/Chassis/Self", "/redfish/v1/Chassis/Self/Thermal", "/redfish/v1/Systems/Self"}
 
 func TestFleetRejectionStopsRemainingReads(t *testing.T) {
 	for index, path := range fleetReadOrder {
@@ -469,11 +470,11 @@ func TestFleetAuthBackoffRetriesAndRearms(t *testing.T) {
 			clock.Advance(fleetAuthBackoff / 2)
 			server.reject(0, "")
 			expect(14, "fleet_hardware_collection_success 1", "fleet_hardware_coverage_complete 1", "idrac_sensors_temperature", "fleet_hardware_collection_started_timestamp_seconds", healthy)
-			expect(20, "fleet_hardware_collection_success 1", healthy)
+			expect(19, "fleet_hardware_collection_success 1", healthy)
 			server.reject(status, "/redfish/v1/Chassis/Self/Thermal")
-			expect(26, failed, backing)
+			expect(24, failed, backing)
 			clock.Advance(fleetAuthBackoff - time.Nanosecond)
-			expect(26, failed, backing)
+			expect(24, failed, backing)
 		})
 	}
 }
@@ -487,7 +488,7 @@ func TestFleetAuthBackoffIsPerTarget(t *testing.T) {
 			t.Fatal(output)
 		}
 		output := fleetGather(t, healthy)
-		if !strings.Contains(output, "fleet_hardware_collection_success 1") || !strings.Contains(output, "fleet_hardware_credentials_rejected 0") || healthyServer.requests.Load() != int64(6*scrape) {
+		if !strings.Contains(output, "fleet_hardware_collection_success 1") || !strings.Contains(output, "fleet_hardware_credentials_rejected 0") || healthyServer.requests.Load() != int64(5*scrape+1) {
 			t.Fatal("healthy target affected", output)
 		}
 	}
