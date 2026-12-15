@@ -2433,6 +2433,8 @@ spec:
               expectedSystemUUID:
                 type: string
                 pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+              onlyIfHung:
+                type: boolean
             required:
             - creator
             - deviceRef

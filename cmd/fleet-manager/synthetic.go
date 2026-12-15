@@ -19,6 +19,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/allocation"
+	"go.datum.net/fleet/internal/bmcrecovery"
 	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
@@ -110,6 +111,9 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
+	if physical != nil {
+		loop.BMCs = &bmcrecovery.Recovery{Reader: coordinatorClient, Writer: releaseClient, Creator: releaseCreator, Namespace: namespace, Policies: physical.BMCRecovery}
+	}
 	if !flags.syntheticStaging && !flags.physicalLifecycle {
 		return nil, loop, nil, nil
 	}

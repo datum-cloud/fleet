@@ -2307,8 +2307,8 @@ and what the site saw.
 
 | Piece | Decision |
 | --- | --- |
-| Inputs | `expectedSystemUUID`, the recorded system UUID. CEL requires `serviceRequest`. |
-| Rows | Staff, with `serviceRequest`, under a generated name, from any holder but `Retired`. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
+| Inputs | `expectedSystemUUID`, the recorded system UUID, and optionally `onlyIfHung`. CEL requires `serviceRequest`. |
+| Rows | Staff and the release controller, with `serviceRequest`, under a generated name, from any holder but `Retired`. The release controller's row queues, for at most 15 minutes. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
 | Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. |
 | Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. |
 | Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise. It is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
@@ -2325,9 +2325,49 @@ state stays known. `lastResult` counts as current only while the fence is the
 one a BMC reset left: its own, or one more when the coordinator failed it. Any
 other raise of the fence makes `lastResult` stale.
 
-**Limits.** Only staff create a reset today, and nothing limits how often, so a
-script that orders them must set its own limit. A BMC that refuses every
-Redfish request, or does not answer at all, still needs a reset out of band.
+**Automatic resets.** The physical manager orders a reset itself when
+discovery reports `BMCSystemUnanswered` and its route names the server's model
+and BMC firmware under `bmcRecovery`. It is off for every other server:
+
+```yaml
+bmcRecovery:
+  - model: EXAMPLE-1U
+    firmware: ["1.2.3"]
+```
+
+Name a model and firmware only after a reset has recovered it on real
+hardware. The values are the ones discovery recorded for the System and its
+one Manager.
+
+- It orders none while another operation runs, and discovery must have seen
+  the hang after the last reset ended.
+- It orders one at most an hour after the last, and two in 24 hours. It counts
+  the reset records, staff resets included, so the limit holds across a
+  restart. Deleting a Device's reset records clears its count.
+- The reset sets `onlyIfHung`. If the BMC answers by the time the site runs it,
+  the site sends nothing and the reset ends `Failed` with `BMCAnswered`, which
+  the limit does not count.
+- The release controller's identity creates it. Its row queues, and it runs
+  ahead of an installation that waits for discovery, since that wait cannot
+  end while the BMC hangs.
+- No BMC is reset while the manager is down.
+
+A site with `FLEET_BMC_CONTROLLER_RESET` enabled still resets a hung BMC before
+an operation starts. Those resets have their own limit and are not counted
+here.
+
+**What to watch.** `fleet_device_bmcs` counts Devices by observed model and BMC
+state: `Healthy`, `Hung`, `RedfishStuck` or `Unread`.
+`fleet_device_bmc_resets_ordered_total` counts automatic resets by model.
+Alert on `fleet_device_bmcs_recovery_exhausted` above zero: that many hung BMCs
+used up the limit and need a person. A Device's reset records and its
+`Discovered` condition show which one, and since when.
+
+**Limits.** Nothing limits how often staff order a reset, so a script that orders
+them must set its own limit. A BMC that refuses every Redfish request, or does not answer at
+all, still needs a reset out of band. After a reset, discovery reads the BMC
+again on its own schedule, so an operation that waits for it starts up to one
+discovery interval later.
 
 **Rollout.** Apply the CRDs first, because custody needs `lastBMCResult`. Then
 roll the coordinator, then the sites. A site that does not know the kind

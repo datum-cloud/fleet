@@ -12,6 +12,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/yaml"
 
+	"go.datum.net/fleet/internal/bmcrecovery"
 	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/delivery"
 )
@@ -19,13 +20,14 @@ import (
 // physicalSite is the one cell the coordinator reaches through the hub. It
 // serves every Device in the namespace that no other site names.
 type physicalSite struct {
-	ProviderProject    string `json:"providerProject"`
-	DeviceNamespace    string `json:"deviceNamespace"`
-	Cell               string `json:"cell"`
-	HubKubeconfig      string `json:"hubKubeconfig"`
-	CoordinatorCertDir string `json:"coordinatorCertDir"`
-	ReleaseCertDir     string `json:"releaseCertDir"`
-	ProjectorCertDir   string `json:"projectorCertDir"`
+	ProviderProject    string               `json:"providerProject"`
+	DeviceNamespace    string               `json:"deviceNamespace"`
+	Cell               string               `json:"cell"`
+	HubKubeconfig      string               `json:"hubKubeconfig"`
+	CoordinatorCertDir string               `json:"coordinatorCertDir"`
+	ReleaseCertDir     string               `json:"releaseCertDir"`
+	ProjectorCertDir   string               `json:"projectorCertDir"`
+	BMCRecovery        []bmcrecovery.Policy `json:"bmcRecovery,omitempty"`
 }
 
 func readPhysicalSite(path string) (*physicalSite, error) {
@@ -40,6 +42,9 @@ func readPhysicalSite(path string) (*physicalSite, error) {
 	if len(validation.IsDNS1123Label(config.DeviceNamespace)) != 0 || len(validation.IsDNS1123Subdomain(config.ProviderProject)) != 0 ||
 		len(validation.IsDNS1123Label(config.Cell)) != 0 || config.Cell == syntheticSite {
 		return nil, errors.New("physical site needs an explicit provider project, namespace and cell")
+	}
+	if err := bmcrecovery.Validate(config.BMCRecovery); err != nil {
+		return nil, err
 	}
 	for _, mount := range []string{config.HubKubeconfig, config.CoordinatorCertDir, config.ReleaseCertDir, config.ProjectorCertDir} {
 		if !filepath.IsAbs(mount) {

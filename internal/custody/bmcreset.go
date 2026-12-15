@@ -11,12 +11,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const BMCResetDeadline = 15 * time.Minute
+const (
+	BMCResetDeadline    = 15 * time.Minute
+	BMCResetAdmitWithin = 15 * time.Minute
+)
 
 const (
 	ReasonBMCManagerUnproven = "BMCManagerUnproven"
 	ReasonBMCBusy            = "BMCBusy"
 	ReasonBMCResetUnproven   = "BMCResetUnproven"
+	ReasonBMCAnswered        = "BMCAnswered"
 )
 
 const bmcResetEvidenceLimit = 1024
@@ -32,10 +36,11 @@ func DeviceBMCResetKind() Kind {
 		Digest: func(operation ops.Operation) (string, error) {
 			return SpecDigest(operation.(*ops.DeviceBMCReset).Spec)
 		},
-		Naming:   GeneratedName,
-		Deadline: BMCResetDeadline,
-		BMCOnly:  true,
-		Check:    checkBMCReset,
+		Naming:      GeneratedName,
+		Deadline:    BMCResetDeadline,
+		BMCOnly:     true,
+		AdmitWithin: BMCResetAdmitWithin,
+		Check:       checkBMCReset,
 		Reasons: []Reason{
 			{Name: ReasonSystemUUIDNotRecorded, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonSystemUUIDMismatch, RaisedBy: RaisedByCoordinator},
@@ -44,6 +49,7 @@ func DeviceBMCResetKind() Kind {
 			{Name: ReasonBMCManagerUnproven, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCBusy, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCResetUnproven, RaisedBy: RaisedByWorker},
+			{Name: ReasonBMCAnswered, RaisedBy: RaisedByWorker},
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			if system := discoveredSystem(admission.Device); system != nil {
@@ -58,8 +64,10 @@ func DeviceBMCResetKind() Kind {
 }
 
 func BMCResetRules() []Rule {
+	holders := []ops.HolderType{ops.HolderNone, ops.HolderService, ops.HolderAllocation, ops.HolderRelease}
 	return []Rule{
-		{Kind: "DeviceBMCReset", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone, ops.HolderService, ops.HolderAllocation, ops.HolderRelease}},
+		{Kind: "DeviceBMCReset", Creator: CreatorStaff, Authority: AuthorityService, Holders: holders},
+		{Kind: "DeviceBMCReset", Creator: CreatorReleaseController, Authority: AuthorityService, Holders: holders, Queue: true},
 	}
 }
 

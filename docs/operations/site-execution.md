@@ -454,7 +454,7 @@ person or IPMI.
 
 **A reset staff order.** Staff restart a BMC with a `DeviceBMCReset`, whether
 it is hung or answers. It needs no site setting, and the limits above do not
-count it. See [BMC resets](../development/device-custody.md#bmc-resets).
+count it. Fleet can also order one by itself for a hung BMC. See [BMC resets](../development/device-custody.md#bmc-resets).
 
 ### Commissioning at a hardware cell
 

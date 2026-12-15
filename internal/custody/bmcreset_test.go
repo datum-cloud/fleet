@@ -44,8 +44,7 @@ func TestBMCResets(t *testing.T) {
 	t.Run("a hung BMC is reset on identity discovery read long ago", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
-		e.clock.Advance(48 * time.Hour)
-		e.coord.Config.StaffExpiry = 72 * time.Hour
+		e.discover(device, device.Status.Discovery.TLS.PublicKeySHA256, e.clock.Now().Add(-48*time.Hour))
 		stale := e.staffOp(device, "stale")
 		e.settle(device.Name)
 		e.requirePhase(stale, ops.PhasePending, ReasonDiscoveryNotCurrent)
@@ -131,6 +130,25 @@ func TestBMCResets(t *testing.T) {
 		operation := e.bmcReset(bmcResetSpec(device))
 		e.settle(device.Name)
 		e.requirePhase(operation, ops.PhaseAdmitted, "")
+	})
+
+	t.Run("Fleet's reset passes an installation that waits for discovery", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		e.allocation(device, "alloc-waiting", metal.AllocationActive)
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-waiting"); err != nil {
+			t.Fatal(err)
+		}
+		e.discover(device, device.Status.Discovery.TLS.PublicKeySHA256, e.clock.Now().Add(-48*time.Hour))
+		waiting := e.providerOp(device, "alloc-waiting", "a")
+		e.settle(device.Name)
+		e.requirePhase(waiting, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		spec := bmcResetSpec(device)
+		spec.Creator, spec.OnlyIfHung = ops.Creator{Username: releaseUser, UID: releaseUser + "-uid"}, true
+		operation := e.bmcReset(spec)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseAdmitted, "")
+		e.requirePhase(waiting, ops.PhasePending, "")
 	})
 
 	t.Run("refusals", func(t *testing.T) {

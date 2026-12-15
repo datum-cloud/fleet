@@ -103,6 +103,13 @@ func (r Reset) Run(ctx context.Context, work *site.Work) (any, error) {
 	}
 	var controller redfish.Controller
 	if !resumed {
+		var spec ops.DeviceBMCResetSpec
+		if err := json.Unmarshal(work.Inputs, &spec); err != nil {
+			return nil, refuse(site.ReasonInputMismatch, "the admitted inputs are not a BMC reset")
+		}
+		if spec.OnlyIfHung && connection.SystemAnswered {
+			return nil, refuse(custody.ReasonBMCAnswered, "the BMC answers for its System again, so the site sent nothing")
+		}
 		var refusal *custody.Refusal
 		if controller, refusal = ready(ctx, connection); refusal != nil {
 			return nil, refusal
