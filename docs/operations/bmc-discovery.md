@@ -303,6 +303,11 @@ status:
   discovery:
     lastAttemptAt: "2026-01-02T03:04:05Z"
     lastAttemptEndpoint: https://192.0.2.10:443
+    lastCredential:
+      sentAt: "2026-01-02T03:04:05Z"
+      endpoint: https://192.0.2.10:443
+      secretVersionSHA256: <64 hex digits>
+      accepted: true
     tls:
       observedAt: "2026-01-02T03:04:05Z"
       endpoint: https://192.0.2.10:443
@@ -414,13 +419,20 @@ is `StaleObservation`.
 - A completed attempt, including a definite refusal, is repeated after
   `interval`. A rejected credential is not retried sooner, so discovery cannot
   lock out the BMC account.
+- A credential the BMC has not accepted is not sent again within `interval`
+  of the last time it was sent. That covers a `401` or `403`, and also any
+  other answer to the first credentialed request: another status such as
+  `423`, `429` or `5xx`, a dropped connection or a timeout. Some BMCs answer a
+  bad login or a locked account that way, and count it as a failed login.
 - An uncertain attempt (no handshake, an interrupted read) is retried after
-  `retryBase`, doubling to `interval`.
+  `retryBase`, doubling to `interval`. After the credential was sent, this
+  applies only once the BMC accepted that credential at that endpoint.
 - A Secret change or an endpoint change triggers an attempt at once.
 - With `refreshForInstallations`, a `DeviceInstallation` for the Device that
   waits in `Pending` with `DiscoveryNotCurrent` triggers an attempt at once,
   if none was made since the installation was created, and restarts the
-  backoff at `retryBase`. Without it, a server whose last complete read is
+  backoff at `retryBase`. It does not resend a credential the BMC has not
+  accepted. Without it, a server whose last complete read is
   older than the coordinator's two-hour limit waits up to `interval` for the
   next attempt, and a staff installation expires first. Each installation
   asks once; later attempts follow the schedule above.
@@ -428,8 +440,14 @@ is `StaleObservation`.
   trigger.
 - Other events, such as another Device's key changing, re-derive conditions
   from retained status without contacting the BMC.
-- The schedule is in memory. A restart contacts each BMC once, within the
-  `concurrency` bound.
+- The schedule is in memory, except `status.discovery.lastCredential`: when
+  and to which endpoint the credential was last sent, a SHA-256 of the
+  Secret's UID and resourceVersion, and whether the BMC accepted it. After a
+  restart a credential the BMC did not accept still waits out `interval`,
+  unless the Secret or endpoint changed. Otherwise a restart contacts each
+  BMC once, within the `concurrency` bound.
+- A failed status write keeps the attempt in memory and writes it on the next
+  reconcile, without contacting the BMC again before its schedule.
 
 ## What is read
 

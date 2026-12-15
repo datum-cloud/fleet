@@ -94,6 +94,8 @@ type attempt struct {
 	// the interval or a credential change. A rejected credential is never
 	// retried quickly, so discovery cannot lock out the BMC account.
 	uncertain bool
+	sent, accepted, rejected bool
+	credential *inventory.CredentialAttempt
 }
 
 func cond(kind string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
@@ -148,6 +150,10 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 		return refuse(ReasonPinMismatch, "the BMC presented a public key other than the approved pin")
 	}
 	inv, err := bmc.Inventory(ctx, canonical, cred.Username, cred.Password, cred.Pin)
+	stage := redfish.ReadStage(err)
+	a.sent = !errors.Is(err, redfish.ErrPinMismatch)
+	a.accepted = err == nil || (stage != "" && stage != "authenticated-root")
+	a.rejected = !a.accepted && errors.Is(err, redfish.ErrUnauthorized)
 	switch {
 	case errors.Is(err, redfish.ErrPinMismatch):
 		return refuse(ReasonPinMismatch, "the BMC presented a public key other than the approved pin")
@@ -220,6 +226,9 @@ func apply(status *inventory.DeviceStatus, a attempt, generation int64) {
 	if a.root != nil {
 		d.ServiceRoot = &inventory.ObservedServiceRoot{ObservedAt: a.at, Endpoint: a.endpoint, RedfishVersion: clip(a.root.RedfishVersion, 63),
 			UUID: canonicalUUIDOrEmpty(a.root.UUID), Vendor: clip(a.root.Vendor, 253), Product: clip(a.root.Product, 253)}
+	}
+	if a.credential != nil {
+		d.LastCredential = a.credential
 	}
 	if a.inv != nil {
 		var read metav1.Condition
