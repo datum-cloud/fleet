@@ -21,7 +21,6 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -1210,23 +1209,35 @@ func TestAStopResultLandsAfterAResultThatStands(t *testing.T) {
 	s.stands(running, run.Fence, "after the stop")
 }
 
+// beginAt has the site process r begin the handoff's assignment with its
+// clock at the given time, so its record names the second a test chose.
+func beginAt(r *SiteReconciler, handoff *MachineAllocationHandoff, at time.Time) error {
+	r.Now = func() time.Time { return at }
+	assignment, err := r.assignment(handoff)
+	if err != nil {
+		return err
+	}
+	return r.Begin(context.Background(), assignment)
+}
+
 // TestARecordWrittenInTheSameSecondIsNotThisOnes: two site processes begin
-// one assignment in the same second. The other process's record lands
-// between this one's read and its write, so the API server refuses this
-// one's write. Its retry finds a record for the same operation, fence and
-// second. It must not take that record for its own and run: it stops, its
-// next start recovers, and the other process's record stands.
+// one assignment in the same second. The other process lost the Lease and
+// has not noticed, so it runs no manager. It begins the assignment between
+// this one's read and its write, so the API server refuses this one's
+// write. Its retry finds a record for the same operation, fence and second.
+// It must not take that record for its own and run: it stops, its next
+// start recovers, and the other process's record stands.
 func TestARecordWrittenInTheSameSecondIsNotThisOnes(t *testing.T) {
-	const theirs = "site-example-other_00000000-0000-4000-8000-000000000219"
+	_, admin := cellAPI(t)
+	store := site.NewStore(nil)
+	other := &SiteReconciler{Client: admin, Reader: admin, Namespace: namespace, Cell: cellName, Runner: &site.Runner{Store: store, Results: site.NewResults(store)}, Writer: newWriter(t)}
 	var raced atomic.Bool
 	kind := &recoverable{}
 	s := startSite(t, kind, func(s *managedSite) {
 		s.reconciler.Client = onStatusWrite(s.reconciler.Client, func(handoff *MachineAllocationHandoff, write func() error) error {
 			if observation := handoff.Status.Observation; observation != nil && observation.Began != nil && raced.CompareAndSwap(false, true) {
-				other := observation.deepCopy()
-				other.Began.Writer = theirs
-				if err := retry.RetryOnConflict(retry.DefaultRetry, func() error { return s.writeObservation(handoff.Name, other) }); err != nil {
-					t.Errorf("the other site process could not write its record: %v", err)
+				if err := beginAt(other, handoff, observation.Began.At); err != nil {
+					t.Errorf("the other site process could not begin: %v", err)
 				}
 			}
 			return write()
@@ -1240,7 +1251,7 @@ func TestARecordWrittenInTheSameSecondIsNotThisOnes(t *testing.T) {
 	if kind.runs.Load() != 0 || kind.recovers.Load() != 1 {
 		t.Fatalf("this process took the other's record for its own: %d runs, %d recoveries", kind.runs.Load(), kind.recovers.Load())
 	}
-	if began := s.handoff(name).Status.Observation.Began; began == nil || began.Writer != theirs {
+	if began := s.handoff(name).Status.Observation.Began; began == nil || began.Writer != other.Writer {
 		t.Fatalf("the handoff's record is %+v, want the other process's", began)
 	}
 }
