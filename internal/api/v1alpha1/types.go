@@ -2,6 +2,9 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"go.datum.net/fleet/internal/api"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -13,33 +16,46 @@ type ConditionedStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// MachineClassSpec is a consumer project's view of one provider offering.
+// The provider's publisher writes it; it holds no product definition of its
+// own, only the offering it refers to.
 type MachineClassSpec struct {
-	Source        *SourceReference `json:"source,omitempty"`
-	ProfilePolicy *ProfilePolicy   `json:"profilePolicy,omitempty"`
-	Access        *AccessPolicy    `json:"access,omitempty"`
-	Capacity      *CapacityPolicy  `json:"capacity,omitempty"`
+	Source ClassSource `json:"source"`
 }
+
+// ClassSource names the offering a MachineClass publishes: the provider
+// project that publishes it, as a typed reference, and the MachineOffering
+// in that project.
+type ClassSource struct {
+	PublisherRef       TypedReference `json:"publisherRef"`
+	MachineOfferingRef LocalReference `json:"machineOfferingRef"`
+}
+
+// AccessPolicy is the management access an offering includes.
 type AccessPolicy struct {
 	ConsoleModes []string `json:"consoleModes,omitempty"`
 	PowerControl bool     `json:"powerControl,omitempty"`
+	// ManagementSessionProfiles are the BMC session profiles a customer may
+	// open on an allocated Machine. Power and Boot need PowerControl.
+	ManagementSessionProfiles []ops.ManagementProfile `json:"managementSessionProfiles,omitempty"`
 }
+
+// SourceReference names the provider object a published consumer object
+// copies: the provider that publishes it, as a typed reference, and the
+// source's name.
 type SourceReference struct {
-	Project string `json:"project"`
-	Name    string `json:"name"`
+	PublisherRef TypedReference `json:"publisherRef"`
+	Name         string         `json:"name"`
 }
+
+// ProfilePolicy is which profiles an offering supports. On a MachineClass's
+// status it is what this consumer may acquire.
 type ProfilePolicy struct {
 	AllowedProfiles []LocalReference    `json:"allowedProfiles,omitempty"`
 	CustomProfiles  CustomProfilePolicy `json:"customProfiles,omitempty"`
 }
 type CustomProfilePolicy struct {
 	Enabled bool `json:"enabled,omitempty"`
-}
-type CapacityPolicy struct {
-	MachineCapacities MachineSelector `json:"machineCapacities"`
-}
-type MachineSelector struct {
-	Namespace string               `json:"namespace"`
-	Selector  metav1.LabelSelector `json:"selector,omitempty"`
 }
 type LocalReference struct {
 	Name string `json:"name"`
@@ -57,11 +73,16 @@ type TypedNamespacedReference struct {
 	Name      string `json:"name"`
 }
 
+// MachineClassStatus is the publisher's permitted summary for this consumer.
 type MachineClassStatus struct {
 	EvaluatedRevision string             `json:"evaluatedRevision,omitempty"`
 	ResolvedClass     *ResolvedClass     `json:"resolvedClass,omitempty"`
 	Conditions        []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// ResolvedClass is what the consumer may acquire through the class: the
+// local names of the profiles its assignments grant, whether it may use
+// custom profiles, and the offering's management access.
 type ResolvedClass struct {
 	ProfilePolicy ProfilePolicy `json:"profilePolicy,omitempty"`
 	Access        AccessPolicy  `json:"access,omitempty"`
@@ -140,7 +161,10 @@ type MachineProfileList struct {
 }
 
 type Hardware struct {
-	CPU        HardwareCPU         `json:"cpu,omitempty"`
+	CPU HardwareCPU `json:"cpu,omitempty"`
+	// Firmware is the server's boot firmware. An image installs only on a
+	// server whose firmware mode it lists; an unknown mode installs none.
+	Firmware   *HardwareFirmware   `json:"firmware,omitempty"`
 	Memory     HardwareMemory      `json:"memory,omitempty"`
 	GPUs       []HardwareGPU       `json:"gpus,omitempty"`
 	Disks      []HardwareDisk      `json:"disks,omitempty"`
@@ -152,6 +176,16 @@ type HardwareCPU struct {
 	Sockets      int64  `json:"sockets,omitempty"`
 	Cores        int64  `json:"cores,omitempty"`
 	Threads      int64  `json:"threads,omitempty"`
+}
+
+// Firmware boot modes.
+const (
+	FirmwareUEFI = "UEFI"
+	FirmwareBIOS = "BIOS"
+)
+
+type HardwareFirmware struct {
+	BootMode string `json:"bootMode,omitempty"`
 }
 type HardwareMemory struct {
 	Capacity string `json:"capacity,omitempty"`
@@ -174,11 +208,148 @@ type HardwareInterface struct {
 	Speed string `json:"speed,omitempty"`
 }
 type MachineCapacitySpec struct {
-	DeviceRef         LocalReference `json:"deviceRef"`
+	HTTPSInstall *HTTPSInstallTarget `json:"httpsInstall,omitempty"`
+	// DeviceClaimRef names the DeviceClaim, the planned rack slot, the
+	// capacity belongs to. It is required and immutable, and the capacity
+	// name is derived from it, so a slot has at most one capacity.
+	DeviceClaimRef LocalReference `json:"deviceClaimRef"`
+	// DeviceRef names the Device attached to the slot. Unset means the
+	// capacity is planned: it is not a real machine, is never available
+	// supply and can never be Enabled. It is set once and then can be neither
+	// changed nor cleared. Read it through HasDevice and DeviceName.
+	DeviceRef *LocalReference `json:"deviceRef,omitempty"`
+	// ExpectedMachineProfileRef is the MachineProfile staff expect the
+	// slot's machine to satisfy. It is a declaration, not evidence, and is
+	// required while no Device is attached.
+	ExpectedMachineProfileRef *LocalReference `json:"expectedMachineProfileRef,omitempty"`
+	// ExpectedDelivery is the date, YYYY-MM-DD, staff expect the machine to
+	// arrive. It is staff information only and is never shown to a consumer.
+	ExpectedDelivery  string         `json:"expectedDelivery,omitempty"`
 	AllocationPolicy  string         `json:"allocationPolicy"`
 	CleaningPolicyRef LocalReference `json:"cleaningPolicyRef"`
-	ReclaimPolicy     string         `json:"reclaimPolicy"`
+	// ReclaimPolicy is the asset's disposal policy, separate from consumer
+	// release. Retain is the only value.
+	ReclaimPolicy string `json:"reclaimPolicy"`
+	// LocationRef names the Location the server is in, by the same name a
+	// Machine puts in its spec.locationRef. The provider sets it. A new
+	// allocation selects only capacity in the Machine's Location, so
+	// capacity without one is never allocated. Changing it later does not
+	// move a server an allocation already holds.
+	LocationRef *LocalReference `json:"locationRef,omitempty"`
+	// ReservedFor dedicates the server to one consumer. Only that
+	// consumer's Machines are allocated it. The provider sets and clears
+	// it. A server an allocation already holds stays with it unless
+	// ReservationReleasePolicy is Reclaim.
+	ReservedFor *TypedReference `json:"reservedFor,omitempty"`
+	// ReservationReleasePolicy says what happens to a Machine bound through
+	// a reserved-only offering when ReservedFor stops naming its consumer,
+	// because the reservation was cleared or moved: Retain keeps the
+	// Machine on its server, Reclaim releases the server. It sits beside
+	// ReservedFor, not inside it, so it is still read once the reservation
+	// is cleared. Empty means Retain.
+	ReservationReleasePolicy string `json:"reservationReleasePolicy,omitempty"`
+	// Adoption marks reserved capacity whose server already runs the
+	// consumer's workload, installed by another tool. A Machine of a
+	// reserved-only offering of the project in ReservedFor binds it without
+	// commissioning and without any hardware effect: no power, boot, wipe,
+	// install, network attachment or address claim. Nothing else is ever
+	// given it. Staff set it only while AllocationPolicy is Disabled,
+	// ReservedFor names a Project, the ReservationReleasePolicy is Retain
+	// and no allocation holds the capacity; it cannot change while one
+	// does. The release of an adopted Machine always wipes the server, and
+	// the server rejoins the pool only through a commissioning that passes
+	// after the adoption.
+	Adoption *MachineAdoption `json:"adoption,omitempty"`
 }
+
+// MachineAdoption is the adoption of a server already in use. BMC discovery
+// records no CPU or memory and Fleet has inspected nothing, so the hardware
+// staff declare is what a Machine's profile is matched against and what the
+// Machine reports.
+type MachineAdoption struct {
+	// Hardware is the declared hardware. CPU architecture and cores and the
+	// memory capacity are required.
+	Hardware Hardware `json:"hardware"`
+}
+
+type HTTPSInstallTarget struct {
+	BootInterface    string `json:"bootInterface"`
+	TargetDiskSerial string `json:"targetDiskSerial"`
+}
+
+// Reservation release policies.
+const (
+	ReservationReleaseRetain  = "Retain"
+	ReservationReleaseReclaim = "Reclaim"
+)
+
+// ReclaimsOnReservationRelease reports whether a server bound through a
+// reserved-only offering is taken back once the reservation no longer names
+// its consumer.
+func (s MachineCapacitySpec) ReclaimsOnReservationRelease() bool {
+	return s.ReservationReleasePolicy == ReservationReleaseReclaim
+}
+
+// HasDevice reports whether a Device is attached. Capacity without one is
+// planned and is never treated as a real machine: it is never a candidate,
+// never supply, never Prepared, Healthy or Available, never bound and never
+// the subject of custody or a hardware operation.
+func (s MachineCapacitySpec) HasDevice() bool {
+	return s.DeviceRef != nil && s.DeviceRef.Name != ""
+}
+
+// HasSlot reports whether the capacity names its DeviceClaim. Stored capacity
+// that predates the slot model has none and no longer satisfies the schema:
+// Fleet never allocates from it, offers it or counts it as supply.
+func (s MachineCapacitySpec) HasSlot() bool {
+	return s.DeviceClaimRef.Name != ""
+}
+
+// DeviceName is the attached Device's name, or empty for planned capacity.
+// Callers check HasDevice first; an empty name is never read.
+func (s MachineCapacitySpec) DeviceName() string {
+	if !s.HasDevice() {
+		return ""
+	}
+	return s.DeviceRef.Name
+}
+
+// ConditionDelivered says whether the slot's machine has arrived and been
+// attached. The capacity projector writes it from the DeviceClaim, the Devices
+// recorded at it and the capacity's spec. It is staff information: nothing
+// reads it to decide allocation, supply or what a consumer is told.
+const ConditionDelivered = "Delivered"
+
+// Delivered reasons. ReasonAwaitingDelivery is also the reason a Machine
+// gives while its project's reservation for the requested machine type and
+// Location is on capacity that is not yet on sale.
+const (
+	// ReasonAwaitingDelivery: no identified, non-Retired Device is recorded
+	// at the slot.
+	ReasonAwaitingDelivery = "AwaitingDelivery"
+	// ReasonArrived: exactly one identified, non-Retired Device is recorded at
+	// the slot and it is the model the slot expects. It is not attached.
+	ReasonArrived = "Arrived"
+	// ReasonMismatch: the Device at the slot is not the expected model, or
+	// more than one candidate Device is recorded there.
+	ReasonMismatch = "Mismatch"
+	// ReasonAttached: a Device is attached to the capacity.
+	ReasonAttached = "Attached"
+	// ReasonSlotContested: a Device is attached, and another identified,
+	// non-Retired Device is also recorded at the slot. Delivery stays True;
+	// allocation and availability are unchanged.
+	ReasonSlotContested = "SlotContested"
+	// ReasonSlotMissing: the capacity names no DeviceClaim, so it predates
+	// the slot model. It is never sold; delete it and register it again.
+	ReasonSlotMissing = "SlotMissing"
+	// ReasonDeviceClaimMissing: the slot's DeviceClaim does not exist, so
+	// delivery is Unknown.
+	ReasonDeviceClaimMissing = "DeviceClaimMissing"
+	// ReasonInventoryUnreadable: the DeviceClaim or the Devices could not be
+	// read, so delivery is Unknown.
+	ReasonInventoryUnreadable = "InventoryUnreadable"
+)
+
 type MachineCapacityStatus struct {
 	Hardware   Hardware           `json:"hardware,omitempty"`
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -202,6 +373,21 @@ type MachineSpec struct {
 	InitialInstallationRef *LocalReference           `json:"initialInstallationRef,omitempty"`
 	NetworkInterfaces      []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
 	PowerState             string                    `json:"powerState,omitempty"`
+	// RestartRequest asks for one restart of the Machine's server. Each new
+	// value asks for one restart; setting the same value again, or clearing
+	// it, asks for nothing. A value the Machine already carried when Fleet
+	// bound its server asks for nothing either.
+	RestartRequest string `json:"restartRequest,omitempty"`
+	// Creator is the authenticated caller that created the Machine. Fleet's
+	// admission webhooks set it on create and refuse any other value or any
+	// change, so a client cannot choose it.
+	Creator *MachineCreator `json:"creator,omitempty"`
+}
+
+// MachineCreator names the caller that created a Machine.
+type MachineCreator struct {
+	Username string `json:"username"`
+	UID      string `json:"uid"`
 }
 type NamespacedReference struct {
 	Namespace string `json:"namespace,omitempty"`
@@ -324,33 +510,351 @@ type InstallationPredecessor struct {
 	Name string `json:"name,omitempty"`
 }
 type InstallationSpec struct {
+	Creator             *MachineCreator         `json:"creator,omitempty"`
 	MachineRef          MachineReference        `json:"machineRef"`
 	ExpectedPredecessor InstallationPredecessor `json:"expectedPredecessor"`
 	ImageRef            LocalReference          `json:"imageRef"`
 	BootstrapConfigRef  *LocalReference         `json:"bootstrapConfigRef,omitempty"`
 }
 type InstallationStatus struct {
-	Phase       string             `json:"phase,omitempty"`
-	CompletedAt *metav1.Time       `json:"completedAt,omitempty"`
-	Conditions  []metav1.Condition `json:"conditions,omitempty"`
+	Phase string `json:"phase,omitempty"`
+	// ResolvedImage is the provider image and digest Fleet admitted.
+	ResolvedImage *ResolvedImage     `json:"resolvedImage,omitempty"`
+	CompletedAt   *metav1.Time       `json:"completedAt,omitempty"`
+	Conditions    []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// MachineAllocation is a protected, service-owned record. Its generated name is
-// the allocation identity. The spec is immutable and release is terminal.
-type MachineAllocationSpec struct {
-	MachineRef         ProjectNamespacedReference `json:"machineRef"`
-	MachineCapacityRef NamespacedReference        `json:"machineCapacityRef"`
+type ResolvedImage struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
 }
 
-type ProjectNamespacedReference struct {
-	Project   string `json:"project"`
+// MachineImage is one OS image release. In the provider project it holds a
+// definition: what the image is and the digest of its artifact manifest. In a
+// consumer project it names its provider source; only the provider's
+// publisher writes it there. The definition and the source never change.
+type MachineImage struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              MachineImageSpec   `json:"spec"`
+	Status            MachineImageStatus `json:"status,omitempty"`
+}
+type MachineImageList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []MachineImage `json:"items"`
+}
+
+// Image availability. A withdrawn image admits no new installation.
+const (
+	ImageAvailable = "Available"
+	ImageWithdrawn = "Withdrawn"
+)
+
+type MachineImageSpec struct {
+	Definition *ImageDefinition `json:"definition,omitempty"`
+	Source     *SourceReference `json:"source,omitempty"`
+	// Availability is set only on a definition, and is its only mutable
+	// field.
+	Availability string `json:"availability,omitempty"`
+}
+
+// Bootstrap formats an image can read on first boot.
+const BootstrapNoCloud = "NoCloud"
+
+type ImageDefinition struct {
+	HTTPSInstall     *HTTPSInstallArtifacts `json:"httpsInstall,omitempty"`
+	Family           string                 `json:"family"`
+	Version          string                 `json:"version"`
+	Architecture     string                 `json:"architecture"`
+	FirmwareModes    []string               `json:"firmwareModes"`
+	BootstrapFormats []string               `json:"bootstrapFormats,omitempty"`
+	// Digest is the digest of the image's artifact manifest.
+	Digest string `json:"digest"`
+}
+
+// HTTPSInstallArtifacts is what an HTTPS install writes to the disk. It
+// names no installer: a site installs the image with the installer of its
+// own build.
+type HTTPSInstallArtifacts struct {
+	// OSReference is the https URL or gs:// location of the raw OS image, pinned by digest.
+	OSReference string `json:"osReference"`
+}
+type MachineImageStatus struct {
+	// Resolved is the provider definition, for display. Admission reads
+	// the publication record, never this.
+	Resolved   *ImageDefinition   `json:"resolved,omitempty"`
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// MachineImagePublication is a protected record in the provider project
+// that one consumer MachineImage was published from one provider
+// MachineImage incarnation. Its name derives from the consumer project,
+// copy and provider image UIDs, so a recreated object finds no record and
+// is not the published one. Admission resolves the digest from it.
+type MachineImagePublication struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              MachineImagePublicationSpec `json:"spec"`
+}
+type MachineImagePublicationList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []MachineImagePublication `json:"items"`
+}
+type MachineImagePublicationSpec struct {
+	ConsumerRef TypedReference `json:"consumerRef"`
+	Image       PublishedImage `json:"image"`
+	Source      LocalReference `json:"source"`
+	Digest      string         `json:"digest"`
+}
+
+// PublishedImage names the consumer MachineImage. The record's name pins
+// its incarnation and its tenant's.
+type PublishedImage struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 }
 
+// MachineAllocation is a protected, service-owned record in the provider
+// project, in the namespace of its Device. It holds an allocation's private
+// facts: which Machine holds which Device, the contract Fleet accepted, the
+// hardware it saw, and the authority it acted on. Nothing secret is on it.
+// Its name derives from the Machine's UID, so each Machine gets one
+// allocation. Fleet writes the spec once and the API server keeps it
+// immutable; status carries the lifecycle, and release is terminal.
+type MachineAllocationSpec struct {
+	CleanHandoff *CleanHandoff          `json:"cleanHandoff,omitempty"`
+	HTTPSInstall *ops.HTTPSInstallInput `json:"httpsInstall,omitempty"`
+	// ConsumerRef is the consumer the Machine belongs to: a Milo Project, or
+	// a Namespace in standalone mode. It stays in spec because release needs
+	// it after the consumer is deleted.
+	ConsumerRef        TypedReference            `json:"consumerRef"`
+	MachineRef         AllocatedMachineReference `json:"machineRef"`
+	MachineCapacityRef NamespacedReference       `json:"machineCapacityRef"`
+	DeviceRef          AllocatedDeviceReference  `json:"deviceRef"`
+	Accepted           AcceptedContract          `json:"accepted"`
+	// Hardware is the capacity's hardware when Fleet allocated it.
+	Hardware  Hardware            `json:"hardware"`
+	Authority AllocationAuthority `json:"authority"`
+	// QuotaClaimRef names the quota claim Fleet reserved before the
+	// allocation, in the Machine's namespace. It is absent where no quota
+	// system serves the consumer.
+	QuotaClaimRef *LocalReference `json:"quotaClaimRef,omitempty"`
+	// CleaningPolicy is the copy of the capacity's cleaning policy the
+	// release wipes under. It is pinned at allocation.
+	CleaningPolicy ops.PinnedCleaningPolicy `json:"cleaningPolicy"`
+	// Drives is the media manifest: every drive the server had when Fleet
+	// allocated it, named for this allocation and matched to a rule of the
+	// pinned policy. Release cleans every one of them. It is empty on an
+	// allocation-only allocation, whose server Fleet never wipes.
+	Drives []ops.ManifestDrive `json:"drives"`
+	// BootInterface and TargetDisks are what installations and wipes for
+	// this allocation use. Every allocation that is not AllocationOnly
+	// carries both.
+	BootInterface string   `json:"bootInterface,omitempty"`
+	TargetDisks   []string `json:"targetDisks,omitempty"`
+	// AllocationOnly marks an allocation that binds its Device without boot
+	// or install inputs. Fleet creates no installation and no wipe for it,
+	// and releases it only while custody shows no operation was admitted
+	// since its claim.
+	AllocationOnly bool `json:"allocationOnly,omitempty"`
+	// ReservedOnly marks an allocation made through a reserved-only
+	// offering. Until it holds its Device, the capacity must stay reserved
+	// for its consumer, or the allocation is withdrawn. Once it holds it,
+	// the capacity's ReservationReleasePolicy decides whether losing the
+	// reservation releases it.
+	ReservedOnly bool `json:"reservedOnly,omitempty"`
+	// Adoption is the capacity's adoption this allocation was made under,
+	// pinned at allocation, so later capacity edits cannot change how it is
+	// treated. An adopted allocation pins the cleaning policy, the drive
+	// manifest and a boot interface, so its release always wipes, and it
+	// pins an install target only when staff declared an HTTPS install
+	// target for the server, and no clean handoff: the disks hold its own
+	// consumer's workload. Fleet runs nothing on its server that the
+	// Machine's owner did not ask for after the bind, and does not attach
+	// its network.
+	Adoption *MachineAdoption `json:"adoption,omitempty"`
+	// MachineGeneration is the Machine's generation when Fleet made the
+	// allocation, InitialRestartRequest its spec.restartRequest then, and
+	// InitialPowerState its spec.powerState. Those values ask for nothing.
+	// An adopted allocation serves powerState only once the Machine's owner
+	// makes it differ from InitialPowerState, so binding a server that runs a
+	// workload changes nothing on it.
+	//
+	// InstallationsAtBind names the Installations that named the Machine
+	// just before it was bound. An adopted allocation installs none of them,
+	// since their owner asked before the bind and did not know which server
+	// the Machine would hold. Nil on an adopted allocation means the record
+	// was not made, and then no Installation is served. One created while
+	// the allocation was being made is in status.installationsSeenAfterBind.
+	MachineGeneration     int64  `json:"machineGeneration,omitempty"`
+	InitialRestartRequest string `json:"initialRestartRequest,omitempty"`
+	InitialPowerState     string `json:"initialPowerState,omitempty"`
+	// InstallationsAtBind is recorded with the allocation, so it is never
+	// rewritten.
+	InstallationsAtBind *[]string `json:"installationsAtBind,omitempty"`
+}
+
+// Adopted reports whether the allocation adopted a server that runs a
+// workload Fleet did not install.
+func (s MachineAllocationSpec) Adopted() bool {
+	return s.Adoption != nil
+}
+
+type CleanHandoff struct {
+	Wipe  string `json:"wipe"`
+	Fence int64  `json:"fence"`
+}
+
+// Labels that pin the object incarnations a MachineAllocation was made for.
+// No spec holds an object UID: the allocation's name hashes the consumer
+// project and Machine UIDs, and these labels let a reader confirm them, so a
+// same-name Machine, project or Device never inherits the allocation.
+const (
+	LabelMachineUID  = "fleet.datumapis.com/machine-uid"
+	LabelConsumerUID = "fleet.datumapis.com/consumer-uid"
+	LabelDeviceUID   = "fleet.datumapis.com/device-uid"
+)
+
+type TypedReference = api.TypedReference
+
+// AllocatedMachineReference names the Machine within its consumer. The
+// incarnation is in the allocation's name and labels.
+type AllocatedMachineReference struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+// AllocatedDeviceReference names the Device in the allocation's namespace.
+// The incarnation is in the allocation's device-uid label.
+type AllocatedDeviceReference struct {
+	Name string `json:"name"`
+}
+
+// AcceptedContract is what Fleet accepted: the consumer's class, the
+// provider offering it referred to, and the profile, each pinned by
+// generation and digest, with the exact CPU and memory it allocated
+// against. Later offering or assignment changes never rewrite it.
+type AcceptedContract struct {
+	MachineClassRef    ContentReference  `json:"machineClassRef"`
+	MachineOfferingRef ContentReference  `json:"machineOfferingRef"`
+	MachineProfileRef  ContentReference  `json:"machineProfileRef"`
+	CPU                CPURequirement    `json:"cpu"`
+	Memory             MemoryRequirement `json:"memory"`
+	// Access is the offering's management access when Fleet allocated.
+	// A session needs its profile both here and in the current offering.
+	Access AccessPolicy `json:"access,omitempty"`
+}
+
+// ContentReference pins an object's content by its generation and a digest
+// of its spec, which also tells same-name recreations apart.
+type ContentReference struct {
+	Name       string `json:"name"`
+	Generation int64  `json:"generation"`
+	// Digest is "sha256:<hex>" over the object's complete spec.
+	Digest string `json:"digest"`
+}
+
+// AllocationAuthority is the admission decision Fleet acted on.
+type AllocationAuthority struct {
+	Principal string `json:"principal"`
+	Decision  string `json:"decision"`
+}
+
+// MachineAllocation phases.
+const (
+	AllocationPending   = "Pending"
+	AllocationActive    = "Active"
+	AllocationReleasing = "Releasing"
+	AllocationReleased  = "Released"
+)
+
 type MachineAllocationStatus struct {
-	Phase      string             `json:"phase,omitempty"`
+	Phase string `json:"phase,omitempty"`
+	// FirstSeenPowerState is the powerState a Machine carried when Fleet
+	// first read an adopted allocation that records no bind-time value,
+	// which only an allocation made before the Machine generation was
+	// recorded lacks. It stands in for that value. Empty means the Machine
+	// asked for no power state then.
+	FirstSeenPowerState *string `json:"firstSeenPowerState,omitempty"`
+	// PowerStateChanged is set once Fleet reads an adopted allocation's
+	// Machine with a powerState other than the bind-time value. From then on
+	// the Machine's powerState is the owner's request, whatever value it
+	// takes, so setting it back to the bind-time value asks for that state.
+	PowerStateChanged bool `json:"powerStateChanged,omitempty"`
+	// InstallationsSeenAfterBind names the Installations that named an
+	// adopted allocation's Machine when Fleet first listed them after the
+	// allocation existed. An adopted allocation installs none of them, so an
+	// Installation created while the Machine was being bound never runs. It
+	// is written once, with the resource version it was decided on. Nil
+	// means the list was not taken yet, and then no Installation is served.
+	InstallationsSeenAfterBind *[]string `json:"installationsSeenAfterBind,omitempty"`
+	// LastRestartRequest is the newest restartRequest Fleet decided to serve.
+	// It is written before the restart operation is created, so a token is
+	// served at most once, whether or not the operation still exists.
+	LastRestartRequest string `json:"lastRestartRequest,omitempty"`
+	// Wipe is the latest DeviceWipe the release created.
+	Wipe *WipeReference `json:"wipe,omitempty"`
+	// BootClaims are the boot claims the allocator made for its
+	// operations, each recorded before the claim is created and removed
+	// only once its release is verified.
+	BootClaims []BootClaimRecord `json:"bootClaims,omitempty"`
+	// Network is the allocation's attached interfaces. The Metal provider
+	// is its only writer.
+	Network    *AllocationNetwork `json:"network,omitempty"`
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// BootClaimRecord is one boot claim an allocation's requester made for an
+// operation, by the operation's kind and name and the claim's typed
+// reference.
+type BootClaimRecord struct {
+	OperationKind string         `json:"operationKind"`
+	Operation     string         `json:"operation"`
+	Claim         TypedReference `json:"claim"`
+}
+
+// AllocationNetwork records each Machine interface Fleet asked NSO to
+// attach, the physical attachment point it named, and the interface claim
+// it created. A network owner's realizer checks an attachment point against
+// this record before it connects a switch port.
+type AllocationNetwork struct {
+	Interfaces []AllocatedInterface `json:"interfaces,omitempty"`
+}
+
+// AllocatedInterface is one Machine interface on the allocated Device.
+type AllocatedInterface struct {
+	// Name is the Machine interface, which is also the MachineProfile slot
+	// and the Device inventory interface.
+	Name       string              `json:"name"`
+	Network    NamespacedReference `json:"network"`
+	Attachment AttachmentPoint     `json:"attachment"`
+	// Claim is the NSO interface claim. Its name is recorded before Fleet
+	// creates it and its UID after, so a crash between the two is recovered
+	// by name.
+	Claim ClaimReference `json:"claim"`
+}
+
+// AttachmentPoint is where a host interface meets the network: its MAC, from
+// Device inventory, and the switch port inventory's cable record lands it on.
+type AttachmentPoint struct {
+	MACAddress string `json:"macAddress"`
+	Switch     string `json:"switch"`
+	Port       string `json:"port"`
+}
+
+// ClaimReference names an interface claim, and its UID once created.
+type ClaimReference struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid,omitempty"`
+}
+
+// WipeReference names a release's DeviceWipe and its step.
+type WipeReference struct {
+	Name string `json:"name"`
+	Step int32  `json:"step"`
 }
 
 type MachineAllocation struct {
@@ -378,7 +882,7 @@ type InstallationList struct {
 }
 
 func addKnown(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &MachineClass{}, &MachineClassList{}, &MachineProfile{}, &MachineProfileList{}, &MachineCapacity{}, &MachineCapacityList{}, &Machine{}, &MachineList{}, &MachineAllocation{}, &MachineAllocationList{}, &Installation{}, &InstallationList{})
+	s.AddKnownTypes(GroupVersion, &MachineClass{}, &MachineClassList{}, &MachineProfile{}, &MachineProfileList{}, &MachineCapacity{}, &MachineCapacityList{}, &Machine{}, &MachineList{}, &MachineAllocation{}, &MachineAllocationList{}, &Installation{}, &InstallationList{}, &MachineManagementSession{}, &MachineManagementSessionList{}, &MachineImage{}, &MachineImageList{}, &MachineImagePublication{}, &MachineImagePublicationList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }
@@ -447,3 +951,24 @@ func (in *InstallationList) DeepCopyObject() runtime.Object {
 }
 
 func deepCopy[T any](in *T, out *T) { b, _ := json.Marshal(in); _ = json.Unmarshal(b, out) }
+
+func (in *MachineImage) DeepCopyObject() runtime.Object {
+	out := new(MachineImage)
+	deepCopy(in, out)
+	return out
+}
+func (in *MachineImageList) DeepCopyObject() runtime.Object {
+	out := new(MachineImageList)
+	deepCopy(in, out)
+	return out
+}
+func (in *MachineImagePublication) DeepCopyObject() runtime.Object {
+	out := new(MachineImagePublication)
+	deepCopy(in, out)
+	return out
+}
+func (in *MachineImagePublicationList) DeepCopyObject() runtime.Object {
+	out := new(MachineImagePublicationList)
+	deepCopy(in, out)
+	return out
+}

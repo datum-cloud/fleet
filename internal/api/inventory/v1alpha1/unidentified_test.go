@@ -23,7 +23,7 @@ func syntheticPatchPanel() Device {
 	device.Spec.Identity = DeviceIdentity{Manufacturer: "Example Vendor", Model: "Example 24-port panel", Unidentified: true, UnidentifiedReason: "passive patch panel; no serial on the chassis"}
 	device.Spec.BMC, device.Spec.Interfaces, device.Spec.UnmappedMACAddresses = nil, nil, nil
 	device.Spec.TopologyAuthority = "Cable"
-	device.Spec.Components = []Component{{ID: "front", Name: "Front ports", Type: "FrontPort", Positions: 24}, {ID: "rear", Name: "Rear ports", Type: "RearPort", Positions: 24}}
+	device.Spec.Components = []InstalledComponent{{Component: Component{ID: "front", Name: "Front ports", Type: "FrontPort", Positions: 24}}, {Component: Component{ID: "rear", Name: "Rear ports", Type: "RearPort", Positions: 24}}}
 	return device
 }
 

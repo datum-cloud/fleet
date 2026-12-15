@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Build the HTTPS OS installer alone (the Dockerfile's installer target)
+# twice without cache, export it to OUT_DIR/build-1 and OUT_DIR/build-2, and
+# fail unless both hold the same vmlinuz, installer.cpio.gz and SHA256SUMS.
+# ROOT_PEM is the public boot root baked in, the committed one or a
+# throwaway from hack/boot-https/fixture-root. The builds run on a builder
+# this script creates and removes, and push and tag nothing. Prints the
+# installer digest, sha256 of SHA256SUMS, that a window and the endpoint
+# name.
+set -euo pipefail
+root=${1:?usage: build-installer ROOT_PEM OUT_DIR}
+out=${2:?usage: build-installer ROOT_PEM OUT_DIR}
+buildkit=moby/buildkit:v0.27.1@sha256:1e110c71d389d6d24f67b9438e2f7b8da749a6ff407b22a1631e025c95599368
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+fail() { echo "FAIL: $*" >&2; exit 1; }
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+[ "$("$repo/hack/boot-https/root-present" "$root")" = present=true ] || fail "$root is not a public root"
+context=$(mktemp -d)
+builder="fleet-installer-check-$(openssl rand -hex 4)"
+cleanup() {
+  docker buildx rm --force "$builder" >/dev/null 2>&1 || true
+  rm -rf "$context"
+}
+trap cleanup EXIT
+cp "$root" "$context/root.pem"
+mkdir -p "$out"
+docker buildx create --name "$builder" --driver docker-container --driver-opt image="$buildkit" >/dev/null
+for n in 1 2; do
+  rm -rf "$out/build-$n"
+  if ! docker buildx build --builder "$builder" --no-cache --progress plain --platform linux/amd64 \
+    --target installer --build-context bootroot="$context" \
+    --output type=local,dest="$out/build-$n" \
+    -f "$repo/build/boot-https.Dockerfile" "$repo" > "$out/build-$n.log" 2>&1; then
+    tail -n 30 "$out/build-$n.log" >&2
+    fail "build $n failed, see $out/build-$n.log"
+  fi
+done
+for n in 1 2; do
+  dir="$out/build-$n"
+  [ "$(cd "$dir" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" = "./SHA256SUMS ./installer.cpio.gz ./vmlinuz " ] || fail "build $n holds other files than vmlinuz, installer.cpio.gz and SHA256SUMS"
+  (cd "$dir" && shasum -a 256 -c SHA256SUMS >/dev/null) || fail "build $n does not match its SHA256SUMS"
+done
+cmp -s "$out/build-1/SHA256SUMS" "$out/build-2/SHA256SUMS" || fail "builds differ: $(paste -sd' ' "$out/build-1/SHA256SUMS") vs $(paste -sd' ' "$out/build-2/SHA256SUMS")"
+cat "$out/build-1/SHA256SUMS"
+echo "installer_digest=sha256:$(sha "$out/build-1/SHA256SUMS")"

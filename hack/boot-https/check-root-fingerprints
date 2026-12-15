@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fail unless every committed boot root passes root-present and the DER
+# SHA-256 fingerprints of the committed roots are exactly the ones the HTTPS
+# boot doc records in its "SHA-256 of DER" rows. Finding no root or no
+# documented fingerprint is a failure.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+roots_dir=${1:-$repo/build/boot-https/roots}
+doc=${2:-$repo/docs/operations/https-boot-diagnostic.md}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+[ -f "$doc" ] || fail "$doc not found"
+
+documented=$(sed -n 's/^| SHA-256 of DER | `\([0-9a-f]\{64\}\)` |$/\1/p' "$doc" | sort)
+documented_count=$(printf '%s' "$documented" | grep -c . || true)
+[ "$documented_count" -gt 0 ] || fail "$doc records no SHA-256 of DER fingerprint"
+
+committed=""
+root_count=0
+for root in "$roots_dir"/*.pem; do
+  [ -e "$root" ] || continue
+  [ "$("$repo/hack/boot-https/root-present" "$root")" = present=true ] || fail "$root is not a public root"
+  fp=$(openssl x509 -in "$root" -outform DER | shasum -a 256 | cut -d' ' -f1)
+  echo "$root sha256-der=$fp"
+  committed="$committed$fp"$'\n'
+  root_count=$((root_count + 1))
+done
+[ "$root_count" -gt 0 ] || fail "no root found in $roots_dir"
+committed=$(printf '%s' "$committed" | sort)
+
+[ "$committed" = "$documented" ] || fail "committed roots ($(echo $committed)) differ from the fingerprints in $doc ($(echo $documented))"
+echo "OK: $root_count committed root(s) match the $documented_count documented fingerprint(s)"

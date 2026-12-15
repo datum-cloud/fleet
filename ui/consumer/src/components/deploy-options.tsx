@@ -1,35 +1,42 @@
 import { Eyebrow } from './fact';
 import { Dot } from './machine-status';
+import { DEPLOY_LOCATIONS } from '../lib/api';
 import type { CatalogOffering, CatalogProfile } from '../types';
+import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
-import { Text } from '@datum-cloud/datum-ui/typography';
+import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { ArrowRightIcon, CpuIcon, WarehouseIcon } from 'lucide-react';
 
-/** One profile a project can deploy, in the class that offers it. */
+/** One profile a project can deploy, in the class that offers it, in one location. */
 export interface DeployOption {
   className: string;
-  /** "datum-cloud/central-metal" for a class published from another project. */
-  source?: string;
   profile: CatalogProfile;
+  location: string;
 }
 
-export const optionKey = (o: Pick<DeployOption, 'className'> & { profile: { name: string } }) =>
-  `${o.className}/${o.profile.name}`;
+export const optionKey = (o: Pick<DeployOption, 'className' | 'location'> & { profile: { name: string } }) =>
+  `${o.className}/${o.profile.name}/${o.location}`;
 
-/** Every published profile of every available class, in catalog order. */
-export function deployOptions(offerings: CatalogOffering[] | undefined): DeployOption[] {
+/** Class, profile and location, as every choice names them. */
+export const optionLabel = (o: DeployOption) => `${o.profile.name} · ${o.className} · ${o.location}`;
+
+/** Every published profile of every available class in every location, in catalog order. */
+export function deployOptions(
+  offerings: CatalogOffering[] | undefined,
+  locations: readonly string[] = DEPLOY_LOCATIONS
+): DeployOption[] {
   return (offerings ?? [])
     .filter((o) => o.available)
     .flatMap((o) =>
       o.profiles
         .filter((p) => p.published)
-        .map((profile) => ({ className: o.className, source: o.source, profile }))
+        .flatMap((profile) => locations.map((location) => ({ className: o.className, profile, location })))
     );
 }
 
 // summarizeProfile renders CPU as "<cores> · <architecture>"; they read better
 // as separate chips.
-function specChips(profile: CatalogProfile): string[] {
+export function specChips(profile: CatalogProfile): string[] {
   const i = profile.cpu.lastIndexOf(' · ');
   const cpu = i < 0 ? [profile.cpu] : [profile.cpu.slice(0, i), profile.cpu.slice(i + 3)];
   return [cpu[0], profile.memory, ...cpu.slice(1), ...(profile.gpus ? [`${profile.gpus} GPU`] : [])];
@@ -45,6 +52,16 @@ function Chip({ children }: { children: React.ReactNode }) {
 
 // The whole card is the button: it opens the deploy dialog with this class
 // and profile chosen.
+export function Chips({ chips }: { chips: string[] }) {
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {chips.map((chip) => (
+        <Chip key={chip}>{chip}</Chip>
+      ))}
+    </span>
+  );
+}
+
 export function ProfileCard({
   option,
   onDeploy,
@@ -52,56 +69,83 @@ export function ProfileCard({
   option: DeployOption;
   onDeploy: (option: DeployOption) => void;
 }) {
-  const { className, source, profile } = option;
+  const { className, profile, location } = option;
   return (
-    <button
-      type="button"
+    <Button
+      type="secondary"
+      theme="outline"
+      htmlType="button"
       data-testid="fleet-plugin-profile-card"
-      aria-label={`Deploy ${profile.name} from ${className}`}
+      aria-label={`Deploy ${profile.name} from ${className} in ${location}`}
       onClick={() => onDeploy(option)}
-      className="border-border bg-card hover:bg-muted flex h-full w-full flex-col gap-3 rounded-lg border p-4 text-left transition-colors">
+      className="border-border bg-card hover:bg-muted h-full w-full flex-col items-stretch justify-start gap-3 rounded-lg p-4 text-left font-normal whitespace-normal text-foreground">
       <span className="flex items-center gap-2">
         <Icon icon={CpuIcon} size={16} className="fleet-accent shrink-0" />
         <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold">{profile.name}</span>
       </span>
-      <span className="flex flex-wrap gap-1.5">
-        {specChips(profile).map((chip) => (
-          <Chip key={chip}>{chip}</Chip>
-        ))}
-      </span>
+      <Chips chips={specChips(profile)} />
       <span className="flex items-center gap-2 text-xs">
         <span className="text-muted-foreground min-w-0 flex-1 truncate">
-          {className}
-          {source && ` · from ${source.split('/')[0]}`}
+          {className} · {location}
         </span>
         <span className="fleet-accent flex shrink-0 items-center gap-1 font-medium">
           Deploy
           <Icon icon={ArrowRightIcon} size={13} />
         </span>
       </span>
-    </button>
+    </Button>
   );
 }
 
-// Classes that exist but can't be deployed from yet: say why, so a missing
-// publication isn't silent.
-export function UnavailableNotes({ offerings }: { offerings: CatalogOffering[] }) {
-  const blocked = offerings.filter((o) => !o.available);
-  if (blocked.length === 0) return null;
+// A class that exists but can't be deployed from yet: one muted, disabled card
+// in the grid, so a missing publication isn't silent. The reason is in the
+// tooltip and the accessible name; Fleet's condition message is never shown.
+export function UnavailableCard({ offering }: { offering: CatalogOffering }) {
+  const word = offering.failed ? 'Unavailable' : 'Setting up';
+  const reason = offering.failed
+    ? `${offering.className} can't be deployed from.`
+    : `${offering.className} isn't ready to deploy from yet.`;
   return (
-    <ul className="flex flex-col gap-1.5">
-      {blocked.map((o) => (
-        <li
-          key={o.className}
-          className="text-muted-foreground flex items-center gap-2 text-sm"
-          data-testid="fleet-plugin-offering-unavailable">
-          <Dot tone={o.failed ? 'danger' : 'warning'} />
-          <span className="text-foreground font-medium">{o.className}</span>
-          {o.failed ? 'is unavailable' : 'is still being set up'}
-          {o.unavailableReason && `: ${o.unavailableReason}`}
-        </li>
+    <Tooltip message={reason}>
+      <div
+        role="group"
+        aria-disabled="true"
+        aria-label={reason}
+        data-testid="fleet-plugin-offering-unavailable"
+        className="border-border text-muted-foreground flex h-full w-full cursor-default flex-col gap-3 rounded-lg border border-dashed p-4 text-xs">
+        <span className="flex items-center gap-2">
+          <Icon icon={CpuIcon} size={16} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate font-mono font-semibold">{offering.className}</span>
+        </span>
+        <span className="flex items-center gap-2">
+          <Dot tone={offering.failed ? 'danger' : 'warning'} />
+          {word}
+        </span>
+      </div>
+    </Tooltip>
+  );
+}
+
+/** Profile cards for every deployable profile, then a card per unavailable class. */
+export function ProfileGrid({
+  offerings,
+  onDeploy,
+}: {
+  offerings: CatalogOffering[];
+  onDeploy: (option: DeployOption) => void;
+}) {
+  const options = deployOptions(offerings);
+  const blocked = offerings.filter((o) => !o.available);
+  if (options.length === 0 && blocked.length === 0) return null;
+  return (
+    <div className="fleet-profile-grid">
+      {options.map((option) => (
+        <ProfileCard key={optionKey(option)} option={option} onDeploy={onDeploy} />
       ))}
-    </ul>
+      {blocked.map((o) => (
+        <UnavailableCard key={o.className} offering={o} />
+      ))}
+    </div>
   );
 }
 
@@ -114,25 +158,14 @@ export function AvailableProfiles({
   offerings: CatalogOffering[];
   onDeploy: (option: DeployOption) => void;
 }) {
-  const options = deployOptions(offerings);
   if (offerings.length === 0) return null;
   return (
     <section className="flex flex-col gap-3 pt-2" data-testid="fleet-plugin-available">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-2">
         <Icon icon={WarehouseIcon} size={13} className="text-muted-foreground" />
         <Eyebrow>Available to deploy</Eyebrow>
-        <Text size="xs" textColor="muted">
-          Profiles from the machine classes this project can use
-        </Text>
       </div>
-      {options.length > 0 && (
-        <div className="fleet-profile-grid">
-          {options.map((option) => (
-            <ProfileCard key={optionKey(option)} option={option} onDeploy={onDeploy} />
-          ))}
-        </div>
-      )}
-      <UnavailableNotes offerings={offerings} />
+      <ProfileGrid offerings={offerings} onDeploy={onDeploy} />
     </section>
   );
 }

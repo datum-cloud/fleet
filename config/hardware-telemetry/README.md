@@ -1,16 +1,16 @@
-# Disabled staging hardware telemetry
+# Disabled hardware telemetry template
 
-This is an operator-only staging template, not a deployed or qualified service.
+This is an operator-only template, not a deployed or qualified service.
 The [proposal](../../docs/enhancements/hardware-telemetry/README.md),
-[validation](../../docs/enhancements/hardware-telemetry/validation-2026-11-29.md),
+[known exporter gaps](../../docs/enhancements/hardware-telemetry/exporter-gaps.md),
 and [collector contract](../../third_party/idrac_exporter/README.md) describe its
-limits. No production root includes this directory. `staging` renders a
+limits. No deployable root includes this directory. `disabled` renders a
 zero-replica Deployment, ClusterIP Service, and two NetworkPolicies; it creates
 no Secret, namespace, account, target mapping, scrape resource, or tenant labels.
 The intentionally unusable image is a rollout interlock, not a published image.
 
 ```sh
-kubectl kustomize config/hardware-telemetry/staging
+kubectl kustomize config/hardware-telemetry/disabled
 go test ./config/hardware-telemetry
 ```
 
@@ -48,7 +48,7 @@ for the remaining runtime and authorization gates.
    then pin the reviewed `repository@sha256:<digest>` in an environment overlay.
    Preserve its source commit, upstream pin, patch/test evidence and provenance.
    No digest is supplied here because no image has been published or verified.
-4. Add a separately owned infra Flux reconciliation for this overlay. Do not
+4. Add a separately owned Flux reconciliation for this overlay. Do not
    silently adopt the manually managed gateway or put a collector sidecar into
    it. Review NetworkPolicy enforcement, DNS destination labels (including any
    NodeLocal DNS), Service translation, and forward reachability in the actual

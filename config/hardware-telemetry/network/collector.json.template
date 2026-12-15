@@ -1,0 +1,85 @@
+{
+  "receivers": {
+    "snmp/@@DEVICE@@": {
+      "collection_interval": "60s",
+      "endpoint": "@@ENDPOINT@@",
+      "version": "v3",
+      "user": "@@USERNAME@@",
+      "security_level": "auth_priv",
+      "auth_type": "SHA256",
+      "auth_password": "${env:PORT_AUTH}",
+      "privacy_type": "AES",
+      "privacy_password": "${env:PORT_PRIV}",
+      "attributes": {
+        "interface": {
+          "oid": "1.3.6.1.2.1.31.1.1.1.1"
+        }
+      },
+      "metrics": {
+        "fleet.network.receive.bytes": {
+          "unit": "By",
+          "sum": {
+            "value_type": "int",
+            "aggregation": "cumulative",
+            "monotonic": true
+          },
+          "column_oids": [
+            {
+              "oid": "1.3.6.1.2.1.31.1.1.1.6",
+              "attributes": [
+                {
+                  "name": "interface"
+                }
+              ]
+            }
+          ]
+        },
+        "fleet.network.transmit.bytes": {
+          "unit": "By",
+          "sum": {
+            "value_type": "int",
+            "aggregation": "cumulative",
+            "monotonic": true
+          },
+          "column_oids": [
+            {
+              "oid": "1.3.6.1.2.1.31.1.1.1.10",
+              "attributes": [
+                {
+                  "name": "interface"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "exporters": {
+    "prometheusremotewrite/network": {
+      "endpoint": "@@REMOTE_WRITE@@",
+      "target_info": {
+        "enabled": false
+      },
+      "disable_scope_info": true,
+      "external_labels": {
+        "site": "@@SITE@@",
+        "device": "@@DEVICE@@",
+        "resource_namespace": "@@NAMESPACE@@",
+        "resource_name": "@@RESOURCE_NAME@@"
+      }
+    }
+  },
+  "service": {
+    "pipelines": {
+      "metrics/network": {
+        "receivers": [
+          "snmp/@@DEVICE@@"
+        ],
+        "exporters": [
+          "prometheusremotewrite/network"
+        ]
+      }
+    }
+  }
+}

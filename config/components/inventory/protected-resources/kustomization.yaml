@@ -9,4 +9,5 @@ resources:
   - site.yaml
   - rack.yaml
   - cable.yaml
+  - powerpanel.yaml
   - powerfeed.yaml

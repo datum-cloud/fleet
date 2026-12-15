@@ -1,0 +1,723 @@
+# Site execution
+
+The [multi-plane acceptance](multiplane.md) runs each selected cell's work in
+one long-lived site process, as a site of
+[Device custody](../development/device-custody.md). The cell's Flux owns the
+site's one Deployment. The site process watches the handoffs Karmada
+delivers to its cell, runs each assignment itself, and writes its reports
+to the handoff's status.
+
+This is an **implemented local acceptance composition**, not a production
+deployment. The [PXE installation proposal](../enhancements/pxe-installation/README.md#location-execution)
+still defines the target contract. A cell of physical servers runs the same
+site process in hardware mode; see
+[hardware cell deployment](#hardware-cell-deployment).
+
+## Versions
+
+| Component | Pin | Why |
+| --- | --- | --- |
+| Kubernetes | kind node v1.35.0 (digest-pinned in `topology.sh`) | The local cell cluster |
+| Site image | Built per run from `hack/local-vm/Containerfile` target `site`; the binary comes from a named build context that holds only the checksum-verified `fleet-multiplane`. Pushed to the run registry and referenced by digest in the source. | One image for the site process and the guest runtime |
+
+See [Flux-reconciled local environment](gitops.md) for the installation path.
+
+## Topology on the selected cell
+
+```text
+cell Flux (one source revision, scoped identity per layer)
+   fleet-site-base      namespace, the site's ServiceAccount, Role and RoleBinding
+   fleet-site-services  Deployment fleet-site, Service fleet-site-boot,
+                        ConfigMap fleet-site-delivery
+
+Karmada --delivers--> MachineAllocationHandoff (fleet-coordination)
+                          |  read, and status written, only by the site
+                          v
+Pod fleet-site
+   site     the site process: in-memory site store, every kind's worker,
+            the boot service, fence and result reports
+   libvirt  hypervisor and provisioning bridge (the only privileged container)
+   guest firmware --DHCP/iPXE--> Service fleet-site-boot --> site container
+```
+
+| Resource | Owner | Privileges | Role |
+| --- | --- | --- | --- |
+| `fleet-site` namespace and ServiceAccount; Role and RoleBinding `fleet-site` in `fleet-coordination` | Flux `fleet-site-base` | get, list and watch handoffs; write handoff status; get a payload by name | The site is the only cell identity that reads handoffs and writes their status |
+| Role and RoleBinding `fleet-site-leader-election` in `fleet-site` | Flux `fleet-site-base` | create a Lease; get and update only the Lease `fleet-site.fleet.datumapis.com`; create and patch Events | One site process at a time runs the cell's assignments |
+| `fleet-site` Deployment (`Recreate`, one replica) | Flux `fleet-site-services` | `site`: uid 0, all capabilities dropped, read-only root filesystem, the only container with the API token. `libvirt`: privileged | Runs every assignment for the cell |
+| `fleet-site-boot` Service | Flux `fleet-site-services` | none | Fixed ClusterIP, so the boot origin survives the Service being recreated |
+| `fleet-site-delivery` ConfigMap | Flux `fleet-site-services` | none | The site's boot delivery declaration, and the `dispatch` switch |
+
+The Redfish lab overlay adds the emulated BMC and its report relay to the
+same Pod, and the synced DHCP overlay adds Kea and its synchronizer. See the
+[Redfish lab](redfish-lab.md) and the [boot network](boot-network.md).
+
+### Volumes
+
+The site claims no PersistentVolume. Every volume in the Pod is an
+`emptyDir`, a ConfigMap, a Secret or the projected ServiceAccount token.
+Guest disks, boot evidence, the libvirt socket and console logs live in
+`emptyDir` volumes and last as long as the Pod.
+
+### The site process
+
+The site process (`fleet-multiplane site`) is a controller manager with one
+controller, for the cell's handoffs.
+
+- **Watch, not poll.** An informer watches the handoffs in
+  `fleet-coordination` that carry this cell's label. The site caches no
+  other cell's handoffs and no payloads.
+- **What starts a reconcile.** A handoff is reconciled when it is delivered,
+  when its labels change (the coordinator answered it), when it starts being
+  deleted, when its worker stores its fence and when it stops, and when
+  another writer changes or clears the observation the site wrote. Every
+  handoff is reconciled when the
+  mounted `fleet-site-delivery` files change. A status write changes none of
+  these, so the site's own reports do not wake it.
+- **What a reconcile does.** It reads the handoff from the cache. For a
+  delivered assignment with no worker and no stored result it starts the
+  worker, in the site process. It then writes the Device's fence and the
+  stored result to the handoff's status, only if they differ from what the
+  status already holds. The write carries the resourceVersion it read. On a
+  conflict the site reads the handoff from the API server and decides again.
+  A result that the status already holds for the assignment stands, as
+  custody keeps the first. A second site process does not write its own
+  result over it.
+- **Holds.** A worker that stops trying an effect until something changes,
+  as when a firmware setting did not apply, writes a hold to the Device's
+  report handoff status, `status.observation.holds`, read back from the API
+  server, so it outlives the site process. A report reconcile keeps it. See
+  [Preparing the firmware](https-install.md#preparing-the-firmware).
+- **Reports have no age limit.** The site writes a fence report or a result
+  when its contents change and never on a timer. The coordinator reads the
+  last report written, however old, and does not compare its time with its
+  own clock. It does not detect a site that stopped.
+- **Waiting.** An assignment whose worker stopped without a result (for
+  example its payload has not arrived) is reconciled again after 10
+  seconds. So is one held by the dispatch switch, as a backstop to the file
+  watch.
+- **One active site.** The process holds the Lease
+  `fleet-site.fleet.datumapis.com` in its own namespace before its
+  controller runs, and releases it when it stops.
+- **Shutdown.** On a termination signal the site drains. It starts no new
+  worker except a stop, lets the workers that run finish, and writes each
+  result to its handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
+  left it exits. After `--drain-timeout`, 30 minutes unless set, it cancels
+  the workers still running, waits up to 150 seconds for each to return,
+  and exits. A cancelled worker stores no result. See
+  [Rollouts and restarts](#rollouts-and-restarts).
+- **Probes and metrics.** `/healthz` and `/readyz` are served on port 8083
+  and controller metrics on port 8082. The site is ready once its handoff
+  cache has synced.
+
+### Dispatch
+
+The site watches the mounted `dispatch` key of `fleet-site-delivery`. While
+it is not `true` the site still reports fences and its delivery declaration,
+but starts no assignment. When the file changes the site reconciles every
+handoff, so a held assignment starts. The acceptance uses this to
+show a handoff was delivered before any effect could start. Changing the key
+does not restart the Pod; the change takes effect once the kubelet refreshes
+the mounted file.
+
+### Routing a provider's physical Devices
+
+`fleet-manager --physical-site-config=/etc/fleet/routes/physical.yaml` attaches one
+Karmada member to the provider custody coordinator. The file is read at startup;
+the route is off by default. Example (invented identifiers, no credentials):
+
+```yaml
+providerProject: provider-example
+deviceNamespace: inventory
+cell: cell-example
+hubKubeconfig: /credentials/hub/config
+coordinatorCertDir: /credentials/coordinator
+releaseCertDir: /credentials/release
+projectorCertDir: /credentials/projector
+```
+
+The file takes exactly these keys, and an unknown key stops the manager at
+startup. The `site` and `commissioning` keys of earlier versions are removed,
+so a deployed file that still carries either must drop it before the manager
+is upgraded.
+
+A manager started with a physical site config routes its Devices to the cell.
+It refuses `--synthetic-staging` even when the provider and all credentials
+match. Simulator enrollment belongs to a separate, synthetic-only manager.
+A registered Device is managed without a second enrollment. Mount the
+hub kubeconfig privately and the three separate Milo client certificate
+directories (`tls.crt`, `tls.key`). The manager's Milo project credential
+identifies the provider. Keep the normal discovery and leader-lease flags.
+The provider project lifetime is checked before each pass. This enables
+custody and capacity projection, not customer allocation or fixture
+discovery. Synthetic fixtures never use the physical transport. Registration
+and reimport do not request work or commission capacity.
+
+For physical-only staging, add `--physical-catalog-publication` to the
+manager's normal flags alongside `--physical-site-config`. The catalog source
+is the provider project in that file. No simulator, token or enrollment is
+needed. Do not set `--synthetic-staging`: the manager rejects that combination.
+The publisher reconciles granted classes and profiles in engaged consumer
+projects and reports delivery in provider offering/assignment status. Alone,
+it does not install customer lifecycle handlers or the reservation reclaim
+controller. Existing ownership markers are unchanged so switching modes does
+not orphan published copies. A published class is **not** an admission or
+readiness signal.
+
+Add `--physical-customer-lifecycle` to serve consumer projects' Machines and
+Installations on the physical site, and to run the reclaim controller. A
+Machine binds only to capacity its project is granted. Capacity that sets
+`spec.httpsInstall` (the boot interface name and the target disk serial) is
+bound for installation; capacity without it is bound allocation-only. An
+Installation for a bound Machine creates one `DeviceInstallation` on the
+allocation's server through the [HTTPS install path](https-install.md), with
+the image its publication record entitles the project to. The Installation
+reports `Ready` only when that operation succeeded, which needs the installed
+OS's first-boot report and the closed install window. Bootstrap data, network
+interfaces and quota are not served on this path.
+
+On this path the manager also serves a bound Machine's `spec.powerState`.
+After each power projection it asks the allocator for the power the Machine
+states, and the allocator creates a `DevicePowerOperation` only when one is
+due, as [customer power](../development/device-custody.md#device-power-operations)
+describes. An unset `powerState` leaves power unmanaged. A Machine that sets
+`spec.initialInstallationRef` is refused with `InitialInstallationUnsupported`:
+create the Machine without it, then an Installation that names the Machine.
+The simulator overlay does not serve power and still refuses `powerState: On`.
+
+The cell has no worker that wipes physical drives, so no server can show a
+verified wipe. `--physical-unverified-handoff` binds a server without one and
+admits its installations; without the flag such a bind is refused. For the same
+reason the release of an installed server stops at its cleaning gate and the
+server stays held until staff resolve it. Only a listed lab root may turn the
+flag on, and a render check fails any other root that does; see
+[unverified handoff](../../config/README.md#unverified-handoff).
+
+An allocation bound without the flag records the wipe that cleaned its server
+and the fence that wipe was admitted at. The allocator checks that record when
+it binds, and custody does not take its word for it: before it admits an
+installation, and again before it sends one to the site, the coordinator reads
+the wipe the allocation names. The installation is refused unless that wipe
+exists, succeeded for this Device incarnation at the recorded fence, has not
+changed since it was admitted, ran under the allocation's cleaning policy with
+the plan for the server's current drives, and left evidence for every one of
+them. It is also refused when a later wipe of the same Device was admitted,
+because someone held the server after the wipe the allocation names. While the
+wipes cannot be read the installation waits and is not admitted.
+
+For a single-server customer trial, the offering selector need not identify
+one server: use a **reserved-only** offering and reserve only the intended
+capacity for the trial project. The allocator checks both the selector and
+the project reservation. Do not use an ordinary offering or change a shared
+pool label to isolate the trial. Before granting anything, run the read-only
+scope check against an empty trial project:
+
+```sh
+hack/check-install-trial-scope.sh "$PROVIDER_PROJECT" "$TRIAL_PROJECT" "$NAMESPACE" "$OFFERING" "$CAPACITY"
+```
+
+The script checks same-namespace `matchLabels` offerings and refuses selector
+expressions it cannot evaluate. It prints the target capacity UID and resource
+version; it does not reserve capacity or establish authority to write a disk.
+Re-read scope and custody before allocation. Use UID/resource-version guards
+on any reservation change. If the release policy is `Reclaim`, removing the
+reservation is not harmless cleanup: it can release a bound machine.
+
+Local regression check (no cluster credentials):
+`go test ./cmd/fleet-manager ./internal/staging -run 'TestPhysical|TestCatalogPublicationStops'`.
+
+An operation whose result does not arrive ends `Failed` at its custody
+deadline, and custody raises the fence. The caller submits a new operation.
+
+The coordinator must be the only writer of the member's handoffs and
+payloads in `fleet-coordination`. Install the
+[coordination CRDs](../../config/multiplane/coordination) on the hub and
+member, the [management role and status interpreter](../../config/multiplane/karmada-api)
+on the hub, and a [member placement policy](../../config/multiplane/karmada-members/members.yaml)
+selecting only `cell`. On the member, deploy the
+[hardware cell site](#hardware-cell-deployment). The other overlays under
+`config/site` are the lab's and their emulator targets are not a physical
+deployment. The site needs no hub access. This path has not been qualified
+on physical hardware.
+
+## Hardware cell deployment
+
+`config/site/hardware` is the site of a physical cell: the namespace,
+ServiceAccount and RBAC of [`config/site/identity`](../../config/site/identity),
+and one Deployment `fleet-site` that runs `fleet-multiplane site` with
+`FLEET_SITE_PROVIDER=hardware`. It reads each server's BMC over Redfish
+and runs Device power operations there, on the target each admitted
+snapshot names. When it is configured for it, it also runs a staff
+[HTTPS OS install](https-install.md) on any such Device, and a staff
+[HTTPS burn-in commissioning](https-burnin.md) over the same settings.
+Otherwise it serves no network boot, installs nothing and commissions
+nothing. It holds no per-Device configuration: no enrollment file, no SSH
+key and no per-BMC route. See
+[commissioning](#commissioning-at-a-hardware-cell).
+
+The published kustomize bundle carries it at `./site/hardware`, with the site
+image pinned to the bundle's own revision. Apply `./multiplane/coordination`
+to the cell first: the site's Role lives in the `fleet-coordination`
+namespace and its controller watches the handoff CRD.
+
+The Deployment is one replica with strategy `Recreate`. The Pod runs as uid
+and gid 65532, the user the image is built for, with a read-only root
+filesystem, no capabilities, no privilege escalation and the runtime's
+default seccomp profile. It claims no PersistentVolume and has no scratch
+volume: the site process writes no file. Probes are on port 8083 and metrics
+on port 8082, as [the site process](#the-site-process) describes.
+
+### What the environment supplies
+
+The bundle holds nothing that names hardware or holds a secret. The
+environment creates these in `fleet-site` and keeps their contents out of
+Git. The Pod does not start until the two required objects exist.
+
+| Object | Key | Content |
+| --- | --- | --- |
+| ConfigMap `fleet-site-delivery` | `methods` | The delivery declaration. A hardware site offers none, `[]`, unless it runs the HTTPS install: `[{"method":"NetworkBoot"}]` |
+| | `dispatch` | `true` for the site to start delivered assignments; see [dispatch](#dispatch) |
+| Secret `fleet-site-bmc` | `<namespace>_<device>.username`, `<namespace>_<device>.password`, `<namespace>_<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved; see [credential names](#credential-names) |
+| ConfigMap `fleet-site-bmc-proxy`, optional | `url` | One [proxy](#reaching-bmcs) for every BMC connection |
+
+A new server needs one thing at the site, to be powered or installed: its
+three keys in `fleet-site-bmc`. Its BMC endpoint, Redfish System and system
+UUID come from the Device, and the BMC key from discovery, through the
+[admitted snapshot](#the-snapshot-target).
+
+The HTTPS install adds three optional objects, which the Pod starts without:
+
+- the ConfigMap `fleet-site-https-boot`, the install's settings only;
+- the ConfigMap `fleet-site-https-boot-root`, the boot root and, optionally,
+  the roots of earlier builds;
+- the Secret `fleet-site-https-boot-token`.
+
+[HTTPS OS install](https-install.md#configuring-a-site) lists their keys.
+
+The environment also patches the `--cell` argument, which the bundle ships
+as `replace-with-karmada-member`, to the cell's Karmada member name. It is
+also the site's name.
+
+The Secrets are mounted with mode `0400`. The Pod's `fsGroup` gives the
+files to gid 65532 and adds group read, so the site process reads them and
+no other user in the container can. The site reads the proxy once, at
+start; it reads the credentials on every use, so rotating the Secret, or
+adding a server's credential, needs no restart. A changed proxy needs one,
+and so does creating its ConfigMap after the Pod started.
+
+### Removed configuration
+
+Earlier releases took a per-Device enrollment file and an SSH key. Both are
+gone, and a site started with either flag stops at startup and names the
+flag, so a Deployment that was not updated cannot run unnoticed. When you
+move a cell to this release, remove:
+
+- the `--config-file` and `--ssh-key-file` arguments, and their volumes and
+  mounts, from any Deployment the environment maintains itself;
+- the ConfigMap `fleet-site-enrollment`;
+- the Secret `fleet-site-ssh`, and the site's public key from every server's
+  `root` account.
+
+Upgrade an environment-maintained Deployment in this order:
+
+1. Wait until no `RunningHostSSH` commissioning is in flight at the cell.
+   One caught mid-run by the upgrade ends `Failed` with reason
+   `BurnInMethodRemoved`, and the server then needs a new passing
+   commissioning before it is `Prepared` again.
+2. Remove the two arguments, their volumes and their mounts from the
+   manifest. An earlier build of this integration branch starts without
+   them and serves every Device on its snapshot target. It loses the
+   enrolled gateway routes and commissions no running host.
+3. Move the image to this release.
+
+The other order does not work: the new image started from the old manifest
+exits and names the flag. These steps concern only builds of this
+integration branch from before this change. `main` never had the enrollment
+or the flags.
+
+A BMC that was reached through an enrolled `bmc.gateway` is now reached
+through the site's one [proxy](#reaching-bmcs), or directly. Check that
+route reaches every such BMC before you upgrade.
+
+### The snapshot target
+
+The site runs every operation on the target the admitted snapshot names:
+
+| Target fact | Where the snapshot takes it from |
+| --- | --- |
+| BMC endpoint | `spec.bmc.endpoint` of the Device |
+| System UUID | `spec.identity.systemUUID` of the Device |
+| Redfish System ID | The system discovery read with that UUID, `status.discovery.inventory.systems[].id` |
+| BMC TLS key | `status.discovery.tls.publicKeySHA256` |
+
+The site refuses the operation, before it reads a credential or opens a
+connection, when the snapshot lacks any of the four. It names the missing
+one. It never connects to a BMC whose key discovery did not record. The
+operator-approved key in `fleet-site-bmc` must still equal the recorded
+key, and the BMC must present it.
+
+A credential is sent only over a connection to the BMC that holds the
+approved key.
+
+### Credential names
+
+The site looks for a Device's three files as
+`<namespace>_<device>.<key>` first. That name belongs to one Device: a
+namespace and a Device name hold no underscore. If none of the three exists
+it reads `<device>.<key>`, the older name. If any namespaced file exists the
+older name is not read, so an incomplete namespaced entry is a missing
+credential.
+
+**Hazard: the older name is shared by every Device of that name.** The site
+cannot see the Devices of other namespaces, so it does not detect two
+Devices that share a name. What stands between one Device's credential and
+another Device's BMC is the key comparison: the site refuses, before it opens a connection,
+when the approved key in the credential differs from the key discovery
+recorded for the Device being served. That protects only when the two BMCs
+hold different TLS keys. Two BMCs that share one key, as BMCs shipped with
+a common factory certificate do, are not told apart, and the username and
+password of one would be sent to the other. Use the namespaced names
+wherever two namespaces could hold a Device of the same name, and give each
+BMC its own key.
+
+### Reaching BMCs
+
+A cell with no route of its own to the BMC network sets one proxy for every
+BMC connection: key `url` of the ConfigMap `fleet-site-bmc-proxy`, which the
+Deployment passes as `FLEET_BMC_PROXY`. It is `http://host:port`, a proxy the
+site asks to `CONNECT`, or `socks5://host:port`. It names no Device. The site
+gives the proxy no credential and sends it only the BMC's `IPv4:port`. The
+proxy carries bytes: TLS runs end to end with the BMC, and the site accepts
+only the key an operator approved, so a proxy that connects to the wrong
+server is refused before any credential is sent. If the proxy is down or
+refuses the tunnel the request fails, and the site does not dial the BMC
+directly. A value in any other form stops the site at start. A proxy that
+needs authentication is not supported: a URL with a username is refused at
+start, and a proxy that answers `407` is treated as unavailable. A request
+that is cancelled or runs out of time while the proxy is still answering the
+`CONNECT` is abandoned at once.
+
+The proxy and whatever network path it uses belong to the environment. This repository ships none. No proxy has run against a real
+BMC network.
+
+### A management controller that stops answering
+
+Some BMCs stop answering for the System after a host boot while the rest of
+the Redfish service keeps working: the System answers HTTP 5xx for hours, and
+the service root and the `Managers` collection still answer. A reset of the
+BMC's manager recovers it within minutes and leaves the host running.
+
+**Detection.** When the site cannot read the System because it answers 5xx,
+it reads the service root and the one Manager. If they answer, the operation
+fails with reason `BMCSystemUnanswered` and says so, instead of
+`BMCUnavailable`. When a running operation fails and the System then answers
+5xx while the Manager answers, the result's message says the same, beside the
+operation's own reason. When the Manager answers but the site cannot show that
+it serves this server alone, or the Manager describes no reset the site can
+send, the reason is still `BMCSystemUnanswered` and the message says which. The
+site's log line for the failed operation carries the error of each read.
+
+**Recovery.** It is off by default. A site sets `FLEET_BMC_CONTROLLER_RESET`
+to `Enabled`, from key `mode` of the optional ConfigMap
+`fleet-site-bmc-controller-reset`; any value other than `Enabled` or
+`Disabled` stops the site at start. With it enabled, the site resets the
+manager before an operation starts, then runs the operation once the System
+answers. An operator recovers a controller by submitting the operation again.
+The site sends one `Manager.Reset`, `GracefulRestart` if the Manager
+advertises it and `ForceRestart` otherwise, only when all of these hold:
+
+- no site process began the operation: a resumed, recovered or stopping
+  operation never resets the BMC;
+- the service has exactly one Manager, of type `BMC`, serving the enrolled
+  System alone, and it advertises one of the two reset types. Some BMCs leave
+  `ManagerForServers` out of the Manager; the site then requires the enrolled
+  System to be the only member of the `Systems` collection;
+- the Manager's virtual media shows nothing inserted, and the update service
+  and task service, where the service root lists them, show nothing running.
+  One that cannot be read counts as busy;
+- the operation's deadline leaves twice the recovery wait;
+- the site has reset this Device's BMC fewer than 2 times in the last 24
+  hours, and not in the last hour.
+
+The site then waits up to 5 minutes for the System to answer. A recovered
+operation succeeds or fails on its own, and its result's message says the
+site reset the BMC, with which reset type and how long the System took to
+answer. A BMC that refuses the reset, or whose System still does not answer,
+fails the operation with `BMCSystemUnanswered` and a message that names what
+a person must do. Once the limit is reached, the message says the site gives
+up and the BMC needs a reset out of band. The site logs every reset it sends.
+
+The count of resets lives in the site process's memory, so a restarted site
+may reset a BMC again sooner. Fleet does not reset a BMC whose service root
+or Manager does not answer, nor one that answers 401: those faults need a
+person or IPMI.
+
+### Commissioning at a hardware cell
+
+A hardware cell runs a `DeviceCommissioning` whose plan names the
+`HTTPSBootBurnIn` method: the [HTTPS burn-in](https-burnin.md), which boots
+the server from the network and needs no address or key of the host. It runs
+on the [HTTPS boot settings](https-install.md#configuring-a-site) the install
+takes and has no setting of its own.
+
+- A site without those settings refuses the burn-in with `TargetUnsupported`
+  before it reads a credential: `this site has no HTTPS boot settings, so it
+  runs no burn-in`. Like any admitted failure but `UnsupportedKind`, that
+  refusal becomes the Device's latest commissioning, so a server that was
+  `Prepared` is not until a commissioning passes.
+- A commissioning under any other method is refused with `UnsupportedKind`,
+  also before a credential is read.
+
+The `RunningHostSSH` burn-in method, which ran a workload on an
+already-running host over SSH, was removed with the site's SSH key:
+
+- A new `DeviceCommissioningPlan` or `DeviceCommissioning` that names
+  `RunningHostSSH` is refused by the API server: `the RunningHostSSH burn-in
+  method was removed and no replacement burn-in method is available yet`.
+- A `DeviceCommissioning` that was stored before the removal and not yet
+  admitted ends `Failed` with reason `BurnInMethodRemoved` and the same
+  message. Nothing is delivered and custody does not change.
+- A hardware site that is still delivered a commissioning under a method
+  other than `HTTPSBootBurnIn` refuses it with `UnsupportedKind` before it
+  reads a credential.
+- A commissioning a hardware site ends as `UnsupportedKind`, with no
+  evidence, releases custody and does not become the Device's latest
+  commissioning, so a server that was `Prepared` stays `Prepared`. The rule
+  rests on the site's own report that no worker ran.
+- A `RunningHostSSH` commissioning that was already admitted when the site
+  moved to this release ends `Failed` with reason `BurnInMethodRemoved`. An
+  earlier build may have started it, so it does become the latest
+  commissioning and the server leaves the pool until a commissioning
+  passes.
+- A plan stored under `RunningHostSSH` stays stored, and stays the current
+  plan of the Device it targets. A Device whose latest commissioning passed
+  under it keeps that evidence, and its `MachineCapacity` stays `Prepared`
+  for as long as that plan is its current plan. Nothing can commission the
+  Device again under that plan, so once the evidence stops counting, for
+  example because the plan is replaced or the Device's identity changes,
+  the Device stays out of the pool until the new burn-in method exists.
+
+Offline checks:
+
+- `./hack/validate-hardware-site-render.sh`;
+- `go test -race ./internal/site/hardware ./internal/redfish`;
+- `go test -race ./internal/site/redfishwork -run HTTPSInstall`.
+
+They render the manifests and use synthetic BMC peers and a fake boot
+endpoint. They do not qualify a server or a cluster.
+
+## Authority and failure contract
+
+- **Exact assignment before effect.** The site takes only assignments for
+  its own cell whose name is derived from the assignment. The site framework
+  checks the inputs against the admitted digest, an enrolled BMC against the
+  snapshot, a snapshot target for a missing field, the fence against the Device's stored fence, and, for Redfish,
+  the Device's credential and TLS pin. Any failed check sends nothing.
+- **One worker per Device.** The site holds a run lock per Device. A newer
+  assignment raises the fence and the older worker stops at its next step. A
+  handoff that is redelivered while its assignment runs starts nothing.
+- **The site records that it began.** Before a worker's first effect on a
+  server or on the boot endpoint, the site writes a begun record to the
+  assignment's handoff status and waits for the API server to confirm it. A
+  worker whose record is not confirmed sends nothing and is started again.
+  See [The begun record](#the-begun-record).
+- **The site reports the result that stands.** It publishes the Device's
+  fence, its delivery declaration and the result of the assignment. A result
+  that the handoff's status already carries for the assignment stands. The
+  site publishes it, also when its own stored result differs, and keeps its
+  own copy. Otherwise the site publishes its stored result. The coordinator
+  accepts only this cell's observation of exactly the assignment the handoff
+  carries, at its fence, and then labels the handoff answered. The site
+  forgets a result once its handoff is answered.
+- **A finished process is not readiness.** During the acceptance's hub
+  partition the site has finished the install while the public Machine stays
+  not Ready, until the result is reflected and custody accepts it.
+- **Rejected deliveries have no effect.** The acceptance delivers an
+  assignment naming another cell and one below the Device's stored fence.
+  The site starts neither, leaves its store unchanged and writes no result.
+
+## Rollouts and restarts
+
+A rollout of the site waits for the operations that run. The site
+Deployment uses `Recreate` with one replica, so the old Pod is gone before
+the new one starts, and the old process holds the site Lease until it
+exits: no two site processes run the same operation. The old process is
+sent a termination signal and drains:
+
+- An operation that runs when the signal arrives goes on to its end, and
+  its result is written to the handoff before the process exits. An OS
+  install that finishes inside the drain succeeds as if nothing rolled.
+- An assignment delivered during the drain is not started and gets no
+  begun record. The next site process finds it with no record, so it knows
+  that nothing ran, and runs it, however long the drain took, as long as
+  the operation's deadline has not passed. An install, a burn-in or a power
+  operation created during a rollout therefore runs once the rollout is
+  done. Its deadline still counts from its admission, so it has only the
+  time that is left to finish in. A staff install has 60 minutes and needs
+  about 36 of them when it starts, so one that waited longer than about 24
+  minutes is refused before anything is sent. A power operation has 8
+  minutes. One whose deadline passed before any site process began it ends
+  `Stale`, with nothing sent, or `DeadlineExceeded` if the coordinator
+  ended it first. Both are safe: create the operation again. A rollout
+  that waits for nothing takes seconds; one waits this long only while an
+  install or a burn-in is running.
+- A stop assignment delivered during the drain is started. It sends
+  nothing, and it ends a worker that could serve until its deadline, such
+  as a management session, which can last up to an hour.
+- The drain lasts at most `--drain-timeout`, 30 minutes unless set. At the
+  limit the site cancels what still runs. A cancelled burn-in undoes its
+  run before it returns. A cancelled install does not: the next site
+  process finds its begun record and no journal, recovers it as a restart
+  does below, and it ends with its outcome unknown.
+
+The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
+150 seconds the site gives cancelled workers, and a margin. The bundles set
+1980 seconds for the 30-minute limit. Raise both together. A kubelet that
+kills the process first turns the drain into a crash. A rollout can
+therefore stay in progress for up to 33 minutes. The bundles set
+`progressDeadlineSeconds` to 2400 so the Deployment does not report such a
+rollout as failed, with 7 minutes left for the new pod to start. A deploy
+tool that waits less, such as a Flux Kustomization with a `timeout` under
+41 minutes, reports a timeout while
+the site is still draining correctly.
+
+A drain covers a rollout, a scale-down and a node drain. It does not cover
+a crash, a kill, or a lost node: those are restarts.
+
+### The begun record
+
+The site store lives in the site process's memory, so a new site process
+cannot tell from its store whether an earlier one started an operation. The
+begun record is what tells it.
+
+- **Where it is.** The record is the `began` field of the status of the
+  assignment's own `MachineAllocationHandoff`, beside the fence and the
+  result. It names the operation and the fence the site ran it under, and
+  when it was written. A handoff is one admission of one operation, so a
+  record can never be taken for another attempt: one that names another
+  operation, another fence, another assignment digest or another cell is
+  ignored.
+- **Who writes it.** Only the site, through the status subresource it
+  already writes the result through. It needs no new permission and no new
+  kind. Karmada reflects it to the hub with the rest of the observation;
+  the coordinator does not read it.
+- **When.** After the site's own checks and the kind's read-only checks
+  pass, and before the kind runs. The worker waits for the API server to
+  accept the write. If the write fails, the worker sends nothing, stores no
+  result, and is started again after the retry interval.
+- **Reading it.** A worker that has no journal reads the handoff from the
+  API server, not from the site's cache, before it decides anything. If the
+  record cannot be read the worker sends nothing and is started again.
+- **Draining and the Lease.** A draining process keeps its Lease and its
+  API connection until the drain ends, so its workers still write records
+  and results. A process that lost its Lease stops its workers and writes
+  no record: a worker that had not begun sends nothing.
+
+The record is one field on an object that already exists. It is not a
+journal: it says that the site began the operation, not how far it got.
+
+### Restart
+
+A restarted site has no fences, journal or results. If the handoff already
+carries the result an earlier process reported for an assignment, the
+restarted site adopts that result and does not run the assignment again.
+For any other assignment the coordinator still delivers, the new process
+reads the begun record:
+
+| What the new process finds | Before the deadline | After the deadline |
+| --- | --- | --- |
+| No begun record | It runs the operation from its first step, however old it is | `Stale`: nothing ran, nothing sent |
+| A begun record, and the kind is an install, a burn-in or a power operation | It recovers the operation and never runs it again. `StepFailed`, outcome unknown | The same recovery. `DeadlineExceeded`, outcome unknown |
+| A begun record, and the kind is written to run again (virtual media installs, wipes, the other commissioning methods, the local VM kinds) | It runs the operation again from its first step, as before | `DeadlineExceeded` |
+
+Nothing resumes work that was in flight: the record does not say which
+steps reached the hardware. An install, a burn-in or a power operation that
+was in flight when the process died ends `Failed`, and stays failed: Fleet
+does not retry it. Create it again. Running an operation that no site
+process began is not a retry.
+
+An install or a burn-in arms a one-time boot in the server's firmware and
+opens a window at the boot endpoint, and both outlive the site process. The
+recovery looks for them:
+
+| What the recovery finds | What it does | Outcome |
+| --- | --- | --- |
+| The boot endpoint still holds the operation's window | Clears a boot override that is still the operation's and closes the window, also for a customer install. Powers a burn-in's server off | Unknown |
+| The boot endpoint or the BMC cannot be reached | Sends nothing. The message names what it could not check | Unknown |
+| No window, and a boot override or HTTP boot URI is pending | Sends nothing and leaves the override in place | Unknown |
+| No window, no override pending, and the server is powered on | Sends nothing: the server may be running what the earlier process booted | Unknown |
+| No window, no override pending, and the power state cannot be read | Sends nothing | Unknown |
+| No window, no override pending, and the server is powered off | Sends nothing. Nothing is left to undo, but the earlier process may have written the disk before it restored the boot settings | Unknown |
+
+Unknown is `StepFailed` before the operation's deadline and
+`DeadlineExceeded` after it. A recovery never reports `Stale`: with a begun
+record, nothing the server shows afterwards proves that nothing ran. An
+earlier process may have closed its window after the installer wrote, so a
+server that is off with clear boot settings and no open window may hold a
+newly written disk.
+
+The recovery of a power operation sends and reads nothing. The earlier
+process may have sent its one command, so the command is never sent a
+second time, and the operation ends with its outcome unknown.
+
+Fleet treats `StepFailed` and `DeadlineExceeded` as unknown and `Stale` as
+proof that nothing ran. A release frees a server's boot address and network
+claims only after proof. `Stale` now comes only from an operation that no
+site process began before its deadline, so a server left armed, running or
+written is never released as untouched.
+
+Limits that remain:
+
+- An install or a burn-in interrupted while it prepares the server's
+  firmware, before its window opens, ends unknown like any other. The
+  recovery does not undo a firmware setting the earlier process wrote. The
+  operation's message says what the server shows.
+- The record lives on the cell's copy of the handoff. If that copy is
+  deleted and created again while its operation is in flight, the record is
+  lost with it and the next site process runs the operation again. The same
+  holds for a result that was not yet answered.
+- The coordinator fails an operation `DeadlineExceeded` on its own once the
+  deadline and its skew margin pass with no result. An operation no site
+  process began can therefore end `DeadlineExceeded` and not `Stale` when
+  no site process was running to report it in that time.
+
+### Rolling out the begun record
+
+This is a one-time requirement for the first rollout of a site build that
+writes the begun record. A site build from before it wrote no record. An
+operation such a process began and did not finish therefore has no record,
+and the first new process would take it for one that nobody began and run
+it again.
+
+The same holds past the deadline, and for every kind: an operation the
+old build began and did not finish is then reported as one nothing ran for,
+which lets a release free the server's boot address and network claims
+although the server may have been changed.
+
+Roll that build while no operation is in flight at the site:
+
+1. Check that the site's assignment handoffs all carry a result, or wait
+   for the ones that run.
+2. Roll the site. The old process drains, so operations it runs still
+   finish. Do not let the drain reach its limit, and do not force the Pod
+   to stop: an operation cancelled or killed by the old build is the case
+   to avoid.
+3. If an operation was cancelled or killed by the old build anyway, do not
+   let the new site run it. Delete the operation, or turn the site's
+   dispatch off, and check the server's boot override and power before
+   creating the operation again.
+
+An install the old build left with its window still open at the boot
+endpoint is caught regardless: the new run finds the window, undoes it and
+ends unknown. After the first rollout every site process writes the record,
+and this section no longer applies.
+
+## Secrets
+
+The site container holds the only API token in the Pod. In local VM mode
+the site reads no Secret. In Redfish mode it reads each Device's BMC
+credential by name from `fleet-site-credentials`, and its own media service
+identity from `fleet-site-worker-identity`. In hardware mode it reads no
+Secret through the API: its BMC credentials are mounted files. Boot tokens and seeds stay in
+the site store; the lab's read-only `fleet-multiplane store` view leaves
+them out.

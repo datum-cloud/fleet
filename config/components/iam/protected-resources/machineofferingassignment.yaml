@@ -1,0 +1,16 @@
+# Grants of an offering to consumer projects. The provider writes the spec;
+# only the Fleet controller writes status.
+apiVersion: iam.miloapis.com/v1alpha1
+kind: ProtectedResource
+metadata:
+  name: provider.metal.datumapis.com-machineofferingassignment
+spec:
+  serviceRef:
+    name: provider.metal.datumapis.com
+  kind: MachineOfferingAssignment
+  plural: machineofferingassignments
+  singular: machineofferingassignment
+  permissions: [list, get, watch, create, update, patch, delete, updateStatus]
+  parentResources:
+    - apiGroup: resourcemanager.miloapis.com
+      kind: Project

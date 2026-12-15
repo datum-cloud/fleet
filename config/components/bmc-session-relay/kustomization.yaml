@@ -1,0 +1,21 @@
+# The BMC session relay: the meeting point where a site's session gateway,
+# which dials out, and a customer's connector, which dials in, are spliced
+# together. It sees only encrypted inner TLS, route IDs and site tokens. See
+# docs/operations/bmc-session-relay.md.
+#
+# The environment supplies, outside this bundle:
+#   Secret fleet-bmc-session-relay-tls          tls.crt and tls.key, the
+#                                               relay's serving certificate,
+#                                               such as cert-manager's
+#   Secret fleet-bmc-session-relay-site-tokens  one key per site, named for
+#                                               the site, holding its token
+# and exposes the Service where sites and connectors reach it. The Pod stays
+# ContainerCreating until both Secrets exist.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fleet-bmc-session-relay
+resources:
+  - namespace.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml

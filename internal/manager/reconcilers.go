@@ -3,8 +3,8 @@ package manager
 import (
 	"context"
 	"errors"
-	"time"
 
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"go.datum.net/fleet/internal/controller"
@@ -16,30 +16,38 @@ var ErrEventWiringUnavailable = errors.New("required event-driven integration is
 // an error and never schedules a time-based reconcile.
 type Outcome struct {
 	RetryError error
-	Deadline   DeadlineDirective
 }
 
-type DeadlineMode string
-
-const (
-	DeadlineUnchanged DeadlineMode = ""
-	DeadlineSchedule  DeadlineMode = "Schedule"
-	DeadlineCancel    DeadlineMode = "Cancel"
-)
-
-// DeadlineDirective is owned by the lifecycle coordinator. It requests one
-// exact evidence-expiry event; it is not a polling interval.
-type DeadlineDirective struct {
-	Mode DeadlineMode
-	At   time.Time
+type InProgressError struct {
+	Reason string
 }
 
-func ScheduleDeadline(at time.Time) DeadlineDirective {
-	return DeadlineDirective{Mode: DeadlineSchedule, At: at}
+func (e InProgressError) Error() string { return e.Reason }
+
+func inProgress(err error) bool {
+	switch e := err.(type) {
+	case InProgressError:
+		return true
+	case interface{ Unwrap() []error }:
+		errs := e.Unwrap()
+		for _, each := range errs {
+			if !inProgress(each) {
+				return false
+			}
+		}
+		return len(errs) > 0
+	case interface{ Unwrap() error }:
+		return inProgress(e.Unwrap())
+	}
+	return false
 }
 
-func CancelDeadline() DeadlineDirective {
-	return DeadlineDirective{Mode: DeadlineCancel}
+func settle(ctx context.Context, err error) (reconcile.Result, error) {
+	if err == nil || !inProgress(err) {
+		return reconcile.Result{}, err
+	}
+	log.FromContext(ctx).V(1).Info("retrying work that is still in progress", "reason", err.Error())
+	return reconcile.Result{Requeue: true}, nil
 }
 
 type Handler interface {
@@ -79,14 +87,14 @@ func (r ProjectReconciler) Reconcile(ctx context.Context, request ProjectRequest
 		return reconcile.Result{}, err
 	}
 	outcome := r.Handler.ReconcileEvent(ctx, request)
-	return reconcile.Result{}, outcome.RetryError
+	return settle(ctx, outcome.RetryError)
 }
 
 // ClusterProjectReconciler reconciles a ProjectRequest only through the
 // runtime engaged under its cluster name, and only when that runtime's
 // identity matches the request. A request for a project that is not engaged,
 // or whose cluster now holds another project lifetime, is dropped with no
-// effect: no handler runs, no private record or status is written.
+// effect: no handler runs, no custody or status is written.
 type ClusterProjectReconciler struct {
 	Projects *Projects
 	Owner    func(*ProjectRuntime) *LifecycleOwner

@@ -1,0 +1,55 @@
+# The endpoint's identity and its access. The ServiceAccount lives with the
+# endpoint, in the namespace that holds its serving certificate and tokens.
+# Its access is to another namespace, fleet-boot-windows, which holds the
+# windows and the Secret of each window's plaintext values and nothing else:
+# the endpoint's API credential reaches no Secret in its own namespace. The
+# component creates fleet-boot-windows; the environment creates the
+# endpoint's own namespace.
+#
+# The Role grants every verb the endpoint uses on every Secret in
+# fleet-boot-windows, not on named ones: a window's Secret is named after
+# its key, which is not known until the window opens, and RBAC cannot grant
+# create or list by name. So the component's Secret policy, in policy.yaml,
+# keeps every other Secret out of the namespace: only the endpoint creates
+# or updates a Secret there, and only as a window's. The endpoint's token
+# therefore reaches the Secrets of windows and no other.
+#
+# The endpoint creates and deletes windows and writes their status; it never
+# updates a window, whose spec does not change. It creates a window's Secret,
+# updates it to drop a value, and deletes it with its window. It reads both
+# kinds from the API server to confirm what its cache does not show.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fleet-boot-https
+  namespace: fleet-boot-https
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fleet-boot-https-windows
+  namespace: fleet-boot-windows
+rules:
+  - apiGroups: [boot.fleet.datumapis.com]
+    resources: [bootwindows]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [boot.fleet.datumapis.com]
+    resources: [bootwindows/status]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fleet-boot-https-windows
+  namespace: fleet-boot-windows
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fleet-boot-https-windows
+subjects:
+  - kind: ServiceAccount
+    name: fleet-boot-https
+    namespace: fleet-boot-https

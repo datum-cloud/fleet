@@ -65,7 +65,7 @@ spec:
         duplicate-hardware checks while it is in service.
 ---
 # No paramRef: params is null and only the namespace and Retired exceptions
-# apply. See docs/operations/physical-inventory.md#cleanup-identity.
+# apply. See docs/development/inventory-capacity-registration.md#cleanup-identity.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:

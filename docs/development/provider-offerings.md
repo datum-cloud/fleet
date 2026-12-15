@@ -1,0 +1,176 @@
+# Provider offerings and consumer access
+
+[Implementation status](README.md) · [Configuration](../../config/README.md#offerings-and-access)
+
+Catalog publication can run in [physical-only staging](../operations/site-execution.md#routing-a-providers-physical-devices)
+without customer acquisition. Local tests cover publication without a simulator;
+acquisition is tested against an API server with the simulator site. Neither
+is a production admission path or evidence of a live physical installation.
+
+## API
+
+The `provider.metal.datumapis.com/v1alpha1` group holds two cluster-scoped
+kinds whose parent is a Milo Project. They live only in the provider project.
+Consumer roles hold no permission on the group.
+
+- **MachineOffering** is the provider's definition of a class: the profiles it
+  supports, whether consumers may bring custom profiles, management access
+  (console modes, power control), and the capacity selector Fleet allocates
+  from. `spec.capacity.reservedOnly` (default `false`) makes it a
+  reserved-only offering: see [Reserved-only offerings](#reserved-only-offerings).
+  Its status lists the projects a reserved-only offering reaches through
+  reservations.
+- **MachineOfferingAssignment** grants one offering to an audience.
+  `spec.machineOfferingRef` and `spec.audience` are immutable. The audience is
+  exactly one of `entitledProjects: {enabled: true}`, every engaged consumer of
+  the service, or `projectRef: {name}`, one consumer project by plain name,
+  granted only while that project is engaged. `spec.profiles.mode` is
+  `AllSupported` (the default when omitted), which follows the offering and
+  forbids a list, or `Selected`, which needs a nonempty list of at most 32
+  unique profile names. `spec.state` is `Active` or `Suspended`.
+
+A MachineClass has no provider-side form any more. Its spec is only
+`source: {publisherRef, machineOfferingRef}`, immutable, and its status carries
+the permitted summary: the granted profiles by local name, whether custom
+profiles are allowed, and the offering's management access. Capacity selection
+is never published.
+
+## Access
+
+Grants are additive. For one project and one offering, the grant is the union
+of every Active assignment of that offering whose audience includes the
+project:
+
+- `AllSupported` grants every profile the offering supports, and custom
+  profiles when the offering permits them.
+- `Selected` grants the listed profiles the offering still supports, and never
+  custom profiles. A copy of a published profile under another name is a
+  custom profile, so it cannot bypass a Selected grant.
+- A suspended assignment, or one whose offering is missing, grants nothing.
+- A reservation grants a reserved-only offering, as `AllSupported` would, to
+  the project it names. See below.
+
+The provider project is never a consumer: it is not published into, not served
+by the staging handler, and not woken by provider events, even when it is an
+engaged metal consumer itself.
+
+## Publication
+
+The publisher runs on watch events only: consumer classes, profiles and
+Namespaces in every engaged project, and offerings, assignments and profiles in
+the provider project. It also watches the provider's MachineCapacities, and
+only a reservation change or a label change on reserved capacity wakes it:
+the project that lost the reservation and the one that gained it. Engagement replays a project's Namespaces, so a project
+that engages after its assignment exists gets its catalog then. For each
+engaged consumer it writes one MachineClass per granted offering, named for the
+offering, and one protected copy of each granted provider profile. It deletes
+its own copies that no remaining grant needs, each only as the incarnation it
+read. It never adopts, overwrites or deletes an object without its provenance;
+a class does not list a profile whose name a customer object holds. When an offering is deleted and recreated under the same name, the publisher
+replaces its own class for the old offering. Provenance annotations are not
+authority: an object that carries them is treated as the publisher's, so
+acquisition still needs an Active assignment or a reservation, and the publisher deletes such an
+object when no grant needs it. A published profile copy must keep its source's
+name to be acquired.
+
+## Acquisition
+
+A new allocation is admitted only when the Machine's class is the publisher's
+view of a current offering, its profile is the publisher's exact copy of a
+provider profile or the consumer's own custom profile, and a current Active
+assignment, or for a reserved-only offering a current reservation, grants the
+project that offering and profile. The allocator then
+selects from the offering's capacity and records the accepted offering's name,
+generation and spec digest on the allocation, next to the class and profile.
+Suspending or deleting an assignment, or changing the offering, blocks only new
+allocations. An existing allocation keeps its accepted contract, keeps working,
+and is released normally.
+
+Revocation is not instantaneous. The check reads assignments and offerings from
+the watch cache, and it is not atomic with the allocation, so a suspension or
+deletion takes effect once the cache has observed it. A Machine whose
+MachineAllocation record already exists, but is not yet Active, is past the
+check: it completes its claim after a suspension. Capacity reservations (`MachineCapacity.spec.reservedFor`)
+and allocation-only binding are unchanged.
+
+## Reserved-only offerings
+
+A provider sells dedicated servers with an offering whose
+`spec.capacity.reservedOnly` is `true`. Reserving a server in its pool for a
+project is then all the project needs to create a Machine on it.
+
+- **Supply.** A Machine through the offering takes only capacity within the
+  offering's selector that is reserved for its own project. Unreserved
+  capacity and capacity reserved for another project are never taken. An
+  ordinary offering is unchanged: it takes the project's reserved capacity
+  first, then shared capacity.
+- **Access.** A project holding at least one reservation within the offering's
+  selector is granted the offering with every supported profile, and custom
+  profiles when the offering permits them, without an assignment. The grant
+  is added to any assignments: an assignment of a reserved-only offering is
+  allowed and publishes the class before any reservation exists, but it never
+  widens which servers can be taken. A suspended assignment does not remove
+  what a reservation grants. Only a reservation for a Project counts.
+- **Publication.** The class and profiles are published into the project
+  when its first reservation in the pool is made, and pruned when its last
+  one is cleared or moved, unless an assignment still grants the offering.
+  Publication and admission read the same combined grant.
+- **A reservation cleared before the claim.** The allocation records that it
+  was made through a reserved-only offering. Before it claims custody it
+  reads the capacity again, and it is withdrawn when the capacity is no
+  longer reserved for its project, whether the reservation was cleared or
+  moved. The record is on the allocation, so the check does not depend on
+  the offering still existing or being unchanged.
+- **Bound Machines.** What a reservation cleared or moved after the claim
+  does is the capacity's `spec.reservationReleasePolicy`. Under `Retain`,
+  the default, the server stays with the Machine: it keeps its accepted
+  contract and is released normally, and the class is pruned, so the
+  project makes no new Machine through it. Under `Reclaim`, Fleet releases
+  the server from the provider's objects alone; the Machine stays, reports
+  `Bound` false with reason `ReclaimedByProvider` and is never bound again.
+  The policy can be set in the same update that clears or moves the
+  reservation. See
+  [Reclaim on reservation removal](device-custody.md#reclaim-on-reservation-removal).
+
+## Offering status
+
+One reconciler is the only writer of offering status. For a reserved-only
+offering it lists `status.reservations`, one entry per project holding a
+reservation in the pool, by name and at most 256: `published` (`True`,
+`False` or `Unknown`) and a `reason`: `Published`, `PublicationPending`,
+`PublicationConflict`, `NotEngaged` (the project is not an engaged consumer,
+so nothing can be published there) or `DeliveryUnknown`. An ordinary offering
+lists none. The reconciler runs on the same events as the publisher.
+
+## Assignment status
+
+One reconciler is the only writer of assignment status. It reports
+`observedGeneration`, `delivery` counts (eligible engaged projects and those
+whose catalog holds everything the assignment grants), and three conditions:
+
+| Condition | Meaning |
+| --- | --- |
+| `Accepted` | The spec is valid against its offering; `OfferingNotFound` or `ProfileNotOffered` otherwise. |
+| `Revoked` | `True` when the assignment grants nothing: `Suspended`, `OfferingNotFound` or `NoPermittedProfiles`. |
+| `Published` | `True` when every eligible project holds the catalog; `NoEligibleProjects`, `PublicationPending`, `PublicationConflict` or `Revoked` otherwise. |
+
+Evidence that cannot be read is `Unknown`, never a guess.
+
+## Gaps
+
+- The offering carries the capacity selector. The proposal keeps supply
+  selection in private provider state; moving it is future work.
+- Assignments name no service. Only the one Metal service exists.
+- A `projectRef` names a project by plain name. A project deleted and recreated
+  under the same name is granted again; the publisher and handler still verify
+  the engaged project lifetime before every write.
+- The standalone mode and the multi-plane lab runner check no assignments:
+  each allocates through the class and offering from its own fixtures.
+- A project that disengages does not refresh assignment delivery counts until
+  the next assignment, offering or profile event, nor offering status until
+  the next offering, reservation or profile event.
+- A reservation cleared in the moment between an allocation's last check and
+  its custody claim still lets that claim complete; the server then follows
+  the release policy, as for any reservation written after a claim.
+- Access is the synthetic service's own decision. Caller-preserving admission
+  and Milo `use` permissions remain proposed.

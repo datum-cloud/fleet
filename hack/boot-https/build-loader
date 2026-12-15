@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Build the HTTPS boot loader twice from pinned source without cache and
+# fail unless both builds are byte-identical. Writes the loader, its inputs and
+# a provenance record to OUT_DIR. ROOT_PEM is the public root certificate the
+# loader will trust; it is a build input, never a placeholder.
+set -euo pipefail
+root=${1:?usage: build-loader ROOT_PEM BOOT_ADDRESS OUT_DIR}
+address=${2:?usage: build-loader ROOT_PEM BOOT_ADDRESS OUT_DIR}
+out=${3:?usage: build-loader ROOT_PEM BOOT_ADDRESS OUT_DIR}
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+dockerfile="$repo/build/boot-https.Dockerfile"
+openssl x509 -in "$root" -noout 2>/dev/null || { echo "FAIL: $root is not a PEM certificate" >&2; exit 1; }
+[ "$(grep -c 'BEGIN CERTIFICATE' "$root")" = 1 ] || { echo "FAIL: $root must hold exactly one certificate" >&2; exit 1; }
+if grep -q 'PRIVATE KEY' "$root"; then echo "FAIL: $root holds a private key" >&2; exit 1; fi
+context=$(mktemp -d)
+trap 'rm -rf "$context"' EXIT
+cp "$root" "$context/root.pem"
+mkdir -p "$out"
+for n in 1 2; do
+  rm -rf "$out/build-$n"
+  docker buildx build --quiet --no-cache --platform linux/amd64 --target loader \
+    --build-context bootroot="$context" --build-arg BOOT_ADDRESS="$address" \
+    --output type=local,dest="$out/build-$n" -f "$dockerfile" "$repo" >/dev/null
+done
+first=$(shasum -a 256 "$out/build-1/ipxe.efi" | cut -d' ' -f1)
+second=$(shasum -a 256 "$out/build-2/ipxe.efi" | cut -d' ' -f1)
+[ "$first" = "$second" ] || { echo "FAIL: builds differ: $first $second" >&2; exit 1; }
+grep -qa EFIPE "$out/build-1/ipxe.efi" || { echo "FAIL: the loader was built without EFI image support" >&2; exit 1; }
+cmp -s "$out/build-1/TOOLCHAIN" "$out/build-2/TOOLCHAIN" && grep -qx x86_64-linux-gnu "$out/build-1/TOOLCHAIN" || { echo "FAIL: the loader was not built by the native x86-64 toolchain" >&2; exit 1; }
+builder=$(sed -n 's/^FROM .*debian:[^@]*@\(sha256:[0-9a-f]*\) AS loader-build$/\1/p' "$dockerfile")
+snapshot=$(sed -n 's/^ARG DEBIAN_SNAPSHOT=\([0-9TZ]*\)$/\1/p' "$dockerfile")
+commit=$(sed -n 's/^ARG IPXE_COMMIT=\([0-9a-f]*\)$/\1/p' "$dockerfile")
+[ -n "$builder" ] && [ -n "$commit" ] && [ -n "$snapshot" ] || { echo "FAIL: pins not found in $dockerfile" >&2; exit 1; }
+root_der=$(openssl x509 -in "$root" -outform DER | shasum -a 256 | cut -d' ' -f1)
+cat > "$out/PROVENANCE" <<RECORD
+loader_sha256=sha256:$first
+plan_digest=sha256:$first
+reproduced=2
+ipxe_tag=v2.0.0
+ipxe_commit=$commit
+builder_image=debian:bookworm-20251117-slim@$builder
+debian_snapshot=$snapshot
+loader_platform=linux/amd64
+toolchain=$(paste -sd, "$out/build-1/TOOLCHAIN")
+boot_address=$address
+script_sha256=$(shasum -a 256 "$out/build-1/diag.ipxe" | cut -d' ' -f1)
+root_pem_sha256=$(shasum -a 256 "$root" | cut -d' ' -f1)
+root_der_sha256=$root_der
+config_general_sha256=$(shasum -a 256 "$repo/build/boot-https/general.h" | cut -d' ' -f1)
+config_crypto_sha256=$(shasum -a 256 "$repo/build/boot-https/crypto.h" | cut -d' ' -f1)
+dockerfile_sha256=$(shasum -a 256 "$dockerfile" | cut -d' ' -f1)
+RECORD
+cat "$out/PROVENANCE"

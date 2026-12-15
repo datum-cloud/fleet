@@ -2,8 +2,10 @@ package manager
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"go.datum.net/fleet/internal/hardwaretelemetrycontroller"
+	"go.datum.net/fleet/internal/hardwaretelemetryexecutor"
 	"go.datum.net/fleet/internal/hardwaretelemetryrender"
 	"k8s.io/client-go/rest"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
@@ -56,6 +59,9 @@ func TestHardwareTelemetryDisabledAndStrictConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	valid := telemetryConfig()
+	if err := SetupHardwareTelemetry(nil, nil, nil, &valid); err == nil {
+		t.Fatal("enabled manager accepted missing executor instead of failing closed")
+	}
 	for _, scenario := range []string{"valid", "unknown", "trailing", "authority", "unbounded", "outputs-overlap"} {
 		t.Run(scenario, func(t *testing.T) {
 			current := valid
@@ -161,6 +167,22 @@ func TestHardwareTelemetryRegistersWithExistingManagerAndRunsWithoutConsumerEnga
 	defer server.Close()
 	manager := &telemetryManager{config: &rest.Config{Host: server.URL}}
 	config := telemetryConfig()
+	executor := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("empty inventory triggered executor request") }))
+	defer executor.Close()
+	certificate := executor.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, body []byte) string {
+		filename := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(filename, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return filename
+	}
+	certFile := write("certificate.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}))
+	config.Executor = hardwaretelemetryexecutor.Config{Endpoint: executor.URL, CAFile: certFile, CertificateFile: certFile, KeyFile: write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))}
 	if err := SetupHardwareTelemetry(manager, manager.config, manager.config, &config); err != nil {
 		t.Fatal(err)
 	}

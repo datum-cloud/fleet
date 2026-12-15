@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Read, without running it, the loader baked into a published boot image for
+# every platform, check it against the image's SHA256SUMS, and print its
+# digest. Pin this digest, not a local build's, in -loader-digest and the
+# plan: the server refuses to start on any other.
+set -euo pipefail
+ref=${1:?usage: image-loader-digest IMAGE@sha256:DIGEST [PLATFORM...]}
+shift
+[[ $ref == *@sha256:* ]] || { echo "FAIL: reference the image by digest" >&2; exit 1; }
+platforms=("$@")
+[ "${#platforms[@]}" -gt 0 ] || platforms=(linux/amd64 linux/arm64)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+digest=""
+for platform in "${platforms[@]}"; do
+  dir="$work/${platform//\//-}"
+  mkdir -p "$dir"
+  crane export --platform "$platform" "$ref" - | tar -xf - -C "$dir" boot/ipxe.efi boot/SHA256SUMS boot/root.pem
+  got=$(shasum -a 256 "$dir/boot/ipxe.efi" | cut -d' ' -f1)
+  listed=$(awk '$2 == "ipxe.efi" { print $1 }' "$dir/boot/SHA256SUMS")
+  [ "$got" = "$listed" ] || { echo "FAIL: $platform loader $got does not match its SHA256SUMS $listed" >&2; exit 1; }
+  [ -z "$digest" ] || [ "$digest" = "$got" ] || { echo "FAIL: platforms carry different loaders" >&2; exit 1; }
+  digest=$got
+  root_der=$(openssl x509 -in "$dir/boot/root.pem" -outform DER | shasum -a 256 | cut -d' ' -f1)
+done
+echo "loader_sha256=sha256:$digest"
+echo "root_der_sha256=$root_der"

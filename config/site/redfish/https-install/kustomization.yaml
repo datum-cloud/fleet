@@ -1,0 +1,114 @@
+# https-install acceptance site: the Redfish lab site Pod with its site
+# process switched to hardware mode, the mode a physical cell runs, so the
+# staff OS install worker drives lab target A through the lab BMC exactly as
+# it would a real server. The BMC runs its UEFI image (OVMF targets with
+# Boot.Certificates), and the runtime gets the memory a UEFI target needs to
+# hold the OS image in RAM. Selected by hack/multiplane/run.sh
+# --https-install through hack/multiplane/flux.py.
+#
+# The harness creates, outside any source revision, what names this run's
+# hardware (hack/multiplane/https-install-prepare.sh):
+#   Secret    fleet-site-hardware-bmc         target A's BMC credential files
+#   ConfigMap fleet-site-https-boot           the install settings
+#   ConfigMap fleet-site-https-boot-root      root.pem, the lab boot root
+#   Secret    fleet-site-https-boot-token     token, the endpoint's evidence token
+#   ConfigMap fleet-lab-image-egress          the image URL lab targets may fetch
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../services
+patches:
+  - target: {kind: Deployment, name: fleet-site}
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: site
+      - op: replace
+        path: /spec/template/spec/containers/0/command
+        value:
+          - fleet-multiplane
+          - site
+          - --cell
+          - "${FLEET_CELL}"
+          - --bmc-credential-dir
+          - /var/run/fleet/bmc
+          - --delivery-methods
+          - /etc/fleet-site-delivery/methods
+          - --dispatch-file
+          - /etc/fleet-site-delivery/dispatch
+          - --lab-store-probe
+      - op: replace
+        path: /spec/template/spec/containers/0/env
+        value:
+          - {name: FLEET_SITE_PROVIDER, value: hardware}
+          - {name: HOME, value: /tmp}
+      - op: add
+        path: /spec/template/spec/containers/0/envFrom
+        value:
+          - configMapRef: {name: fleet-site-https-boot, optional: true}
+      - op: replace
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - {name: delivery, mountPath: /etc/fleet-site-delivery, readOnly: true}
+          - {name: hardware-bmc, mountPath: /var/run/fleet/bmc, readOnly: true}
+          - {name: https-boot-root, mountPath: /etc/fleet-https-boot, readOnly: true}
+          - {name: https-boot-token, mountPath: /var/run/fleet/https-boot, readOnly: true}
+          - {name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+          - {name: tmp, mountPath: /tmp}
+      - op: test
+        path: /spec/template/spec/containers/1/name
+        value: libvirt
+      # A UEFI target holds the 3 GiB OS image in RAM while it installs.
+      - op: replace
+        path: /spec/template/spec/containers/1/resources
+        value:
+          requests: {cpu: 500m, memory: 2560Mi}
+          limits: {memory: 8Gi}
+      # The pinned OS image's mirror, the one place lab targets may reach
+      # off the bridge (hack/local-vm/site-runtime).
+      - op: add
+        path: /spec/template/spec/containers/1/envFrom
+        value:
+          - configMapRef: {name: fleet-lab-image-egress, optional: true}
+      # The targets' UEFI variable stores, which the BMC writes and the
+      # hypervisor opens read-write.
+      - op: add
+        path: /spec/template/spec/containers/1/volumeMounts/-
+        value: {name: lab-uefi, mountPath: /var/lib/fleet-lab-uefi}
+      - op: test
+        path: /spec/template/spec/containers/2/name
+        value: bmc
+      - op: add
+        path: /spec/template/spec/containers/2/env/-
+        value: {name: FLEET_BMC_UEFI, value: /var/lib/fleet-lab-uefi}
+      # The installer fetches the OS image from its public mirror, so a
+      # target's lease names this Pod's DNS server.
+      - op: add
+        path: /spec/template/spec/containers/2/env/-
+        value: {name: FLEET_LAB_TARGET_DNS, value: pod}
+      - op: add
+        path: /spec/template/spec/containers/2/volumeMounts/-
+        value: {name: lab-uefi, mountPath: /var/lib/fleet-lab-uefi}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: lab-uefi, emptyDir: {}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: hardware-bmc, secret: {secretName: fleet-site-hardware-bmc, defaultMode: 0400}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: https-boot-root
+          configMap:
+            name: fleet-site-https-boot-root
+            optional: true
+            items: [{key: root.pem, path: root.pem}]
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: https-boot-token
+          secret:
+            secretName: fleet-site-https-boot-token
+            optional: true
+            defaultMode: 0400
+            items: [{key: token, path: token}]

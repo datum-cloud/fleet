@@ -1,11 +1,12 @@
-// Package v1alpha1 holds the six observational physical inventory kinds in
-// fleet.datumapis.com. A DeviceClaim describes one planned installation by
-// typed placement without accepting it.
+// Package v1alpha1 holds the observational physical inventory kinds in
+// fleet.datumapis.com: Manufacturer, DeviceType, Site, Facility, Rack,
+// PowerPanel, PowerFeed, Cable, DeviceClaim and Device. A DeviceClaim
+// describes one planned installation by typed placement without accepting it.
 //
-// All are operator-written records. None has a controller. Registering a
-// Device authorizes no hardware effect and creates or changes no
-// MachineCapacity. Status is reserved for future collectors and verifiers and
-// has no writer.
+// All are operator-written records. Registering a Device authorizes no
+// hardware effect and creates or changes no MachineCapacity. Device status has
+// one writer, read-only BMC discovery (internal/bmcdiscovery); every other
+// kind's status is reserved and has no writer.
 package v1alpha1
 
 import (
@@ -29,22 +30,22 @@ type DeviceClaim struct {
 type DeviceClaimSpec struct {
 	DisplayName string `json:"displayName,omitempty"`
 	// Lifecycle is required and is always ClaimInstallation.
-	Lifecycle        string           `json:"lifecycle"`
-	CableRefs        []LocalReference `json:"cableRefs,omitempty"`
-	ExpectedIdentity ExpectedIdentity `json:"expectedIdentity"`
-	Placement        Placement        `json:"placement"`
+	Lifecycle string           `json:"lifecycle"`
+	CableRefs []LocalReference `json:"cableRefs,omitempty"`
+	// DeviceTypeRef is the planned hardware model: a DeviceType in the
+	// claim's namespace. It is required. What the model is for, its class,
+	// comes from the DeviceType. Registration admission refuses a create, or
+	// an update that changes it, when the DeviceType does not exist or a
+	// RackUnits placement's height differs from the model's recorded height.
+	DeviceTypeRef LocalReference `json:"deviceTypeRef"`
+	// ExpectedSerial is the serial number of the planned unit. It is usually
+	// unknown at plan time and is optional.
+	ExpectedSerial string    `json:"expectedSerial,omitempty"`
+	Placement      Placement `json:"placement"`
 }
 
 // ClaimInstallation is the only DeviceClaim lifecycle.
 const ClaimInstallation = "Installation"
-
-// ExpectedIdentity is the planned equipment. Serial is usually unknown at plan
-// time and is optional.
-type ExpectedIdentity struct {
-	Manufacturer string `json:"manufacturer,omitempty"`
-	Model        string `json:"model"`
-	Serial       string `json:"serial,omitempty"`
-}
 
 // Placement is the typed installation scope. Facility scope names a
 // FacilityRef; the rack scopes name a RackRef. RackUnits also needs Position,
@@ -81,7 +82,7 @@ type DeviceSpec struct {
 	ModelShape          *ModelShape          `json:"modelShape,omitempty"`
 	AssetTag            string               `json:"assetTag,omitempty"`
 	ProviderHostRef     *ExternalReference   `json:"providerHostRef,omitempty"`
-	Components          []Component          `json:"components,omitempty"`
+	Components          []InstalledComponent `json:"components,omitempty"`
 	InternalMappings    []InternalMapping    `json:"internalMappings,omitempty"`
 	ServiceAssociations []ServiceAssociation `json:"serviceAssociations,omitempty"`
 	TopologyAuthority   string               `json:"topologyAuthority,omitempty"`
@@ -97,7 +98,39 @@ type DeviceSpec struct {
 	// Decommissioning to move to Retired, which is terminal. Only an Active
 	// Device can back new capacity.
 	Lifecycle DeviceLifecycle `json:"lifecycle,omitempty"`
+	// Function is what this box is deployed as: server, network, power or
+	// passive. It is optional and mutable.
+	//
+	// Unset means the device is deployed as its DeviceType's class. Set it
+	// only when this box is used differently from its model, such as an
+	// appliance model deployed as a router in one rack and a compute host in
+	// the next.
+	//
+	// A Device with no function whose DeviceType has no class, or that names
+	// no DeviceType, has no function at all. Consumers such as the capacity
+	// registration picker must treat it as not offerable (see IsServer).
+	// Read the effective function with FunctionOf, never this field or the
+	// class alone. It is a field selector.
+	Function DeviceFunction `json:"function,omitempty"`
 }
+
+// DeviceFunction is one of the four kinds of rack equipment. It is the value
+// of both DeviceType.spec.class, what kind of hardware a model is, and
+// Device.spec.function, what one box is deployed as.
+type DeviceFunction string
+
+const (
+	// DeviceFunctionServer is a host Fleet can qualify and sell, with or
+	// without a BMC recorded yet.
+	DeviceFunctionServer DeviceFunction = "server"
+	// DeviceFunctionNetwork is a switch, router, firewall or console server.
+	DeviceFunctionNetwork DeviceFunction = "network"
+	// DeviceFunctionPower is a PDU, ATS or other power distribution unit.
+	DeviceFunctionPower DeviceFunction = "power"
+	// DeviceFunctionPassive is unpowered rack equipment: a patch panel, cable
+	// manager or blanking panel.
+	DeviceFunctionPassive DeviceFunction = "passive"
+)
 
 // DeviceLifecycle is the service state of a Device.
 type DeviceLifecycle string
@@ -107,6 +140,40 @@ const (
 	DeviceDecommissioning DeviceLifecycle = "Decommissioning"
 	DeviceRetired         DeviceLifecycle = "Retired"
 )
+
+// FunctionOf returns the Device's effective function: its own spec.function
+// when set, else the class of the DeviceType its deviceTypeRef names, else
+// none. Every consumer that asks what a box does (the capacity registration
+// picker, the Servers list's "is this a server" test, facility card counts)
+// must read this, never DeviceType.spec.class directly: two boxes of one
+// model can be deployed differently.
+//
+// deviceType is the DeviceType the caller read for the Device's reference; it
+// may be nil when the Device sets its own function. A nil or differently
+// named DeviceType contributes no class rather than another model's.
+func FunctionOf(device *Device, deviceType *DeviceType) DeviceFunction {
+	if device == nil {
+		return ""
+	}
+	if device.Spec.Function != "" {
+		return device.Spec.Function
+	}
+	if device.Spec.DeviceTypeRef == nil || deviceType == nil ||
+		deviceType.Name != device.Spec.DeviceTypeRef.Name || deviceType.Namespace != device.Namespace {
+		return ""
+	}
+	return deviceType.Spec.Class
+}
+
+// IsServer reports whether the Device's effective function (FunctionOf) is
+// server. It is the test the capacity registration picker and the Servers
+// list's "is this a server" check must use. A Device with no effective
+// function, because it sets no function and its DeviceType has no class or
+// was not read, is not a server and is not offerable as capacity: an unknown
+// deployment is never assumed to be compute.
+func IsServer(device *Device, deviceType *DeviceType) bool {
+	return FunctionOf(device, deviceType) == DeviceFunctionServer
+}
 
 // LifecycleOf returns the Device's lifecycle, treating an unset value as
 // Active, which is the CRD default.
@@ -165,9 +232,9 @@ type DeviceIdentity struct {
 	UnidentifiedReason string `json:"unidentifiedReason,omitempty"`
 }
 
-// BMC records where the management controller was reached: an https host and
-// optional port. Every inventory viewer can read it, so it carries no
-// credentials, path, query, or fragment.
+// BMC records where the management controller was reached: https://IPv4:port,
+// the only form discovery contacts. Every inventory viewer can read it, so it
+// carries no credentials, path, query, or fragment.
 type BMC struct {
 	Endpoint string `json:"endpoint"`
 }
@@ -179,9 +246,163 @@ type Interface struct {
 	MACAddress string `json:"macAddress,omitempty"`
 }
 
-// DeviceStatus is reserved for collectors and verifiers to report drift and
-// mismatch. It never carries identity. Nothing writes it yet.
-type DeviceStatus struct{}
+// DeviceStatus is what read-only BMC discovery observed, and how it compares
+// with spec. BMC discovery is its only writer, through the status subresource;
+// it never writes spec. Observed identity here is evidence only: spec.identity
+// stays the authoritative, immutable record, and a mismatch is reported as a
+// condition, never corrected.
+type DeviceStatus struct {
+	// ObservedGeneration is the spec generation the conditions were computed
+	// against.
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// Discovery holds the latest observations. A failed attempt never clears
+	// them: each keeps its own time and endpoint.
+	Discovery *DeviceDiscovery `json:"discovery,omitempty"`
+	// Conditions are Reachable, Authenticated, Discovered, IdentityMatched,
+	// PublicKeyUnique, ResetTypesRead and DocumentsRead.
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// Device status condition types and reasons.
+const (
+	ConditionReachable       = "Reachable"
+	ConditionAuthenticated   = "Authenticated"
+	ConditionDiscovered      = "Discovered"
+	ConditionIdentityMatched = "IdentityMatched"
+	ConditionPublicKeyUnique = "PublicKeyUnique"
+	ConditionResetTypesRead  = "ResetTypesRead"
+	ConditionDocumentsRead   = "DocumentsRead"
+)
+
+const ReasonStorageUnread = "StorageUnread"
+
+// DeviceDiscovery is the retained BMC observation of a Device.
+type DeviceDiscovery struct {
+	// LastAttemptAt is when discovery last contacted the BMC.
+	LastAttemptAt *metav1.Time `json:"lastAttemptAt,omitempty"`
+	// LastAttemptEndpoint is the spec.bmc.endpoint of that attempt.
+	LastAttemptEndpoint string `json:"lastAttemptEndpoint,omitempty"`
+	// TLS is the certificate the BMC last presented in an unauthenticated
+	// handshake.
+	TLS *ObservedTLS `json:"tls,omitempty"`
+	// ServiceRoot is the last anonymous read of /redfish/v1.
+	ServiceRoot *ObservedServiceRoot `json:"serviceRoot,omitempty"`
+	// Inventory is the last complete authenticated read.
+	Inventory      *ObservedInventory `json:"inventory,omitempty"`
+	LastCredential *CredentialAttempt `json:"lastCredential,omitempty"`
+}
+
+type CredentialAttempt struct {
+	SentAt              metav1.Time `json:"sentAt"`
+	Endpoint            string      `json:"endpoint"`
+	SecretVersionSHA256 string      `json:"secretVersionSHA256"`
+	Accepted            bool        `json:"accepted,omitempty"`
+}
+
+// ObservedTLS identifies the BMC's TLS key. PublicKeySHA256 is the value an
+// operator verifies out of band and approves in the credential Secret.
+type ObservedTLS struct {
+	ObservedAt      metav1.Time  `json:"observedAt"`
+	Endpoint        string       `json:"endpoint"`
+	PublicKeySHA256 string       `json:"publicKeySHA256"`
+	NotAfter        *metav1.Time `json:"notAfter,omitempty"`
+	SelfSigned      bool         `json:"selfSigned,omitempty"`
+}
+
+// ObservedServiceRoot is the unauthenticated Redfish service root.
+type ObservedServiceRoot struct {
+	ObservedAt     metav1.Time `json:"observedAt"`
+	Endpoint       string      `json:"endpoint"`
+	RedfishVersion string      `json:"redfishVersion,omitempty"`
+	UUID           string      `json:"uuid,omitempty"`
+	Vendor         string      `json:"vendor,omitempty"`
+	Product        string      `json:"product,omitempty"`
+}
+
+// ObservedInventory is one complete, authenticated, read-only inventory.
+type ObservedInventory struct {
+	ObservedAt metav1.Time       `json:"observedAt"`
+	Endpoint   string            `json:"endpoint"`
+	Managers   []ObservedManager `json:"managers,omitempty"`
+	Systems    []ObservedSystem  `json:"systems,omitempty"`
+}
+
+// ObservedManager is one Redfish Manager, the BMC itself.
+type ObservedManager struct {
+	ID                string                     `json:"id"`
+	Model             string                     `json:"model,omitempty"`
+	FirmwareVersion   string                     `json:"firmwareVersion,omitempty"`
+	NetworkInterfaces []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
+}
+
+// ObservedSystem is one Redfish ComputerSystem. PowerState is an observation
+// only; discovery never changes power. ResetTypes are the ComputerSystem.Reset
+// types the BMC advertises for the System, read but never invoked.
+// ResetTypesObserved is true only when discovery read an advertised list of
+// them, which may be empty; otherwise the offered types are unknown. Readers
+// use it rather than whether ResetTypes is empty, which is not serialized.
+type ObservedSystem struct {
+	ID                 string                     `json:"id"`
+	UUID               string                     `json:"uuid,omitempty"`
+	Manufacturer       string                     `json:"manufacturer,omitempty"`
+	Model              string                     `json:"model,omitempty"`
+	SerialNumber       string                     `json:"serialNumber,omitempty"`
+	SKU                string                     `json:"sku,omitempty"`
+	PowerState         string                     `json:"powerState,omitempty"`
+	NetworkInterfaces  []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
+	ResetTypes         []string                   `json:"resetTypes,omitempty"`
+	ResetTypesObserved bool                       `json:"resetTypesObserved,omitempty"`
+	// Storage is the System's drives. Nil means the BMC reported no Storage
+	// collection, which is unknown, not a verified empty list.
+	Storage *ObservedStorage `json:"storage,omitempty"`
+	// Processors is the System's processor summary. Nil means the BMC
+	// reported none, which is unknown.
+	Processors *ObservedProcessors `json:"processors,omitempty"`
+	// MemoryMiB is the System's total memory in MiB. Zero means the BMC
+	// reported none, which is unknown.
+	MemoryMiB int64 `json:"memoryMiB,omitempty"`
+}
+
+// ObservedProcessors is a System's Redfish ProcessorSummary. A count of zero
+// means the BMC did not report it.
+type ObservedProcessors struct {
+	Model   string `json:"model,omitempty"`
+	Sockets int32  `json:"sockets,omitempty"`
+	Cores   int32  `json:"cores,omitempty"`
+	Threads int32  `json:"threads,omitempty"`
+}
+
+// ObservedStorage is every drive a System's Storage collection reports.
+type ObservedStorage struct {
+	Drives []ObservedDrive `json:"drives,omitempty"`
+}
+
+// ObservedDrive is one Redfish Drive. The serial number is an identity claim
+// to match, not proof.
+type ObservedDrive struct {
+	ID            string `json:"id"`
+	SerialNumber  string `json:"serialNumber,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Firmware      string `json:"firmware,omitempty"`
+	Protocol      string `json:"protocol,omitempty"`
+	MediaType     string `json:"mediaType,omitempty"`
+	CapacityBytes int64  `json:"capacityBytes,omitempty"`
+	// EncryptionStatus is what the BMC reports. It cannot tell always-on
+	// encryption from encryption a customer enabled.
+	EncryptionStatus string `json:"encryptionStatus,omitempty"`
+	// InVolume means the drive backs a RAID volume, so the host does not
+	// address it directly.
+	InVolume bool `json:"inVolume,omitempty"`
+	Absent   bool `json:"absent,omitempty"`
+}
+
+// ObservedNetworkInterface is one Redfish EthernetInterface.
+type ObservedNetworkInterface struct {
+	ID         string `json:"id"`
+	MACAddress string `json:"macAddress,omitempty"`
+	LinkStatus string `json:"linkStatus,omitempty"`
+	SpeedMbps  int64  `json:"speedMbps,omitempty"`
+}
 
 type DeviceClaimList struct {
 	metav1.TypeMeta `json:",inline"`
@@ -197,7 +418,7 @@ type DeviceList struct {
 
 func addKnown(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &Manufacturer{}, &ManufacturerList{}, &DeviceType{}, &DeviceTypeList{})
-	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerFeed{}, &PowerFeedList{})
+	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerPanel{}, &PowerPanelList{}, &PowerFeed{}, &PowerFeedList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

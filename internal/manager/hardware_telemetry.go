@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"time"
 
+	"go.datum.net/fleet/internal/hardwarequalification"
 	"go.datum.net/fleet/internal/hardwaretelemetrycontroller"
 	"go.datum.net/fleet/internal/hardwaretelemetrydiscovery"
+	"go.datum.net/fleet/internal/hardwaretelemetryexecutor"
 	"go.datum.net/fleet/internal/projectdiscovery"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,6 +57,10 @@ func SetupHardwareTelemetry(manager ctrlmanager.Manager, rootConfig, projectConf
 	if err := config.Validate(); err != nil {
 		return err
 	}
+	executor, err := hardwaretelemetryexecutor.NewClient(config.Executor)
+	if err != nil {
+		return err
+	}
 	root, err := dynamic.NewForConfig(rootConfig)
 	if err != nil {
 		return err
@@ -79,7 +86,11 @@ func SetupHardwareTelemetry(manager ctrlmanager.Manager, rootConfig, projectConf
 			return nil, errors.New("hardware telemetry project outside configured scope")
 		}
 		return client, nil
-	}}, hardwaretelemetrydiscovery.Discover)
+	}}, func(ctx context.Context, device hardwaretelemetrydiscovery.Device, credential hardwaretelemetrydiscovery.Credential, ledger hardwaretelemetrydiscovery.Ledger) (hardwarequalification.Assignment, hardwaretelemetrydiscovery.Ledger, error) {
+		return hardwaretelemetrydiscovery.DiscoverUsing(ctx, device, credential, ledger, func(request *http.Request) (*http.Response, error) {
+			return executor.Execute(device.SystemUUID, credential.SPKISHA256, request)
+		})
+	})
 	if err != nil {
 		return err
 	}

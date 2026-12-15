@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	extensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -40,8 +41,8 @@ func TestAllocationCRDContract(t *testing.T) {
 	if GroupVersion.Group != "metal.datumapis.com" || GroupVersion.Version != "v1alpha1" {
 		t.Fatalf("unexpected public API identity: %s", GroupVersion)
 	}
-	if len(crds) != 6 {
-		t.Fatalf("got %d allocation CRDs, want 6", len(crds))
+	if len(crds) != 9 {
+		t.Fatalf("got %d allocation CRDs, want 9", len(crds))
 	}
 	for _, crd := range crds {
 		if crd.Spec.Group != GroupVersion.Group || crd.Name != crd.Spec.Names.Plural+"."+GroupVersion.Group {
@@ -61,12 +62,27 @@ func TestAllocationCRDContract(t *testing.T) {
 	capacity := crds["machinecapacities.metal.datumapis.com"]
 	assertCRDKind(t, capacity, "MachineCapacity")
 	capacitySpec := schemaProperty(t, capacity, "spec")
-	assertRequired(t, capacitySpec.Required, "deviceRef")
+	assertRequired(t, capacitySpec.Required, "deviceClaimRef")
+	if slices.Contains(capacitySpec.Required, "deviceRef") {
+		t.Fatal("MachineCapacity.spec.deviceRef is required; planned capacity has no Device")
+	}
 	if _, found := capacitySpec.Properties["providerRef"]; found {
 		t.Fatal("MachineCapacity.spec.providerRef leaks an implementation-specific identity")
 	}
-	if len(capacitySpec.XValidations) == 0 || capacitySpec.XValidations[0].Rule != "self.deviceRef == oldSelf.deviceRef" {
-		t.Fatal("MachineCapacity.spec.deviceRef is not immutable")
+	rules := map[string]bool{}
+	for _, rule := range capacitySpec.XValidations {
+		rules[rule.Rule] = true
+	}
+	for _, rule := range []string{"self.deviceClaimRef == oldSelf.deviceClaimRef", "!has(oldSelf.deviceRef) || (has(self.deviceRef) && self.deviceRef == oldSelf.deviceRef)", "has(self.deviceRef) || self.allocationPolicy == 'Disabled'"} {
+		if !rules[rule] {
+			t.Fatalf("MachineCapacity.spec is missing rule %q", rule)
+		}
+	}
+	if location, found := capacitySpec.Properties["locationRef"]; !found || len(location.Required) != 1 || location.Required[0] != "name" {
+		t.Fatal("MachineCapacity.spec.locationRef does not name a Location")
+	}
+	if slices.Contains(capacitySpec.Required, "locationRef") {
+		t.Fatal("MachineCapacity.spec.locationRef is required; the provider sets it")
 	}
 
 	machine := crds["machines.metal.datumapis.com"]

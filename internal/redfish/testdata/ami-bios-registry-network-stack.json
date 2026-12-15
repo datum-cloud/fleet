@@ -1,0 +1,249 @@
+{
+  "@odata.type": "#AttributeRegistry.v1_3_1.AttributeRegistry",
+  "Id": "BiosAttributeRegistry378MS.en-US.0.24.0",
+  "Name": "378MS BIOS Attribute Registry",
+  "Language": "en-US",
+  "OwningEntity": "AMI",
+  "RegistryVersion": "0.24.0",
+  "RegistryEntries": {
+    "Attributes": [
+      {
+        "DefaultValue": "Enabled",
+        "UefiNamespaceId": "x-UEFI-AMI",
+        "Type": "Enumeration",
+        "HelpText": "Enable/Disable UEFI Network Stack",
+        "MenuPath": "./Advanced/Network Stack Configuration",
+        "Value": [
+          {
+            "ValueName": "NWSK000Disabled",
+            "ValueDisplayName": "Disabled"
+          },
+          {
+            "ValueName": "NWSK000Enabled",
+            "ValueDisplayName": "Enabled"
+          }
+        ],
+        "ReadOnly": false,
+        "AttributeName": "NWSK000",
+        "ResetRequired": true,
+        "DisplayName": "Network Stack"
+      },
+      {
+        "DefaultValue": "Enabled",
+        "UefiNamespaceId": "x-UEFI-AMI",
+        "Type": "Enumeration",
+        "HelpText": "Enable/Disable IPv4 PXE boot support. If disabled, IPv4 PXE boot support will not be available.",
+        "MenuPath": "./Advanced/Network Stack Configuration",
+        "Value": [
+          {
+            "ValueName": "NWSK001Disabled",
+            "ValueDisplayName": "Disabled"
+          },
+          {
+            "ValueName": "NWSK001Enabled",
+            "ValueDisplayName": "Enabled"
+          }
+        ],
+        "ReadOnly": false,
+        "AttributeName": "NWSK001",
+        "ResetRequired": true,
+        "DisplayName": "IPv4 PXE Support"
+      },
+      {
+        "DefaultValue": "Disabled",
+        "UefiNamespaceId": "x-UEFI-AMI",
+        "Type": "Enumeration",
+        "HelpText": "Enable/Disable IPv4 HTTP boot support. If disabled, IPv4 HTTP boot support will not be available.",
+        "MenuPath": "./Advanced/Network Stack Configuration",
+        "Value": [
+          {
+            "ValueName": "NWSK006Disabled",
+            "ValueDisplayName": "Disabled"
+          },
+          {
+            "ValueName": "NWSK006Enabled",
+            "ValueDisplayName": "Enabled"
+          }
+        ],
+        "ReadOnly": false,
+        "AttributeName": "NWSK006",
+        "ResetRequired": true,
+        "DisplayName": "IPv4 HTTP Support"
+      },
+      {
+        "DefaultValue": "Disabled",
+        "UefiNamespaceId": "x-UEFI-AMI",
+        "Type": "Enumeration",
+        "HelpText": "Enable/Disable IPv6 PXE boot support. If disabled, IPv6 PXE boot support will not be available.",
+        "MenuPath": "./Advanced/Network Stack Configuration",
+        "Value": [
+          {
+            "ValueName": "NWSK002Disabled",
+            "ValueDisplayName": "Disabled"
+          },
+          {
+            "ValueName": "NWSK002Enabled",
+            "ValueDisplayName": "Enabled"
+          }
+        ],
+        "ReadOnly": false,
+        "AttributeName": "NWSK002",
+        "ResetRequired": true,
+        "DisplayName": "IPv6 PXE Support"
+      },
+      {
+        "DefaultValue": "Disabled",
+        "UefiNamespaceId": "x-UEFI-AMI",
+        "Type": "Enumeration",
+        "HelpText": "Enable/Disable IPv6 HTTP boot support. If disabled, IPv6 HTTP boot support will not be available.",
+        "MenuPath": "./Advanced/Network Stack Configuration",
+        "Value": [
+          {
+            "ValueName": "NWSK007Disabled",
+            "ValueDisplayName": "Disabled"
+          },
+          {
+            "ValueName": "NWSK007Enabled",
+            "ValueDisplayName": "Enabled"
+          }
+        ],
+        "ReadOnly": false,
+        "AttributeName": "NWSK007",
+        "ResetRequired": true,
+        "DisplayName": "IPv6 HTTP Support"
+      },
+      {
+        "DefaultValue": 0,
+        "ScalarIncrement": 1,
+        "UefiNamespaceId": "x-UEFI-AMI",
+        "Type": "Integer",
+        "HelpText": "Wait time in seconds to press ESC key to abort the PXE boot. Use either +/- or numeric keys to set the value.",
+        "MenuPath": "./Advanced/Network Stack Configuration",
+        "LowerBound": 0,
+        "UpperBound": 5,
+        "ReadOnly": false,
+        "AttributeName": "NWSK004",
+        "ResetRequired": true,
+        "DisplayName": "PXE boot wait time"
+      },
+      {
+        "DefaultValue": 5,
+        "ScalarIncrement": 1,
+        "UefiNamespaceId": "x-UEFI-AMI",
+        "Type": "Integer",
+        "HelpText": "Number of times the presence of media will be checked. Use either +/- or numeric keys to set the value.",
+        "MenuPath": "./Advanced/Network Stack Configuration",
+        "LowerBound": 1,
+        "UpperBound": 50,
+        "ReadOnly": false,
+        "AttributeName": "NWSK005",
+        "ResetRequired": true,
+        "DisplayName": "Media detect count"
+      }
+    ],
+    "Dependencies": [
+      {
+        "Type": "Map",
+        "DependencyFor": "NWSK000",
+        "Dependency": {
+          "MapToValue": "true",
+          "MapToProperty": "Hidden",
+          "MapFrom": [
+            {
+              "MapFromValue": "NWSK000Disabled",
+              "MapFromProperty": "CurrentValue",
+              "MapFromAttribute": "NWSK000",
+              "MapFromCondition": "EQU"
+            }
+          ],
+          "MapToAttribute": "NWSK001"
+        }
+      },
+      {
+        "Type": "Map",
+        "DependencyFor": "NWSK000",
+        "Dependency": {
+          "MapToValue": "true",
+          "MapToProperty": "Hidden",
+          "MapFrom": [
+            {
+              "MapFromValue": "NWSK000Disabled",
+              "MapFromProperty": "CurrentValue",
+              "MapFromAttribute": "NWSK000",
+              "MapFromCondition": "EQU"
+            }
+          ],
+          "MapToAttribute": "NWSK006"
+        }
+      },
+      {
+        "Type": "Map",
+        "DependencyFor": "NWSK000",
+        "Dependency": {
+          "MapToValue": "true",
+          "MapToProperty": "Hidden",
+          "MapFrom": [
+            {
+              "MapFromValue": "NWSK000Disabled",
+              "MapFromProperty": "CurrentValue",
+              "MapFromAttribute": "NWSK000",
+              "MapFromCondition": "EQU"
+            }
+          ],
+          "MapToAttribute": "NWSK002"
+        }
+      },
+      {
+        "Type": "Map",
+        "DependencyFor": "NWSK000",
+        "Dependency": {
+          "MapToValue": "true",
+          "MapToProperty": "Hidden",
+          "MapFrom": [
+            {
+              "MapFromValue": "NWSK000Disabled",
+              "MapFromProperty": "CurrentValue",
+              "MapFromAttribute": "NWSK000",
+              "MapFromCondition": "EQU"
+            }
+          ],
+          "MapToAttribute": "NWSK007"
+        }
+      },
+      {
+        "Type": "Map",
+        "DependencyFor": "NWSK000",
+        "Dependency": {
+          "MapToValue": "true",
+          "MapToProperty": "Hidden",
+          "MapFrom": [
+            {
+              "MapFromValue": "NWSK000Disabled",
+              "MapFromProperty": "CurrentValue",
+              "MapFromAttribute": "NWSK000",
+              "MapFromCondition": "EQU"
+            }
+          ],
+          "MapToAttribute": "NWSK004"
+        }
+      },
+      {
+        "Type": "Map",
+        "DependencyFor": "NWSK000",
+        "Dependency": {
+          "MapToValue": "true",
+          "MapToProperty": "Hidden",
+          "MapFrom": [
+            {
+              "MapFromValue": "NWSK000Disabled",
+              "MapFromProperty": "CurrentValue",
+              "MapFromAttribute": "NWSK000",
+              "MapFromCondition": "EQU"
+            }
+          ],
+          "MapToAttribute": "NWSK005"
+        }
+      }
+    ]
+  }
+}

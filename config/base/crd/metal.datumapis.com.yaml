@@ -22,30 +22,66 @@ spec:
           metadata: {type: object}
           spec:
             type: object
-            x-kubernetes-validations:
-            - rule: >-
-                (has(self.source) && !has(self.profilePolicy) && !has(self.access) && !has(self.capacity)) ||
-                (!has(self.source) && has(self.profilePolicy) && has(self.capacity))
-              message: a class must be either a source reference or a provider definition
-            - rule: >-
-                has(self.source) == has(oldSelf.source) &&
-                (!has(self.source) || self.source == oldSelf.source)
-              message: class mode and source are immutable
+            # A MachineClass is only the publisher-managed consumer view of a
+            # provider MachineOffering. Its source never changes; a different
+            # offering is a different class.
+            required: [source]
             properties:
               source:
                 type: object
-                required: [project, name]
+                required: [publisherRef, machineOfferingRef]
+                x-kubernetes-validations:
+                - {rule: 'self == oldSelf', message: a class's source is immutable}
                 properties:
-                  project: {type: string, minLength: 1}
-                  name: {type: string, minLength: 1}
-              profilePolicy: {type: object, x-kubernetes-preserve-unknown-fields: true}
-              access: {type: object, x-kubernetes-preserve-unknown-fields: true}
-              capacity: {type: object, x-kubernetes-preserve-unknown-fields: true}
+                  publisherRef:
+                    type: object
+                    required: [kind, name]
+                    x-kubernetes-validations:
+                    - rule: '(self.kind == "Project" && has(self.apiGroup) && self.apiGroup == "resourcemanager.miloapis.com") || (self.kind == "Namespace" && (!has(self.apiGroup) || self.apiGroup == ""))'
+                      message: a publisher is a Milo Project or a standalone Namespace
+                    properties:
+                      apiGroup: {type: string}
+                      kind: {type: string, minLength: 1}
+                      name: {type: string, minLength: 1}
+                  machineOfferingRef:
+                    type: object
+                    required: [name]
+                    properties:
+                      name: {type: string, minLength: 1, maxLength: 253}
           status:
             type: object
             properties:
               evaluatedRevision: {type: string}
-              resolvedClass: {type: object, x-kubernetes-preserve-unknown-fields: true}
+              resolvedClass:
+                type: object
+                properties:
+                  profilePolicy:
+                    type: object
+                    properties:
+                      allowedProfiles:
+                        type: array
+                        maxItems: 64
+                        items:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: {type: string, minLength: 1}
+                      customProfiles:
+                        type: object
+                        properties:
+                          enabled: {type: boolean}
+                  access:
+                    type: object
+                    properties:
+                      consoleModes:
+                        type: array
+                        maxItems: 8
+                        items: {type: string}
+                      powerControl: {type: boolean}
+                      managementSessionProfiles:
+                        type: array
+                        maxItems: 3
+                        items: {type: string, enum: [Observe, Power, Boot]}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
@@ -132,6 +168,11 @@ spec:
     subresources: {status: {}}
     additionalPrinterColumns:
     - {name: Policy, type: string, jsonPath: .spec.allocationPolicy}
+    - {name: Location, type: string, jsonPath: .spec.locationRef.name}
+    - {name: Reserved, type: string, jsonPath: .spec.reservedFor.name}
+    - {name: Device, type: string, jsonPath: .spec.deviceRef.name}
+    - {name: Delivered, type: string, jsonPath: '.status.conditions[?(@.type=="Delivered")].reason'}
+    - {name: Available, type: string, jsonPath: '.status.conditions[?(@.type=="Available")].status'}
     schema:
       openAPIV3Schema:
         type: object
@@ -141,22 +182,109 @@ spec:
           metadata: {type: object}
           spec:
             type: object
-            required: [deviceRef, allocationPolicy, cleaningPolicyRef, reclaimPolicy]
+            required: [deviceClaimRef, allocationPolicy, cleaningPolicyRef, reclaimPolicy]
             x-kubernetes-validations:
-            - rule: >-
-                self.deviceRef == oldSelf.deviceRef
-              message: physical-device identity is immutable
+            - rule: self.deviceClaimRef == oldSelf.deviceClaimRef
+              message: deviceClaimRef is immutable; a capacity belongs to one slot
+            - rule: '!has(oldSelf.deviceRef) || (has(self.deviceRef) && self.deviceRef == oldSelf.deviceRef)'
+              message: deviceRef is set once; an attached Device can be neither changed nor cleared
+            - rule: has(self.deviceRef) || self.allocationPolicy == 'Disabled'
+              message: capacity with no Device is planned and must stay Disabled
+            - rule: has(self.deviceRef) || has(self.expectedMachineProfileRef)
+              message: expectedMachineProfileRef is required while no Device is attached
+            - rule: self.cleaningPolicyRef.name != '' || self.allocationPolicy == 'Disabled'
+              message: unconfigured cleaning policy is permitted only for Disabled records
+            - rule: '!has(self.adoption) || (has(self.deviceRef) && self.allocationPolicy == ''Disabled'' && (!has(self.reservationReleasePolicy) || self.reservationReleasePolicy == ''Retain''))'
+              message: adopted capacity has a Device, stays Disabled and keeps the Retain reservation release policy
             properties:
+              # The DeviceClaim, the planned slot, the capacity belongs to.
+              # The capacity name is derived from it.
+              deviceClaimRef:
+                type: object
+                required: [name]
+                properties: {name: {type: string, minLength: 1, maxLength: 253}}
+              # The Device attached to the slot. Unset means planned: never
+              # available supply and never Enabled. Set once, then immutable.
               deviceRef:
                 type: object
                 required: [name]
                 properties: {name: {type: string, minLength: 1}}
+              # What staff expect the slot's machine to satisfy; a
+              # declaration, not evidence.
+              expectedMachineProfileRef:
+                type: object
+                required: [name]
+                properties: {name: {type: string, minLength: 1, maxLength: 253}}
+              # Staff information only; never shown to a consumer.
+              expectedDelivery: {type: string, format: date}
               allocationPolicy: {type: string, enum: [Enabled, Disabled], default: Disabled}
+              httpsInstall:
+                type: object
+                required: [bootInterface, targetDiskSerial]
+                properties:
+                  bootInterface: {type: string, minLength: 1, maxLength: 63}
+                  targetDiskSerial: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$'}
               cleaningPolicyRef:
                 type: object
                 required: [name]
-                properties: {name: {type: string, minLength: 1}}
+                properties: {name: {type: string}}
               reclaimPolicy: {type: string, enum: [Retain]}
+              # The Location the server is in, by the name a Machine uses in
+              # its spec.locationRef. A new allocation selects only capacity
+              # in the Machine's Location; capacity without one is never
+              # allocated.
+              locationRef:
+                type: object
+                required: [name]
+                properties: {name: {type: string, minLength: 1, maxLength: 253}}
+              # Dedicates the server to one consumer: only that consumer's
+              # Machines are allocated it.
+              reservedFor:
+                type: object
+                required: [kind, name]
+                x-kubernetes-validations:
+                - rule: '(self.kind == "Project" && has(self.apiGroup) && self.apiGroup == "resourcemanager.miloapis.com") || (self.kind == "Namespace" && (!has(self.apiGroup) || self.apiGroup == ""))'
+                  message: a consumer is a Milo Project or a standalone Namespace
+                properties:
+                  apiGroup: {type: string}
+                  kind: {type: string, minLength: 1}
+                  name: {type: string, minLength: 1, maxLength: 253}
+              # What happens to a Machine bound through a reserved-only
+              # offering once reservedFor stops naming its consumer: Retain
+              # keeps it on the server, Reclaim releases the server. It sits
+              # beside reservedFor so it is still read after the reservation
+              # is cleared.
+              reservationReleasePolicy: {type: string, enum: [Retain, Reclaim], default: Retain}
+              # Marks a reserved server already running the consumer's
+              # workload: a reserved-only Machine of the reserved Project
+              # binds it without commissioning and with no hardware effect.
+              # Registration admission sets the rest of the rules: a Project
+              # reservation, a resolving cleaning policy, and no allocation
+              # holding the capacity.
+              adoption:
+                type: object
+                required: [hardware]
+                properties:
+                  # Declared, not inspected: BMC discovery records no CPU or
+                  # memory. CPU and memory are required; the rest of the
+                  # hardware shape is optional.
+                  hardware:
+                    type: object
+                    required: [cpu, memory]
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      cpu:
+                        type: object
+                        required: [architecture, cores]
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          architecture: {type: string, minLength: 1, maxLength: 63}
+                          cores: {type: integer, format: int64, minimum: 1}
+                      memory:
+                        type: object
+                        required: [capacity]
+                        properties:
+                          capacity: {type: string, minLength: 1, maxLength: 63}
           status:
             type: object
             properties:
@@ -212,7 +340,26 @@ spec:
                  (has(self.networkInterfaces) && has(oldSelf.networkInterfaces) &&
                   self.networkInterfaces == oldSelf.networkInterfaces))
               message: allocation inputs are immutable
+            - rule: >-
+                (!has(self.creator) && !has(oldSelf.creator)) ||
+                (has(self.creator) && has(oldSelf.creator) && self.creator == oldSelf.creator)
+              message: creator is immutable
+            # A new restart request takes the one power operation of its
+            # update, so a powerState changed in the same update would be
+            # dropped without a word.
+            - rule: >-
+                !has(self.restartRequest) ||
+                (has(oldSelf.restartRequest) && self.restartRequest == oldSelf.restartRequest) ||
+                (has(self.powerState) ? self.powerState : '') == (has(oldSelf.powerState) ? oldSelf.powerState : '')
+              message: ask for a restart and change powerState in separate updates; the restart takes the update's one power operation
             properties:
+              creator:
+                type: object
+                description: The authenticated caller that created the Machine. Admission sets it; clients cannot choose it.
+                required: [username, uid]
+                properties:
+                  username: {type: string, minLength: 1}
+                  uid: {type: string, minLength: 1}
               machineClassRef: {type: object, required: [name], properties: {name: {type: string}}}
               machineProfileRef: {type: object, required: [name], properties: {name: {type: string}}}
               locationRef: {type: object, required: [name], properties: {name: {type: string}}}
@@ -248,7 +395,9 @@ spec:
                             required: [name]
                             properties: {name: {type: string, minLength: 1}}
                     reclaimPolicy: {type: string, enum: [Delete, Retain], default: Delete}
-              powerState: {type: string, enum: ["On", "Off"], default: "Off"}
+              powerState: {type: string, enum: ["On", "Off"]}
+              # Each new value asks for one restart of the server.
+              restartRequest: {type: string, minLength: 1, maxLength: 63, pattern: '^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'}
           status:
             type: object
             x-kubernetes-validations:
@@ -353,15 +502,43 @@ spec:
           metadata: {type: object}
           spec:
             type: object
-            required: [machineRef, machineCapacityRef]
+            required: [consumerRef, machineRef, machineCapacityRef, deviceRef, accepted, hardware, authority, cleaningPolicy, drives]
             x-kubernetes-validations:
             - {rule: 'self == oldSelf', message: MachineAllocation identity and endpoints are immutable}
+            # Every allocation pins its boot and install inputs, except one
+            # marked allocation-only, which pins neither and an empty drive
+            # manifest, and an adopted one, which pins target disks only with
+            # the HTTPS install target its capacity declares.
+            - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && (has(self.targetDisks) || has(self.adoption))'
+              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither, or adopted, which pins target disks only with an HTTPS install target
+            # An adopted allocation pins the drives its release wipes and no
+            # clean handoff: its disks hold its own consumer's workload. It
+            # installs only on a disk staff declared for the server, so it
+            # pins target disks exactly when it pins an HTTPS install target.
+            # The Machine generation it was bound at is not a rule here: an
+            # allocation stored before that field existed carries none, and
+            # any rule it fails would refuse its status and finalizer updates
+            # while it releases. The allocator binds a generation and the
+            # schema's minimum keeps it positive.
+            - rule: '!has(self.adoption) || (!(has(self.allocationOnly) && self.allocationOnly) && size(self.drives) > 0 && !has(self.cleanHandoff) && has(self.targetDisks) == has(self.httpsInstall))'
+              message: an adopted allocation pins at least one drive to wipe, no clean handoff, and target disks only with an HTTPS install target
             properties:
+              # No spec holds an object UID. The allocation's name hashes the
+              # consumer and Machine UIDs, and its labels record them.
+              consumerRef:
+                type: object
+                required: [kind, name]
+                x-kubernetes-validations:
+                - rule: '(self.kind == "Project" && has(self.apiGroup) && self.apiGroup == "resourcemanager.miloapis.com") || (self.kind == "Namespace" && (!has(self.apiGroup) || self.apiGroup == ""))'
+                  message: a consumer is a Milo Project or a standalone Namespace
+                properties:
+                  apiGroup: {type: string}
+                  kind: {type: string, minLength: 1}
+                  name: {type: string, minLength: 1}
               machineRef:
                 type: object
-                required: [project, namespace, name]
+                required: [namespace, name]
                 properties:
-                  project: {type: string, minLength: 1}
                   namespace: {type: string, minLength: 1}
                   name: {type: string, minLength: 1}
               machineCapacityRef:
@@ -370,13 +547,294 @@ spec:
                 properties:
                   namespace: {type: string, minLength: 1}
                   name: {type: string, minLength: 1}
+              deviceRef:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string, minLength: 1}
+              accepted:
+                type: object
+                required: [machineClassRef, machineOfferingRef, machineProfileRef, cpu, memory]
+                properties:
+                  machineClassRef:
+                    type: object
+                    required: [name, generation, digest]
+                    properties:
+                      name: {type: string, minLength: 1}
+                      generation: {type: integer, format: int64, minimum: 1}
+                      digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                  machineOfferingRef:
+                    type: object
+                    required: [name, generation, digest]
+                    properties:
+                      name: {type: string, minLength: 1}
+                      generation: {type: integer, format: int64, minimum: 1}
+                      digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                  machineProfileRef:
+                    type: object
+                    required: [name, generation, digest]
+                    properties:
+                      name: {type: string, minLength: 1}
+                      generation: {type: integer, format: int64, minimum: 1}
+                      digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                  cpu:
+                    type: object
+                    required: [architecture, cores]
+                    properties:
+                      architecture: {type: string, minLength: 1, maxLength: 63}
+                      cores: {type: integer, format: int64, minimum: 1}
+                  memory:
+                    type: object
+                    required: [capacity]
+                    properties:
+                      capacity: {type: string, minLength: 1}
+                  # The offering's management access when Fleet allocated.
+                  access:
+                    type: object
+                    properties:
+                      consoleModes:
+                        type: array
+                        maxItems: 8
+                        items: {type: string}
+                      powerControl: {type: boolean}
+                      managementSessionProfiles:
+                        type: array
+                        maxItems: 3
+                        items: {type: string, enum: [Observe, Power, Boot]}
+              hardware: {type: object, x-kubernetes-preserve-unknown-fields: true}
+              authority:
+                type: object
+                required: [principal, decision]
+                properties:
+                  principal: {type: string, minLength: 1, maxLength: 253}
+                  decision: {type: string, minLength: 1, maxLength: 253}
+              quotaClaimRef:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string, minLength: 1}
+              cleaningPolicy:
+                type: object
+                required: [name, generation, digest, spec]
+                properties:
+                  name: {type: string, minLength: 1, maxLength: 253}
+                  generation: {type: integer, format: int64, minimum: 1}
+                  digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                  spec:
+                    type: object
+                    required: [assurance, rules]
+                    properties:
+                      assurance: {type: string, enum: [Clear, Purge]}
+                      rules:
+                        type: array
+                        minItems: 1
+                        maxItems: 16
+                        x-kubernetes-list-type: map
+                        x-kubernetes-list-map-keys: [name]
+                        items:
+                          type: object
+                          required: [name, match, methods, verify, timePerTiB]
+                          properties:
+                            name: {type: string, minLength: 1, maxLength: 63}
+                            match:
+                              type: object
+                              required: [protocol, mediaType]
+                              properties:
+                                protocol: {type: string, enum: [NVMe, SATA, SAS]}
+                                mediaType: {type: string, enum: [SSD, HDD]}
+                            methods:
+                              type: array
+                              minItems: 1
+                              maxItems: 6
+                              x-kubernetes-list-type: set
+                              items: {type: string, enum: [CryptographicErase, BlockErase, SanitizeOverwrite, Format, SecureErase, Overwrite]}
+                            verify:
+                              type: object
+                              required: [mode]
+                              properties:
+                                mode: {type: string, enum: [Full, Canary]}
+                                samples: {type: integer, format: int32, minimum: 0, maximum: 1024}
+                            timePerTiB: {type: string, minLength: 1, maxLength: 32, pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$'}
+                      qualified:
+                        type: array
+                        maxItems: 32
+                        items:
+                          type: object
+                          required: [model, firmware, methods]
+                          properties:
+                            model: {type: string, minLength: 1, maxLength: 128}
+                            firmware:
+                              type: array
+                              minItems: 1
+                              maxItems: 16
+                              x-kubernetes-list-type: set
+                              items: {type: string, minLength: 1, maxLength: 64}
+                            methods:
+                              type: array
+                              minItems: 1
+                              maxItems: 6
+                              x-kubernetes-list-type: set
+                              items: {type: string, enum: [CryptographicErase, BlockErase, SanitizeOverwrite, Format, SecureErase, Overwrite]}
+                            alwaysEncrypts: {type: boolean}
+              drives:
+                type: array
+                maxItems: 16
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [name]
+                items:
+                  type: object
+                  required: [name, serialNumber, model, firmware, protocol, mediaType, capacityBytes, rule]
+                  properties:
+                    name: {type: string, pattern: '^disk-[0-9]+$', maxLength: 12}
+                    serialNumber: {type: string, maxLength: 253}
+                    model: {type: string, maxLength: 253}
+                    firmware: {type: string, maxLength: 63}
+                    protocol: {type: string, maxLength: 31}
+                    mediaType: {type: string, maxLength: 31}
+                    capacityBytes: {type: integer, minimum: 0}
+                    rule: {type: string, maxLength: 63}
+              allocationOnly: {type: boolean}
+              # The capacity's adoption, pinned at allocation.
+              adoption:
+                type: object
+                required: [hardware]
+                properties:
+                  # Declared, not inspected: BMC discovery records no CPU or
+                  # memory. CPU and memory are required; the rest of the
+                  # hardware shape is optional.
+                  hardware:
+                    type: object
+                    required: [cpu, memory]
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      cpu:
+                        type: object
+                        required: [architecture, cores]
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          architecture: {type: string, minLength: 1, maxLength: 63}
+                          cores: {type: integer, format: int64, minimum: 1}
+                      memory:
+                        type: object
+                        required: [capacity]
+                        properties:
+                          capacity: {type: string, minLength: 1, maxLength: 63}
+              # The Machine's generation and restart request when the
+              # allocation was made. That restart request asks for nothing.
+              # An adopted allocation serves powerState only once it differs
+              # from initialPowerState, whatever the generation.
+              machineGeneration: {type: integer, format: int64, minimum: 1}
+              initialRestartRequest: {type: string, minLength: 1, maxLength: 63}
+              # The Machine's powerState when the allocation was made. An
+              # adopted allocation serves powerState only once it differs.
+              initialPowerState: {type: string, enum: ["On", "Off"]}
+              # The Installations that named the Machine just before it was
+              # bound. An adopted allocation installs none of them.
+              installationsAtBind:
+                type: array
+                maxItems: 256
+                items: {type: string, minLength: 1, maxLength: 253}
+              cleanHandoff:
+                type: object
+                required: [wipe, fence]
+                properties:
+                  wipe: {type: string, minLength: 1, maxLength: 253}
+                  fence: {type: integer, format: int64, minimum: 1}
+              httpsInstall:
+                type: object
+                required: [bootMACAddress]
+                properties:
+                  bootMACAddress: {type: string, pattern: '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'}
+              # Made through a reserved-only offering: until the allocation
+              # holds its Device, the capacity must stay reserved for its
+              # consumer; after that the capacity's reservationReleasePolicy
+              # decides whether losing the reservation releases it.
+              reservedOnly: {type: boolean}
+              bootInterface: {type: string, minLength: 1, maxLength: 63}
+              targetDisks:
+                type: array
+                minItems: 1
+                maxItems: 16
+                items: {type: string, minLength: 1, maxLength: 63}
           status:
             type: object
             x-kubernetes-validations:
             - rule: "!has(oldSelf.phase) || oldSelf.phase != 'Released' || self.phase == 'Released'"
               message: a released MachineAllocation is terminal
+            - rule: "!has(oldSelf.installationsSeenAfterBind) || (has(self.installationsSeenAfterBind) && self.installationsSeenAfterBind == oldSelf.installationsSeenAfterBind)"
+              message: installationsSeenAfterBind is written once
             properties:
               phase: {type: string, enum: [Pending, Active, Releasing, Released, Unknown]}
+              # The powerState a Machine carried when Fleet first read an
+              # adopted allocation that records no bind-time value, empty for
+              # none.
+              firstSeenPowerState: {type: string, enum: ["", "On", "Off"]}
+              # Set once the Machine's powerState differed from that value;
+              # the Machine's powerState is then the owner's request.
+              powerStateChanged: {type: boolean}
+              # The Installations that named an adopted allocation's Machine
+              # when Fleet first listed them after the allocation existed.
+              # An adopted allocation installs none of them. Written once.
+              installationsSeenAfterBind:
+                type: array
+                maxItems: 256
+                items: {type: string, minLength: 1, maxLength: 253}
+              # The newest restartRequest Fleet decided to serve, written
+              # before its operation is created.
+              lastRestartRequest: {type: string, minLength: 1, maxLength: 63}
+              wipe:
+                type: object
+                required: [name, step]
+                properties:
+                  name: {type: string, minLength: 1}
+                  step: {type: integer, format: int32, minimum: 1}
+              bootClaims:
+                type: array
+                maxItems: 64
+                items:
+                  type: object
+                  required: [operationKind, operation, claim]
+                  properties:
+                    operationKind: {type: string, enum: [DeviceInstallation, DeviceWipe]}
+                    operation: {type: string, minLength: 1, maxLength: 253}
+                    claim:
+                      type: object
+                      required: [apiGroup, kind, name]
+                      properties:
+                        apiGroup: {type: string, minLength: 1, maxLength: 253}
+                        kind: {type: string, minLength: 1, maxLength: 63}
+                        name: {type: string, minLength: 1, maxLength: 253}
+              network:
+                type: object
+                properties:
+                  interfaces:
+                    type: array
+                    maxItems: 16
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [name]
+                    items:
+                      type: object
+                      required: [name, network, attachment, claim]
+                      properties:
+                        name: {type: string, minLength: 1, maxLength: 63}
+                        network:
+                          type: object
+                          required: [namespace, name]
+                          properties: {namespace: {type: string, minLength: 1}, name: {type: string, minLength: 1}}
+                        attachment:
+                          type: object
+                          required: [macAddress, switch, port]
+                          properties:
+                            macAddress: {type: string, pattern: '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'}
+                            switch: {type: string, minLength: 1, maxLength: 253}
+                            port: {type: string, minLength: 1, maxLength: 63}
+                        claim:
+                          type: object
+                          required: [namespace, name]
+                          properties:
+                            namespace: {type: string, minLength: 1}
+                            name: {type: string, minLength: 1, maxLength: 253}
+                            uid: {type: string}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
@@ -415,6 +873,13 @@ spec:
               message: expectedPredecessor must be None without a name or Installation with a nonempty name
             required: [machineRef, expectedPredecessor, imageRef]
             properties:
+              creator:
+                type: object
+                description: The authenticated caller that created this Installation, not the Machine creator.
+                required: [username, uid]
+                properties:
+                  username: {type: string, minLength: 1}
+                  uid: {type: string, minLength: 1}
               machineRef: {type: object, required: [name], properties: {name: {type: string}}}
               expectedPredecessor:
                 type: object
@@ -428,7 +893,233 @@ spec:
             type: object
             properties:
               phase: {type: string}
+              resolvedImage:
+                type: object
+                required: [name, digest]
+                properties:
+                  name: {type: string, minLength: 1}
+                  digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
               completedAt: {type: string, format: date-time}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machinemanagementsessions.metal.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: metal.datumapis.com
+  names: {kind: MachineManagementSession, listKind: MachineManagementSessionList, plural: machinemanagementsessions, singular: machinemanagementsession, shortNames: [mms]}
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources: {status: {}}
+    additionalPrinterColumns:
+    - {name: Machine, type: string, jsonPath: .spec.machineRef.name}
+    - {name: Profile, type: string, jsonPath: .spec.profile}
+    - {name: Phase, type: string, jsonPath: .status.phase}
+    - {name: Expires, type: string, jsonPath: .status.expiresAt}
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            # A different Machine, profile, key or lifetime is a new session.
+            x-kubernetes-validations:
+            - {rule: 'self == oldSelf', message: a management session is immutable}
+            required: [machineRef, profile, clientPublicKey]
+            properties:
+              machineRef:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string, minLength: 1, maxLength: 253}
+              profile: {type: string, enum: [Observe, Power, Boot]}
+              # "ed25519:" and the standard base64 of 32 bytes.
+              clientPublicKey: {type: string, pattern: '^ed25519:[A-Za-z0-9+/]{43}=$'}
+              ttl:
+                type: string
+                default: 15m
+                x-kubernetes-validations:
+                - {rule: 'duration(self) >= duration("1m") && duration(self) <= duration("1h")', message: a session lasts from one minute to one hour}
+          status:
+            type: object
+            properties:
+              phase: {type: string, enum: [Pending, Ready, Ending, Ended]}
+              expiresAt: {type: string, format: date-time}
+              connection:
+                type: object
+                required: [relayURLs, routeID, gatewayPin]
+                properties:
+                  relayURLs:
+                    type: array
+                    minItems: 1
+                    maxItems: 8
+                    items: {type: string, minLength: 1, maxLength: 512}
+                  routeID: {type: string, pattern: '^[A-Za-z0-9_-]{16,128}$'}
+                  gatewayPin: {type: string, pattern: '^[a-f0-9]{64}$'}
+              result:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome: {type: string, enum: [Succeeded, Failed, Cancelled]}
+                  reason: {type: string, maxLength: 128}
+                  message: {type: string, maxLength: 1024}
+                  endedAt: {type: string, format: date-time}
+                  steps:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: object
+                      required: [action, sentAt, proven]
+                      properties:
+                        action: {type: string, enum: ['On', ForceOff, ForceRestart, PowerCycle, BootOncePxe, BootOnceHdd]}
+                        sentAt: {type: string, format: date-time}
+                        proven: {type: boolean}
+              conditions:
+                type: array
+                items: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machineimages.metal.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: metal.datumapis.com
+  names: {kind: MachineImage, listKind: MachineImageList, plural: machineimages, singular: machineimage, shortNames: [mimg]}
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources: {status: {}}
+    additionalPrinterColumns:
+    - {name: Availability, type: string, jsonPath: .spec.availability}
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            x-kubernetes-validations:
+            - rule: >-
+                (has(self.definition) && !has(self.source) && has(self.availability)) ||
+                (!has(self.definition) && has(self.source) && !has(self.availability))
+              message: an image is either a provider definition with an availability or a published source reference
+            - rule: >-
+                has(self.definition) == has(oldSelf.definition) &&
+                (!has(self.definition) || self.definition == oldSelf.definition) &&
+                (!has(self.source) || self.source == oldSelf.source)
+              message: an image's definition and source are immutable
+            properties:
+              definition:
+                type: object
+                required: [family, version, architecture, firmwareModes, digest]
+                properties:
+                  httpsInstall:
+                    type: object
+                    required: [osReference]
+                    properties:
+                      osReference: {type: string, maxLength: 512, pattern: '^(https|gs)://.+@sha256:[0-9a-f]{64}$'}
+                  family: {type: string, minLength: 1, maxLength: 63}
+                  version: {type: string, minLength: 1, maxLength: 63}
+                  architecture: {type: string, minLength: 1, maxLength: 63}
+                  firmwareModes:
+                    type: array
+                    minItems: 1
+                    maxItems: 2
+                    x-kubernetes-list-type: set
+                    items: {type: string, enum: [UEFI, BIOS]}
+                  bootstrapFormats:
+                    type: array
+                    maxItems: 1
+                    x-kubernetes-list-type: set
+                    items: {type: string, enum: [NoCloud]}
+                  digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+              source:
+                type: object
+                required: [publisherRef, name]
+                properties:
+                  publisherRef:
+                    type: object
+                    required: [kind, name]
+                    x-kubernetes-validations:
+                    - rule: '(self.kind == "Project" && has(self.apiGroup) && self.apiGroup == "resourcemanager.miloapis.com") || (self.kind == "Namespace" && (!has(self.apiGroup) || self.apiGroup == ""))'
+                      message: a publisher is a Milo Project or a standalone Namespace
+                    properties:
+                      apiGroup: {type: string}
+                      kind: {type: string, minLength: 1}
+                      name: {type: string, minLength: 1}
+                  name: {type: string, minLength: 1}
+              availability: {type: string, enum: [Available, Withdrawn]}
+          status:
+            type: object
+            properties:
+              resolved: {type: object, x-kubernetes-preserve-unknown-fields: true}
+              conditions:
+                type: array
+                items: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machineimagepublications.metal.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: metal.datumapis.com
+  names: {kind: MachineImagePublication, listKind: MachineImagePublicationList, plural: machineimagepublications, singular: machineimagepublication}
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            x-kubernetes-validations:
+            - {rule: 'self == oldSelf', message: a publication record is immutable}
+            required: [consumerRef, image, source, digest]
+            properties:
+              consumerRef:
+                type: object
+                required: [kind, name]
+                x-kubernetes-validations:
+                - rule: '(self.kind == "Project" && has(self.apiGroup) && self.apiGroup == "resourcemanager.miloapis.com") || (self.kind == "Namespace" && (!has(self.apiGroup) || self.apiGroup == ""))'
+                  message: a consumer is a Milo Project or a standalone Namespace
+                properties:
+                  apiGroup: {type: string}
+                  kind: {type: string, minLength: 1}
+                  name: {type: string, minLength: 1}
+              image:
+                type: object
+                required: [namespace, name]
+                properties:
+                  namespace: {type: string, minLength: 1}
+                  name: {type: string, minLength: 1}
+              source:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string, minLength: 1}
+              digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}

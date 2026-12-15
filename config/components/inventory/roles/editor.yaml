@@ -42,6 +42,10 @@ spec:
     - fleet.datumapis.com/cables.update
     - fleet.datumapis.com/cables.patch
     - fleet.datumapis.com/cables.delete
+    - fleet.datumapis.com/powerpanels.create
+    - fleet.datumapis.com/powerpanels.update
+    - fleet.datumapis.com/powerpanels.patch
+    - fleet.datumapis.com/powerpanels.delete
     - fleet.datumapis.com/powerfeeds.create
     - fleet.datumapis.com/powerfeeds.update
     - fleet.datumapis.com/powerfeeds.patch

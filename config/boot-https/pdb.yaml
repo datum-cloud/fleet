@@ -1,0 +1,14 @@
+# A node drain or another voluntary disruption takes one replica at a time,
+# so one is always serving.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: fleet-boot-https
+  namespace: fleet-boot-https
+  labels:
+    app.kubernetes.io/name: fleet-boot-https
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-boot-https

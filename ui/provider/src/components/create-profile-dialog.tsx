@@ -1,4 +1,7 @@
 import { useCreateMachineProfile } from '../lib/api';
+import { writeFailure } from '../lib/failure';
+import { ControlledFormSelect } from './form-select';
+import { keepOpen } from './offering-dialog';
 import type { RawMachineProfile } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -62,7 +65,7 @@ export function toRawMachineProfile(values: ProfileFormValues): RawMachineProfil
 // so a plugin's toast would never reach the host's Toaster. Width and padding
 // use the classes staff-portal's own dialog-form uses; a plugin has no CSS
 // build, so classes the host never uses (sm:max-w-xl) silently do nothing.
-export function CreateProfileDialog() {
+export function CreateProfileDialog({ onDone }: { onDone?: (result: string) => void } = {}) {
   const [open, setOpen] = useState(false);
   const mutation = useCreateMachineProfile();
 
@@ -81,19 +84,23 @@ export function CreateProfileDialog() {
         className="w-full sm:w-auto"
         onClick={() => setOpenAndReset(true)}>
         <Icon icon={PlusIcon} className="size-4" />
-        Create profile
+        Create hardware profile
       </Button>
       <ConformAdapter>
         <Form.Dialog
+          // Cancel and Escape close it; the header X has no accessible name and would take first focus.
+          showHeaderClose={false}
           open={open}
           onOpenChange={setOpenAndReset}
-          title="Create a machine profile"
-          description="Hardware requirements a class can offer. A profile can't be changed after it is created."
+          title="Create a hardware profile"
+          description="Hardware requirements an offering can include. A hardware profile can't be changed after it is created."
           schema={profileFormSchema}
           defaultValues={{ architecture: 'amd64' }}
-          onSubmit={(values) =>
-            mutation.mutate(toRawMachineProfile(values), { onSuccess: () => setOpen(false) })
-          }
+          onSubmit={async (values) => {
+            await mutation.mutateAsync(toRawMachineProfile(values));
+            onDone?.(`Created hardware profile ${values.name}.`);
+          }}
+          onError={keepOpen}
           loading={mutation.isPending}
           submitText="Create"
           submitTextLoading="Creating..."
@@ -101,20 +108,20 @@ export function CreateProfileDialog() {
           <div className="space-y-4 px-5" data-testid="fleet-plugin-create-profile-form">
             {mutation.error && (
               <Alert variant="destructive">
-                <AlertDescription>{mutation.error.message}</AlertDescription>
+                <AlertDescription>{writeFailure(mutation.error).reason}</AlertDescription>
               </Alert>
             )}
             <Form.Field name="name" label="Name" required>
               <Form.Input autoFocus placeholder="e.g. general-purpose-24c-128g" />
             </Form.Field>
             <Form.Field name="architecture" label="CPU architecture" required>
-              <Form.Select>
+              <ControlledFormSelect>
                 {ARCHITECTURES.map((arch) => (
                   <Form.SelectItem key={arch} value={arch}>
                     {arch}
                   </Form.SelectItem>
                 ))}
-              </Form.Select>
+              </ControlledFormSelect>
             </Form.Field>
             <Form.Field
               name="cores"
@@ -133,7 +140,7 @@ export function CreateProfileDialog() {
             <Form.Field
               name="minGpus"
               label="Minimum GPUs"
-              description="Leave blank for a profile without GPUs.">
+              description="Leave blank for a hardware profile without GPUs.">
               <Form.Input type="number" inputMode="numeric" />
             </Form.Field>
             <Form.Field name="gpuVendor" label="GPU vendor">

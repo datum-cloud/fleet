@@ -1,3 +1,4 @@
+import type { CapacityTone } from '../lib/capacity-state';
 import { Badge } from '@datum-cloud/datum-ui/badge';
 
 export type BadgeType = 'success' | 'warning' | 'danger' | 'muted';
@@ -18,10 +19,20 @@ const TONE_CLASS: Record<BadgeType, string> = {
     'bg-gray-100 text-gray-800 border-gray-200 dark:bg-gray-900/20 dark:text-gray-400 dark:border-gray-800',
 };
 
+// data-tone lets capacity.css lift the grey badge's contrast in dark theme
+// with the host's own colour variables.
 export function StatusBadge({ type, children }: { type: BadgeType; children: React.ReactNode }) {
   return (
-    <Badge className={`inline-flex w-fit items-center ${STATUS_BADGE_CLASS} ${TONE_CLASS[type]}`}>
+    <Badge data-tone={type} className={`fleet-status-badge inline-flex w-fit items-center ${STATUS_BADGE_CLASS} ${TONE_CLASS[type]}`}>
       {children}
     </Badge>
   );
 }
+
+/** The badge colour of each capacity tone: in use and reserved stay grey. */
+export const CAPACITY_TONE_BADGE: Record<CapacityTone, BadgeType> = {
+  positive: 'success',
+  neutral: 'muted',
+  attention: 'warning',
+  fault: 'danger',
+};

@@ -1,0 +1,94 @@
+#!/usr/bin/python3 -I
+# Fleet first-boot report. The installer put this OS on its disk and left
+# /etc/fleet/report.json: where to report, the token, the only CA to trust,
+# and the image digest it wrote. This measures the server's identity, the
+# disk the root filesystem is on and the boot mode, and posts them once.
+# It retries every 15 seconds for at most 30 minutes, stops on HTTP 200 or
+# 409, and then removes the config, so the unit never runs again.
+import argparse
+import json
+import os
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+
+CONFIG = "etc/fleet/report.json"
+
+
+def read(root, name):
+    with open(os.path.join(root, name)) as f:
+        return f.read().strip()
+
+
+def root_disk_serial(root):
+    device = None
+    with open(os.path.join(root, "proc/self/mountinfo")) as f:
+        for line in f:
+            fields = line.split()
+            if len(fields) > 4 and fields[4] == "/":
+                device = fields[2]
+    if device is None:
+        raise RuntimeError("no root mount in mountinfo")
+    block = os.path.realpath(os.path.join(root, "sys/dev/block", device))
+    if os.path.exists(os.path.join(block, "partition")):
+        block = os.path.dirname(block)
+    return read(block, "device/serial")
+
+
+def measure(root, config):
+    return {
+        "token": config["token"],
+        "systemUUID": read(root, "sys/class/dmi/id/product_uuid").lower(),
+        "rootDiskSerial": root_disk_serial(root),
+        "imageDigest": config["imageDigest"],
+        "bootMode": "UEFI" if os.path.isdir(os.path.join(root, "sys/firmware/efi")) else "BIOS",
+        "bootID": read(root, "proc/sys/kernel/random/boot_id").lower(),
+    }
+
+
+def post(config, body, timeout):
+    context = ssl.create_default_context(cadata=config["ca"])
+    request = urllib.request.Request(
+        config["url"],
+        data=json.dumps(body, separators=(",", ":")).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, context=context, timeout=timeout) as response:
+            return response.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", default="/")
+    parser.add_argument("--interval", type=float, default=15)
+    parser.add_argument("--limit", type=float, default=30 * 60)
+    args = parser.parse_args()
+    path = os.path.join(args.root, CONFIG)
+    with open(path) as f:
+        config = json.load(f)
+    deadline = time.monotonic() + args.limit
+    while True:
+        try:
+            status = post(config, measure(args.root, config), timeout=30)
+            print("fleet first-boot report: HTTP %d" % status, flush=True)
+        except Exception as e:
+            status = None
+            print("fleet first-boot report: %s" % e, flush=True)
+        if status in (200, 409):
+            break
+        if time.monotonic() + args.interval > deadline:
+            print("fleet first-boot report: gave up after %d seconds" % args.limit, flush=True)
+            break
+        time.sleep(args.interval)
+    os.remove(path)
+    return 0 if status == 200 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Pin one official Debian 12 generic amd64 raw cloud image for the HTTPS OS
+# install. Debian publishes only SHA512SUMS; an install names its image by
+# sha256, so this streams the whole image once, hashes it both ways without
+# storing it, and fails unless the sha512 equals Debian's published one.
+# Writes PIN_FILE (default build/installer/debian-image.pin).
+#
+#   pin-debian-image BUILD [PIN_FILE]      BUILD is like 20261130-2678
+#   pin-debian-image --check [PIN_FILE]    re-read Debian's SHA512SUMS and
+#                                          the image size, no image download
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+mirror=https://cloud.debian.org/images/cloud/bookworm
+fail() { echo "FAIL: $*" >&2; exit 1; }
+digest() {
+  if command -v sha256sum >/dev/null; then "sha$1sum" | cut -d' ' -f1; else shasum -a "$1" | cut -d' ' -f1; fi
+}
+published_sha512() {
+  local sums=$1 name=$2 lines
+  lines=$(awk -v n="$name" '$2 == n { print $1 }' "$sums")
+  [ "$(printf '%s\n' "$lines" | grep -c .)" = 1 ] || fail "SHA512SUMS lists $name $(printf '%s\n' "$lines" | grep -c .) times, want once"
+  [[ $lines =~ ^[0-9a-f]{128}$ ]] || fail "SHA512SUMS entry for $name is not a sha512"
+  printf '%s' "$lines"
+}
+remote_size() {
+  curl -fsSIL --proto '=https' --max-time 60 "$1" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }'
+}
+value() { sed -n "s/^$1=//p" "$2"; }
+
+if [ "${1:-}" = --check ]; then
+  pin=${2:-$repo/build/installer/debian-image.pin}
+  [ -f "$pin" ] || fail "$pin does not exist"
+  build=$(value build "$pin")
+  name=debian-12-generic-amd64-$build.raw
+  [ "$(value url "$pin")" = "$mirror/$build/$name" ] || fail "url in $pin is not $mirror/$build/$name"
+  [ "$(value reference "$pin")" = "$(value url "$pin")@sha256:$(value sha256 "$pin")" ] || fail "reference in $pin is not url@sha256"
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  curl -fsSL --proto '=https' --max-time 60 -o "$work/SHA512SUMS" "$mirror/$build/SHA512SUMS"
+  [ "$(published_sha512 "$work/SHA512SUMS" "$name")" = "$(value sha512 "$pin")" ] || fail "Debian's SHA512SUMS no longer lists the pinned sha512 for $name"
+  [ "$(remote_size "$mirror/$build/$name")" = "$(value size "$pin")" ] || fail "the published size of $name differs from the pin"
+  echo "ok $(value reference "$pin")"
+  exit 0
+fi
+
+build=${1:?usage: pin-debian-image BUILD [PIN_FILE] | --check [PIN_FILE]}
+pin=${2:-$repo/build/installer/debian-image.pin}
+[[ $build =~ ^[0-9]{8}-[0-9]+$ ]] || fail "build $build is not YYYYMMDD-N"
+name=debian-12-generic-amd64-$build.raw
+url=$mirror/$build/$name
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+curl -fsSL --proto '=https' --max-time 60 -o "$work/SHA512SUMS" "$mirror/$build/SHA512SUMS"
+want512=$(published_sha512 "$work/SHA512SUMS" "$name")
+size=$(remote_size "$url")
+[[ $size =~ ^[0-9]+$ ]] && [ "$size" -gt 0 ] || fail "no Content-Length for $url"
+curl -fsSL --proto '=https' --proto-redir '=https' --max-time 3600 "$url" |
+  tee >(digest 512 > "$work/sha512") >(wc -c | tr -d ' ' > "$work/size") | digest 256 > "$work/sha256"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ -s "$work/sha512" ] && [ -s "$work/size" ] && break
+  sleep 1
+done
+got512=$(cat "$work/sha512")
+got256=$(cat "$work/sha256")
+gotsize=$(cat "$work/size")
+[ "$got512" = "$want512" ] || fail "downloaded sha512 $got512 is not Debian's $want512"
+[ "$gotsize" = "$size" ] || fail "downloaded $gotsize bytes, Content-Length said $size"
+[[ $got256 =~ ^[0-9a-f]{64}$ ]] || fail "no sha256 computed"
+cat > "$pin" <<PIN
+build=$build
+url=$url
+size=$size
+sha256=$got256
+sha512=$got512
+sha512sums_sha256=$(digest 256 < "$work/SHA512SUMS")
+reference=$url@sha256:$got256
+PIN
+cat "$pin"

@@ -1,0 +1,28 @@
+# The boot endpoint's window store (#506): the BootWindow kind, the
+# endpoint's ServiceAccount, the namespace that holds the windows and their
+# Secrets, the endpoint's access to it, the policy that makes the endpoint
+# the kind's only writer, and the policy that admits no Secret into the
+# window namespace but a window's, written by the endpoint. The endpoint root, config/boot-https,
+# includes it: the endpoint keeps every window here. See
+# docs/operations/https-install.md#boot-windows-in-the-api.
+#
+# The component names two namespaces: fleet-boot-https, where the
+# ServiceAccount lives, and fleet-boot-windows, where its Role does. It
+# ships the second and not the first: the environment already owns the
+# endpoint's namespace, and the window namespace exists only for this
+# store. An overlay must not set one namespace for the whole component:
+# that would put the windows' Secrets beside the endpoint's own. Both
+# admission policies name the ServiceAccount's namespace literally, in the
+# username they compare. Kustomize does not rewrite it, so an overlay that
+# moves the ServiceAccount must patch both policies' expressions too, or
+# the endpoint is refused. An overlay that renames the window namespace must
+# also set the endpoint's FLEET_BOOT_WINDOWS_NAMESPACE, and must keep the
+# Namespace's window-store label: the Secret policy selects the namespace
+# by it.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - crd.yaml
+  - namespace.yaml
+  - rbac.yaml
+  - policy.yaml

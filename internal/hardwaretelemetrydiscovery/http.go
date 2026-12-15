@@ -24,6 +24,7 @@ type reader struct {
 	client     *http.Client
 	credential Credential
 	requests   int
+	execute    Executor
 }
 
 func newReader(ctx context.Context, endpoint string, credential Credential) (*reader, error) {
@@ -83,11 +84,18 @@ func (read *reader) get(from *url.URL, link string, result any) (*url.URL, error
 	}
 	request.SetBasicAuth(read.credential.Username, read.credential.Password)
 	request.Header.Set("Accept", "application/json")
-	response, err := read.client.Do(request)
+	execute := read.client.Do
+	if read.execute != nil {
+		execute = read.execute
+	}
+	response, err := execute(request)
 	if err != nil {
 		return nil, ErrDiscovery
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		return nil, ErrAuthenticationDenied
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, ErrDiscovery
 	}
@@ -113,7 +121,10 @@ func (read *reader) members(from *url.URL, link string) ([]string, error) {
 			return nil, ErrDiscovery
 		}
 		pages[endpoint.String()] = true
-		if _, err = read.get(from, link, &page); err != nil || page.Members == nil {
+		if _, err = read.get(from, link, &page); err != nil {
+			return nil, err
+		}
+		if page.Members == nil {
 			return nil, ErrDiscovery
 		}
 		if page.Count != nil {

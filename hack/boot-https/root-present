@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Print present=true when ROOT_PEM is committed and is exactly one public
+# certificate, present=false when it is absent. Anything else fails, so a
+# key or a malformed root never reaches an image build.
+set -euo pipefail
+root=${1:?usage: root-present ROOT_PEM}
+if [ ! -e "$root" ]; then
+  echo "present=false"
+  exit 0
+fi
+fail() { echo "FAIL: $*" >&2; exit 1; }
+[ -f "$root" ] || fail "$root is not a file"
+if grep -q 'PRIVATE KEY' "$root"; then fail "$root holds a private key"; fi
+[ "$(grep -c 'BEGIN CERTIFICATE' "$root")" = 1 ] || fail "$root must hold exactly one certificate"
+openssl x509 -in "$root" -noout 2>/dev/null || fail "$root is not a PEM certificate"
+echo "present=true"

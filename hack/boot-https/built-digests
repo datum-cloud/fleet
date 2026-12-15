@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage="usage: built-digests ROOT ADDRESS OUT_DIR"
+root=${1:?$usage}
+address=${2:?$usage}
+out=${3:?$usage}
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+targets=(loader installer burnin)
+fail() { echo "FAIL: $*" >&2; exit 1; }
+rm -rf "$out"
+mkdir -p "$out"
+pids=()
+for target in "${targets[@]}"; do
+  docker buildx build --progress plain --platform linux/amd64 --target "$target" \
+    --provenance=false --sbom=false \
+    --build-arg BOOT_ROOT="$root" --build-arg BOOT_ADDRESS="$address" \
+    --output type=local,dest="$out/$target" \
+    -f "$repo/build/boot-https.Dockerfile" "$repo" > "$out/$target.log" 2>&1 &
+  pids+=("$!")
+done
+failed=""
+for i in "${!targets[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    tail -n 30 "$out/${targets[$i]}.log" >&2
+    failed+=" ${targets[$i]}"
+  fi
+done
+[ -z "$failed" ] || fail "the boot stages${failed} did not build, so the site image has no digests to start from"
+mkdir -p "$out/boot"
+cp -R "$out/loader/." "$out/boot/"
+cp -R "$out/installer" "$out/burnin" "$out/boot/"
+"$repo/hack/boot-https/boot-files-digests" "$out/boot"

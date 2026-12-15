@@ -1,4 +1,25 @@
 apiVersion: fleet.datumapis.com/v1alpha1
+kind: Manufacturer
+metadata:
+  name: example-vendor
+  namespace: default
+spec:
+  displayName: Example Vendor
+  canonicalName: Example Vendor
+---
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: DeviceType
+metadata:
+  name: example-server
+  namespace: default
+spec:
+  displayName: Example server
+  manufacturerRef: {name: example-vendor}
+  model: example-server
+  class: server
+  modelShape: {heightUnits: 1}
+---
+apiVersion: fleet.datumapis.com/v1alpha1
 kind: Facility
 metadata:
   name: example-facility
@@ -22,7 +43,7 @@ metadata:
   namespace: default
 spec:
   lifecycle: Installation
-  expectedIdentity: {manufacturer: Example Vendor, model: Example server}
+  deviceTypeRef: {name: example-server}
   placement:
     scope: RackMembership
     rackRef: {name: example-rack}
@@ -35,6 +56,7 @@ metadata:
   namespace: default
 spec:
   claimRef: {name: example-installation}
+  deviceTypeRef: {name: example-server}
   identity:
     manufacturer: Example Vendor
     model: Example server

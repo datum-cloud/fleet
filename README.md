@@ -1,8 +1,8 @@
 # Datum Metal and Fleet
 
 Bare Metal is Datum's customer-facing machine service at `metal.datumapis.com`.
-Fleet manages physical infrastructure at `fleet.datumapis.com`; the intended
-internal handoff API uses `coordination.fleet.datumapis.com`.
+Fleet manages physical infrastructure at `fleet.datumapis.com`; the internal
+handoff API between management and cells uses `coordination.fleet.datumapis.com`.
 
 Fleet manages owned and rented infrastructure. It tracks equipment, allocates
 machines, installs operating systems, and supports managed clusters and node
@@ -10,8 +10,9 @@ services. Each subsystem owns its resources and controls changes to them.
 
 Fleet is under development. This repository contains the service design, alpha
 APIs, lifecycle libraries, and synthetic validation environments. Production
-integration and real provider support are not complete; the production manager
-rejects work that requires those integrations and makes no provider changes. See the
+integration and real provider support are not complete. By default the manager
+makes no provider changes. A placement-resolved [physical site route](docs/operations/site-execution.md#routing-a-providers-physical-devices)
+can deliver admitted provider operations through Karmada without enabling customer allocation. See the
 [implementation status](docs/development/README.md) for the implemented subset and
 remaining gaps.
 
@@ -30,6 +31,11 @@ remaining gaps.
 The first bare-metal release must exercise a standalone customer workload on a
 qualified OS other than Talos, without requiring a managed cluster or an ongoing
 guest agent. Provisioning engines and provider integrations remain pluggable.
+
+The [PXE installation enhancement](docs/enhancements/pxe-installation/README.md)
+proposes managed images and bounded delegation to customer PXE. The
+[boot network enhancement](docs/enhancements/boot-network/README.md) proposes
+DHCP reservations that exist only while a machine's network boot is admitted.
 
 ## Learn more
 

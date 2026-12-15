@@ -11,11 +11,8 @@ spec:
     - metal.datumapis.com/machineclasses.list
     - metal.datumapis.com/machineclasses.get
     - metal.datumapis.com/machineclasses.watch
-    - metal.datumapis.com/machineclasses.create
-    - metal.datumapis.com/machineclasses.update
-    - metal.datumapis.com/machineclasses.patch
-    - metal.datumapis.com/machineclasses.delete
-    - metal.datumapis.com/machineclasses.use
+    # A provider defines products as MachineOfferings. MachineClasses are
+    # only the publisher's consumer views, so the provider writes none.
     - metal.datumapis.com/machineprofiles.list
     - metal.datumapis.com/machineprofiles.get
     - metal.datumapis.com/machineprofiles.watch
@@ -24,6 +21,14 @@ spec:
     - metal.datumapis.com/machineprofiles.patch
     - metal.datumapis.com/machineprofiles.delete
     - metal.datumapis.com/machineprofiles.use
+    - metal.datumapis.com/machineimages.list
+    - metal.datumapis.com/machineimages.get
+    - metal.datumapis.com/machineimages.watch
+    - metal.datumapis.com/machineimages.create
+    - metal.datumapis.com/machineimages.update
+    - metal.datumapis.com/machineimages.patch
+    - metal.datumapis.com/machineimages.delete
+    - metal.datumapis.com/machineimages.use
     - metal.datumapis.com/machinecapacities.list
     - metal.datumapis.com/machinecapacities.get
     - metal.datumapis.com/machinecapacities.watch
@@ -31,3 +36,22 @@ spec:
     - metal.datumapis.com/machinecapacities.update
     - metal.datumapis.com/machinecapacities.patch
     - metal.datumapis.com/machinecapacities.delete
+    # A provider reads which Machine holds each server. Only the controller
+    # writes allocations.
+    - metal.datumapis.com/machineallocations.list
+    - metal.datumapis.com/machineallocations.get
+    - metal.datumapis.com/machineallocations.watch
+    - provider.metal.datumapis.com/machineofferings.list
+    - provider.metal.datumapis.com/machineofferings.get
+    - provider.metal.datumapis.com/machineofferings.watch
+    - provider.metal.datumapis.com/machineofferings.create
+    - provider.metal.datumapis.com/machineofferings.update
+    - provider.metal.datumapis.com/machineofferings.patch
+    - provider.metal.datumapis.com/machineofferings.delete
+    - provider.metal.datumapis.com/machineofferingassignments.list
+    - provider.metal.datumapis.com/machineofferingassignments.get
+    - provider.metal.datumapis.com/machineofferingassignments.watch
+    - provider.metal.datumapis.com/machineofferingassignments.create
+    - provider.metal.datumapis.com/machineofferingassignments.update
+    - provider.metal.datumapis.com/machineofferingassignments.patch
+    - provider.metal.datumapis.com/machineofferingassignments.delete

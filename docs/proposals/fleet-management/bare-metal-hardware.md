@@ -89,8 +89,8 @@ metadata:
   name: metal-standard
 spec:
   source:
-    project: datum-metal
-    name: datum-metal-standard
+    project: example-metal
+    name: example-metal-standard
 ```
 
 Definition and reference fields are mutually exclusive. The mode and source are
@@ -120,8 +120,8 @@ existing capacity.
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineCapacity
 metadata:
-  name: iad1-r12-srv01
-  namespace: infra-ops
+  name: ex1-r12-srv01
+  namespace: fleet-ops
   labels:
     fleet.datumapis.com/capacity-pool: general-metal
 spec:
@@ -184,7 +184,7 @@ spec:
   machineProfileRef:
     name: standard-metal
   locationRef:
-    name: us-east-1
+    name: region-1
   powerState: "On"
   networkAttachmentRefs:
     - name: db-01-primary
@@ -338,8 +338,8 @@ The provider contract separates capacity acquisition from effect execution:
 
 The owned provider integrates a pluggable
 [provisioning execution layer](bare-metal-provisioning.md#execution-layer-contract).
-A static servers.com adapter adopts rented hosts and performs qualified operations; a
-NetActuate adapter may acquire instances under procurement policy. Vendor region
+A static inventory adapter adopts rented hosts and performs qualified operations;
+a procurement adapter may acquire instances under procurement policy. Vendor region
 and facility codes map to provider-neutral Facility references inside adapters.
 Routing policy and logical connectivity remain with networking rather than
 MachineClass or vendor install configuration.

@@ -1,0 +1,33 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fleet-bind-journal
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        resources: [configmaps]
+        operations: [CREATE, UPDATE, DELETE]
+  matchConditions:
+    - name: journal-entry
+      expression: >-
+        request.namespace == 'fleet-bind-journal' &&
+        (request.name.startsWith('bind-') ||
+        (object != null && object.metadata.name.startsWith('bind-')) ||
+        (oldObject != null && oldObject.metadata.name.startsWith('bind-')))
+  validations:
+    - expression: >-
+        request.operation == 'CREATE' && has(object.immutable) && object.immutable &&
+        (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0) &&
+        (!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0)
+      message: Bind journal entries must be immutable, unowned records and cannot be updated or deleted.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fleet-bind-journal
+spec:
+  policyName: fleet-bind-journal
+  validationActions: [Deny]

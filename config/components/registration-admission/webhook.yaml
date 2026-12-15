@@ -1,0 +1,65 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: fleet-capacity-registration
+webhooks:
+  # Every MachineCapacity write is routed here, whatever its name, and it is
+  # fail-closed. A capacity must carry the name derived from its DeviceClaim.
+  # Creates register planned capacity, with no Device, or installed capacity
+  # checked against the live Device. An update attaches a Device to planned
+  # capacity once, or changes only the fields the registration rules allow;
+  # deletes only remove Disabled capacity whose Device is gone or Retired and
+  # that no allocation names; status writes come only from the capacity
+  # projector. Roots that must create capacity without registration, such as
+  # the synthetic Milo root, do not include this component.
+  - name: registration.fleet.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 20
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-registration
+    rules:
+      - apiGroups: [metal.datumapis.com]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [machinecapacities, machinecapacities/status]
+        scope: Namespaced
+  # A DeviceClaim is a capacity's slot. Its delete is refused while a
+  # MachineCapacity in its namespace names it.
+  - name: deviceclaims.registration.fleet.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 20
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-deviceclaim-deletion
+    rules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [DELETE]
+        resources: [deviceclaims]
+        scope: Namespaced
+  # Checks the DeviceType a claim names on create and when the reference changes.
+  - name: models.deviceclaims.registration.fleet.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 20
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-deviceclaim-model
+    rules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [CREATE, UPDATE]
+        resources: [deviceclaims]
+        scope: Namespaced
+    matchConditions:
+      - name: sets-the-model
+        expression: >-
+          request.operation == 'CREATE'
+          || !has(oldObject.spec.deviceTypeRef)
+          || (has(object.spec.deviceTypeRef) && object.spec.deviceTypeRef != oldObject.spec.deviceTypeRef)

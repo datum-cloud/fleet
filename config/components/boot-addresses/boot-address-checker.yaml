@@ -1,0 +1,11 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-boot-address-checker
+  annotations:
+    kubernetes.io/display-name: Fleet Boot Address Checker
+    kubernetes.io/description: The custody coordinator at a site whose DHCP Fleet synchronizes. Reads an operation's boot address claim at admission.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - ipam.miloapis.com/ipclaims.get

@@ -1,0 +1,44 @@
+{
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/Systems/A/BootOptions/0000",
+      "BootOptionEnabled": true,
+      "BootOptionReference": "Boot0000",
+      "DisplayName": "Installed OS",
+      "Id": "0000",
+      "UefiDevicePath": "HD(1,GPT,00000000-0000-4000-8000-0000000000AA,0x800,0x219800)/\\EFI\\ubuntu\\shimx64.efi"
+    },
+    {
+      "@odata.id": "/redfish/v1/Systems/A/BootOptions/0001",
+      "BootOptionEnabled": true,
+      "BootOptionReference": "Boot0001",
+      "DisplayName": "UEFI: PXE IPv4 Intel(R) Ethernet Network Adapter E810-XXV-2",
+      "Id": "0001",
+      "UefiDevicePath": "PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x0)/MAC(020000000001,0x1)/IPv4(0.0.0.0,0x0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)"
+    },
+    {
+      "@odata.id": "/redfish/v1/Systems/A/BootOptions/0002",
+      "BootOptionEnabled": true,
+      "BootOptionReference": "Boot0002",
+      "DisplayName": "UEFI: PXE IPv4 Intel(R) Ethernet Network Adapter E810-XXV-2",
+      "Id": "0002",
+      "UefiDevicePath": "PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x1)/MAC(020000000002,0x1)/IPv4(0.0.0.0,0x0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)"
+    },
+    {
+      "@odata.id": "/redfish/v1/Systems/A/BootOptions/0003",
+      "BootOptionEnabled": true,
+      "BootOptionReference": "Boot0003",
+      "DisplayName": "UEFI: PXE IPv4 Intel(R) Ethernet Controller E810-XXV for SFP",
+      "Id": "0003",
+      "UefiDevicePath": "PciRoot(0x0)/Pci(0x1,0x1)/Pci(0x0,0x0)/MAC(020000000003,0x1)/IPv4(0.0.0.0,0x0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)"
+    },
+    {
+      "@odata.id": "/redfish/v1/Systems/A/BootOptions/0004",
+      "BootOptionEnabled": true,
+      "BootOptionReference": "Boot0004",
+      "DisplayName": "UEFI: PXE IPv4 Intel(R) Ethernet Controller E810-XXV for SFP",
+      "Id": "0004",
+      "UefiDevicePath": "PciRoot(0x0)/Pci(0x1,0x1)/Pci(0x0,0x1)/MAC(020000000004,0x1)/IPv4(0.0.0.0,0x0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+# The site of one physical cell: the site process in hardware mode, with its
+# namespace, identity and RBAC. Applied on the cell cluster after the
+# MachineAllocationHandoff CRD and fleet-coordination namespace
+# (config/multiplane/coordination) exist. See
+# docs/operations/site-execution.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../identity
+  - deployment.yaml

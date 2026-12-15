@@ -1,0 +1,25 @@
+# Site layer present in the environment only once the scoped asset is known.
+#
+# The site: its one Deployment, the boot Service and the delivery
+# declaration. Flux owns them directly, applied as a scoped identity that can
+# write only Deployments, Services and ConfigMaps in fleet-site. wait covers
+# the Deployment becoming Available. The site reads handoffs only once the
+# member identity exists.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: fleet-site-services, namespace: flux-system}
+spec:
+  interval: 10m
+  retryInterval: 30s
+  timeout: 5m
+  prune: true
+  wait: true
+  sourceRef: {kind: OCIRepository, name: fleet-gitops, namespace: flux-system}
+  path: ./config/site/services
+  dependsOn:
+    - {name: fleet-site-base, namespace: flux-system}
+    - {name: fleet-federation, namespace: flux-system}
+  serviceAccountName: fleet-site-services-reconciler
+  postBuild:
+    substituteFrom:
+      - {kind: ConfigMap, name: fleet-environment}

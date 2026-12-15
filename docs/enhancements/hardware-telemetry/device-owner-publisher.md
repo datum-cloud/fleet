@@ -30,11 +30,11 @@ This is a synthetic example, not a qualification of any real hardware:
   "miloKubeconfig": "/var/run/fleet-reader/kubeconfig",
   "project": "example-owner",
   "projectUID": "synthetic-project-uid",
-  "projectAuthority": "api.staging.example.invalid",
+  "projectAuthority": "api.example.invalid",
   "namespace": "inventory",
   "prometheusURL": "http://operator-prometheus.monitoring.svc:9090",
   "job": "qualified-hardware",
-  "cluster": "central-staging",
+  "cluster": "central-example",
   "timeoutSeconds": 15,
   "maxSampleAgeSeconds": 300,
   "maxResponseBytes": 2097152,
@@ -135,7 +135,7 @@ not a new inventory API or invented ownership coordinator.
 A bounded instant API request uses a raw range selector:
 
 ```promql
-{__name__=~"up|fleet_hardware_collection_success|fleet_hardware_coverage_complete|fleet_hardware_collection_started_timestamp_seconds|idrac_sensors_fan_speed|idrac_sensors_temperature",job="qualified-hardware",cluster="central-staging",device_uid="synthetic-device-uid",instance="synthetic-raw-instance"}[300s]
+{__name__=~"up|fleet_hardware_collection_success|fleet_hardware_coverage_complete|fleet_hardware_collection_started_timestamp_seconds|idrac_sensors_fan_speed|idrac_sensors_temperature",job="qualified-hardware",cluster="central-example",device_uid="synthetic-device-uid",instance="synthetic-raw-instance"}[300s]
 ```
 
 The response must be a matrix of original stored samples, not an instant vector
@@ -183,12 +183,12 @@ existing Project-name query/export authorization. No
 allocation gating or coordinator is added, and no strict publication fencing or
 runtime readiness is claimed.
 
-## Independent central-staging rollout plan
+## Independent rollout plan
 
 Build a separate image from
 [`build/device-hardware-publisher.Dockerfile`](../../../build/device-hardware-publisher.Dockerfile).
-Do not replace the diverged deployed manager or the raw collector image/service.
-Infra owns an independent Deployment, read-only qualification ConfigMap, reader
+Do not replace the deployed manager or the raw collector image/service.
+The deploying repository owns an independent Deployment, read-only qualification ConfigMap, reader
 certificate mount, ClusterIP Service port 9090, and NetworkPolicy. Use a separate
 reader identity with only `get` of the one named Milo Project and `get` of the
 configured namespaced Device names in that Project control plane. Broader Device
@@ -217,7 +217,8 @@ mapping before live publication. Synthetic tests do not establish those facts.
 The separate [publisher workflow](../../../.github/workflows/publish-device-hardware-publisher.yml)
 uses the same pinned reusable image publisher as the other Fleet images. It builds
 `ghcr.io/datum-cloud/fleet-device-hardware-publisher` for `linux/amd64` and
-`linux/arm64` on pushes and published releases, or manual dispatch. It does not
+`linux/arm64` on pushes to `main` and release tags, or a manual dispatch from
+either. A pull request builds the image without pushing it. The workflow does not
 update the manager, raw collector, or kustomize bundle. Image publication depends
 on a focused race-test and vet job in that workflow, including manual and release
 runs. Existing CI also includes the publisher in `go test ./...`, race tests, and

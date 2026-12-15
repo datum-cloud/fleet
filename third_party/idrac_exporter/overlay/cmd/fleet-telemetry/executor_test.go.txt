@@ -1,0 +1,59 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
+)
+
+func TestOfflineAdmissionInitializationDoesNotReset(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	uuid := "11111111-1111-4111-8111-111111111111"
+	body, _ := json.Marshal(map[string]any{
+		"directory": directory, "store_id": "test",
+		"enrollments": []any{map[string]string{"scope_id": uuid, "physical_uuid": uuid, "bmc_origin": "https://unused.invalid", "spki_sha256": strings.Repeat("a", 64), "state": "Denied"}},
+	})
+	filename := filepath.Join(t.TempDir(), "enrollment.json")
+	if err := os.WriteFile(filename, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeAdmission(filename); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeAdmission(filename); err == nil {
+		t.Fatal("initialization overwrote state")
+	}
+	store, err := hardwaretelemetryadmission.Open(directory, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	request, _ := http.NewRequest(http.MethodGet, "https://unused.invalid/redfish/v1/", nil)
+	if _, err := store.Do(hardwaretelemetryadmission.Binding{ScopeID: uuid, PhysicalUUID: uuid, BMCOrigin: "https://unused.invalid", SPKISHA256: strings.Repeat("a", 64)}, strings.Repeat("a", 64), http.DefaultClient, request); err == nil {
+		t.Fatal("denied enrollment was executable")
+	}
+}
+
+func TestStartupRequiresAdmissionAndScrapeListenersCannotExecute(t *testing.T) {
+	if _, err := buildHandlers(settings{}, 30*time.Second); err == nil {
+		t.Fatal("missing admission state accepted")
+	}
+	fixture := newQualifiedHTTPFixture(t)
+	for _, handler := range []http.Handler{fixture.raw, fixture.secure} {
+		writer := httptest.NewRecorder()
+		handler.ServeHTTP(writer, httptest.NewRequest(http.MethodPost, "/execute", strings.NewReader(`{}`)))
+		if writer.Code < 400 || fixture.bmcCalls.Load() != 0 {
+			t.Fatal("scrape listener exposed execution")
+		}
+	}
+}

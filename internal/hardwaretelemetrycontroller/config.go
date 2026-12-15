@@ -12,6 +12,7 @@ import (
 
 	"go.datum.net/fleet/internal/hardwarequalification"
 	"go.datum.net/fleet/internal/hardwaretelemetrydiscovery"
+	"go.datum.net/fleet/internal/hardwaretelemetryexecutor"
 	"go.datum.net/fleet/internal/hardwaretelemetryrender"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -42,16 +43,17 @@ type Scope struct {
 }
 
 type Config struct {
-	BaselineSecret           string                         `json:"baselineSecret"`
-	DesiredSourceSecret      string                         `json:"desiredSourceSecret"`
-	DesiredCollectorSecret   string                         `json:"desiredCollectorSecret"`
-	Authority                string                         `json:"authority"`
-	Scopes                   []Scope                        `json:"scopes"`
-	Render                   hardwaretelemetryrender.Config `json:"render"`
-	ReconcileIntervalSeconds int                            `json:"reconcileIntervalSeconds"`
-	RefreshIntervalSeconds   int                            `json:"refreshIntervalSeconds"`
-	DiscoveryTimeoutSeconds  int                            `json:"discoveryTimeoutSeconds"`
-	MaxTargets               int                            `json:"maxTargets"`
+	Executor                 hardwaretelemetryexecutor.Config `json:"executor"`
+	BaselineSecret           string                           `json:"baselineSecret"`
+	DesiredSourceSecret      string                           `json:"desiredSourceSecret"`
+	DesiredCollectorSecret   string                           `json:"desiredCollectorSecret"`
+	Authority                string                           `json:"authority"`
+	Scopes                   []Scope                          `json:"scopes"`
+	Render                   hardwaretelemetryrender.Config   `json:"render"`
+	ReconcileIntervalSeconds int                              `json:"reconcileIntervalSeconds"`
+	RefreshIntervalSeconds   int                              `json:"refreshIntervalSeconds"`
+	DiscoveryTimeoutSeconds  int                              `json:"discoveryTimeoutSeconds"`
+	MaxTargets               int                              `json:"maxTargets"`
 }
 
 func (config Config) Validate() error {

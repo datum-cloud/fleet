@@ -1,0 +1,13 @@
+[Unit]
+Description=Report this install's first boot to Fleet
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/fleet/report.json
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/fleet-first-boot-report
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

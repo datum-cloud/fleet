@@ -90,7 +90,7 @@ func TestProjectReengagementDrainsReconciliation(t *testing.T) {
 						})
 						return &ProjectRuntime{Binding: binding, Reader: reader, Verifier: verifier,
 							Mappers: Mappers{Reader: consumer.Client, Project: identity, ClusterName: "east"},
-							Machine: NewLifecycleOwner(handler, BlockedHandler, nil)}, nil
+							Machine: NewLifecycleOwner(handler, BlockedHandler)}, nil
 					},
 				)
 				projects.bindAware(engagementAware(func(context.Context, multicluster.ClusterName, cluster.Cluster) error {

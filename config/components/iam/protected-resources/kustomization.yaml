@@ -7,3 +7,8 @@ resources:
   - machinecapacity.yaml
   - machineallocation.yaml
   - installation.yaml
+  - machinemanagementsession.yaml
+  - machineimage.yaml
+  - machineimagepublication.yaml
+  - machineoffering.yaml
+  - machineofferingassignment.yaml

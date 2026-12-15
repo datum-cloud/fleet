@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage="usage: check-boot-notices BOOT NOTICES"
+boot=${1:?$usage}
+notices=${2:?$usage}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+export LC_ALL=C
+if command -v sha256sum >/dev/null 2>&1; then
+  sha() { sha256sum "$1" | cut -d' ' -f1; }
+else
+  sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+index="$notices/BOOT-FILES.tsv"
+
+[ -d "$boot" ] || fail "$boot is not a directory"
+[ -s "$index" ] || fail "$notices has no BOOT-FILES.tsv, so no served boot file has notices"
+[ "$(head -n 1 "$index")" = "$(printf 'file\tsha256\tnotices')" ] || fail "BOOT-FILES.tsv does not start with its header"
+awk -F'\t' 'NR > 1 && (NF != 3 || $1 !~ /^\/boot\// || $2 !~ /^[0-9a-f]+$/ || length($2) != 64 || $3 == "" || $3 ~ /(^|\/)\.\.(\/|$)/ || $3 ~ /^\//) { print "FAIL: malformed BOOT-FILES.tsv row " NR ": " $0; bad = 1 } END { exit bad }' "$index" >&2
+tail -n +2 "$index" | cut -f1 | sort > "$work/listed"
+[ -s "$work/listed" ] || fail "BOOT-FILES.tsv lists no boot file"
+duplicate=$(uniq -d "$work/listed" | head -n 1)
+[ -z "$duplicate" ] || fail "BOOT-FILES.tsv lists $duplicate more than once"
+(cd "$boot" && find . -type f ! -path ./GENERATIONS | sed 's#^\./#/boot/#' | sort) > "$work/served"
+[ -s "$work/served" ] || fail "$boot serves no file"
+missing=$(comm -23 "$work/served" "$work/listed" | head -n 1)
+[ -z "$missing" ] || fail "$missing is served without an entry in BOOT-FILES.tsv"
+extra=$(comm -13 "$work/served" "$work/listed" | head -n 1)
+[ -z "$extra" ] || fail "BOOT-FILES.tsv lists $extra, which is not served"
+
+has_component() {
+  awk -F'\t' -v want="$2" 'NR > 1 { n = split($5, ships, /, */); for (i = 1; i <= n; i++) if (ships[i] == want) found = 1 } END { exit !found }' "$1/COMPONENTS.tsv"
+}
+checked_folder() {
+  local folder=$1 dir="$notices/$1" row notice version
+  if grep -qxF "$folder" "$work/folders" 2>/dev/null; then return; fi
+  [ -s "$dir/COMPONENTS.tsv" ] || fail "the license folder $folder has no COMPONENTS.tsv"
+  [ "$(head -n 1 "$dir/COMPONENTS.tsv" | cut -f1-7)" = "$(printf 'component\tversion\tsource\tsource_version\tships_in\tlicenses\tnotice')" ] || fail "the license folder $folder has a COMPONENTS.tsv without its header"
+  [ "$(tail -n +2 "$dir/COMPONENTS.tsv" | grep -c .)" -gt 0 ] || fail "the license folder $folder lists no component"
+  for file in SOURCE-OFFER NOTICE; do
+    [ -s "$dir/$file" ] || fail "the license folder $folder has no $file"
+  done
+  row=0
+  while IFS=$'\t' read -r _ _ _ _ _ _ notice; do
+    row=$((row + 1))
+    [ "$row" -gt 1 ] || continue
+    case $notice in ""|/*|*..*) fail "the license folder $folder names the notice '$notice'" ;; esac
+    [ -s "$dir/$notice" ] || fail "the license folder $folder lists $notice, which it does not hold"
+  done < "$dir/COMPONENTS.tsv"
+  if has_component "$dir" /boot/ipxe.efi; then
+    version=$(awk -F'\t' '$1 == "ipxe" { print $2; exit }' "$dir/COMPONENTS.tsv")
+    [ -s "$dir/ipxe/ipxe-$version.tar.gz" ] || fail "the license folder $folder has no source of iPXE $version"
+  fi
+  if has_component "$dir" /boot/installer || has_component "$dir" /boot/burnin; then
+    [ "$(tail -n +2 "$dir/debian/SOURCES.tsv" 2>/dev/null | grep -c .)" -gt 0 ] || fail "the license folder $folder lists no Debian source"
+  fi
+  echo "$folder" >> "$work/folders"
+}
+
+files=0
+while IFS=$'\t' read -r file digest folder; do
+  [ "$file" != file ] || continue
+  [ "$(sha "$boot/${file#/boot/}")" = "$digest" ] || fail "$file does not have the sha256 BOOT-FILES.tsv lists for it"
+  checked_folder "$folder"
+  case ${file#/boot/} in
+    installer/*|previous/installer/*) ships=/boot/installer ;;
+    burnin/*|previous/burnin/*) ships=/boot/burnin ;;
+    *) ships=/boot/ipxe.efi ;;
+  esac
+  has_component "$notices/$folder" "$ships" || fail "$file is covered by the license folder $folder, which lists no component of $ships"
+  files=$((files + 1))
+done < "$index"
+[ "$files" -gt 0 ] || fail "checked no boot file"
+echo "every one of $files served boot files has its notices and source"

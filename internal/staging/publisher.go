@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -16,7 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -24,9 +28,12 @@ import (
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
+	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/manager"
+	"go.datum.net/fleet/internal/offering"
+	"go.datum.net/fleet/internal/tenancy"
 )
 
 const (
@@ -35,94 +42,184 @@ const (
 	publicationSourceUIDAnnotation   = "fleet.datumapis.com/publication-source-uid"
 	publicationSourceNameAnnotation  = "fleet.datumapis.com/publication-source-name"
 	publicationManager               = "synthetic-staging-publisher"
+
+	// catalogRequest is the one request per engaged consumer project: the
+	// publisher reconciles a project's whole catalog at once.
+	catalogRequest = "catalog"
 )
 
 var errPublicationConflict = errors.New("synthetic publication conflicts with an existing consumer object")
 
-// PublisherOptions is the deliberately narrow publication contract used by the
-// synthetic staging environment. Production publication remains disabled until
+// PublisherOptions is the staging publication contract. What is
+// published comes from the provider's MachineOfferingAssignments, never from
+// configuration. Production publication remains disabled until
 // caller-preserving IAM and durable catalog event adapters are available.
 type PublisherOptions struct {
-	ConsumerProject controller.ProjectIdentity
-	ProviderProject controller.ProjectIdentity
-	ClassName       string
-	ProfileName     string
+	ProviderProject  controller.ProjectIdentity
+	ProviderVerifier manager.ProjectVerifier
 }
 
-func (o PublisherOptions) valid() bool {
-	return o.ConsumerProject.Valid() && o.ProviderProject.Valid() && !o.ConsumerProject.SameLifetime(o.ProviderProject) && o.ClassName != "" && o.ProfileName != ""
+func verifiedPublication[Request comparable](options PublisherOptions, next reconcile.TypedReconciler[Request]) reconcile.TypedFunc[Request] {
+	return func(ctx context.Context, request Request) (reconcile.Result, error) {
+		if err := options.ProviderVerifier.VerifyProject(ctx, options.ProviderProject); err != nil {
+			return reconcile.Result{}, err
+		}
+		return next.Reconcile(ctx, request)
+	}
 }
 
-// SetupPublisher wires provider and consumer watches without a polling resync.
-// It publishes into exactly one engaged consumer project, the configured
-// publication consumer, and only while the cluster engaged under that name
-// holds the exact consumer project lifetime. Other engaged projects are never
-// written.
+// SetupPublisher wires the publisher and the assignment and offering status
+// reconcilers. All run only on watch events: consumer catalog objects and
+// Namespaces (which engagement replays, so a project that engages later gets
+// its catalog), the provider's offerings, assignments and profiles, and the
+// reservations on its MachineCapacities. There is no polling resync. The
+// provider project is never written as a consumer.
 func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
-	if mgr == nil || projects == nil || provider == nil || !options.valid() {
-		return fmt.Errorf("synthetic publisher requires exact provider and consumer projects")
+	if mgr == nil || projects == nil || provider == nil || !options.ProviderProject.Valid() || options.ProviderVerifier == nil {
+		return fmt.Errorf("catalog publisher requires a verified provider project")
 	}
 	consumerEvents := func(name multicluster.ClusterName, _ ctrlcluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
 		return handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
-			return consumerPublicationRequests(options, name, object)
+			return consumerPublicationRequests(options.ProviderProject, name, object)
 		})
 	}
 	providerEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
-		return publicationRequests(options, object)
+		return providerPublicationRequests(projects, options.ProviderProject, object)
+	})
+	// An update maps both the old and the new capacity, so moving or
+	// clearing a reservation requests the catalog of the project that lost
+	// it and of the one that gained it.
+	reservationEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
+		return reservationPublicationRequests(projects, options.ProviderProject, object)
 	})
 	engage := []mcbuilder.WatchesOption{mcbuilder.WithEngageWithLocalCluster(false), mcbuilder.WithEngageWithProviderClusters(true)}
-	controller := mcbuilder.TypedControllerManagedBy[mcreconcile.Request](mgr).
+	publication := mcbuilder.TypedControllerManagedBy[mcreconcile.Request](mgr).
 		Named("fleet-synthetic-publication").
 		Watches(&fleetv1.MachineClass{}, consumerEvents, engage...).
 		Watches(&fleetv1.MachineProfile{}, consumerEvents, engage...).
-		Watches(&corev1.Namespace{}, consumerEvents, engage...).
-		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineClass{}), providerEvents)).
-		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents))
-	return controller.Complete(EngagedPublisher{Projects: projects, Provider: provider.GetClient(), Options: options})
+		Watches(&corev1.Namespace{}, consumerEvents, append(engage, mcbuilder.WithPredicates(namespaceReplay))...).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), reservationEvents, reservationChange))
+	if err := publication.Complete(verifiedPublication(options, EngagedPublisher{Projects: projects, Provider: provider.GetClient(), Options: options})); err != nil {
+		return err
+	}
+	if err := setupAssignmentStatus(mgr, projects, provider, options); err != nil {
+		return err
+	}
+	return setupOfferingStatus(mgr, projects, provider, options)
 }
 
-// consumerPublicationRequests maps an event from an engaged project. Only the
-// publication consumer's events wake the publisher; any other project's
-// objects, including same-named classes and profiles, are ignored.
-func consumerPublicationRequests(options PublisherOptions, cluster multicluster.ClusterName, object client.Object) []mcreconcile.Request {
-	if cluster != multicluster.ClusterName(options.ConsumerProject.RouteName) {
+// reservationChange admits the MachineCapacity events that can change what
+// a reservation grants: a reserved capacity created or deleted, and an
+// update of the reservation or of the labels an offering selects by. The
+// projector's frequent status writes change neither and are dropped.
+var reservationChange = predicate.Funcs{
+	CreateFunc: func(e event.CreateEvent) bool { return reservedCapacity(e.Object) },
+	DeleteFunc: func(e event.DeleteEvent) bool { return reservedCapacity(e.Object) },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		old, oldOK := e.ObjectOld.(*fleetv1.MachineCapacity)
+		updated, newOK := e.ObjectNew.(*fleetv1.MachineCapacity)
+		if !oldOK || !newOK {
+			return false
+		}
+		return !reflect.DeepEqual(old.Spec.ReservedFor, updated.Spec.ReservedFor) || ((old.Spec.ReservedFor != nil || updated.Spec.ReservedFor != nil) && !reflect.DeepEqual(old.Labels, updated.Labels))
+	},
+	GenericFunc: func(e event.GenericEvent) bool { return reservedCapacity(e.Object) },
+}
+
+func reservedCapacity(object client.Object) bool {
+	capacity, ok := object.(*fleetv1.MachineCapacity)
+	return ok && capacity.Spec.ReservedFor != nil
+}
+
+// reservationPublicationRequests maps a provider MachineCapacity to the
+// catalog of the engaged consumer project it is reserved for, if any. The
+// provider project is never requested.
+func reservationPublicationRequests(projects ProjectLookup, provider controller.ProjectIdentity, object client.Object) []mcreconcile.Request {
+	capacity, ok := object.(*fleetv1.MachineCapacity)
+	if !ok || projects == nil {
 		return nil
 	}
-	return publicationRequests(options, object)
+	project := offering.ReservedProject(capacity)
+	if project == "" {
+		return nil
+	}
+	runtime := projects.Get(multicluster.ClusterName(project))
+	if runtime == nil || isProvider(provider, runtime.Binding.ClusterName, runtime.Binding.Project) {
+		return nil
+	}
+	return []mcreconcile.Request{catalogRequestFor(runtime.Binding.ClusterName)}
 }
 
-// publicationRequests maps the published class and profile, by exact name,
-// and the consumer's Namespaces to the one publication request.
-func publicationRequests(options PublisherOptions, object client.Object) []mcreconcile.Request {
-	if object == nil {
+// namespaceReplay admits only Namespace creations. The Namespace watches exist
+// so that engaging a project replays its Namespaces and requests its catalog;
+// Namespace updates and deletions change nothing published.
+var namespaceReplay = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return true },
+	UpdateFunc:  func(event.UpdateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
+// isProvider reports whether an engaged project is the provider project.
+func isProvider(provider controller.ProjectIdentity, cluster multicluster.ClusterName, project controller.ProjectIdentity) bool {
+	return string(cluster) == provider.RouteName || project.SameLifetime(provider)
+}
+
+// consumerPublicationRequests maps a catalog object or Namespace event in an
+// engaged project to that project's catalog request. The provider project's
+// own events never request publication into it.
+func consumerPublicationRequests(provider controller.ProjectIdentity, cluster multicluster.ClusterName, object client.Object) []mcreconcile.Request {
+	if object == nil || cluster == "" || string(cluster) == provider.RouteName {
 		return nil
 	}
 	switch object.(type) {
-	case *corev1.Namespace:
-		// Engagement replays the consumer's Namespaces, which wakes the
-		// publisher even when provider events arrived before the consumer was
-		// engaged and nothing has been published there yet.
-	case *fleetv1.MachineClass:
-		if object.GetName() != options.ClassName {
-			return nil
-		}
-	case *fleetv1.MachineProfile:
-		if object.GetName() != options.ProfileName {
-			return nil
-		}
+	case *corev1.Namespace, *fleetv1.MachineClass, *fleetv1.MachineProfile:
 	default:
 		return nil
 	}
-	return []mcreconcile.Request{{ClusterName: multicluster.ClusterName(options.ConsumerProject.RouteName), Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: options.ClassName}}}}
+	return []mcreconcile.Request{catalogRequestFor(cluster)}
 }
 
-// ProjectLookup finds an engaged project's runtime; manager.Projects
-// implements it.
+// providerPublicationRequests maps a provider offering, assignment or
+// profile event to the catalogs it can change: a projectRef assignment's one
+// project, or every engaged consumer project.
+func providerPublicationRequests(projects ProjectLookup, provider controller.ProjectIdentity, object client.Object) []mcreconcile.Request {
+	if object == nil || projects == nil {
+		return nil
+	}
+	switch object.(type) {
+	case *providerv1.MachineOffering, *providerv1.MachineOfferingAssignment, *fleetv1.MachineProfile:
+	default:
+		return nil
+	}
+	var requests []mcreconcile.Request
+	for _, runtime := range projects.List() {
+		if runtime == nil || isProvider(provider, runtime.Binding.ClusterName, runtime.Binding.Project) {
+			continue
+		}
+		if assignment, ok := object.(*providerv1.MachineOfferingAssignment); ok && assignment.Spec.Audience.ProjectRef != nil && assignment.Spec.Audience.ProjectRef.Name != string(runtime.Binding.ClusterName) {
+			continue
+		}
+		requests = append(requests, catalogRequestFor(runtime.Binding.ClusterName))
+	}
+	return requests
+}
+
+func catalogRequestFor(cluster multicluster.ClusterName) mcreconcile.Request {
+	return mcreconcile.Request{ClusterName: cluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: catalogRequest}}}
+}
+
+// ProjectLookup finds engaged project runtimes; manager.Projects implements
+// it.
 type ProjectLookup interface {
 	Get(multicluster.ClusterName) *manager.ProjectRuntime
+	List() []*manager.ProjectRuntime
 }
 
-// EngagedPublisher runs Publisher against the engaged publication consumer.
+// EngagedPublisher runs Publisher against one engaged consumer project.
 type EngagedPublisher struct {
 	Projects ProjectLookup
 	Provider client.Client
@@ -130,87 +227,140 @@ type EngagedPublisher struct {
 }
 
 func (p EngagedPublisher) Reconcile(ctx context.Context, request mcreconcile.Request) (reconcile.Result, error) {
-	if p.Projects == nil || request.ClusterName != multicluster.ClusterName(p.Options.ConsumerProject.RouteName) {
-		return reconcile.Result{}, nil
+	if p.Projects == nil {
+		return reconcile.Result{}, manager.ErrEventWiringUnavailable
 	}
 	runtime := p.Projects.Get(request.ClusterName)
 	if runtime == nil {
-		// Not engaged: its engagement replays the consumer objects.
+		// Not engaged: its engagement replays its Namespaces.
 		return reconcile.Result{}, nil
 	}
 	release, ok := runtime.Acquire()
 	if !ok {
-		// Departing: its next engagement replays the consumer objects.
+		// Departing: its next engagement replays its Namespaces.
 		return reconcile.Result{}, nil
 	}
 	defer release()
-	if !runtime.Binding.Project.SameLifetime(p.Options.ConsumerProject) {
-		return reconcile.Result{}, fmt.Errorf("%w: publication consumer %q is engaged as a different project lifetime", manager.ErrProjectIdentityUnavailable, request.ClusterName)
+	if isProvider(p.Options.ProviderProject, runtime.Binding.ClusterName, runtime.Binding.Project) {
+		// The provider project is never a publication consumer.
+		return reconcile.Result{}, nil
 	}
-	return (&Publisher{Consumer: runtime.Binding.Client, Provider: p.Provider, Options: p.Options}).Reconcile(ctx, request.Request)
+	if runtime.Verifier == nil {
+		return reconcile.Result{}, manager.ErrEventWiringUnavailable
+	}
+	// Write only into the project lifetime that engaged under this name.
+	if err := runtime.Verifier.VerifyProject(ctx, runtime.Binding.Project); err != nil {
+		return reconcile.Result{}, err
+	}
+	return reconcile.Result{}, (&Publisher{Consumer: runtime.Binding.Client, Provider: p.Provider, ProviderProject: p.Options.ProviderProject, Project: runtime.Binding.Project}).Reconcile(ctx)
 }
 
+// Publisher keeps one consumer project's catalog equal to what the
+// provider's Active assignments and, for reserved-only offerings, its
+// reservations grant it: one MachineClass per granted offering, named for
+// the offering, and one protected copy of each granted provider profile.
+// Copies no remaining grant needs are deleted. It never adopts, overwrites
+// or deletes an object it does not own.
 type Publisher struct {
-	Consumer client.Client
-	Provider client.Client
-	Options  PublisherOptions
+	Consumer        client.Client
+	Provider        client.Client
+	ProviderProject controller.ProjectIdentity
+	// Project is the consumer project the catalog belongs to.
+	Project controller.ProjectIdentity
 }
 
-func (p *Publisher) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
-	if p == nil || p.Consumer == nil || p.Provider == nil || !p.Options.valid() {
-		return reconcile.Result{}, fmt.Errorf("synthetic publisher is not configured")
-	}
-	var sourceClass fleetv1.MachineClass
-	if err := p.Provider.Get(ctx, client.ObjectKey{Name: p.Options.ClassName}, &sourceClass); err != nil {
-		if apierrors.IsNotFound(err) {
-			return reconcile.Result{}, p.markClassUnresolved(ctx, "SourceClassNotFound", "The provider MachineClass does not exist.")
-		}
-		return reconcile.Result{}, err
-	}
-	if sourceClass.Spec.Source != nil || sourceClass.Spec.Capacity == nil {
-		return reconcile.Result{}, p.markClassUnresolved(ctx, "InvalidSourceClass", "The provider MachineClass is not a capacity definition.")
-	}
-	if !profileAllowed(sourceClass.Spec.ProfilePolicy, p.Options.ProfileName) {
-		return reconcile.Result{}, p.markClassUnresolved(ctx, "ProfileNotAllowed", "The provider MachineClass does not allow the published MachineProfile.")
-	}
-	var sourceProfile fleetv1.MachineProfile
-	if err := p.Provider.Get(ctx, client.ObjectKey{Name: p.Options.ProfileName}, &sourceProfile); err != nil {
-		if apierrors.IsNotFound(err) {
-			return reconcile.Result{}, p.markClassUnresolved(ctx, "SourceProfileNotFound", "The provider MachineProfile does not exist.")
-		}
-		return reconcile.Result{}, err
-	}
-	if err := p.ensureProfile(ctx, &sourceProfile); err != nil {
-		if errors.Is(err, errPublicationConflict) {
-			return reconcile.Result{}, p.markClassUnresolved(ctx, "PublicationConflict", err.Error())
-		}
-		return reconcile.Result{}, err
-	}
-	if err := p.ensureClass(ctx, &sourceClass); err != nil {
-		if errors.Is(err, errPublicationConflict) {
-			return reconcile.Result{}, p.markClassUnresolved(ctx, "PublicationConflict", err.Error())
-		}
-		return reconcile.Result{}, err
-	}
-	return reconcile.Result{}, nil
+// grantPlan is one offering the project is granted, with what it grants.
+type grantPlan struct {
+	offering *providerv1.MachineOffering
+	grant    offering.Grant
 }
 
-func profileAllowed(policy *fleetv1.ProfilePolicy, name string) bool {
-	if policy == nil {
-		return false
+func (p *Publisher) Reconcile(ctx context.Context) error {
+	if p == nil || p.Consumer == nil || p.Provider == nil || !p.ProviderProject.Valid() || !p.Project.Valid() || p.Project.SameLifetime(p.ProviderProject) || p.Project.RouteName == p.ProviderProject.RouteName {
+		return fmt.Errorf("synthetic publisher is not configured")
 	}
-	for _, profile := range policy.AllowedProfiles {
-		if profile.Name == name {
-			return true
+	plans, sources, err := p.plan(ctx)
+	if err != nil {
+		return err
+	}
+	unpublished := map[string]bool{}
+	for _, name := range sortedKeys(sources) {
+		if err := p.ensureProfile(ctx, sources[name]); errors.Is(err, errPublicationConflict) {
+			// A customer object holds the name. It is left alone, and no
+			// class lists the profile, so nothing can acquire through it.
+			unpublished[name] = true
+		} else if err != nil {
+			return err
 		}
 	}
-	return false
+	for _, name := range sortedKeys(plans) {
+		if err := p.ensureClass(ctx, plans[name], unpublished); err != nil && !errors.Is(err, errPublicationConflict) {
+			return err
+		}
+	}
+	return p.prune(ctx, plans, sources)
+}
+
+// plan reads the provider's offerings, assignments and reservations and
+// returns the offerings granted to the project and the provider profiles
+// those grants need copied: those Active assignments give it, and each
+// reserved-only offering with capacity reserved for it within the
+// offering's selector. A profile whose source does not exist is granted by
+// nothing.
+func (p *Publisher) plan(ctx context.Context) (map[string]grantPlan, map[string]*fleetv1.MachineProfile, error) {
+	var assignments providerv1.MachineOfferingAssignmentList
+	if err := p.Provider.List(ctx, &assignments); err != nil {
+		return nil, nil, err
+	}
+	var offerings providerv1.MachineOfferingList
+	if err := p.Provider.List(ctx, &offerings); err != nil {
+		return nil, nil, err
+	}
+	assigned := map[string]bool{}
+	for _, name := range offering.Offerings(assignments.Items, p.Project.RouteName) {
+		assigned[name] = true
+	}
+	plans := map[string]grantPlan{}
+	sources := map[string]*fleetv1.MachineProfile{}
+	for index := range offerings.Items {
+		offered := &offerings.Items[index]
+		reserved, err := offering.Reserved(ctx, p.Provider, offered, p.Project.RouteName)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !assigned[offered.Name] && !reserved {
+			continue
+		}
+		grant := offering.For(offered, assignments.Items, p.Project.RouteName, reserved)
+		for _, profile := range grant.ProfileNames() {
+			if _, found := sources[profile]; found {
+				continue
+			}
+			source := &fleetv1.MachineProfile{}
+			if err := p.Provider.Get(ctx, client.ObjectKey{Name: profile}, source); apierrors.IsNotFound(err) {
+				delete(grant.Profiles, profile)
+				continue
+			} else if err != nil {
+				return nil, nil, err
+			}
+			sources[profile] = source
+		}
+		for profile := range grant.Profiles {
+			if sources[profile] == nil {
+				delete(grant.Profiles, profile)
+			}
+		}
+		if !grant.Empty() {
+			plans[offered.Name] = grantPlan{offering: offered, grant: grant}
+		}
+	}
+	return plans, sources, nil
 }
 
 func (p *Publisher) annotations(source client.Object) map[string]string {
 	return map[string]string{
 		publicationManagedByAnnotation:   publicationManager,
-		publicationProviderUIDAnnotation: string(p.Options.ProviderProject.UID),
+		publicationProviderUIDAnnotation: string(p.ProviderProject.UID),
 		publicationSourceUIDAnnotation:   string(source.GetUID()),
 		publicationSourceNameAnnotation:  source.GetName(),
 	}
@@ -218,16 +368,16 @@ func (p *Publisher) annotations(source client.Object) map[string]string {
 
 func (p *Publisher) ensureProfile(ctx context.Context, sourceProfile *fleetv1.MachineProfile) error {
 	var local fleetv1.MachineProfile
-	err := p.Consumer.Get(ctx, client.ObjectKey{Name: p.Options.ProfileName}, &local)
+	err := p.Consumer.Get(ctx, client.ObjectKey{Name: sourceProfile.Name}, &local)
 	if apierrors.IsNotFound(err) {
-		local = fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: p.Options.ProfileName, Annotations: p.annotations(sourceProfile)}, Spec: sourceProfile.Spec}
+		local = fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: sourceProfile.Name, Annotations: p.annotations(sourceProfile)}, Spec: sourceProfile.Spec}
 		if err := p.Consumer.Create(ctx, &local); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	} else {
-		if !p.owned(&local, sourceProfile) {
+		if !ownedCopy(&local, p.ProviderProject, sourceProfile) {
 			return fmt.Errorf("%w: MachineProfile %q has different ownership or source lifetime", errPublicationConflict, local.Name)
 		}
 		// Published requirements are immutable. A changed source must use a new
@@ -244,28 +394,55 @@ func (p *Publisher) ensureProfile(ctx context.Context, sourceProfile *fleetv1.Ma
 	return p.Consumer.Status().Update(ctx, &local)
 }
 
-func (p *Publisher) ensureClass(ctx context.Context, sourceClass *fleetv1.MachineClass) error {
+func (p *Publisher) classSpec(offered *providerv1.MachineOffering) fleetv1.MachineClassSpec {
+	return fleetv1.MachineClassSpec{Source: fleetv1.ClassSource{PublisherRef: tenancy.Project(p.ProviderProject.RouteName), MachineOfferingRef: fleetv1.LocalReference{Name: offered.Name}}}
+}
+
+func (p *Publisher) ensureClass(ctx context.Context, plan grantPlan, unpublished map[string]bool) error {
 	var local fleetv1.MachineClass
-	err := p.Consumer.Get(ctx, client.ObjectKey{Name: p.Options.ClassName}, &local)
-	wantSpec := fleetv1.MachineClassSpec{Source: &fleetv1.SourceReference{Project: p.Options.ProviderProject.RouteName, Name: sourceClass.Name}}
+	err := p.Consumer.Get(ctx, client.ObjectKey{Name: plan.offering.Name}, &local)
+	wantSpec := p.classSpec(plan.offering)
+	if err == nil && publishedBy(&local, p.ProviderProject) && local.Annotations[publicationSourceUIDAnnotation] != string(plan.offering.UID) {
+		// The publisher's own class for an earlier offering of the same name,
+		// deleted and recreated. It is replaced, never left to block the new
+		// offering. Its admitted allocations keep their accepted contract.
+		if err := p.remove(ctx, &local); err != nil {
+			return err
+		}
+		local = fleetv1.MachineClass{}
+		err = apierrors.NewNotFound(fleetv1.GroupVersion.WithResource("machineclasses").GroupResource(), plan.offering.Name)
+	}
 	if apierrors.IsNotFound(err) {
-		local = fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: p.Options.ClassName, Annotations: p.annotations(sourceClass)}, Spec: wantSpec}
+		local = fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: plan.offering.Name, Annotations: p.annotations(plan.offering)}, Spec: wantSpec}
 		if err := p.Consumer.Create(ctx, &local); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
-	} else if !p.owned(&local, sourceClass) || !reflect.DeepEqual(local.Spec, wantSpec) {
+	} else if !ownedCopy(&local, p.ProviderProject, plan.offering) || !reflect.DeepEqual(local.Spec, wantSpec) {
 		return fmt.Errorf("%w: MachineClass %q has different ownership, source lifetime, or spec", errPublicationConflict, local.Name)
 	}
-	revision, err := publicationRevision(sourceClass, p.Options.ProviderProject)
+	resolved := permittedSummary(plan.offering, plan.grant, unpublished)
+	revision, err := publicationRevision(p.ProviderProject, plan.offering, resolved)
 	if err != nil {
 		return err
 	}
+	message := "The publisher resolved the exact provider offering lifetime and this project's grants."
+	if held := sortedKeys(unpublished); len(held) > 0 {
+		var listed []string
+		for _, name := range held {
+			if plan.grant.Profiles[name] {
+				listed = append(listed, name)
+			}
+		}
+		if len(listed) > 0 {
+			message += " Not published because a project object holds the name: " + strings.Join(listed, ", ") + "."
+		}
+	}
 	want := fleetv1.MachineClassStatus{
 		EvaluatedRevision: revision,
-		ResolvedClass:     &fleetv1.ResolvedClass{ProfilePolicy: dereferenceProfilePolicy(sourceClass.Spec.ProfilePolicy), Access: dereferenceAccess(sourceClass.Spec.Access)},
-		Conditions:        []metav1.Condition{publicationCondition("SourceResolved", metav1.ConditionTrue, local.Generation, "AuthorizedSource", "The publisher resolved the exact provider class lifetime.")},
+		ResolvedClass:     &resolved,
+		Conditions:        []metav1.Condition{publicationCondition("SourceResolved", metav1.ConditionTrue, local.Generation, "AuthorizedSource", message)},
 	}
 	if classStatusEqual(local.Status, want) {
 		return nil
@@ -274,35 +451,67 @@ func (p *Publisher) ensureClass(ctx context.Context, sourceClass *fleetv1.Machin
 	return p.Consumer.Status().Update(ctx, &local)
 }
 
-func (p *Publisher) markClassUnresolved(ctx context.Context, reason, message string) error {
-	var local fleetv1.MachineClass
-	if err := p.Consumer.Get(ctx, client.ObjectKey{Name: p.Options.ClassName}, &local); apierrors.IsNotFound(err) {
-		return nil
-	} else if err != nil {
+// prune deletes the publisher's own classes and profile copies that no
+// remaining grant needs, each only as the incarnation it read.
+func (p *Publisher) prune(ctx context.Context, plans map[string]grantPlan, sources map[string]*fleetv1.MachineProfile) error {
+	var classes fleetv1.MachineClassList
+	if err := p.Consumer.List(ctx, &classes); err != nil {
 		return err
 	}
-	want := local.Status
-	want.ResolvedClass = nil
-	want.Conditions = []metav1.Condition{publicationCondition("SourceResolved", metav1.ConditionFalse, local.Generation, reason, message)}
-	if classStatusEqual(local.Status, want) {
-		return nil
+	var failed error
+	for index := range classes.Items {
+		class := &classes.Items[index]
+		if _, granted := plans[class.Name]; granted || !publishedBy(class, p.ProviderProject) {
+			continue
+		}
+		failed = errors.Join(failed, p.remove(ctx, class))
 	}
-	local.Status = want
-	return p.Consumer.Status().Update(ctx, &local)
+	var profiles fleetv1.MachineProfileList
+	if err := p.Consumer.List(ctx, &profiles); err != nil {
+		return errors.Join(failed, err)
+	}
+	for index := range profiles.Items {
+		profile := &profiles.Items[index]
+		if _, granted := sources[profile.Name]; granted || !publishedBy(profile, p.ProviderProject) {
+			continue
+		}
+		failed = errors.Join(failed, p.remove(ctx, profile))
+	}
+	return failed
 }
 
-func (p *Publisher) owned(local client.Object, source client.Object) bool {
-	a := local.GetAnnotations()
-	return a[publicationManagedByAnnotation] == publicationManager && a[publicationProviderUIDAnnotation] == string(p.Options.ProviderProject.UID) && a[publicationSourceUIDAnnotation] == string(source.GetUID()) && a[publicationSourceNameAnnotation] == source.GetName()
+func (p *Publisher) remove(ctx context.Context, object client.Object) error {
+	uid, version := object.GetUID(), object.GetResourceVersion()
+	if err := p.Consumer.Delete(ctx, object, client.Preconditions{UID: &uid, ResourceVersion: &version}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
-func publicationRevision(class *fleetv1.MachineClass, provider controller.ProjectIdentity) (string, error) {
+// permittedSummary is the class status a consumer sees: the granted profiles
+// that have a valid local copy, by their local names, whether custom
+// profiles are allowed, and the offering's management access. Capacity
+// selection stays private.
+func permittedSummary(offered *providerv1.MachineOffering, grant offering.Grant, unpublished map[string]bool) fleetv1.ResolvedClass {
+	summary := fleetv1.ResolvedClass{Access: offered.Spec.Access}
+	for _, name := range grant.ProfileNames() {
+		if !unpublished[name] {
+			summary.ProfilePolicy.AllowedProfiles = append(summary.ProfilePolicy.AllowedProfiles, fleetv1.LocalReference{Name: name})
+		}
+	}
+	summary.ProfilePolicy.CustomProfiles.Enabled = grant.Custom
+	return summary
+}
+
+// publicationRevision identifies a class status: the provider and offering
+// lifetimes, the offering generation, and the permitted summary.
+func publicationRevision(provider controller.ProjectIdentity, offered *providerv1.MachineOffering, resolved fleetv1.ResolvedClass) (string, error) {
 	content := struct {
-		ProviderUID types.UID                `json:"providerUID"`
-		ClassUID    types.UID                `json:"classUID"`
-		Generation  int64                    `json:"generation"`
-		Spec        fleetv1.MachineClassSpec `json:"spec"`
-	}{provider.UID, class.UID, class.Generation, class.Spec}
+		ProviderUID types.UID             `json:"providerUID"`
+		OfferingUID types.UID             `json:"offeringUID"`
+		Generation  int64                 `json:"generation"`
+		Resolved    fleetv1.ResolvedClass `json:"resolved"`
+	}{provider.UID, offered.UID, offered.Generation, resolved}
 	b, err := json.Marshal(content)
 	if err != nil {
 		return "", err
@@ -311,11 +520,29 @@ func publicationRevision(class *fleetv1.MachineClass, provider controller.Projec
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-func dereferenceAccess(access *fleetv1.AccessPolicy) fleetv1.AccessPolicy {
-	if access == nil {
-		return fleetv1.AccessPolicy{}
+// ownedCopy reports whether a consumer object is this publisher's copy of
+// exactly this provider source incarnation.
+func ownedCopy(local client.Object, provider controller.ProjectIdentity, source client.Object) bool {
+	a := local.GetAnnotations()
+	return a[publicationManagedByAnnotation] == publicationManager && a[publicationProviderUIDAnnotation] == string(provider.UID) && a[publicationSourceUIDAnnotation] == string(source.GetUID()) && a[publicationSourceNameAnnotation] == source.GetName()
+}
+
+// publishedBy reports whether a consumer object is a copy this publisher
+// made for the provider, whatever its source.
+func publishedBy(object client.Object, provider controller.ProjectIdentity) bool {
+	annotations := object.GetAnnotations()
+	return annotations[publicationManagedByAnnotation] == publicationManager && annotations[publicationProviderUIDAnnotation] == string(provider.UID) && annotations[publicationSourceUIDAnnotation] != "" && annotations[publicationSourceNameAnnotation] != ""
+}
+
+// claimsPublication reports whether an object carries any publication
+// provenance. A consumer's custom profile carries none.
+func claimsPublication(object client.Object) bool {
+	for _, key := range []string{publicationManagedByAnnotation, publicationProviderUIDAnnotation, publicationSourceUIDAnnotation, publicationSourceNameAnnotation} {
+		if _, ok := object.GetAnnotations()[key]; ok {
+			return true
+		}
 	}
-	return *access
+	return false
 }
 
 func publicationCondition(kind string, status metav1.ConditionStatus, generation int64, reason, message string) metav1.Condition {
@@ -350,4 +577,13 @@ func classStatusEqual(left, right fleetv1.MachineClassStatus) bool {
 func sourceResolved(class *fleetv1.MachineClass) bool {
 	condition := apiMeta.FindStatusCondition(class.Status.Conditions, "SourceResolved")
 	return condition != nil && condition.Status == metav1.ConditionTrue && condition.ObservedGeneration == class.Generation && class.Status.ResolvedClass != nil && class.Status.EvaluatedRevision != ""
+}
+
+func sortedKeys[V any](values map[string]V) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

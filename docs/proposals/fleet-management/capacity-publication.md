@@ -103,7 +103,7 @@ kind for the initial version.
 
 ## Publication example
 
-All Fleet shapes below are proposed. The provider project is `datum-metal`; the
+All Fleet shapes below are proposed. The provider project is `example-metal`; the
 consumer project is `acme`. Project identity comes from authenticated project API
 context, never from a namespace, label, or project name supplied in a Machine.
 API-server-local identity used to reject object recreation is retained privately;
@@ -112,11 +112,11 @@ projects can have separate API servers.
 The operator defines the source class in the provider project:
 
 ```yaml
-# Project context: datum-metal (provider). Project-scoped definition.
+# Project context: example-metal (provider). Project-scoped definition.
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineClass
 metadata:
-  name: datum-metal-standard
+  name: example-metal-standard
 spec:
   arch: amd64
   capabilities: [baremetal]
@@ -130,7 +130,7 @@ spec:
     powerControl: true
   capacity:
     machineCapacities:
-      namespace: infra-ops
+      namespace: fleet-ops
       selector:
         matchLabels:
           fleet.datumapis.com/capacity-pool: general-metal
@@ -160,8 +160,8 @@ metadata:
   name: metal-standard
 spec:
   source:
-    project: datum-metal
-    name: datum-metal-standard
+    project: example-metal
+    name: example-metal-standard
 status:
   resolvedClass:
     arch: amd64
@@ -203,7 +203,7 @@ metadata:
 spec:
   machineClassRef: {name: metal-standard}
   machineProfileRef: {name: standard-metal}
-  locationRef: {name: us-east-1}
+  locationRef: {name: region-1}
   powerState: "Off"
 ```
 
@@ -318,9 +318,8 @@ disallows cross-namespace owner references. See
 
 ## Service integration
 
-Reuse the definition/reference model already used by
-[provider IPClass definitions](https://github.com/datum-cloud/infra/blob/a712d2d3aaddcdc4d81c09d7f4cdd139bef06631/apps/network-services-operator/platform-project/classes.yaml)
-and [networking service provisioning](https://github.com/datum-cloud/infra/blob/a712d2d3aaddcdc4d81c09d7f4cdd139bef06631/apps/network-services-operator/components/control-plane-networking/service-catalog-provisioning-patch.yaml).
+Reuse the definition/reference model already used by provider IPClass
+definitions and networking service provisioning.
 Fleet's catalog publication service integrates with service enablement, registers
 source references, and resolves safe consumer summaries. Its protected provenance
 supports the shared coordinator; it cannot reserve MachineCapacity. The
@@ -346,9 +345,7 @@ Fleet adopts IPAM's reference shape, not every allocation-lifecycle behavior.
 [IPAM reference authorization](https://github.com/milo-os/ipam/blob/46163689d36374b9ebcef5aab41931dfb7a31942/internal/registry/ipam/ipclass/storage.go#L31)
 permits existing references to survive source-use permission revocation. Fleet
 requires current authorization at binding and immutable project/class identity
-pinning. The existing
-[Milo project authorization note](https://github.com/datum-cloud/infra/blob/a712d2d3aaddcdc4d81c09d7f4cdd139bef06631/apps/vpc-system/control-plane/milo-ipam-rbac/rbac.yaml)
-also explains why plain Kubernetes RBAC does not interpret project identity from
+pinning. Plain Kubernetes RBAC does not interpret project identity from
 authenticated user extras. Use supported project-scoped IAM principals and retain
 the authenticated project identity privately; do not treat a source project name as an authorization
 boundary.

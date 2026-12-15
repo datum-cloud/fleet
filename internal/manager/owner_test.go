@@ -6,8 +6,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	clocktesting "k8s.io/utils/clock/testing"
 )
 
 func TestLifecycleOwnerSerializesCoordinatorAndProjectorByExactRequest(t *testing.T) {
@@ -36,7 +34,7 @@ func TestLifecycleOwnerSerializesCoordinatorAndProjectorByExactRequest(t *testin
 		mu.Unlock()
 		return Outcome{}
 	})
-	owner := NewLifecycleOwner(coordinator, projector, nil)
+	owner := NewLifecycleOwner(coordinator, projector)
 	done := make(chan struct{}, 2)
 	go func() { owner.ReconcileEvent(context.Background(), request); done <- struct{}{} }()
 	<-firstStarted
@@ -72,7 +70,6 @@ func TestLifecycleOwnerWaitHonorsContextCancellation(t *testing.T) {
 			return Outcome{}
 		}),
 		HandlerFunc(func(context.Context, ProjectRequest) Outcome { return Outcome{} }),
-		nil,
 	)
 	firstDone := make(chan Outcome, 1)
 	go func() { firstDone <- owner.ReconcileEvent(context.Background(), request) }()
@@ -91,34 +88,5 @@ func TestLifecycleOwnerWaitHonorsContextCancellation(t *testing.T) {
 	}
 	if len(owner.locks) != 0 {
 		t.Fatalf("request lock leaked after cancellation: %#v", owner.locks)
-	}
-}
-
-func TestLifecycleOwnerOwnsOneShotCoordinatorDeadline(t *testing.T) {
-	start := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	clock := clocktesting.NewFakeClock(start)
-	request := ProjectRequest{AuthorityID: "milo", ProjectUID: "project", Namespace: "default", Name: "claim", UID: "claim-uid"}
-	emitted := make(chan ProjectRequest, 1)
-	scheduler := NewDeadlineScheduler(clock, func(request ProjectRequest) { emitted <- request })
-	coordinator := HandlerFunc(func(context.Context, ProjectRequest) Outcome {
-		return Outcome{Deadline: ScheduleDeadline(start.Add(time.Minute))}
-	})
-	projector := HandlerFunc(func(context.Context, ProjectRequest) Outcome { return Outcome{} })
-	owner := NewLifecycleOwner(coordinator, projector, scheduler)
-	if outcome := owner.ReconcileEvent(context.Background(), request); outcome.RetryError != nil {
-		t.Fatal(outcome.RetryError)
-	}
-	clock.Step(time.Minute)
-	select {
-	case got := <-emitted:
-		if got != request {
-			t.Fatalf("deadline request=%#v", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("deadline did not emit")
-	}
-	unauthorized := NewLifecycleOwner(HandlerFunc(func(context.Context, ProjectRequest) Outcome { return Outcome{} }), HandlerFunc(func(context.Context, ProjectRequest) Outcome { return Outcome{Deadline: CancelDeadline()} }), scheduler)
-	if outcome := unauthorized.ReconcileEvent(context.Background(), request); !errors.Is(outcome.RetryError, ErrDeadlineAuthority) {
-		t.Fatalf("projector deadline error=%v", outcome.RetryError)
 	}
 }

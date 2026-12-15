@@ -1,0 +1,24 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: fleet-device-uuid
+webhooks:
+  - name: uuid.devices.fleet.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 15
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-device-uuid
+    rules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [CREATE, UPDATE]
+        resources: [devices]
+        scope: Namespaced
+    matchConditions:
+      - name: uuid-create-or-identity-change
+        expression: >-
+          request.operation == 'CREATE' ? has(object.spec.identity.systemUUID) :
+          object.spec.identity != oldObject.spec.identity

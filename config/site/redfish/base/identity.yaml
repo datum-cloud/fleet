@@ -1,0 +1,29 @@
+# The site's own identity for the central media service: one client
+# certificate Secret, fleet-site-worker-media. The harness enrolls it; it is
+# never part of a source revision. It holds no BMC credential, and no BMC
+# credential Secret holds it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fleet-site-worker-identity
+  annotations:
+    # Deleting the namespace deletes the enrolled identity. Never prune it.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+---
+# The site process gets exactly the identity Secret, and no other Secret
+# here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: fleet-site, namespace: fleet-site-worker-identity}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [fleet-site-worker-media]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: fleet-site, namespace: fleet-site-worker-identity}
+subjects:
+  - {kind: ServiceAccount, name: fleet-site, namespace: fleet-site}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: fleet-site}

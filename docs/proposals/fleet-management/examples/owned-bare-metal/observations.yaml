@@ -6,8 +6,8 @@
 apiVersion: metal.datumapis.com/v1alpha1
 kind: MachineCapacity
 metadata:
-  name: iad1-r12-srv01
-  namespace: infra-ops
+  name: ex1-r12-srv01
+  namespace: fleet-ops
 status:
   conditions:
     - {type: IdentityVerified, status: "True", reason: DeviceIdentityMatched}
@@ -24,7 +24,7 @@ metadata:
   namespace: acme
 status:
   interfaceID: if-primary
-  addresses: [10.42.0.23/24]
+  addresses: [198.51.100.23/24]
   conditions:
     - {type: Prepared, status: "True", reason: ResourcesReserved}
     - {type: Ready, status: "False", reason: ProvisioningInProgress}
@@ -38,7 +38,7 @@ metadata:
   namespace: acme
 status:
   interfaceID: if-primary
-  addresses: [10.42.0.23/24]
+  addresses: [198.51.100.23/24]
   conditions:
     - {type: Ready, status: "True", reason: TenantAttachmentVerified}
 ---

@@ -1,0 +1,7 @@
+# Render check only: a physical cell's site that serves management sessions.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../hardware
+components:
+  - ../component

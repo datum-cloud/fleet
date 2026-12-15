@@ -1,0 +1,16 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: metal.datumapis.com-provider-viewer
+  annotations:
+    kubernetes.io/display-name: Fleet Offering Viewer
+    kubernetes.io/description: View the provider's machine offerings and who they are assigned to
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - provider.metal.datumapis.com/machineofferings.list
+    - provider.metal.datumapis.com/machineofferings.get
+    - provider.metal.datumapis.com/machineofferings.watch
+    - provider.metal.datumapis.com/machineofferingassignments.list
+    - provider.metal.datumapis.com/machineofferingassignments.get
+    - provider.metal.datumapis.com/machineofferingassignments.watch

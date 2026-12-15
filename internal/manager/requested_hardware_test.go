@@ -32,7 +32,7 @@ func newRequestedFixture(t *testing.T, funcs interceptor.Funcs, objects ...clien
 	}
 	machine := &fleetv1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "example", UID: "machine-uid", Generation: 1},
-		Spec:       fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "standard"}, MachineProfileRef: fleetv1.LocalReference{Name: "general-8c-32g"}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}, PowerState: "Off"},
+		Spec:       fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: "standard"}, MachineProfileRef: fleetv1.LocalReference{Name: "general-8c-32g"}, LocationRef: fleetv1.LocalReference{Name: "us-central-1"}},
 	}
 	writes := 0
 	statusUpdate := funcs.SubResourceUpdate
@@ -66,7 +66,7 @@ func samePinned(accepted fleetv1.RequestedHardwareStatus, current *fleetv1.Reque
 
 func (f requestedFixture) reconcile(t *testing.T) *fleetv1.Machine {
 	t.Helper()
-	if outcome := f.projector.ReconcileEvent(context.Background(), f.request); outcome.RetryError != nil || outcome.Deadline.Mode != DeadlineUnchanged {
+	if outcome := f.projector.ReconcileEvent(context.Background(), f.request); outcome.RetryError != nil {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	var machine fleetv1.Machine
@@ -239,7 +239,7 @@ func TestRequestedHardwareIgnoresOtherLifetimesAndFailsClosedWithoutWiring(t *te
 func TestRequestedHardwareResolvesWhileLifecycleIsBlocked(t *testing.T) {
 	f := newRequestedFixture(t, interceptor.Funcs{}, requestedProfile(1, 8, "32Gi"))
 	blocked := HandlerFunc(func(context.Context, ProjectRequest) Outcome { return Outcome{} })
-	owner := NewLifecycleOwner(blocked, f.projector, nil)
+	owner := NewLifecycleOwner(blocked, f.projector)
 	if outcome := owner.ReconcileEvent(context.Background(), f.request); outcome.RetryError != nil {
 		t.Fatal(outcome.RetryError)
 	}

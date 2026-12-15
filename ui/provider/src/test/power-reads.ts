@@ -1,0 +1,19 @@
+// The Device page's power reads: power operations, custody, the caller's
+// identity and the power operator permission. Tests that count inventory
+// reads count these apart.
+export function isPowerRead(url: string, init?: RequestInit) {
+  return /\/(devicepoweroperations|devicecustodies)\b|selfsubjectreviews/.test(url) || (url.includes('selfsubjectaccessreviews') && String(init?.body ?? '').includes('"devicepoweroperations"'));
+}
+
+// The Devices list and Device page's capacity reads: the Capacity and
+// Offerings tabs' MachineCapacities, MachineAllocations and MachineOfferings.
+// Tests that count inventory reads count these apart.
+export function isCapacityRead(url: string) {
+  return /\/apis\/(provider\.)?metal\.datumapis\.com\//.test(url);
+}
+
+// The Device page's network traffic read: one metrics query per Device.
+// Tests that count inventory reads count it apart.
+export function isTrafficRead(url: string) {
+  return url === '/api/metrics';
+}

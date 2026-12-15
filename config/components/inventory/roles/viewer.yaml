@@ -32,6 +32,9 @@ spec:
     - fleet.datumapis.com/cables.get
     - fleet.datumapis.com/cables.list
     - fleet.datumapis.com/cables.watch
+    - fleet.datumapis.com/powerpanels.get
+    - fleet.datumapis.com/powerpanels.list
+    - fleet.datumapis.com/powerpanels.watch
     - fleet.datumapis.com/powerfeeds.get
     - fleet.datumapis.com/powerfeeds.list
     - fleet.datumapis.com/powerfeeds.watch

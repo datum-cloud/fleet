@@ -52,7 +52,7 @@ func (controller *Controller) Reconcile(ctx context.Context) error {
 	}
 	credentials, credentialErr := controller.credentials(ctx, allDevices)
 	failures = append(failures, credentialErr)
-	conflicts := conflicting(allDevices)
+	conflicts := conflictingRoutes(allDevices, credentials)
 	for key := range conflicts {
 		if retained := states[key]; retained != nil && retained.Enabled {
 			retained.Enabled = false
@@ -145,7 +145,7 @@ func (controller *Controller) refresh(ctx context.Context, retained *state, devi
 	if err != nil {
 		return safeError("sensor discovery")
 	}
-	if assignment.Validate() != nil || assignment.Target != device.Target || assignment.ProjectAuthority != device.ProjectAuthority || assignment.Project != device.Project || assignment.ProjectUID != device.ProjectUID || assignment.Namespace != device.Namespace || assignment.Device != device.Name || assignment.DeviceUID != device.UID || assignment.SystemUUID != device.SystemUUID || assignment.Endpoint != device.Endpoint {
+	if assignment.Validate() != nil || assignment.Target != device.Target || assignment.ProjectAuthority != device.ProjectAuthority || assignment.Project != device.Project || assignment.ProjectUID != device.ProjectUID || assignment.Namespace != device.Namespace || assignment.Device != device.Name || assignment.DeviceUID != device.UID || assignment.SystemUUID != device.SystemUUID || assignment.Endpoint != credential.value.CollectionEndpoint(device) {
 		return safeError("discovered assignment validation")
 	}
 	retained.Device, retained.Assignment, retained.Ledger = device, assignment, ledger

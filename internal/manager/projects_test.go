@@ -28,7 +28,7 @@ func TestProjectDepartureDrainsReconciliation(t *testing.T) {
 					<-release
 				}
 				return Outcome{}
-			}), BlockedHandler, nil)
+			}), BlockedHandler)
 			runtime := &ProjectRuntime{
 				Binding:  ProjectBinding{ClusterName: "east", Project: identity},
 				Reader:   consumer.Client,
@@ -47,7 +47,7 @@ func TestProjectDepartureDrainsReconciliation(t *testing.T) {
 					return err
 				case "provider event":
 					provider := controller.ProjectIdentity{AuthorityID: testAuthority, RouteName: "datum-cloud", UID: "provider-project"}
-					_, err := (ClusterProviderEventReconciler{Projects: projects, Consumer: "east", Provider: provider, ProviderVerifier: runtime.Verifier}).Reconcile(context.Background(), ProviderEventRequest{AuthorityID: provider.AuthorityID, ProjectUID: provider.UID, Namespace: "default", Name: "capacity", UID: "capacity-uid"})
+					_, err := (ClusterProviderEventReconciler{Projects: projects, Provider: provider, ProviderVerifier: runtime.Verifier}).Reconcile(context.Background(), ProviderEventRequest{AuthorityID: provider.AuthorityID, ProjectUID: provider.UID, Namespace: "default", Name: "capacity", UID: "capacity-uid"})
 					return err
 				}
 				_, err := (ClusterProjectReconciler{Projects: projects, Owner: selectOwner}).Reconcile(context.Background(), ProjectRequest{ClusterName: "east", AuthorityID: identity.AuthorityID, ProjectUID: identity.UID, Namespace: "default", Name: "m", UID: "machine"})

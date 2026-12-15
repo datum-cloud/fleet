@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -16,7 +17,7 @@ import (
 
 // ErrProjectConflict reports two engaged clusters claiming one project
 // lifetime. The second engagement is refused rather than allowed to share
-// private custody.
+// custody.
 var ErrProjectConflict = errors.New("project lifetime is already engaged under another cluster name")
 
 var ErrProjectEngagementReentrant = errors.New("nested project engagement cannot wait on an active route")
@@ -28,6 +29,9 @@ type ProjectBinding struct {
 	ClusterName multicluster.ClusterName
 	Project     controller.ProjectIdentity
 	Client      client.Client
+	// Live reads the project's control plane past the cache, for a decision
+	// a stale cache must not make, such as that a Machine is gone.
+	Live client.Reader
 }
 
 // HandlerFactory builds the lifecycle and projector handlers for one engaged
@@ -43,6 +47,7 @@ type ProjectRuntime struct {
 	Mappers      Mappers
 	Machine      *LifecycleOwner
 	Installation *LifecycleOwner
+	Session      *LifecycleOwner
 
 	reconcileMu sync.RWMutex
 	stopped     bool
@@ -213,7 +218,7 @@ func (p *Projects) Engage(ctx context.Context, name multicluster.ClusterName, cl
 	if !identity.Valid() || identity.RouteName != string(name) {
 		return fmt.Errorf("%w: project %q resolved to %q", ErrProjectIdentityUnavailable, name, identity.RouteName)
 	}
-	binding := ProjectBinding{ClusterName: name, Project: identity, Client: cl.GetClient()}
+	binding := ProjectBinding{ClusterName: name, Project: identity, Client: cl.GetClient(), Live: cl.GetAPIReader()}
 	runtime, err := p.build(binding, cl.GetCache(), p.verifierFor(identity))
 	if err != nil {
 		return err
@@ -318,6 +323,25 @@ func (p *Projects) Get(name multicluster.ClusterName) *ProjectRuntime {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.byCluster[name]
+}
+
+// List returns every engaged project's runtime, ordered by cluster name. It
+// reads only the in-memory registry: an event handler uses it to fan a
+// provider-wide event out to the projects engaged now. A project that
+// engages later replays its own objects on engagement.
+func (p *Projects) List() []*ProjectRuntime {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	names := make([]string, 0, len(p.byCluster))
+	for name := range p.byCluster {
+		names = append(names, string(name))
+	}
+	sort.Strings(names)
+	runtimes := make([]*ProjectRuntime, 0, len(names))
+	for _, name := range names {
+		runtimes = append(runtimes, p.byCluster[multicluster.ClusterName(name)])
+	}
+	return runtimes
 }
 
 // ForProject returns the runtime engaged for an exact project lifetime, or nil.

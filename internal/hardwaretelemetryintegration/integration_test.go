@@ -120,10 +120,14 @@ func TestRegisteredDevicesProduceSeparatedDesiredConfiguration(t *testing.T) {
 	register := func(name, uuid string) (*unstructured.Unstructured, *atomic.Int32) {
 		t.Helper()
 		endpoint, pin, requests := redfish(t, uuid)
+		inventoryEndpoint := endpoint
+		if name == "server-two" {
+			inventoryEndpoint = "https://inventory.example.invalid"
+		}
 		typed := &inventoryapi.Device{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "fleet.datumapis.com/v1alpha1", Kind: "Device"},
 			ObjectMeta: metav1.ObjectMeta{Namespace: "inventory", Name: name, UID: types.UID(name + "-uid"), ResourceVersion: "1"},
-			Spec:       inventoryapi.DeviceSpec{Lifecycle: inventoryapi.DeviceActive, Identity: inventoryapi.DeviceIdentity{SystemUUID: uuid, Model: "synthetic"}, BMC: &inventoryapi.BMC{Endpoint: endpoint}},
+			Spec:       inventoryapi.DeviceSpec{Lifecycle: inventoryapi.DeviceActive, Identity: inventoryapi.DeviceIdentity{SystemUUID: uuid, Model: "synthetic"}, BMC: &inventoryapi.BMC{Endpoint: inventoryEndpoint}},
 		}
 		body, err := runtime.DefaultUnstructuredConverter.ToUnstructured(typed)
 		if err != nil {
@@ -140,7 +144,10 @@ func TestRegisteredDevicesProduceSeparatedDesiredConfiguration(t *testing.T) {
 			"fleet.datumapis.com/project": "owner", "fleet.datumapis.com/project-uid": "project-1",
 			"fleet.datumapis.com/device-namespace": "inventory", "fleet.datumapis.com/device-name": name, "fleet.datumapis.com/device-uid": name + "-uid",
 		})
-		credential.Object["data"] = encoded(map[string]string{"endpoint": endpoint, "username": "synthetic", "password": "synthetic", "tlsPublicKeySHA256": pin})
+		credential.Object["data"] = encoded(map[string]string{"endpoint": inventoryEndpoint, "username": "synthetic", "password": "synthetic", "tlsPublicKeySHA256": pin})
+		if inventoryEndpoint != endpoint {
+			_ = unstructured.SetNestedField(credential.Object, base64.StdEncoding.EncodeToString([]byte(endpoint)), "data", "collectionEndpoint")
+		}
 		if _, err := local.Resource(secretResource).Namespace("telemetry").Create(ctx, credential, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -159,9 +166,23 @@ func TestRegisteredDevicesProduceSeparatedDesiredConfiguration(t *testing.T) {
 	if firstRequests.Load() != beforeRestart {
 		t.Fatal("restart lost persisted discovery state")
 	}
-	_, secondRequests := register("server-two", "00000000-0000-4000-8000-000000000002")
+	second, secondRequests := register("server-two", "00000000-0000-4000-8000-000000000002")
 	reconcile()
 	assertTargets(2)
+	current, err := inventory.Resource(controller.DeviceResource).Namespace("inventory").Get(ctx, second.GetName(), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventoryEndpoint, _, _ := unstructured.NestedString(current.Object, "spec", "bmc", "endpoint")
+	if inventoryEndpoint != "https://inventory.example.invalid" {
+		t.Fatal("collection route rewrote inventory")
+	}
+	source := desiredConfiguration(t, ctx, local, "source", "config.json")
+	for name, value := range source["targets"].(map[string]any) {
+		if name != "operator-raw" && value.(map[string]any)["endpoint"] == inventoryEndpoint {
+			t.Fatal("exporter received inventory endpoint instead of route")
+		}
+	}
 	if secondRequests.Load() == 0 {
 		t.Fatal("new registration not discovered")
 	}

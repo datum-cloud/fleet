@@ -1,0 +1,52 @@
+# Management sessions at a physical cell's site: the site dials out to the
+# BMC session relay and serves each DeviceManagementSession through it. Add
+# it as a component of the site root beside ../../hardware. See
+# docs/operations/bmc-session-relay.md.
+#
+# The environment supplies, outside this bundle:
+#   Secret    fleet-site-bmc-session-relay     token, the site's relay token,
+#                                              the same value the relay holds
+#                                              under the cell's name
+#   ConfigMap fleet-site-bmc-session-relay-ca  ca.pem, the roots that trust
+#                                              the relay's certificate
+# The Pod stays ContainerCreating until both exist. The environment also
+# replaces the two relay values below: the relay's address, which the
+# site dials, and its public https URL, which the site reports to customers.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target: {kind: Deployment, name: fleet-site, namespace: fleet-site}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --bmc-session-relay=relay.example.invalid:7443
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --bmc-session-relay-endpoint=https://relay.example.invalid
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --bmc-session-relay-token-file=/var/run/fleet/bmc-session-relay/token
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --bmc-session-relay-ca=/etc/fleet-bmc-session-relay/ca.pem
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: bmc-session-relay-token, mountPath: /var/run/fleet/bmc-session-relay, readOnly: true}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: bmc-session-relay-ca, mountPath: /etc/fleet-bmc-session-relay, readOnly: true}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: bmc-session-relay-token
+          secret:
+            secretName: fleet-site-bmc-session-relay
+            defaultMode: 0400
+            items: [{key: token, path: token}]
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: bmc-session-relay-ca
+          configMap:
+            name: fleet-site-bmc-session-relay-ca
+            items: [{key: ca.pem, path: ca.pem}]

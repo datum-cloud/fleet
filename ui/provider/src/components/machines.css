@@ -1,0 +1,47 @@
+/* Machines tab, a Machine and a project: one toolbar row, dense tables and label/value facts. */
+.fleet-machines-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.fleet-machines-toolbar .field-select { min-width:180px; }
+@media (max-width:480px) { .fleet-machines-toolbar > * { flex:1 1 100%; } }
+.fleet-machines-section { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; min-width:0; }
+.fleet-machines-section > h3 { margin:0; font-size:11px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted-foreground); }
+.fleet-machines-crumbs { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 6px; font-size:13px; color:var(--muted-foreground); }
+.fleet-machines-crumbs ol { display:contents; list-style:none; margin:0; padding:0; }
+.fleet-machines-crumbs li + li::before { content:'/'; margin-right:6px; }
+.fleet-machines-title { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
+.fleet-machines-title h2 { margin:0; font-size:18px; font-weight:600; overflow-wrap:anywhere; }
+.fleet-machines-state { font-size:14px; }
+.fleet-machines-next { font-size:13px; }
+.fleet-machines-facts { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr)); gap:10px 24px; margin:0; font-size:13px; }
+.fleet-machines-facts > div { display:grid; gap:2px; min-width:0; }
+.fleet-machines-facts dt { font-size:11px; font-weight:500; letter-spacing:.04em; text-transform:uppercase; color:var(--muted-foreground); }
+.fleet-machines-facts dd { margin:0; overflow-wrap:anywhere; }
+.fleet-machines-dense { overflow-x:auto; border:1px solid var(--border); border-radius:var(--radius); }
+.fleet-machines-dense th,.fleet-machines-dense td { white-space:nowrap; font-size:13px; }
+.fleet-machines-dense th { height:28px; padding:0 10px; font-size:12px; }
+.fleet-machines-dense td { height:30px; padding:3px 10px; vertical-align:middle; }
+.fleet-machines-mark[data-status="True"] { color:var(--foreground); }
+.fleet-machines-mark[data-status="False"] { color:var(--warning,#b45309); }
+.fleet-machines-mark[data-status="Unknown"] { color:var(--muted-foreground); }
+.fleet-machines-tip { display:flex; flex-direction:column; gap:2px; max-width:420px; }
+.fleet-machines-portal { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; align-self:center; border-radius:4px; color:var(--muted-foreground); }
+.fleet-machines-portal:hover { color:var(--foreground); }
+.fleet-machines-portal:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
+@media (pointer:coarse) { .fleet-machines-portal { min-width:44px; min-height:44px; } }
+/* A customer project's Bare Metal page: its title, with Refresh at the right end. */
+.fleet-project-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; min-height:40px; }
+.fleet-project-head h1 { margin:0; font-size:20px; font-weight:600; }
+.fleet-project-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
+.fleet-project-empty { margin:0; padding:16px; border:1px dashed var(--border); border-radius:8px; font-size:14px; color:var(--muted-foreground); text-align:center; }
+/* Deliver a machine on a reserved server with none (machine-views.tsx). */
+.fleet-create-machine { white-space:nowrap; }
+@media (pointer:coarse) { .fleet-create-machine { min-height:44px; } }
+/* A Machine's page: the server's menu at the end of the title, and the conditions behind one closed disclosure. */
+.fleet-machines-menu { display:inline-flex; align-self:center; margin-left:auto; }
+.fleet-machines-disclosure > summary { display:flex; align-items:center; gap:4px; list-style:none; min-height:36px; width:fit-content; cursor:pointer; font-size:11px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted-foreground); }
+.fleet-machines-disclosure > summary:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
+.fleet-machines-disclosure > summary::-webkit-details-marker { display:none; }
+.fleet-machines-disclosure > summary > svg { flex:none; transition:rotate .15s ease-out; }
+.fleet-machines-disclosure[open] > summary > svg { rotate:90deg; }
+.fleet-machines-disclosure[open] > summary { margin-bottom:8px; }
+@media (prefers-reduced-motion:reduce) { .fleet-machines-disclosure > summary > svg { transition:none; } }
+@media (pointer:coarse) { .fleet-machines-disclosure > summary { min-height:44px; } }
