@@ -1174,3 +1174,37 @@ func TestTheFirstResultOnAHandoffStands(t *testing.T) {
 	// the race has ended.
 	noReconcileError(t, failed)
 }
+
+// TestAStopResultLandsAfterAResultThatStands: a run at fence 3 is running
+// when another site process writes its own result at fence 3. That result
+// stands, and the site keeps it in its store. Then the coordinator stops the
+// run with a stop at fence 4. The stop's result lands at fence 4, on the
+// stop's own handoff: a handoff carries one operation at one fence. The
+// result at fence 3 still stands on the run's handoff.
+func TestAStopResultLandsAfterAResultThatStands(t *testing.T) {
+	kind := &serving{sent: make(chan struct{})}
+	s := startSite(t, kind, nil)
+	run := s.wipe(3, "00000000-0000-4000-8000-000000000218")
+	running := s.deliverAssignment(run)
+	eventually(t, "the run starts", func() bool { return kind.starts.Load() == 1 })
+	<-kind.sent
+	theirs := s.handoff(running).Status.Observation.deepCopy()
+	theirs.Progress = nil
+	theirs.Result = &custody.SiteResult{Site: s.runner.Site, Device: "server-example-001", Operation: run.Operation, Fence: run.Fence}
+	if err := s.writeObservation(running, unknownOutcome(theirs)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the site reports the result that stands", func() bool {
+		return !s.reconciler.overwritten(s.handoff(running))
+	})
+	s.stands(running, run.Fence, "before the stop")
+	stop := run
+	stop.Fence = 4
+	stop.Stop = &site.StopAssignment{RunFence: run.Fence}
+	stopping := s.deliverAssignment(stop)
+	if result := s.result(stopping); !resultIs(result, ops.PhaseSucceeded, custody.ReasonStopped, 4) {
+		t.Fatalf("the stop's result = %+v", result)
+	}
+	eventually(t, "the run stops", func() bool { return kind.stops.Load() == 1 })
+	s.stands(running, run.Fence, "after the stop")
+}
