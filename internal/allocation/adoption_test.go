@@ -17,6 +17,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
@@ -274,6 +275,137 @@ func TestAnAdoptedServerReinstallsOnlyOnTheDiskStaffDeclared(t *testing.T) {
 	}
 	if !slices.Equal(operation.Spec.TargetDisks, bound.Spec.TargetDisks) || operation.Spec.HTTPSInstall == nil {
 		t.Fatalf("installation = %+v", operation.Spec)
+	}
+}
+
+// adoptedTarget binds an adopted server with a declared install target at a
+// physical site, with the given Installations recorded as existing at the
+// bind, and returns the allocation and an HTTPS image to install.
+func (e *env) adoptedTarget(recorded *[]string) (*fleetv1.MachineAllocation, catalog.Image) {
+	e.t.Helper()
+	device := e.server(1)
+	storage := cleaning.StorageOf(device)
+	storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	owner := e.reservedOnly(1)
+	owner.Installations = recorded
+	e.adopt(device.Name, owner.Machine.Consumer)
+	e.allocator.PhysicalHTTPS = true
+	capacity := e.capacity(device.Name)
+	capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+	if err := e.admin.Update(e.ctx, capacity); err != nil {
+		e.t.Fatal(err)
+	}
+	bound, err := e.allocator.Allocate(e.ctx, owner)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	picked := image()
+	picked.Definition.HTTPSInstall = &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
+	return bound, picked
+}
+
+// TestAnAdoptedServerInstallsOnlyWhatWasAskedForAfterTheBind refuses an
+// Installation that existed when the Machine was bound, with no operation
+// created, and installs one created later. The record is the allocation's
+// own, so it holds across a restart of the manager, and an allocation that
+// lacks it installs nothing.
+func TestAnAdoptedServerInstallsOnlyWhatWasAskedForAfterTheBind(t *testing.T) {
+	e := startEnv(t)
+	bound, picked := e.adoptedTarget(&[]string{"asked-before"})
+	if bound.Spec.InstallationsAtBind == nil || !slices.Equal(*bound.Spec.InstallationsAtBind, []string{"asked-before"}) {
+		t.Fatalf("the allocation records %v", bound.Spec.InstallationsAtBind)
+	}
+	if _, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(1, "asked-before", ""), Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("an Installation asked for before the bind = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if got := e.operations(e.read(bound).Spec.DeviceRef.Name)["DeviceInstallation"]; got != 0 {
+		t.Fatalf("a refused Installation created %d operations", got)
+	}
+	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(2, "asked-after", ""), Image: picked}); err != nil || operation == nil {
+		t.Fatalf("an Installation asked for after the bind = %v, %v", operation, err)
+	}
+
+	// An allocation that records nothing installs nothing.
+	unrecorded := e.read(bound)
+	unrecorded.Spec.InstallationsAtBind = nil
+	if _, err := e.allocator.Install(e.ctx, unrecorded, Installation{Installation: e.installation(3, "asked-later", ""), Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("an allocation with no record = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+}
+
+// TestAnAdoptedBindNeedsTheMachinesInstallations refuses to bind adopted
+// capacity for a caller that did not read the Machine's Installations.
+func TestAnAdoptedBindNeedsTheMachinesInstallations(t *testing.T) {
+	e := startEnv(t)
+	device := e.inUse(1)
+	owner := e.reservedOnly(1)
+	owner.Installations = nil
+	e.adopt(device.Name, owner.Machine.Consumer)
+	if _, err := e.allocator.Allocate(e.ctx, owner); !errors.Is(err, errAdoptedInstallations) {
+		t.Fatalf("allocate = %v, want %v", err, errAdoptedInstallations)
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("custody = %+v", holder)
+	}
+}
+
+// TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt
+// stores an adopted allocation as #664 made it, with no Machine generation
+// and no record of Installations. The first Installation read lists the
+// Machine's, records them on the status, and refuses every one of them; one
+// created after the record installs. A reader that cannot list them, or a
+// record lost with its write, installs nothing.
+func TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt(t *testing.T) {
+	e := startEnv(t)
+	bound, picked := e.adoptedTarget(&[]string{})
+	device := bound.Spec.DeviceRef.Name
+	for _, name := range []string{"old-one", "old-two"} {
+		installation := e.installation(1, name, "")
+		installation.UID = ""
+		if err := e.admin.Create(e.ctx, installation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	earlier := func() *fleetv1.MachineAllocation {
+		current := e.read(bound)
+		current.Spec.MachineGeneration, current.Spec.InitialPowerState, current.Spec.InstallationsAtBind = 0, "", nil
+		return current
+	}
+
+	// No reader: nothing is read, so nothing installs.
+	if _, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(1, "old-one", ""), Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("no consumer reader = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if e.read(bound).Status.FirstSeenInstallations != nil {
+		t.Fatal("a record was written with no reader")
+	}
+
+	// The first read records both, and refuses the one it was asked for.
+	if _, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(1, "old-one", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("an Installation that preceded the upgrade = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if got := e.read(bound).Status.FirstSeenInstallations; got == nil || !slices.Equal(*got, []string{"old-one", "old-two"}) {
+		t.Fatalf("the recorded Installations = %v", got)
+	}
+
+	// The record stands as the first read left it, as for a manager that
+	// restarted: the other old one is refused, and a new one installs.
+	created := e.installation(2, "new-one", "")
+	created.UID = ""
+	if err := e.admin.Create(e.ctx, created); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(1, "old-two", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("the other old Installation = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if got := e.operations(device)["DeviceInstallation"]; got != 0 {
+		t.Fatalf("refused Installations created %d operations", got)
+	}
+	if operation, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(2, "new-one", ""), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
+		t.Fatalf("an Installation created after the record = %v, %v", operation, err)
 	}
 }
 

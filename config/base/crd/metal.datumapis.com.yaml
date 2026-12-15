@@ -720,14 +720,20 @@ spec:
                         properties:
                           capacity: {type: string, minLength: 1, maxLength: 63}
               # The Machine's generation and restart request when the
-              # allocation was made. That restart request asks for nothing,
-              # and an adopted allocation serves only power requests of a
-              # later generation.
+              # allocation was made. That restart request asks for nothing.
+              # An adopted allocation serves powerState only once it differs
+              # from initialPowerState, whatever the generation.
               machineGeneration: {type: integer, format: int64, minimum: 1}
               initialRestartRequest: {type: string, minLength: 1, maxLength: 63}
               # The Machine's powerState when the allocation was made. An
               # adopted allocation serves powerState only once it differs.
               initialPowerState: {type: string, enum: ["On", "Off"]}
+              # The Installations that named the Machine when it was bound.
+              # An adopted allocation installs none of them.
+              installationsAtBind:
+                type: array
+                maxItems: 256
+                items: {type: string, minLength: 1, maxLength: 253}
               cleanHandoff:
                 type: object
                 required: [wipe, fence]
@@ -764,6 +770,15 @@ spec:
               # Set once the Machine's powerState differed from that value;
               # the Machine's powerState is then the owner's request.
               powerStateChanged: {type: boolean}
+              # The Installations that named the Machine when Fleet first read
+              # an adopted allocation that records none at the bind.
+              firstSeenInstallations:
+                type: array
+                maxItems: 256
+                items: {type: string, minLength: 1, maxLength: 253}
+              # The newest restartRequest Fleet decided to serve, written
+              # before its operation is created.
+              lastRestartRequest: {type: string, minLength: 1, maxLength: 63}
               wipe:
                 type: object
                 required: [name, step]

@@ -118,6 +118,16 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	allocate := allocation.Request{Machine: h.machine(&claim), Location: claim.Spec.LocationRef.Name, Authority: authority,
 		MachineGeneration: claim.Generation, RestartRequest: claim.Spec.RestartRequest, PowerState: claim.Spec.PowerState}
 	if existing == nil {
+		// An adopted server records the Installations that already name the
+		// Machine, read past the cache, and installs none of them.
+		reader := h.Live
+		if reader == nil {
+			reader = h.Public
+		}
+		var err error
+		if allocate.Installations, err = allocation.ListInstallations(ctx, reader, claim.Namespace, claim.Name); err != nil {
+			return manager.Outcome{RetryError: err}
+		}
 		// A new allocation is a new acquisition: it is checked against the
 		// catalog and the project's current grants. An existing allocation
 		// keeps its accepted contract and is never checked again, so

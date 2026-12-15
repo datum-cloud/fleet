@@ -38,8 +38,12 @@ func PowerAction(state string) (ops.PowerAction, error) {
 //
 // A restart request comes first. Each value of spec.restartRequest asks for
 // one restart: it is due unless the allocation recorded it when it was
-// made, or an operation of this allocation already carries it, in any
-// phase. The restart is created whatever the observed power, and the site
+// made, its status records it as the last one served, or an operation of
+// this allocation already carries it, in any phase. The status is written,
+// with the version read, before the operation is created, so deleting old
+// operations never makes a served token look new. A crash between the two
+// writes loses that restart, which its owner asks for again with a new
+// token, and never repeats one on the server. The restart is created whatever the observed power, and the site
 // refuses one for a server that is off. In the generation that runs a
 // restart, powerState asks for nothing more.
 //
@@ -92,7 +96,7 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 	if err != nil {
 		return nil, err
 	}
-	if request := machine.Spec.RestartRequest; request != "" && request != allocation.Spec.InitialRestartRequest &&
+	if request := machine.Spec.RestartRequest; request != "" && request != allocation.Spec.InitialRestartRequest && request != allocation.Status.LastRestartRequest &&
 		!slices.ContainsFunc(operations, func(operation *ops.DevicePowerOperation) bool { return operation.Spec.RestartRequest == request }) {
 		return a.restart(ctx, allocation, machine)
 	}
@@ -230,7 +234,25 @@ func (a *Allocator) restart(ctx context.Context, allocation *fleetv1.MachineAllo
 	}
 	operation := a.powerOperation(allocation, machine, RestartAction(device))
 	operation.Spec.RestartRequest = machine.Spec.RestartRequest
-	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DevicePowerOperation{})
+	// The token is recorded as served before anything is created. A write
+	// that lost the race returns its conflict and the retry reads again.
+	record := allocation.DeepCopyObject().(*fleetv1.MachineAllocation)
+	record.Status.LastRestartRequest = machine.Spec.RestartRequest
+	if err := a.Provider.Status().Patch(ctx, record, client.MergeFromWithOptions(allocation, client.MergeFromWithOptimisticLock{})); err != nil {
+		return nil, err
+	}
+	if err := a.createOnce(ctx, a.Provider, operation, &ops.DevicePowerOperation{}); err != nil {
+		// Nothing was created, so the token was not served: give it back
+		// where that can be done. When it cannot, the restart is lost and
+		// its owner asks again with a new token.
+		if apierrors.IsNotFound(a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), &ops.DevicePowerOperation{})) {
+			undo := record.DeepCopyObject().(*fleetv1.MachineAllocation)
+			undo.Status.LastRestartRequest = allocation.Status.LastRestartRequest
+			_ = a.Provider.Status().Patch(ctx, undo, client.MergeFrom(record))
+		}
+		return nil, err
+	}
+	return operation, nil
 }
 
 // powerOperation is the provider operation for the Machine's generation.

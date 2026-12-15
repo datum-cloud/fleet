@@ -679,11 +679,20 @@ type MachineAllocationSpec struct {
 	// allocation, InitialRestartRequest its spec.restartRequest then, and
 	// InitialPowerState its spec.powerState. Those values ask for nothing.
 	// An adopted allocation serves powerState only once the Machine's owner
-	// changes it from InitialPowerState, so binding a server that runs a
+	// makes it differ from InitialPowerState, so binding a server that runs a
 	// workload changes nothing on it.
+	//
+	// InstallationsAtBind names the Installations that named the Machine
+	// when it was bound. An adopted allocation installs none of them, since
+	// their owner asked before the bind and did not know which server the
+	// Machine would hold. Nil on an adopted allocation means the record was
+	// not made, and then no Installation is served.
 	MachineGeneration     int64  `json:"machineGeneration,omitempty"`
 	InitialRestartRequest string `json:"initialRestartRequest,omitempty"`
 	InitialPowerState     string `json:"initialPowerState,omitempty"`
+	// InstallationsAtBind is recorded with the allocation, so it is never
+	// rewritten.
+	InstallationsAtBind *[]string `json:"installationsAtBind,omitempty"`
 }
 
 // Adopted reports whether the allocation adopted a server that runs a
@@ -773,6 +782,15 @@ type MachineAllocationStatus struct {
 	// the Machine's powerState is the owner's request, whatever value it
 	// takes, so setting it back to the bind-time value asks for that state.
 	PowerStateChanged bool `json:"powerStateChanged,omitempty"`
+	// FirstSeenInstallations names the Installations that named the Machine
+	// when Fleet first read an adopted allocation that records none at the
+	// bind, which only an allocation made before they were recorded lacks.
+	// They stand in for that record. Nil means none was read yet.
+	FirstSeenInstallations *[]string `json:"firstSeenInstallations,omitempty"`
+	// LastRestartRequest is the newest restartRequest Fleet decided to serve.
+	// It is written before the restart operation is created, so a token is
+	// served at most once, whether or not the operation still exists.
+	LastRestartRequest string `json:"lastRestartRequest,omitempty"`
 	// Wipe is the latest DeviceWipe the release created.
 	Wipe *WipeReference `json:"wipe,omitempty"`
 	// BootClaims are the boot claims the allocator made for its

@@ -35,6 +35,12 @@ var (
 	// for that server and checked against discovery, and never to the
 	// disks the allocator names for servers Fleet provisioned.
 	ErrAdoptedNoTarget = fmt.Errorf("%w: no install target is declared for this adopted server; staff must declare its HTTPS install target disk before it can be reinstalled", ErrUnsupported)
+	// ErrCreatedBeforeAdoption means an Installation was asked for before
+	// the Machine's server was bound, or Fleet cannot tell it was not. The
+	// customer did not know which server the Machine would hold, and it runs
+	// a workload, so Fleet installs only an Installation created after the
+	// bind. It is terminal for that Installation.
+	ErrCreatedBeforeAdoption = errors.New("allocation: the Installation was created before the Machine's server was bound")
 )
 
 // AttachesAdopted reports whether Fleet attaches the interfaces of an
@@ -48,6 +54,10 @@ var (
 	// generation it read, so the allocation could not record the point the
 	// bind was made at.
 	errAdoptedGeneration = errors.New("allocation: binding adopted capacity needs the Machine generation the caller read")
+	// errAdoptedInstallations means the caller did not read the Machine's
+	// Installations, so the allocation could not record which ones were asked
+	// for before the bind.
+	errAdoptedInstallations = errors.New("allocation: binding adopted capacity needs the Installations the caller read for the Machine")
 )
 
 // adoptionBlock is why adopted capacity cannot bind the Machine now. It is
@@ -114,6 +124,9 @@ func (a *Allocator) adoptedCandidate(ctx context.Context, request Request, tried
 		}
 		if request.MachineGeneration < 1 {
 			return nil, nil, none, nil, errAdoptedGeneration
+		}
+		if request.Installations == nil {
+			return nil, nil, none, nil, errAdoptedInstallations
 		}
 		device, hardware, err := a.adoptable(ctx, request, machine)
 		if errors.Is(err, ErrAdoptionBlocked) {

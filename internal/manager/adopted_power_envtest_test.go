@@ -62,6 +62,9 @@ func (e *env) allocateAdopted(n int, state, restart string) *powered {
 	offered.Spec.Capacity.ReservedOnly = true
 	request.Offering = offered
 	request.MachineGeneration, request.RestartRequest, request.PowerState = object.Generation, object.Spec.RestartRequest, object.Spec.PowerState
+	if request.Installations, err = allocation.ListInstallations(e.ctx, e.admin, object.Namespace, object.Name); err != nil {
+		e.t.Fatal(err)
+	}
 	bound, err := e.allocator.Allocate(e.ctx, request)
 	if err != nil {
 		e.t.Fatal(err)
@@ -370,6 +373,49 @@ func TestCustomerRestart(t *testing.T) {
 	}
 }
 
+// TestARestartTokenIsServedOnceWhateverBecomesOfItsOperation deletes the
+// operations of a Machine's restarts, as any later cleanup would, and runs
+// the projector again. The allocation's status records the token last
+// served, so the Machine's current token does not look new. A new token
+// still restarts.
+func TestARestartTokenIsServedOnceWhateverBecomesOfItsOperation(t *testing.T) {
+	e := startEnv(t)
+	p := e.allocateWithPower(64, "")
+	p.setServer(func(s *simwork.Server) { s.Power = "On" })
+	time.Sleep(1100 * time.Millisecond)
+	e.discover(p.device)
+	p.project()
+	p.settle()
+
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-1" })
+	p.event()
+	restart := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	p.requireOperations(restart)
+	stored := &fleetv1.MachineAllocation{}
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(p.allocation), stored); err != nil || stored.Status.LastRestartRequest != "restart-1" {
+		t.Fatalf("the allocation records %q, %v", stored.Status.LastRestartRequest, err)
+	}
+
+	for name, operation := range p.operations() {
+		p.e.until("the operation "+name+" is deleted", func() bool {
+			if err := e.admin.Patch(e.ctx, operation, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil && !apierrors.IsNotFound(err) {
+				t.Fatal(err)
+			}
+			if err := e.admin.Delete(e.ctx, operation); err != nil && !apierrors.IsNotFound(err) {
+				t.Fatal(err)
+			}
+			return apierrors.IsNotFound(e.admin.Get(e.ctx, client.ObjectKeyFromObject(operation), &ops.DevicePowerOperation{}))
+		})
+	}
+	p.event()
+	p.settle()
+	p.requireOperations()
+
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-2" })
+	p.event()
+	p.requireOperations(custody.PowerName(p.allocation.Name, p.machine.Generation))
+}
+
 // legacy replaces the bound allocation with one as an earlier build stored it:
 // no Machine generation and no bind-time power state. The Machine's Ready
 // condition is False with the given reason. An earlier build wrote Adopted;
@@ -390,7 +436,7 @@ func (p *powered) legacy(reason string) {
 	}
 	old := stored.DeepCopyObject().(*fleetv1.MachineAllocation)
 	old.ResourceVersion, old.UID, old.Finalizers, old.DeletionTimestamp, old.Status = "", "", nil, nil, fleetv1.MachineAllocationStatus{}
-	old.Spec.MachineGeneration, old.Spec.InitialPowerState, old.Spec.InitialRestartRequest = 0, "", ""
+	old.Spec.MachineGeneration, old.Spec.InitialPowerState, old.Spec.InitialRestartRequest, old.Spec.InstallationsAtBind = 0, "", "", nil
 	p.e.until("the allocation is gone", func() bool {
 		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKeyFromObject(old), &fleetv1.MachineAllocation{}))
 	})

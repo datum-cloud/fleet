@@ -529,8 +529,10 @@ Machine, and Fleet still starts nothing on it by itself.
   staff declare one. It pins no clean handoff: the disks hold the
   customer's own workload, and the wipe a handoff proves would destroy it.
   It also pins the Machine's generation, `spec.restartRequest` and
-  `spec.powerState` at the bind, which the allocator needs from its caller
-  before it binds adopted capacity. Adopted
+  `spec.powerState` at the bind, and the names of the Installations that
+  already name the Machine (`installationsAtBind`), which the allocator
+  needs from its caller before it binds adopted capacity. The caller reads
+  those names from the consumer project past any cache. Adopted
   capacity that cannot be bound is skipped and the reasons are kept with
   the `InsufficientCapacity` error. A block that clears by itself, such as
   custody not yet free or the Device not yet `Active`, makes the Machine
@@ -557,8 +559,26 @@ Machine, and Fleet still starts nothing on it by itself.
   restart, as for any Machine (see [Customer power](#customer-power)).
   Custody's power checks apply unchanged: the recorded system UUID,
   current discovery from the BMC endpoint, and the offered reset types. An
-  Installation the customer creates is admitted through the same gates as
-  on any bound Machine; the table below lists them.
+  Installation the customer creates after the bind is admitted through the
+  same gates as on any bound Machine; the table below lists them.
+- **Installations asked for before the bind never run.** A customer may
+  create an Installation while its Machine waits, without knowing the
+  Machine will hold a server that runs a workload, and Fleet runs nothing on
+  that server that its owner did not ask for after the bind. The
+  Installation is in the consumer project and the allocation in the provider
+  project, which can be another API server, so no creation times are
+  compared. The allocation's immutable `spec.installationsAtBind` lists, by
+  name, the Installations that named the Machine when it was bound, and one
+  of them is refused for good, reason `CreatedBeforeAdoption`, whose
+  message tells the customer to create a new Installation under a new name.
+  A new Installation under an old name is refused too. An allocation of the
+  adoption release before this one has no such record and no Machine
+  generation. The first Installation read for it lists the Machine's
+  Installations, writes them to `status.firstSeenInstallations` with the
+  version it read, and refuses each of them, the one being read included
+  when it is one of them; a later one installs. A missing record, or a
+  caller that cannot read the consumer project, refuses rather than
+  installs, and a failed read or write is retried.
 - **Network attach stays refused.** Fleet does not attach an adopted
   server's interfaces until the system that manages its switch ports hands
   them over, because attaching sooner would create a second writer. The
@@ -632,6 +652,7 @@ The gates a customer Installation passes on an adopted Machine:
 | --- | --- |
 | The Machine holds an `Active` allocation | Unchanged. |
 | Allocation-only refusal | Does not apply: an adopted allocation is never allocation-only. |
+| Created after the bind | Required. An Installation that existed when the Machine was bound, or that the allocation cannot show was not, is refused `CreatedBeforeAdoption` and nothing is created. |
 | Predecessor and image resolution | Unchanged. |
 | Image compatibility (architecture, firmware mode, bootstrap) | Checked against the declared hardware. Without a declared firmware mode, an installation is refused `ImageIncompatible`, except under `--physical-customer-lifecycle`, which assumes UEFI as for any server. Staff declare `firmware.bootMode` to allow it. |
 | Commissioning evidence and `Prepared` | Not an installation gate for any Machine: they gate the offer, which adoption skips. |
@@ -1910,7 +1931,7 @@ lab](../operations/redfish-lab.md) describes.
 | --- | --- |
 | Request | The Metal provider asks the allocator for the Machine's power and its restart request. `powerState` `On` is the action `On`, and `Off` is `ForceOff`. `powerState` has no default: unset means Fleet does not manage the Machine's power, and no operation is created whatever the server's state, so a freshly installed server that boots on is never forced off. A request created before `powerState` was cleared still runs. Machines stored with `Off` before the default was removed keep it, and stay managed. The operation is named from the allocation and the Machine generation, so a refused one is not created again until the generation changes. A request whose discovery lapsed waits in `Pending` instead, as [the admission checks](#device-power-operations) describe, and runs once discovery reads the server again. If discovery stays away past that bound, the request ends `Failed` and, like any refused one, is not created again until the generation changes. |
 | When it is due | When `powerState` differs from the Machine's observed power, or when this allocation's request for another action has not run yet, so a newer request replaces it. A Machine generation runs at most one power operation, so power that drifts after it succeeded is not corrected until the generation changes. Observed power must be `On` or `Off`, so power not yet observed, or `Unknown`, asks for nothing, and no server is forced to a state before its power is known. |
-| Restart | `spec.restartRequest` is a token. Each new value asks for one restart; clearing it, or setting a value an operation of the allocation already carries, asks for nothing. A value the Machine carried when it was bound asks for nothing either, so customer admission in the production Milo root refuses a Machine created with one; elsewhere the allocation's record has the same effect. The restart is named from the Machine generation like any provider power operation, and carries the token in `spec.restartRequest`, so the allocator finds it by listing the allocation's power operations and never creates a second one, after a crash or a manager restart included. A restart comes first in its generation: that generation runs no other power operation, so the Machine's CRD refuses an update that sets a new `restartRequest` and changes `powerState` together, and the two are asked in separate updates. The refusal covers one update only: when the manager has not yet read a restart and the owner then changes `powerState`, it reads both at one generation, runs the restart, and serves the power change only at the next generation, which any further change to the Machine's spec raises. The restart is created whatever the observed power; a server that is off refuses it at the site with `NotPoweredOn`, and the request is not repeated. |
+| Restart | `spec.restartRequest` is a token. Each new value asks for one restart; clearing it, or setting a value an operation of the allocation already carries, asks for nothing. A value the Machine carried when it was bound asks for nothing either, so customer admission in the production Milo root refuses a Machine created with one; elsewhere the allocation's record has the same effect. The restart is named from the Machine generation like any provider power operation, and carries the token in `spec.restartRequest`, so the allocator finds it by listing the allocation's power operations and never creates a second one, after a crash or a manager restart included. The allocator also writes the token to the allocation's status as the last one served, with the version it read, before it creates the operation. A token equal to that record is never served, so deleting the old operations does not make the Machine's current token look new. A crash between the status write and the create loses that restart, and a create that fails gives the record back where it can; the owner asks again with a new token, and the server is never restarted twice for one. A restart comes first in its generation: that generation runs no other power operation, so the Machine's CRD refuses an update that sets a new `restartRequest` and changes `powerState` together, and the two are asked in separate updates. The refusal covers one update only: when the manager has not yet read a restart and the owner then changes `powerState`, it reads both at one generation, runs the restart, and serves the power change only at the next generation, which any further change to the Machine's spec raises. The restart is created whatever the observed power; a server that is off refuses it at the site with `NotPoweredOn`, and the request is not repeated. |
 | Restart action | `GracefulRestart` when discovery observed that the BMC offers it, otherwise `ForceRestart`. A BMC whose reset types discovery could not read gets `ForceRestart`, which the site checks against the live BMC. The site watches a graceful restart for ten minutes, because the operating system shuts down first, and the other actions for three. A graceful restart not seen in that window ends `Failed` with reason `StepFailed`, which custody counts as unproven: the operating system may still restart the server, and the message says the outcome is unknown. The operation model has no separate unknown phase. Fleet does not follow it with a forced restart, because the request asked for one restart. The customer asks again with a new token. Only a provider restart carries `restartRequest`, and only a customer restart is graceful: the staff menu keeps its four actions. |
 | Adopted Machines | The allocation records the Machine's `powerState` at the bind, and `powerState` is served only once the customer has changed it from that value. Fleet records that change on the allocation's status, so setting the bind-time value again afterwards asks for it. A restart, or any update that leaves `powerState` alone, never turns the bind-time value into a request. An adopted allocation made before the bind-time value was recorded serves nothing until the customer changes `powerState` from the value Fleet first reads from its Machine. Restart needs no extra rule: the token the Machine carried at the bind is recorded as asking for nothing. |
 | Rollout order | An older site worker refuses `GracefulRestart` with `InputMismatch`, because it does not know the action, and the restart ends `Failed`. Upgrade the site cell with or before the manager. |

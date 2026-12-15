@@ -167,6 +167,12 @@ type Request struct {
 	MachineGeneration int64
 	RestartRequest    string
 	PowerState        string
+	// Installations are the names of the Installations that name the Machine,
+	// read from the consumer project past any cache just before the bind
+	// (see ListInstallations). A new adopted allocation records them, and
+	// installs none of them. Adopted capacity binds only a request that
+	// carries them; nil is not an empty list.
+	Installations *[]string
 }
 
 func (r Request) accepted() bool {
@@ -790,6 +796,9 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			ReservedOnly: request.Offering.Spec.Capacity.ReservedOnly,
 		},
 	}
+	if adoption != nil {
+		allocation.Spec.InstallationsAtBind = request.Installations
+	}
 	if claim != "" {
 		allocation.Spec.QuotaClaimRef = &fleetv1.LocalReference{Name: claim}
 	}
@@ -812,6 +821,11 @@ type Installation struct {
 	// set exactly when the Installation names one.
 	Bootstrap    *sealed.Payload
 	Installation *fleetv1.Installation
+	// Consumer reads the consumer project past any cache. An adopted
+	// allocation made before it recorded the Installations that preceded the
+	// bind lists them through it. Without it such an allocation installs
+	// nothing.
+	Consumer client.Reader
 	// Current is the Machine's current installation, or empty.
 	Current string
 	// Image is the provider image the catalog resolved for the
@@ -829,6 +843,11 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	}
 	if allocation.Spec.Adopted() && len(allocation.Spec.TargetDisks) == 0 {
 		return nil, ErrAdoptedNoTarget
+	}
+	if allocation.Spec.Adopted() {
+		if err := a.checkCreatedAfterBind(ctx, allocation, request); err != nil {
+			return nil, err
+		}
 	}
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, ErrReleased

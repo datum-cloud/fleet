@@ -22,6 +22,7 @@ func (e *env) reservedOnly(n int) Request {
 	request.Offering = offered
 	// The Machine was created and bound at its first generation.
 	request.MachineGeneration = 1
+	request.Installations = &[]string{}
 	return request
 }
 
