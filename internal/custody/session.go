@@ -73,7 +73,8 @@ func DeviceManagementSessionKind() Kind {
 		Stoppable:        true,
 		AdmitWithin:      SessionAdmitWithin,
 		Check:            checkSession,
-		Reasons:          []Reason{{Name: ReasonSessionInputs, RaisedBy: RaisedByBoth}},
+		SnapshotExtra:    sessionSnapshot,
+		Reasons:          []Reason{{Name: ReasonSessionInputs, RaisedBy: RaisedByBoth}, {Name: ReasonDiscoveryNotCurrent, RaisedBy: RaisedByCoordinator}},
 		Evidence:         StrictEvidence(sessionEvidenceLimit, validateSessionEvidence),
 		EvidenceRequired: true,
 		ProvesSuccess:    TypedProof(proveSessionSuccess),
@@ -99,6 +100,21 @@ func checkSession(_ context.Context, admission *Admission) *Refusal {
 	}
 	if ttl := spec.TTL.Duration; ttl <= 0 || ttl > ops.MaxSessionTTL {
 		return refuse(ReasonSessionInputs, "the lifetime must be positive and at most %s", ops.MaxSessionTTL)
+	}
+	// A site with no enrollment finds the System by the ID the snapshot
+	// records, so the session waits until discovery has read it.
+	if system := discoveredSystem(admission.Device); system == nil || system.ID == "" {
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the system with the recorded UUID")
+	}
+	return nil
+}
+
+// sessionSnapshot names the Redfish System discovery read with the
+// Device's recorded UUID, as power records it. A site serves a session from
+// the snapshot, so without it the site refuses the session as not enrolled.
+func sessionSnapshot(admission *Admission) map[string]string {
+	if system := discoveredSystem(admission.Device); system != nil && system.ID != "" {
+		return map[string]string{SnapshotSystemID: system.ID}
 	}
 	return nil
 }

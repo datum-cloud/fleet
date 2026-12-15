@@ -91,6 +91,29 @@ func TestManagementSessions(t *testing.T) {
 		e.requirePhase(session, ops.PhaseAdmitted, "")
 	})
 
+	t.Run("a session waits for discovery to read the system with the recorded UUID, then is admitted", func(t *testing.T) {
+		e := e.sub(t)
+		allocation := "alloc-session-discovery"
+		device := e.claimed(next(), allocation)
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
+			t.Fatal(err)
+		}
+		key := device.Status.Discovery.TLS.PublicKeySHA256
+		device.Status.Discovery.Inventory.Systems[0].UUID = uid(next())
+		if err := e.admin.Status().Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		session := e.session(device, allocation, 1, ops.ProfileBoot, 15*time.Minute)
+		e.settle(device.Name)
+		e.requirePhase(session, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		e.discover(device, key, e.clock.Now())
+		e.settle(device.Name)
+		e.requirePhase(session, ops.PhaseAdmitted, "")
+		if snapshot := e.status(session).Snapshot; snapshot == nil || snapshot.Extra[SnapshotSystemID] != "System-1" {
+			t.Fatalf("snapshot = %+v", snapshot)
+		}
+	})
+
 	t.Run("the site's progress publishes the session's connection in its status until the final result", func(t *testing.T) {
 		e := e.sub(t)
 		allocation := "alloc-session-progress"
