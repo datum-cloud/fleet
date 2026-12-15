@@ -398,6 +398,9 @@ func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
 	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: reference.Name}, allocation); err != nil {
 		return refuse(ReasonPlanMismatch, "the wipe's allocation cannot be read: %v", err)
 	}
+	if refusal := storageUnread(admission.Device, ReasonPlanMismatch); refusal != nil {
+		return refusal
+	}
 	pin := allocation.Spec.CleaningPolicy
 	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(admission.Device), nil)
 	if err != nil {

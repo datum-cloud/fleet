@@ -198,6 +198,9 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 	if matches != 1 {
 		return refuse(ReasonDeviceIdentityMismatch, "the Device does not name exactly one pinned boot interface")
 	}
+	if refusal := storageUnread(device, ReasonTargetDisks); refusal != nil {
+		return refusal
+	}
 	current, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
 	if err != nil || !slices.Equal(current, allocation.Spec.Drives) {
 		return refuse(ReasonTargetDisks, "complete storage inventory does not match the allocation's cleaned drive manifest")
@@ -253,6 +256,13 @@ func checkNoOccupant(ctx context.Context, admission *Admission) *Refusal {
 	return nil
 }
 
+func storageUnread(device *inventory.Device, reason string) *Refusal {
+	if read := cleaning.StorageUnread(device); read != nil {
+		return undecided(reason, "waiting for discovery to read the server's storage, so its disks can be checked: %s", read.Message)
+	}
+	return nil
+}
+
 // checkTargetSerial requires discovery's System to report exactly one drive
 // with the serial, not in a RAID volume. A System whose Storage the BMC did
 // not report is unknown, so the operator's serial stands and the installer's
@@ -264,12 +274,7 @@ func checkTargetSerial(device *inventory.Device, serial string) *Refusal {
 		return refuse(ReasonTargetDisks, "discovery has not read the system with the recorded UUID, so the target disk cannot be checked")
 	}
 	if system.Storage == nil {
-		if read := cleaning.StorageUnread(device); read != nil {
-			refusal := refuse(ReasonTargetDisks, "waiting for discovery to read the server's storage, so the target disk can be checked: %s", read.Message)
-			refusal.Retry = true
-			return refusal
-		}
-		return nil
+		return storageUnread(device, ReasonTargetDisks)
 	}
 	var matched []inventory.ObservedDrive
 	for _, drive := range system.Storage.Drives {

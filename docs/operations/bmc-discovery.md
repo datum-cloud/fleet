@@ -548,9 +548,9 @@ sets `DocumentsRead` False with each document and its outcome:
 - a Manager's or System's EthernetInterfaces, which are recorded as none;
 - a System's Storage, Volume, Chassis or Drive, which records the System with
   no `storage`, and `DocumentsRead` then has reason `StorageUnread`. Storage
-  is never partial, so disk wipe and cleaning refuse until a read lists every
-  drive. An install that names its target disk by serial waits in `Pending`
-  with `TargetDisksUnknown` until the serial can be checked. An allocation
+  is never partial, so nothing that checks drives goes ahead until a read
+  lists every one. Installs, disk wipes and release wipes wait in `Pending`
+  and name the document that failed. An allocation
   that has not claimed its server yet waits too, and is not withdrawn. The
   reason does not name the System, so on a BMC that serves several, unread
   storage on one also holds an install on another that reports none. A System

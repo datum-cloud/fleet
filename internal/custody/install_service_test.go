@@ -123,6 +123,23 @@ func TestServiceInstallation(t *testing.T) {
 				}
 			})
 		}
+		for scenario, waits := range map[string]bool{"a drive could not be read": true, "the server reports no storage": false} {
+			t.Run(scenario, func(t *testing.T) {
+				current := device.DeepCopyObject().(*inventory.Device)
+				current.Status.Discovery.Inventory.Systems[0].Storage = nil
+				if waits {
+					current.Status.Conditions = append(current.Status.Conditions, storageLeftOut)
+				}
+				for gate, refusal := range map[string]*Refusal{
+					"admission": checkAllocationHTTPSInstall(env.ctx, &Admission{Device: current, Reader: env.admin, Operation: operation}),
+					"dispatch":  env.coord.CheckHTTPSInstallDispatch(env.ctx, current, operation),
+				} {
+					if refusal == nil || refusal.Reason != ReasonTargetDisks || refusal.Retry != waits {
+						t.Errorf("%s refusal = %+v, want waits %t", gate, refusal, waits)
+					}
+				}
+			})
+		}
 	})
 	for _, scenario := range []string{"admitted", "wrong-disk", "wrong-mac", "inventory-drift", "no-first-boot", "wrong-first-boot"} {
 		t.Run("allocation-https/"+scenario, func(t *testing.T) {
@@ -636,6 +653,39 @@ func TestCheckTargetSerial(t *testing.T) {
 			}
 			if refusal != nil && refusal.Reason != ReasonTargetDisks {
 				t.Fatalf("reason = %s", refusal.Reason)
+			}
+		})
+	}
+}
+
+var storageLeftOut = metav1.Condition{Type: inventory.ConditionDocumentsRead, Status: metav1.ConditionFalse, Reason: inventory.ReasonStorageUnread, Message: "System 1 storage left out, Drive 0: redfish: HTTP 500"}
+
+func TestWipesWaitForStorageDiscoveryCouldNotRead(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-unread", Namespace: "default", UID: "device-unread"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(7)}},
+		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(7)}}}}}}
+	unread := device.DeepCopyObject().(*inventory.Device)
+	unread.Status.Conditions = []metav1.Condition{storageLeftOut}
+	allocation := &metal.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "alloc-unread", Namespace: "default"}}
+	reader := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(allocation).Build()
+	release := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: "wipe", Namespace: "default"}, Spec: ops.DeviceWipeSpec{OperationEnvelope: envelope(device, releaseUser, allocated(allocation.Name))}}
+	staff := &ops.DeviceDiskWipe{ObjectMeta: metav1.ObjectMeta{Name: "diskwipe", Namespace: "default"}, Spec: diskWipeSpec(device)}
+	for name, tc := range map[string]struct {
+		check  func(*inventory.Device) *Refusal
+		reason string
+	}{
+		"a release's wipe": {func(d *inventory.Device) *Refusal {
+			return checkWipePlan(context.Background(), &Admission{Operation: release, Device: d, Reader: reader})
+		}, ReasonPlanMismatch},
+		"a staff disk wipe": {func(d *inventory.Device) *Refusal {
+			return checkDiskWipe(context.Background(), &Admission{Operation: staff, Device: d, Reader: reader, Now: time.Now()})
+		}, ReasonDiskWipeDiskUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if refusal := tc.check(unread); refusal == nil || refusal.Reason != tc.reason || !refusal.Retry {
+				t.Fatalf("storage left out: refusal = %+v, want one that waits", refusal)
+			}
+			if refusal := tc.check(device); refusal == nil || refusal.Reason != tc.reason || refusal.Retry {
+				t.Fatalf("no storage reported: refusal = %+v, want a final one", refusal)
 			}
 		})
 	}
