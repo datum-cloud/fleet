@@ -323,10 +323,10 @@ func (k HTTPSWipe) window(ctx context.Context, work *site.Work, core HTTPSInstal
 }
 
 func (k HTTPSWipe) awaitWiped(ctx context.Context, work *site.Work, core HTTPSInstall, plan wipePlan, window installWindow) (wipeWritten, error) {
-	connection := conn(work)
+	watch, written := core.watchPower(work), false
 	var offSince time.Time
 	for {
-		power, powerErr := connection.Observe(ctx)
+		power, powerErr := watch.read(ctx, written)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return wipeWritten{}, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
 		}
@@ -357,9 +357,10 @@ func (k HTTPSWipe) awaitWiped(ctx context.Context, work *site.Work, core HTTPSIn
 				}
 			}
 		}
+		written = read && status.Installer.State == httpsboot.InstallerWritten
 		if read && powerErr == nil {
 			if power.State == "Off" {
-				if status.Installer.State == httpsboot.InstallerWritten {
+				if written {
 					return wipeWritten{Disks: status.Installer.Wiped, Source: status.Source, CompletedAt: core.now().UTC()}, nil
 				}
 				if offSince.IsZero() {
