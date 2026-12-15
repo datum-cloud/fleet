@@ -144,6 +144,9 @@ func (b *hungBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/redfish/v1/TaskService/Tasks":   map[string]any{"Members": []any{map[string]string{"@odata.id": "/redfish/v1/TaskService/Tasks/1"}}},
 		"/redfish/v1/TaskService/Tasks/1": map[string]any{"Id": "1", "TaskState": b.taskState},
 	}
+	if b.otherSystem {
+		docs["/redfish/v1/Systems/B"] = map[string]any{"@odata.id": "/redfish/v1/Systems/B", "Id": "B", "UUID": "11111111-2222-3333-4444-555555555555"}
+	}
 	doc, ok := docs[path]
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
