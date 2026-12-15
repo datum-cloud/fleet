@@ -387,10 +387,13 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 	// races an allocation onto it and a recreated Device inherits nothing.
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		usable, err := a.capacityUsable(ctx, allocation)
-		if err != nil {
+		if err != nil && !errors.Is(err, errStorageUnread) {
 			return false, err
 		}
 		if !usable && !a.holds(ctx, allocation) {
+			if err != nil {
+				return false, err
+			}
 			return false, a.withdraw(ctx, allocation)
 		}
 	}
@@ -420,6 +423,8 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 	// No effect ran under this allocation: it never held the Device.
 	return false, a.withdraw(ctx, allocation)
 }
+
+var errStorageUnread = errors.New("waiting for discovery to read the server's storage")
 
 // withdraw deletes an allocation that never held its Device.
 func (a *Allocator) withdraw(ctx context.Context, allocation *fleetv1.MachineAllocation) error {
@@ -467,6 +472,9 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 		target := machine.Spec.HTTPSInstall
 		if target == nil || target.BootInterface != allocation.Spec.BootInterface || !slices.Equal(allocation.Spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) || machine.Spec.CleaningPolicyRef.Name != allocation.Spec.CleaningPolicy.Name || machine.Spec.DeviceName() != device.Name {
 			return false, nil
+		}
+		if read := cleaning.StorageUnread(device); read != nil {
+			return false, fmt.Errorf("%w: %s", errStorageUnread, read.Message)
 		}
 		drives, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
 		if err != nil || !slices.Equal(drives, allocation.Spec.Drives) {

@@ -259,7 +259,7 @@ type DeviceStatus struct {
 	// them: each keeps its own time and endpoint.
 	Discovery *DeviceDiscovery `json:"discovery,omitempty"`
 	// Conditions are Reachable, Authenticated, Discovered, IdentityMatched,
-	// PublicKeyUnique and ResetTypesRead.
+	// PublicKeyUnique, ResetTypesRead and DocumentsRead.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
@@ -271,7 +271,10 @@ const (
 	ConditionIdentityMatched = "IdentityMatched"
 	ConditionPublicKeyUnique = "PublicKeyUnique"
 	ConditionResetTypesRead  = "ResetTypesRead"
+	ConditionDocumentsRead   = "DocumentsRead"
 )
+
+const ReasonStorageUnread = "StorageUnread"
 
 // DeviceDiscovery is the retained BMC observation of a Device.
 type DeviceDiscovery struct {

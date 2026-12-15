@@ -972,6 +972,9 @@ func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Durati
 		if stuck := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered); stuck != nil && stuck.Status == metav1.ConditionFalse && stuck.Reason == ReasonBMCRedfishStuck {
 			return undecided(ReasonDiscoveryNotCurrent, "waiting for the BMC's Redfish service, which refuses every request including the anonymous service root, so discovery cannot read the BMC; reset the BMC out of band, for example with an IPMI cold reset")
 		}
+		if last := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered); last != nil && last.Status != metav1.ConditionTrue && last.Message != "" {
+			return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s; its last read failed (%s): %s", maxAge, last.Reason, last.Message)
+		}
 		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s", maxAge)
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {

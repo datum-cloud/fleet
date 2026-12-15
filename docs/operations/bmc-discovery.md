@@ -356,8 +356,7 @@ status:
 Each observation (`tls`, `serviceRoot`, `inventory`) carries its own time and
 endpoint and is replaced only by a newer observation of the same kind. A
 failed or refused attempt updates `lastAttemptAt` and the conditions and
-keeps every earlier observation. Inventory is all or nothing: a partially read
-BMC keeps the previous inventory. MACs are lowercase colon form and UUIDs
+keeps every earlier observation. MACs are lowercase colon form and UUIDs
 lowercase canonical. Power state is an observation; discovery never changes it.
 
 `storage` lists every Drive under each System's Storage collection, read once
@@ -374,8 +373,9 @@ skipped. A Storage drive whose `Status.State` is `Absent` is recorded with
 `absent: true`. A System whose Storage lists any drive is recorded from Storage alone,
 so no drive is recorded twice. Storage is never truncated: a System with more
 than 8 Storage resources or linked Chassis, 32 drives or 32 volumes fails the
-whole inventory, as does an unreadable Chassis or Chassis drive. A System that
-links no Storage collection has no `storage` at all, which means unknown, not a
+whole inventory. A System whose storage cannot be read is recorded with no
+`storage`, as [One unreadable document](#one-unreadable-document) describes.
+A System that links no Storage collection has no `storage` at all, which means unknown, not a
 verified empty list. A capacity that is not a positive integer is omitted,
 which means unknown. The serial number is an identity claim to
 match, not proof, and `encryptionStatus` cannot tell always-on encryption from
@@ -397,10 +397,11 @@ unknown, not zero.
 | --- | --- |
 | `Reachable` | `ServiceRootRead`; `ServiceRootUnreadable` (handshake completed, anonymous read failed); False `ConnectFailed`, `EndpointInvalid` |
 | `Authenticated` | `CredentialAccepted`; False `PinNotApproved`, `PinMismatch`, `CredentialRejected`, `CredentialConflict`, `CredentialInvalid`; Unknown `NotAttempted`, `ReadFailed`, `InventoryAccessDenied`, `BMCRedfishStuck` |
-| `Discovered` | `InventoryRead`; False for a definite refusal, including `InventoryAccessDenied` on a required read and `BMCRedfishStuck`; Unknown `Unreachable`, `ReadFailed` |
+| `Discovered` | `InventoryRead`; False for a definite refusal, including `InventoryAccessDenied` on a required read and `BMCRedfishStuck`; Unknown `Unreachable`, `ReadFailed`, `BMCSystemUnanswered` |
 | `IdentityMatched` | `Matched`; False `SystemUUIDMismatch`, `SerialMismatch`, `ModelMismatch`; Unknown `NotObserved`, `StaleObservation`, `AmbiguousSystem` |
 | `PublicKeyUnique` | `Unique`; False `SharedPublicKey`; Unknown `NotObserved` |
 | `ResetTypesRead` | `ResetTypesRead`; False `ResetActionMalformed`, `ActionInfoNotFound`, `ActionInfoUnreadable`, `ActionInfoMalformed`, `TooManyResetTypes`. Set with each recorded inventory; see [What is read](#what-is-read) |
+| `DocumentsRead` | `DocumentsRead`; False `StorageUnread`, `DocumentUnreadable`, `DocumentMalformed`. Set with each recorded inventory; see [One unreadable document](#one-unreadable-document) |
 
 A BMC that refuses the anonymous service root with HTTP 401 or 403 and then
 refuses the credentialed service root too is reported as `BMCRedfishStuck`,
@@ -498,10 +499,12 @@ not that a list was observed. The rest of the inventory is kept and
 not an observed empty list. HTTP 401, a pin mismatch or an identity failure
 during the ActionInfo request still fails the whole inventory read.
 
-To diagnose a denial, check the HTTP code and stage in the condition message.
-`authenticated-root` means the pinned request carrying Basic credentials was
-refused, not that the anonymous reachability probe failed. A later 401/403 at
-`collection`, `member` or `reset-action-info` does not establish that the
+To diagnose a denial, check the HTTP code and the stage or document in the
+condition message. A document is named by its kind and the last segment of
+its Redfish path, such as `ComputerSystem 1`, `Drive 0` or
+`Systems collection`. `authenticated-root` means the pinned request carrying
+Basic credentials was refused, not that the anonymous reachability probe failed. A later 401/403 at
+a collection, a document or `reset-action-info` does not establish that the
 password is wrong or that a login succeeded: earlier documents may be public.
 `Authenticated` is Unknown in that case, even when only optional reset metadata
 was forbidden. Required-read denials retain earlier inventory without marking
@@ -522,6 +525,52 @@ Collections follow `Members@odata.nextLink` for up to 8 pages. Every member
 must sit under its collection. Documents are decoded leniently: only the
 named properties are read, so an off-schema vendor property elsewhere in a
 document does not fail the read.
+
+### One unreadable document
+
+Some BMCs answer HTTP 5xx, or return a document that is not valid JSON of
+its type, for one resource while the rest of the service answers. A read
+that fails on a document Fleet needs to act on a server still fails the whole
+inventory, and earlier observations are kept:
+
+- the service root and the `Managers` and `Systems` collections;
+- each `ComputerSystem`, which carries the identity and power state that
+  power operations act on. When a System answers 5xx, `Discovered` is Unknown
+  with reason `BMCSystemUnanswered`, the reason the site uses for the same
+  fault (see [site execution](site-execution.md#a-management-controller-that-stops-answering)).
+  Power operations wait for a read of the System, because admission needs a
+  current identity.
+
+A failure on any other document leaves that part out, records the rest, and
+sets `DocumentsRead` False with each document and its outcome:
+
+- a Manager, which is left out of `managers`;
+- a Manager's or System's EthernetInterfaces, which are recorded as none;
+- a System's Storage, Volume, Chassis or Drive, which records the System with
+  no `storage`, and `DocumentsRead` then has reason `StorageUnread`. Storage
+  is never partial, so nothing that checks drives goes ahead until a read
+  lists every one. Installs, disk wipes and release wipes wait in `Pending`
+  and name the document that failed. An allocation
+  that has not claimed its server yet waits too, and is not withdrawn. The
+  reason does not name the System, so on a BMC that serves several, unread
+  storage on one also holds an install on another that reports none. A System
+  whose BMC reports no Storage at all is different: no document failed, so a
+  staff install is admitted and the installer's match on the host is the
+  guard.
+
+The inventory's `observedAt` then moves forward, so power operations are not
+held back by a fault in a document they do not use. HTTP 401 or 403, a pin
+mismatch, a link outside its owner, a list beyond a bound and the read's own
+deadline still fail the whole read. A read that leaves a part out is retried on the transient-failure
+backoff. An example message:
+
+```text
+the inventory was recorded without what these documents hold: System 1 storage left out, Drive 0: redfish: HTTP 500
+```
+
+A provider operation that waits with `DiscoveryNotCurrent` because the last
+complete read is too old quotes the reason and message of the read that
+failed, so the operation names the document as well.
 
 Not read: `Chassis`, `NetworkAdapters` and their ports, firmware inventory,
 sessions. Basic authentication is used; no Redfish session is created.
