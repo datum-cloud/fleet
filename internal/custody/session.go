@@ -101,6 +101,11 @@ func checkSession(_ context.Context, admission *Admission) *Refusal {
 	if ttl := spec.TTL.Duration; ttl <= 0 || ttl > ops.MaxSessionTTL {
 		return refuse(ReasonSessionInputs, "the lifetime must be positive and at most %s", ops.MaxSessionTTL)
 	}
+	// A site with no enrollment finds the System by the ID the snapshot
+	// records, so the session waits until discovery has read it.
+	if system := discoveredSystem(admission.Device); system == nil || system.ID == "" {
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the system with the recorded UUID")
+	}
 	return nil
 }
 
