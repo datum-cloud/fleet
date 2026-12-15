@@ -39,7 +39,8 @@ func (o *LifecycleOwner) ReconcileEvent(ctx context.Context, request ProjectRequ
 	if coordinator.RetryError != nil {
 		return coordinator
 	}
-	return o.projector.ReconcileEvent(ctx, request)
+	projected := o.projector.ReconcileEvent(ctx, request)
+	return projected.requeued(coordinator.RequeueAfter)
 }
 
 func (o *LifecycleOwner) acquire(ctx context.Context, request ProjectRequest) (*requestLock, bool) {

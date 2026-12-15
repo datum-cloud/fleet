@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -13,9 +14,13 @@ import (
 var ErrEventWiringUnavailable = errors.New("required event-driven integration is unavailable")
 
 // Outcome makes retry authority explicit. Waiting for a dependency event is not
-// an error and never schedules a time-based reconcile.
+// an error and never schedules a time-based reconcile. The one time-based
+// reconcile is RequeueAfter, for a status that goes stale with the clock and
+// that no event announces: a read that stops being current. requeue.go is
+// the only place the delay reaches a reconcile result.
 type Outcome struct {
-	RetryError error
+	RetryError   error
+	RequeueAfter time.Duration
 }
 
 type InProgressError struct {
@@ -87,7 +92,11 @@ func (r ProjectReconciler) Reconcile(ctx context.Context, request ProjectRequest
 		return reconcile.Result{}, err
 	}
 	outcome := r.Handler.ReconcileEvent(ctx, request)
-	return settle(ctx, outcome.RetryError)
+	result, err := settle(ctx, outcome.RetryError)
+	if err == nil && !result.Requeue {
+		result = requeueResult(result, outcome.RequeueAfter)
+	}
+	return result, err
 }
 
 // ClusterProjectReconciler reconciles a ProjectRequest only through the

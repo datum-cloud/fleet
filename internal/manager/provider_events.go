@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
@@ -115,6 +116,7 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 		return reconcile.Result{}, err
 	}
 	var retryErrors []error
+	var requeue time.Duration
 	for i := range machines.Items {
 		if err := ctx.Err(); err != nil {
 			retryErrors = append(retryErrors, err)
@@ -128,6 +130,7 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 		if outcome.RetryError != nil {
 			retryErrors = append(retryErrors, outcome.RetryError)
 		}
+		requeue = soonest(requeue, outcome.RequeueAfter)
 	}
 	if r.Installation != nil {
 		retryErrors = append(retryErrors, r.wakeInstallations(ctx)...)
@@ -135,7 +138,7 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 	if r.Session != nil {
 		retryErrors = append(retryErrors, r.wakeSessions(ctx)...)
 	}
-	return reconcile.Result{}, errors.Join(retryErrors...)
+	return requeueResult(reconcile.Result{}, requeue), errors.Join(retryErrors...)
 }
 
 // wakeInstallations hands each of the consumer's Installations to its
