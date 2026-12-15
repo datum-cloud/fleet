@@ -88,7 +88,7 @@ func TestPhysicalCatalogRequiresPhysicalRouteWithoutSyntheticIntegration(t *test
 func TestPhysicalCustomerLifecycleFlagsNeedTheirPrerequisites(t *testing.T) {
 	catalog := []string{"--physical-site-config=route.yaml", "--physical-catalog-publication"}
 	lifecycle := append(append([]string{}, catalog...), "--physical-customer-lifecycle")
-	for _, valid := range [][]string{lifecycle, append(append([]string{}, lifecycle...), "--physical-unverified-handoff")} {
+	for _, valid := range [][]string{lifecycle, append(append([]string{}, lifecycle...), "--physical-unverified-handoff"), append(append([]string{}, lifecycle...), "--management-sessions")} {
 		if err := parse(t, append(append([]string{}, required...), valid...)...); err != nil {
 			t.Fatalf("%v: %v", valid, err)
 		}
@@ -101,6 +101,8 @@ func TestPhysicalCustomerLifecycleFlagsNeedTheirPrerequisites(t *testing.T) {
 		"lifecycle with synthetic staging":      append(append([]string{"--physical-customer-lifecycle"}, catalog...), synthetic...),
 		"unverified handoff alone":              {"--physical-unverified-handoff"},
 		"unverified handoff without lifecycle":  append(append([]string{}, catalog...), "--physical-unverified-handoff"),
+		"management sessions alone":             {"--management-sessions"},
+		"management sessions without lifecycle": append(append([]string{}, catalog...), "--management-sessions"),
 	} {
 		if err := parse(t, append(append([]string{}, required...), invalid...)...); !errors.Is(err, errFlags) {
 			t.Errorf("%s: %v", name, err)

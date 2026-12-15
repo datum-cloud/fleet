@@ -78,6 +78,10 @@ spec:
                         maxItems: 8
                         items: {type: string}
                       powerControl: {type: boolean}
+                      managementSessionProfiles:
+                        type: array
+                        maxItems: 3
+                        items: {type: string, enum: [Observe, Power, Boot]}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
@@ -566,6 +570,19 @@ spec:
                     required: [capacity]
                     properties:
                       capacity: {type: string, minLength: 1}
+                  # The offering's management access when Fleet allocated.
+                  access:
+                    type: object
+                    properties:
+                      consoleModes:
+                        type: array
+                        maxItems: 8
+                        items: {type: string}
+                      powerControl: {type: boolean}
+                      managementSessionProfiles:
+                        type: array
+                        maxItems: 3
+                        items: {type: string, enum: [Observe, Power, Boot]}
               hardware: {type: object, x-kubernetes-preserve-unknown-fields: true}
               authority:
                 type: object
@@ -831,6 +848,91 @@ spec:
                   name: {type: string, minLength: 1}
                   digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
               completedAt: {type: string, format: date-time}
+              conditions:
+                type: array
+                items: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machinemanagementsessions.metal.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: metal.datumapis.com
+  names: {kind: MachineManagementSession, listKind: MachineManagementSessionList, plural: machinemanagementsessions, singular: machinemanagementsession, shortNames: [mms]}
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources: {status: {}}
+    additionalPrinterColumns:
+    - {name: Machine, type: string, jsonPath: .spec.machineRef.name}
+    - {name: Profile, type: string, jsonPath: .spec.profile}
+    - {name: Phase, type: string, jsonPath: .status.phase}
+    - {name: Expires, type: string, jsonPath: .status.expiresAt}
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            # A different Machine, profile, key or lifetime is a new session.
+            x-kubernetes-validations:
+            - {rule: 'self == oldSelf', message: a management session is immutable}
+            required: [machineRef, profile, clientPublicKey]
+            properties:
+              machineRef:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string, minLength: 1, maxLength: 253}
+              profile: {type: string, enum: [Observe, Power, Boot]}
+              # "ed25519:" and the standard base64 of 32 bytes.
+              clientPublicKey: {type: string, pattern: '^ed25519:[A-Za-z0-9+/]{43}=$'}
+              ttl:
+                type: string
+                default: 15m
+                x-kubernetes-validations:
+                - {rule: 'duration(self) >= duration("1m") && duration(self) <= duration("1h")', message: a session lasts from one minute to one hour}
+          status:
+            type: object
+            properties:
+              phase: {type: string, enum: [Pending, Ready, Ending, Ended]}
+              expiresAt: {type: string, format: date-time}
+              connection:
+                type: object
+                required: [relayURLs, routeID, gatewayPin]
+                properties:
+                  relayURLs:
+                    type: array
+                    minItems: 1
+                    maxItems: 8
+                    items: {type: string, minLength: 1, maxLength: 512}
+                  routeID: {type: string, pattern: '^[A-Za-z0-9_-]{16,128}$'}
+                  gatewayPin: {type: string, pattern: '^[a-f0-9]{64}$'}
+              result:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome: {type: string, enum: [Succeeded, Failed, Cancelled]}
+                  reason: {type: string, maxLength: 128}
+                  message: {type: string, maxLength: 1024}
+                  endedAt: {type: string, format: date-time}
+                  steps:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: object
+                      required: [action, sentAt, proven]
+                      properties:
+                        action: {type: string, enum: ['On', ForceOff, ForceRestart, PowerCycle, BootOncePxe, BootOnceHdd]}
+                        sentAt: {type: string, format: date-time}
+                        proven: {type: boolean}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}

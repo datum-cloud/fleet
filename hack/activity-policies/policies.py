@@ -422,6 +422,27 @@ policies.append(policy(METAL, "Installation", "An Installation is a customer's O
          before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
                              f"{WHO_ANY} asked to install image {{{{ {R}.spec.imageRef.name }}}} on machine"
                              f" {{{{ {R}.spec.machineRef.name }}}} (OS install {NAME})")])))
+# A customer opens a BMC session, often with generateName, so the response
+# names it. Fleet writes its status as the session runs; only its start and
+# its end are described.
+BMC_SESSION = f"{{{{ link({R}.metadata.name, {R}) }}}}"
+ON_MACHINE = f" on machine {{{{ {R}.spec.machineRef.name }}}}"
+SESSION_STATUS = [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)"]
+policies.append(policy(METAL, "MachineManagementSession",
+    "A MachineManagementSession is a customer's short-lived BMC session on a Machine.\n"
+    "Its spec is immutable. It records no keys, BMC addresses or Redfish bodies.",
+    crud("BMC session",
+         specific=[
+             rule("open", [CREATE, MAIN, *OK, BODY, f"has({R}.metadata)", f"has({R}.spec.profile)", f"has({R}.spec.machineRef)"],
+                  f"{WHO_ANY} opened a {{{{ {R}.spec.profile }}}} BMC session {BMC_SESSION}{ON_MACHINE}"),
+             rule("ready", [*SESSION_STATUS, f"{R}.status.phase == 'Ready'", f"has({R}.status.expiresAt)"],
+                  f"BMC session {NAME}{ON_MACHINE} is ready until {{{{ {R}.status.expiresAt }}}}",
+                  "Fleet writes status as the session runs. It is Ready once and Ended once."),
+             rule("ended", [*SESSION_STATUS, f"{R}.status.phase == 'Ended'", f"has({R}.status.result)"],
+                  f"BMC session {NAME}{ON_MACHINE}"
+                  f" {{{{ {{'Succeeded': 'ended', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.result.outcome] }}}}"
+                  f"{{{{ has({R}.status.result.reason) ? ': ' + {R}.status.result.reason : '' }}}}"),
+         ])))
 
 
 # ---- write -----------------------------------------------------------------

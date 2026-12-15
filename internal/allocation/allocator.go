@@ -737,6 +737,7 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 				MachineProfileRef:  fleetv1.ContentReference{Name: request.Profile.Name, Generation: request.Profile.Generation, Digest: profileDigest},
 				CPU:                request.Profile.Spec.CPU,
 				Memory:             request.Profile.Spec.Memory,
+				Access:             request.Offering.Spec.Access,
 			},
 			Hardware:       hardware,
 			HTTPSInstall:   physical,

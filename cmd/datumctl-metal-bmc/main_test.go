@@ -31,8 +31,9 @@ func TestUsage(t *testing.T) {
 }
 
 func TestNoSessionAPI(t *testing.T) {
+	t.Setenv(envAPIHost, "")
 	var out, errOut bytes.Buffer
-	if code := run(context.Background(), []string{"machine-a"}, &out, &errOut); code != exitError || !strings.Contains(errOut.String(), "MachineManagementSession") {
+	if code := run(context.Background(), []string{"--kubeconfig", filepath.Join(t.TempDir(), "missing"), "machine-a"}, &out, &errOut); code != exitError || !strings.Contains(errOut.String(), "MachineManagementSession") {
 		t.Fatalf("run = %d %q", code, errOut.String())
 	}
 }

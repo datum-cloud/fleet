@@ -601,3 +601,53 @@ func TestCapacityAdoptionStaysDisabledAndRetained(t *testing.T) {
 		})
 	}
 }
+
+func sessionObject(spec map[string]any) map[string]any {
+	return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineManagementSession", "metadata": map[string]any{"name": "web-1-x7k2p", "namespace": "default"}, "spec": spec}
+}
+
+// TestManagementSessionSpecIsBoundedAndImmutable: a session names a Machine,
+// a known profile, an Ed25519 key and a lifetime of one minute to one hour,
+// and none of them changes afterwards.
+func TestManagementSessionSpecIsBoundedAndImmutable(t *testing.T) {
+	crd := loadCRDs(t)["machinemanagementsessions.metal.datumapis.com"]
+	key := "ed25519:" + strings.Repeat("A", 43) + "="
+	spec := func(change func(map[string]any)) map[string]any {
+		s := map[string]any{"machineRef": map[string]any{"name": "web-1"}, "profile": "Boot", "clientPublicKey": key, "ttl": "15m"}
+		if change != nil {
+			change(s)
+		}
+		return s
+	}
+	for _, test := range []struct {
+		name    string
+		spec    map[string]any
+		allowed bool
+	}{
+		{"complete", spec(nil), true},
+		{"a Go duration", spec(func(s map[string]any) { s["ttl"] = "15m0s" }), true},
+		{"one hour", spec(func(s map[string]any) { s["ttl"] = "1h" }), true},
+		{"over one hour", spec(func(s map[string]any) { s["ttl"] = "61m" }), false},
+		{"under one minute", spec(func(s map[string]any) { s["ttl"] = "30s" }), false},
+		{"an unknown profile", spec(func(s map[string]any) { s["profile"] = "Admin" }), false},
+		{"a key without its prefix", spec(func(s map[string]any) { s["clientPublicKey"] = strings.Repeat("A", 43) + "=" }), false},
+		{"a short key", spec(func(s map[string]any) { s["clientPublicKey"] = "ed25519:AAAA" }), false},
+		{"no Machine", spec(func(s map[string]any) { delete(s, "machineRef") }), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, sessionObject(test.spec), nil); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+	for name, change := range map[string]func(map[string]any){
+		"Machine": func(s map[string]any) { s["machineRef"] = map[string]any{"name": "web-2"} },
+		"profile": func(s map[string]any) { s["profile"] = "Observe" },
+		"key":     func(s map[string]any) { s["clientPublicKey"] = "ed25519:" + strings.Repeat("B", 43) + "=" },
+		"ttl":     func(s map[string]any) { s["ttl"] = "1h" },
+	} {
+		if errs := validateObject(t, crd, sessionObject(spec(change)), sessionObject(spec(nil))); len(errs) == 0 {
+			t.Errorf("a changed %s was accepted", name)
+		}
+	}
+}

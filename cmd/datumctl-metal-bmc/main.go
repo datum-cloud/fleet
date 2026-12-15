@@ -2,6 +2,10 @@
 // allocated Machine and serves its Redfish service on a loopback address.
 // It runs as the datumctl plugin "datumctl metal bmc".
 //
+// Run by datumctl, it uses the project datumctl selected and datumctl's
+// credentials helper. With --kubeconfig or --context it uses a kubeconfig
+// for the project's API instead.
+//
 // It makes the session key in memory, creates a MachineManagementSession,
 // waits for it, reaches the site gateway through the relay with the
 // gateway's certificate pinned, and serves Redfish locally with throwaway
@@ -13,7 +17,6 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,12 +27,17 @@ import (
 	"time"
 
 	"go.datum.net/fleet/internal/bmcsession/connector"
+	"go.datum.net/fleet/internal/bmcsession/sessionclient"
 )
 
-// newSessions returns the client for the MachineManagementSession API. The
-// API does not exist yet; its implementation replaces this.
-var newSessions = func() (connector.Sessions, error) {
-	return nil, errors.New("this build has no MachineManagementSession API client")
+// newSessions returns the client for the project's MachineManagementSession
+// API. Tests replace it.
+var newSessions = func(c credentials) (connector.Sessions, error) {
+	config, err := c.restConfig()
+	if err != nil {
+		return nil, err
+	}
+	return sessionclient.New(config)
 }
 
 const (
@@ -49,6 +57,8 @@ func run(parent context.Context, args []string, stdout, stderr io.Writer) int {
 	ttl := flags.Duration("ttl", 15*time.Minute, "session lifetime, from 1m to 1h")
 	listen := flags.String("listen", "127.0.0.1:0", "loopback address of the local Redfish endpoint")
 	relayCA := flags.String("relay-ca-file", "", "PEM roots for the relay's TLS (default: the system roots)")
+	kubeconfig := flags.String("kubeconfig", "", "kubeconfig of the project's API, instead of the project datumctl selected")
+	kubeContext := flags.String("context", "", "kubeconfig context to use, instead of the project datumctl selected")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: datumctl metal bmc [flags] MACHINE")
 		flags.PrintDefaults()
@@ -81,7 +91,7 @@ func run(parent context.Context, args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 	}
-	sessions, err := newSessions()
+	sessions, err := newSessions(credentials{Kubeconfig: *kubeconfig, Context: *kubeContext, Getenv: os.Getenv})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError

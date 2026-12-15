@@ -1,0 +1,14 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: metal.datumapis.com-session-operator
+  annotations:
+    kubernetes.io/display-name: Fleet BMC Session Operator
+    kubernetes.io/description: Open and close short-lived BMC sessions on a project's Machines
+spec:
+  launchStage: Alpha
+  inheritedRoles:
+    - name: metal.datumapis.com-viewer
+  includedPermissions:
+    - metal.datumapis.com/machinemanagementsessions.create
+    - metal.datumapis.com/machinemanagementsessions.delete

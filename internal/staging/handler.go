@@ -48,6 +48,9 @@ type Handler struct {
 	// Machine is gone before what it held is released.
 	Live     client.Reader
 	Provider client.Client
+	// ProviderLive reads the provider project past any cache. It confirms
+	// that a session has no operation before the session's finalizer goes.
+	ProviderLive client.Reader
 	// Allocator allocates and releases in the provider project, on custody.
 	Allocator       *allocation.Allocator
 	Project         controller.ProjectIdentity
@@ -60,6 +63,10 @@ type Handler struct {
 	// projector request spec.powerState. Unset is the simulator, whose
 	// servers are handed over off.
 	ServePower bool
+	// ServeSessions admits MachineManagementSessions. The site must run the
+	// session gateway. Gateways reads the connection details it reports.
+	ServeSessions bool
+	Gateways      SessionGateways
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -676,6 +683,9 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 			power.Requests = template.Allocator
 		}
 		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, power)
+		if template.ServeSessions {
+			handlers.Session = SessionHandler{Handler: handler, Gateways: template.Gateways}
+		}
 		return handlers, nil
 	}
 }

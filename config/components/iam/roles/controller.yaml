@@ -31,6 +31,11 @@ spec:
     - metal.datumapis.com/machineallocations.patch
     - metal.datumapis.com/machineallocations.updateStatus
     - metal.datumapis.com/installations.updateStatus
+    # The session controller keeps a finalizer on each session until its
+    # result is recorded, and writes its status.
+    - metal.datumapis.com/machinemanagementsessions.update
+    - metal.datumapis.com/machinemanagementsessions.patch
+    - metal.datumapis.com/machinemanagementsessions.updateStatus
     # Admission resolves an image through its publication record.
     - metal.datumapis.com/machineimagepublications.list
     - metal.datumapis.com/machineimagepublications.get
