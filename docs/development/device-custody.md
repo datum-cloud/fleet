@@ -569,12 +569,23 @@ Machine, and Fleet still starts nothing on it by itself.
   the Machine's status together once the ports are handed over.
 - **Status.** A bound adopted Machine with no interfaces reports `Bound`
   true, `NetworkReady` true and the declared hardware. It reports `Ready`
-  true with reason `Adopted`, phase `Ready`, only while BMC discovery of
-  the server is current, within twice the discovery interval, and matched
-  the server's identity. Otherwise it reports `Ready` unknown with reason
-  `AdoptedUnobserved`, phase `Pending`, and is retried. Fleet did not
-  install the workload the server runs and does not vouch for it; the
-  reason says so, and `Ready` says only that Fleet can see the server.
+  true with reason `Adopted`, phase `Ready`, only while the latest BMC
+  discovery attempt of the server succeeded (`Discovered` true) and
+  matched the server's identity (`IdentityMatched` true), both at the
+  Device's current generation. Otherwise it reports `Ready` unknown with
+  reason `AdoptedUnobserved`, phase `Pending`. Fleet did not install the
+  workload the server runs and does not vouch for it; the reason says so,
+  and `Ready` says only that Fleet can see the server.
+
+  `Ready` follows events, not the clock. Every discovery attempt, a failed
+  one included, writes the Device's status, and a Device status change wakes
+  the consumer's Machines through the provider event watch, so a failed
+  attempt turns `Ready` unknown and a later success turns it true again.
+  The limit is that the status says nothing about its own age: if the
+  discovery process stops running altogether, no attempt is written, and
+  `Ready` keeps its last computed value until the next event. Custody
+  admission still re-checks discovery freshness before any effect, so
+  nothing unsafe follows from it.
 - **Before the Machine binds.** From the moment staff set the marker until
   a Machine binds the server, custody has no holder, which would admit staff
   commissioning, power, disk wipe and installation and destroy the workload

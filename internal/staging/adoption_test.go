@@ -1,7 +1,6 @@
 package staging
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +13,6 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/custody"
-	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/tenancy"
 )
 
@@ -200,9 +197,9 @@ func TestAnAdoptedMachineIsNotReinstalledWithoutADeclaredTarget(t *testing.T) {
 }
 
 // TestAnAdoptedMachineIsReadyOnlyWhileItsServerIsObserved reports Ready True
-// with reason Adopted while BMC discovery of the server is current and
-// matched its identity, and Ready Unknown with reason AdoptedUnobserved, with
-// the Machine retried, once discovery is old or no longer matches.
+// with reason Adopted while the latest BMC discovery attempt succeeded and
+// matched the server's identity, and Ready Unknown with reason
+// AdoptedUnobserved once it no longer matches.
 func TestAnAdoptedMachineIsReadyOnlyWhileItsServerIsObserved(t *testing.T) {
 	s := startStack(t)
 	s.dedicatedOffering()
@@ -219,21 +216,6 @@ func TestAnAdoptedMachineIsReadyOnlyWhileItsServerIsObserved(t *testing.T) {
 	if err != nil || record == nil {
 		t.Fatalf("allocation = %v, %v", record, err)
 	}
-	machine := s.get(claim)
-	for name, now := range map[string]time.Time{"discovery is old": time.Now().Add(3 * custody.DefaultDiscoveryMaxAge)} {
-		outcome := handler.adopted(s.ctx, machine, record, now)
-		var waiting manager.InProgressError
-		if !errors.As(outcome.RetryError, &waiting) {
-			t.Fatalf("%s: retry = %v", name, outcome.RetryError)
-		}
-		got := s.get(claim)
-		assertCondition(t, got, "Ready", metav1.ConditionUnknown, ReasonAdoptedUnobserved)
-		assertCondition(t, got, "Bound", metav1.ConditionTrue, "MachineAllocationActive")
-		if got.Status.Phase != "Pending" {
-			t.Fatalf("%s: phase = %q", name, got.Status.Phase)
-		}
-	}
-
 	// The identity condition no longer holds at the Device's generation.
 	current := &inventory.Device{}
 	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(device), current); err != nil {
@@ -243,8 +225,8 @@ func TestAnAdoptedMachineIsReadyOnlyWhileItsServerIsObserved(t *testing.T) {
 	if err := s.admin.Status().Update(s.ctx, current); err != nil {
 		t.Fatal(err)
 	}
-	if outcome := handler.adopted(s.ctx, s.get(claim), record, time.Now()); outcome.RetryError == nil {
-		t.Fatal("a Device whose identity did not match is observed")
+	if outcome := handler.adopted(s.ctx, s.get(claim), record, time.Now()); outcome.RetryError != nil {
+		t.Fatal(outcome.RetryError)
 	}
 	assertCondition(t, s.get(claim), "Ready", metav1.ConditionUnknown, ReasonAdoptedUnobserved)
 
@@ -257,40 +239,4 @@ func TestAnAdoptedMachineIsReadyOnlyWhileItsServerIsObserved(t *testing.T) {
 		t.Fatal(outcome.RetryError)
 	}
 	assertCondition(t, s.get(claim), "Ready", metav1.ConditionTrue, ReasonAdopted)
-}
-
-// TestAnAdoptedMachineIsLookedAtAgainWhenDiscoveryGoesStale asks for a new
-// look at the Machine when the read of its server stops being current, which
-// no event announces, and finds Ready Unknown with reason AdoptedUnobserved
-// when it is looked at then.
-func TestAnAdoptedMachineIsLookedAtAgainWhenDiscoveryGoesStale(t *testing.T) {
-	s := startStack(t)
-	s.dedicatedOffering()
-	device := s.server(1)
-	s.adopt(device.Name, consumerProject.RouteName)
-	s.publish(s.public, consumerProject)
-	handler := s.handler()
-	claim := dedicatedClaim("adopted")
-	s.createIn(s.public, claim)
-	drive(t, s.ctx, handler, consumerProject, claim, 2)
-	assertCondition(t, s.get(claim), "Ready", metav1.ConditionTrue, ReasonAdopted)
-	record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
-	if err != nil || record == nil {
-		t.Fatalf("allocation = %v, %v", record, err)
-	}
-
-	now := time.Now()
-	outcome := handler.adopted(s.ctx, s.get(claim), record, now)
-	if outcome.RetryError != nil || outcome.RequeueAfter <= 0 || outcome.RequeueAfter > custody.DefaultDiscoveryMaxAge+2*time.Second {
-		t.Fatalf("a Machine that is Ready = %+v", outcome)
-	}
-	assertCondition(t, s.get(claim), "Ready", metav1.ConditionTrue, ReasonAdopted)
-
-	// Looked at again when it asked to be, discovery is no longer current.
-	outcome = handler.adopted(s.ctx, s.get(claim), record, now.Add(outcome.RequeueAfter))
-	var waiting manager.InProgressError
-	if !errors.As(outcome.RetryError, &waiting) {
-		t.Fatalf("after the requeue delay = %+v", outcome)
-	}
-	assertCondition(t, s.get(claim), "Ready", metav1.ConditionUnknown, ReasonAdoptedUnobserved)
 }

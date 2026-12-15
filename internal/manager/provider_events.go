@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
@@ -44,6 +43,13 @@ func (r ProviderEventRequest) String() string {
 // valid accepts namespaced and cluster-scoped provider objects alike.
 func (r ProviderEventRequest) valid() bool {
 	return r.AuthorityID != "" && r.ProjectUID != "" && r.Name != "" && r.UID != ""
+}
+
+// ProviderEventHandler is the event handler that wakes a consumer's Machines
+// when a provider-project object changes, for wiring a controller to the
+// provider cluster's cache.
+func ProviderEventHandler(project controller.ProjectIdentity) handler.TypedEventHandler[client.Object, ProviderEventRequest] {
+	return typedProviderEventMap(project)
 }
 
 func typedProviderEventMap(project controller.ProjectIdentity) handler.TypedEventHandler[client.Object, ProviderEventRequest] {
@@ -116,7 +122,6 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 		return reconcile.Result{}, err
 	}
 	var retryErrors []error
-	var requeue time.Duration
 	for i := range machines.Items {
 		if err := ctx.Err(); err != nil {
 			retryErrors = append(retryErrors, err)
@@ -130,7 +135,6 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 		if outcome.RetryError != nil {
 			retryErrors = append(retryErrors, outcome.RetryError)
 		}
-		requeue = soonest(requeue, outcome.RequeueAfter)
 	}
 	if r.Installation != nil {
 		retryErrors = append(retryErrors, r.wakeInstallations(ctx)...)
@@ -138,7 +142,7 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 	if r.Session != nil {
 		retryErrors = append(retryErrors, r.wakeSessions(ctx)...)
 	}
-	return requeueResult(reconcile.Result{}, requeue), errors.Join(retryErrors...)
+	return reconcile.Result{}, errors.Join(retryErrors...)
 }
 
 // wakeInstallations hands each of the consumer's Installations to its

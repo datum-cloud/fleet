@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -211,13 +210,10 @@ func (r RouteReconciler) Reconcile(ctx context.Context, request RouteRequest) (r
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	var requeue time.Duration
 	for _, target := range targets {
-		outcome := r.Handler.ReconcileEvent(ctx, target)
-		if outcome.RetryError != nil {
+		if outcome := r.Handler.ReconcileEvent(ctx, target); outcome.RetryError != nil {
 			return settle(ctx, outcome.RetryError)
 		}
-		requeue = soonest(requeue, outcome.RequeueAfter)
 	}
-	return requeueResult(reconcile.Result{}, requeue), nil
+	return reconcile.Result{}, nil
 }

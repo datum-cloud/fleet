@@ -82,6 +82,7 @@ func DiscoverPower(ctx context.Context, api client.Client, enrollment Enrollment
 		if !matched {
 			status, reason = metav1.ConditionFalse, "FixtureEnrollmentDiffers"
 		}
+		apiMeta.SetStatusCondition(&device.Status.Conditions, metav1.Condition{Type: inventory.ConditionDiscovered, Status: metav1.ConditionTrue, Reason: "FixtureEnrollment", Message: "Synthetic discovery from the simulator site's enrollment.", ObservedGeneration: device.Generation})
 		apiMeta.SetStatusCondition(&device.Status.Conditions, metav1.Condition{Type: inventory.ConditionIdentityMatched, Status: status, Reason: reason, Message: "Synthetic discovery from the simulator site's enrollment.", ObservedGeneration: device.Generation})
 		if err := api.Status().Update(ctx, device); err != nil {
 			failed = errors.Join(failed, err)

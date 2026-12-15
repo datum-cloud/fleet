@@ -28,7 +28,6 @@ import (
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/controller"
-	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/offering"
 	"go.datum.net/fleet/internal/tenancy"
@@ -419,9 +418,9 @@ func (h Handler) allocationOnly(ctx context.Context, claim *fleetv1.Machine, rec
 // adopted reports a Machine bound to an adopted server. Its owner powers,
 // restarts and installs it as any bound Machine's owner does. Fleet did not
 // install the workload the server runs and does not vouch for it, so the
-// Machine is Ready with reason Adopted only while BMC discovery is current
-// and matched the server's identity, and Ready is Unknown with reason
-// AdoptedUnobserved otherwise. Fleet does not attach an adopted server's
+// Machine is Ready with reason Adopted only while the latest BMC discovery
+// attempt succeeded and matched the server's identity, and Ready is Unknown
+// with reason AdoptedUnobserved otherwise. Fleet does not attach an adopted server's
 // network, so a Machine that requests interfaces reports NetworkReady
 // False, and is not Ready.
 func (h Handler) adopted(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time) manager.Outcome {
@@ -431,49 +430,42 @@ func (h Handler) adopted(ctx context.Context, claim *fleetv1.Machine, record *fl
 		ready := condition("Ready", metav1.ConditionFalse, claim.Generation, ReasonAdoptedNetwork, message)
 		return h.boundWithoutNetwork(ctx, claim, record, now, "Pending", &network, ready)
 	}
-	observed, staleIn, err := h.observed(ctx, record, now)
+	observed, err := h.observed(ctx, record)
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
 	network := condition("NetworkReady", metav1.ConditionTrue, claim.Generation, "NoAttachmentsRequired", "No network interfaces were requested.")
 	if observed {
 		ready := condition("Ready", metav1.ConditionTrue, claim.Generation, ReasonAdopted, "The server is bound to this Machine with the workload it already ran. Fleet did not install that workload.")
-		outcome := h.boundWithoutNetwork(ctx, claim, record, now, "Ready", &network, ready)
-		// Discovery ageing out is no event, so Ready is looked at again
-		// when the read stops being current.
-		if outcome.RetryError == nil {
-			outcome.RequeueAfter = staleIn
-		}
-		return outcome
+		return h.boundWithoutNetwork(ctx, claim, record, now, "Ready", &network, ready)
 	}
 	ready := condition("Ready", metav1.ConditionUnknown, claim.Generation, ReasonAdoptedUnobserved, "Fleet has no current read of this server's BMC that matches its identity.")
-	outcome := h.boundWithoutNetwork(ctx, claim, record, now, "Pending", &network, ready)
-	if outcome.RetryError == nil {
-		// Nothing else wakes this Machine when discovery recovers.
-		outcome.RetryError = manager.InProgressError{Reason: "the adopted server's BMC discovery is not current"}
-	}
-	return outcome
+	// A Device status change, which every discovery attempt makes, wakes
+	// this Machine when discovery recovers.
+	return h.boundWithoutNetwork(ctx, claim, record, now, "Pending", &network, ready)
 }
 
-// observed reports whether BMC discovery of the allocation's Device is
-// current and matched the Device's recorded identity. When it is, it also
-// returns how long until the read is older than discovery may be, which is
-// when the answer changes with no event.
-func (h Handler) observed(ctx context.Context, record *fleetv1.MachineAllocation, now time.Time) (bool, time.Duration, error) {
+// observed reports whether the latest BMC discovery attempt of the
+// allocation's Device succeeded and matched the Device's recorded identity.
+// Every attempt, a failed one included, writes the Device's status, and a
+// Device status change wakes the consumer's Machines, so Ready follows the
+// result discovery recorded rather than the age of a read.
+func (h Handler) observed(ctx context.Context, record *fleetv1.MachineAllocation) (bool, error) {
 	device := &inventory.Device{}
 	switch err := h.Provider.Get(ctx, client.ObjectKey{Namespace: h.Allocator.Namespace, Name: record.Spec.DeviceRef.Name}, device); {
 	case apierrors.IsNotFound(err):
-		return false, 0, nil
+		return false, nil
 	case err != nil:
-		return false, 0, err
+		return false, err
 	}
-	if string(device.UID) != record.Labels[fleetv1.LabelDeviceUID] || !custody.DiscoveryCurrent(device, now, custody.DefaultDiscoveryMaxAge) {
-		return false, 0, nil
+	if string(device.UID) != record.Labels[fleetv1.LabelDeviceUID] || device.Spec.BMC == nil {
+		return false, nil
 	}
-	// The read is stale once it is older than the maximum age, so the check
-	// runs a second after that.
-	readAt := device.Status.Discovery.Inventory.ObservedAt.Time
-	return true, readAt.Add(custody.DefaultDiscoveryMaxAge + time.Second).Sub(now), nil
+	current := func(kind string) bool {
+		found := apiMeta.FindStatusCondition(device.Status.Conditions, kind)
+		return found != nil && found.Status == metav1.ConditionTrue && found.ObservedGeneration == device.Generation
+	}
+	return current(inventory.ConditionDiscovered) && current(inventory.ConditionIdentityMatched), nil
 }
 
 // boundWithoutNetwork writes the status of a bound Machine whose network

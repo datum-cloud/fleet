@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -198,14 +197,11 @@ func provenPower(state *ops.DeviceCustody) *ops.PowerObservation {
 // Chain runs projectors in order and stops at the first that must retry.
 func Chain(handlers ...Handler) Handler {
 	return HandlerFunc(func(ctx context.Context, request ProjectRequest) Outcome {
-		var requeue time.Duration
 		for _, handler := range handlers {
-			outcome := handler.ReconcileEvent(ctx, request)
-			if outcome.RetryError != nil {
+			if outcome := handler.ReconcileEvent(ctx, request); outcome.RetryError != nil {
 				return outcome
 			}
-			requeue = soonest(requeue, outcome.RequeueAfter)
 		}
-		return Outcome{}.requeued(requeue)
+		return Outcome{}
 	})
 }
