@@ -16,12 +16,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// claim records a planned slot, expecting the model api.device records.
+// claim records a planned slot, expecting the model api.device records. It
+// is written in the provider project, as staff write it, so the DeviceClaim
+// model check admits it once the webhook is installed.
 func (api *liveAPI) claim(name string) *inventory.DeviceClaim {
 	api.t.Helper()
+	api.model("test", "default")
 	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation,
-		ExpectedIdentity: inventory.ExpectedIdentity{Model: "test"}, Placement: inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-example"}}}}
-	if err := api.admin.Create(context.Background(), claim); err != nil {
+		DeviceTypeRef: inventory.LocalReference{Name: "test"}, Placement: inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-example"}}}}
+	if err := api.actor("operator", "system:masters").Create(context.Background(), claim); err != nil {
 		api.t.Fatal(err)
 	}
 	return claim
@@ -126,15 +129,16 @@ func TestPlannedCapacityThroughTheWebhook(t *testing.T) {
 			t.Fatal(err)
 		}
 		device := api.device("mismatch", "default", "mismatch-serial", "a6666666-6666-6666-6666-666666666666")
-		claim.Spec.ExpectedIdentity.Model = "planned-model"
-		if err := api.admin.Update(ctx, claim); err != nil {
+		api.model("planned-model", "default")
+		claim.Spec.DeviceTypeRef.Name = "planned-model"
+		if err := operator.Update(ctx, claim); err != nil {
 			t.Fatal(err)
 		}
 		requireDenied(t, operator.Update(ctx, attach(capacity, device)), "its DeviceClaim expects")
 		// Staff correct the claim to accept the substitute; then a second
 		// identified Device recorded at the slot makes it ambiguous.
-		claim.Spec.ExpectedIdentity.Model = "test"
-		if err := api.admin.Update(ctx, claim); err != nil {
+		claim.Spec.DeviceTypeRef.Name = "test"
+		if err := operator.Update(ctx, claim); err != nil {
 			t.Fatal(err)
 		}
 		second := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "mismatch-second", Namespace: "default"}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: claim.Name}, Identity: inventory.DeviceIdentity{Model: "test", Serial: "second-serial", SystemUUID: "a7777777-7777-7777-7777-777777777777"}}}
@@ -194,10 +198,11 @@ func TestPlannedCapacityThroughTheWebhook(t *testing.T) {
 			t.Fatal(err)
 		}
 		const name = "slot-example-01"
-		if err := api.admin.Create(ctx, &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: InventoryNamespace}, Spec: inventory.DeviceClaimSpec{
-			Lifecycle:        inventory.ClaimInstallation,
-			ExpectedIdentity: inventory.ExpectedIdentity{Model: "example"},
-			Placement:        inventory.Placement{Scope: "RackUnits", RackRef: &inventory.LocalReference{Name: "rack-example-01"}, Position: 12, Height: 1, Face: "front"},
+		api.model("example", InventoryNamespace)
+		if err := operator.Create(ctx, &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: InventoryNamespace}, Spec: inventory.DeviceClaimSpec{
+			Lifecycle:     inventory.ClaimInstallation,
+			DeviceTypeRef: inventory.LocalReference{Name: "example"},
+			Placement:     inventory.Placement{Scope: "RackUnits", RackRef: &inventory.LocalReference{Name: "rack-example-01"}, Position: 12, Height: 1, Face: "front"},
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -214,10 +219,11 @@ func TestPlannedCapacityThroughTheWebhook(t *testing.T) {
 			t.Fatalf("setting the cleaning policy of planned capacity: %v", err)
 		}
 		device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: InventoryNamespace, Labels: map[string]string{"fleet.datumapis.com/hardware-model": "example"}}, Spec: inventory.DeviceSpec{
-			ClaimRef:   inventory.LocalReference{Name: name},
-			Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-server-example-001", SystemUUID: "00000000-0000-4000-8000-000000000101"},
-			BMC:        &inventory.BMC{Endpoint: "https://192.0.2.1:443"},
-			Interfaces: []inventory.Interface{{Name: "primary", MACAddress: "02:00:00:00:00:01"}},
+			ClaimRef:      inventory.LocalReference{Name: name},
+			DeviceTypeRef: &inventory.LocalReference{Name: "example"},
+			Identity:      inventory.DeviceIdentity{Model: "example", Serial: "serial-server-example-001", SystemUUID: "00000000-0000-4000-8000-000000000101"},
+			BMC:           &inventory.BMC{Endpoint: "https://192.0.2.1:443"},
+			Interfaces:    []inventory.Interface{{Name: "primary", MACAddress: "02:00:00:00:00:01"}},
 		}}
 		if err := api.admin.Create(ctx, device); err != nil {
 			t.Fatal(err)
@@ -289,7 +295,7 @@ func TestDeviceClaimDeletionInADeletingNamespace(t *testing.T) {
 	// capacity in another namespace is written before the webhook exists.
 	namespace := api.namespace("teardown")
 	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: "slot-teardown", Namespace: namespace.Name}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation,
-		ExpectedIdentity: inventory.ExpectedIdentity{Model: "test"}, Placement: inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-example"}}}}
+		DeviceTypeRef: inventory.LocalReference{Name: "test"}, Placement: inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-example"}}}}
 	if err := api.admin.Create(ctx, claim); err != nil {
 		t.Fatal(err)
 	}
@@ -310,5 +316,42 @@ func TestDeviceClaimDeletionInADeletingNamespace(t *testing.T) {
 	}
 	if api.exists(claim) {
 		t.Fatal("the claim survived")
+	}
+}
+
+// TestClaimModelThroughTheWebhook runs the DeviceClaim model check behind the
+// packaged webhook against a real API server: a claim must name a catalog
+// model that fits its rack span, and an update that keeps the model is not
+// routed to the service at all.
+func TestClaimModelThroughTheWebhook(t *testing.T) {
+	api := startAPI(t)
+	ctx := context.Background()
+	api.model("test", "default")
+	server := api.installWebhook()
+	operator := api.actor("operator", "system:masters")
+	slot := func(name, model string, height int32) *inventory.DeviceClaim {
+		return &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation,
+			DeviceTypeRef: inventory.LocalReference{Name: model}, Placement: inventory.Placement{Scope: "RackUnits", RackRef: &inventory.LocalReference{Name: "rack9"}, Position: 12, Height: height, Face: "front"}}}
+	}
+	requireDenied(t, operator.Create(ctx, slot("slot-absent", "absent", 1)), "hardware model absent is not in the catalog")
+	requireDenied(t, operator.Create(ctx, slot("slot-tall", "test", 2)), "placement height 2U does not match the 1U height of hardware model test")
+	claim := slot("slot-fits", "test", 1)
+	if err := operator.Create(ctx, claim); err != nil {
+		t.Fatalf("a claim for a catalog model that fits: %v", err)
+	}
+	moved := claim.DeepCopyObject().(*inventory.DeviceClaim)
+	moved.Spec.DeviceTypeRef.Name = "absent"
+	requireDenied(t, operator.Update(ctx, moved), "hardware model absent is not in the catalog")
+
+	// With the service gone, a write that keeps the model is still admitted;
+	// one that sets it fails closed.
+	server.Close()
+	renamed := claim.DeepCopyObject().(*inventory.DeviceClaim)
+	renamed.Spec.DisplayName = "Rack 9 U12"
+	if err := api.admin.Update(ctx, renamed); err != nil {
+		t.Fatalf("an update that keeps the model was routed to the service: %v", err)
+	}
+	if err := operator.Create(ctx, slot("slot-outage", "test", 1)); err == nil {
+		t.Fatal("a claim was created while the model check was unavailable")
 	}
 }

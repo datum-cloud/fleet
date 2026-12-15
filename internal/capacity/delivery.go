@@ -31,17 +31,19 @@ func SlotCandidates(claim string, devices []inventory.Device) []*inventory.Devic
 }
 
 // MatchesClaim reports whether the Device is the equipment the claim expects:
-// the same model and, when the claim names one, the same manufacturer.
-// Both compare case-insensitively after trimming spaces.
+// it names the same DeviceType. A Device that names no DeviceType does not
+// match.
 func MatchesClaim(claim *inventory.DeviceClaim, device *inventory.Device) bool {
-	expected, recorded := claim.Spec.ExpectedIdentity, device.Spec.Identity
-	same := func(left, right string) bool {
-		return strings.EqualFold(strings.TrimSpace(left), strings.TrimSpace(right))
+	return claim.Spec.DeviceTypeRef.Name != "" && device.Spec.DeviceTypeRef != nil && device.Spec.DeviceTypeRef.Name == claim.Spec.DeviceTypeRef.Name
+}
+
+// ModelMismatch says how the Device differs from the model the claim
+// expects, for a Device MatchesClaim refuses.
+func ModelMismatch(claim *inventory.DeviceClaim, device *inventory.Device) string {
+	if device.Spec.DeviceTypeRef == nil || device.Spec.DeviceTypeRef.Name == "" {
+		return fmt.Sprintf("Device %s names no hardware model, but the slot expects %s", device.Name, claim.Spec.DeviceTypeRef.Name)
 	}
-	if strings.TrimSpace(expected.Model) == "" || !same(expected.Model, recorded.Model) {
-		return false
-	}
-	return strings.TrimSpace(expected.Manufacturer) == "" || same(expected.Manufacturer, recorded.Manufacturer)
+	return fmt.Sprintf("Device %s is hardware model %s, but the slot expects %s", device.Name, device.Spec.DeviceTypeRef.Name, claim.Spec.DeviceTypeRef.Name)
 }
 
 // Delivery derives the capacity's Delivered condition from its spec, its
@@ -96,8 +98,7 @@ func (p *Projector) Delivery(ctx context.Context, capacity *metal.MachineCapacit
 		}
 		return condition(metav1.ConditionFalse, metal.ReasonMismatch, fmt.Sprintf("More than one candidate Device is recorded at the slot: %s.", strings.Join(names, ", "))), nil
 	case !MatchesClaim(claim, candidates[0]):
-		expected, recorded := claim.Spec.ExpectedIdentity, candidates[0].Spec.Identity
-		return condition(metav1.ConditionFalse, metal.ReasonMismatch, fmt.Sprintf("Device %s is %s, but the slot expects %s.", candidates[0].Name, identity(recorded.Manufacturer, recorded.Model), identity(expected.Manufacturer, expected.Model))), nil
+		return condition(metav1.ConditionFalse, metal.ReasonMismatch, ModelMismatch(claim, candidates[0])+"."), nil
 	}
 	return condition(metav1.ConditionFalse, metal.ReasonArrived, fmt.Sprintf("Device %s is recorded at the slot and is the expected model; it is not attached.", candidates[0].Name)), nil
 }
@@ -119,11 +120,4 @@ func namesOf(names []string) string {
 		list = fmt.Sprintf("%s and %d more", list, len(names)-maxNamed)
 	}
 	return fmt.Sprintf("Devices %s are", list)
-}
-
-func identity(manufacturer, model string) string {
-	if strings.TrimSpace(manufacturer) == "" {
-		return fmt.Sprintf("model %q", model)
-	}
-	return fmt.Sprintf("%q model %q", manufacturer, model)
 }

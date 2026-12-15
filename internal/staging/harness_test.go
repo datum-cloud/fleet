@@ -272,10 +272,11 @@ func (s *stack) record(n int, claim string) *inventory.Device {
 	name := fmt.Sprintf("server-example-%03d", n)
 	mac := fmt.Sprintf("02:00:00:00:00:%02x", n)
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace, Labels: map[string]string{"fleet.datumapis.com/hardware-model": "example"}}, Spec: inventory.DeviceSpec{
-		ClaimRef:   inventory.LocalReference{Name: claim},
-		Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uid(100 + n)},
-		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://192.0.2.%d:443", n)},
-		Interfaces: []inventory.Interface{{Name: "primary", MACAddress: mac}},
+		ClaimRef:      inventory.LocalReference{Name: claim},
+		DeviceTypeRef: &inventory.LocalReference{Name: "example"},
+		Identity:      inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uid(100 + n)},
+		BMC:           &inventory.BMC{Endpoint: fmt.Sprintf("https://192.0.2.%d:443", n)},
+		Interfaces:    []inventory.Interface{{Name: "primary", MACAddress: mac}},
 	}}
 	s.create(device)
 	target := fixture.Target{BMCEndpoint: device.Spec.BMC.Endpoint, SystemUUID: uid(100 + n), BootMACAddress: mac, BMCPublicKeySHA256: fmt.Sprintf("%064x", n), Disks: []string{"disk-0"},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -33,16 +34,18 @@ func deliveryScheme(t *testing.T) *runtime.Scheme {
 // slot is a planned slot: its DeviceClaim and a planned capacity for it.
 func slot() (*inventory.DeviceClaim, *metal.MachineCapacity) {
 	claim := &inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: "rack-01-u12", Namespace: "default"}, Spec: inventory.DeviceClaimSpec{Lifecycle: inventory.ClaimInstallation,
-		ExpectedIdentity: inventory.ExpectedIdentity{Manufacturer: "Example Vendor", Model: "Example 1U"}}}
+		DeviceTypeRef: inventory.LocalReference{Name: "example-1u"}}}
 	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "rack-01-u12", Namespace: "default", Generation: 1}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: claim.Name},
 		ExpectedMachineProfileRef: &metal.LocalReference{Name: "gpu"}, AllocationPolicy: "Disabled", CleaningPolicyRef: metal.LocalReference{Name: "tenant-reuse"}, ReclaimPolicy: "Retain"}}
 	return claim, capacity
 }
 
-// recorded is a Device recorded at a claim.
+// recorded is a Device recorded at a claim, naming the DeviceType of its
+// model: "Example 1U" is DeviceType example-1u.
 func recorded(name, claim, model string, n int) *inventory.Device {
 	return &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name)}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: claim},
-		Identity: inventory.DeviceIdentity{Manufacturer: "Example Vendor", Model: model, Serial: name, SystemUUID: systemUUID(n)}}}
+		DeviceTypeRef: &inventory.LocalReference{Name: strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), " ", "-")},
+		Identity:      inventory.DeviceIdentity{Manufacturer: "Example Vendor", Model: model, Serial: name, SystemUUID: systemUUID(n)}}}
 }
 
 func systemUUID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
@@ -59,25 +62,26 @@ func TestDeliveredFollowsTheSlot(t *testing.T) {
 	unidentified.Spec.Identity = inventory.DeviceIdentity{Model: "Example 1U", Unidentified: true, UnidentifiedReason: "no serial"}
 	elsewhere := recorded("server-elsewhere", "rack-01-u14", "Example 1U", 9)
 	other := recorded("server-1", claim.Name, "Example 2U", 1)
-	lowercase := recorded("server-1", claim.Name, " example 1u ", 1)
-	lowercase.Spec.Identity.Manufacturer = "EXAMPLE VENDOR"
-	vendor := recorded("server-1", claim.Name, "Example 1U", 1)
-	vendor.Spec.Identity.Manufacturer = "Another Vendor"
+	// The model text is evidence, not the match: the DeviceType is.
+	untyped := recorded("server-1", claim.Name, "Example 1U", 1)
+	untyped.Spec.DeviceTypeRef = nil
+	retyped := recorded("server-1", claim.Name, "Example 1U", 1)
+	retyped.Spec.DeviceTypeRef.Name = "example-1u-rev-b"
 	for name, test := range map[string]struct {
 		capacity *metal.MachineCapacity
 		objects  []client.Object
 		status   metav1.ConditionStatus
 		reason   string
 	}{
-		"nothing recorded":                   {planned, []client.Object{claim, elsewhere}, metav1.ConditionFalse, metal.ReasonAwaitingDelivery},
-		"only retired or unidentified":       {planned, []client.Object{claim, retired, unidentified}, metav1.ConditionFalse, metal.ReasonAwaitingDelivery},
-		"the expected model":                 {planned, []client.Object{claim, recorded("server-1", claim.Name, "Example 1U", 1), retired}, metav1.ConditionFalse, metal.ReasonArrived},
-		"the expected model, other spelling": {planned, []client.Object{claim, lowercase}, metav1.ConditionFalse, metal.ReasonArrived},
-		"another model":                      {planned, []client.Object{claim, other}, metav1.ConditionFalse, metal.ReasonMismatch},
-		"another manufacturer":               {planned, []client.Object{claim, vendor}, metav1.ConditionFalse, metal.ReasonMismatch},
-		"two candidates":                     {planned, []client.Object{claim, recorded("server-1", claim.Name, "Example 1U", 1), recorded("server-2", claim.Name, "Example 1U", 2)}, metav1.ConditionFalse, metal.ReasonMismatch},
-		"no claim":                           {planned, nil, metav1.ConditionUnknown, metal.ReasonDeviceClaimMissing},
-		"attached":                           {attached, nil, metav1.ConditionTrue, metal.ReasonAttached},
+		"nothing recorded":              {planned, []client.Object{claim, elsewhere}, metav1.ConditionFalse, metal.ReasonAwaitingDelivery},
+		"only retired or unidentified":  {planned, []client.Object{claim, retired, unidentified}, metav1.ConditionFalse, metal.ReasonAwaitingDelivery},
+		"the expected model":            {planned, []client.Object{claim, recorded("server-1", claim.Name, "Example 1U", 1), retired}, metav1.ConditionFalse, metal.ReasonArrived},
+		"another model":                 {planned, []client.Object{claim, other}, metav1.ConditionFalse, metal.ReasonMismatch},
+		"no hardware model":             {planned, []client.Object{claim, untyped}, metav1.ConditionFalse, metal.ReasonMismatch},
+		"same model text, another type": {planned, []client.Object{claim, retyped}, metav1.ConditionFalse, metal.ReasonMismatch},
+		"two candidates":                {planned, []client.Object{claim, recorded("server-1", claim.Name, "Example 1U", 1), recorded("server-2", claim.Name, "Example 1U", 2)}, metav1.ConditionFalse, metal.ReasonMismatch},
+		"no claim":                      {planned, nil, metav1.ConditionUnknown, metal.ReasonDeviceClaimMissing},
+		"attached":                      {attached, nil, metav1.ConditionTrue, metal.ReasonAttached},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reader := fake.NewClientBuilder().WithScheme(deliveryScheme(t)).WithObjects(test.objects...).Build()
@@ -88,8 +92,11 @@ func TestDeliveredFollowsTheSlot(t *testing.T) {
 			if name == "two candidates" && got.Message != "More than one candidate Device is recorded at the slot: server-1, server-2." {
 				t.Fatalf("message %q does not name both candidates", got.Message)
 			}
-			if name == "another model" && got.Message != `Device server-1 is "Example Vendor" model "Example 2U", but the slot expects "Example Vendor" model "Example 1U".` {
+			if name == "another model" && got.Message != "Device server-1 is hardware model example-2u, but the slot expects example-1u." {
 				t.Fatalf("message %q does not say which model", got.Message)
+			}
+			if name == "no hardware model" && got.Message != "Device server-1 names no hardware model, but the slot expects example-1u." {
+				t.Fatalf("message %q does not say the model is missing", got.Message)
 			}
 		})
 	}

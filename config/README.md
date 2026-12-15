@@ -45,8 +45,9 @@ The one `fleet-manager` Deployment serves every Milo project that consumes the
 `metal` service; see [project discovery](#project-discovery).
 
 The separate `fleet-registration` Deployment serves inert inventory-backed
-capacity admission, the operation creator webhook, the Machine power webhook,
-and the Machine protection webhook. `config/components/machine-power-admission` admits a change to a
+capacity admission, the DeviceClaim deletion and hardware model checks, the
+operation creator webhook, the Machine power webhook, and the Machine
+protection webhook. `config/components/machine-power-admission` admits a change to a
 Machine's `status.power` only from the identity named by `fleet-registration`'s
 `--machine-power-writer` flag, the manager's Milo identity; unset, every power
 change is refused. `config/milo` includes it, and `config/standalone` enforces
@@ -64,8 +65,9 @@ credentials and webhook serving CA are environment-owned; it has no host RBAC
 and mounts no service account token. Read the
 [registration rollout contract](../docs/development/inventory-capacity-registration.md#production-packaging-and-rollout)
 before applying either root: an unavailable service blocks capacity writes,
-operation creates, Machine power changes and protection finalizer removals
-globally, and nothing else. Pod
+DeviceClaim deletes, DeviceClaim creates and model changes, operation creates,
+Machine power changes and protection finalizer removals globally, and nothing
+else. Pod
 TCP readiness is transport-only; it must not
 enable UI registration. This does not enable production allocation or
 provisioning.

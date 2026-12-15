@@ -560,7 +560,7 @@ func (handler *Handler) profileExists(ctx context.Context, project Project, acto
 // annotations, as an installed registration pins them; every other field,
 // the reservation, pool label and Location included, is unchanged. It runs
 // the checks of an installed registration and also requires that the Device
-// matches the identity the DeviceClaim expects and is the only identified,
+// names the DeviceType the DeviceClaim expects and is the only identified,
 // non-Retired Device recorded at the claim. Two attaches of one capacity
 // race on its resourceVersion, so only one persists.
 func (handler *Handler) evaluateAttach(ctx context.Context, name string, request admission.Request, previous, next metal.MachineCapacity) error {
@@ -598,8 +598,7 @@ func (handler *Handler) evaluateAttach(ctx context.Context, name string, request
 		return err
 	}
 	if !capacity.MatchesClaim(claim, device) {
-		expected, recorded := claim.Spec.ExpectedIdentity, device.Spec.Identity
-		return fmt.Errorf("selected Device is %q, not the %q its DeviceClaim expects; correct the claim to accept a substitute", strings.TrimSpace(recorded.Manufacturer+" "+recorded.Model), strings.TrimSpace(expected.Manufacturer+" "+expected.Model))
+		return fmt.Errorf("selected Device is not the hardware model its DeviceClaim expects: %s; correct the claim to accept a substitute", capacity.ModelMismatch(claim, device))
 	}
 	if err := onlyCandidate(ctx, project, claim, device); err != nil {
 		return err

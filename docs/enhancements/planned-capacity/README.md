@@ -82,8 +82,9 @@ customer has seen nothing in the meantime.
 
 ## Proposal
 
-The staff servers view lists planned slots beside installed servers. A planned
-row shows its site, rack, position, and expected model, with a Planned state.
+The staff servers view lists planned server slots beside installed servers. A
+slot is listed when its hardware model is a server. A planned row shows its
+site, rack, position, and expected model, with a Planned state.
 The existing actions apply to it:
 
 - **Mark as capacity.** Staff say which machine type the slot is expected to
@@ -130,8 +131,10 @@ checks. Once it is available, the project's waiting machine is assigned to it.
 
 Today a machine capacity is created for one identified device and named from
 it. This enhancement makes the slot the anchor. A slot is a device claim: the
-existing inventory record of an expected manufacturer and model at a fixed
-rack position. Every device already belongs to exactly one claim.
+existing inventory record of an expected hardware model, from the hardware
+catalog, at a fixed rack position. The model says what the equipment is for:
+server, network, power or passive. Every device already belongs to exactly one
+claim.
 
 ```yaml
 # Provisional shape. Only the changed and new fields are shown.
@@ -196,7 +199,7 @@ A capacity gains one condition, provisionally `Delivered`.
 | Condition | Meaning |
 | --- | --- |
 | False, `AwaitingDelivery` | No identified device is recorded at the slot. |
-| False, `Arrived` | Exactly one identified, non-retired device is recorded at the slot and matches the claim's expected model. It is not attached yet. |
+| False, `Arrived` | Exactly one identified, non-retired device is recorded at the slot and is of the claim's hardware model. It is not attached yet. |
 | False, `Mismatch` | The device at the slot is not the expected model, or more than one candidate device is recorded there. |
 | True, `Attached` | A device is attached. |
 | Unknown | The controller cannot read what it needs. Unknown is never shown as arrived. |
@@ -267,7 +270,7 @@ staff create the waiting machine for the project.
    slot's device claim. The capacity reports `Arrived`.
 2. Staff attach the device. Attaching runs the same checks as registering a
    server today, and additionally requires that the device belongs to the
-   capacity's claim, matches the claim's expected model, and is the only
+   capacity's claim, is of the claim's hardware model, and is the only
    identified, non-retired device at the slot.
 3. The server goes through commissioning and the usual checks. Staff put it on
    sale as they do today.
@@ -435,8 +438,6 @@ device reference becomes optional.
     waiting machine for the project.
   - A slot reports its server arrived when that server is being
     decommissioned, although it cannot be attached.
-  - A planned row appears for any slot with no device, including equipment
-    that is not a server, because slots do not say what they are for.
   - The delivered status refreshes when the capacity status is next
     refreshed, about a second later, not at once.
   - A slot deleted at the moment its capacity is created leaves capacity that
@@ -449,6 +450,10 @@ device reference becomes optional.
   access, and Fleet reports each one in its logs and a metric until an
   operator deletes it. A second server recorded at a slot after one is
   attached is reported on the capacity, naming it, and changes nothing else.
+- 2026-12-14: A slot names its hardware model from the catalog, and each model
+  says what it is for. The servers view lists a planned slot only when its
+  model is a server, and a slot is refused for a model that is not in the
+  catalog or whose rack height differs from the slot's.
 
 ## Drawbacks
 

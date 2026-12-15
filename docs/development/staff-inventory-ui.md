@@ -79,7 +79,7 @@ field or view.
    | Site | None: Facilities (unless the header names its one facility), Racks, Devices and Planned slots tabs |
    | DeviceType | The faceplate drawn from the model's layout, then a dense component table |
    | Manufacturer | None: Device types and Devices tabs |
-   | Claim | Placement, expected hardware (linked to its DeviceType when exactly one readable model matches the manufacturer and model key) and registered devices. A registered device that reports another model is red, with the reason as tooltip and accessible text. No lifecycle badge or registration count; the Planned connections tab appears only when the plan names Cables |
+   | Claim | Placement, expected hardware (its DeviceType, linked when readable), expected serial and registered devices. A registered device of another DeviceType, or of none, is red, with the reason as tooltip and accessible text. No lifecycle badge or registration count; the Planned connections tab appears only when the plan names Cables |
 
 3. **Secondary detail goes in tabs held in the URL** (`?tab=`), for example
    a Device's Location and Hardware & management. Tabs hold
@@ -437,7 +437,8 @@ pixel identity or completed authenticated staging acceptance.
   The Rack page layout is described under [Rack page](#rack-page-implemented).
 - Create Facility/Rack facts; rack height is optional. Create an Installation
   plan at a known Facility or Rack (grouped Facilities / Racks) with unknown
-  unit position, then separately register a Device with a real serial or
+  unit position, a required hardware model from the catalog (re-read at
+  submit, like a Device's) and an optional expected serial, then separately register a Device with a real serial or
   system UUID and typed components. The Device form starts with the
   planned slot; a plan that already has a device reads "· has device" in
   amber. Selecting a plan or a catalog model never fills observed identity or
@@ -2013,30 +2014,27 @@ offering of the same name grants no old audience; its confirmation shows how
 many go with it. The first failed assignment delete stops it, keeps the
 offering, and keeps the dialog open with the error.
 
-### Server test and Device function (proposed)
+### Server test and Device function
 
 A Device's effective function is its own `spec.function` when set, else its
 DeviceType's `spec.class`, else none (server, network, power or passive; see
 [Device class and function](../operations/physical-inventory.md#device-class-and-function)).
-The UI must read the effective function, never the class alone: two boxes of
-one model can be deployed differently. It still decides "is this a server"
-from evidence, in three places, and does not read either field yet. Each
-should switch as follows in a later slice, reading DeviceTypes with the
-Devices to resolve the class.
+The UI reads the effective function, never the class alone: two boxes of one
+model can be deployed differently (`effectiveFunction` in
+`provider/src/lib/hardware-catalog.ts`).
 
-| Place | Today | With the effective function |
-| --- | --- | --- |
-| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device | Effective function `server`, the Go `IsServer` rule. A Device with no effective function (no function and no classed DeviceType) is not offerable, even with a BMC; the picker says to set the model's class or the box's function. A Device with another function is never a server, even with a BMC or a `server` class |
-| `sameModelAsServer` in `provider/src/lib/device-capacity.ts`, used by `deviceUsage` | A Device of the same model as a listed server, with no BMC, is a server that needs one | Removed: the model's class answers it. A Device whose effective function is `server` and has no BMC gets the same "Record its BMC endpoint" step directly |
-| `deviceUsage` in `device-capacity.ts`: the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | Effective function `server`. A Device with no effective function shows no Register action; its checklist says to set the model's class or the box's function |
+| Place | Test |
+| --- | --- |
+| `serverDevice` in `provider/src/lib/device-capacity.ts`: the Servers page rows (`joinServers`), the Devices list Capacity column and "All servers" filter, and the Device page capacity strip (`deviceUsage`) | A MachineCapacity names the Device; otherwise effective function `server`. A Device with no effective function is not a server, even with a BMC. A server without a BMC gets the "Record its BMC endpoint" step |
+| `plannedServerSlot` in `provider/src/lib/server-list.ts`: a planned slot with no Device and no capacity on the Servers page | The slot's DeviceType has class `server`. Nothing is inferred from other Devices; an unlisted or unclassified model is not a server |
+| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device. It does not read the function yet |
 
 A Device a MachineCapacity names still shows its capacity whatever its
 function, so a mistaken value cannot hide a server that is sold. The Servers
-list itself reads MachineCapacities and does not change. If the DeviceType
-read fails and the Device sets no function, the effective function is
-unknown: the page says the record is unreadable and offers no registration,
-rather than guessing either way. Facility cards count PDUs and switches by effective
-function the same way.
+page reads DeviceTypes with the Devices and planned slots. If they cannot be
+read, it says so and lists no planned slot without a sale record and no unsold
+Device that sets no function; the Devices list and Device page show such a
+Device's sale as unreadable rather than guessing either way.
 
 ## Deliberate gaps and decisions
 
