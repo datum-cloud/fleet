@@ -89,20 +89,63 @@ func TestWaitingForAnImageSpendsFewSystemReads(t *testing.T) {
 }
 
 // A server that powers off while its image runs is noticed at the next power
-// poll, not at the fetch window's end.
+// poll, not at the end of the window.
 func TestAnImageWaitNoticesAPowerOffAtTheNextPowerPoll(t *testing.T) {
-	r := newInstallRun(t)
-	r.worker.OffGrace = 20 * time.Millisecond
-	r.bmc.installer = func(l *installLab) {
-		l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
-			s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
-			s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
-		})
-		time.Sleep(imageWait / 2)
-		l.powerOff()
+	started := func(s *httpsboot.WindowStatus) {
+		now := time.Now().UTC()
+		s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
+		if s.BurnIn != nil {
+			s.BurnIn.State, s.BurnIn.LastStatusAt = httpsboot.InstallerStarted, &now
+			return
+		}
+		s.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}
 	}
-	if result, _ := r.run(t); result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the server powered off before the installer reported the disk written") {
-		t.Fatalf("%+v", result)
+	running := func(s *httpsboot.WindowStatus) {
+		started(s)
+		began := time.Now().UTC()
+		s.BurnIn.State, s.BurnIn.RunStartedAt = httpsboot.BurnInRunning, &began
+	}
+	const every, grace = 100 * time.Millisecond, 20 * time.Millisecond
+	for name, test := range map[string]struct {
+		image func(*httpsboot.WindowStatus)
+		start func(*testing.T) (*installLab, *HTTPSInstall, func() (ops.Phase, string))
+		want  string
+	}{
+		"install": {started, func(t *testing.T) (*installLab, *HTTPSInstall, func() (ops.Phase, string)) {
+			r := newInstallRun(t)
+			return r.bmc, &r.worker, func() (ops.Phase, string) { result, _ := r.run(t); return result.Phase, result.Message }
+		}, "the server powered off before the installer reported the disk written"},
+		"wipe": {started, func(t *testing.T) (*installLab, *HTTPSInstall, func() (ops.Phase, string)) {
+			r := newWipeTest(t)
+			return r.bmc, r.worker.Boot, func() (ops.Phase, string) { result, _ := r.run(t); return result.Phase, result.Message }
+		}, "the server powered off before the installer reported the wipe"},
+		"burn-in before it runs": {started, func(t *testing.T) (*installLab, *HTTPSInstall, func() (ops.Phase, string)) {
+			r := newBurnInTest(t)
+			return r.bmc, r.worker.Boot, func() (ops.Phase, string) { result, _ := r.run(t); return result.Phase, result.Message }
+		}, "the server powered off before the burn-in image reported running"},
+		"burn-in while it runs": {running, func(t *testing.T) (*installLab, *HTTPSInstall, func() (ops.Phase, string)) {
+			r := newBurnInTest(t)
+			return r.bmc, r.worker.Boot, func() (ops.Phase, string) { result, _ := r.run(t); return result.Phase, result.Message }
+		}, "the server powered off without a burn-in verdict"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab, worker, run := test.start(t)
+			worker.PowerPoll, worker.OffGrace = every, grace
+			var off time.Time
+			lab.installer = func(l *installLab) {
+				l.endpoint.change(l.key, test.image)
+				time.Sleep(imageWait)
+				off = time.Now()
+				l.powerOff()
+			}
+			phase, message := run()
+			if phase != ops.PhaseFailed || !strings.Contains(message, test.want) {
+				t.Fatalf("%s: %s", phase, message)
+			}
+			if took := time.Since(off); took > 10*(every+grace) {
+				t.Fatalf("the power off took %s to notice with power read every %s", took, every)
+			}
+		})
 	}
 }
 
