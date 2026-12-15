@@ -109,7 +109,10 @@ completer. No root includes them. See
 [completing automatically](../docs/development/imported-device-uuid.md#complete-automatically).
 
 `config/standalone` remains a synthetic, same-cluster test environment. It must
-not be referenced by either production root.
+not be referenced by either production root. It includes
+`config/components/bmc-session-relay` with synthetic tokens and a certificate
+the smoke script makes for each run; see
+[Management session](../docs/operations/standalone-smoke.md#management-session).
 
 `config/multiplane` and `config/site` are the Flux source for the local
 multi-plane acceptance only: Flux definitions per local cluster, Milo test

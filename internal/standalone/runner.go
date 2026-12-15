@@ -83,7 +83,9 @@ type Runner struct {
 	Client    client.Client
 	Allocator *allocation.Allocator
 	// Staff are the commissioning phase's three people.
-	Staff   *Staff
+	Staff *Staff
+	// Session is the session phase's controller and connector.
+	Session *Session
 	Options Options
 	Now     func() time.Time
 }
@@ -116,6 +118,8 @@ func (r Runner) Run(ctx context.Context, phase string) error {
 			return errors.New("reinstall requires a distinct installation name")
 		}
 		return r.install(ctx, r.Options.ReinstallationName)
+	case PhaseSession:
+		return r.session(ctx)
 	case PhaseRelease:
 		return r.release(ctx)
 	default:

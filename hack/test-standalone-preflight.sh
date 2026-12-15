@@ -102,6 +102,11 @@ case " $* " in
     test "$ESTABLISHMENT_RESULT" = success
     touch "$ORDER_DIRECTORY/established"
     ;;
+  # The relay's certificate and its CA follow the fixtures, whose apply
+  # creates their namespaces.
+  *" create secret tls fleet-bmc-session-relay-tls "* | *" create configmap fleet-site-bmc-session-relay-ca "*)
+    test -f "$ORDER_DIRECTORY/fixtures-applied"
+    ;;
   *" rollout status "*) echo 'ordering verified'; exit 97 ;;
   *) exit 99 ;;
 esac
