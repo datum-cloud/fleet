@@ -50,6 +50,23 @@ go test -race ./internal/hardwarequalification ./internal/devicehardwaremetrics 
 
 ## Runtime contract
 
+**DFW3 chassis power is not collected or exported.** The offline decoder models
+each `PowerControl` member separately: `PowerMetrics` average, minimum and
+maximum are distinct values in watts; `IntervalInMin` is a duration in minutes.
+Missing and null values remain absent; a numeric zero is retained. None of these
+statistics is an instantaneous reading, capacity, or a per-PSU measurement.
+
+The [staging observations](../../docs/enhancements/hardware-telemetry/validation-2026-11-29.md)
+do not establish the window duration, end timestamp, or accuracy. The timing
+gate requires a positive reported period and an independently verified source
+window end for that same member and interval. A missing or future end is
+unknown; an end at or beyond the age limit is stale. Neither scrape time nor
+HTTP response date establishes when the measurement window ended. A fresh
+window still does not establish chassis scope, measurement accuracy, or the
+validity of any statistic. No timing source is wired in, and there is no
+enable switch or extra BMC request. Any future export needs hardware evidence
+for those properties, then explicit opt-in on the existing authorized poller.
+
 Entrypoint: `/fleet-hardware-telemetry`. Flags:
 
 ```sh

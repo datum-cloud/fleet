@@ -1,0 +1,59 @@
+package collector
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func TestFleetPowerIntervals(t *testing.T) {
+	var resource fleetPowerResource
+	err := json.Unmarshal([]byte(`{"PowerControl":[
+		{"MemberId":"a","PowerMetrics":{"IntervalInMin":5,"AverageConsumedWatts":17.5,"MinConsumedWatts":0,"MaxConsumedWatts":30}},
+		{"MemberId":"b","PowerConsumedWatts":200,"PowerCapacityWatts":500,"PowerMetrics":{"AverageConsumedWatts":null}},
+		{"MemberId":"c","PowerMetrics":{"AverageConsumedWatts":0}},{}
+	]}`), &resource)
+	if err != nil || len(resource.PowerControl) != 4 {
+		t.Fatalf("decode: %v, members: %d", err, len(resource.PowerControl))
+	}
+	first := resource.PowerControl[0]
+	if first.MemberID != "a" || first.Metrics == nil || first.Metrics.Minutes == nil || *first.Metrics.Minutes != 5 || first.Metrics.AverageWatts == nil || *first.Metrics.AverageWatts != 17.5 || first.Metrics.MinimumWatts == nil || *first.Metrics.MinimumWatts != 0 || first.Metrics.MaximumWatts == nil || *first.Metrics.MaximumWatts != 30 {
+		t.Fatal("lost interval or mixed statistics")
+	}
+	second := resource.PowerControl[1].Metrics
+	if second == nil || second.Minutes != nil || second.AverageWatts != nil || second.MinimumWatts != nil || second.MaximumWatts != nil {
+		t.Fatal("invented missing interval or reading")
+	}
+	third := resource.PowerControl[2].Metrics
+	if third == nil || third.AverageWatts == nil || *third.AverageWatts != 0 || resource.PowerControl[3].Metrics != nil {
+		t.Fatal("confused zero and missing data")
+	}
+	if err := json.Unmarshal([]byte(`{"PowerControl":[{"PowerMetrics":{"AverageConsumedWatts":"0"}}]}`), &resource); err == nil {
+		t.Fatal("accepted a nonnumeric reading")
+	}
+}
+
+func TestFleetPowerWindowFreshness(t *testing.T) {
+	now := time.Unix(1000, 0)
+	period, zero := int64(5), int64(0)
+	for _, tc := range []struct {
+		name   string
+		period *int64
+		end    time.Time
+		want   fleetWindowFreshness
+	}{
+		{"no period", nil, now, fleetWindowUnknown},
+		{"zero period", &zero, now, fleetWindowUnknown},
+		{"no source end", &period, time.Time{}, fleetWindowUnknown},
+		{"future", &period, now.Add(time.Second), fleetWindowUnknown},
+		{"at expiry", &period, now.Add(-time.Minute), fleetWindowStale},
+		{"recent end", &period, now.Add(-time.Minute + time.Second), fleetWindowFresh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			interval := fleetPowerInterval{Minutes: tc.period}
+			if got := interval.freshness(tc.end, now, time.Minute); got != tc.want {
+				t.Fatalf("got %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
