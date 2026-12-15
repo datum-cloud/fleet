@@ -2435,6 +2435,11 @@ spec:
                 pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
               onlyIfHung:
                 type: boolean
+              method:
+                type: string
+                enum:
+                - Redfish
+                - IPMI
             required:
             - creator
             - deviceRef
@@ -2519,6 +2524,11 @@ spec:
               evidence:
                 type: object
                 properties:
+                  method:
+                    type: string
+                    enum:
+                    - Redfish
+                    - IPMI
                   systemBefore:
                     type: string
                     enum:
@@ -2529,6 +2539,7 @@ spec:
                     enum:
                     - GracefulRestart
                     - ForceRestart
+                    - ColdReset
                   requestSentAt:
                     type: string
                     format: date-time

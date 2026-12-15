@@ -450,11 +450,56 @@ up and the BMC needs a reset out of band. The site logs every reset it sends.
 The count of resets lives in the site process's memory, so a restarted site
 may reset a BMC again sooner. Fleet does not reset a BMC whose service root
 or Manager does not answer, nor one that answers 401: those faults need a
-person or IPMI.
+person or an [IPMI reset](#ipmi-resets).
 
 **A reset staff order.** Staff restart a BMC with a `DeviceBMCReset`, whether
 it is hung or answers. It needs no site setting, and the limits above do not
 count it. Fleet can also order one by itself for a hung BMC. See [BMC resets](../development/device-custody.md#bmc-resets).
+
+### IPMI resets
+
+Some BMC faults leave Redfish unable to take a reset. IPMI runs beside Redfish
+on the BMC and can often still restart it. A site sends IPMI for one purpose,
+the cold reset of a `DeviceBMCReset`.
+
+It is off by default. A site sets `FLEET_BMC_IPMI_RESET` to `Enabled`, from key
+`mode` of the optional ConfigMap `fleet-site-bmc-ipmi-reset`. Any value other
+than `Enabled` or `Disabled` stops the site at start. Automatic IPMI resets
+also need `ipmi: true` for the model: see
+[BMC resets](../development/device-custody.md#bmc-resets).
+
+**What it costs.** Read this before you enable it.
+
+- IPMI has no certificate, so the site cannot check the BMC's approved key.
+  The BMC must prove that it knows the Device's BMC password before the site
+  sends the reset. Where several BMCs share one password, that does not prove
+  which BMC answered.
+- The IPMI login hands anyone who starts one a hash of the password, which they
+  can try to crack offline. This is true of every BMC with IPMI on, whether or
+  not Fleet uses it. Give each BMC its own long random password.
+- IPMI takes a password of at most 20 bytes and a username of at most 16. The
+  site refuses a longer one with `IPMIResetNotSent`.
+- When Redfish answers nothing, the site cannot see whether media or an update
+  is in use. A reset during a firmware update can break the BMC.
+
+Enable it only where the BMCs sit on a management network that nothing but the
+site and its operators can reach.
+
+**Network path.** IPMI uses UDP port 623. A site with no proxy sends it to the
+BMC directly. A site with a `FLEET_BMC_PROXY` sends it through that proxy, which
+must be `http://host:port` and accept `CONNECT-UDP` ([RFC 9298](https://www.rfc-editor.org/rfc/rfc9298))
+over HTTP/1.1. A site with a `socks5://` proxy and IPMI resets enabled stops at
+start.
+
+With Envoy as the proxy:
+
+- add the `CONNECT-UDP` upgrade type to the connection manager and to the
+  route, beside `CONNECT`;
+- allow port 623 of the BMC addresses in a policy of its own. Envoy sees the
+  request's method as `GET`, so a policy that requires `CONNECT` refuses it.
+
+The site's client, Envoy 1.39.6 and an emulated BMC have run this path
+together. No IPMI reset has run against a real BMC.
 
 ### Commissioning at a hardware cell
 

@@ -22,6 +22,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/bmcdiscovery"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/ipmi"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 )
@@ -47,6 +48,7 @@ type bmc struct {
 	inserted   bool
 	status     int
 	dropAnswer bool
+	stuck      bool
 	resets     []string
 	server     *httptest.Server
 }
@@ -110,6 +112,10 @@ func (b *bmc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if b.down > 0 {
 		b.down--
 		panic(http.ErrAbortHandler)
+	}
+	if b.stuck {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
 	}
 	if b.hung && path == system {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -283,6 +289,83 @@ func TestAnUnprovenResetFailsWithWhatWasSent(t *testing.T) {
 				t.Fatalf("evidence = %s", result.Evidence)
 			}
 			requireDeclared(t, result.Reason)
+		})
+	}
+}
+
+func TestIPMITakesOverOnlyWhereRedfishCannotReset(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup  func(*bmc)
+		off    bool
+		method ops.BMCResetMethod
+		fails  error
+		reason string
+		sends  int
+		posts  int
+	}{
+		"Redfish refuses everyone":                {setup: func(b *bmc) { b.stuck = true }, sends: 1},
+		"Redfish drops every request":             {setup: func(b *bmc) { b.down = 1000 }, sends: 1},
+		"Redfish refuses the reset":               {setup: func(b *bmc) { b.hung, b.status = true, http.StatusBadRequest }, sends: 1, posts: 1},
+		"Redfish offers no restart":               {setup: func(b *bmc) { b.hung, b.types = true, []string{"ResetAll"} }, sends: 1},
+		"IPMI is asked for":                       {setup: func(b *bmc) { b.hung = true }, method: ops.BMCResetIPMI, sends: 1},
+		"Redfish can reset":                       {setup: func(b *bmc) { b.hung = true }, posts: 1},
+		"only Redfish is asked for":               {setup: func(b *bmc) { b.hung, b.status = true, http.StatusBadRequest }, method: ops.BMCResetRedfish, reason: custody.ReasonResetTypeNotOffered, posts: 1},
+		"IPMI is asked for at a site without it":  {setup: func(b *bmc) { b.hung = true }, off: true, method: ops.BMCResetIPMI, reason: custody.ReasonIPMINotAllowed},
+		"Redfish refuses everyone, with no IPMI":  {setup: func(b *bmc) { b.stuck = true }, off: true, reason: custody.ReasonBMCUnavailable},
+		"the manager serves another server":       {setup: func(b *bmc) { b.hung, b.serves = true, "/redfish/v1/Systems/B" }, method: ops.BMCResetIPMI, reason: custody.ReasonBMCManagerUnproven},
+		"media is inserted":                       {setup: func(b *bmc) { b.hung, b.inserted = true, true }, method: ops.BMCResetIPMI, reason: custody.ReasonBMCBusy},
+		"another server answers at this endpoint": {setup: func(b *bmc) { b.uuid = otherUUID }, method: ops.BMCResetIPMI, reason: custody.ReasonDeviceIdentityMismatch},
+		"the login fails":                         {setup: func(b *bmc) { b.stuck = true }, fails: ipmi.ErrLogin, reason: custody.ReasonIPMIResetNotSent, sends: 1},
+		"the password is too long":                {setup: func(b *bmc) { b.stuck = true }, fails: ipmi.ErrCredential, reason: custody.ReasonIPMIResetNotSent, sends: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBMC(t)
+			c.setup(b)
+			r := runner(b)
+			access := r.Access.(site.RedfishAccess)
+			sends := 0
+			if !c.off {
+				access.ColdReset = func(_ context.Context, endpoint, username, password string) error {
+					sends++
+					if endpoint != b.server.URL || username != "operator" || password != "synthetic-secret" {
+						t.Errorf("IPMI was sent to %s as %s", endpoint, username)
+					}
+					if c.fails == nil {
+						b.mu.Lock()
+						defer b.mu.Unlock()
+						b.hung, b.stuck, b.down = false, false, 2
+					}
+					return c.fails
+				}
+			}
+			r.Access = access
+			work := assignment(b)
+			var spec ops.DeviceBMCResetSpec
+			if err := json.Unmarshal(work.Inputs, &spec); err != nil {
+				t.Fatal(err)
+			}
+			spec.Method = c.method
+			work.Inputs, _ = json.Marshal(spec)
+			sum := sha256.Sum256(work.Inputs)
+			work.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
+			result, err := r.Run(context.Background(), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sends != c.sends || b.count() != c.posts || result.Reason != c.reason || (result.Phase == ops.PhaseSucceeded) != (c.reason == "") {
+				t.Fatalf("result = %+v, %d over IPMI, %d over Redfish", result, sends, b.count())
+			}
+			if c.reason != "" {
+				requireDeclared(t, result.Reason)
+				return
+			}
+			want := ops.BMCResetRedfish
+			if c.sends != 0 {
+				want = ops.BMCResetIPMI
+			}
+			if evidence := decoded(t, result); evidence.Method != want {
+				t.Fatalf("evidence = %s", result.Evidence)
+			}
 		})
 	}
 }

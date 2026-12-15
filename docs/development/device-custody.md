@@ -2307,13 +2307,13 @@ and what the site saw.
 
 | Piece | Decision |
 | --- | --- |
-| Inputs | `expectedSystemUUID`, the recorded system UUID, and optionally `onlyIfHung`. CEL requires `serviceRequest`. |
+| Inputs | `expectedSystemUUID`, the recorded system UUID, and optionally `onlyIfHung` and `method`, which is `Redfish` or `IPMI`. Without `method` the site resets over Redfish, and over IPMI if it allows IPMI and Redfish cannot send a reset. CEL requires `serviceRequest`. |
 | Rows | Staff and the release controller, with `serviceRequest`, under a generated name, from any holder but `Retired`. The release controller's row queues, for at most 15 minutes. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
 | Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. |
-| Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. |
-| Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise. It is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
-| Evidence | Whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. `SystemRecovered` does not show that the BMC restarted, since a hung BMC may also have recovered by itself. A failure after the reset was sent keeps the rest. |
-| Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. |
+| Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. `BMCManagerUnproven` and `BMCBusy` refuse an IPMI reset too. `IPMINotAllowed` refuses `IPMI` at a site that does not allow it. |
+| Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise, or one IPMI cold reset. If the BMC refuses the `Manager.Reset` and the site allows IPMI, the cold reset follows. A reset the BMC may have acted on is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
+| Evidence | The method, whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. `SystemRecovered` does not show that the BMC restarted, since a hung BMC may also have recovered by itself. A failure after the reset was sent keeps the rest. |
+| Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. `IPMIResetNotSent` when the IPMI login failed or the BMC refused the cold reset. |
 | Deadline | 15 minutes. |
 | Roles | The **device BMC reset operator** creates `DeviceBMCReset` and inherits the viewer. |
 
@@ -2341,6 +2341,14 @@ one Manager. Fleet resets the BMC of any such server of this cell, a customer's
 included, so check first that the host keeps its network through a reset. A BMC
 that shares a port with the host can drop it.
 
+`ipmi: true` on an entry also allows [IPMI resets](../operations/site-execution.md#ipmi-resets)
+for that model. Fleet then resets over IPMI after a Redfish reset that did not
+bring the System back, and when the BMC refuses every Redfish request
+(`BMCRedfishStuck`). Without it Fleet orders Redfish resets only. The server's
+site must allow IPMI resets too. After an IPMI reset that did not help, or that
+the site could not send, Fleet orders no more resets until discovery has read
+the BMC again.
+
 - It orders none while another operation runs, and discovery must have seen
   the hang after the last reset ended.
 - It orders one at most an hour after the last, and two in 24 hours. It counts
@@ -2366,10 +2374,11 @@ used up the limit and need a person. A Device's reset records and its
 `Discovered` condition show which one, and since when.
 
 **Limits.** Nothing limits how often staff order a reset, so a script that orders
-them must set its own limit. A BMC that refuses every Redfish request, or does not answer at
-all, still needs a reset out of band. After a reset, discovery reads the BMC
-again on its own schedule, so an operation that waits for it starts up to one
-discovery interval later.
+them must set its own limit. Fleet orders no automatic reset for a BMC that does
+not answer at all, because it cannot tell one from a broken network. Staff can
+order an IPMI reset for it. After a reset, discovery reads the BMC again on its
+own schedule, so an operation that waits for it starts up to one discovery
+interval later.
 
 **Rollout.** Apply the CRDs first, because custody needs `lastBMCResult`. Then
 roll the coordinator, then the sites. A site that does not know the kind

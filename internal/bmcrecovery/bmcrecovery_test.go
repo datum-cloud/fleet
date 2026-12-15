@@ -2,6 +2,7 @@ package bmcrecovery
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -185,6 +186,86 @@ func TestHungBMCsAreCountedWithNoPolicy(t *testing.T) {
 	f.pass(0)
 	if testutil.ToFloat64(bmcs.WithLabelValues(model, stateHung)) != 1 {
 		t.Fatal("the hung BMC is not counted")
+	}
+}
+
+func TestIPMIIsUsedOnlyWhereThePolicyAllowsIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		ipmi   bool
+		fault  string
+		failed string
+		want   []ops.BMCResetMethod
+	}{
+		"a hang":                                {true, custody.ReasonBMCSystemUnanswered, "", []ops.BMCResetMethod{""}},
+		"a hang, no IPMI":                       {false, custody.ReasonBMCSystemUnanswered, "", []ops.BMCResetMethod{ops.BMCResetRedfish}},
+		"a hang Redfish did not clear":          {true, custody.ReasonBMCSystemUnanswered, custody.ReasonBMCSystemUnanswered, []ops.BMCResetMethod{"", ops.BMCResetIPMI}},
+		"a hang Redfish did not clear, no IPMI": {false, custody.ReasonBMCSystemUnanswered, custody.ReasonBMCSystemUnanswered, []ops.BMCResetMethod{ops.BMCResetRedfish, ops.BMCResetRedfish}},
+		"Redfish refuses everyone":              {true, custody.ReasonBMCRedfishStuck, "", []ops.BMCResetMethod{ops.BMCResetIPMI}},
+		"Redfish refuses everyone, no IPMI":     {false, custody.ReasonBMCRedfishStuck, "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.recovery.Policies[0].IPMI = c.ipmi
+			f.hang(c.fault)
+			f.pass(min(len(c.want), 1))
+			if c.failed != "" {
+				f.end(ops.PhaseFailed, c.failed)
+				f.now = f.now.Add(2 * DefaultSpacing)
+				f.hang(c.fault)
+				f.pass(2)
+			}
+			got := map[ops.BMCResetMethod]int{}
+			for _, reset := range f.resets() {
+				got[reset.Spec.Method]++
+			}
+			want := map[ops.BMCResetMethod]int{}
+			for _, method := range c.want {
+				want[method]++
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("methods = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestAFailedIPMIResetEndsAutomaticResets(t *testing.T) {
+	for name, c := range map[string]struct {
+		reason, evidence string
+		gaveUp           bool
+	}{
+		"it did not help":            {custody.ReasonBMCSystemUnanswered, `{"method":"IPMI"}`, true},
+		"the login failed":           {custody.ReasonIPMIResetNotSent, "", true},
+		"the site does not allow it": {custody.ReasonIPMINotAllowed, "", true},
+		"the BMC was busy":           {custody.ReasonBMCBusy, "", false},
+		"a Redfish reset":            {custody.ReasonBMCSystemUnanswered, `{"method":"Redfish"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.recovery.Policies[0].IPMI = true
+			f.hang(custody.ReasonBMCRedfishStuck)
+			f.pass(1)
+			f.end(ops.PhaseFailed, c.reason)
+			reset := f.resets()[0]
+			if c.evidence != "" {
+				reset.Status.Evidence = &runtime.RawExtension{Raw: []byte(c.evidence)}
+				if err := f.client.Update(context.Background(), &reset); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.now = f.now.Add(2 * DefaultWindow)
+			f.hang(custody.ReasonBMCRedfishStuck)
+			if !c.gaveUp {
+				f.pass(2)
+				return
+			}
+			f.pass(1)
+			if got := testutil.ToFloat64(exhausted); got != 1 {
+				t.Fatalf("exhausted = %v", got)
+			}
+			f.device.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(f.now)
+			f.pass(2)
+		})
 	}
 }
 

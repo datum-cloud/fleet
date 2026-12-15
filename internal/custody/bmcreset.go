@@ -21,6 +21,8 @@ const (
 	ReasonBMCBusy            = "BMCBusy"
 	ReasonBMCResetUnproven   = "BMCResetUnproven"
 	ReasonBMCAnswered        = "BMCAnswered"
+	ReasonIPMINotAllowed     = "IPMINotAllowed"
+	ReasonIPMIResetNotSent   = "IPMIResetNotSent"
 )
 
 const bmcResetEvidenceLimit = 1024
@@ -50,6 +52,8 @@ func DeviceBMCResetKind() Kind {
 			{Name: ReasonBMCBusy, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCResetUnproven, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCAnswered, RaisedBy: RaisedByWorker},
+			{Name: ReasonIPMINotAllowed, RaisedBy: RaisedByWorker},
+			{Name: ReasonIPMIResetNotSent, RaisedBy: RaisedByWorker},
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			if system := discoveredSystem(admission.Device); system != nil {
@@ -93,10 +97,11 @@ func validateBMCResetEvidence(_ ops.Operation, evidence *ops.BMCResetEvidence) e
 	default:
 		return errors.New("systemBefore is Answered or Unanswered")
 	}
-	switch evidence.ResetType {
-	case ops.ManagerGracefulRestart, ops.ManagerForceRestart:
+	switch {
+	case (evidence.Method == "" || evidence.Method == ops.BMCResetRedfish) && (evidence.ResetType == ops.ManagerGracefulRestart || evidence.ResetType == ops.ManagerForceRestart):
+	case evidence.Method == ops.BMCResetIPMI && evidence.ResetType == ops.ManagerColdReset:
 	default:
-		return errors.New("resetType is GracefulRestart or ForceRestart")
+		return errors.New("a Redfish reset is GracefulRestart or ForceRestart, and an IPMI reset is ColdReset")
 	}
 	if evidence.RequestSentAt.IsZero() {
 		return errors.New("requestSentAt is required")

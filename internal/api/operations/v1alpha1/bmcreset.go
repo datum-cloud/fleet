@@ -14,15 +14,24 @@ type DeviceBMCReset struct {
 
 type DeviceBMCResetSpec struct {
 	OperationEnvelope  `json:",inline"`
-	ExpectedSystemUUID string `json:"expectedSystemUUID"`
-	OnlyIfHung         bool   `json:"onlyIfHung,omitempty"`
+	ExpectedSystemUUID string         `json:"expectedSystemUUID"`
+	OnlyIfHung         bool           `json:"onlyIfHung,omitempty"`
+	Method             BMCResetMethod `json:"method,omitempty"`
 }
+
+type BMCResetMethod string
+
+const (
+	BMCResetRedfish BMCResetMethod = "Redfish"
+	BMCResetIPMI    BMCResetMethod = "IPMI"
+)
 
 type ManagerResetType string
 
 const (
 	ManagerGracefulRestart ManagerResetType = "GracefulRestart"
 	ManagerForceRestart    ManagerResetType = "ForceRestart"
+	ManagerColdReset       ManagerResetType = "ColdReset"
 )
 
 type BMCSystemState string
@@ -40,6 +49,7 @@ const (
 )
 
 type BMCResetEvidence struct {
+	Method           BMCResetMethod   `json:"method,omitempty"`
 	SystemBefore     BMCSystemState   `json:"systemBefore"`
 	ResetType        ManagerResetType `json:"resetType"`
 	RequestSentAt    *metav1.Time     `json:"requestSentAt"`

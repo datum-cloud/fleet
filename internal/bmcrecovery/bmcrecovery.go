@@ -2,6 +2,7 @@ package bmcrecovery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -27,11 +28,12 @@ const (
 )
 
 const (
-	stateHealthy  = "Healthy"
-	stateHung     = "Hung"
-	stateStuck    = "RedfishStuck"
-	stateUnread   = "Unread"
-	orderedReason = "Fleet found this BMC answering for its manager but not for its System"
+	stateHealthy = "Healthy"
+	stateHung    = "Hung"
+	stateStuck   = "RedfishStuck"
+	stateUnread  = "Unread"
+	hungReason   = "Fleet found this BMC answering for its manager but not for its System"
+	stuckReason  = "Fleet found this BMC's Redfish service refusing every request"
 )
 
 var (
@@ -41,7 +43,7 @@ var (
 	}, []string{"model", "state"})
 	exhausted = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "fleet_device_bmcs_recovery_exhausted",
-		Help: "Devices whose BMC is hung and has used every automatic reset the limit allows, so a person must reset it.",
+		Help: "Devices whose BMC failed and has used every automatic reset the limit allows, so a person must reset it.",
 	})
 	ordered = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "fleet_device_bmc_resets_ordered_total",
@@ -54,6 +56,7 @@ func init() { metrics.Registry.MustRegister(bmcs, exhausted, ordered) }
 type Policy struct {
 	Model    string   `json:"model"`
 	Firmware []string `json:"firmware"`
+	IPMI     bool     `json:"ipmi,omitempty"`
 }
 
 func Validate(policies []Policy) error {
@@ -123,17 +126,19 @@ func (r *Recovery) Recover(ctx context.Context, devices []inventory.Device) erro
 		model, firmware := observed(device)
 		state := State(device)
 		bmcs.WithLabelValues(model, state).Inc()
-		if state != stateHung || !r.allowed(model, firmware) || r.Serves != nil && !r.Serves(device) {
+		policy := r.policy(model, firmware)
+		if policy == nil || state != stateHung && (state != stateStuck || !policy.IPMI) || r.Serves != nil && !r.Serves(device) {
 			continue
 		}
-		order, gaveUp := r.due(device, resetsOf(device, list.Items), now)
+		resets := resetsOf(device, list.Items)
+		order, gaveUp := r.due(device, resets, now)
 		if gaveUp {
 			spent++
 		}
 		if !order {
 			continue
 		}
-		created, err := r.order(ctx, device)
+		created, err := r.order(ctx, device, state, method(policy, state, resets))
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: order a BMC reset: %w", device.Name, err))
 		} else if created {
@@ -170,10 +175,56 @@ func observed(device *inventory.Device) (model, firmware string) {
 	return system.Model, firmware
 }
 
-func (r *Recovery) allowed(model, firmware string) bool {
-	return model != "" && firmware != "" && slices.ContainsFunc(r.Policies, func(policy Policy) bool {
-		return policy.Model == model && slices.Contains(policy.Firmware, firmware)
-	})
+func (r *Recovery) policy(model, firmware string) *Policy {
+	if model == "" || firmware == "" {
+		return nil
+	}
+	for index := range r.Policies {
+		if policy := &r.Policies[index]; policy.Model == model && slices.Contains(policy.Firmware, firmware) {
+			return policy
+		}
+	}
+	return nil
+}
+
+func method(policy *Policy, state string, resets []ops.DeviceBMCReset) ops.BMCResetMethod {
+	switch {
+	case !policy.IPMI:
+		return ops.BMCResetRedfish
+	case state == stateStuck:
+		return ops.BMCResetIPMI
+	}
+	if last := latest(resets); last != nil && last.Status.Phase == ops.PhaseFailed && last.Status.Reason == custody.ReasonBMCSystemUnanswered {
+		return ops.BMCResetIPMI
+	}
+	return ""
+}
+
+func latest(resets []ops.DeviceBMCReset) *ops.DeviceBMCReset {
+	var last *ops.DeviceBMCReset
+	for index := range resets {
+		if reset := &resets[index]; last == nil || last.CreationTimestamp.Before(&reset.CreationTimestamp) {
+			last = reset
+		}
+	}
+	return last
+}
+
+func ipmiFailed(device *inventory.Device, reset *ops.DeviceBMCReset) bool {
+	if reset == nil || reset.Status.Phase != ops.PhaseFailed {
+		return false
+	}
+	if read := device.Status.Discovery.Inventory; read != nil && reset.Status.FinishedAt != nil && read.ObservedAt.After(reset.Status.FinishedAt.Time) {
+		return false
+	}
+	switch reset.Status.Reason {
+	case custody.ReasonIPMIResetNotSent, custody.ReasonIPMINotAllowed:
+		return true
+	case custody.ReasonBMCSystemUnanswered:
+		var evidence ops.BMCResetEvidence
+		return reset.Status.Evidence != nil && json.Unmarshal(reset.Status.Evidence.Raw, &evidence) == nil && evidence.Method == ops.BMCResetIPMI
+	}
+	return false
 }
 
 func resetsOf(device *inventory.Device, all []ops.DeviceBMCReset) []ops.DeviceBMCReset {
@@ -192,7 +243,7 @@ func (r *Recovery) due(device *inventory.Device, resets []ops.DeviceBMCReset, no
 		return false, false
 	}
 	counted := 0
-	var latest time.Time
+	var ended time.Time
 	for _, reset := range resets {
 		if !reset.Status.Phase.Ended() {
 			return false, false
@@ -201,8 +252,8 @@ func (r *Recovery) due(device *inventory.Device, resets []ops.DeviceBMCReset, no
 		if finished := reset.Status.FinishedAt; finished != nil && finished.After(at) {
 			at = finished.Time
 		}
-		if at.After(latest) {
-			latest = at
+		if at.After(ended) {
+			ended = at
 		}
 		if now.Sub(at) < positive(r.Window, DefaultWindow) && reset.Status.Reason != custody.ReasonBMCAnswered {
 			counted++
@@ -213,30 +264,37 @@ func (r *Recovery) due(device *inventory.Device, resets []ops.DeviceBMCReset, no
 		attempts = DefaultAttempts
 	}
 	switch {
-	case !latest.IsZero() && !discovery.LastAttemptAt.After(latest):
+	case !ended.IsZero() && !discovery.LastAttemptAt.After(ended):
 		return false, false
+	case ipmiFailed(device, latest(resets)):
+		return false, true
 	case counted >= attempts:
 		return false, true
-	case !latest.IsZero() && now.Sub(latest) < positive(r.Spacing, DefaultSpacing):
+	case !ended.IsZero() && now.Sub(ended) < positive(r.Spacing, DefaultSpacing):
 		return false, false
 	}
 	return true, false
 }
 
-func (r *Recovery) order(ctx context.Context, device *inventory.Device) (bool, error) {
-	state := &ops.DeviceCustody{}
-	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: device.Name}, state); err != nil {
+func (r *Recovery) order(ctx context.Context, device *inventory.Device, state string, method ops.BMCResetMethod) (bool, error) {
+	reason := hungReason
+	if state == stateStuck {
+		reason = stuckReason
+	}
+	holding := &ops.DeviceCustody{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: device.Name}, holding); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	if state.Spec.ActiveOperation != nil || state.Spec.Holder.Type == ops.HolderRetired || state.Labels[ops.LabelDeviceUID] != string(device.UID) {
+	if holding.Spec.ActiveOperation != nil || holding.Spec.Holder.Type == ops.HolderRetired || holding.Labels[ops.LabelDeviceUID] != string(device.UID) {
 		return false, nil
 	}
 	reset := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-bmcreset-", Namespace: r.Namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
 		Spec: ops.DeviceBMCResetSpec{
 			OperationEnvelope: ops.OperationEnvelope{Creator: r.Creator, DeviceRef: ops.DeviceReference{Name: device.Name},
-				Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: orderedReason}}},
+				Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: reason}}},
 			ExpectedSystemUUID: device.Spec.Identity.SystemUUID,
 			OnlyIfHung:         true,
+			Method:             method,
 		}}
 	if err := r.Writer.Create(ctx, reset); err != nil {
 		return false, err
