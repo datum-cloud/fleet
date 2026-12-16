@@ -1,0 +1,163 @@
+package collector
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fleetClock struct{ now time.Time }
+
+func (clock *fleetClock) Advance(interval time.Duration) { clock.now = clock.now.Add(interval) }
+
+// systemReads replaces the fixture's clock and counts reads per path.
+func systemReads(fixture *qualifiedFixture) (*fleetClock, map[string]int) {
+	clock := &fleetClock{now: time.Unix(1000, 0)}
+	fixture.collector.now = func() time.Time { return clock.now }
+	reads := map[string]int{}
+	original := fixture.collector.client.Transport
+	fixture.collector.client.Transport = fleetRoundTripper(func(request *http.Request) (*http.Response, error) {
+		reads[request.URL.Path]++
+		return original.RoundTrip(request)
+	})
+	return clock, reads
+}
+
+func TestFleetSystemIsReadOncePerIntervalByBothScrapes(t *testing.T) {
+	fixture := newQualifiedFixture(t)
+	clock, reads := systemReads(fixture)
+	const scrapes = 18
+	for scrape := 0; scrape < scrapes; scrape++ {
+		if output := fleetGather(t, fixture.collector); !strings.Contains(output, "fleet_hardware_coverage_complete 1") || !strings.Contains(output, "idrac_system_health") {
+			t.Fatal("raw scrape incomplete", scrape, output)
+		}
+		if metrics, err := fixture.collect(context.Background()); err != nil || len(metrics) != 2 {
+			t.Fatal("qualified scrape failed", scrape, err)
+		}
+		clock.Advance(fleetSystemInterval / 6)
+	}
+	if got := reads[fixture.assignment.SystemPath]; got != 3 {
+		t.Fatalf("System reads=%d in three intervals, want 3", got)
+	}
+	if got := reads[fixture.assignment.ThermalPath]; got != 2*scrapes {
+		t.Fatalf("Thermal reads=%d, want one per scrape", got)
+	}
+}
+
+func TestFleetSystemHealthReportsWhenItWasRead(t *testing.T) {
+	fixture := newQualifiedFixture(t)
+	clock, _ := systemReads(fixture)
+	for _, step := range []struct {
+		advance time.Duration
+		readAt  string
+	}{{0, "1000"}, {fleetSystemInterval - time.Nanosecond, "1000"}, {time.Nanosecond, "4600"}} {
+		clock.Advance(step.advance)
+		if output := fleetGather(t, fixture.collector); !strings.Contains(output, "fleet_hardware_system_read_timestamp_seconds "+step.readAt+"\n") {
+			t.Fatal("want read at", step.readAt, output)
+		}
+	}
+}
+
+func TestFleetFailureForcesANewIdentityCheck(t *testing.T) {
+	for _, path := range []string{"/redfish/v1/", "/redfish/v1/Systems", "/redfish/v1/Chassis", "/redfish/v1/Chassis/Self", "/redfish/v1/Chassis/Self/Thermal"} {
+		t.Run(path, func(t *testing.T) {
+			fixture := newQualifiedFixture(t)
+			_, reads := systemReads(fixture)
+			if _, err := fixture.collect(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			// The path stops answering, and the server behind the BMC is then
+			// another one.
+			answer := fixture.responses[path]
+			delete(fixture.responses, path)
+			for range 5 {
+				if metrics, err := fixture.collect(context.Background()); err == nil || len(metrics) != 0 {
+					t.Fatal("failed read published", err)
+				}
+			}
+			if got := reads[fixture.assignment.SystemPath]; got != 1 {
+				t.Fatalf("System reads=%d while another resource fails, want 1", got)
+			}
+			fixture.responses[path] = answer
+			fixture.responses[fixture.assignment.SystemPath] = `{"UUID":"00000000-0000-4000-8000-000000000002"}`
+			if metrics, err := fixture.collect(context.Background()); err == nil || len(metrics) != 0 {
+				t.Fatal("another server's readings published", err)
+			}
+		})
+	}
+}
+
+func TestFleetChangedIdentityIsRefusedAtTheNextSystemRead(t *testing.T) {
+	fixture := newQualifiedFixture(t)
+	clock, reads := systemReads(fixture)
+	if _, err := fixture.collect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fixture.responses[fixture.assignment.SystemPath] = `{"UUID":"00000000-0000-4000-8000-000000000002"}`
+	clock.Advance(fleetSystemInterval)
+	for range 5 {
+		if metrics, err := fixture.collect(context.Background()); err == nil || len(metrics) != 0 {
+			t.Fatal("changed identity published", err)
+		}
+	}
+	if got := reads[fixture.assignment.SystemPath]; got != 2 {
+		t.Fatalf("System reads=%d, want 2: a mismatch must not cost a read per scrape", got)
+	}
+}
+
+func TestFleetFailedSystemReadIsNotKept(t *testing.T) {
+	fixture := newQualifiedFixture(t)
+	answer := fixture.responses[fixture.assignment.SystemPath]
+	delete(fixture.responses, fixture.assignment.SystemPath)
+	if output := fleetGather(t, fixture.collector); strings.Contains(output, "idrac_") || !strings.Contains(output, "fleet_hardware_collection_success 0") {
+		t.Fatal(output)
+	}
+	fixture.responses[fixture.assignment.SystemPath] = answer
+	if output := fleetGather(t, fixture.collector); !strings.Contains(output, "fleet_hardware_coverage_complete 1") {
+		t.Fatal(output)
+	}
+}
+
+// A scrape refused after its reads succeeded says nothing about whether the BMC
+// went away, so it neither drops the kept System nor spends another read.
+func TestFleetRefusalAfterTheReadsKeepsTheSystem(t *testing.T) {
+	for name, refuse := range map[string]func(*qualifiedFixture) (undo func()){
+		"association": func(fixture *qualifiedFixture) func() {
+			path := fixture.assignment.ThermalPath
+			fixture.assignment.ThermalPath = "/redfish/v1/Chassis/Other/Thermal"
+			return func() { fixture.assignment.ThermalPath = path }
+		},
+		"sensor tuple": func(fixture *qualifiedFixture) func() {
+			sensor := fixture.assignment.Sensors[0].Name
+			fixture.assignment.Sensors[0].Name = "different"
+			return func() { fixture.assignment.Sensors[0].Name = sensor }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newQualifiedFixture(t)
+			clock, reads := systemReads(fixture)
+			undo := refuse(fixture)
+			for range 5 {
+				if metrics, err := fixture.collect(context.Background()); err == nil || len(metrics) != 0 {
+					t.Fatal("refusal not reported", err)
+				}
+			}
+			undo()
+			if metrics, err := fixture.collect(context.Background()); err != nil || len(metrics) != 2 {
+				t.Fatal("no recovery", err)
+			}
+			if got := reads[fixture.assignment.SystemPath]; got != 1 {
+				t.Fatalf("System reads=%d within the interval, want 1", got)
+			}
+			clock.Advance(fleetSystemInterval)
+			if _, err := fixture.collect(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := reads[fixture.assignment.SystemPath]; got != 2 {
+				t.Fatalf("System reads=%d after the interval, want 2", got)
+			}
+		})
+	}
+}

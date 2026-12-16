@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-server-status-viewer
+  annotations:
+    kubernetes.io/display-name: Fleet Server Status Viewer
+    kubernetes.io/description: Read each server's summary, its stage, health, next step, and the customer project that holds it or it is reserved for. Grant it to staff who may see which customer holds a server.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/serverstatuses.get
+    - fleet.datumapis.com/serverstatuses.list
+    - fleet.datumapis.com/serverstatuses.watch

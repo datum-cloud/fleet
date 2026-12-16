@@ -33,6 +33,7 @@ function view(capacities: MachineCapacity[], rows: MachineRow[]): MachinesView {
     allocations: [],
     projectLabel: (project: string) => project,
     serverFor: (capacity?: MachineCapacity) => ({ label: capacity?.name ?? '', capacity }),
+    serverState: () => ({ stageLabel: 'Planned', health: 'Unknown', label: 'Awaiting delivery', tone: 'neutral', reason: '', raw: [] }),
   } as unknown as MachinesView;
 }
 

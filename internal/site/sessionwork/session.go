@@ -50,6 +50,13 @@ const (
 	DefaultProveWithin = 90 * time.Second
 	// DefaultPoll is how often it reads the server while it waits.
 	DefaultPoll = 2 * time.Second
+	// DefaultLastingPoll is how often it reads the server from
+	// DefaultLastingAfter past the command on, while it waits for a power
+	// state the server stays in, so a slower read cannot miss it. A restart
+	// not yet seen off and a boot override, which the next boot consumes,
+	// are read every Poll to the end.
+	DefaultLastingPoll  = 10 * time.Second
+	DefaultLastingAfter = 30 * time.Second
 	// DefaultRetry is how long it waits before it registers the route
 	// again after the relay refused or dropped it.
 	DefaultRetry = 2 * time.Second
@@ -230,10 +237,25 @@ func shown(sent stepPayload, power redfish.Power, seenOff bool) bool {
 	return false
 }
 
+func (s Session) pollAt(sent stepPayload, began time.Time, seenOff bool) time.Duration {
+	lasting := false
+	switch sent.Command {
+	case ops.SessionPowerOn, ops.SessionPowerForceOff:
+		lasting = true
+	case ops.SessionPowerRestart, ops.SessionPowerCycle:
+		lasting = seenOff
+	}
+	if lasting && s.now().Sub(began) >= DefaultLastingAfter {
+		return DefaultLastingPoll
+	}
+	return positive(s.Poll, DefaultPoll)
+}
+
 // prove reads the server until it shows the command's effect, the proof
 // window closes or ctx ends.
 func (s Session) prove(ctx context.Context, connection Connection, sent stepPayload) bool {
-	closes := s.now().Add(positive(s.ProveWithin, DefaultProveWithin))
+	began := s.now()
+	closes := began.Add(positive(s.ProveWithin, DefaultProveWithin))
 	seenOff := false
 	for {
 		if power, err := connection.Observe(ctx); err == nil {
@@ -245,7 +267,7 @@ func (s Session) prove(ctx context.Context, connection Connection, sent stepPayl
 		if !s.now().Before(closes) {
 			return false
 		}
-		timer := time.NewTimer(positive(s.Poll, DefaultPoll))
+		timer := time.NewTimer(s.pollAt(sent, began, seenOff))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

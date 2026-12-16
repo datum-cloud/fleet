@@ -40,6 +40,20 @@ func (c *Client) BootOptions(ctx context.Context, sys System) ([]BootOption, err
 	if err != nil {
 		return nil, err
 	}
+	return bootOptions(api, settings)
+}
+
+// BootOptionsFrom is BootOptions at the link an earlier read of the System
+// gave, so it does not read the System or check its identity again.
+func (c *Client) BootOptionsFrom(ctx context.Context, settings BootSettings) ([]BootOption, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return bootOptions(api, settings)
+}
+
+func bootOptions(api *gofish.APIClient, settings BootSettings) ([]BootOption, error) {
 	if settings.bootOptions == "" {
 		return nil, fmt.Errorf("%w: BootOptions", ErrUnsupported)
 	}
@@ -264,6 +278,10 @@ func readBios(api *gofish.APIClient, sys System) (Bios, error) {
 	if err != nil {
 		return Bios{}, err
 	}
+	return biosFrom(api, sys, settings)
+}
+
+func biosFrom(api *gofish.APIClient, sys System, settings BootSettings) (Bios, error) {
 	if settings.bios == "" {
 		return Bios{}, fmt.Errorf("%w: Bios", ErrUnsupported)
 	}
@@ -296,6 +314,16 @@ func (c *Client) Bios(ctx context.Context, sys System) (Bios, error) {
 		return Bios{}, err
 	}
 	return readBios(api, sys)
+}
+
+// BiosFrom is Bios at the link an earlier read of the System gave, so it
+// does not read the System or check its identity again.
+func (c *Client) BiosFrom(ctx context.Context, sys System, settings BootSettings) (Bios, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return Bios{}, err
+	}
+	return biosFrom(api, sys, settings)
 }
 
 // ErrBiosChanged means the read made just before a BIOS PATCH did not show
@@ -521,6 +549,21 @@ func (c *Client) BootCertificatesIncomplete(ctx context.Context, sys System) (bo
 	if err != nil {
 		return false, err
 	}
+	return certificatesIncomplete(api, settings)
+}
+
+// BootCertificatesIncompleteFrom is BootCertificatesIncomplete at the link
+// an earlier read of the System gave, so it does not read the System or
+// check its identity again.
+func (c *Client) BootCertificatesIncompleteFrom(ctx context.Context, settings BootSettings) (bool, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return false, err
+	}
+	return certificatesIncomplete(api, settings)
+}
+
+func certificatesIncomplete(api *gofish.APIClient, settings BootSettings) (bool, error) {
 	if settings.certificates == "" {
 		return false, fmt.Errorf("%w: Boot.Certificates", ErrUnsupported)
 	}

@@ -139,7 +139,7 @@ func TestFleetQualifiedLateFailuresNoMetrics(t *testing.T) {
 				fixture.collector.client.Transport = fleetRoundTripper(func(request *http.Request) (*http.Response, error) {
 					if request.URL.Path == fixture.assignment.SystemPath {
 						systems++
-						if systems == 2 {
+						if systems == 1 {
 							fixture.responses[fixture.assignment.SystemPath] = `{"UUID":"00000000-0000-4000-8000-000000000002"}`
 						}
 					}
