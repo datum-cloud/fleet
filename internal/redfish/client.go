@@ -204,7 +204,7 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		r.Header.Del("Authorization")
 		r.Header.Del("X-Auth-Token")
 	}
-	if g.authenticateRoot != nil && r.Method == http.MethodGet && strings.TrimSuffix(u.Path, "/") == "/redfish/v1" && r.Header.Get("Authorization") == "" {
+	if g.authenticateRoot != nil && r.Context().Value(anonymousRead{}) == nil && r.Method == http.MethodGet && strings.TrimSuffix(u.Path, "/") == "/redfish/v1" && r.Header.Get("Authorization") == "" {
 		g.authenticateRoot(r)
 	}
 	r.Header.Set("OData-Version", "4.0")
