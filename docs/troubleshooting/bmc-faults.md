@@ -139,7 +139,7 @@ here.
 
 - **Seen on:** vendor MSI, model CX171-S4056, BMC firmware 1.46.20260616
 - **Symptom:** The System answers HTTP 500 and the rest of Redfish answers. It starts after about 780 reads of the System since the controller last restarted, whatever the rate, the connections or the fields asked for.
-- **Fix:** `partial` in [681](https://github.com/datum-cloud/fleet/pull/681), [695](https://github.com/datum-cloud/fleet/pull/695). A site that allows it resets the controller before an operation starts. Fleet's telemetry still causes the hang, and the change that slows it is not on main.
+- **Fix:** `partial` in [681](https://github.com/datum-cloud/fleet/pull/681), [695](https://github.com/datum-cloud/fleet/pull/695), [727](https://github.com/datum-cloud/fleet/pull/727). A site that allows it resets the controller before an operation starts. Telemetry built from main reads the System at most once an hour, which delays the hang and does not end it.
 - **Tests:**
   - `TestControllerResetRecoversABMCWhoseManagerNamesNoServer` in `internal/site`, proves the fix
   - `TestWhatASiteRecordsForEachBMCFault` in `internal/site/bmcwork`, proves the fix
@@ -206,13 +206,15 @@ here.
 ### 709: An install can use up the reads the controller serves
 
 - **Seen on:** vendor MSI, model CX171-S4056, BMC firmware 1.46.20260616
-- **Symptom:** Installs, wipes, power operations and BMC sessions read the System every few seconds while they wait, so a few in a row can reach the limit in issue 562.
-- **Fix:** `partial` in [710](https://github.com/datum-cloud/fleet/pull/710). While an install, wipe or burn-in waits for its image, Fleet reads the System every 30 seconds. A first install, a power operation and a BMC session still read it every few seconds.
+- **Symptom:** Installs, wipes, power operations and BMC sessions read the System while they wait, so a few in a row can reach the limit in issue 562.
+- **Fix:** `partial` in [710](https://github.com/datum-cloud/fleet/pull/710), [726](https://github.com/datum-cloud/fleet/pull/726). Every operation stays within a tested number of reads, and a first install takes 95. A graceful restart the OS ignores still takes 304, and a customer's BMC session has no limit.
 - **Tests:**
-  - `TestWaitingForAnImageSpendsFewSystemReads` in `internal/site/redfishwork`, proves the fix
+  - `TestSystemReadsOfAWholeOperation` in `internal/site/redfishwork`, proves the fix
+  - `TestSystemReadsOfAPowerOperation` in `internal/site/powerwork`, proves the fix
+  - `TestSystemReadsOfASessionRequest` in `internal/site/sessionwork`, proves the fix
   - `TestPollingTheSystemUsesUpTheReadsAnMSIControllerServes` in `internal/bmcdiscovery`, proves the fault
 - **Fixture:** `partly`. The documents were recorded from this model. The fake BMC's limit is lower than the real one, to keep the test short.
-- **On hardware:** `unproven`. The read rates come from the code and have not been measured on hardware.
+- **On hardware:** `unproven`. The counts come from a test BMC on a simulated clock. No real operation has been counted.
 
 <!-- faults:end -->
 

@@ -189,8 +189,8 @@ faults:
       whatever the rate, the connections or the fields asked for.
     fix:
       state: partial
-      pulls: [681, 695]
-      summary: A site that allows it resets the controller before an operation starts. Fleet's telemetry still causes the hang, and the change that slows it is not on main.
+      pulls: [681, 695, 727]
+      summary: A site that allows it resets the controller before an operation starts. Telemetry built from main reads the System at most once an hour, which delays the hang and does not end it.
     tests:
       - {package: internal/site, name: TestControllerResetRecoversABMCWhoseManagerNamesNoServer, proves: fix}
       - {package: internal/site/bmcwork, name: TestWhatASiteRecordsForEachBMCFault, proves: fix}
@@ -322,19 +322,20 @@ faults:
     model: CX171-S4056
     firmware: 1.46.20260616
     symptom: >-
-      Installs, wipes, power operations and BMC sessions read the System every
-      few seconds while they wait, so a few in a row can reach the limit in
-      issue 562.
+      Installs, wipes, power operations and BMC sessions read the System while
+      they wait, so a few in a row can reach the limit in issue 562.
     fix:
       state: partial
-      pulls: [710]
-      summary: While an install, wipe or burn-in waits for its image, Fleet reads the System every 30 seconds. A first install, a power operation and a BMC session still read it every few seconds.
+      pulls: [710, 726]
+      summary: Every operation stays within a tested number of reads, and a first install takes 95. A graceful restart the OS ignores still takes 304, and a customer's BMC session has no limit.
     tests:
-      - {package: internal/site/redfishwork, name: TestWaitingForAnImageSpendsFewSystemReads, proves: fix}
+      - {package: internal/site/redfishwork, name: TestSystemReadsOfAWholeOperation, proves: fix}
+      - {package: internal/site/powerwork, name: TestSystemReadsOfAPowerOperation, proves: fix}
+      - {package: internal/site/sessionwork, name: TestSystemReadsOfASessionRequest, proves: fix}
       - {package: internal/bmcdiscovery, name: TestPollingTheSystemUsesUpTheReadsAnMSIControllerServes, proves: fault}
     fixture:
       source: partly
       from: The documents were recorded from this model. The fake BMC's limit is lower than the real one, to keep the test short.
     hardware:
       result: unproven
-      evidence: The read rates come from the code and have not been measured on hardware.
+      evidence: The counts come from a test BMC on a simulated clock. No real operation has been counted.

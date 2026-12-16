@@ -71,6 +71,13 @@ the `: <reason>` suffix. This is a **proposed contract**: today no Fleet writer
 sends the annotation. Put up for sale (slice 7) and bulk actions (slice P3)
 should send it, and P3 should put its request ID in it.
 
+Registration admission accepts the annotation on registered capacity beside
+any change it allows, so a sale write can carry it. The annotation stays on
+the stored object, so a full update built from a read (`kubectl edit`, a PUT)
+sends the last reason again in its request body, and the History sentence
+repeats it. A writer sends a fresh reason with every write, or sets the
+annotation to null in a merge patch when it has none.
+
 ### What is left out
 
 - Requests that failed, were refused, or were dry runs: every rule matches only

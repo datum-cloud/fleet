@@ -40,13 +40,18 @@ const (
 	DefaultObserveTimeout         = 3 * time.Minute
 	DefaultGracefulObserveTimeout = 10 * time.Minute
 	defaultPoll                   = 2 * time.Second
+	lastingPoll                   = 10 * time.Second
+	lastingAfter                  = 30 * time.Second
 	defaultOutage                 = time.Minute
 )
 
 // Power is the DevicePowerOperation worker.
 type Power struct {
 	// Poll is how often the worker reads the server while it waits. It
-	// defaults to two seconds.
+	// defaults to two seconds. From 30 seconds past the command on, it reads
+	// every 10 seconds while it waits for a state the server stays in, so a
+	// slower read cannot miss it. A restart not yet seen off is read every
+	// Poll to the end.
 	Poll time.Duration
 	// ObserveTimeout bounds how long after the command the requested state
 	// may take to appear. It defaults to three minutes, and to ten for a
@@ -76,6 +81,14 @@ func (p Power) observeWindow(action ops.PowerAction) time.Duration {
 		return positive(p.ObserveTimeout, DefaultGracefulObserveTimeout)
 	}
 	return positive(p.ObserveTimeout, DefaultObserveTimeout)
+}
+
+func (p Power) pollAt(sent payload, seenOff bool) time.Duration {
+	lasting := seenOff || sent.Action == ops.PowerOn || sent.Action == ops.PowerForceOff
+	if lasting && p.now().Sub(sent.RequestSentAt) >= lastingAfter {
+		return lastingPoll
+	}
+	return positive(p.Poll, defaultPoll)
 }
 
 func positive(value, fallback time.Duration) time.Duration {
@@ -279,7 +292,6 @@ type outcome struct {
 // baseline, a reset time proves nothing: it may be a stale one the BMC hid
 // before the command.
 func (p Power) watch(ctx context.Context, conn *site.RedfishConnection, sent payload) (*outcome, error) {
-	poll := positive(p.Poll, defaultPoll)
 	closes := sent.RequestSentAt.Add(p.observeWindow(sent.Action))
 	outage := positive(p.Outage, defaultOutage)
 	var failingSince time.Time
@@ -324,7 +336,7 @@ func (p Power) watch(ctx context.Context, conn *site.RedfishConnection, sent pay
 		if !p.now().Before(closes) {
 			return nil, nil
 		}
-		timer := time.NewTimer(poll)
+		timer := time.NewTimer(p.pollAt(sent, seenOff))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

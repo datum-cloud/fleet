@@ -178,6 +178,12 @@ func slotNamed(capacity *metal.MachineCapacity) error {
 
 const mutationDisabled = "registered capacity changes only its allocation policy, cleaning policy, pool label, Location, reservation, reservation release policy, HTTPS install target and adoption, and while planned its expected machine profile and delivery date; registration annotations cannot be added, changed or removed except by attaching a Device"
 
+// ChangeReasonAnnotation carries the reason staff give for a write, in the
+// same request, so the activity policies can add it to the sentence they
+// record. It describes the request and grants nothing, so registered
+// capacity accepts it beside any change it allows, and on its own.
+const ChangeReasonAnnotation = "fleet.datumapis.com/change-reason"
+
 // evaluateUpdate admits an update of capacity. An update that sets the
 // Device of planned capacity is an attach; see evaluateAttach. Otherwise
 // the update changes only the allocation policy, the cleaning policy
@@ -295,7 +301,15 @@ func onlyChangeableFields(previous, next metal.MachineCapacity) bool {
 		if planned {
 			capacity.Spec.ExpectedMachineProfileRef, capacity.Spec.ExpectedDelivery = nil, ""
 		}
-		return withoutVolatile(capacity)
+		capacity = withoutVolatile(capacity)
+		annotations := map[string]string{}
+		for key, value := range capacity.Annotations {
+			if key != ChangeReasonAnnotation {
+				annotations[key] = value
+			}
+		}
+		capacity.Annotations = annotations
+		return capacity
 	}
 	return reflect.DeepEqual(strip(previous), strip(next))
 }
