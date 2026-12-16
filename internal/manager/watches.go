@@ -33,10 +33,7 @@ import (
 func watchProvider(options SetupOptions, object client.Object) source.TypedSource[ProviderEventRequest] {
 	watch := source.TypedKind(options.ProviderCluster.GetCache(), object, typedProviderEventMap(options.ProviderProject), DependencyPredicate())
 	return source.TypedFunc[ProviderEventRequest](func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[ProviderEventRequest]) error {
-		synced, err := unsynced.begin(ctx, sideProvider, options.ProviderProject.RouteName, object, options.ProviderCluster.GetScheme())
-		if err != nil {
-			return err
-		}
+		synced := unsynced.begin(ctx, sideProvider, options.ProviderProject.RouteName, object, options.ProviderCluster.GetScheme())
 		if err := watch.Start(ctx, queue); err != nil {
 			return err
 		}
@@ -68,11 +65,8 @@ func (k projectKind[request]) ForCluster(name multicluster.ClusterName, cl ctrlc
 		return nil, engage, err
 	}
 	return source.TypedFunc[request](func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[request]) error {
-		synced, err := unsynced.begin(ctx, sideProject, string(name), k.object, cl.GetScheme())
-		if err != nil {
-			return err
-		}
-		err = watch.Start(ctx, queue)
+		synced := unsynced.begin(ctx, sideProject, string(name), k.object, cl.GetScheme())
+		err := watch.Start(ctx, queue)
 		if err == nil {
 			synced()
 		}

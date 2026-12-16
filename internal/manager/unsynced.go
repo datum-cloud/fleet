@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -42,17 +43,19 @@ var unsynced = &unsyncedWatches{waiting: map[watchedKind]map[string]int{}, gauge
 
 // begin records that a watch waits for its first read. The returned function
 // records that the read finished. The end of ctx does too, because a project
-// that left is not waited for.
-func (u *unsyncedWatches) begin(ctx context.Context, side, project string, object client.Object, scheme *runtime.Scheme) (func(), error) {
-	gvk, err := apiutil.GVKForObject(object, scheme)
-	if err != nil {
-		return nil, err
+// that left is not waited for. A kind the scheme lacks is counted by its Go
+// type, because counting must not stop a watch.
+func (u *unsyncedWatches) begin(ctx context.Context, side, project string, object client.Object, scheme *runtime.Scheme) func() {
+	key := watchedKind{side: side}
+	if gvk, err := apiutil.GVKForObject(object, scheme); err == nil {
+		key.kind = gvk.GroupKind()
+	} else {
+		key.kind.Kind = fmt.Sprintf("%T", object)
 	}
-	key := watchedKind{side: side, kind: gvk.GroupKind()}
 	u.add(key, project, 1)
 	synced := sync.OnceFunc(func() { u.add(key, project, -1) })
 	context.AfterFunc(ctx, synced)
-	return synced, nil
+	return synced
 }
 
 func (u *unsyncedWatches) add(key watchedKind, project string, change int) {

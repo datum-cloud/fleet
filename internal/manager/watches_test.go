@@ -77,11 +77,7 @@ func TestAProjectCountsOnceHoweverManyWatchesWait(t *testing.T) {
 	}
 	begin := func(project string) func() {
 		t.Helper()
-		synced, err := waits.begin(t.Context(), sideProject, project, &ops.DeviceManagementSession{}, fleetScheme(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return synced
+		return waits.begin(t.Context(), sideProject, project, &ops.DeviceManagementSession{}, fleetScheme(t))
 	}
 	first, second, other := begin("east"), begin("east"), begin("west")
 	want(2)
@@ -92,4 +88,15 @@ func TestAProjectCountsOnceHoweverManyWatchesWait(t *testing.T) {
 	want(1)
 	other()
 	want(0)
+}
+
+func TestAKindTheSchemeLacksDoesNotStopItsWatch(t *testing.T) {
+	provider := kindlessCluster{scheme: runtime.NewScheme(), cache: kindlessCache{asked: make(chan struct{}, 1)}}
+	if err := watchProvider(SetupOptions{ProviderCluster: provider}, &ops.DeviceManagementSession{}).Start(t.Context(), nil); err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+	<-provider.cache.asked
+	if got := testutil.ToFloat64(unsyncedProjects.WithLabelValues(sideProvider, "", "*v1alpha1.DeviceManagementSession")); got != 1 {
+		t.Fatalf("the metric counts %v provider projects waiting, want 1", got)
+	}
 }
