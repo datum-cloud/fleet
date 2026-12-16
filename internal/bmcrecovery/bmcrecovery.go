@@ -204,7 +204,7 @@ func (r *Recovery) due(device *inventory.Device, resets []ops.DeviceBMCReset, no
 		if at.After(latest) {
 			latest = at
 		}
-		if now.Sub(at) < positive(r.Window, DefaultWindow) && reset.Status.Reason != custody.ReasonBMCAnswered {
+		if now.Sub(at) < positive(r.Window, DefaultWindow) && reset.Status.Reason != custody.ReasonBMCAnswered && reset.Status.Reason != custody.ReasonBMCNotHung {
 			counted++
 		}
 	}

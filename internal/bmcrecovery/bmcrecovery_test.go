@@ -131,10 +131,10 @@ func TestALimitStopsResetsThatDoNotHelp(t *testing.T) {
 
 func TestAResetThatWasNotNeededDoesNotUseTheLimit(t *testing.T) {
 	f := setup(t)
-	for want := 1; want <= 3; want++ {
+	for index, reason := range []string{custody.ReasonBMCAnswered, custody.ReasonBMCNotHung, custody.ReasonBMCNotHung} {
 		f.hang(custody.ReasonBMCSystemUnanswered)
-		f.pass(want)
-		f.end(ops.PhaseFailed, custody.ReasonBMCAnswered)
+		f.pass(index + 1)
+		f.end(ops.PhaseFailed, reason)
 		f.now = f.now.Add(2 * DefaultSpacing)
 	}
 }
