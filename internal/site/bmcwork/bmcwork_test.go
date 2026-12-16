@@ -232,6 +232,32 @@ func TestARefusalSendsNothing(t *testing.T) {
 	}
 }
 
+func TestAResetOnlyForAHungBMCLeavesOneThatAnswersAlone(t *testing.T) {
+	for _, hung := range []bool{false, true} {
+		b := newBMC(t)
+		b.hung = hung
+		work := assignment(b)
+		var spec ops.DeviceBMCResetSpec
+		if err := json.Unmarshal(work.Inputs, &spec); err != nil {
+			t.Fatal(err)
+		}
+		spec.OnlyIfHung = true
+		work.Inputs, _ = json.Marshal(spec)
+		sum := sha256.Sum256(work.Inputs)
+		work.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
+		result, err := runner(b).Run(context.Background(), work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hung && (result.Phase != ops.PhaseSucceeded || b.count() != 1) || !hung && (result.Reason != custody.ReasonBMCAnswered || b.count() != 0) {
+			t.Fatalf("hung %v: result = %+v, %d resets", hung, result, b.count())
+		}
+		if !hung {
+			requireDeclared(t, result.Reason)
+		}
+	}
+}
+
 func TestAnUnprovenResetFailsWithWhatWasSent(t *testing.T) {
 	for name, c := range map[string]struct {
 		setup  func(*bmc)

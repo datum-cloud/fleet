@@ -11,6 +11,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -25,6 +26,14 @@ func (e *env) bmcReset(spec ops.DeviceBMCResetSpec) *ops.DeviceBMCReset {
 	operation := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{GenerateName: spec.DeviceRef.Name + "-bmcreset-", Namespace: "default"}, Spec: spec}
 	e.create(operation)
 	return operation
+}
+
+func (e *env) bmcFault(device *inventory.Device, status metav1.ConditionStatus, reason string) {
+	e.t.Helper()
+	meta.SetStatusCondition(&device.Status.Conditions, metav1.Condition{Type: inventory.ConditionDiscovered, Status: status, Reason: reason, Message: "example", ObservedGeneration: device.Generation})
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 func bmcResetEvidence(at time.Time) string {
@@ -44,8 +53,7 @@ func TestBMCResets(t *testing.T) {
 	t.Run("a hung BMC is reset on identity discovery read long ago", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
-		e.clock.Advance(48 * time.Hour)
-		e.coord.Config.StaffExpiry = 72 * time.Hour
+		e.discover(device, device.Status.Discovery.TLS.PublicKeySHA256, e.clock.Now().Add(-48*time.Hour))
 		stale := e.staffOp(device, "stale")
 		e.settle(device.Name)
 		e.requirePhase(stale, ops.PhasePending, ReasonDiscoveryNotCurrent)
@@ -133,6 +141,59 @@ func TestBMCResets(t *testing.T) {
 		e.requirePhase(operation, ops.PhaseAdmitted, "")
 	})
 
+	t.Run("Fleet's reset passes an installation that waits for discovery", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		e.allocation(device, "alloc-waiting", metal.AllocationActive)
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-waiting"); err != nil {
+			t.Fatal(err)
+		}
+		e.discover(device, device.Status.Discovery.TLS.PublicKeySHA256, e.clock.Now().Add(-48*time.Hour))
+		waiting := e.providerOp(device, "alloc-waiting", "a")
+		e.settle(device.Name)
+		e.requirePhase(waiting, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		e.bmcFault(device, metav1.ConditionUnknown, ReasonBMCSystemUnanswered)
+		spec := bmcResetSpec(device)
+		spec.Creator, spec.OnlyIfHung = ops.Creator{Username: releaseUser, UID: releaseUser + "-uid"}, true
+		operation := e.bmcReset(spec)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseAdmitted, "")
+		e.requirePhase(waiting, ops.PhasePending, "")
+	})
+
+	t.Run("Fleet may reset only a BMC that discovery reports hung", func(t *testing.T) {
+		e := e.sub(t)
+		for name, c := range map[string]struct {
+			status     metav1.ConditionStatus
+			fault      string
+			onlyIfHung bool
+			reason     string
+		}{
+			"hung":                     {metav1.ConditionUnknown, ReasonBMCSystemUnanswered, true, ""},
+			"hung without onlyIfHung":  {metav1.ConditionUnknown, ReasonBMCSystemUnanswered, false, ReasonCreatorNotPermitted},
+			"healthy":                  {metav1.ConditionTrue, "Discovered", true, ReasonBMCNotHung},
+			"unread for another cause": {metav1.ConditionFalse, ReasonBMCRedfishStuck, true, ReasonBMCNotHung},
+		} {
+			device := fresh(e)
+			allocationName := "alloc-" + device.Name
+			e.allocation(device, allocationName, metal.AllocationActive)
+			if err := e.coord.Claim(e.ctx, device.Name, device.UID, allocationName); err != nil {
+				t.Fatal(err)
+			}
+			e.bmcFault(device, c.status, c.fault)
+			spec := bmcResetSpec(device)
+			spec.Creator, spec.OnlyIfHung = ops.Creator{Username: releaseUser, UID: releaseUser + "-uid"}, c.onlyIfHung
+			operation := e.bmcReset(spec)
+			e.settle(device.Name)
+			phase := ops.PhaseAdmitted
+			if c.reason != "" {
+				phase = ops.PhaseFailed
+			}
+			t.Log(name)
+			e.requirePhase(operation, phase, c.reason)
+		}
+	})
+
 	t.Run("refusals", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
@@ -169,6 +230,19 @@ func TestBMCResets(t *testing.T) {
 			t.Fatalf("a changed spec: %v", err)
 		}
 	})
+}
+
+func TestABMCFaultIsReadForTheDeviceAsItStands(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Generation: 2}}
+	if fault := BMCFault(device); fault != "" {
+		t.Fatalf("a Device nothing has read: %q", fault)
+	}
+	for generation, want := range map[int64]string{1: "", 2: ReasonBMCSystemUnanswered} {
+		device.Status.Conditions = []metav1.Condition{{Type: inventory.ConditionDiscovered, Status: metav1.ConditionUnknown, Reason: ReasonBMCSystemUnanswered, ObservedGeneration: generation}}
+		if fault := BMCFault(device); fault != want {
+			t.Fatalf("a fault seen at generation %d: %q, want %q", generation, fault, want)
+		}
+	}
 }
 
 func TestABMCResetNeedsTheServerDiscoveryLastRead(t *testing.T) {

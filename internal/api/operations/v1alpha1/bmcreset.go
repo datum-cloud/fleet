@@ -15,6 +15,7 @@ type DeviceBMCReset struct {
 type DeviceBMCResetSpec struct {
 	OperationEnvelope  `json:",inline"`
 	ExpectedSystemUUID string `json:"expectedSystemUUID"`
+	OnlyIfHung         bool   `json:"onlyIfHung,omitempty"`
 }
 
 type ManagerResetType string

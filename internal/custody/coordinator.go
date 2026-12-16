@@ -880,7 +880,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 	}
 	// Precondition 4: one active operation.
-	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead) {
+	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead && !kind.BMCOnly) {
 		if row.Queue && custody.Spec.ActiveOperation == nil {
 			// An older queued operation is waiting, such as for discovery.
 			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for an older queued operation"}
@@ -1099,7 +1099,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			return Outcome{}, err
 		}
 	}
-	if d.row.Creator == CreatorStaff && spec.Holder.Type == ops.HolderNone {
+	if (d.row.Creator == CreatorStaff || kind.BMCOnly) && spec.Holder.Type == ops.HolderNone {
 		spec.Holder = ops.Holder{Type: ops.HolderService}
 	}
 	outcome, err := c.writeCustody(ctx, custody)

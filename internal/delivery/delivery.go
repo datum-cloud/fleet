@@ -401,6 +401,9 @@ type Loop struct {
 	Capacity interface {
 		ProjectAll(ctx context.Context) error
 	}
+	BMCs interface {
+		Recover(ctx context.Context, devices []inventory.Device) error
+	}
 }
 
 // maxSteps bounds the reconciles of one Device in one pass.
@@ -434,6 +437,11 @@ func (l *Loop) Pass(ctx context.Context) error {
 	}
 	slices.Sort(sorted)
 	var failed error
+	if l.BMCs != nil {
+		if err := l.BMCs.Recover(ctx, devices.Items); err != nil {
+			failed = errors.Join(failed, err)
+		}
+	}
 	l.Courier.delivered, l.Courier.complete = nil, true
 	for _, name := range sorted {
 		if err := l.Settle(ctx, name); err != nil {

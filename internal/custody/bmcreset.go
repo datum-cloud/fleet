@@ -7,16 +7,24 @@ import (
 	"strings"
 	"time"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const BMCResetDeadline = 15 * time.Minute
+const (
+	BMCResetDeadline    = 15 * time.Minute
+	BMCResetAdmitWithin = 15 * time.Minute
+)
 
 const (
 	ReasonBMCManagerUnproven = "BMCManagerUnproven"
 	ReasonBMCBusy            = "BMCBusy"
 	ReasonBMCResetUnproven   = "BMCResetUnproven"
+	ReasonBMCAnswered        = "BMCAnswered"
+	ReasonBMCNotHung         = "BMCNotHung"
 )
 
 const bmcResetEvidenceLimit = 1024
@@ -32,18 +40,21 @@ func DeviceBMCResetKind() Kind {
 		Digest: func(operation ops.Operation) (string, error) {
 			return SpecDigest(operation.(*ops.DeviceBMCReset).Spec)
 		},
-		Naming:   GeneratedName,
-		Deadline: BMCResetDeadline,
-		BMCOnly:  true,
-		Check:    checkBMCReset,
+		Naming:      GeneratedName,
+		Deadline:    BMCResetDeadline,
+		BMCOnly:     true,
+		AdmitWithin: BMCResetAdmitWithin,
+		Check:       checkBMCReset,
 		Reasons: []Reason{
 			{Name: ReasonSystemUUIDNotRecorded, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonSystemUUIDMismatch, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonDiscoveryNotCurrent, RaisedBy: RaisedByCoordinator},
+			{Name: ReasonBMCNotHung, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonResetTypeNotOffered, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCManagerUnproven, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCBusy, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCResetUnproven, RaisedBy: RaisedByWorker},
+			{Name: ReasonBMCAnswered, RaisedBy: RaisedByWorker},
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			if system := discoveredSystem(admission.Device); system != nil {
@@ -58,8 +69,10 @@ func DeviceBMCResetKind() Kind {
 }
 
 func BMCResetRules() []Rule {
+	holders := []ops.HolderType{ops.HolderNone, ops.HolderService, ops.HolderAllocation, ops.HolderRelease}
 	return []Rule{
-		{Kind: "DeviceBMCReset", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone, ops.HolderService, ops.HolderAllocation, ops.HolderRelease}},
+		{Kind: "DeviceBMCReset", Creator: CreatorStaff, Authority: AuthorityService, Holders: holders},
+		{Kind: "DeviceBMCReset", Creator: CreatorReleaseController, Authority: AuthorityService, Holders: holders, Queue: true},
 	}
 }
 
@@ -76,7 +89,30 @@ func checkBMCReset(_ context.Context, admission *Admission) *Refusal {
 	if discovery == nil || discovery.Inventory == nil || device.Spec.BMC == nil || discovery.Inventory.Endpoint != device.Spec.BMC.Endpoint || discoveredSystem(device) == nil {
 		return refuse(ReasonDiscoveryNotCurrent, "discovery has never read the system with the recorded UUID at the current BMC endpoint, so nothing shows which server this BMC manages")
 	}
+	if admission.Row.Creator == CreatorReleaseController {
+		return checkAutomaticBMCReset(admission.Operation.(*ops.DeviceBMCReset), device)
+	}
 	return nil
+}
+
+func checkAutomaticBMCReset(reset *ops.DeviceBMCReset, device *inventory.Device) *Refusal {
+	if !reset.Spec.OnlyIfHung {
+		return refuse(ReasonCreatorNotPermitted, "the release controller may reset a BMC only with onlyIfHung")
+	}
+	if BMCFault(device) != ReasonBMCSystemUnanswered {
+		return refuse(ReasonBMCNotHung, "discovery does not report that this BMC hangs, and the release controller may reset only a BMC that does")
+	}
+	return nil
+}
+
+// BMCFault returns why discovery could not read the Device's BMC as the
+// Device now stands, or nothing when it read the BMC or has not tried.
+func BMCFault(device *inventory.Device) string {
+	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered)
+	if condition == nil || condition.ObservedGeneration != device.Generation || condition.Status == metav1.ConditionTrue {
+		return ""
+	}
+	return condition.Reason
 }
 
 func validateBMCResetEvidence(_ ops.Operation, evidence *ops.BMCResetEvidence) error {

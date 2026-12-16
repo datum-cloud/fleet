@@ -32,11 +32,12 @@ func routeFile(t *testing.T, content string) string {
 
 func TestPhysicalConfigRejectsAmbiguousRoutes(t *testing.T) {
 	for name, bad := range map[string]string{
-		"unknown field":    exampleRoute + "cel: elsewhere\n",
-		"repeated field":   exampleRoute + "cell: other\n",
-		"synthetic cell":   strings.Replace(exampleRoute, "cell-example", syntheticSite, 1),
-		"inferred routing": exampleRoute + "site: site-example\n",
-		"relative mount":   strings.Replace(exampleRoute, "/credentials/hub/config", "''", 1),
+		"unknown field":              exampleRoute + "cel: elsewhere\n",
+		"repeated field":             exampleRoute + "cell: other\n",
+		"synthetic cell":             strings.Replace(exampleRoute, "cell-example", syntheticSite, 1),
+		"inferred routing":           exampleRoute + "site: site-example\n",
+		"recovery of every firmware": exampleRoute + "bmcRecovery: [{model: EXAMPLE-1U}]\n",
+		"relative mount":             strings.Replace(exampleRoute, "/credentials/hub/config", "''", 1),
 	} {
 		if _, err := readPhysicalSite(routeFile(t, bad)); err == nil {
 			t.Fatalf("%s: accepted invalid config", name)
@@ -48,6 +49,13 @@ func TestPhysicalConfigRejectsAmbiguousRoutes(t *testing.T) {
 	}
 	if route.ProviderProject == "" {
 		t.Fatal("missing provider route")
+	}
+	if len(route.BMCRecovery) != 0 {
+		t.Fatal("a route that names no model recovers BMCs")
+	}
+	route, err = readPhysicalSite(routeFile(t, exampleRoute+"bmcRecovery: [{model: EXAMPLE-1U, firmware: [\"1.2.3\"]}]\n"))
+	if err != nil || len(route.BMCRecovery) != 1 || route.BMCRecovery[0].Model != "EXAMPLE-1U" {
+		t.Fatalf("recovery = %+v, %v", route, err)
 	}
 }
 
