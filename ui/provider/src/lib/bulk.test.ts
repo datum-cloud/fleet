@@ -24,6 +24,11 @@ describe('bulk preflight', () => {
     ]);
   });
 
+  it('skips a planned server: it has no Device and cannot be put on sale', () => {
+    const items = salePreflight('putUp', [target('srv-p', { capacity: capacity('srv-p', { planned: true }) })]);
+    expect(items.map((item) => [item.state, item.reason])).toEqual([['skip', 'Planned: no server is attached yet, so it cannot be put on sale.']]);
+  });
+
   it('takes a server off sale whatever holds it: in-use servers keep their customers', () => {
     const items = salePreflight('takeOff', [target('srv-a', { capacity: capacity('srv-a', { allocationPolicy: 'Enabled', machine: 'm-1' }), stage: 'in-use' }), target('srv-b')]);
     expect(items.map((item) => item.state)).toEqual(['change', 'done']);

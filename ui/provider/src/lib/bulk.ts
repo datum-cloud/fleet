@@ -55,6 +55,7 @@ export function salePreflight(action: SaleBulkAction, targets: BulkTarget[]): Pr
   return targets.map((target): PreflightItem => {
     const { capacity, stage } = target;
     if (!capacity) return { target, state: 'skip', reason: B.skip.noSaleRecord };
+    if (capacity.planned) return { target, state: 'skip', reason: B.skip.planned };
     if (capacity.deleting) return { target, state: 'skip', reason: B.skip.deleting };
     // The page checks sale permission in every namespace the selection touches, so Take off sale acts in any of them.
     if (action === 'takeOff') return capacity.allocationPolicy === 'Enabled' ? { target, state: 'change' } : { target, state: 'done', reason: B.done.offSale };

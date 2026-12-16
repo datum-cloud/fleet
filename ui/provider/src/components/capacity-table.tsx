@@ -370,8 +370,8 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   const entries: RowAction[] = [];
   if (onMark && actions.mark) entries.push({ key: 'mark', label: 'Mark as capacity…', disabledReason: actions.mark.reason, onSelect: () => onMark(row) });
   if (onAttach && actions.attach) entries.push({ key: 'attach', label: 'Attach server…', disabledReason: actions.attach.reason, onSelect: () => onAttach(row) });
-  // A server without a sale record has no menu: its row's next step says to register it.
-  if (sale && row.saleRecord !== false) {
+  // A planned server has no Device and is never supply: no sale control. A server without a sale record has no menu: its row's next step says to register it.
+  if (sale && row.saleRecord !== false && !row.planned) {
     const verb = saleVerb(row);
     entries.push({ key: 'sale', label: `${verb === 'putUp' ? SALE_WORDS.putUp : SALE_WORDS.takeOff}…`, disabledReason: sale.blocked ?? (row.deleting ? SALE_WORDS.deleting : undefined), onSelect: () => sale.start({ capacity: row, label: row.label }) });
   }

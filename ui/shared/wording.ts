@@ -896,6 +896,7 @@ export const BULK_WORDS = {
   },
   skip: {
     noSaleRecord: 'No sale record: register the server first.',
+    planned: 'Planned: no server is attached yet, so it cannot be put on sale.',
     deleting: 'Its sale record is being deleted.',
     otherNamespace: 'Its sale record is in another namespace; put it up for sale on its own.',
     qualifyFirst: (stage: string) => `Stage ${stage}: qualify first.`,
