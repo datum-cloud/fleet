@@ -41,9 +41,9 @@ export interface Machine {
   powerObserved?: 'On' | 'Off' | 'Unknown';
   /**
    * True when Fleet reports the last power request failed. Nothing sets it
-   * yet: the Machine carries no failure signal, and the provider's
-   * DevicePowerOperation that records one is not readable from a customer
-   * project. The page keeps the retry wording for when Fleet exposes it.
+   * yet: the Machine's PowerRequestFulfilled condition carries the failure,
+   * and the plugin does not read it. The page keeps the retry wording for
+   * when it does.
    */
   powerFailed?: boolean;
   /** Requested CPU pinned in status.requestedHardware; absent until resolved. */

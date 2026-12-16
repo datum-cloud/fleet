@@ -358,6 +358,18 @@ func (r *Registry) AddRule(rule Rule) error {
 
 func (r *Registry) Kind(name string) *Kind { return r.kinds[name] }
 
+// Reasons returns every reason an operation of the kind may carry: the
+// shared ones and the kind's own.
+func (r *Registry) Reasons(kind string) []string {
+	out := slices.Clone(sharedReasons)
+	if entry := r.kinds[kind]; entry != nil {
+		for _, reason := range entry.Reasons {
+			out = append(out, reason.Name)
+		}
+	}
+	return out
+}
+
 // Declared reports whether a reason is shared or declared by the kind for
 // the given source.
 func (r *Registry) Declared(kind, reason string, source ReasonSource) bool {
