@@ -308,7 +308,7 @@ reasons:
 | Reason | Refused by |
 | --- | --- |
 | `ImageNotFound` | No MachineImage of that name in the namespace, or the one there is being deleted |
-| `ImageNotEntitled` | Publication record, provider project, a recreated image, digest, or `machineimages.use` |
+| `ImageNotEntitled` | Publication record missing or being deleted, provider project, a recreated image, digest, or `machineimages.use` |
 | `ImageWithdrawn` | The provider image is `Withdrawn` or being deleted |
 | `ImageIncompatible` | Architecture, firmware mode, or bootstrap format |
 | `BootstrapNotFound` | No readable bootstrap Secret of that name |
