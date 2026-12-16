@@ -731,8 +731,8 @@ Environment-owned inputs, none of which this repository supplies:
    same for the Machine power webhook, or every power change fails closed,
    for the Machine protection webhook, or no deleted Machine finishes deleting,
    and for the three webhooks in `fleet-asset-note-author`, or every note
-   create and edit fails closed and every note delete loses its record in
-   Activity ([asset notes](asset-notes.md#where-it-ships)).
+   create and edit fails closed and every note delete is recorded in Activity
+   without naming its record ([asset notes](asset-notes.md#where-it-ships)).
 3. Keep `--provider-projects` equal to the complete provider scope. Set
    `--client-identities` to the subjects of the API-server webhook client
    certificates, and `--capacity-projectors` to the capacity projector's
