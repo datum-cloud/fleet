@@ -766,3 +766,16 @@
   .fleet-table th:first-child,.fleet-table td:first-child,.fleet-machines-dense th:first-child,.fleet-machines-dense td:first-child,
   .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { width:44vw; max-width:44vw; white-space:normal; overflow-wrap:break-word; box-shadow:inset -1px 0 var(--border); }
 }
+/* Slice N3. A server unit carries the Servers list's stage colour (fleet-ui.tsx stageKeyTone) and a health dot;
+   a planned slot with no device is a dashed lime outline; a run of units no record names reads "not recorded".
+   The elevation is a drawing with no datum-ui component, so these stay here, on datum-ui's theme tokens. */
+.inventory-rack-plan[data-stage-tone="ok"] { background:var(--card-tertiary); }
+.inventory-rack-plan[data-stage-tone="inUse"] { background:color-mix(in srgb,var(--foreground) 12%,var(--card)); }
+.inventory-rack-plan[data-stage-tone="info"] { background:color-mix(in srgb,var(--info) 16%,var(--card)); }
+.inventory-rack-plan[data-planned] { border:1px dashed var(--tertiary); background:var(--card); }
+.inventory-rack-plan[data-planned] a { color:var(--muted-foreground); }
+.inventory-rack-plan-stage { flex:none; font-size:10px; color:var(--muted-foreground); }
+.inventory-rack-health-dot { flex:none; width:7px; height:7px; border-radius:50%; background:var(--muted-foreground); }
+.inventory-rack-health-dot[data-health="ok"] { background:var(--tertiary); }
+.inventory-rack-health-dot[data-health="needs-action"] { background:var(--warning); }
+.inventory-rack-gap { display:flex; align-items:center; min-width:0; padding:0 6px; border:1px dashed var(--border); font-size:10px; font-style:italic; color:var(--muted-foreground); overflow:hidden; white-space:nowrap; }

@@ -17,3 +17,10 @@ export function isCapacityRead(url: string) {
 export function isTrafficRead(url: string) {
   return url === '/api/metrics';
 }
+
+// The Server page's summary read: Fleet's ServerStatuses, read for every
+// server, with or without a sale record. Tests that count inventory reads
+// count it apart.
+export function isSummaryRead(url: string) {
+  return /\/serverstatuses\b/.test(url);
+}

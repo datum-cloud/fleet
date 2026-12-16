@@ -1,0 +1,4 @@
+/* Servers list at fleet scale. Layout and type use datum-ui components and host utilities; what is left
+   has no datum-ui prop and no utility the host ships. */
+/* Facet rows are 44 px touch targets on a coarse pointer, as every Servers control is (capacity.css). */
+@media (pointer:coarse) { .fleet-facet-option { min-height:44px; } }

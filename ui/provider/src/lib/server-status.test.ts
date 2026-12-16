@@ -25,7 +25,7 @@ describe('serverState', () => {
 
   it('reads a summary the projector has not refreshed as Unknown, keeping its stage and last word as detail', () => {
     const old = summary({ name: 'a' }, { stage: 'Offered', summary: 'Free for any project with an offering for its pool.' }, NOW - SUMMARY_MAX_AGE_MS - 60_000);
-    expect(serverState(old, { now: NOW })).toMatchObject({ stage: 'Offered', health: 'Unknown', tone: 'attention', reason: 'Fleet last summarised this server 3 min ago, so its state now is not known.', raw: ['Last summary: Free for any project with an offering for its pool.'] });
+    expect(serverState(old, { now: NOW })).toMatchObject({ stage: 'Offered', health: 'Unknown', tone: 'neutral', reason: 'Fleet last summarised this server 3 min ago, so its state now is not known.', raw: ['Last summary: Free for any project with an offering for its pool.'] });
     expect(serverState(old, { now: NOW }).next).toBeUndefined();
   });
 

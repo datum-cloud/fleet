@@ -14,9 +14,18 @@ import { createMemoryRouter, MemoryRouter, Outlet, Route, RouterProvider, Routes
 import { SEARCH_DELAY_MS } from '../lib/use-search-draft';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chooseValue, openSelect, selectOptions } from '../test/field-select';
+import { SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
 
 /** The release choice's switch: on takes the server back when the reservation ends. */
 const TAKE_BACK_SWITCH = 'Take the server back when the reservation ends';
+
+// Whether the staff user may change sale settings: allowed unless a test says otherwise.
+const salePermission = vi.hoisted(() => ({ blocked: undefined as string | undefined }));
+vi.mock('../components/sale-dialog', async () => ({
+  ...(await vi.importActual<typeof import('../components/sale-dialog')>('../components/sale-dialog')),
+  useSalePermission: () => salePermission.blocked,
+  useSalePermissions: () => salePermission.blocked,
+}));
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
@@ -78,7 +87,8 @@ async function rowAction(name: string, action: string) {
 /** The actions a row's menu lists, a disabled one followed by "(disabled)"; the menu is closed again. */
 async function menuActions(name: string): Promise<string[]> {
   const menu = await openMenu(name);
-  const actions = within(menu).getAllByRole('menuitem').map((item) => `${item.firstElementChild?.textContent ?? ''}${item.getAttribute('aria-disabled') === 'true' ? ' (disabled)' : ''}`);
+  // Put up for sale / Take off sale leads every menu; its own tests are in sale-dialog.test.tsx and below.
+  const actions = within(menu).getAllByRole('menuitem').map((item) => `${item.firstElementChild?.textContent ?? ''}${item.getAttribute('aria-disabled') === 'true' ? ' (disabled)' : ''}`).filter((action) => !/^(Put up for sale|Take off sale)…/.test(action));
   fireEvent.keyDown(menu, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   return actions;
@@ -106,7 +116,15 @@ function mockResult(result: { data?: unknown; isLoading?: boolean; error?: unkno
   } as never);
 }
 
+/** The All servers tab: Servers opens on Overview, so the list's tests ask for the list. */
+function allServers(entry: string): string {
+  const url = new URL(entry, 'http://host.invalid');
+  if (!url.searchParams.has('tab')) url.searchParams.set('tab', 'all');
+  return `${url.pathname}?${url.searchParams}`;
+}
+
 function renderPage(entry = '/plugins/metal-datumapis-com') {
+  entry = allServers(entry);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -118,6 +136,11 @@ function renderPage(entry = '/plugins/metal-datumapis-com') {
       </MemoryRouter>
     </QueryClientProvider>
   );
+}
+
+/** A facet in the sidebar, by its key. */
+function facet(key: string): HTMLElement {
+  return screen.getAllByTestId('fleet-plugin-server-facet').find((section) => section.dataset.facet === key)!;
 }
 
 function row(table: HTMLElement, name: string): HTMLElement {
@@ -136,25 +159,32 @@ beforeEach(() => {
 });
 
 describe('CapacityList', () => {
-  it('heads the page "Servers", with Register server at the end of the heading row', () => {
-    mockResult({ data: [] });
-    renderPage();
-    const heading = screen.getByRole('heading', { level: 1, name: 'Servers' });
-    expect(heading).not.toHaveClass('sr-only');
-    expect(screen.queryByText(/Provider resources in/)).toBeNull();
-    const row = heading.closest('.fleet-page-head') as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(within(row).getByRole('button', { name: 'Register server' })).toBeDisabled();
-  });
-
-  it('draws no tabs or More menu: the host rail is the navigation', () => {
+  it('draws no visible page heading, with Register server at the end of the tab line', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.queryByRole('tablist')).toBeNull();
+    // The host's breadcrumb names the page; the heading stays for screen readers only.
+    expect(screen.getByRole('heading', { level: 1, name: 'Servers' })).toHaveClass('sr-only');
+    expect(screen.getByTestId('fleet-plugin-capacity-list').querySelector('.fleet-page-head')).toBeNull();
+    expect(screen.queryByText(/Provider resources in/)).toBeNull();
+    const row = screen.getByTestId('fleet-plugin-servers-head');
+    expect(within(row).getByTestId('fleet-plugin-servers-tabs')).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: 'Register server' })).toBeInTheDocument();
+  });
+
+  it('keeps Register server on the tab line while there are no tabs', () => {
+    mockResult({ data: [] });
+    renderPage();
+    expect(within(screen.getByTestId('fleet-plugin-servers-head')).getByRole('button', { name: 'Register server' })).toBeDisabled();
+  });
+
+  it('draws no More menu: the host rail is the navigation; its tabs are Overview / All servers and the built-in views', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    expect(screen.getAllByRole('tablist').map((list) => list.getAttribute('aria-label'))).toEqual(['Servers', 'Server views']);
     expect(screen.queryByTestId('fleet-plugin-more')).toBeNull();
   });
 
-  it('searches and filters by project, pool, stage and health, keeping the filters in the address', async () => {
+  it('searches and filters by facets and by the links other pages make, keeping the filters in the address', async () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-capacity-table');
@@ -164,25 +194,29 @@ describe('CapacityList', () => {
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(4));
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: '' } });
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(18));
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by health' }), 'NeedsAction');
+    fireEvent.click(within(facet('health')).getByRole('checkbox', { name: 'Needs action' }));
     expect(within(table).getAllByRole('row')).toHaveLength(5);
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by stage' }), 'Qualified');
+    // The Stage facet counts against the Health filter.
+    expect(within(facet('stage')).getAllByTestId('fleet-plugin-server-facet-count').map((c) => [c.dataset.value, c.textContent])).toEqual([['reachable', '1'], ['qualified', '2'], ['in-use', '1']]);
+    fireEvent.click(within(facet('stage')).getByRole('checkbox', { name: 'Qualified' }));
     expect(within(table).getAllByRole('row')).toHaveLength(3);
     expect(within(table).getByText('central1-baremetal-05')).toBeInTheDocument();
     expect(within(table).getByText('central1-baremetal-13')).toBeInTheDocument();
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by stage' }), '');
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by health' }), '');
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by pool' }), 'edge-metal');
+    fireEvent.click(within(facet('stage')).getByRole('checkbox', { name: 'Qualified' }));
+    fireEvent.click(within(facet('health')).getByRole('checkbox', { name: 'Needs action' }));
+    fireEvent.click(within(facet('offering')).getByRole('checkbox', { name: 'edge-metal' }));
     expect(within(table).getAllByRole('row')).toHaveLength(4);
-    // Allocations are unreadable here, so a project matches by its reservations.
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by pool' }), '');
-    expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by project' })).map((o) => o.value)).toEqual(['', 'example-project-alpha', 'example-project-bravo']);
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by project' }), 'example-project-bravo');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(18);
+  });
+
+  it('keeps a project link from another page, matching its reservations when allocations are unreadable', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage('/plugins/metal-datumapis-com?project=example-project-bravo');
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
     expect(within(table).getAllByRole('row')).toHaveLength(3);
     expect(within(table).getByText('central1-baremetal-04')).toBeInTheDocument();
     expect(within(table).getByText('central1-baremetal-09')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    expect(within(table).getAllByRole('row')).toHaveLength(18);
   });
 
   it('shows the loading state while fetching', () => {
@@ -223,12 +257,12 @@ describe('CapacityList', () => {
     expect(within(table).queryByText('Namespace')).toBeNull();
     expect(within(table).queryByText('fleet-provider')).toBeNull();
     // The Device names the row, so it has no column of its own; allocation policy reads in the summary, not a column.
-    // Server, Stage and Reserved for lead: on a phone they fill the screen, the third headed Project, and the rest scroll; the row menu sits in the name cell.
-    // The servers are in more than one Location (one in none), so Location is a column.
-    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Server', 'Stage', 'Reserved forProject', 'Machine', 'Pool', 'Location', 'CPU', 'Memory']);
+    // Server, Stage and Health lead: on a phone they fill the screen and the rest scroll; the row menu sits in the name cell.
+    // The servers are in more than one Location (one in none) and no facility is known, so Location is a column.
+    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['', 'Server', 'Stage', 'Health', 'Where', 'Operation', 'CustomerProject', 'Offering', 'Location', 'Model', 'Next step']);
     expect(table).toHaveClass('fleet-phone-columns');
-    const project = within(table).getAllByRole('columnheader')[2];
-    expect(project.querySelector('.fleet-wide-only')).toHaveTextContent(/^Reserved for$/);
+    const project = within(table).getAllByRole('columnheader')[6];
+    expect(project.querySelector('.fleet-wide-only')).toHaveTextContent(/^Customer$/);
     expect(project.querySelector('.fleet-phone-only')).toHaveTextContent(/^Project$/);
     expect(within(table).queryByText('Enabled')).toBeNull();
 
@@ -265,7 +299,8 @@ describe('CapacityList', () => {
     expect(health('central1-baremetal-01')).toHaveAttribute('aria-label', 'Unknown: Fleet last summarised this server 10 min ago, so its state now is not known.');
     expect(within(row(table, 'central1-baremetal-01')).getByTestId('fleet-plugin-capacity-stage')).toHaveTextContent('Offered');
     expect(health('central1-baremetal-02')).toHaveAttribute('aria-label', 'Unknown: Fleet has not written a summary for this server yet.');
-    expect(within(row(table, 'central1-baremetal-02')).getByTestId('fleet-plugin-capacity-stage')).toHaveTextContent('—');
+    // With no summary, the stage is the one its records imply, and says so; health stays Unknown.
+    expect(within(row(table, 'central1-baremetal-02')).getByText(SERVER_PAGE.records.hint)).toBeInTheDocument();
   });
 
   it('turns a summary Unknown once it ages, even when the polled data does not change', () => {
@@ -296,11 +331,13 @@ describe('CapacityList', () => {
   it('speaks of Servers, Projects and Pools in its own text, never capacity or Bound', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-capacity-list').textContent).not.toMatch(/\bBound\b|capacity|Customer|Class\b/i);
+    // "Capacity" is the staff word for a count of servers (proposal §2): the facet that counts Free, Reserved, In use and Not ready. A server is never "capacity".
+    const text = (screen.getByTestId('fleet-plugin-capacity-list').textContent ?? '').replace(/Capacity(?=Free|Reserved|In use|Not ready|Retired)/g, '');
+    expect(text).not.toMatch(/\bBound\b|capacity|Class\b/i);
     expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
   });
 
-  it('never colours a server in use as a warning, and never reads unknown as available', () => {
+  it('never colours a server in use or unknown as a warning, and never reads unknown as available', () => {
     const base = toMachineCapacity(FIXTURE_CAPACITIES[0]);
     const capacities = [{ ...base, name: 'busy' }, { ...base, name: 'sick' }, { ...base, name: 'unreported' }];
     mockResult({ data: capacities });
@@ -313,7 +350,7 @@ describe('CapacityList', () => {
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     expect(within(row(table, 'busy')).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('data-tone', 'neutral');
     expect(within(row(table, 'sick')).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('data-tone', 'attention');
-    expect(within(row(table, 'unreported')).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('data-tone', 'attention');
+    expect(within(row(table, 'unreported')).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('data-tone', 'neutral');
     expect(within(row(table, 'unreported')).getByTestId('fleet-plugin-capacity-state')).not.toHaveAttribute('data-tone', 'positive');
   });
 
@@ -349,7 +386,6 @@ describe('CapacityList', () => {
     expect(within(table).getAllByRole('row')).toHaveLength(4);
     expect(within(table).queryByText('other-pool')).toBeNull();
     expect(within(table).queryByText('other-namespace')).toBeNull();
-    expect(screen.getByRole('combobox', { name: 'Filter by pool' })).toHaveTextContent('central-metal');
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('row')).toHaveLength(6);
   });
@@ -382,6 +418,30 @@ describe('CapacityList', () => {
     expect(screen.queryByRole('checkbox', { name: /Offer for allocation/ })).toBeNull();
     expect(screen.queryByTestId('fleet-plugin-create-capacity-form')).toBeNull();
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('leads each row menu with Put up for sale or Take off sale, disabled with the reason when the role cannot patch', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    const sale = async (name: string) => within(await openMenu(name)).getAllByRole('menuitem')[0];
+    const allowed = await sale('central1-baremetal-03');
+    expect(allowed).toHaveTextContent(/^(Put up for sale|Take off sale)…$/);
+    expect(allowed).not.toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(allowed);
+    expect(await screen.findByTestId('fleet-plugin-sale-dialog')).toBeInTheDocument();
+  });
+
+  it('disables Put up for sale or Take off sale with the reason when the role cannot patch sale records', async () => {
+    salePermission.blocked = SALE_WORDS.denied;
+    try {
+      mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+      renderPage();
+      const [entry] = within(await openMenu('central1-baremetal-03')).getAllByRole('menuitem');
+      expect(entry).toHaveAttribute('aria-disabled', 'true');
+      expect(entry).toHaveTextContent(SALE_WORDS.denied);
+    } finally {
+      salePermission.blocked = undefined;
+    }
   });
 
   it('deletes capacity once its name is typed, says what deleting does, and says it is done', async () => {
@@ -538,7 +598,8 @@ describe('CapacityList names', () => {
     ...toMachineOffering({ metadata: { name: RESERVED, resourceVersion: '3' }, spec: { profilePolicy: { allowedProfiles: [{ name: PROFILES[0].name }] }, capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' } } }, reservedOnly: true } } }),
     ...overrides,
   });
-  const writes = (method: string) => fetcher.mock.calls.filter(([, init]) => init?.method === method);
+  // A permission review is a POST that writes nothing.
+  const writes = (method: string) => fetcher.mock.calls.filter(([url, init]) => init?.method === method && !String(url).includes('selfsubjectaccessreviews'));
   /** The reserved-only offering as Fleet's status writes it once the class is in the project. */
   function publishedOffering(published: 'True' | 'False' = 'True') {
     return {
@@ -624,7 +685,9 @@ describe('CapacityList names', () => {
     mockResult({ data: [{ ...registered, reservedFor: undefined }] });
     const { unmount } = renderPage();
     const machine = await screen.findByLabelText('example-db in Example Org / Edge');
-    expect(machine).toHaveTextContent('example-db · Example Org / Edge');
+    // Unreserved, the Customer cell names the Machine's project, and the Machine under it.
+    expect(machine).toHaveTextContent(/^example-db$/);
+    expect(screen.getByTestId('fleet-plugin-capacity-machine-project')).toHaveTextContent('Example Org / Edge');
     expect(within(machine).getByRole('link', { name: 'example-db' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/machines?project=${PROJECT}&namespace=default&machine=example-db`);
     unmount();
     mockResult({ data: [registered] });
@@ -673,7 +736,7 @@ describe('CapacityList names', () => {
     expect(result).toHaveTextContent(/^Reserved Example server 01 for Example Org \/ Edge and created Machine example-server-01\.$/);
     expect(result).not.toHaveAttribute('data-tone');
     // The offering first, then the reservation, then the Machine.
-    const order = fetcher.mock.calls.filter(([, init]) => init?.method === 'POST' || init?.method === 'PATCH').map(([url, init]) => `${init!.method} ${String(url).replace(/.*\//, '')}`);
+    const order = fetcher.mock.calls.filter(([url, init]) => (init?.method === 'POST' || init?.method === 'PATCH') && !String(url).includes('selfsubjectaccessreviews')).map(([url, init]) => `${init!.method} ${String(url).replace(/.*\//, '')}`);
     expect(order).toEqual(['POST machineofferings', `PATCH ${CAPACITY}`, 'POST machines']);
     // In the customer project, as the class, a profile the server fits and the project's Location.
     expect(String(machineWrites()[0][0])).toMatch(new RegExp(`/projects/${PROJECT}/control-plane/apis/metal\\.datumapis\\.com/v1alpha1/namespaces/default/machines$`));
@@ -2179,7 +2242,7 @@ describe('CapacityList names', () => {
     fireEvent.click(marks[0]);
     expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('When this reservation is released or moved, the server is taken back from the Machine using it.');
     // No column of its own.
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Server', 'Stage', 'Reserved for', 'Machine', 'Pool', 'CPU', 'Memory'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['', 'Server', 'Stage', 'Health', 'Where', 'Operation', 'Customer', 'Offering', 'Model', 'Next step'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
   });
 
   it('says in the state popover when taking the server back is under way, or was refused, as Fleet\'s summary says it', async () => {
@@ -2250,7 +2313,7 @@ describe('CapacityList names', () => {
     });
     const router = createMemoryRouter(
       [{ id: 'host', path: '/', loader, element: <Outlet />, children: [{ path: 'plugins/:slug', element: <CapacityList /> }] }],
-      { initialEntries: ['/plugins/metal-datumapis-com'] }
+      { initialEntries: [allServers('/plugins/metal-datumapis-com')] }
     );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
@@ -2330,17 +2393,36 @@ describe('CapacityList names', () => {
     expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
   });
 
+  it('empties the search box at Clear filters, before a slow host clears the address', async () => {
+    mockResult({ data: [registered, ...filler] });
+    const host = renderInHost();
+    const table = await screen.findByTestId('fleet-plugin-capacity-table');
+    await within(table).findByText('Example Org / Edge');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'Example Org' } });
+    await waitFor(() => expect(host.query()).toBe('Example Org'));
+    const clearButton = (await screen.findAllByRole('button', { name: 'Clear filters' }))[0];
+    host.hold();
+    fireEvent.click(clearButton);
+    // The host is still loading, so the address keeps the old search; the box does not.
+    expect(host.query()).toBe('Example Org');
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
+    await host.release();
+    await waitFor(() => expect(host.query()).toBeNull());
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
+  });
+
   it('drops unapplied search text when Clear filters runs before the pause', async () => {
     mockResult({ data: [registered, ...filler] });
     const host = renderInHost();
     const table = await screen.findByTestId('fleet-plugin-capacity-table');
     await within(table).findByText('Example Org / Edge');
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by stage' }), 'Offered');
-    await waitFor(() => expect(new URLSearchParams(host.router.state.location.search).get('stage')).toBe('Offered'));
+    fireEvent.click(within(facet('stage')).getAllByRole('checkbox')[0]);
+    await waitFor(() => expect(new URLSearchParams(host.router.state.location.search).get('stage')).toBeTruthy());
     // The address holds no search yet; the typed text is still waiting for the pause.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'Example' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
-    await waitFor(() => expect(host.router.state.location.search).toBe(''));
+    // Clear filters keeps the tab: the list stays open, with no filter.
+    await waitFor(() => expect(host.router.state.location.search).toBe('?tab=all'));
     expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
     await new Promise((resolve) => setTimeout(resolve, SEARCH_DELAY_MS + 50));
     expect(host.query()).toBeNull();
@@ -2406,10 +2488,12 @@ describe('CapacityList names', () => {
       // The Device with a sale record is one row, named by its Device, with its sale actions.
       expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
       expect(await menuActions('Example server 01')).toEqual(['Edit reservation…', 'Release reservation…', 'Delete…']);
-      // The server Device with no sale record: its Devices-list state, registered from its Device page, and no row action.
+      // The server Device with no sale record: health is the summary's like any server's (Unknown without one), the
+      // missing sale record is a sale fact in the Offering column, registered from its Device page, and no row action.
       const unsoldRow = row(table, 'Example server 02');
       const state = within(unsoldRow).getByTestId('fleet-plugin-capacity-state');
-      expect(state).toHaveTextContent(/^No sale record$/);
+      expect(state).not.toHaveTextContent(/No sale record/);
+      expect(unsoldRow).toHaveTextContent('No sale record');
       expect(within(unsoldRow).queryByTestId('fleet-plugin-row-menu')).toBeNull();
       fireEvent.click(state);
       expect(within(await screen.findByTestId('fleet-plugin-capacity-state-popover')).getByRole('link', { name: 'Register server' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${UNSOLD}&namespace=default`);
@@ -2454,7 +2538,7 @@ describe('CapacityList names', () => {
       expect(screen.queryByTestId('fleet-plugin-capacity-empty')).toBeNull();
     });
 
-    it('narrows to one server from the address, as the Devices list links, and filters servers with no sale record by stage', async () => {
+    it('narrows to one server from the address, as the Devices list links, and filters servers with no sale record by the Stage facet', async () => {
       respond({ extraDevices: [unsold] });
       mockResult({ data: [registered, orphan] });
       const { unmount } = renderPage(`/plugins/metal-datumapis-com?server=device:default/${UNSOLD}`);
@@ -2467,8 +2551,7 @@ describe('CapacityList names', () => {
       fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
       await screen.findByRole('link', { name: 'Example server 02' });
       expect(servers()).toHaveLength(3);
-      expect(selectOptions(screen.getByRole('combobox', { name: 'Filter by stage' })).map((o) => o.text)).toContain('No sale record');
-      chooseValue(screen.getByRole('combobox', { name: 'Filter by stage' }), 'not-capacity');
+      fireEvent.click(within(facet('stage')).getByRole('checkbox', { name: 'No sale record' }));
       expect(servers()).toEqual(['Example server 02']);
     });
 
@@ -2514,5 +2597,92 @@ describe('CapacityList names', () => {
     await within(table).findByRole('link', { name: 'Example server 01' });
     expect(within(table).getByRole('link', { name: 'example-capacity-01' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${OTHER}&namespace=default`);
     expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
+  });
+});
+
+describe('bulk actions (slice P3)', () => {
+  const bar = () => screen.getByTestId('fleet-plugin-bulk-bar');
+  const actionsButton = () => within(bar()).getByTestId('fleet-plugin-bulk-actions');
+  /** Opens the bar's Actions menu from the keyboard, as Enter on its trigger does. */
+  const openActions = async () => {
+    fireEvent.keyDown(actionsButton(), { key: 'Enter' });
+    return screen.findByRole('menu', { name: /^Actions \(/ });
+  };
+
+  it('selects rows into one selection that the bar counts, keeps it across filters, and clears it', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    expect(bar()).toHaveAttribute('data-count', '0');
+    // With nothing selected, no action can start.
+    expect(actionsButton()).toBeDisabled();
+    expect(actionsButton()).toHaveTextContent('Actions (0)');
+    const boxes = screen.getAllByTestId('fleet-plugin-select-row');
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[1]);
+    expect(bar()).toHaveAttribute('data-count', '2');
+    expect(actionsButton()).toBeEnabled();
+    expect(actionsButton()).toHaveTextContent('Actions (2)');
+    // A filter that hides a selected row keeps it selected.
+    fireEvent.click(within(facet('health')).getByRole('checkbox', { name: 'Needs action' }));
+    expect(bar()).toHaveAttribute('data-count', '2');
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Clear' }));
+    expect(bar()).toHaveAttribute('data-count', '0');
+  });
+
+  it('opens with every listed server selected from the rack page\'s link, and shows the slices not built yet as disabled with their reason', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage('/plugins/metal-datumapis-com?tab=all&stage=qualified&select=shown');
+    const listed = within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByRole('row').length - 1;
+    await waitFor(() => expect(bar()).toHaveAttribute('data-count', String(listed)));
+    expect(listed).toBeGreaterThan(0);
+    const menu = await openActions();
+    const qualify = within(menu).getByTestId('fleet-plugin-bulk-qualify');
+    expect(qualify).toHaveAttribute('aria-disabled', 'true');
+    expect(qualify).toHaveAccessibleDescription('Bulk qualification comes with slice 13.');
+    expect(qualify).toHaveTextContent('Bulk qualification comes with slice 13.');
+  });
+
+  it('holds only the count, Clear and one Actions menu grouped Sale, Power and Lifecycle', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    const boxes = screen.getAllByTestId('fleet-plugin-select-row');
+    [0, 1, 2].forEach((index) => fireEvent.click(boxes[index]));
+    expect(within(bar()).getAllByRole('button').map((button) => button.textContent)).toEqual(['Clear', 'Actions (3)']);
+    const menu = await openActions();
+    const groups = within(menu).getAllByRole('group').map((group) => ({
+      name: group.getAttribute('aria-labelledby') && document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent,
+      items: within(group).getAllByRole('menuitem').map((item) => `${item.firstElementChild?.textContent ?? ''}${item.getAttribute('aria-disabled') === 'true' ? ' (disabled)' : ''}`),
+    }));
+    expect(groups).toEqual([
+      { name: 'Sale', items: ['Put up for sale', 'Take off sale'] },
+      { name: 'Power', items: ['On (disabled)', 'Force off (disabled)', 'Force restart (disabled)', 'Cycle (disabled)'] },
+      { name: 'Lifecycle', items: ['Qualify (disabled)', 'Retry discovery (disabled)', 'Retire (disabled)'] },
+    ]);
+    // This role has no power operator permission: each power item is disabled with that reason, readable under it.
+    const cycle = within(menu).getByTestId('fleet-plugin-bulk-power-PowerCycle');
+    expect(cycle).toHaveAccessibleDescription(/^(Power operator permission is not available\.|Checking permission…)$/);
+    expect(cycle.querySelector('.fleet-row-menu-reason')).toHaveTextContent(/permission/);
+    // A sale item opens the bulk dialog for the selection.
+    fireEvent.click(within(menu).getByTestId('fleet-plugin-bulk-takeOff'));
+    expect(await screen.findByTestId('fleet-plugin-bulk-dialog')).toHaveAttribute('data-action', 'takeOff');
+    expect(screen.getByRole('dialog', { name: 'Take off sale · 3 servers' })).toBeInTheDocument();
+    const preflight = ['change', 'done', 'skip'].map((state) => Number(screen.getByTestId(`fleet-plugin-bulk-preflight-${state}`).dataset.count));
+    expect(preflight.reduce((a, b) => a + b, 0)).toBe(3);
+  });
+
+  it('sorts the selection into will change, already done and skipped before any write', async () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    fireEvent.click(screen.getByTestId('fleet-plugin-select-all'));
+    const count = Number(bar().dataset.count);
+    expect(count).toBeGreaterThan(2);
+    fireEvent.click(within(await openActions()).getByTestId('fleet-plugin-bulk-takeOff'));
+    const dialog = await screen.findByTestId('fleet-plugin-bulk-dialog');
+    const counts = ['change', 'done', 'skip'].map((state) => Number(within(dialog).getByTestId(`fleet-plugin-bulk-preflight-${state}`).dataset.count));
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(count);
+    expect(counts[0]).toBeGreaterThan(0);
+    // Nothing can run before the server-side check: only Check is offered, and it waits for a reason.
+    expect(screen.queryByTestId('fleet-plugin-bulk-run')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-bulk-check')).toBeDisabled();
   });
 });

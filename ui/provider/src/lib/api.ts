@@ -31,10 +31,21 @@ export const PLUGIN_ID = 'metal.staff-portal.datumapis.com';
 // offering names the namespace and capacity pool it draws from.
 export const PROVIDER_PROJECT = 'datum-cloud';
 
-const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
+export const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
+
+/**
+ * The 2,000-server preview dataset when the preview asks for it
+ * (`?fixture=fleet-scale`), else undefined. Imported lazily, like the other
+ * fixtures, so production bundles drop it.
+ */
+export async function fleetScale() {
+  if (!USE_FIXTURES) return undefined;
+  const fixture = await import('./fleet-scale-fixture');
+  return fixture.fleetScaleSelected() ? fixture.fleetScaleFixture() : undefined;
+}
 const REFETCH_INTERVAL_MS = 10_000;
 
-const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
+export const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
 const PROVIDER_API = `/apis/${PROVIDER_METAL_API_GROUP}/v1alpha1`;
 const INVENTORY_API = '/apis/fleet.datumapis.com/v1alpha1';
 
@@ -96,7 +107,7 @@ export async function listAllPages<T>(project: string, path: string): Promise<T[
   const seen = new Set<string>();
   let token = '';
   do {
-    const page = await proxyFetch<List<T>>(project, `${path}?limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
+    const page = await proxyFetch<List<T>>(project, `${path}${path.includes('?') ? '&' : '?'}limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
     items.push(...(page.items ?? []));
     token = page.metadata?.continue ?? '';
     if (token && seen.has(token)) throw new ApiError(502, `Pagination repeated: ${path}`);
@@ -110,7 +121,7 @@ export const listAllProvider = <T,>(path: string): Promise<T[]> => listAllPages<
 
 // MachineCapacities are namespaced; the list spans every namespace in the project.
 export async function fetchMachineCapacities(): Promise<MachineCapacity[]> {
-  if (USE_FIXTURES) return fixtureCapacities.list().map(toMachineCapacity);
+  if (USE_FIXTURES) return (await fleetScale())?.capacities.map(toMachineCapacity) ?? fixtureCapacities.list().map(toMachineCapacity);
   return (await listAllProvider<RawMachineCapacity>(`${METAL_API}/machinecapacities`)).map(toMachineCapacity);
 }
 
@@ -241,7 +252,7 @@ const OFFERINGS_KEY = [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT];
 const ASSIGNMENTS_KEY = [PLUGIN_ID, 'machineofferingassignments', PROVIDER_PROJECT];
 
 export async function fetchMachineOfferings(): Promise<MachineOffering[]> {
-  if (USE_FIXTURES) return fixtureOfferings.list().map(toMachineOffering);
+  if (USE_FIXTURES) return (await fleetScale())?.offerings.map(toMachineOffering) ?? fixtureOfferings.list().map(toMachineOffering);
   return (await listAllProvider<RawMachineOffering>(`${PROVIDER_API}/machineofferings`)).map(toMachineOffering);
 }
 
@@ -292,7 +303,7 @@ export async function deleteMachineOffering(name: string): Promise<void> {
 }
 
 export async function fetchOfferingAssignments(): Promise<OfferingAssignment[]> {
-  if (USE_FIXTURES) return fixtureAssignments.list().map(toOfferingAssignment);
+  if (USE_FIXTURES) return (await fleetScale()) ? [] : fixtureAssignments.list().map(toOfferingAssignment);
   return (await listAllProvider<RawMachineOfferingAssignment>(`${PROVIDER_API}/machineofferingassignments`)).map(toOfferingAssignment);
 }
 

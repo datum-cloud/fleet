@@ -2,13 +2,18 @@ import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { CreateCapacityDialog } from '../components/create-capacity-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
-import { CapacityTable, CapacityToolbar, filterCapacities, NOT_CAPACITY_LABEL, noDeviceLinkReason, type CapacityFilters, type CapacityTableRow, type SlotPlace } from '../components/capacity-table';
+import { Button } from '@datum-cloud/datum-ui/button';
+import { Text } from '@datum-cloud/datum-ui/typography';
+import { FieldSelect } from '../components/field-select';
+import { CapacityTable, filterCapacities, noDeviceLinkReason, PlannedCounts, ServerSearch, type CapacityFilters, type CapacityTableRow, type SlotPlace } from '../components/capacity-table';
 import { AttachServerDialog, MarkCapacityDialog } from '../components/planned-capacity-dialogs';
+import { CopyLinkButton, FacetSidebar, GroupBySelect, ServerViewTabs } from '../components/server-list-controls';
+import { Panel, shortAge, StatStrip } from '../components/fleet-ui';
 import { ResultNote, useResult } from '../components/result-note';
 import { useServerActions } from '../components/server-actions';
 import { ErrorOrRestrictedState, LoadingState } from '../components/states';
-import { PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
-import { PLANNED_STATE_LABEL, plannedState } from '../lib/capacity-state';
+import { PLUGIN_ID, PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
+import { PLANNED_STATE_LABEL, PLANNED_STATE_ORDER, plannedState } from '../lib/capacity-state';
 import { notCapacity, registrationSteps } from '../lib/device-capacity';
 import { capacityLabel, displayLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
@@ -17,12 +22,45 @@ import { existingMachine, machineTarget, stepProfile, type MachineTarget } from 
 import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, slotPlace, useCapacityDevices, useCapacitySlots, useHardwareModels, useProjectLabels, withBinding, type SlotRecords } from '../lib/reservation';
 import { joinServers } from '../lib/server-list';
-import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, withContestedSlot, type MissingSummary, type RawServerStatus } from '../lib/server-status';
-import { useCallback, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { applyServerQuery, FACET_KEYS, facetOptions, facetValues, groupServers, readServerQuery, viewCounts, writeServerQuery, type FacetValue, type ServerQuery } from '../lib/server-facets';
+import { useServerPlacement } from '../lib/server-placement';
+import { deviceVerdict } from '../lib/server-page';
+import type { Device, DeviceClaim } from '../../../shared/fleet-api';
+import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
+import type { MachineCapacity, MachineOffering } from '../types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
+import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
+import { FleetOverview, FleetTotals, OVERVIEW_SORTS, OVERVIEW_STATUSES, type OverviewChoice } from '../components/fleet-overview';
+import { BulkBar, BulkDialog, BulkResults, useBulkRun, type BulkGroup } from '../components/bulk-actions';
+import { capacityRowKey, OperationsContext } from '../components/capacity-table';
+import { OperationsTab, type OperationServer } from '../components/operations';
+import { useOperations, useRunningOperations } from '../lib/operations';
+import { useSalePermissions } from '../components/sale-dialog';
+import { failedOrUnknownKeys, failedTargets, type BulkAction, type BulkTarget } from '../lib/bulk';
+import { usePowerPermission } from '../lib/device-power';
+import { deviceHref } from '../lib/links';
+import { BULK_WORDS, OPERATIONS_WORDS } from '../../../shared/wording';
+import { useQueryClient } from '@tanstack/react-query';
 
-const FILTER_KEYS = ['q', 'project', 'pool', 'stage', 'health', 'planned', 'server'] as const;
+// Filters other pages link here with, and the search box. Facets, the view and grouping are the rest of the address (server-facets.ts).
+const FILTER_KEYS = ['q', 'project', 'pool', 'planned', 'server'] as const;
+/** Every parameter that belongs to All servers: an address with one opens that tab. */
+const LIST_KEYS: string[] = [...FILTER_KEYS, 'namespace', 'view', 'group', 'select', ...FACET_KEYS];
+/** The tab and the overview's own controls: links to another tab leave them behind. */
+const OVERVIEW_KEYS = ['tab', 'overview', 'by', 'sort', 'status', 'site'];
+
+/** The overview's control choices the address names; unknown values read as the default. */
+function readOverviewChoice(params: URLSearchParams): OverviewChoice {
+  return {
+    view: params.get('overview') === 'table' ? 'table' : 'cards',
+    rows: (['facility', 'model', 'offering'] as const).find((key) => key === params.get('by')) ?? 'facility',
+    sort: OVERVIEW_SORTS.find((key) => key === params.get('sort')) ?? 'code',
+    status: OVERVIEW_STATUSES.find((key) => key === params.get('status')) ?? 'all',
+    site: params.get('site') ?? '',
+  };
+}
 
 export default function CapacityList() {
   const { data: all, isLoading, error, refetch } = useMachineCapacities();
@@ -30,7 +68,7 @@ export default function CapacityList() {
   // link here with the namespace and pool their selector names.
   const [params, setParams] = useSearchParams();
   const namespace = params.get('namespace') ?? undefined;
-  const filters: CapacityFilters = { search: params.get('q') ?? '', project: params.get('project') ?? '', pool: params.get('pool') ?? '', stage: params.get('stage') ?? '', health: params.get('health') ?? '', planned: params.get('planned') ?? '', server: params.get('server') ?? '' };
+  const filters: CapacityFilters = { search: params.get('q') ?? '', project: params.get('project') ?? '', pool: params.get('pool') ?? '', planned: params.get('planned') ?? '', server: params.get('server') ?? '' };
   const setFilters = useCallback(
     (next: Partial<CapacityFilters>) =>
       setParams(
@@ -51,7 +89,7 @@ export default function CapacityList() {
   const [deleting, setDeleting] = useState<CapacityTableRow>();
   const { result, show, clear: clearResult } = useResult();
   // Reserve, Edit, Release, Take back and Deliver a machine: the same menu and dialogs as a project's Machines and a Machine's page.
-  const server = useServerActions({ show, clear: clearResult });
+  const server = useServerActions({ show, clear: clearResult, sale: true });
   // The Machine bound to each server comes from the provider's allocations.
   const allocations = useMachineAllocations(!!capacities?.length);
   const offerings = useMachineOfferings();
@@ -75,6 +113,7 @@ export default function CapacityList() {
   const slotsRead = useCapacitySlots(!!capacities && !namespace);
   const modelsRead = useHardwareModels(!!capacities && !namespace);
   const slotRecords = useMemo(() => (namespace || !slotsRead.records ? undefined : { ...slotsRead.records, types: modelsRead.types }), [namespace, slotsRead.records, modelsRead.types]);
+  const placement = useServerPlacement(!!capacities);
   const projectLabel = useProjectLabels(bound?.flatMap((capacity) => [capacity.reservedFor, capacity.machineProject]) ?? []);
   // A reserved server with no Machine bound offers Deliver a machine unless its
   // project already has one waiting on the class: those projects' Machines are read.
@@ -83,10 +122,10 @@ export default function CapacityList() {
   const rows = useMemo(
     () =>
       bound && joinServers(bound, serverDevices, slotRecords?.claims, namespace ? undefined : modelsRead.types).map(({ device: listed, capacity, slot, arrived }): CapacityTableRow => {
-        if (!capacity && slot) return plannedSlotRow(slot, slotRecords);
+        if (!capacity && slot) return withFacets(plannedSlotRow(slot, slotRecords), undefined, placement.placementOf, offerings.data, projectLabel);
         // A Device's summary is named after it; Fleet reports more than one sale record for it there too.
         const summary = (listed && summaryForDevice(summaryIndex, listed)) || (capacity && summaryForCapacity(summaryIndex, capacity));
-        if (!capacity) return unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel, now);
+        if (!capacity) return withFacets(unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel, now), listed, placement.placementOf, offerings.data, projectLabel);
         const device = listed ?? (capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined);
         const place: SlotPlace | undefined = slot && { claim: slot, ...slotPlace(slot, slotRecords) };
         // A planned capacity has no Device, so no summary: its Delivered condition is its state. An attached one is its Device's summary.
@@ -101,7 +140,7 @@ export default function CapacityList() {
         const fix = capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined;
         const fixOffering = fix && stepOffering(fix);
         const fixProfile = fix && stepProfile(fix, profiles.data, capacity);
-        return {
+        return withFacets({
           ...capacity,
           label,
           reservedForLabel: capacity.reservedFor && projectLabel(capacity.reservedFor),
@@ -115,14 +154,43 @@ export default function CapacityList() {
           deviceLink: noLink ? { linked: false, reason: noLink } : { linked: true },
           machineTarget: allocations.data ? withoutMachine(machineTarget({ ...capacity, label }, offerings.data, profiles.data), projectMachines, bound, allocations.data, offerings.data) : undefined,
           usableTarget: capacity.reservedFor && capacity.location && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
-        };
+        }, device, placement.placementOf, offerings.data, projectLabel);
       }),
-    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing, now]
+    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing, now, placement.placementOf]
   );
-  const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.stage, filters.health, filters.planned, filters.server]);
   // Hardware models say which Devices and planned slots are servers; until they are read, none of those is known not to be.
   const modelsUnread = !namespace && modelsRead.failed;
   const isEmpty = !isLoading && !error && !!rows && rows.length === 0 && (!!namespace || ((devicesRead.loaded || devicesRead.failed) && (!!slotsRead.records || slotsRead.failed) && !!modelsRead.types));
+  // Search and links from other pages narrow the list first; the view and the facets count and filter what is left.
+  const query = useMemo(() => readServerQuery(params), [params]);
+  const searched = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.planned, filters.server]);
+  const faceted = useMemo(() => searched?.filter((row): row is CapacityTableRow & Required<Pick<CapacityTableRow, 'verdict' | 'facets'>> => !!row.verdict && !!row.facets).map((row) => ({ ...row, values: row.facets })), [searched]);
+  const shown = useMemo(() => faceted && applyServerQuery(faceted, query), [faceted, query]);
+  const facetLists = useMemo(() => faceted && FACET_KEYS.map((facet) => ({ facet, options: facetOptions(faceted, query, facet) })), [faceted, query]);
+  const counts = useMemo(() => faceted && viewCounts(faceted, query.facets), [faceted, query.facets]);
+  const groups = useMemo(() => (shown && query.group !== 'none' ? groupServers(shown, query.group) : undefined), [shown, query.group]);
+  const setQuery = useCallback((next: Partial<ServerQuery>) => setParams((previous) => writeServerQuery(previous, { ...readServerQuery(previous), ...next }), { replace: true }), [setParams]);
+  const toggleFacet = useCallback(
+    (facet: ServerFacetKey, key: string) => {
+      const values = query.facets[facet] ?? [];
+      setQuery({ facets: { ...query.facets, [facet]: values.includes(key) ? values.filter((value) => value !== key) : [...values, key] } });
+    },
+    [query.facets, setQuery]
+  );
+  const plannedPresent = new Set<string>((rows ?? []).flatMap((row) => (row.plannedView ? [row.plannedView.key] : [])));
+  const plannedOptions = [...PLANNED_STATE_ORDER, 'unknown' as const, 'retired' as const].filter((key) => plannedPresent.has(key) || key === filters.planned).map((value) => ({ value, label: PLANNED_STATE_LABEL[value] }));
+  const hrefFor = useCallback((view: ServerViewKey) => `?${writeServerQuery(params, { ...query, view })}`, [params, query]);
+  // Every server by stage, before any filter: each total opens the list at that stage.
+  const stageTotals = useMemo(() => {
+    const all = rows?.flatMap((row) => (row.verdict && row.facets ? [{ verdict: row.verdict, values: row.facets }] : [])) ?? [];
+    return facetOptions(all, { view: 'all', facets: {}, group: 'none' }, 'stage').map((option) => ({
+      key: option.key,
+      label: option.label,
+      value: option.count.toLocaleString('en-US'),
+      to: `?${writeServerQuery(params, { view: 'all', facets: { stage: [option.key] }, group: query.group })}`,
+    }));
+  }, [rows, params, query.group]);
+  const activeFacets = Object.values(query.facets).reduce((sum, values) => sum + (values?.length ?? 0), 0);
   const deletion = useDeleteMachineCapacity();
   const [marking, setMarking] = useState<CapacityTableRow>();
   const [attaching, setAttaching] = useState<CapacityTableRow>();
@@ -139,11 +207,153 @@ export default function CapacityList() {
   );
   // Clear remounts the search box, so it drops any text not yet applied.
   const [clears, setClears] = useState(0);
-  const clear = () => { setClears((count) => count + 1); setFilters({ search: '', project: '', pool: '', stage: '', health: '', planned: '', server: '', ...(namespace && { namespace: '' }) } as Partial<CapacityFilters>); };
-  const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace;
+  // Until the address loses its search, the remounted box starts empty, not
+  // with the old search: in staff-portal the address changes only after the
+  // host's loaders finish.
+  // Only the search Clear removed is hidden, so a cancelled clear or a newer search shows again.
+  const [cleared, setCleared] = useState<string | null>(null);
+  useEffect(() => {
+    if (cleared !== null && filters.search !== cleared) setCleared(null);
+  }, [cleared, filters.search]);
+  // Clear filters leaves the view and the grouping as they are.
+  const clear = () => {
+    setClears((count) => count + 1);
+    setCleared(filters.search || null);
+    setParams((previous) => {
+      const result = writeServerQuery(previous, { ...readServerQuery(previous), facets: {} });
+      for (const key of [...FILTER_KEYS, 'namespace']) result.delete(key);
+      return result;
+    }, { replace: true });
+  };
+  const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace || activeFacets > 0;
+
+  // ---- Bulk actions (slice P3, D15 A): a selection that survives filters and grouping, the bar, the dialog and the results. ----
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const select = useCallback((keys: string[], on: boolean) => setSelected((previous) => {
+    const next = new Set(previous);
+    for (const key of keys) if (on) next.add(key); else next.delete(key);
+    return next;
+  }), []);
+  const rowsByKey = useMemo(() => new Map((rows ?? []).map((row) => [capacityRowKey(row), row])), [rows]);
+  const targetOf = useCallback((row: CapacityTableRow): BulkTarget => ({
+    key: capacityRowKey(row),
+    label: row.label,
+    ...(row.saleRecord !== false && { capacity: row }),
+    ...(row.device && devices.get(row.device) && { device: devices.get(row.device) }),
+    ...(row.verdict?.stage && { stage: row.verdict.stage }),
+    ...(row.machine && { customer: row.machineProjectLabel ?? row.machineProject ?? row.machineNamespace }),
+  }), [devices]);
+  const selectedRows = useMemo(() => [...selected].flatMap((key) => rowsByKey.get(key) ?? []), [selected, rowsByKey]);
+  // "Select rack servers" on a rack page links here with select=shown: once the rack's servers are listed, they are the selection.
+  // Applied once: the address drops select=shown in a navigation that lands after this effect may run again.
+  const selectApplied = useRef(false);
+  useEffect(() => {
+    // Wait for the placements and Devices: until they are read, a rack filter lists none of the rack's servers.
+    const ready = (placement.loaded || placement.failed) && (devicesRead.loaded || devicesRead.failed || !!namespace);
+    if (params.get('select') !== 'shown' || !shown || !ready || selectApplied.current) return;
+    selectApplied.current = true;
+    setSelected(new Set(shown.map(capacityRowKey)));
+    setParams((previous) => { const next = new URLSearchParams(previous); next.delete('select'); return next; }, { replace: true });
+  }, [params, shown, setParams, placement.loaded, placement.failed, devicesRead.loaded, devicesRead.failed, namespace]);
+  const facilitiesSelected = [...new Set(selectedRows.map((row) => row.placement?.facility?.label).filter(Boolean))];
+  const racksSelected = [...new Set(selectedRows.map((row) => row.placement?.rack?.label).filter(Boolean))];
+  const scope = facilitiesSelected.length > 1 ? BULK_WORDS.facilities(facilitiesSelected.length) : facilitiesSelected.length === 1 ? [facilitiesSelected[0], racksSelected.length === 1 ? racksSelected[0] : undefined].filter(Boolean).join(' › ') : undefined;
+  const queryClient = useQueryClient();
+  // After a batch, read again what it changed. Called even when the page was left mid-run, so it reads the client, not the page.
+  const settledRef = useCallback(() => { void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID] }); }, [queryClient]);
+  // Sale permission in every namespace the selected sale records are in: a batch writes only where it was checked.
+  const saleNamespaces = useMemo(() => [...new Set(selectedRows.flatMap((row) => row.saleRecord === false ? [] : [row.namespace ?? '']))].sort(), [selectedRows]);
+  const salePermission = useSalePermissions(saleNamespaces.length ? saleNamespaces : [INVENTORY_NAMESPACE], selected.size > 0);
+  const powerAllowed = usePowerPermission(selected.size > 0);
+  const bulk = useBulkRun(settledRef);
+  const blocks = {
+    ...(bulk.blocked && { all: bulk.blocked }),
+    ...(salePermission && { sale: BULK_WORDS.permission.sale(salePermission) }),
+    ...(!powerAllowed.data && { power: powerAllowed.isPending ? BULK_WORDS.permission.checking : BULK_WORDS.permission.power }),
+  };
+  const [bulkAction, setBulkAction] = useState<BulkAction>();
+  const [bulkTargets, setBulkTargets] = useState<BulkTarget[]>([]);
+  const [retryOf, setRetryOf] = useState<string>();
+  // After a batch, read again what it changed.
+  const openBulk = (action: BulkAction, targets: BulkTarget[], retrying?: string) => { setBulkTargets(targets); setRetryOf(retrying); setBulkAction(action); };
+  const bulkGroups: BulkGroup[] | undefined = groups?.map((group) => ({ id: group.id, title: group.title, keys: group.rows.map(capacityRowKey) }));
+  const pluginRoot = useLocation().pathname.match(/^\/plugins\/[^/]+/)?.[0] ?? '';
+
+  // Overview is the first tab (decision D14). An address that names a list filter, a view or a grouping opens All servers.
+  const { pathname } = useLocation();
+  const tab: 'overview' | 'all' | 'operations' = params.get('tab') === 'operations' ? 'operations' : params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
+  // The overview's controls, in the address so a copied link keeps them. Defaults are left out.
+  const overviewChoice = useMemo(() => readOverviewChoice(params), [params]);
+  // Other parameters (the preview's fixture choice, for one) ride along on every link.
+  const carried = useCallback(() => {
+    const next = new URLSearchParams(params);
+    for (const key of [...LIST_KEYS, ...OVERVIEW_KEYS]) next.delete(key);
+    return next;
+  }, [params]);
+  const tabHref = useCallback((to: 'overview' | 'all') => {
+    const next = carried();
+    if (to === 'all') next.set('tab', 'all');
+    const query = next.toString();
+    return query ? `${pathname}?${query}` : pathname;
+  }, [carried, pathname]);
+  // ---- Operations (slice P4): one read of every operation, for the tab, the row and its count. ----
+  const operationsHref = `${pathname}?tab=operations`;
+  // The rows and the tab's count read custody (one record per Device); the four operation histories only while the tab is open.
+  const uidOf = useCallback((device: string) => devices.get(device)?.metadata.uid, [devices]);
+  const running = useRunningOperations(!!capacities, uidOf);
+  const operations = useOperations(tab === 'operations');
+  const runningCount = running.byDevice.size;
+  const rowOperations = useMemo(() => ({ runningOn: (device: string) => running.byDevice.get(device), now, unknown: running.failed }), [running.byDevice, running.failed, now]);
+  const rowsByDevice = useMemo(() => new Map((rows ?? []).flatMap((row) => row.device && row.namespace === INVENTORY_NAMESPACE ? [[row.device, row] as const] : [])), [rows]);
+  const serverOf = useCallback((device: string): OperationServer | undefined => {
+    const row = rowsByDevice.get(device);
+    const listed = devices.get(device);
+    const label = row?.label ?? (listed ? displayLabel(listed) : undefined);
+    if (!label) return undefined;
+    const facility = row?.placement?.facility;
+    return { label, href: deviceHref(pluginRoot, INVENTORY_NAMESPACE, device), ...(facility && { facility: { key: facility.name, label: facility.label } }) };
+  }, [rowsByDevice, devices, pluginRoot]);
+  const listHref = useCallback((facets: ServerQuery['facets'], group: ServerQuery['group'] = 'none') => {
+    const next = carried();
+    next.set('tab', 'all');
+    return `${pathname}?${writeServerQuery(next, { view: 'all', facets, group })}`;
+  }, [carried, pathname]);
+  const chooseOverview = useCallback((change: Partial<OverviewChoice>) => setParams((previous) => {
+    const next = new URLSearchParams(previous);
+    // From the address being changed, not this render's copy, so two changes in one tick both land.
+    const choice = { ...readOverviewChoice(previous), ...change };
+    const write = (key: string, value: string, fallback: string) => { if (value === fallback) next.delete(key); else next.set(key, value); };
+    write('overview', choice.view, 'cards');
+    write('by', choice.view === 'table' ? choice.rows : 'facility', 'facility');
+    write('sort', choice.sort, 'code');
+    write('status', choice.status, 'all');
+    write('site', choice.site.trim(), '');
+    return next;
+  }, { replace: true }), [setParams]);
+  const overviewItems = useMemo(() => rows?.flatMap((row) => (row.verdict && row.facets ? [{ verdict: row.verdict, values: row.facets, placement: row.placement }] : [])) ?? [], [rows]);
+  const updated = summaries.dataUpdatedAt > 0 ? SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt)) : undefined;
 
   return (
-    <FleetPage title="Servers" testId="fleet-plugin-capacity-list" actions={<CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} />}>
+    <FleetPage testId="fleet-plugin-capacity-list">
+      {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
+      <h1 className="sr-only">Servers</h1>
+      {/* The fleet totals first, just under the breadcrumb, as the reference's totals line. */}
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}
+
+      {/* The tabs, with Register server at the end of the same line. */}
+      <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-servers-head">
+        {!isLoading && !error && rows && rows.length > 0 && (
+          <Tabs value={tab} activationMode="manual">
+            <TabsList aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
+              <TabsLinkTrigger value="overview" href={tabHref('overview')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.overview}</TabsLinkTrigger>
+              <TabsLinkTrigger value="all" href={tabHref('all')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.all}</TabsLinkTrigger>
+              <TabsLinkTrigger value="operations" href={operationsHref} linkComponent={Link} aria-controls={undefined} data-testid="fleet-plugin-operations-tab">{OPERATIONS_WORDS.tab}{running.failed ? <span className="inventory-count" title={OPERATIONS_WORDS.unknown}> ?</span> : runningCount > 0 && <span className="inventory-count"> {runningCount}</span>}</TabsLinkTrigger>
+            </TabsList>
+          </Tabs>
+        )}
+        <span className="ml-auto"><CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} /></span>
+      </div>
+
       {isLoading && <LoadingState />}
 
       {!isLoading && error && (
@@ -169,20 +379,83 @@ export default function CapacityList() {
       )}
 
       {isEmpty && (
-        // One line; Register server, beside the heading above, is the action.
+        // One line; Register server, at the end of the tab line above, is the action.
         <p className="fleet-empty-line" data-testid="fleet-plugin-capacity-empty">{namespace ? 'No servers in this pool' : 'No servers registered yet'}</p>
       )}
 
-      {!isLoading && !error && rows && rows.length > 0 && shown && (
-        <>
-          <CapacityToolbar searchKey={clears} rows={rows} filters={filters} projectLabel={projectLabel} onChange={setFilters} onClear={filtered ? clear : undefined} />
-          <CapacityTable capacities={shown} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} onMark={startMark} onAttach={startAttach} />
-        </>
+      {!isLoading && !error && placement.failed && (
+        <Alert variant="warning" data-testid="fleet-plugin-server-placement-unread">
+          <AlertDescription>{SERVER_LIST_WORDS.placementUnread}</AlertDescription>
+        </Alert>
+      )}
+
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'operations' && (
+        <OperationsTab read={operations.data} serverOf={serverOf} allServersHref={tabHref('all')} />
+      )}
+
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && (
+        <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} choice={overviewChoice} onChoose={chooseOverview} />
+      )}
+
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (
+        <div className="flex flex-col gap-4">
+          <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />
+          <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
+            <ServerSearch key={clears} search={cleared !== null && filters.search === cleared ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
+            <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
+            {plannedOptions.length > 0 && <FieldSelect aria-label="Filter by planned slot" value={filters.planned ?? ''} onValueChange={(planned) => setFilters({ planned })} none="All planned slots" options={plannedOptions} />}
+            <PlannedCounts rows={rows ?? []} state={filters.planned ?? ''} onState={(planned) => setFilters({ planned })} />
+            <CopyLinkButton onResult={show} />
+            {filtered && (
+              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter" onClick={clear}>
+                Clear filters
+              </Button>
+            )}
+          </div>
+          <div className="flex flex-col gap-4 md:flex-row md:items-start">
+            <FacetSidebar facets={facetLists} active={activeFacets} onToggle={toggleFacet} onClear={clear} />
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              {bulk.batch && (
+                <BulkResults
+                  batch={bulk.batch}
+                  checking={bulk.checking}
+                  serverHref={(target) => { const row = rowsByKey.get(target.key); return row?.device && row.namespace === INVENTORY_NAMESPACE ? deviceHref(pluginRoot, INVENTORY_NAMESPACE, row.device) : undefined; }}
+                  onRetryFailed={() => openBulk(bulk.batch!.action, failedTargets(bulk.batch!).flatMap((target) => { const row = rowsByKey.get(target.key); return row ? [targetOf(row)] : []; }), bulk.batch!.requestId)}
+                  onSelectFailed={() => setSelected(new Set(failedOrUnknownKeys(bulk.batch!)))}
+                  onCheckUnknown={() => void bulk.checkUnknown()}
+                  onDismiss={bulk.dismiss}
+                />
+              )}
+              <BulkBar
+                count={selectedRows.length}
+                scope={scope}
+                onClear={() => setSelected(new Set())}
+                onAction={(action) => openBulk(action, selectedRows.map(targetOf))}
+                blocks={blocks}
+                groups={bulkGroups}
+                onSelectGroup={(group) => select(group.keys, true)}
+              />
+              <Panel
+                flush
+                title={<ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />}
+                aside={
+                  <Text size="xs" textColor="muted">
+                    <span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>
+                    {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
+                  </Text>
+                }>
+                <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={{ selected, set: select }} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>
+              </Panel>
+            </div>
+          </div>
+        </div>
       )}
 
       {server.dialogs}
       <MarkCapacityDialog row={marking} pools={pools} onClose={() => setMarking(undefined)} onDone={show} />
       <AttachServerDialog row={attaching} onClose={() => setAttaching(undefined)} onDone={show} />
+
+      <BulkDialog action={bulkAction} targets={bulkTargets} retryOf={retryOf} onClose={() => setBulkAction(undefined)} onStart={bulk.start} />
 
       <DeleteDialog
         name={deleting?.name}
@@ -221,7 +494,8 @@ function unregisteredRow(device: Device, listed: Device[], summary: RawServerSta
     available: unknown,
     label: displayLabel(device),
     saleRecord: false,
-    state: { ...state, label: NOT_CAPACITY_LABEL, tone: 'neutral', reason: usage.reason ?? usage.label, next: usage.next, raw: [] },
+    // Health is the summary's (Unknown without one, as for any server); No sale record is a sale fact, shown in the Offering column and the Stage facet.
+    state: { ...state, reason: usage.reason ?? usage.label, next: usage.next, raw: [] },
     actions: {},
     deviceLink: { linked: true },
   };
@@ -275,4 +549,27 @@ function withoutMachine(
   const capacity = capacities.find((c) => c.name === target.capacity.name && c.namespace === target.capacity.namespace);
   if (!capacity) return undefined;
   return existingMachine({ capacity, project: target.project, offering, machines: read.machines ?? [], capacities, allocations }) ? undefined : target;
+}
+
+/** The offering whose pool selects the server, or its pool when no offering does. */
+function offeringOf(capacity: Pick<MachineCapacity, 'namespace' | 'pool'>, offerings: MachineOffering[] | undefined): FacetValue | undefined {
+  if (!capacity.pool) return undefined;
+  const offering = offerings?.find((o) => o.capacityPool === capacity.pool && (!o.capacityNamespace || o.capacityNamespace === capacity.namespace));
+  return offering ? { key: offering.name, label: offering.label } : { key: `pool:${capacity.pool}`, label: capacity.pool };
+}
+
+/** The row with its verdict, placement and facet values. */
+function withFacets(
+  row: CapacityTableRow,
+  device: Device | undefined,
+  placementOf: ReturnType<typeof useServerPlacement>['placementOf'],
+  offerings: MachineOffering[] | undefined,
+  projectLabel: (project: string) => string
+): CapacityTableRow {
+  // While the summary is not current, the records the Server page falls back to give the stage and holder.
+  const verdict = deviceVerdict(row.state, device ?? { metadata: { name: row.name }, spec: { claimRef: { name: '' }, identity: { model: '' } } } as Device, row.saleRecord === false ? undefined : row);
+  const placement = placementOf(device, { location: row.location, pool: row.pool });
+  const customer = row.machineProject ?? row.reservedFor;
+  const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label].filter(Boolean).join(' ');
+  return { ...row, verdict, placement, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }) }) };
 }

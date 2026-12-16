@@ -427,6 +427,13 @@ registration picker must use, and it excludes such a Device, so an
 unclassified deployment is never offered as capacity. Give the model a class,
 or the box a function, to make it offerable.
 
+The staff portal's Servers pages keep a fallback until every model is
+classified: a Device with no function whose model has no class is listed as a
+server when it records a BMC endpoint or a MachineCapacity names it. A model
+classed as anything but server is never listed. The fallback does not make a
+Device offerable. A Device listed for its BMC endpoint alone gets no
+`ServerStatus`, so its health reads Unknown.
+
 Both fields are optional and mutable. Unset means nobody has said; a writer
 that cannot tell leaves them unset rather than guessing. Admission rejects any
 other value. Both are a default printer column and a field selector:
