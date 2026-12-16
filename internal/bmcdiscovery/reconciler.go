@@ -29,6 +29,9 @@ type Reconciler struct {
 	Project   string
 	BMC       BMC
 	Requests  client.Reader
+	// Custody, when set, reads DeviceCustody past any cache. A failed power
+	// operation recorded there asks for one read.
+	Custody client.Reader
 	// Interval, RetryBase and MinContact are Config's durations.
 	Interval, RetryBase, MinContact time.Duration
 	Now                             func() time.Time
@@ -36,7 +39,8 @@ type Reconciler struct {
 	mu      sync.Mutex
 	targets map[types.NamespacedName]*target
 	// contacts is the last attempt per endpoint, across Devices.
-	contacts map[string]time.Time
+	contacts      map[string]time.Time
+	custodyUnread bool
 }
 
 const acceptedRetries = 1
@@ -51,6 +55,8 @@ type target struct {
 	refused   bool
 	misses    int
 	unwritten *attempt
+	attempted time.Time
+	unread    bool
 }
 
 func (r *Reconciler) now() time.Time {
@@ -99,23 +105,29 @@ func (r *Reconciler) seed(key types.NamespacedName, endpoint, version string, st
 }
 
 // due reports whether the Device's BMC should be contacted now, or else how
-// long until it should be.
-func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, status *inventory.DeviceStatus, now time.Time, requested bool) (bool, time.Duration) {
+// long until it should be. refresh is true when only a finished power
+// operation makes it due. Such a read waits for the schedule while the last
+// attempt read nothing, so a BMC that stays broken is not read more often.
+func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, status *inventory.DeviceStatus, now time.Time, requested, afterPower bool) (contact, refresh bool, wait time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seed(key, endpoint, version, status)
 	t := r.targets[key]
 	if t != nil && (!requested || t.refused || t.misses > 0) && t.version == version && t.endpoint == endpoint && now.Before(t.next) {
-		return false, t.next.Sub(now)
+		if !afterPower || t.refused || t.misses > 0 || t.unread {
+			return false, false, t.next.Sub(now)
+		}
+		refresh = true
 	}
 	if last, ok := r.contacts[endpoint]; ok && now.Before(last.Add(r.MinContact)) {
-		return false, last.Add(r.MinContact).Sub(now)
+		return false, false, last.Add(r.MinContact).Sub(now)
 	}
-	return true, 0
+	return true, refresh, 0
 }
 
-// record schedules the next attempt after one finished.
-func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, a *attempt, requested bool, now time.Time) time.Duration {
+// record schedules the next attempt after one finished. A refresh that did
+// not complete leaves the schedule as it was.
+func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, a *attempt, requested, refresh bool, now time.Time) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.targets == nil {
@@ -127,7 +139,7 @@ func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, 
 		t = &target{version: version, endpoint: endpoint}
 		r.targets[key] = t
 	}
-	t.unwritten = nil
+	t.unwritten, t.attempted, t.unread = nil, a.at.Time, a.inv == nil
 	if requested {
 		t.failures = 0
 	}
@@ -147,6 +159,9 @@ func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, 
 	}
 	wait := r.Interval
 	if a.uncertain && !(a.sent && t.refused) {
+		if refresh {
+			return t.next.Sub(now)
+		}
 		t.failures++
 		wait = r.RetryBase << min(t.failures-1, 20)
 		if wait <= 0 || wait > r.Interval {
@@ -211,11 +226,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	contactNow, wait := r.due(req.NamespacedName, endpoint, cred.Version, &device.Status, now, requested)
+	afterPower, recheck := r.powerRefresh(ctx, &device, now)
+	contactNow, refresh, wait := r.due(req.NamespacedName, endpoint, cred.Version, &device.Status, now, requested, afterPower)
 	observed := r.unwritten(req.NamespacedName, endpoint, cred.Version)
 	if contactNow {
 		a := contact(ctx, r.BMC, endpoint, cred, credErr, now)
-		wait = r.record(req.NamespacedName, endpoint, cred.Version, &a, requested, now)
+		wait = r.record(req.NamespacedName, endpoint, cred.Version, &a, requested, refresh, now)
 		observed = &a
 	}
 	if observed != nil {
@@ -236,6 +252,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 	}
 	r.retain(req.NamespacedName, nil)
+	if recheck > 0 && recheck < wait {
+		wait = recheck
+	}
 	return reconcile.Result{RequeueAfter: wait}, nil
 }
 
