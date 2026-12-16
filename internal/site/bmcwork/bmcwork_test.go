@@ -22,6 +22,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/bmcdiscovery"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/ipmi"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 )
@@ -32,6 +33,7 @@ const (
 	otherUUID = "00000000-0000-4000-8000-0000000000b2"
 	system    = "/redfish/v1/Systems/A"
 	manager   = "/redfish/v1/Managers/M"
+	tasks     = "/redfish/v1/TaskService"
 )
 
 type bmc struct {
@@ -47,11 +49,32 @@ type bmc struct {
 	inserted   bool
 	status     int
 	dropAnswer bool
+	stuck      bool
+	rekeyAfter string
+	rekeyed    bool
 	resets     []string
 	server     *httptest.Server
 }
 
 func newBMC(t *testing.T) *bmc {
+	t.Helper()
+	certificate, replacement := selfSigned(t), selfSigned(t)
+	b := &bmc{recovers: true, outage: 4, uuid: uuid, types: []string{"ForceRestart"}, serves: system, status: http.StatusNoContent}
+	b.server = httptest.NewUnstartedServer(b)
+	b.server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.rekeyed {
+			return &tls.Config{Certificates: []tls.Certificate{replacement}}, nil
+		}
+		return nil, nil
+	}}
+	b.server.StartTLS()
+	t.Cleanup(b.server.Close)
+	return b
+}
+
+func selfSigned(t *testing.T) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -62,12 +85,7 @@ func newBMC(t *testing.T) *bmc {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &bmc{recovers: true, outage: 4, uuid: uuid, types: []string{"ForceRestart"}, serves: system, status: http.StatusNoContent}
-	b.server = httptest.NewUnstartedServer(b)
-	b.server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	b.server.StartTLS()
-	t.Cleanup(b.server.Close)
-	return b
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func (b *bmc) pin() string {
@@ -107,16 +125,27 @@ func (b *bmc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(b.status)
 		return
 	}
+	if path == b.rekeyAfter {
+		b.rekeyed = true
+	}
+	if b.rekeyed {
+		w.Header().Set("Connection", "close")
+	}
 	if b.down > 0 {
 		b.down--
 		panic(http.ErrAbortHandler)
+	}
+	if b.stuck {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
 	}
 	if b.hung && path == system {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	docs := map[string]any{
-		"/redfish/v1":         map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}, "Managers": map[string]string{"@odata.id": "/redfish/v1/Managers"}},
+		"/redfish/v1":         map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}, "Managers": map[string]string{"@odata.id": "/redfish/v1/Managers"}, "Tasks": map[string]string{"@odata.id": tasks}},
+		tasks:                 map[string]any{"@odata.id": tasks},
 		"/redfish/v1/Systems": map[string]any{"Members": []any{map[string]string{"@odata.id": system}}},
 		system: map[string]any{"@odata.id": system, "Id": "A", "UUID": b.uuid, "PowerState": "On",
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": system + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "ForceOff"}}}},
@@ -283,6 +312,91 @@ func TestAnUnprovenResetFailsWithWhatWasSent(t *testing.T) {
 				t.Fatalf("evidence = %s", result.Evidence)
 			}
 			requireDeclared(t, result.Reason)
+		})
+	}
+}
+
+func TestIPMITakesOverOnlyWhereRedfishCannotReset(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup  func(*bmc)
+		off    bool
+		method ops.BMCResetMethod
+		hung   bool
+		fails  error
+		reason string
+		sends  int
+		posts  int
+	}{
+		"Redfish refuses everyone":                {setup: func(b *bmc) { b.stuck = true }, sends: 1},
+		"Redfish drops every request":             {setup: func(b *bmc) { b.down = 1000 }, reason: custody.ReasonBMCUnavailable},
+		"it drops them and IPMI is asked for":     {setup: func(b *bmc) { b.down = 1000 }, method: ops.BMCResetIPMI, sends: 1},
+		"it drops them and Fleet asks for IPMI":   {setup: func(b *bmc) { b.down = 1000 }, method: ops.BMCResetIPMI, hung: true, reason: custody.ReasonBMCUnavailable},
+		"Fleet asks for IPMI on a stuck BMC":      {setup: func(b *bmc) { b.stuck = true }, method: ops.BMCResetIPMI, hung: true, sends: 1},
+		"Redfish refuses the reset":               {setup: func(b *bmc) { b.hung, b.status = true, http.StatusBadRequest }, sends: 1, posts: 1},
+		"Redfish offers no restart":               {setup: func(b *bmc) { b.hung, b.types = true, []string{"ResetAll"} }, sends: 1},
+		"IPMI is asked for":                       {setup: func(b *bmc) { b.hung = true }, method: ops.BMCResetIPMI, sends: 1},
+		"Redfish can reset":                       {setup: func(b *bmc) { b.hung = true }, posts: 1},
+		"only Redfish is asked for":               {setup: func(b *bmc) { b.hung, b.status = true, http.StatusBadRequest }, method: ops.BMCResetRedfish, reason: custody.ReasonResetTypeNotOffered, posts: 1},
+		"IPMI is asked for at a site without it":  {setup: func(b *bmc) { b.hung = true }, off: true, method: ops.BMCResetIPMI, reason: custody.ReasonIPMINotAllowed},
+		"Redfish refuses everyone, with no IPMI":  {setup: func(b *bmc) { b.stuck = true }, off: true, reason: custody.ReasonBMCUnavailable},
+		"the manager serves another server":       {setup: func(b *bmc) { b.hung, b.serves = true, "/redfish/v1/Systems/B" }, method: ops.BMCResetIPMI, reason: custody.ReasonBMCManagerUnproven},
+		"media is inserted":                       {setup: func(b *bmc) { b.hung, b.inserted = true, true }, method: ops.BMCResetIPMI, reason: custody.ReasonBMCBusy},
+		"another server answers at this endpoint": {setup: func(b *bmc) { b.uuid = otherUUID }, method: ops.BMCResetIPMI, reason: custody.ReasonDeviceIdentityMismatch},
+		"the key changes before the checks":       {setup: func(b *bmc) { b.hung, b.rekeyAfter = true, system }, reason: custody.ReasonPublicKeyMismatch},
+		"the key changes during the idle check":   {setup: func(b *bmc) { b.hung, b.rekeyAfter = true, manager+"/VirtualMedia/CD" }, reason: custody.ReasonPublicKeyMismatch},
+		"the key changes before the reset":        {setup: func(b *bmc) { b.hung, b.rekeyAfter = true, tasks }, reason: custody.ReasonPublicKeyMismatch},
+		"the key changes and IPMI is asked for":   {setup: func(b *bmc) { b.hung, b.rekeyAfter = true, system }, method: ops.BMCResetIPMI, reason: custody.ReasonPublicKeyMismatch},
+		"the login fails":                         {setup: func(b *bmc) { b.stuck = true }, fails: ipmi.ErrLogin, reason: custody.ReasonIPMIResetNotSent, sends: 1},
+		"the password is too long":                {setup: func(b *bmc) { b.stuck = true }, fails: ipmi.ErrCredential, reason: custody.ReasonIPMIResetNotSent, sends: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBMC(t)
+			c.setup(b)
+			r := runner(b)
+			access := r.Access.(site.RedfishAccess)
+			sends := 0
+			if !c.off {
+				access.ColdReset = func(_ context.Context, endpoint, username, password string) error {
+					sends++
+					if endpoint != b.server.URL || username != "operator" || password != "synthetic-secret" {
+						t.Errorf("IPMI was sent to %s as %s", endpoint, username)
+					}
+					if c.fails == nil {
+						b.mu.Lock()
+						defer b.mu.Unlock()
+						b.hung, b.stuck, b.down = false, false, 2
+					}
+					return c.fails
+				}
+			}
+			r.Access = access
+			work := assignment(b)
+			var spec ops.DeviceBMCResetSpec
+			if err := json.Unmarshal(work.Inputs, &spec); err != nil {
+				t.Fatal(err)
+			}
+			spec.Method, spec.OnlyIfHung = c.method, c.hung
+			work.Inputs, _ = json.Marshal(spec)
+			sum := sha256.Sum256(work.Inputs)
+			work.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
+			result, err := r.Run(context.Background(), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sends != c.sends || b.count() != c.posts || result.Reason != c.reason || (result.Phase == ops.PhaseSucceeded) != (c.reason == "") {
+				t.Fatalf("result = %+v, %d over IPMI, %d over Redfish", result, sends, b.count())
+			}
+			if c.reason != "" {
+				requireDeclared(t, result.Reason)
+				return
+			}
+			want := ops.BMCResetRedfish
+			if c.sends != 0 {
+				want = ops.BMCResetIPMI
+			}
+			if evidence := decoded(t, result); evidence.Method != want {
+				t.Fatalf("evidence = %s", result.Evidence)
+			}
 		})
 	}
 }

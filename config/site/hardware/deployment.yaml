@@ -87,6 +87,9 @@ spec:
             - name: FLEET_BMC_CONTROLLER_RESET
               valueFrom:
                 configMapKeyRef: {name: fleet-site-bmc-controller-reset, key: mode, optional: true}
+            - name: FLEET_BMC_IPMI_RESET
+              valueFrom:
+                configMapKeyRef: {name: fleet-site-bmc-ipmi-reset, key: mode, optional: true}
           # The HTTPS install's settings. Absent, the site registers no
           # installation worker. Every key becomes a variable, so this
           # ConfigMap holds nothing else.

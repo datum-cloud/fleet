@@ -76,7 +76,7 @@ func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
 	}
 	active := env.custody(device.Name).Spec.ActiveOperation
 	sent, answered := metav1.NewTime(time.Now().Add(-time.Minute)), metav1.Now()
-	evidence, err := json.Marshal(ops.BMCResetEvidence{SystemBefore: ops.BMCSystemUnanswered, ResetType: ops.ManagerForceRestart, RequestSentAt: &sent, SystemAnsweredAt: &answered, Proof: ops.BMCResetSystemRecovered})
+	evidence, err := json.Marshal(ops.BMCResetEvidence{Method: ops.BMCResetRedfish, SystemBefore: ops.BMCSystemUnanswered, ResetType: ops.ManagerForceRestart, RequestSentAt: &sent, SystemAnsweredAt: &answered, Proof: ops.BMCResetSystemRecovered})
 	if err != nil {
 		t.Fatal(err)
 	}

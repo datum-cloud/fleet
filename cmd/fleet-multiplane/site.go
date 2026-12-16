@@ -413,6 +413,10 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	if err != nil {
 		return nil, nil, err
 	}
+	coldReset, err := ipmiColdReset(os.Getenv)
+	if err != nil {
+		return nil, nil, err
+	}
 	if hardwareMode() {
 		if options.credentialDir == "" {
 			return nil, nil, errors.New("a hardware site needs a BMC credential directory")
@@ -422,7 +426,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 			return nil, nil, errors.New("FLEET_BMC_PROXY must be http://host:port or socks5://host:port")
 		}
 		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy)
-		runner.Access = withControllerResets(runner.Access, resets)
+		runner.Access = withColdReset(withControllerResets(runner.Access, resets), coldReset)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
 		runner.Kinds[bmcwork.Kind] = bmcwork.Reset{}
 		// Staff OS installs run only at a site configured for the HTTPS
@@ -476,7 +480,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	if err != nil {
 		return nil, nil, err
 	}
-	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: site.StaticTargets{}, ControllerResets: resets}
+	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: site.StaticTargets{}, ControllerResets: resets, ColdReset: coldReset}
 	// A Redfish site that serves no network boot runs power operations only,
 	// on the target each admitted snapshot names. It needs no installer
 	// artifacts, boot evidence or console capture.

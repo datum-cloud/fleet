@@ -24,6 +24,8 @@ const (
 	ReasonBMCBusy            = "BMCBusy"
 	ReasonBMCResetUnproven   = "BMCResetUnproven"
 	ReasonBMCAnswered        = "BMCAnswered"
+	ReasonIPMINotAllowed     = "IPMINotAllowed"
+	ReasonIPMIResetNotSent   = "IPMIResetNotSent"
 	ReasonBMCNotHung         = "BMCNotHung"
 )
 
@@ -55,6 +57,8 @@ func DeviceBMCResetKind() Kind {
 			{Name: ReasonBMCBusy, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCResetUnproven, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCAnswered, RaisedBy: RaisedByWorker},
+			{Name: ReasonIPMINotAllowed, RaisedBy: RaisedByWorker},
+			{Name: ReasonIPMIResetNotSent, RaisedBy: RaisedByWorker},
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
 			if system := discoveredSystem(admission.Device); system != nil {
@@ -99,8 +103,11 @@ func checkAutomaticBMCReset(reset *ops.DeviceBMCReset, device *inventory.Device)
 	if !reset.Spec.OnlyIfHung {
 		return refuse(ReasonCreatorNotPermitted, "the release controller may reset a BMC only with onlyIfHung")
 	}
-	if BMCFault(device) != ReasonBMCSystemUnanswered {
-		return refuse(ReasonBMCNotHung, "discovery does not report that this BMC hangs, and the release controller may reset only a BMC that does")
+	switch fault := BMCFault(device); {
+	case fault == ReasonBMCSystemUnanswered:
+	case fault == ReasonBMCRedfishStuck && reset.Spec.Method == ops.BMCResetIPMI:
+	default:
+		return refuse(ReasonBMCNotHung, "discovery does not report that this BMC hangs, or that its Redfish service is stuck and the reset uses IPMI, and the release controller may reset no other BMC")
 	}
 	return nil
 }
@@ -121,10 +128,11 @@ func validateBMCResetEvidence(_ ops.Operation, evidence *ops.BMCResetEvidence) e
 	default:
 		return errors.New("systemBefore is Answered or Unanswered")
 	}
-	switch evidence.ResetType {
-	case ops.ManagerGracefulRestart, ops.ManagerForceRestart:
+	switch {
+	case (evidence.Method == "" || evidence.Method == ops.BMCResetRedfish) && (evidence.ResetType == ops.ManagerGracefulRestart || evidence.ResetType == ops.ManagerForceRestart):
+	case evidence.Method == ops.BMCResetIPMI && evidence.ResetType == ops.ManagerColdReset:
 	default:
-		return errors.New("resetType is GracefulRestart or ForceRestart")
+		return errors.New("a Redfish reset is GracefulRestart or ForceRestart, and an IPMI reset is ColdReset")
 	}
 	if evidence.RequestSentAt.IsZero() {
 		return errors.New("requestSentAt is required")

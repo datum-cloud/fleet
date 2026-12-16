@@ -38,7 +38,7 @@ func (e *env) bmcFault(device *inventory.Device, status metav1.ConditionStatus, 
 
 func bmcResetEvidence(at time.Time) string {
 	sent, answered := metav1.NewTime(at.Add(-3*time.Minute)), metav1.NewTime(at)
-	data, _ := json.Marshal(ops.BMCResetEvidence{SystemBefore: ops.BMCSystemUnanswered, ResetType: ops.ManagerForceRestart, RequestSentAt: &sent, SystemAnsweredAt: &answered, Proof: ops.BMCResetSystemRecovered})
+	data, _ := json.Marshal(ops.BMCResetEvidence{Method: ops.BMCResetRedfish, SystemBefore: ops.BMCSystemUnanswered, ResetType: ops.ManagerForceRestart, RequestSentAt: &sent, SystemAnsweredAt: &answered, Proof: ops.BMCResetSystemRecovered})
 	return string(data)
 }
 
@@ -167,12 +167,14 @@ func TestBMCResets(t *testing.T) {
 			status     metav1.ConditionStatus
 			fault      string
 			onlyIfHung bool
+			method     ops.BMCResetMethod
 			reason     string
 		}{
-			"hung":                     {metav1.ConditionUnknown, ReasonBMCSystemUnanswered, true, ""},
-			"hung without onlyIfHung":  {metav1.ConditionUnknown, ReasonBMCSystemUnanswered, false, ReasonCreatorNotPermitted},
-			"healthy":                  {metav1.ConditionTrue, "Discovered", true, ReasonBMCNotHung},
-			"unread for another cause": {metav1.ConditionFalse, ReasonBMCRedfishStuck, true, ReasonBMCNotHung},
+			"hung":                    {metav1.ConditionUnknown, ReasonBMCSystemUnanswered, true, "", ""},
+			"hung without onlyIfHung": {metav1.ConditionUnknown, ReasonBMCSystemUnanswered, false, "", ReasonCreatorNotPermitted},
+			"healthy":                 {metav1.ConditionTrue, "Discovered", true, ops.BMCResetIPMI, ReasonBMCNotHung},
+			"stuck, over Redfish":     {metav1.ConditionFalse, ReasonBMCRedfishStuck, true, ops.BMCResetRedfish, ReasonBMCNotHung},
+			"stuck, over IPMI":        {metav1.ConditionFalse, ReasonBMCRedfishStuck, true, ops.BMCResetIPMI, ""},
 		} {
 			device := fresh(e)
 			allocationName := "alloc-" + device.Name
@@ -182,7 +184,7 @@ func TestBMCResets(t *testing.T) {
 			}
 			e.bmcFault(device, c.status, c.fault)
 			spec := bmcResetSpec(device)
-			spec.Creator, spec.OnlyIfHung = ops.Creator{Username: releaseUser, UID: releaseUser + "-uid"}, c.onlyIfHung
+			spec.Creator, spec.OnlyIfHung, spec.Method = ops.Creator{Username: releaseUser, UID: releaseUser + "-uid"}, c.onlyIfHung, c.method
 			operation := e.bmcReset(spec)
 			e.settle(device.Name)
 			phase := ops.PhaseAdmitted
@@ -204,7 +206,7 @@ func TestBMCResets(t *testing.T) {
 		e.requirePhase(wrong, ops.PhaseFailed, ReasonSystemUUIDMismatch)
 		success := e.bmcReset(bmcResetSpec(device))
 		e.settle(device.Name)
-		if err := e.result(device.Name, ops.PhaseSucceeded, `{"systemBefore":"Answered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z"}`); err != nil {
+		if err := e.result(device.Name, ops.PhaseSucceeded, `{"method":"Redfish","systemBefore":"Answered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z"}`); err != nil {
 			t.Fatal(err)
 		}
 		e.settle(device.Name)
@@ -278,15 +280,15 @@ func TestBMCResetEvidence(t *testing.T) {
 		evidence    string
 		valid, done bool
 	}{
-		"recovered":                   {`{"systemBefore":"Unanswered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z","systemAnsweredAt":"2026-01-01T00:03:00Z","proof":"SystemRecovered"}`, true, true},
-		"restarted":                   {`{"systemBefore":"Answered","resetType":"GracefulRestart","requestSentAt":"2026-01-01T00:00:00Z","systemAnsweredAt":"2026-01-01T00:03:00Z","proof":"ObservedOutage"}`, true, true},
-		"a failure with no answer":    {`{"systemBefore":"Unanswered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z"}`, true, false},
-		"recovered but answered":      {`{"systemBefore":"Answered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z","systemAnsweredAt":"2026-01-01T00:03:00Z","proof":"SystemRecovered"}`, false, false},
-		"proof with no answer":        {`{"systemBefore":"Answered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z","proof":"ObservedOutage"}`, false, false},
-		"answered before it was sent": {`{"systemBefore":"Unanswered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:03:00Z","systemAnsweredAt":"2026-01-01T00:00:00Z","proof":"SystemRecovered"}`, false, false},
-		"never sent":                  {`{"systemBefore":"Unanswered","resetType":"ForceRestart"}`, false, false},
-		"another reset type":          {`{"systemBefore":"Unanswered","resetType":"ResetAll","requestSentAt":"2026-01-01T00:00:00Z"}`, false, false},
-		"a field it does not define":  {`{"systemBefore":"Unanswered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z","body":"x"}`, false, false},
+		"recovered":                   {`{"method":"Redfish","systemBefore":"Unanswered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z","systemAnsweredAt":"2026-01-01T00:03:00Z","proof":"SystemRecovered"}`, true, true},
+		"restarted":                   {`{"method":"Redfish","systemBefore":"Answered","resetType":"GracefulRestart","requestSentAt":"2026-01-01T00:00:00Z","systemAnsweredAt":"2026-01-01T00:03:00Z","proof":"ObservedOutage"}`, true, true},
+		"a failure with no answer":    {`{"method":"Redfish","systemBefore":"Unanswered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z"}`, true, false},
+		"recovered but answered":      {`{"method":"Redfish","systemBefore":"Answered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z","systemAnsweredAt":"2026-01-01T00:03:00Z","proof":"SystemRecovered"}`, false, false},
+		"proof with no answer":        {`{"method":"Redfish","systemBefore":"Answered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z","proof":"ObservedOutage"}`, false, false},
+		"answered before it was sent": {`{"method":"Redfish","systemBefore":"Unanswered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:03:00Z","systemAnsweredAt":"2026-01-01T00:00:00Z","proof":"SystemRecovered"}`, false, false},
+		"never sent":                  {`{"method":"Redfish","systemBefore":"Unanswered","resetType":"ForceRestart"}`, false, false},
+		"another reset type":          {`{"method":"Redfish","systemBefore":"Unanswered","resetType":"ResetAll","requestSentAt":"2026-01-01T00:00:00Z"}`, false, false},
+		"a field it does not define":  {`{"method":"Redfish","systemBefore":"Unanswered","resetType":"ForceRestart","requestSentAt":"2026-01-01T00:00:00Z","body":"x"}`, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			canonical, err := kind.Evidence(&ops.DeviceBMCReset{}, []byte(c.evidence))

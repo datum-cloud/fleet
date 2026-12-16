@@ -2307,13 +2307,13 @@ and what the site saw.
 
 | Piece | Decision |
 | --- | --- |
-| Inputs | `expectedSystemUUID`, the recorded system UUID, and optionally `onlyIfHung`. CEL requires `serviceRequest`. |
+| Inputs | `expectedSystemUUID`, the recorded system UUID, and optionally `onlyIfHung` and `method`, which is `Redfish` or `IPMI`. Without `method` the site resets over Redfish, and over IPMI if it allows IPMI and Redfish cannot send a reset. A BMC that answers nothing over Redfish gets an IPMI reset only when staff ask for `IPMI`. CEL requires `serviceRequest`. |
 | Rows | Staff and the release controller, with `serviceRequest`, under a generated name, from any holder but `Retired`. The release controller's row queues, for at most 15 minutes. A staff reset still expires after the 5 minutes every staff operation has. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
-| Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. The release controller may reset only a hung BMC: `CreatorNotPermitted` without `onlyIfHung`, and `BMCNotHung` unless discovery reports `BMCSystemUnanswered` for the Device as it stands. |
-| Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. |
-| Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise. It is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
-| Evidence | Whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. `SystemRecovered` does not show that the BMC restarted, since a hung BMC may also have recovered by itself. A failure after the reset was sent keeps the rest. |
-| Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. |
+| Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. The release controller may reset only a failed BMC: `CreatorNotPermitted` without `onlyIfHung`, and `BMCNotHung` unless discovery reports, for the Device as it stands, `BMCSystemUnanswered`, or `BMCRedfishStuck` with `method: IPMI`. |
+| Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. `BMCManagerUnproven` and `BMCBusy` refuse an IPMI reset too. `IPMINotAllowed` refuses `IPMI` at a site that does not allow it. |
+| Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise, or one IPMI cold reset. If the BMC refuses the `Manager.Reset` and the site allows IPMI, the cold reset follows. A reset the BMC may have acted on is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
+| Evidence | The method, whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. `SystemRecovered` does not show that the BMC restarted, since a hung BMC may also have recovered by itself. A failure after the reset was sent keeps the rest. |
+| Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. `IPMIResetNotSent` when the IPMI login failed or the BMC refused the cold reset. |
 | Deadline | 15 minutes. |
 | Roles | The **device BMC reset operator** creates `DeviceBMCReset` and inherits the viewer. |
 
@@ -2341,6 +2341,19 @@ one Manager. Fleet resets the BMC of any such server of this cell, a customer's
 included, so check first that the host keeps its network through a reset. A BMC
 that shares a port with the host can drop it.
 
+Fleet matches both values exactly, so a BMC that words its model differently is
+not covered. The list is not a security boundary. The BMC reports its own model and firmware,
+so whoever controls a BMC can make it match an entry. The limit of two resets in
+24 hours is what bounds the effect.
+
+`ipmi: true` on an entry also allows [IPMI resets](../operations/site-execution.md#ipmi-resets)
+for that model. Fleet then resets over IPMI after a Redfish reset that did not
+bring the System back, and when the BMC refuses every Redfish request
+(`BMCRedfishStuck`). Without it Fleet orders Redfish resets only. The server's
+site must allow IPMI resets too. After an IPMI reset that did not help, or that
+the site could not send, Fleet orders no more resets until discovery has read
+the BMC again.
+
 - It orders none while another operation runs, and discovery must have seen
   the hang after the last reset ended.
 - It orders one at most an hour after the last, and two in 24 hours. It counts
@@ -2349,13 +2362,15 @@ that shares a port with the host can drop it.
 - The reset sets `onlyIfHung`. If the BMC answers by the time the site runs it,
   the site sends nothing and the reset ends `Failed` with `BMCAnswered`. If
   discovery reads the BMC before custody admits the reset, it ends `Failed`
-  with `BMCNotHung`. The limit counts neither.
+  with `BMCNotHung`. The limit counts neither, nor a reset cancelled before
+  custody admitted it.
 - Custody checks the hang itself, so the release controller's credential cannot
   reset a healthy BMC. It does not check the model: only the manager reads
   `bmcRecovery`.
 - The release controller's identity creates it. Its row queues, and it runs
   ahead of an installation that waits for discovery, since that wait cannot
-  end while the BMC hangs.
+  end while the BMC hangs. While it waits, it holds back operations queued after
+  it, for at most 15 minutes.
 - No BMC is reset while the manager is down.
 
 A site with `FLEET_BMC_CONTROLLER_RESET` enabled still resets a hung BMC before
@@ -2370,14 +2385,18 @@ used up the limit and need a person. A Device's reset records and its
 `Discovered` condition show which one, and since when.
 
 **Limits.** Nothing limits how often staff order a reset, so a script that orders
-them must set its own limit. A BMC that refuses every Redfish request, or does not answer at
-all, still needs a reset out of band. After a reset, discovery reads the BMC
-again on its own schedule, so an operation that waits for it starts up to one
-discovery interval later.
+them must set its own limit. Fleet orders no automatic reset for a BMC that does
+not answer at all, because it cannot tell one from a broken network. Staff can
+order an IPMI reset for it. After a reset, discovery reads the BMC again on its
+own schedule, so an operation that waits for it starts up to one discovery
+interval later.
 
 **Rollout.** Apply the CRDs first, because custody needs `lastBMCResult`. Then
 roll the coordinator, then the sites. A site that does not know the kind
-refuses it with `UnsupportedKind` and sends nothing.
+refuses it with `UnsupportedKind` and sends nothing. Name a model under
+`bmcRecovery` only once every site runs a version that knows `onlyIfHung` and
+`method`. An older site ignores both, so it resets a BMC that answers again and
+tries Redfish where IPMI was asked for.
 
 **Rollback.** End every `DeviceBMCReset` before rolling the coordinator back,
 because an older one does not know the kind. An older coordinator also ignores
