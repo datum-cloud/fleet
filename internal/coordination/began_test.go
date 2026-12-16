@@ -384,6 +384,48 @@ func TestADrainingSiteStillWritesTheRecord(t *testing.T) {
 	}
 }
 
+type lasting struct {
+	recoverable
+	started chan struct{}
+}
+
+func (k *lasting) Run(ctx context.Context, work *site.Work) (any, error) {
+	close(k.started)
+	select {
+	case <-work.Leaving():
+		return nil, site.ErrLeft
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (k *lasting) Resume(context.Context, *site.Work) (any, error) {
+	return ops.WipeEvidence{}, nil
+}
+
+// TestADrainDoesNotWaitForARunThatGoesOnWithoutTheSite: a drain asks the
+// worker of a long erase to leave. It stores no result, and the next site
+// process resumes the run from the record of its begin.
+func TestADrainDoesNotWaitForARunThatGoesOnWithoutTheSite(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000307")
+	name := f.deliverWipe(assignment)
+	kind := &lasting{started: make(chan struct{})}
+	f.runner.Kinds = map[string]site.Kind{"DeviceWipe": kind}
+	stopped := make(chan error, 1)
+	go func() { stopped <- f.work(name) }()
+	<-kind.started
+	if err := f.cell.Drain(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; !errors.Is(err, site.ErrLeft) {
+		t.Fatalf("the worker ended with %v", err)
+	}
+	if _, found, err := f.runner.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found || f.began(name) == nil {
+		t.Fatalf("result stored %v, %v, record %+v", found, err, f.began(name))
+	}
+}
+
 // TestAPublishedResultIsNeverRunAgain: the API server may hold a result the
 // site's cache has not shown. The worker reads the handoff from the API
 // server, finds the result and sends nothing.
