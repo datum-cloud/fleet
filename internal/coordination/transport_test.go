@@ -160,9 +160,19 @@ func newFixture(t *testing.T) *rig {
 		hub: &Hub{BootstrapPayloads: true, API: hubAPI, Namespace: namespace, Cell: cellName},
 		// Dispatch is off, so reconciling a handoff only reports it; a test
 		// runs an assignment's worker itself, with work.
-		cell: &SiteReconciler{BootstrapPayloads: true, Client: cellAPI, Reader: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }},
+		cell: &SiteReconciler{BootstrapPayloads: true, Client: cellAPI, Reader: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }, Writer: newWriter(t)},
 		fed:  federation{t: t, hub: hubAPI, cell: cellAPI, clusterFor: cellName},
 	}
+}
+
+// newWriter names a new site process, as site.go does.
+func newWriter(t *testing.T) string {
+	t.Helper()
+	writer, err := NewWriter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writer
 }
 
 // work runs the named handoff's assignment as its worker would, and

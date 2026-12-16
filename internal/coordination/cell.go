@@ -128,6 +128,10 @@ type SiteReconciler struct {
 	// It defaults to DefaultRetryInterval.
 	RetryInterval time.Duration
 	Now           func() time.Time
+	// Writer names this site process in each begun record it writes; see
+	// NewWriter. A record that names it is this process's, also when the
+	// answer to its write was lost.
+	Writer string
 
 	once     sync.Once
 	base     context.Context
@@ -158,12 +162,10 @@ type SiteReconciler struct {
 	// that the site last wrote to it. A status that no longer carries it was
 	// changed by another writer.
 	published map[string]Observation
-	// began holds the begun record this process confirmed for each handoff,
-	// and wrote the one it sent and could not confirm. A record found later
-	// that equals the one in wrote is this process's own, written before it
-	// sent anything. seen is the record of an earlier process that this one
-	// read when its worker started, and so has already acted on.
-	began, wrote, seen map[string]Began
+	// began holds the begun record this process confirmed for each handoff.
+	// seen is the record of an earlier process that this one read when its
+	// worker started, and so has already acted on.
+	began, seen map[string]Began
 	// starts counts the workers started.
 	starts  atomic.Int64
 	workers sync.WaitGroup
@@ -176,7 +178,7 @@ func (r *SiteReconciler) init() {
 		r.running, r.rejected, r.retryAt = map[string]bool{}, map[string]types.UID{}, map[string]time.Time{}
 		r.settling, r.changed = map[string]int64{}, make(chan struct{}, 1)
 		r.published = map[string]Observation{}
-		r.began, r.wrote, r.seen = map[string]Began{}, map[string]Began{}, map[string]Began{}
+		r.began, r.seen = map[string]Began{}, map[string]Began{}
 		if r.Runner != nil && r.Runner.Begun == nil {
 			r.Runner.Begun = r
 		}
@@ -219,8 +221,8 @@ func (r *SiteReconciler) retryInterval() time.Duration {
 // for it, so the manager returns only once no worker runs. A site that lets
 // running operations finish calls Drain before it stops the manager.
 func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.Client == nil || r.Reader == nil || r.Runner == nil || r.Runner.Store == nil || r.Runner.Results == nil || r.Namespace == "" || r.Cell == "" {
-		return errors.New("coordination: the site reconciler needs a client, an API reader, a runner, a namespace and a cell")
+	if !r.complete() {
+		return errors.New("coordination: the site reconciler needs a client, an API reader, a runner, a namespace, a cell and a writer")
 	}
 	r.init()
 	if err := mgr.Add(manager.RunnableFunc(r.shutdown)); err != nil {
@@ -237,6 +239,13 @@ func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// minute bounds an API server that stopped answering.
 		WithOptions(controller.Options{ReconciliationTimeout: time.Minute}).
 		Complete(r)
+}
+
+// complete reports whether the reconciler has what a site process needs. A
+// site with no writer would take a record that names none, an older
+// build's, for its own.
+func (r *SiteReconciler) complete() bool {
+	return r.Client != nil && r.Reader != nil && r.Runner != nil && r.Runner.Store != nil && r.Runner.Results != nil && r.Namespace != "" && r.Cell != "" && r.Writer != ""
 }
 
 // handoffChanged passes every event but an update that leaves the site
@@ -353,7 +362,6 @@ func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Reques
 			delete(r.retryAt, request.Name)
 			delete(r.published, request.Name)
 			delete(r.began, request.Name)
-			delete(r.wrote, request.Name)
 			delete(r.seen, request.Name)
 			r.mu.Unlock()
 			if stoppedWorker {
@@ -605,7 +613,7 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if mine, ok := r.wrote[handoff.Name]; ok && sameBegan(mine, *began) {
+	if began.Writer == r.Writer {
 		// The write reached the API server though its answer did not come
 		// back. It is confirmed now.
 		r.began[handoff.Name] = *began
@@ -616,7 +624,7 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 }
 
 func sameBegan(a, b Began) bool {
-	return a.Operation == b.Operation && a.Fence == b.Fence && a.At.Equal(b.At)
+	return a.Operation == b.Operation && a.Fence == b.Fence && a.At.Equal(b.At) && a.Writer == b.Writer
 }
 
 // Begin writes the assignment's begun record to its handoff's status and
@@ -662,9 +670,8 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		// on. Any other was written since by another site process, which
 		// may be running the assignment now.
 		r.mu.Lock()
-		mine, sent := r.wrote[name]
 		earlier, read := r.seen[name]
-		known := (sent && sameBegan(mine, *began)) || (read && sameBegan(earlier, *began))
+		known := began.Writer == r.Writer || (read && sameBegan(earlier, *began))
 		if known {
 			r.began[name] = *began
 		}
@@ -674,22 +681,19 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 		}
 		return nil
 	}
-	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second)}
+	began := Began{Operation: assignment.Operation, Fence: assignment.Fence, At: r.now().Truncate(time.Second), Writer: r.Writer}
 	observation := Observation{Cell: r.Cell, AssignmentDigest: Digest(handoff.Spec.AssignmentJSON), Began: &began, ObservedAt: r.now()}
 	seen, err := r.Runner.Store.Peek(assignment.Device)
 	if err != nil {
 		return err
 	}
 	observation.Fence = FenceReport{Seen: seen}
-	// The site keeps the record in wrote before the write, so it knows the
-	// record as its own if the answer is lost.
 	r.mu.Lock()
-	if r.stopped {
-		r.mu.Unlock()
+	stopped := r.stopped
+	r.mu.Unlock()
+	if stopped {
 		return ErrNotServing
 	}
-	r.wrote[name] = began
-	r.mu.Unlock()
 	if err := r.writeStatus(ctx, handoff, observation); err != nil {
 		return err
 	}

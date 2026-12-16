@@ -593,10 +593,13 @@ begun record is what tells it.
 - **Where it is.** The record is the `began` field of the status of the
   assignment's own `MachineAllocationHandoff`, beside the fence and the
   result. It names the operation and the fence the site ran it under, and
-  when it was written. A handoff is one admission of one operation, so a
-  record can never be taken for another attempt: one that names another
-  operation, another fence, another assignment digest or another cell is
-  ignored.
+  when it was written. It also names its writer, the site process that
+  wrote it, by its host name and a UUID. A handoff is one admission of one
+  operation, so a record can never be taken for another attempt: one that
+  names another operation, another fence, another assignment digest or
+  another cell is ignored. Two site processes that overlap can write
+  records in the same second. A process therefore knows a record as its
+  own only by its writer.
 - **Who writes it.** Only the site, through the status subresource it
   already writes the result through. It needs no new permission and no new
   kind. Karmada reflects it to the hub with the rest of the observation;
@@ -711,6 +714,15 @@ An install the old build left with its window still open at the boot
 endpoint is caught regardless: the new run finds the window, undoes it and
 ends unknown. After the first rollout every site process writes the record,
 and this section no longer applies.
+
+The build that adds the record's writer needs none of these steps. An
+older build records no writer. It knows a record as its own by the
+operation, the fence and the second alone. If it overlaps a newer
+process, it can take the newer process's record for its own and run the
+operation again. A rollout does not overlap them: see
+[Rollouts and restarts](#rollouts-and-restarts). While an older build can
+still run, do not force-delete a site Pod or delete its Node. Its process
+can go on running beside the new one.
 
 ## Secrets
 
