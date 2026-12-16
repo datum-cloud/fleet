@@ -210,14 +210,15 @@ export default function CapacityList() {
   // Until the address loses its search, the remounted box starts empty, not
   // with the old search: in staff-portal the address changes only after the
   // host's loaders finish.
-  const [clearing, setClearing] = useState(false);
+  // Only the search Clear removed is hidden, so a cancelled clear or a newer search shows again.
+  const [cleared, setCleared] = useState<string | null>(null);
   useEffect(() => {
-    if (clearing && !filters.search) setClearing(false);
-  }, [clearing, filters.search]);
+    if (cleared !== null && filters.search !== cleared) setCleared(null);
+  }, [cleared, filters.search]);
   // Clear filters leaves the view and the grouping as they are.
   const clear = () => {
     setClears((count) => count + 1);
-    setClearing(true);
+    setCleared(filters.search || null);
     setParams((previous) => {
       const result = writeServerQuery(previous, { ...readServerQuery(previous), facets: {} });
       for (const key of [...FILTER_KEYS, 'namespace']) result.delete(key);
@@ -400,7 +401,7 @@ export default function CapacityList() {
         <div className="flex flex-col gap-4">
           <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />
           <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
-            <ServerSearch key={clears} search={clearing ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
+            <ServerSearch key={clears} search={cleared !== null && filters.search === cleared ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
             <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
             {plannedOptions.length > 0 && <FieldSelect aria-label="Filter by planned slot" value={filters.planned ?? ''} onValueChange={(planned) => setFilters({ planned })} none="All planned slots" options={plannedOptions} />}
             <PlannedCounts rows={rows ?? []} state={filters.planned ?? ''} onState={(planned) => setFilters({ planned })} />
