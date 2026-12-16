@@ -315,6 +315,8 @@ type harness struct {
 	now       time.Time
 	writes    []string
 	statusErr error
+
+	custodyGets int
 }
 
 func newHarness(t *testing.T, objects ...client.Object) *harness {

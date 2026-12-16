@@ -166,7 +166,10 @@ the binding, discovery cannot sync its cache and does not start.
 
 With `refreshAfterPowerOperations`, also bind
 `fleet.datumapis.com-discovery-power-refresh-reader`, which grants only
-`fleet.datumapis.com/devicecustodies.get`, `.list` and `.watch`. Without the
+`fleet.datumapis.com/devicecustodies.get`, `.list` and `.watch`. That is read
+access to every `DeviceCustody` in the project, so bind it only to discovery's
+identity. Discovery watches them all, and gets one by name only when the watch
+shows a failed power operation that no BMC read has followed. Without the
 binding, discovery runs and keeps its schedule, but no power operation gets a
 read. It logs one error that names the setting and the role, and the client
 library logs each refused list as it retries. Once the role is bound, the

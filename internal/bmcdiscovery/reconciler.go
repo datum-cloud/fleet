@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 )
 
 // Reconciler discovers one Device per reconcile. Devices without spec.bmc or
@@ -29,8 +30,9 @@ type Reconciler struct {
 	Project   string
 	BMC       BMC
 	Requests  client.Reader
-	// Custody, when set, reads DeviceCustody past any cache. A failed power
-	// operation recorded there asks for one read.
+	// Custody, when set, reads DeviceCustody past any cache, only for a
+	// Device whose watched custody shows an unanswered failed power
+	// operation. One still recorded there asks for one BMC read.
 	Custody client.Reader
 	// Interval, RetryBase and MinContact are Config's durations.
 	Interval, RetryBase, MinContact time.Duration
@@ -39,8 +41,10 @@ type Reconciler struct {
 	mu      sync.Mutex
 	targets map[types.NamespacedName]*target
 	// contacts is the last attempt per endpoint, across Devices.
-	contacts      map[string]time.Time
-	custodyUnread bool
+	contacts            map[string]time.Time
+	custodies           map[types.NamespacedName]*ops.DeviceCustody
+	custodyWatchRefused bool
+	custodyGetFailed    bool
 }
 
 const acceptedRetries = 1

@@ -157,20 +157,15 @@ func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc 
 	}
 	if c.RefreshAfterPowerOperations {
 		r.Custody = mgr.GetAPIReader()
-		custodies, err := cache.New(milo, cache.Options{Scheme: scheme, DefaultNamespaces: namespaces, DefaultTransform: cache.TransformStripManagedFields()})
+		custodies, err := cache.New(milo, cache.Options{Scheme: scheme, DefaultNamespaces: namespaces, DefaultTransform: cache.TransformStripManagedFields(),
+			DefaultWatchErrorHandler: r.custodyWatchFailed})
 		if err != nil {
 			return nil, fmt.Errorf("build DeviceCustody cache: %w", err)
 		}
 		if err := mgr.Add(manager.RunnableFunc(custodies.Start)); err != nil {
 			return nil, err
 		}
-		ended := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
-			if state, ok := o.(*ops.DeviceCustody); !ok || unprovenPower(state) == nil {
-				return nil
-			}
-			return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(o)}}
-		})
-		controllerBuilder = controllerBuilder.WatchesRawSource(source.Func(source.Kind(custodies, client.Object(&ops.DeviceCustody{}), ended).Start))
+		controllerBuilder = controllerBuilder.WatchesRawSource(source.Func(source.Kind(custodies, &ops.DeviceCustody{}, r.custodyEvents()).Start))
 	}
 	err = controllerBuilder.
 		WithOptions(controller.Options{MaxConcurrentReconciles: c.Concurrency}).

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -75,13 +76,16 @@ func TestThePowerRefreshNeedsItsRoleAndOnlyThePowerRefreshDoes(t *testing.T) {
 	server.Spec.Identity.SystemUUID = "00000000-0000-4000-8000-000000000001"
 	create(server)
 
-	var custodyRequests atomic.Int64
+	var custodyRequests, custodyGets atomic.Int64
 	milo := rest.CopyConfig(admin)
 	milo.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:authenticated"}}
 	milo.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return roundTrip(func(r *http.Request) (*http.Response, error) {
 			if strings.Contains(r.URL.Path, "/devicecustodies") {
 				custodyRequests.Add(1)
+				if strings.HasSuffix(r.URL.Path, "/devicecustodies/"+requestedDevice) {
+					custodyGets.Add(1)
+				}
 			}
 			return next.RoundTrip(r)
 		})
@@ -150,6 +154,9 @@ func TestThePowerRefreshNeedsItsRoleAndOnlyThePowerRefreshDoes(t *testing.T) {
 	if n := reads(bmc); n != 1 {
 		t.Fatalf("%d reads without the role, want the scheduled one", n)
 	}
+	if n := custodyGets.Load(); n != 0 {
+		t.Fatalf("%d live custody reads before the watch showed a failure, want none", n)
+	}
 	grant("custody", ops.GroupVersion.Group, []string{"devicecustodies"}, []string{"get", "list", "watch"})
 	within(90*time.Second, "the read once the role is granted", func() bool { return reads(bmc) == 2 })
 	time.Sleep(2 * time.Second)
@@ -162,6 +169,27 @@ func TestThePowerRefreshNeedsItsRoleAndOnlyThePowerRefreshDoes(t *testing.T) {
 	}
 	if !read.Status.Discovery.LastAttemptAt.After(state.Spec.LastResult.FinishedAt.Time.Truncate(time.Second)) {
 		t.Fatalf("attempt %v is not after the finish %v", read.Status.Discovery.LastAttemptAt, state.Spec.LastResult.FinishedAt)
+	}
+	proven := powerResult(ops.PhaseSucceeded, "", time.Now())
+	proven.Fence = 2
+	state.Spec.LastResult = proven
+	if err := c.Update(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	before := custodyGets.Load()
+	for i := range 3 {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(server), server); err != nil {
+			t.Fatal(err)
+		}
+		server.Labels = map[string]string{"example.invalid/touched": strconv.Itoa(i)}
+		if err := c.Update(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if n := custodyGets.Load() - before; n != 0 {
+		t.Fatalf("%d live custody reads for a Device with no unproven power result, want none", n)
 	}
 	stop()
 }

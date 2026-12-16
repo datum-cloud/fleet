@@ -3,6 +3,8 @@ package bmcdiscovery
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -14,9 +16,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -42,11 +47,27 @@ func (h *harness) custody(t *testing.T, state *ops.DeviceCustody, err error) {
 	}
 	h.r.Custody = fake.NewClientBuilder().WithScheme(scheme).WithObjects(state).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			h.custodyGets++
 			if err != nil {
 				return err
 			}
 			return c.Get(ctx, key, o, opts...)
 		}}).Build()
+	h.watched(t, state)
+}
+
+func (h *harness) watched(t *testing.T, state *ops.DeviceCustody) {
+	t.Helper()
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer queue.ShutDown()
+	h.r.custodyEvents().Create(context.Background(), event.TypedCreateEvent[*ops.DeviceCustody]{Object: state}, queue)
+	want := 0
+	if unprovenPower(state) != nil {
+		want = 1
+	}
+	if queue.Len() != want {
+		t.Fatalf("the custody event queued %d reconciles, want %d", queue.Len(), want)
+	}
 }
 
 func (h *harness) requireReads(t *testing.T, what string, want int) {
@@ -60,7 +81,8 @@ func TestAnUnprovenPowerOperationGetsOneRead(t *testing.T) {
 	h, uid := requestedHarness(t)
 	h.reconcile(t, requestedDevice)
 	finished := t0.Add(10 * time.Minute)
-	h.custody(t, custodyOf(uid, powerResult(ops.PhaseFailed, custody.ReasonStepFailed, finished), nil), nil)
+	state := custodyOf(uid, powerResult(ops.PhaseFailed, custody.ReasonStepFailed, finished), nil)
+	h.custody(t, state, nil)
 	h.now = finished.Add(5 * time.Second)
 	if res := h.reconcile(t, requestedDevice); res.RequeueAfter != time.Hour {
 		t.Fatalf("requeue after the read = %v, want the interval", res.RequeueAfter)
@@ -79,6 +101,7 @@ func TestAnUnprovenPowerOperationGetsOneRead(t *testing.T) {
 		reader := h.r.Custody
 		h.restart()
 		h.r.Custody = reader
+		h.watched(t, state)
 		h.now = h.now.Add(2 * time.Minute)
 		h.reconcile(t, requestedDevice)
 		h.now = h.now.Add(2 * time.Minute)
@@ -225,26 +248,106 @@ func TestAPowerRefreshWithClocksApart(t *testing.T) {
 	h.requireReads(t, "discovery's clock ahead of the finish", 1)
 }
 
+func TestOnlyAnUnansweredFailureReadsCustodyLive(t *testing.T) {
+	failed := powerResult(ops.PhaseFailed, custody.ReasonStepFailed, t0.Add(5*time.Minute))
+	for name, c := range map[string]struct {
+		state      *ops.DeviceCustody
+		gets, read int
+	}{
+		"no result":                  {custodyOf("device-requested", nil, nil), 0, 1},
+		"a proven result":            {custodyOf("device-requested", powerResult(ops.PhaseSucceeded, "", t0.Add(5*time.Minute)), nil), 0, 1},
+		"another Device incarnation": {custodyOf("device-other", failed, nil), 0, 1},
+		"a failure":                  {custodyOf("device-requested", failed, nil), 1, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := requestedHarness(t)
+			h.reconcile(t, requestedDevice)
+			h.custody(t, c.state, nil)
+			for i := range 5 {
+				h.now = t0.Add(10*time.Minute + time.Duration(i)*2*time.Minute)
+				h.reconcile(t, requestedDevice)
+			}
+			if h.custodyGets != c.gets {
+				t.Errorf("%d live custody reads, want %d", h.custodyGets, c.gets)
+			}
+			h.requireReads(t, name, c.read)
+		})
+	}
+}
+
+func TestALateCustodyWatchNeverRepeatsARead(t *testing.T) {
+	h, uid := requestedHarness(t)
+	h.reconcile(t, requestedDevice)
+	first := custodyOf(uid, powerResult(ops.PhaseFailed, custody.ReasonStepFailed, t0.Add(5*time.Minute)), nil)
+	second := custodyOf(uid, powerResult(ops.PhaseFailed, custody.ReasonStepFailed, t0.Add(8*time.Minute)), nil)
+	h.custody(t, second, nil)
+	h.watched(t, first)
+	h.now = t0.Add(10 * time.Minute)
+	h.reconcile(t, requestedDevice)
+	h.requireReads(t, "the watch still shows the first failure", 2)
+	for i, late := range []*ops.DeviceCustody{first, second, first, second} {
+		h.watched(t, late)
+		h.now = t0.Add(time.Duration(12+2*i) * time.Minute)
+		h.reconcile(t, requestedDevice)
+	}
+	h.requireReads(t, "late events for answered failures", 2)
+
+	h, uid = requestedHarness(t)
+	h.reconcile(t, requestedDevice)
+	h.custody(t, custodyOf(uid, powerResult(ops.PhaseSucceeded, "", t0.Add(8*time.Minute)), nil), nil)
+	h.watched(t, first)
+	h.now = t0.Add(10 * time.Minute)
+	h.reconcile(t, requestedDevice)
+	h.requireReads(t, "a later success the watch has not shown", 1)
+}
+
+func TestARefusedCustodyWatchIsReportedOnce(t *testing.T) {
+	h, uid := requestedHarness(t)
+	var reports []string
+	ctx := log.IntoContext(context.Background(), funcr.New(func(_, args string) {
+		if strings.Contains(args, "refreshAfterPowerOperations") {
+			reports = append(reports, args)
+		}
+	}, funcr.Options{}))
+	reflector := toolscache.NewReflector(&toolscache.ListWatch{}, &ops.DeviceCustody{}, toolscache.NewStore(toolscache.MetaNamespaceKeyFunc), 0)
+	refused := fmt.Errorf("failed to list: %w", apierrors.NewForbidden(schema.GroupResource{Group: ops.GroupVersion.Group, Resource: "devicecustodies"}, "", nil))
+	h.r.custodyWatchFailed(ctx, reflector, io.EOF)
+	if len(reports) != 0 {
+		t.Fatalf("a closed watch was reported: %q", reports)
+	}
+	for range 3 {
+		h.r.custodyWatchFailed(ctx, reflector, refused)
+	}
+	if len(reports) != 1 || !strings.Contains(reports[0], "fleet.datumapis.com-discovery-power-refresh-reader") || !strings.Contains(reports[0], "is forbidden") {
+		t.Fatalf("reports = %q, want one that names the role and the error", reports)
+	}
+	h.watched(t, custodyOf(uid, nil, nil))
+	h.r.custodyWatchFailed(ctx, reflector, refused)
+	if len(reports) != 2 {
+		t.Fatalf("%d reports, want a second one after the watch had recovered", len(reports))
+	}
+}
+
 func TestUnreadableCustodyNeverStopsScheduledReads(t *testing.T) {
 	for name, c := range map[string]struct {
 		err     error
 		logged  string
-		recheck time.Duration
+		recheck []time.Duration
 	}{
-		"not permitted": {apierrors.NewForbidden(schema.GroupResource{Group: ops.GroupVersion.Group, Resource: "devicecustodies"}, requestedDevice, nil), "is forbidden", time.Hour},
-		"unavailable":   {apierrors.NewServiceUnavailable("synthetic"), "synthetic", 30 * time.Second},
+		"not permitted": {apierrors.NewForbidden(schema.GroupResource{Group: ops.GroupVersion.Group, Resource: "devicecustodies"}, requestedDevice, nil), "is forbidden", []time.Duration{time.Hour, time.Hour, time.Hour}},
+		"unavailable":   {apierrors.NewServiceUnavailable("synthetic"), "synthetic", []time.Duration{30 * time.Second, 30 * time.Second, time.Hour}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, uid := requestedHarness(t)
 			h.custody(t, custodyOf(uid, powerResult(ops.PhaseFailed, custody.ReasonStepFailed, t0.Add(5*time.Minute)), nil), c.err)
 			var reports []string
 			ctx := log.IntoContext(context.Background(), funcr.New(func(_, args string) { reports = append(reports, args) }, funcr.Options{}))
-			for want := 1; want < 4; want++ {
+			for i, recheck := range c.recheck {
 				res, err := h.r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: deviceNS, Name: requestedDevice}})
-				if err != nil || res.RequeueAfter != c.recheck {
-					t.Fatalf("requeue = %v, %v; want %v", res.RequeueAfter, err, c.recheck)
+				if err != nil || res.RequeueAfter != recheck {
+					t.Fatalf("requeue = %v, %v; want %v", res.RequeueAfter, err, recheck)
 				}
-				h.requireReads(t, "a scheduled read", want)
+				h.requireReads(t, "a scheduled read", i+1)
 				h.now = h.now.Add(time.Hour)
 			}
 			if len(reports) != 1 || !strings.Contains(reports[0], "fleet.datumapis.com-discovery-power-refresh-reader") || !strings.Contains(reports[0], c.logged) {
