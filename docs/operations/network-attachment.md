@@ -10,6 +10,23 @@ This page describes the implemented contract. The design is the [server
 networking enhancement][server-networking]. What is still proposed is listed
 under [Implemented versus proposed](#implemented-versus-proposed).
 
+## Limits
+
+The API server refuses a new Machine outside these limits:
+
+| Field | Limit | Reason |
+| --- | --- | --- |
+| Interfaces | 16 | The MachineAllocation's `status.network` records at most 16 |
+| Interface name | 63 characters | The limit of a Device inventory interface and of the allocation's record |
+| Network namespace | 63 characters | The Kubernetes limit |
+| Network name | 253 characters | The Kubernetes limit |
+| Address class name | 63 characters | The limit of the `NetworkInterfaceClaim` |
+
+A Machine stored before these limits that exceeds one can still be read and
+deleted, and it accepts every update that leaves its interfaces unchanged,
+through CRD validation ratcheting. Its interfaces are immutable, so no update
+is refused that was allowed before.
+
 ## Before allocation
 
 The Metal provider checks each interface before it reserves capacity:
