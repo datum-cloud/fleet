@@ -477,6 +477,7 @@ hardware.
 | First install whose BIOS or boot certificate page always fails while the setting applies | 46 | 6% | 50 |
 | First install whose System page always fails while the setting applies | 44 | 6% | 50 |
 | Wipe of 16 minutes | 68 | 9% | 78 |
+| Release wipe of 16 TiB, 94 hours in all | 43 | 6% | 48 |
 | Burn-in of 30 minutes, 35 in all | 107 | 14% | 117 |
 | `On`, `ForceOff` or `ForceRestart` that takes about 5 seconds | 6 | 1% | 8 |
 | `PowerCycle` that takes 11 seconds | 9 | 1% | 11 |
@@ -491,7 +492,9 @@ hardware.
 | BMC session: opening it and an `On` or `ForceOff` that never shows | 25 | 3% | 28 |
 | BMC session: opening it and a restart that never shows | 49 | 6% | 52 |
 
-A longer image or burn-in adds 2 reads a minute. A server that is slow to shut
+A longer image or burn-in adds 2 reads a minute. A release wipe adds 2 a minute
+only while the server boots, at most 20 minutes, and none while it erases
+drives. A server that is slow to shut
 down before an install adds 12 a minute, for at most 2 minutes. A BMC reset
 that works starts the BMC's own count again.
 

@@ -2267,9 +2267,9 @@ without one it gives up.
 
 **What the worker watches.** It reads the endpoint every 30 seconds and the
 BMC not at all, because some BMCs stop answering after about 780 reads of the
-System. So a wipe reads the System as often for 16 TiB as for 1 TiB: about 25
-times, and twice a minute while the server boots, at most 20 minutes. It gives
-up when the installer has posted nothing for 35 minutes.
+System. So a wipe reads the System as often for 16 TiB as for 1 TiB; see
+[how often Fleet reads the System](../operations/site-execution.md#how-often-fleet-reads-the-system).
+It gives up when the installer has posted nothing for 35 minutes.
 
 **The end.** On `erased` the worker shows the server off, reads its identity
 once more, closes the window and records each drive. Any failure closes the
