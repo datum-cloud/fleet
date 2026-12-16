@@ -275,6 +275,30 @@ func TestOnlyAnUnansweredFailureReadsCustodyLive(t *testing.T) {
 	}
 }
 
+func TestAFailureTheWatchNoLongerShowsIsNotReadLive(t *testing.T) {
+	for name, gone := range map[string]func(*testing.T, *harness, types.UID){
+		"a later success": func(t *testing.T, h *harness, uid types.UID) {
+			h.watched(t, custodyOf(uid, powerResult(ops.PhaseSucceeded, "", t0.Add(8*time.Minute)), nil))
+		},
+		"a deleted custody": func(_ *testing.T, h *harness, uid types.UID) {
+			h.r.custodyEvents().Delete(context.Background(), event.TypedDeleteEvent[*ops.DeviceCustody]{Object: custodyOf(uid, nil, nil)}, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, uid := requestedHarness(t)
+			h.reconcile(t, requestedDevice)
+			h.custody(t, custodyOf(uid, powerResult(ops.PhaseFailed, custody.ReasonStepFailed, t0.Add(5*time.Minute)), nil), nil)
+			gone(t, h, uid)
+			h.now = t0.Add(10 * time.Minute)
+			h.reconcile(t, requestedDevice)
+			if h.custodyGets != 0 {
+				t.Fatalf("%d live custody reads, want none", h.custodyGets)
+			}
+			h.requireReads(t, name, 1)
+		})
+	}
+}
+
 func TestALateCustodyWatchNeverRepeatsARead(t *testing.T) {
 	h, uid := requestedHarness(t)
 	h.reconcile(t, requestedDevice)

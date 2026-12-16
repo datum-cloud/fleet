@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -24,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -158,7 +160,9 @@ func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc 
 	if c.RefreshAfterPowerOperations {
 		r.Custody = mgr.GetAPIReader()
 		custodies, err := cache.New(milo, cache.Options{Scheme: scheme, DefaultNamespaces: namespaces, DefaultTransform: cache.TransformStripManagedFields(),
-			DefaultWatchErrorHandler: r.custodyWatchFailed})
+			DefaultWatchErrorHandler: func(ctx context.Context, reflector *toolscache.Reflector, err error) {
+				r.custodyWatchFailed(log.IntoContext(ctx, mgr.GetLogger()), reflector, err)
+			}})
 		if err != nil {
 			return nil, fmt.Errorf("build DeviceCustody cache: %w", err)
 		}

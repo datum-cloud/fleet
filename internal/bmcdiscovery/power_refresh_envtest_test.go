@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -76,7 +77,12 @@ func TestThePowerRefreshNeedsItsRoleAndOnlyThePowerRefreshDoes(t *testing.T) {
 	server.Spec.Identity.SystemUUID = "00000000-0000-4000-8000-000000000001"
 	create(server)
 
-	var custodyRequests, custodyGets atomic.Int64
+	var custodyRequests, custodyGets, missingRoleReports atomic.Int64
+	logger := funcr.New(func(_, args string) {
+		if strings.Contains(args, "Bind the role fleet.datumapis.com-discovery-power-refresh-reader") {
+			missingRoleReports.Add(1)
+		}
+	}, funcr.Options{})
 	milo := rest.CopyConfig(admin)
 	milo.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:authenticated"}}
 	milo.Wrap(func(next http.RoundTripper) http.RoundTripper {
@@ -104,7 +110,9 @@ func TestThePowerRefreshNeedsItsRoleAndOnlyThePowerRefreshDoes(t *testing.T) {
 		config.Default()
 		config.MinContactInterval.Duration = time.Millisecond
 		bmc := newFakeBMC()
-		mgr, err := NewManager(config, milo, admin, scheme, bmc, func(o *manager.Options) { o.Controller.SkipNameValidation = ptr.To(true) })
+		mgr, err := NewManager(config, milo, admin, scheme, bmc, func(o *manager.Options) {
+			o.Logger, o.Controller.SkipNameValidation = logger, ptr.To(true)
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,6 +164,9 @@ func TestThePowerRefreshNeedsItsRoleAndOnlyThePowerRefreshDoes(t *testing.T) {
 	}
 	if n := custodyGets.Load(); n != 0 {
 		t.Fatalf("%d live custody reads before the watch showed a failure, want none", n)
+	}
+	if n := missingRoleReports.Load(); n != 1 {
+		t.Fatalf("the missing role was reported %d times, want once", n)
 	}
 	grant("custody", ops.GroupVersion.Group, []string{"devicecustodies"}, []string{"get", "list", "watch"})
 	within(90*time.Second, "the read once the role is granted", func() bool { return reads(bmc) == 2 })
