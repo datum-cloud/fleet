@@ -200,7 +200,7 @@ faults:
       from: The Manager and System documents and the text of the HTTP 500 were recorded from this model. The rest of the service is made up.
     hardware:
       result: partly
-      evidence: Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. The 72-hour run without a hang has not passed.
+      evidence: Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. No long run without a hang is recorded.
 
   - issue: 587
     title: HTTP boot goes out of the first NIC whatever NIC was asked for
@@ -323,12 +323,14 @@ faults:
     firmware: 1.46.20260616
     symptom: >-
       Installs, wipes, power operations and BMC sessions read the System every
-      2 to 5 seconds while they wait, so a few in a row can reach the limit in
+      few seconds while they wait, so a few in a row can reach the limit in
       issue 562.
     fix:
-      state: none
-      summary: Not fixed on main.
+      state: partial
+      pulls: [710]
+      summary: While an install, wipe or burn-in waits for its image, Fleet reads the System every 30 seconds. A first install, a power operation and a BMC session still read it every few seconds.
     tests:
+      - {package: internal/site/redfishwork, name: TestWaitingForAnImageSpendsFewSystemReads, proves: fix}
       - {package: internal/bmcdiscovery, name: TestPollingTheSystemUsesUpTheReadsAnMSIControllerServes, proves: fault}
     fixture:
       source: partly
