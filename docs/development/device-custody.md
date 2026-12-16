@@ -2341,6 +2341,10 @@ one Manager. Fleet resets the BMC of any such server of this cell, a customer's
 included, so check first that the host keeps its network through a reset. A BMC
 that shares a port with the host can drop it.
 
+The list is not a security boundary. The BMC reports its own model and firmware,
+so whoever controls a BMC can make it match an entry. The limit of two resets in
+24 hours is what bounds the effect.
+
 `ipmi: true` on an entry also allows [IPMI resets](../operations/site-execution.md#ipmi-resets)
 for that model. Fleet then resets over IPMI after a Redfish reset that did not
 bring the System back, and when the BMC refuses every Redfish request
@@ -2363,7 +2367,8 @@ the BMC again.
   `bmcRecovery`.
 - The release controller's identity creates it. Its row queues, and it runs
   ahead of an installation that waits for discovery, since that wait cannot
-  end while the BMC hangs.
+  end while the BMC hangs. While it waits, it holds back operations queued after
+  it, for at most 15 minutes.
 - No BMC is reset while the manager is down.
 
 A site with `FLEET_BMC_CONTROLLER_RESET` enabled still resets a hung BMC before
