@@ -419,6 +419,7 @@ type DeviceList struct {
 func addKnown(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &Manufacturer{}, &ManufacturerList{}, &DeviceType{}, &DeviceTypeList{})
 	s.AddKnownTypes(GroupVersion, &Site{}, &SiteList{}, &DeviceClaim{}, &DeviceClaimList{}, &Device{}, &DeviceList{}, &Facility{}, &FacilityList{}, &Rack{}, &RackList{}, &Cable{}, &CableList{}, &PowerPanel{}, &PowerPanelList{}, &PowerFeed{}, &PowerFeedList{})
+	s.AddKnownTypes(GroupVersion, &DeviceHostReport{}, &DeviceHostReportList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

@@ -1636,3 +1636,143 @@ spec:
                 is mutable
           status:
             type: object
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devicehostreports.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: DeviceHostReport
+    listKind: DeviceHostReportList
+    plural: devicehostreports
+    singular: devicehostreport
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Source
+      type: string
+      jsonPath: .spec.source
+    - name: Observed
+      type: date
+      jsonPath: .spec.observedAt
+    schema:
+      openAPIV3Schema:
+        type: object
+        description: What a server's own operating system last reported about its hardware. Evidence for staff, never proof of identity.
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              deviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                required:
+                - name
+                - uid
+                x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: a report stays with its Device
+              systemUUID:
+                type: string
+                description: SMBIOS UUID the host read, lowercase.
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+              source:
+                type: string
+                enum:
+                - RunningOS
+                - BootImage
+              observedAt:
+                type: string
+                format: date-time
+              networkPorts:
+                type: array
+                description: Physical ports the host sees. Absent means they were not read.
+                maxItems: 64
+                items:
+                  type: object
+                  description: One physical port. An absent value was not reported and is unknown.
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    macAddress:
+                      type: string
+                      description: Permanent address, lowercase and colon-separated.
+                      maxLength: 17
+                      pattern: ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$
+                    pciAddress:
+                      type: string
+                      pattern: ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$
+                    vendorID:
+                      type: string
+                      pattern: ^[0-9a-f]{4}$
+                    deviceID:
+                      type: string
+                      pattern: ^[0-9a-f]{4}$
+                    model:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    driver:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    firmware:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    speedMbps:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                      maximum: 100000000
+                    linkUp:
+                      type: boolean
+                  required:
+                  - name
+                  - macAddress
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-validations:
+                - rule: self.all(p, self.exists_one(q, q.macAddress == p.macAddress))
+                  message: each port has its own MAC address
+            required:
+            - deviceRef
+            - systemUUID
+            - source
+            - observedAt
+            x-kubernetes-validations:
+            - rule: self.observedAt >= oldSelf.observedAt
+              message: an older report cannot replace a newer one
+          status:
+            type: object
+        required:
+        - spec
+        x-kubernetes-validations:
+        - rule: self.metadata.name == self.spec.deviceRef.name
+          message: a report is named after its Device
