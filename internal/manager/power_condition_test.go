@@ -253,6 +253,37 @@ func TestPowerRequestConditionFollowsTheRequest(t *testing.T) {
 	b.requireOperations(2)
 }
 
+// TestAWithdrawnRequestKeepsItsConditionOnAnEarlierAdoptedAllocation withdraws
+// a request that still runs on an adopted allocation stored by an earlier
+// build, whose first power read Fleet has not recorded.
+func TestAWithdrawnRequestKeepsItsConditionOnAnEarlierAdoptedAllocation(t *testing.T) {
+	b := startBench(t, fleetv1.MachineSpec{}, "On")
+	b.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "Off" })
+	b.require("On", metav1.ConditionFalse, fleetv1.ReasonPowerInProgress)
+	held := &fleetv1.MachineAllocation{}
+	key := client.ObjectKey{Namespace: namespace, Name: allocation.Name(b.owner)}
+	if err := b.provider.Get(context.Background(), key, held); err != nil {
+		t.Fatal(err)
+	}
+	held.Spec.MachineGeneration, held.Spec.Adoption = 0, &fleetv1.MachineAdoption{}
+	if err := b.provider.Update(context.Background(), held); err != nil {
+		t.Fatal(err)
+	}
+	if !allocation.AwaitsFirstPowerRead(held) {
+		t.Fatalf("allocation = %+v, want one that awaits its first power read", held)
+	}
+
+	b.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "" })
+	b.require("On", metav1.ConditionFalse, fleetv1.ReasonPowerInProgress)
+	if err := b.provider.Get(context.Background(), key, held); err != nil {
+		t.Fatal(err)
+	}
+	if held.Status.FirstSeenPowerState == nil || *held.Status.FirstSeenPowerState != "" {
+		t.Fatalf("first seen = %v, want it recorded empty", held.Status.FirstSeenPowerState)
+	}
+	b.requireOperations(1)
+}
+
 // TestPowerRequestConditionShowsARefusal covers a refusal that only the
 // manager's log carried, one the coordinator or the site raised, and an
 // allocation Fleet does not power.

@@ -126,17 +126,18 @@ func requestPower(ctx context.Context, allocator *allocation.Allocator, machine 
 	} else if err != nil {
 		return nil, err
 	}
-	if idle && !allocation.AwaitsFirstPowerRead(held) {
-		if !withdrawn {
-			return nil, nil
-		}
-		operations, err := allocator.PowerOperations(ctx, held)
-		if err != nil {
+	if idle && !withdrawn && !allocation.AwaitsFirstPowerRead(held) {
+		return nil, nil
+	}
+	request := &allocation.PowerRequest{}
+	if !idle || allocation.AwaitsFirstPowerRead(held) {
+		request, err = allocator.RequestPower(ctx, held, machine, current)
+	}
+	if err == nil && withdrawn {
+		if request.Operations, err = allocator.PowerOperations(ctx, held); err != nil {
 			return nil, err
 		}
-		return powerCondition(current, held, &allocation.PowerRequest{Operations: operations}, device), nil
 	}
-	request, err := allocator.RequestPower(ctx, held, machine, current)
 	switch {
 	case err == nil:
 		return powerCondition(current, held, request, device), nil
