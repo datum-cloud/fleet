@@ -17,3 +17,4 @@ resources:
   - device-bmc-reset-operator.yaml
   - session-requester.yaml
   - discovery-refresh-reader.yaml
+  - discovery-power-refresh-reader.yaml

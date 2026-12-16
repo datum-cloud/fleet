@@ -103,10 +103,9 @@ table:
 - **Power state unknown** when Fleet reports the power as `Unknown`.
 - **Power request failed** only when Fleet reports the request failed. The
   page then offers both Power on and Power off, because Fleet never repeats
-  a failed request for the same Machine generation. Nothing reports a failure
-  to a customer project yet: the Machine has no failure field or condition,
-  and the provider's DevicePowerOperation that records one is not readable
-  there. Until Fleet exposes one, this state does not show.
+  a failed request for the same Machine generation. The Machine's
+  `PowerRequestFulfilled` condition reports a failure, but the plugin does not
+  read it yet, so this state does not show.
 
 **Reinstall** is not offered until the Installation successor API exists, and
 **Console** not until the brokered session API exists

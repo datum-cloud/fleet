@@ -220,6 +220,8 @@ func main() {
 			}
 			if allocator != nil {
 				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
+				setupOptions.PowerExpiry = eventmanager.NewPowerExpiry()
+				loop.Power = setupOptions.PowerExpiry
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 				must(staging.SetupOrphans(mgr, projects, providerCluster, allocator))
 				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderLive: providerCluster.GetAPIReader(), ProviderProject: providerProject}

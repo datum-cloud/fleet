@@ -479,6 +479,47 @@ type RequestedHardwareSource struct {
 	ProfileDigest string `json:"profileDigest"`
 }
 
+// ConditionPowerRequestFulfilled says whether the power a Machine asks for,
+// with spec.powerState or spec.restartRequest, was carried out, and if not,
+// why. A Machine that asks for nothing does not have it. The manager's power
+// projector is its only writer.
+const ConditionPowerRequestFulfilled = "PowerRequestFulfilled"
+
+// PowerRequestFulfilled reasons. A customer reads them, so they name nothing
+// about the provider's server, its management controller or its staff.
+const (
+	// ReasonPowerFulfilled: True. The server is in the requested state, or
+	// the request was carried out.
+	ReasonPowerFulfilled = "Fulfilled"
+	// ReasonPowerInProgress: False. Fleet is carrying out the request.
+	ReasonPowerInProgress = "InProgress"
+	// ReasonPowerWaitingForOtherWork: False. Other work on the server comes
+	// first.
+	ReasonPowerWaitingForOtherWork = "WaitingForOtherWork"
+	// ReasonPowerWaitingForReading: Unknown. Fleet has no current reading of
+	// the server's power.
+	ReasonPowerWaitingForReading = "WaitingForPowerReading"
+	// ReasonPowerServerNotResponding: Unknown. Fleet has no current reading
+	// because the server's management controller does not answer.
+	ReasonPowerServerNotResponding = "ServerNotResponding"
+	// ReasonPowerWaitingForProvider: False. The provider must resolve a
+	// problem with the server first.
+	ReasonPowerWaitingForProvider = "WaitingForProvider"
+	// ReasonPowerNotSupported: False. Fleet cannot do this on the server.
+	ReasonPowerNotSupported = "NotSupported"
+	// ReasonPowerRefused: False. The request was refused.
+	ReasonPowerRefused = "Refused"
+	// ReasonPowerFailed: False. The request ended without the requested
+	// result.
+	ReasonPowerFailed = "Failed"
+	// ReasonPowerResultUnknown: Unknown. The request ended and Fleet could
+	// not confirm what it did.
+	ReasonPowerResultUnknown = "ResultUnknown"
+	// ReasonPowerChangedSince: False. The request was carried out, and the
+	// server's power changed afterwards.
+	ReasonPowerChangedSince = "PowerChangedSince"
+)
+
 type MachineStatus struct {
 	Phase                  string                   `json:"phase,omitempty"`
 	Placement              *Placement               `json:"placement,omitempty"`
