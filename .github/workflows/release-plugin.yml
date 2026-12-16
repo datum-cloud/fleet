@@ -41,7 +41,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: v2.20.6
           args: release --config .goreleaser-plugin.yaml --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -90,7 +90,7 @@ jobs:
           esac
       - name: Update the metal plugin manifest
         if: steps.entry.outputs.exists == 'true'
-        uses: datum-cloud/actions/update-plugin-index@v1.33.1
+        uses: datum-cloud/actions/update-plugin-index@4319a8bf0e9ef17478a8d2f7a630f60d0c2097ca # v1.33.1
         with:
           index-repo: datum-cloud/datumctl-plugins
           plugin-name: metal
