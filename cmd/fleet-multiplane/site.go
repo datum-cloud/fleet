@@ -418,6 +418,10 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		return nil, nil, err
 	}
 	if hardwareMode() {
+		wipes, err := deviceWipes(os.Getenv)
+		if err != nil {
+			return nil, nil, err
+		}
 		if options.credentialDir == "" {
 			return nil, nil, errors.New("a hardware site needs a BMC credential directory")
 		}
@@ -443,6 +447,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		// one before it reads a credential.
 		runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}
 		runner.Kinds["DeviceDiskWipe"] = redfishwork.HTTPSWipe{Boot: install}
+		runner.Kinds["DeviceWipe"] = redfishwork.HTTPSDeviceWipe{Boot: install, Off: !wipes}
 		return runner, hardwareLabProbe(options.labStoreProbe, store, results), nil
 	}
 	runner := &site.Runner{Site: options.cell, Store: store, Results: results}

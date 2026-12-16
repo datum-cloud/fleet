@@ -1,0 +1,642 @@
+package redfishwork
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site"
+)
+
+const (
+	releaseDriveBytes = int64(15_700_000_000_000 / 4)
+	eraserRun         = "0123456789abcdef"
+)
+
+type eraser struct {
+	mu      sync.Mutex
+	disks   []httpsboot.ErasedDisk
+	written []string
+	code    string
+	failAt  int
+	between func(index int)
+	silent  bool
+	stays   bool
+	run     string
+}
+
+type releaseTest struct {
+	bmc      *installLab
+	endpoint *fakeEndpoint
+	runner   *site.Runner
+	worker   HTTPSDeviceWipe
+	spec     ops.DeviceWipeSpec
+	work     site.Assignment
+	eraser   *eraser
+}
+
+func releaseSpec() ops.DeviceWipeSpec {
+	spec := ops.DeviceWipeSpec{Step: 1, Policy: ops.CleaningPolicyReference{Name: "tenant-reuse-v1", Generation: 1, Digest: "sha256:" + strings.Repeat("b", 64)}, BootInterface: "primary", Assurance: ops.AssuranceClear}
+	spec.DeviceRef.Name, spec.Authority.AllocationRef = "server-example-001", &ops.LocalReference{Name: "allocation-example"}
+	for index, name := range []string{"disk-0", "disk-1", "disk-2", "disk-3"} {
+		drive := overwriteDrive(name)
+		drive.SerialNumber, drive.CapacityBytes, drive.Protocol = "EXAMPLE-NVME-"+string(rune('A'+index)), releaseDriveBytes, ops.ProtocolNVMe
+		drive.TimePerTiB = &metav1.Duration{Duration: 6 * time.Hour}
+		spec.Drives = append(spec.Drives, drive)
+	}
+	return spec
+}
+
+func (e *eraser) wrote() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.written)
+}
+
+func (e *eraser) boot(l *installLab) {
+	key := l.key
+	post := func(change func(*httpsboot.EraseStatus)) bool {
+		accepted := false
+		l.endpoint.change(key, func(s *httpsboot.WindowStatus) {
+			now := time.Now()
+			change(s.Erase)
+			s.Erase.LastStatusAt, accepted = &now, true
+		})
+		return accepted
+	}
+	time.Sleep(5 * time.Millisecond)
+	l.endpoint.change(key, func(s *httpsboot.WindowStatus) {
+		s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
+	})
+	run := e.run
+	if run == "" {
+		run = eraserRun
+	}
+	disks := slices.Clone(e.disks)
+	if e.failAt < 0 {
+		post(func(s *httpsboot.EraseStatus) { s.Run, s.State, s.Code = run, httpsboot.InstallerFailed, e.code })
+		return
+	}
+	post(func(s *httpsboot.EraseStatus) {
+		s.Run, s.State, s.Disks = run, httpsboot.EraseReady, slices.Clone(disks)
+	})
+	for authorized := false; !authorized; time.Sleep(time.Millisecond) {
+		closed := true
+		l.endpoint.change(key, func(s *httpsboot.WindowStatus) { authorized, closed = s.Erase.AuthorizedAt != nil, false })
+		if closed || l.power() != "On" {
+			return
+		}
+	}
+	for index := range disks {
+		if e.between != nil {
+			e.between(index)
+		}
+		if e.silent {
+			return
+		}
+		if l.power() != "On" || !post(func(s *httpsboot.EraseStatus) { s.State, s.Disks = httpsboot.EraseRunning, slices.Clone(disks) }) {
+			return
+		}
+		e.mu.Lock()
+		e.written = append(e.written, disks[index].Serial)
+		e.mu.Unlock()
+		disks[index].WrittenBytes = disks[index].SizeBytes
+		if e.code != "" && e.failAt == index {
+			post(func(s *httpsboot.EraseStatus) {
+				s.State, s.Code, s.Disks = httpsboot.InstallerFailed, e.code, slices.Clone(disks)
+			})
+			return
+		}
+		disks[index].VerifiedBytes = disks[index].SizeBytes
+		if !post(func(s *httpsboot.EraseStatus) { s.State, s.Disks = httpsboot.EraseRunning, slices.Clone(disks) }) {
+			return
+		}
+	}
+	if post(func(s *httpsboot.EraseStatus) { s.State, s.Disks = httpsboot.EraseDone, slices.Clone(disks) }) && !e.stays {
+		l.powerOff()
+	}
+}
+
+func newReleaseTest(t *testing.T) *releaseTest {
+	t.Helper()
+	diag := newDiagBMC(t)
+	diag.lab.power = "Off"
+	diag.resetTypes = []string{"On", "GracefulShutdown", "ForceOff"}
+	endpoint := newFakeEndpoint()
+	bmc := &installLab{diagBMC: diag, endpoint: endpoint}
+	diag.lab.server.Config.Handler = bmc
+	r := &releaseTest{bmc: bmc, endpoint: endpoint, runner: runner(t, diag.lab), eraser: &eraser{}}
+	bmc.installer = r.eraser.boot
+	bmc.restoring = func() bool { return false }
+	r.worker = HTTPSDeviceWipe{Boot: &HTTPSInstall{BootURL: installBootURL, LoaderDigest: diagLoader, InstallerDigest: installInstaller, RootPEM: diag.rootPEM, RootSHA256: rootFingerprint(t, diag.rootPEM),
+		Endpoint: endpoint, Poll: 5 * time.Millisecond, Settle: 20 * time.Millisecond, OffGrace: 200 * time.Millisecond, ShutdownWait: 300 * time.Millisecond},
+		OffObserve: 200 * time.Millisecond, WindowLookup: 50 * time.Millisecond, Follow: 2 * time.Millisecond, Silence: 5 * time.Second}
+	r.assign(releaseSpec())
+	for _, drive := range r.spec.Drives {
+		r.eraser.disks = append(r.eraser.disks, httpsboot.ErasedDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes})
+	}
+	return r
+}
+
+func (r *releaseTest) assign(spec ops.DeviceWipeSpec) {
+	r.spec = spec
+	r.work = assignment(r.bmc.lab, "DeviceWipe", "wipe", 1, spec)
+	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeDrives: custody.WipeDrivesAccepted}
+	r.work.Deadline = time.Now().Add(custody.DeviceWipeKind().DeadlineFor(r.operation()))
+	r.bmc.key = httpsboot.WindowKey(r.work.Key())
+}
+
+func (r *releaseTest) operation() *ops.DeviceWipe { return &ops.DeviceWipe{Spec: r.spec} }
+
+func (r *releaseTest) restart() {
+	store := site.NewStore(nil)
+	next := &site.Runner{Site: r.runner.Site, Store: store, Results: site.NewResults(store), Begun: r.runner.Begun, Access: r.runner.Access, Kinds: r.runner.Kinds, Poll: r.runner.Poll, ResumeRetry: time.Millisecond}
+	r.runner = next
+}
+
+func (r *releaseTest) start(ctx context.Context) (custody.SiteResult, error) {
+	r.runner.Kinds["DeviceWipe"] = r.worker
+	return r.runner.Run(ctx, r.work)
+}
+
+func (r *releaseTest) finish(t *testing.T) custody.SiteResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), runBound)
+	defer cancel()
+	result, err := r.start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Evidence) != 0 {
+		if _, err := custody.DeviceWipeKind().Evidence(r.operation(), result.Evidence); err != nil {
+			t.Fatalf("custody rejects the evidence: %v\n%s", err, result.Evidence)
+		}
+	}
+	return result
+}
+
+func (r *releaseTest) proven(result custody.SiteResult) error {
+	return custody.PhysicalWipeProven(r.operation(), &runtime.RawExtension{Raw: result.Evidence})
+}
+
+func (r *releaseTest) requireProven(t *testing.T, result custody.SiteResult) {
+	t.Helper()
+	if result.Phase != ops.PhaseSucceeded {
+		t.Fatalf("result %+v", result)
+	}
+	if err := r.proven(result); err != nil {
+		t.Fatalf("the evidence does not prove each drive: %v\n%s", err, result.Evidence)
+	}
+	if r.bmc.power() != "Off" {
+		t.Fatal("the server was left on")
+	}
+	if status, _ := r.endpoint.window(r.bmc.key); !status.Closed {
+		t.Fatal("the erase window is still open")
+	}
+}
+
+func (r *releaseTest) requireHeld(t *testing.T, result custody.SiteResult, says string) {
+	t.Helper()
+	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, says) {
+		t.Fatalf("result %+v, want a failure that says %q", result, says)
+	}
+	if r.proven(result) == nil {
+		t.Fatal("a failed wipe's evidence proves the drives")
+	}
+	if status, found := r.endpoint.window(r.bmc.key); found && !status.Closed {
+		t.Fatal("the erase window is still open")
+	}
+}
+
+func (r *releaseTest) authorizations() []httpsboot.EraseAuthorization {
+	r.endpoint.mu.Lock()
+	defer r.endpoint.mu.Unlock()
+	return slices.Clone(r.endpoint.grants)
+}
+
+func TestAReleaseWipeErasesEachPlannedDriveAndRecordsItBySerial(t *testing.T) {
+	r := newReleaseTest(t)
+	result := r.finish(t)
+	r.requireProven(t, result)
+	request := r.endpoint.requests[r.bmc.key]
+	if request.Kind != httpsboot.WindowKindErase || request.Erase == nil || len(request.MACs) != 1 || request.MACs[0] != strings.ToLower(mac) || request.Erase.SystemUUID != strings.ToLower(uuid) ||
+		len(request.Erase.Disks) != 4 || request.Erase.Disks[1] != (httpsboot.EraseDisk{Serial: "EXAMPLE-NVME-B", SizeBytes: releaseDriveBytes}) {
+		t.Fatalf("window request %+v", request)
+	}
+	grants := r.authorizations()
+	if len(grants) != 1 || grants[0] != (httpsboot.EraseAuthorization{Operation: r.work.Key(), Fence: 1, BootSecretSHA256: httpsboot.SecretSHA256(r.endpoint.bootSecret(r.bmc.key)), Run: eraserRun}) {
+		t.Fatalf("authorizations %+v", grants)
+	}
+	var evidence ops.WipeEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil || evidence.SourceAddress != installSource.String() || len(evidence.Drives) != 4 ||
+		evidence.Drives[3].SerialNumber != "EXAMPLE-NVME-D" || evidence.Drives[3].Name != "disk-3" {
+		t.Fatalf("evidence %+v, %v", evidence, err)
+	}
+}
+
+// TestAReleaseWipeMayTakeLongerThanFortyMinutes checks that the deadline and
+// the installer's own limit both follow the drives' size and the policy.
+func TestAReleaseWipeMayTakeLongerThanFortyMinutes(t *testing.T) {
+	r := newReleaseTest(t)
+	r.requireProven(t, r.finish(t))
+	request := r.endpoint.requests[r.bmc.key]
+	if limit := time.Duration(request.Erase.LimitSeconds) * time.Second; limit < 85*time.Hour || limit > 87*time.Hour {
+		t.Fatalf("the installer may take %s for 15.7 TB at 6 hours per TiB", limit)
+	}
+	if !request.ReportExpires.Equal(r.work.Deadline) {
+		t.Fatalf("the window ends at %s, the wipe at %s", request.ReportExpires, r.work.Deadline)
+	}
+}
+
+func TestAReleaseWipeThatCouldNotEraseADriveHoldsTheServer(t *testing.T) {
+	for name, test := range map[string]struct {
+		failAt     int
+		code, says string
+		wrote      int
+	}{
+		"a drive that does not read back": {1, "erase-readback-mismatch", "1 of 4 drives were overwritten and read back, and not EXAMPLE-NVME-B, EXAMPLE-NVME-C, EXAMPLE-NVME-D", 2},
+		"a drive that cannot be written":  {3, "erase-failed", "3 of 4 drives were overwritten and read back, and not EXAMPLE-NVME-D", 4},
+		"a missing drive":                 {-1, "wipe-disk-absent", "no drive was erased", 0},
+		"an extra drive":                  {-1, "erase-disk-unplanned", "no drive was erased", 0},
+		"a drive of another size":         {-1, "erase-disk-size", "no drive was erased", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			r.eraser.failAt, r.eraser.code = test.failAt, test.code
+			result := r.finish(t)
+			r.requireHeld(t, result, test.says)
+			if !strings.Contains(result.Message, test.code) || len(r.eraser.wrote()) != test.wrote || r.bmc.power() != "Off" {
+				t.Fatalf("result %+v, wrote %v, power %s", result, r.eraser.wrote(), r.bmc.power())
+			}
+			if test.wrote == 0 && len(r.authorizations()) != 0 {
+				t.Fatal("the erase was authorized")
+			}
+		})
+	}
+}
+
+func TestAReleaseWipeAuthorizesNoInstallerThatFoundOtherDrives(t *testing.T) {
+	for name, change := range map[string]func([]httpsboot.ErasedDisk) []httpsboot.ErasedDisk{
+		"one missing": func(disks []httpsboot.ErasedDisk) []httpsboot.ErasedDisk { return disks[:3] },
+		"one extra": func(disks []httpsboot.ErasedDisk) []httpsboot.ErasedDisk {
+			return append(disks, httpsboot.ErasedDisk{Serial: "EXAMPLE-NVME-Z", SizeBytes: releaseDriveBytes})
+		},
+		"another serial": func(disks []httpsboot.ErasedDisk) []httpsboot.ErasedDisk {
+			disks[2].Serial = "EXAMPLE-NVME-Z"
+			return disks
+		},
+		"another size": func(disks []httpsboot.ErasedDisk) []httpsboot.ErasedDisk { disks[0].SizeBytes++; return disks },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			r.eraser.disks = change(r.eraser.disks)
+			r.requireHeld(t, r.finish(t), "other drives than the wipe plans")
+			if len(r.authorizations()) != 0 || len(r.eraser.wrote()) != 0 {
+				t.Fatalf("authorized %v, wrote %v", r.authorizations(), r.eraser.wrote())
+			}
+		})
+	}
+}
+
+func TestAReleaseWipeRechecksTheServerBeforeAnyDriveIsWritten(t *testing.T) {
+	onReady := func(r *releaseTest, change func()) {
+		var once sync.Once
+		r.endpoint.onRead = func(int) {
+			r.endpoint.mu.Lock()
+			status := r.endpoint.windows[r.bmc.key]
+			ready := status != nil && status.Erase.State == httpsboot.EraseReady
+			r.endpoint.mu.Unlock()
+			if ready {
+				once.Do(change)
+			}
+		}
+	}
+	for name, test := range map[string]struct {
+		change func(*releaseTest)
+		says   string
+	}{
+		"another serial number": {func(r *releaseTest) {
+			r.bmc.lab.mu.Lock()
+			r.bmc.lab.serial = "SN-ANOTHER"
+			r.bmc.lab.mu.Unlock()
+		}, "another serial number or system UUID"},
+		"another boot window": {func(r *releaseTest) { r.endpoint.replace() }, "window"},
+		"another start of the installer with other drives": {func(r *releaseTest) {
+			r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) {
+				s.Erase.Disks = s.Erase.Disks[:2]
+			})
+		}, "other drives than the wipe plans"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			onReady(r, func() { test.change(r) })
+			r.requireHeld(t, r.finish(t), test.says)
+			if len(r.authorizations()) != 0 || len(r.eraser.wrote()) != 0 {
+				t.Fatalf("authorized %v, wrote %v", r.authorizations(), r.eraser.wrote())
+			}
+		})
+	}
+	t.Run("a newer operation", func(t *testing.T) {
+		r := newReleaseTest(t)
+		onReady(r, func() {
+			if err := r.runner.Store.Raise(device, 2); err != nil {
+				t.Error(err)
+			}
+		})
+		result := r.finish(t)
+		r.requireHeld(t, result, "newer")
+		if result.Reason != site.ReasonSuperseded || len(r.authorizations()) != 0 || len(r.eraser.wrote()) != 0 {
+			t.Fatalf("result %+v, authorized %v, wrote %v", result, r.authorizations(), r.eraser.wrote())
+		}
+	})
+}
+
+// TestAReleaseWipeStopsWhenAnotherOperationTakesTheServer moves custody on
+// after two drives. The worker closes its own window, which stops the
+// installer, and sends the server nothing more.
+func TestAReleaseWipeStopsWhenAnotherOperationTakesTheServer(t *testing.T) {
+	r := newReleaseTest(t)
+	var resets int
+	r.eraser.between = func(index int) {
+		if index != 2 {
+			return
+		}
+		_, sent := r.bmc.counts()
+		resets = len(sent)
+		if err := r.runner.Store.Raise(device, 2); err != nil {
+			t.Error(err)
+		}
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if status, _ := r.endpoint.window(r.bmc.key); status.Closed {
+				return
+			}
+		}
+		t.Error("the window stayed open")
+	}
+	result := r.finish(t)
+	r.requireHeld(t, result, "newer")
+	if _, sent := r.bmc.counts(); len(sent) != resets || len(r.eraser.wrote()) != 2 || r.bmc.power() != "On" || result.Reason != site.ReasonSuperseded {
+		t.Fatalf("result %+v, resets %v after %d, wrote %v, power %s", result, sent, resets, r.eraser.wrote(), r.bmc.power())
+	}
+}
+
+func (r *releaseTest) stopAt(t *testing.T, reached func(*httpsboot.EraseStatus) bool) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	r.endpoint.onRead = func(int) {
+		if r.eraseIs(reached) {
+			stop()
+		}
+	}
+	if result, err := r.start(ctx); err == nil {
+		t.Fatalf("the stopped site process stored %+v", result)
+	}
+	r.endpoint.mu.Lock()
+	r.endpoint.onRead = nil
+	r.endpoint.mu.Unlock()
+	r.restart()
+}
+
+func (r *releaseTest) eraseIs(reached func(*httpsboot.EraseStatus) bool) bool {
+	r.endpoint.mu.Lock()
+	defer r.endpoint.mu.Unlock()
+	status := r.endpoint.windows[r.bmc.key]
+	return status != nil && status.Erase != nil && reached(status.Erase)
+}
+
+func (r *releaseTest) stopDuring(t *testing.T, index int) (goOn func()) {
+	t.Helper()
+	reached, resume := make(chan struct{}), make(chan struct{})
+	r.eraser.between = func(at int) {
+		if at == index {
+			close(reached)
+			<-resume
+		}
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() { <-reached; stop() }()
+	if result, err := r.start(ctx); err == nil {
+		t.Fatalf("the stopped site process stored %+v", result)
+	}
+	if status, _ := r.endpoint.window(r.bmc.key); status.Closed || r.bmc.power() != "On" {
+		t.Fatal("the stopped site process ended the erase")
+	}
+	r.restart()
+	return func() { close(resume) }
+}
+
+func TestAReleaseWipeSurvivesASiteRestart(t *testing.T) {
+	t.Run("stopped before the erase was authorized", func(t *testing.T) {
+		r := newReleaseTest(t)
+		r.stopAt(t, func(s *httpsboot.EraseStatus) bool { return s.State == httpsboot.EraseReady })
+		r.requireHeld(t, r.finish(t), "no drive was erased")
+		if len(r.eraser.wrote()) != 0 || len(r.authorizations()) != 0 {
+			t.Fatalf("wrote %v", r.eraser.wrote())
+		}
+	})
+	t.Run("lost before the erase was authorized", func(t *testing.T) {
+		r := newReleaseTest(t)
+		reached, release := make(chan struct{}), make(chan struct{})
+		var blocked atomic.Bool
+		r.endpoint.onRead = func(int) {
+			if r.eraseIs(func(s *httpsboot.EraseStatus) bool { return s.State == httpsboot.EraseReady }) && blocked.CompareAndSwap(false, true) {
+				close(reached)
+				<-release
+			}
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		lost, gone := *r, make(chan struct{})
+		lost.runner.Kinds["DeviceWipe"] = lost.worker
+		go func() { defer close(gone); _, _ = lost.runner.Run(ctx, lost.work) }()
+		<-reached
+		r.restart()
+		result := r.finish(t)
+		r.requireProven(t, result)
+		if grants := r.authorizations(); len(grants) != 1 || len(r.eraser.wrote()) != 4 {
+			t.Fatalf("authorized %v, wrote %v", grants, r.eraser.wrote())
+		}
+		stop()
+		close(release)
+		<-gone
+	})
+	t.Run("while a drive is written", func(t *testing.T) {
+		r := newReleaseTest(t)
+		r.stopDuring(t, 2)()
+		r.requireProven(t, r.finish(t))
+		if _, resets := r.bmc.counts(); len(r.eraser.wrote()) != 4 || len(r.authorizations()) != 1 || slices.Index(resets, "On") != len(resets)-1 {
+			t.Fatalf("wrote %v, authorized %d times, resets %v", r.eraser.wrote(), len(r.authorizations()), resets)
+		}
+	})
+	t.Run("after the last drive", func(t *testing.T) {
+		r := newReleaseTest(t)
+		r.stopAt(t, func(s *httpsboot.EraseStatus) bool { return s.State == httpsboot.EraseDone })
+		r.requireProven(t, r.finish(t))
+	})
+	t.Run("and a drive failed meanwhile", func(t *testing.T) {
+		r := newReleaseTest(t)
+		r.eraser.failAt, r.eraser.code = 2, "erase-readback-mismatch"
+		r.stopDuring(t, 1)()
+		r.requireHeld(t, r.finish(t), "2 of 4 drives")
+	})
+	t.Run("and the window is gone", func(t *testing.T) {
+		r := newReleaseTest(t)
+		goOn := r.stopDuring(t, 2)
+		r.endpoint.forget()
+		goOn()
+		if result := r.finish(t); result.Phase != ops.PhaseFailed || r.proven(result) == nil || len(r.eraser.wrote()) != 2 {
+			t.Fatalf("result %+v, wrote %v", result, r.eraser.wrote())
+		}
+	})
+	t.Run("and its deadline passed", func(t *testing.T) {
+		r := newReleaseTest(t)
+		goOn := r.stopDuring(t, 2)
+		r.work.AdmittedAt, r.work.Deadline = time.Now().Add(-time.Hour), time.Now().Add(-time.Second)
+		r.requireHeld(t, r.finish(t), "deadline passed")
+		goOn()
+		if r.bmc.power() != "Off" {
+			t.Fatal("the server was left running")
+		}
+	})
+	t.Run("and the BMC does not answer for a while", func(t *testing.T) {
+		r := newReleaseTest(t)
+		goOn := r.stopDuring(t, 2)
+		var asked atomic.Int64
+		r.bmc.unrendered = func() bool { return asked.Add(1) <= 6 }
+		goOn()
+		r.requireProven(t, r.finish(t))
+		if asked.Load() <= 6 {
+			t.Fatal("the BMC was not asked again")
+		}
+	})
+	t.Run("and the site's setting was turned off", func(t *testing.T) {
+		r := newReleaseTest(t)
+		goOn := r.stopDuring(t, 2)
+		r.worker.Off = true
+		r.requireHeld(t, r.finish(t), "closed the erase window")
+		goOn()
+		if len(r.eraser.wrote()) != 2 {
+			t.Fatalf("wrote %v", r.eraser.wrote())
+		}
+	})
+	t.Run("and the BMC presents another key", func(t *testing.T) {
+		r := newReleaseTest(t)
+		goOn := r.stopDuring(t, 2)
+		defer goOn()
+		r.work.Snapshot.BMCPublicKeySHA256 = strings.Repeat("0", 64)
+		r.requireHeld(t, r.finish(t), "closed the erase window")
+	})
+}
+
+// TestAReleaseWipeIsLeftToTheNextSiteProcess asks the site process to stop
+// during the erase, as a rollout does.
+func TestAReleaseWipeIsLeftToTheNextSiteProcess(t *testing.T) {
+	r := newReleaseTest(t)
+	resume := make(chan struct{})
+	r.eraser.between = func(index int) {
+		if index == 1 {
+			r.runner.Leave()
+			<-resume
+		}
+	}
+	if result, err := r.start(context.Background()); !errors.Is(err, site.ErrLeft) {
+		t.Fatalf("the leaving site process returned %+v, %v", result, err)
+	}
+	if status, _ := r.endpoint.window(r.bmc.key); status.Closed || r.bmc.power() != "On" {
+		t.Fatal("the leaving site process ended the erase")
+	}
+	r.restart()
+	close(resume)
+	r.requireProven(t, r.finish(t))
+}
+
+func TestAReleaseWipeThatLosesItsInstallerHoldsTheServer(t *testing.T) {
+	r := newReleaseTest(t)
+	r.worker.Silence = 100 * time.Millisecond
+	r.eraser.between = func(index int) { r.eraser.silent = index == 2 }
+	r.requireHeld(t, r.finish(t), "the installer reported nothing for 100ms; 2 of 4 drives were overwritten and read back")
+	if r.bmc.power() != "Off" {
+		t.Fatal("the server was left running")
+	}
+}
+
+func TestAReleaseWipeOutlastsAnEndpointThatIsAwayForAWhile(t *testing.T) {
+	r := newReleaseTest(t)
+	r.eraser.between = func(index int) {
+		if index == 1 {
+			r.endpoint.mu.Lock()
+			r.endpoint.unavailable = 20
+			r.endpoint.mu.Unlock()
+		}
+	}
+	r.requireProven(t, r.finish(t))
+}
+
+// TestAReleaseWipeReadsTheServerAsOftenForAnySize counts the reads of the
+// ComputerSystem page. While the drives are erased the worker follows the
+// endpoint only, so a wipe of hours costs what a wipe of seconds does.
+func TestAReleaseWipeReadsTheServerAsOftenForAnySize(t *testing.T) {
+	r := newReleaseTest(t)
+	var before, after int64
+	r.eraser.between = func(index int) {
+		switch index {
+		case 1:
+			before = r.bmc.systemReads.Load()
+			time.Sleep(300 * time.Millisecond)
+		case 2:
+			after = r.bmc.systemReads.Load()
+		}
+	}
+	r.requireProven(t, r.finish(t))
+	if total := r.bmc.systemReads.Load(); before != after || total > 60 {
+		t.Fatalf("%d reads of the System page, %d of them during the erase", total, after-before)
+	}
+	t.Logf("%d reads of the System page", r.bmc.systemReads.Load())
+}
+
+func TestAReleaseWipeRefusesAPlanItCannotProve(t *testing.T) {
+	for name, test := range map[string]struct {
+		spec   func(*ops.DeviceWipeSpec)
+		extra  func(*site.Assignment)
+		reason string
+	}{
+		"a drive without a serial":       {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].SerialNumber = "" }, reason: custody.ReasonTargetDisks},
+		"two drives with one serial":     {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].SerialNumber = s.Drives[0].SerialNumber }, reason: custody.ReasonTargetDisks},
+		"a drive without a size":         {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].CapacityBytes = 0 }, reason: custody.ReasonTargetDisks},
+		"a SATA drive":                   {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Protocol = ops.ProtocolSATA }, reason: custody.ReasonTargetDisks},
+		"no drive":                       {spec: func(s *ops.DeviceWipeSpec) { s.Drives = nil }, reason: custody.ReasonTargetDisks},
+		"a sampled verification":         {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Verify = &ops.VerifySpec{Mode: "Sampled"} }, reason: custody.ReasonTargetDisks},
+		"no allocation":                  {spec: func(s *ops.DeviceWipeSpec) { s.Authority.AllocationRef = nil }, reason: ReasonUnsupportedTarget},
+		"a manager from before evidence": {extra: func(a *site.Assignment) { delete(a.Snapshot.Extra, custody.SnapshotWipeDrives) }, reason: ReasonUnsupportedTarget},
+		"no boot NIC":                    {extra: func(a *site.Assignment) { a.Snapshot.BootMACAddress = "" }, reason: ReasonUnsupportedTarget},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			spec := releaseSpec()
+			if test.spec != nil {
+				test.spec(&spec)
+			}
+			r.assign(spec)
+			if test.extra != nil {
+				test.extra(&r.work)
+			}
+			result := r.finish(t)
+			if _, resets := r.bmc.counts(); result.Phase != ops.PhaseFailed || result.Reason != test.reason || r.endpoint.opens != 0 || len(resets) != 0 {
+				t.Fatalf("result %+v, opens %d, resets %v", result, r.endpoint.opens, resets)
+			}
+		})
+	}
+}

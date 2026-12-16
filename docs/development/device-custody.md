@@ -23,6 +23,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P4 | The UI | **Proposed** |
 | Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). The standalone smoke verifies the whole path with the simulator site. |
 | BMC resets | `DeviceBMCReset`, its row, checks and evidence, the operator role, and the worker at Redfish and hardware sites. See [BMC resets](#bmc-resets). | **Implemented.** Verified by tests against a real API server and worker tests against a fake BMC. No run on a physical site has verified it yet. |
+| Release wipes at hardware sites | The worker that erases a released physical server's drives, off unless the site's setting turns it on, the plan-derived deadline, and proof for each drive by serial number. See [The release wipe worker](#the-release-wipe-worker). | **Implemented.** Verified by tests against a fake BMC, a fake boot endpoint and disks in memory. It has not run on hardware. |
 
 ## What Increment A adds
 
@@ -174,6 +175,14 @@ journal that outlives the process.
 - **Deadlines and shutdown.** A worker stops at its deadline exactly and
   reports `Failed`. A worker stopped from outside, such as a site process
   being shut down, stores no result.
+- **Runs that go on without the site.** The effect of some kinds goes on at
+  the server while no site process watches, such as an erase that takes days.
+  Such a kind implements `site.Resumer`. A site process that is asked to stop
+  leaves the run going and stores no result, so a rollout does not wait for
+  it. The next process finds the begun record and follows the run to its end
+  instead of recovering it as lost. A BMC that does not answer then is asked
+  again, first after a minute and then less and less often, up to every 30
+  minutes, until the deadline. Only the release wipe works this way.
 - **One worker per assignment.** A redelivered assignment that already has a
   result returns it. One that finds a worker for the same assignment holding
   the run lock stores nothing and leaves the result to that worker. A copy
@@ -1168,7 +1177,7 @@ no sealed store call, no snapshot field and no status field.
 | Kind | Deadline |
 | --- | --- |
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
-| `DeviceWipe` | 40 minutes, the Redfish executor's cleanup bound |
+| `DeviceWipe` | The time its plan allows for the drives, one after the other: each drive's capacity times the cleaning policy's `timePerTiB`. Booting the server before them and shutting it down after them get 40 minutes more. 16 TiB at 6 hours per TiB is 96 hours and 40 minutes. A plan that comes to more than 7 days in all is refused with `WipeTooLong`, and the server stays held |
 | `DevicePowerOperation` | 8 minutes: two minutes for delivery and the site's checks, four BMC requests of at most 30 seconds, the three-minute observation of the outcome, and a minute of margin. A graceful restart gets 15 minutes, because the site observes it for ten |
 | `DeviceManagementSession` | Its `ttl`, at most one hour. A stop keeps the deadline. |
 
@@ -1356,20 +1365,26 @@ lab's targets each have one emulated NVMe drive.
   not reused. Staff replace or remove the drive, and release continues when
   discovery reports a drive the plan covers.
 - **Sites.** Every site cleans only by overwriting each planned drive and
-  reading it back, and refuses any other plan before sending anything. Sites
-  match planned drives to their enrolled disks by name, and fixture drives'
-  serial numbers sort in enrollment order so the names agree. Matching by
-  serial number on the server comes with the wipe environment.
+  reading it back, and refuses any other plan before sending anything. A
+  hardware site matches each planned drive on the server by its serial number
+  and size; see [the release wipe worker](#the-release-wipe-worker). VM and
+  virtual media sites match planned drives to their enrolled disks by name,
+  and fixture drives' serial numbers sort in enrollment order so the names
+  agree.
 - **Evidence.** A wipe's success counts only with evidence that names the
   pinned policy's digest, at least one step, and each planned drive by name.
   A success without that proof ends `Failed` with `InvalidEvidence`, and the
-  release starts the next step. The clean handoff makes the same check. Two
-  limits: the release does not read the evidence again, because it trusts the
-  `Succeeded` phase that carries the proof; and each worker echoes the plan's
-  drive names, so the proof is by name, not by serial number.
+  release starts the next step. The clean handoff makes the same check. A
+  list of names only repeats the plan, so a physical server needs more: its
+  evidence lists each planned drive in `drives` by name, serial number and
+  size, with as many bytes overwritten and read back as the drive holds. The
+  coordinator refuses a success whose `drives` do not match the plan exactly.
+  The release reads the evidence of a physical server's wipe again and keeps
+  the server held without it, and so do the bind and the check before an
+  installation.
 
-Not implemented yet: drive inventory from commissioning, the in-band methods
-other than overwrite and their evidence, and the plan-derived deadline.
+Not implemented yet: drive inventory from commissioning, and the in-band
+methods other than overwrite and their evidence.
 
 ### Cutover decisions
 
@@ -2210,6 +2225,70 @@ A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
 Fleet upgrades no longer matches its admitted spec digest, because its spec
 named an approval, and it is refused. Let running wipes finish, or delete
 them, before upgrading, and order them again after.
+
+### The release wipe worker
+
+A hardware site registers `HTTPSDeviceWipe` for `DeviceWipe`. It erases
+nothing until the site's `FLEET_DEVICE_WIPE` setting is `Enabled`; see
+[release wipes](../operations/site-execution.md#release-wipes). Off, it refuses
+each wipe with `UnsupportedKind`, as a site with no worker does.
+
+The worker boots the installer once in an
+[erase window](https-install-contract.md#erase-windows), with the steps it
+shares with the install worker under `devicewipe-` names. It refuses a plan
+before it sends anything when a drive has no serial number or size, shares its
+serial number with another, is not NVMe, or has any plan but overwrite with a
+full read back. The window serves only the boot MAC the snapshot records.
+
+**The installer writes nothing until it is let.** It finds each planned disk
+by serial number, refuses a server with a missing, extra, duplicated or
+resized disk, and posts `ready` with the disks it found under a random run
+name. The worker then checks, in this order, that:
+
+- the operation's fence is still the Device's highest, and it clears its own
+  boot override;
+- the BMC, over the connection pinned to the admitted key, still reports the
+  admitted system UUID and serial number, and the server on;
+- the window is still the one this operation opened, under its fence and boot
+  secret, and the installer still waits in it;
+- the disks the installer reported are exactly the planned ones, by serial
+  number and size.
+
+Only then does it authorize the erase. The authorization names the operation,
+the fence, the boot secret's digest and the run, and the endpoint takes it for
+no other. A report from another run, or from an earlier window, is refused.
+
+**The erase.** The installer overwrites one disk at a time with random data,
+flushes it, reads all of it back and compares. It checks the server's whole
+disk set again before each disk. Any difference or mismatch ends the erase.
+It posts its progress every minute and may write only for five minutes after
+the last post the endpoint took. After that it pauses, and after 30 minutes
+without one it gives up.
+
+**What the worker watches.** It reads the endpoint every 30 seconds and the
+BMC not at all, because some BMCs stop answering after about 780 reads of the
+System. So a wipe reads the System as often for 16 TiB as for 1 TiB: about 25
+times, and twice a minute while the server boots, at most 20 minutes. It gives
+up when the installer has posted nothing for 35 minutes.
+
+**The end.** On `erased` the worker shows the server off, reads its identity
+once more, closes the window and records each drive. Any failure closes the
+window first, which stops an installer that is still writing, then clears the
+boot override and forces the server off. When a newer operation holds the
+Device, the worker closes only its own window and sends the server nothing.
+The result is `Failed`, its message says how many drives were finished and
+names the others by serial number, and the server stays held.
+
+**Restarts.** The next site process follows an erase that
+runs. One that finds the installer ready and not yet authorized makes every
+check above and then authorizes it. One that finds the server still booting
+ends the wipe as failed with no drive erased, and the release starts its next
+step. One that finds no window reports the outcome unknown.
+
+A site sends its evidence only under an admission whose snapshot sets
+`wipeEvidenceDrives` to `accepted`, which shows that the coordinator reads
+`drives` and gave the wipe a deadline from its plan. It refuses any other wipe
+before it sends anything.
 
 ### The disk wipe worker
 

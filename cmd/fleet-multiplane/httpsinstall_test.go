@@ -285,7 +285,7 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	}
 	// The site's handoff controller is the record of begun assignments.
 	runner.Begun = &site.ProcessBeginnings{}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceBMCReset", "DeviceCommissioning", "DeviceDiskWipe", "DevicePowerOperation"}) {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceBMCReset", "DeviceCommissioning", "DeviceDiskWipe", "DevicePowerOperation", "DeviceWipe"}) {
 		t.Fatalf("kinds without the HTTPS environment = %v", kinds)
 	}
 	// The credential directory is empty, so a refusal for the site's
@@ -347,7 +347,7 @@ func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	}
 	// The site's handoff controller is the record of begun assignments.
 	runner.Begun = &site.ProcessBeginnings{}
-	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceBMCReset", "DeviceCommissioning", "DeviceDiskWipe", "DeviceInstallation", "DevicePowerOperation"}) || runner.Site != "cell-example" {
+	if kinds := slices.Sorted(maps.Keys(runner.Kinds)); !slices.Equal(kinds, []string{"DeviceBMCReset", "DeviceCommissioning", "DeviceDiskWipe", "DeviceInstallation", "DevicePowerOperation", "DeviceWipe"}) || runner.Site != "cell-example" {
 		t.Fatalf("site %s runs %v", runner.Site, kinds)
 	}
 	access := runner.Access.(site.RedfishAccess)
