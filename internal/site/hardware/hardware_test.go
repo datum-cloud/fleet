@@ -315,9 +315,22 @@ func TestTheSiteRefusesABMCOutsideItsNetworks(t *testing.T) {
 		// The second Device has no credential files: the same refusal, never
 		// CredentialMissing, shows no credential was read first.
 		for _, device := range []string{"default/server-example-031", "default/server-example-099"} {
-			_, refusal := runner.Access.Prepare(t.Context(), assignment(device, test.endpoint))
-			if refusal == nil || refusal.Reason != site.ReasonNotEnrolled || !strings.Contains(refusal.Message, test.message) {
-				t.Errorf("%s for %s = %+v", name, device, refusal)
+			access := runner.Access.(site.RedfishAccess)
+			for entry, prepare := range map[string]func() (any, *custody.Refusal){
+				"Prepare": func() (any, *custody.Refusal) { return access.Prepare(t.Context(), assignment(device, test.endpoint)) },
+				"PrepareFirstRun": func() (any, *custody.Refusal) {
+					return access.PrepareFirstRun(t.Context(), assignment(device, test.endpoint))
+				},
+				"PrepareManager": func() (any, *custody.Refusal) {
+					return access.PrepareManager(t.Context(), assignment(device, test.endpoint), true)
+				},
+				"resumed manager": func() (any, *custody.Refusal) {
+					return access.PrepareManager(t.Context(), assignment(device, test.endpoint), false)
+				},
+			} {
+				if connection, refusal := prepare(); connection != nil || refusal == nil || refusal.Reason != site.ReasonNotEnrolled || !strings.Contains(refusal.Message, test.message) {
+					t.Errorf("%s, %s for %s = %+v, %+v", name, entry, device, connection, refusal)
+				}
 			}
 		}
 	}

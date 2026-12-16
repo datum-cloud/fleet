@@ -419,10 +419,18 @@ site's management networks`. Without the ConfigMap the site still starts and
 runs no BMC work: it refuses every assignment with `NotEnrolled`, `this site
 has no BMC management networks configured, so it connects to no BMC`.
 
+The check covers every operation that reaches a BMC, management sessions and
+BMC resets included, and both protocols: Redfish and the
+[IPMI reset](#ipmi-resets). A refused reset sends nothing over either.
+
 The check keeps an inventory record from turning the site into a connection
-source towards any host it can reach. List only the networks that hold BMCs:
-the site's own credentials go only to the BMC whose key an operator approved,
-but the networks decide which hosts it opens a TCP connection to.
+source towards any host it can reach. List only the networks that hold BMCs.
+Over Redfish, the site's credentials go only to the BMC whose key an operator
+approved. IPMI has no such key, so for an IPMI reset the networks are what
+limits which hosts the site logs in to.
+
+[BMC discovery](bmc-discovery.md) is a separate process and does not read this
+setting.
 
 A Redfish lab site reads the same variable and applies it when set. Unset,
 it reaches any endpoint, as the lab's emulated BMC needs no list.
@@ -522,11 +530,15 @@ one or reports another system. It sends nothing, and the reset fails.
 Enable it only where the BMCs sit on a management network that nothing but the
 site and its operators can reach.
 
-**Network path.** IPMI uses UDP port 623. A site with no proxy sends it to the
-BMC directly, so no proxy's list of allowed addresses limits where it goes. A site with a `FLEET_BMC_PROXY` sends it through that proxy, which
-must be `http://host:port` and accept `CONNECT-UDP` ([RFC 9298](https://www.rfc-editor.org/rfc/rfc9298))
-over HTTP/1.1. A site with a `socks5://` proxy, which Redfish
-accepts, stops at start if IPMI resets are enabled, so leave them off there.
+**Network path.** IPMI uses UDP port 623. A hardware site sends it only to an
+address inside its [BMC management networks](#bmc-management-networks), and
+checks that before it reads the credential. A site with no proxy sends it to the
+BMC directly, so there those networks are Fleet's only limit on where it goes. A
+site with a `FLEET_BMC_PROXY` sends it through that proxy, which must be
+`http://host:port` and accept `CONNECT-UDP`
+([RFC 9298](https://www.rfc-editor.org/rfc/rfc9298)) over HTTP/1.1. A site with
+a `socks5://` proxy, which Redfish accepts, stops at start if IPMI resets are
+enabled, so leave them off there.
 
 With Envoy as the proxy:
 
