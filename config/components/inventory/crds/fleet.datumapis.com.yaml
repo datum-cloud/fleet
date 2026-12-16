@@ -1726,7 +1726,8 @@ spec:
                       pattern: ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$
                     pciAddress:
                       type: string
-                      pattern: ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$
+                      description: Domain, bus, device and function. Linux numbers the domains behind some controllers with more than four digits.
+                      pattern: ^[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$
                     vendorID:
                       type: string
                       pattern: ^[0-9a-f]{4}$
