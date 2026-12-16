@@ -3,7 +3,8 @@ import { FieldSelect } from './field-select';
 import { ApiError } from '../lib/api';
 import { readFailure } from '../lib/failure';
 import { STATE_KIND_LABEL, type MachineState, type MachineStateKind, type NextStep } from '../lib/machine-state';
-import { CapacityStateBadge, StatePopover } from './state-popover';
+import { ServerStateBadge, StatePopover } from './state-popover';
+import { serverBadgeLabel } from '../lib/server-status';
 import { shortAge, type ServerRef } from '../lib/machines';
 import type { HeldServer, ProjectRow } from '../lib/project-rows';
 import { capacityHref, deviceHref, machineHref, machinesHref, offeringHref, profilesHref, projectHref, projectMachineHref, unregisteredServersHref } from '../lib/links';
@@ -123,7 +124,7 @@ export function ProjectLink({ project, label, base }: { project: string; label: 
 function matchesSearch(row: ProjectRow, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
-  return [row.name, row.namespace, row.project, row.projectLabel, row.state?.label ?? row.held?.state?.label, row.server?.label, row.server?.device]
+  return [row.name, row.namespace, row.project, row.projectLabel, row.state?.label ?? (row.held?.state && serverBadgeLabel(row.held.state)), row.server?.label, row.server?.device]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
@@ -159,12 +160,12 @@ function columns(base: string, showProject: boolean, href: MachineHref, action?:
     },
     {
       id: 'state',
-      accessorFn: (row) => row.state?.short ?? row.held?.state?.label ?? UNREADABLE,
+      accessorFn: (row) => row.state?.short ?? (row.held?.state && serverBadgeLabel(row.held.state)) ?? UNREADABLE,
       header: 'State',
       cell: ({ row: { original: row } }) =>
         row.unreadable ? <UnreadableText error={row.unreadable} />
           : row.state ? <MachineStateText state={row.state} />
-            : row.held?.state ? <CapacityStateBadge state={row.held.state} />
+            : row.held?.state ? <ServerStateBadge state={row.held.state} />
               : <Muted>—</Muted>,
     },
     showProject && {
@@ -250,7 +251,7 @@ const SERVER_STATE = 'server:';
 export function stateKey(row: ProjectRow): string {
   if (row.unreadable) return UNREADABLE;
   if (row.state) return row.state.kind;
-  return row.held?.state ? `${SERVER_STATE}${row.held.state.label}` : '';
+  return row.held?.state ? `${SERVER_STATE}${serverBadgeLabel(row.held.state)}` : '';
 }
 
 /**
