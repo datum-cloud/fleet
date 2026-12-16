@@ -54,8 +54,7 @@ const REQUEST = /\s*\(request (r-[0-9a-f]{8})\)/;
  * person is a user Milo marks as a human change and who is not a service
  * identity (system:…, or …@….miloapis.com such as netbox-provider and service
  * accounts); everything else is named as itself, never counted as people.
- * Staging (2026-12-10) types Fleet's controllers system/system and staff
- * user/human.
+ * Milo types Fleet's controllers system/system and staff user/human.
  */
 export function actorOf(actor: RawActivity['spec']['actor'], changeSource?: string): HistoryEntry['actor'] {
   const name = actor?.name;

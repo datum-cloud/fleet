@@ -264,7 +264,7 @@ export function spansLocations(rows: Pick<CapacityTableRow, 'location' | 'placem
 const LOCATION_COLUMN: CapacityColumn = { id: 'location', header: 'Location', cell: ({ row }) => <Muted>{row.original.location ?? '—'}</Muted> };
 
 /**
- * Where the server is: "YUL3 · A02 · U6". A facility recorded with no code
+ * Where the server is: "EXC1 · A02 · U6". A facility recorded with no code
  * reads by its site's code, as its display name is a sentence; the full
  * name is the cell's tooltip.
  */

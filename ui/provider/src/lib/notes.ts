@@ -56,8 +56,8 @@ export const isNoteOn = (note: AssetNote, device: { name: string; uid?: string }
 export async function fetchNotes(device: { name: string; uid?: string }): Promise<NotesRead> {
   if (USE_FIXTURES) return { available: true, notes: (await import('./notes-fixtures')).fixtureNotes(device.name) };
   try {
-    // The API's discovery says whether it serves the kind and lets staff create notes. Staging Milo answers a list of a
-    // kind it does not serve with 403 (read 2026-12-10), so a list error cannot tell "not here yet" from "not allowed".
+    // The API's discovery says whether it serves the kind and lets staff create notes. Milo can answer a list of a
+    // kind it does not serve with 403, so a list error cannot tell "not here yet" from "not allowed".
     const discovery = await proxyFetch<{ resources?: { name: string; verbs?: string[] }[] }>(PROVIDER_PROJECT, '/apis/fleet.datumapis.com/v1alpha1');
     const served = discovery.resources?.find((resource) => resource.name === 'assetnotes');
     if (!served?.verbs?.includes('create') || !served.verbs.includes('list')) return { available: false, notes: [] };

@@ -51,7 +51,7 @@ interface BulkMenuItem { key: string; action?: BulkAction; label: string; reason
 const STAFF_POWER = POWER_ACTIONS.filter((action): action is keyof typeof B.menu.power => action in B.menu.power);
 
 /**
- * "20 selected · YUL3 › A01", Clear, and one Actions menu grouped Sale,
+ * "20 selected · EXC1 › A01", Clear, and one Actions menu grouped Sale,
  * Power and Lifecycle. An action this staff member cannot run is listed
  * disabled with its reason under it, as in a row's menu; Qualify, Retry
  * discovery and Retire are disabled with the slice that brings them.

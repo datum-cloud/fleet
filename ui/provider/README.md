@@ -290,10 +290,9 @@ Machine reads **In use**; API phase names stay in popovers.
   current server summary, stages and holders come from the same records the
   Server page falls back to (`recordView`), and health stays Unknown; the
   card's Unknown health chip says so in its tooltip (and to screen readers),
-  not as page text. The 2026-12-14 review removed the Needs attention and
-  Lifecycle panels, and the second pass that day removed the footnotes under
-  the cards: the All servers tab's Needs attention view and the cards' rows
-  carry the same facts.
+  not as page text. The Overview draws no Needs attention or Lifecycle panel
+  and no footnotes under the cards: the All servers tab's Needs attention
+  view and the cards' rows carry the same facts.
   A server's rack and unit are its reported ones, else its installation
   plan's, as the rack elevation draws it.
 - **History** (slice P5). The Server page's History tab is one timeline of the
@@ -395,15 +394,15 @@ Machine reads **In use**; API phase names stay in popovers.
   opening All servers filtered to the rack through the new Rack facet (bulk
   actions, P3, come later). Facility racks and the Racks list show Used,
   Planned and Not recorded units, and the Facility totals them.
-- **Density** (Kevin's reference pictures, 2026-12-09). All servers is one
+- **Density** (the reference layouts). All servers is one
   line per server: datum-ui DataTable's `density="compact"` with cells one
-  step tighter, a **Where** column ("YUL3 · A01 · U1", by site code when
+  step tighter, a **Where** column ("EXC1 · A01 · U1", by site code when
   the facility has no code), a `*` after a stage that comes from records
   with one footnote under the table, and the health reason on the badge's
   line (wide screens only). With a mouse the row menu trigger is 24 px;
   touch keeps 44 px. Panel heads are 32 px, fact rows tighter, the page
   frame's gaps 12 px, the Server page's Sale and Records panels side by side,
-  and a facility card's head one line ("YUL3 · Example YUL").
+  and a facility card's head one line ("EXC1 · Example EXC").
 - **Put up for sale / Take off sale** (slice 7, journey J2) is one dialog,
   from the Server page's action bar and the first entry of each row menu on
   All servers, that sets a server's sale record (MachineCapacity): For sale

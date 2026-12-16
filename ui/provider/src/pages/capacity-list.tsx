@@ -335,7 +335,7 @@ export default function CapacityList() {
 
   return (
     <FleetPage testId="fleet-plugin-capacity-list">
-      {/* No visible heading: the host's breadcrumb and rail name the page (Kevin, 2026-12-14). Screen readers still get one. */}
+      {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
       <h1 className="sr-only">Servers</h1>
       {/* The fleet totals first, just under the breadcrumb, as the reference's totals line. */}
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}

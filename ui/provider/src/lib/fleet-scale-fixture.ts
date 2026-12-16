@@ -28,10 +28,10 @@ const SITES = [
 ];
 
 const FACILITIES: FacilityPlan[] = [
-  { name: 'example-yul3', code: 'YUL3', site: 'example-site-east', location: 'us-east-1', servers: 600, pools: [{ pool: 'gpu-yul3', model: 'example-2u-gpu', share: 0.3 }, { pool: 'compute-yul3', model: 'example-1u-compute', share: 0.7 }] },
-  { name: 'example-dfw3', code: 'DFW3', site: 'example-site-central', location: 'us-central-1', servers: 600, pools: [{ pool: 'compute-dfw', model: 'example-1u-compute', share: 1 }] },
-  { name: 'example-dfw4', code: 'DFW4', site: 'example-site-central', location: 'us-central-1', servers: 300, pools: [{ pool: 'storage-dfw', model: 'example-2u-storage', share: 1 }] },
-  { name: 'example-ams2', code: 'AMS2', site: 'example-site-west-eu', location: 'eu-west-1', servers: 500, pools: [{ pool: 'compute-ams2', model: 'example-1u-compute', share: 1 }] },
+  { name: 'example-exc1', code: 'EXC1', site: 'example-site-east', location: 'us-east-1', servers: 600, pools: [{ pool: 'gpu-exc1', model: 'example-2u-gpu', share: 0.3 }, { pool: 'compute-exc1', model: 'example-1u-compute', share: 0.7 }] },
+  { name: 'example-exb1', code: 'EXB1', site: 'example-site-central', location: 'us-central-1', servers: 600, pools: [{ pool: 'compute-exb', model: 'example-1u-compute', share: 1 }] },
+  { name: 'example-exb2', code: 'EXB2', site: 'example-site-central', location: 'us-central-1', servers: 300, pools: [{ pool: 'storage-exb', model: 'example-2u-storage', share: 1 }] },
+  { name: 'example-exa1', code: 'EXA1', site: 'example-site-west-eu', location: 'eu-west-1', servers: 500, pools: [{ pool: 'compute-exa1', model: 'example-1u-compute', share: 1 }] },
 ];
 
 const MODELS: Record<string, { displayName: string; model: string; cores: number; memory: string }> = {
@@ -41,11 +41,11 @@ const MODELS: Record<string, { displayName: string; model: string; cores: number
 };
 
 const OFFERING_NAMES: Record<string, string> = {
-  'gpu-yul3': 'GPU metal · YUL3',
-  'compute-yul3': 'Compute metal · YUL3',
-  'compute-dfw': 'Compute metal · DFW',
-  'storage-dfw': 'Storage metal · DFW',
-  'compute-ams2': 'Compute metal · AMS2',
+  'gpu-exc1': 'GPU metal · EXC1',
+  'compute-exc1': 'Compute metal · EXC1',
+  'compute-exb': 'Compute metal · EXB',
+  'storage-exb': 'Storage metal · EXB',
+  'compute-exa1': 'Compute metal · EXA1',
 };
 
 /** Customer projects, by resource name, with the label staff read. */
@@ -169,11 +169,11 @@ function build(): FleetScaleFixture {
   const physical: PhysicalRecord[] = [
     ...SITES.map((site): PhysicalRecord => ({ kind: 'Site', metadata: meta(site.name), spec: { displayName: site.displayName, code: site.code, facilityRefs: FACILITIES.filter((f) => f.site === site.name).map((f) => ({ name: f.name })) } })),
     ...FACILITIES.map((facility): PhysicalRecord => ({ kind: 'Facility', metadata: meta(facility.name), spec: { displayName: facility.code, code: facility.code, locationRef: { name: facility.location } } })),
-    // Two feeds per four racks; DFW4's supply ratings are not recorded, so its card says so rather than showing 0.
+    // Two feeds per four racks; EXB2's supply ratings are not recorded, so its card says so rather than showing 0.
     ...FACILITIES.flatMap((facility) => Array.from({ length: Math.ceil(facility.servers / PER_RACK / 2) }, (_, index): PhysicalRecord => ({
       kind: 'PowerFeed',
       metadata: meta(`${facility.name}-feed-${pad(index + 1)}`),
-      spec: { displayName: `${facility.code} feed ${index + 1}`, facilityRef: { name: facility.name }, ...(facility.code !== 'DFW4' && { supply: { type: 'AC', phase: 'three', voltageV: 415, currentA: 32 } }) },
+      spec: { displayName: `${facility.code} feed ${index + 1}`, facilityRef: { name: facility.name }, ...(facility.code !== 'EXB2' && { supply: { type: 'AC', phase: 'three', voltageV: 415, currentA: 32 } }) },
     }))),
     ...Object.entries(MODELS).map(([name, model]): PhysicalRecord => ({ kind: 'DeviceType', metadata: meta(name), spec: { displayName: model.displayName, model: model.model, manufacturerRef: { name: 'example-maker' } } })),
   ];

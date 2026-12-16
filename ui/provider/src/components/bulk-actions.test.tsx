@@ -80,7 +80,7 @@ describe('an API that refuses the change reason (before fleet#441)', () => {
       const reply = (status: number, payload: unknown) => ({ ok: status < 300, status, json: async () => payload });
       if ((init.method ?? 'GET') !== 'PATCH') return reply(200, { data: { items: [] } });
       const body = JSON.parse(String(init.body));
-      // Staging's admission today: the annotation is refused; the change alone passes.
+      // An admission that refuses the change-reason annotation; the change alone passes.
       if (body.metadata.annotations['fleet.datumapis.com/change-reason']) return reply(403, { error: 'admission webhook "registration.fleet.datumapis.com" denied the request: registered capacity changes only its allocation policy, cleaning policy, pool label, reservation, reservation release policy and HTTPS install target; registration annotations cannot be added, changed or removed' });
       return reply(200, { data: raw('central1-baremetal-01') });
     }));

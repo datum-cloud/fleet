@@ -115,7 +115,7 @@ describe('deviceUsage on the preview fixtures', () => {
 
   it('is unreadable, never guessed, for a Device that sets no function while the hardware models are unread', () => {
     expect(deviceUsage(named(FIXTURE_NAMES.leaf), read, devices, {}, undefined)).toMatchObject({ kind: 'unreadable', reason: expect.stringContaining('Hardware models could not be read') });
-    // A Device a sale record names is a server whatever its model says.
+    // While the models are unread, a Device a sale record names counts as a server.
     expect(deviceUsage(named(FIXTURE_NAMES.availableServer), read, devices, {}, undefined)?.kind).toBe('capacity');
   });
 

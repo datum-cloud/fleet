@@ -110,7 +110,7 @@ const codeOf = (record: PhysicalRecord) =>
 /**
  * The facility a name points at: a facility's code or record name, or the
  * code of a Site with exactly one facility, as a whole word of the name
- * ("gpu-b300-yul3" names YUL3). A word that points at two facilities
+ * ("gpu-x1-exc1" names EXC1). A word that points at two facilities
  * points at none.
  */
 function facilityMatcher(records: PhysicalRecord[]): (text?: string) => string | undefined {

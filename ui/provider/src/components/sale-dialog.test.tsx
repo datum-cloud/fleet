@@ -40,10 +40,10 @@ function stub(api: Api = {}) {
       return json({ ...capacity, metadata: { ...capacity.metadata, labels: { ...capacity.metadata.labels, ...body.metadata.labels }, resourceVersion: dryRun ? capacity.metadata.resourceVersion : '42' }, spec: { ...capacity.spec, ...body.spec } });
     }
     if (url.includes('/machinecapacities/')) return json(capacity);
-    if (url.includes('/machinecapacities')) return json({ items: (api.pools ?? ['gpu-b300-yul3']).map((pool, index) => ({ ...raw({ pool }), metadata: { ...raw({ pool }).metadata, name: `other-${index}` } })) });
+    if (url.includes('/machinecapacities')) return json({ items: (api.pools ?? ['gpu-x1-exc1']).map((pool, index) => ({ ...raw({ pool }), metadata: { ...raw({ pool }).metadata, name: `other-${index}` } })) });
     if (url.includes('/cleaningpolicies')) return json({ items: (api.policies ?? ['tenant-reuse']).map(name => ({ metadata: { name } })) });
-    if (url.includes('/locations')) return json({ items: [{ metadata: { name: 'yul3' } }] });
-    if (url.includes('/machineofferings')) return json({ items: (api.offerings ?? [{ name: 'gpu-b300', pool: 'gpu-b300-yul3' }]).map(item => ({ metadata: { name: item.name }, spec: { capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { [POOL]: item.pool } } } } } })) });
+    if (url.includes('/locations')) return json({ items: [{ metadata: { name: 'exc1' } }] });
+    if (url.includes('/machineofferings')) return json({ items: (api.offerings ?? [{ name: 'gpu-x1', pool: 'gpu-x1-exc1' }]).map(item => ({ metadata: { name: item.name }, spec: { capacity: { machineCapacities: { namespace: 'default', selector: { matchLabels: { [POOL]: item.pool } } } } } })) });
     throw new Error(`Unexpected request ${url}`);
   });
   vi.stubGlobal('fetch', fetch);
@@ -91,12 +91,12 @@ describe('Put up for sale', () => {
     const [dry] = patches(fetch);
     expect(dry.dryRun).toBe(true);
     expect(dry.url).toContain('fieldManager=fleet-sale-settings');
-    expect(dry.body).toMatchObject({ metadata: { resourceVersion: '41', labels: { [POOL]: 'gpu-b300-yul3' } }, spec: { allocationPolicy: 'Enabled', cleaningPolicyRef: { name: 'tenant-reuse' }, locationRef: { name: 'yul3' } } });
+    expect(dry.body).toMatchObject({ metadata: { resourceVersion: '41', labels: { [POOL]: 'gpu-x1-exc1' } }, spec: { allocationPolicy: 'Enabled', cleaningPolicyRef: { name: 'tenant-reuse' }, locationRef: { name: 'exc1' } } });
     const requestId = screen.getByTestId('fleet-plugin-sale-request').textContent!.match(/r-[0-9a-f]{8}/)![0];
     expect(dry.body.metadata.annotations[CHANGE_REASON]).toBe(`Qualified, rack A02 ready (request ${requestId})`);
     const rows = within(preflight).getAllByRole('row').slice(1).map(row => row.getAttribute('data-key'));
     expect(rows).toEqual(['forSale', 'pool', 'location', 'cleaning']);
-    expect(within(preflight).getByTestId('fleet-plugin-sale-impact')).toHaveTextContent(S.sells('gpu-b300'));
+    expect(within(preflight).getByTestId('fleet-plugin-sale-impact')).toHaveTextContent(S.sells('gpu-x1'));
     // Nothing is written until the confirm box is ticked.
     expect(screen.getByTestId('fleet-plugin-sale-apply')).toBeDisabled();
     await confirmAndApply();
@@ -135,10 +135,10 @@ describe('Put up for sale', () => {
     await giveReason();
     await waitFor(() => expect(screen.getAllByRole('combobox')[0]).toBeEnabled());
     chooseValue(screen.getAllByRole('combobox')[0], '+new');
-    fireEvent.change(await screen.findByTestId('fleet-plugin-sale-new-pool'), { target: { value: 'gpu-b300-dfw3' } });
-    expect(screen.getByTestId('fleet-plugin-sale-new-pool-warning')).toHaveTextContent(S.poolNewWarning('gpu-b300-dfw3'));
+    fireEvent.change(await screen.findByTestId('fleet-plugin-sale-new-pool'), { target: { value: 'gpu-x1-exb1' } });
+    expect(screen.getByTestId('fleet-plugin-sale-new-pool-warning')).toHaveTextContent(S.poolNewWarning('gpu-x1-exb1'));
     await check();
-    expect(await screen.findByTestId('fleet-plugin-sale-impact')).toHaveTextContent(S.noOffering('gpu-b300-dfw3'));
+    expect(await screen.findByTestId('fleet-plugin-sale-impact')).toHaveTextContent(S.noOffering('gpu-x1-exb1'));
   });
 
   it('says an admission refusal in plain words and writes nothing', async () => {
@@ -224,10 +224,10 @@ describe('Put up for sale', () => {
 });
 
 describe('Take off sale', () => {
-  const held = () => ({ ...toMachineCapacity(raw({ enabled: true, pool: 'gpu-b300-yul3', cleaning: 'tenant-reuse', location: 'yul3' })), machine: 'web-1', machineProject: 'acme', machinePhase: 'Active' as const, reservedFor: 'acme' });
+  const held = () => ({ ...toMachineCapacity(raw({ enabled: true, pool: 'gpu-x1-exc1', cleaning: 'tenant-reuse', location: 'exc1' })), machine: 'web-1', machineProject: 'acme', machinePhase: 'Active' as const, reservedFor: 'acme' });
 
   it('changes For sale alone and explains that the machine keeps running and the reservation stays', async () => {
-    const fetch = stub({ capacity: raw({ enabled: true, pool: 'gpu-b300-yul3', cleaning: 'tenant-reuse', location: 'yul3' }) });
+    const fetch = stub({ capacity: raw({ enabled: true, pool: 'gpu-x1-exc1', cleaning: 'tenant-reuse', location: 'exc1' }) });
     show(held());
     await waitFor(() => expect(dialog()).toHaveAttribute('data-verb', 'takeOff'));
     expect(screen.queryAllByRole('combobox')).toHaveLength(0);
@@ -236,7 +236,7 @@ describe('Take off sale', () => {
     const impact = await screen.findByTestId('fleet-plugin-sale-impact');
     expect(impact).toHaveTextContent(S.inUse('web-1', 'acme'));
     expect(impact).toHaveTextContent(S.reserved('acme'));
-    expect(impact).toHaveTextContent(S.stopsSelling('gpu-b300'));
+    expect(impact).toHaveTextContent(S.stopsSelling('gpu-x1'));
     expect(within(screen.getByTestId('fleet-plugin-sale-changes')).getAllByRole('row').slice(1).map(row => row.getAttribute('data-key'))).toEqual(['forSale']);
     const [dry] = patches(fetch);
     expect(dry.body.spec).toEqual({ allocationPolicy: 'Disabled' });

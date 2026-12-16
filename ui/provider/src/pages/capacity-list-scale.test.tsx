@@ -93,7 +93,7 @@ describe('Servers list at fleet scale', () => {
     await loaded();
     expect(fixture.devices).toHaveLength(2000);
     expect(fixture.physical.filter((r) => r.kind === 'Site')).toHaveLength(3);
-    expect(options('facility').map((o) => o.value).sort()).toEqual(['-', 'example-ams2', 'example-dfw3', 'example-dfw4', 'example-yul3']);
+    expect(options('facility').map((o) => o.value).sort()).toEqual(['-', 'example-exa1', 'example-exb1', 'example-exb2', 'example-exc1']);
     // One page of the table at a time.
     expect(shownNames()).toHaveLength(50);
   }, 30_000);
@@ -119,16 +119,16 @@ describe('Servers list at fleet scale', () => {
   }, 120_000);
 
   it('counts each facet against every other filter, and the view tabs against the facets', async () => {
-    const yul3 = inFacility('example-yul3');
-    renderAt(`${BASE}?facility=example-yul3`);
-    await loaded(yul3);
+    const exc1 = inFacility('example-exc1');
+    renderAt(`${BASE}?facility=example-exc1`);
+    await loaded(exc1);
     // The facility facet still offers the other facilities, counted without its own filter.
-    expect(options('facility').find((o) => o.value === 'example-dfw3')!.count).toBe(inFacility('example-dfw3'));
-    // Stage counts are YUL3's alone.
-    expect(options('stage').reduce((acc, o) => acc + o.count, 0)).toBe(yul3);
+    expect(options('facility').find((o) => o.value === 'example-exb1')!.count).toBe(inFacility('example-exb1'));
+    // Stage counts are EXC1's alone.
+    expect(options('stage').reduce((acc, o) => acc + o.count, 0)).toBe(exc1);
     const tabs = within(screen.getByTestId('fleet-plugin-server-views'));
     const viewCount = (view: string) => Number(tabs.getAllByRole('tab').find((tab) => tab.dataset.view === view)!.textContent!.replace(/[^0-9]/g, ''));
-    expect(viewCount('all')).toBe(yul3);
+    expect(viewCount('all')).toBe(exc1);
     for (const view of ['needs-attention', 'for-sale', 'in-use', 'retiring']) {
       const expected = viewCount(view);
       act(() => fireEvent.click(tabs.getAllByRole('tab').find((tab) => tab.dataset.view === view)!));
@@ -148,7 +148,7 @@ describe('Servers list at fleet scale', () => {
       expect(parts.reduce((acc, n) => acc + n, 0)).toBe(Number(meta.dataset.count));
     }
     if (group === 'facility') expect(counts).toHaveLength(5);
-    if (group === 'rack') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toContain('YUL3 › Rack A01');
+    if (group === 'rack') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toContain('EXC1 › Rack A01');
     if (group === 'stage') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toEqual(options('stage').map((o) => ({ received: 'Received', racked: 'Racked', reachable: 'Reachable', qualified: 'Qualified', offered: 'Offered', 'in-use': 'In use', releasing: 'Releasing', retired: 'Retired', planned: 'Planned', 'not-capacity': 'No sale record' } as Record<string, string>)[o.value]));
     // Group sizes match the facet counts for the same values.
     if (group === 'facility' || group === 'stage' || group === 'offering' || group === 'customer') {
@@ -186,8 +186,8 @@ describe('Servers list at fleet scale', () => {
     // Build a view by hand: a tab, two facets, a search and a grouping.
     act(() => fireEvent.click(within(screen.getByTestId('fleet-plugin-server-views')).getAllByRole('tab').find((tab) => tab.dataset.view === 'needs-attention')!));
     await waitFor(() => expect(first.router.state.location.search).toContain('view=needs-attention'));
-    act(() => fireEvent.click(within(facet('facility')).getAllByRole('checkbox').find((box) => box.dataset.value === 'example-dfw3')!));
-    act(() => fireEvent.click(within(facet('facility')).getAllByRole('checkbox').find((box) => box.dataset.value === 'example-ams2')!));
+    act(() => fireEvent.click(within(facet('facility')).getAllByRole('checkbox').find((box) => box.dataset.value === 'example-exb1')!));
+    act(() => fireEvent.click(within(facet('facility')).getAllByRole('checkbox').find((box) => box.dataset.value === 'example-exa1')!));
     chooseValue(screen.getByRole('combobox', { name: 'Group by' }), 'stage');
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'a0' } });
     fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search servers' }), { key: 'Enter' });
@@ -223,7 +223,7 @@ describe('Servers › Overview at fleet scale', () => {
   it('opens on Overview, and every number opens All servers filtered to exactly that many rows', async () => {
     const view = renderAt(BASE);
     // Four facilities, then the servers still on the dock that nothing places.
-    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-ams2', 'example-dfw3', 'example-dfw4', 'example-yul3', '-']), { timeout: 5000 });
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-exa1', 'example-exb1', 'example-exb2', 'example-exc1', '-']), { timeout: 5000 });
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-totals')).toHaveTextContent('Servers: 2,000'), { timeout: 5000 });
     // No placeholders and no footnotes under the cards.
     expect(screen.queryAllByTestId('fleet-plugin-future')).toHaveLength(0);
@@ -261,9 +261,9 @@ describe('Servers › Overview at fleet scale', () => {
   }, 60_000);
 
   it('sorts, filters by status and searches the site cards from the address', async () => {
-    const view = renderAt(`${BASE}?site=yul`);
-    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-yul3']), { timeout: 5000 });
-    expect(screen.getByRole('searchbox', { name: 'Search sites' })).toHaveValue('yul');
+    const view = renderAt(`${BASE}?site=exc`);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-exc1']), { timeout: 5000 });
+    expect(screen.getByRole('searchbox', { name: 'Search sites' })).toHaveValue('exc');
     // Most servers first; Unplaced stays last.
     await act(() => view.router.navigate(`${BASE}?sort=servers`));
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').at(-1)!.dataset.facility).toBe('-'), { timeout: 5000 });
@@ -305,7 +305,7 @@ describe('Servers › Overview at fleet scale', () => {
     });
     const view = renderAt(BASE);
     // Five cards leave one slot in the second row of three: the first empty facility by code takes it.
-    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-ams2', 'example-dfw3', 'example-dfw4', 'example-yul3', 'example-aa0', '-']), { timeout: 5000 });
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-exa1', 'example-exb1', 'example-exb2', 'example-exc1', 'example-aa0', '-']), { timeout: 5000 });
     const card = screen.getAllByTestId('fleet-plugin-facility-card').find((c) => c.dataset.facility === 'example-aa0')!;
     expect(card).toHaveAttribute('data-empty', 'true');
     // No status, no links to an empty list.

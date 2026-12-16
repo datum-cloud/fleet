@@ -1,4 +1,4 @@
-// Servers › Overview (proposal §3a, slice P2; Kevin's 2026-12-14 review).
+// Servers › Overview (proposal §3a, slice P2).
 // The page is a dense grid of site cards: each says how many servers a site
 // has at each stage, how many are for sale, their health, models, offerings,
 // racks and running work. Above it, the fleet totals are one line. Every
@@ -439,7 +439,7 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
   ];
   return (
     <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
-      {/* "YUL3 · Example YUL": a facility recorded with no code reads by its site's code; one line, the rest in the tooltip. */}
+      {/* "EXC1 · Example EXC": a facility recorded with no code reads by its site's code; one line, the rest in the tooltip. */}
       <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} scope={scope} linked={linked}><PowerLine facility={facility} /></CardHead>
       <div className="flex flex-col px-3">
         <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
