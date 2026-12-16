@@ -49,6 +49,9 @@ func (a *Allocator) cleanHandoff(ctx context.Context, device *inventory.Device, 
 
 func (a *Allocator) neverHeld(ctx context.Context, device *inventory.Device, unproven error) error {
 	earlier, err := custody.EarlierHolder(ctx, a.Custody.Client, device, "")
+	if errors.Is(err, custody.ErrServerUnknown) {
+		return fmt.Errorf("%w; %w", unproven, err)
+	}
 	if err != nil {
 		return err
 	}

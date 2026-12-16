@@ -466,8 +466,16 @@ has no wipe to show. The flag must never reach production.
 The flag never hands on a used server. A server counts as used when:
 
 - another allocation names it or pinned one of its drives by serial number, in
-  any phase, or
-- an installation or a wipe was made on it for another allocation.
+  any phase,
+- an installation or a wipe was made on it for another allocation, or
+- its custody, or that of a server with the same system UUID, serial number or
+  drive, is marked as held by another allocation before.
+
+The mark outlives the other records and the Device, so a server whose records
+were deleted, or that was registered again under another name, is still refused.
+See [a used server is remembered](../docs/development/device-custody.md#a-used-server-is-remembered).
+A Device with no system UUID or serial number, or whose drives discovery has not
+read, is not bound either.
 
 Such a server needs a verified wipe with the flag on or off. The allocator
 checks this when it picks a server, custody checks it again in the same write
@@ -483,7 +491,8 @@ ran with the flag:
 - An allocation that already holds its server keeps it, and its Machine runs on.
 - An installation that was already sent to the site runs to its end.
 - A new installation for an existing allocation is refused only when the
-  records show that its server had an earlier holder.
+  records show that its server had an earlier holder. It waits while the Device
+  does not show which server it is.
 
 `hack/validate-unverified-handoff.sh` renders every Kustomize root under
 `config` and fails if a root turns the flag on, unless the root is on the

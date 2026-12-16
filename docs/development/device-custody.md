@@ -35,9 +35,10 @@ marked **implemented and verified**, **implemented and inert**, or
   `TestComponentRoots` pins this, and no root ships the test-only kinds.
 - **Custody.** One `DeviceCustody` per Device, with the same name. Its fields
   are in `spec`, like a Lease, and it has no status. The finalizer
-  `fleet.datumapis.com/custody` stays until the holder is `Retired`. CEL keeps
-  the fence from decreasing, keeps `Retired` terminal, and requires the active
-  operation to carry the current fence.
+  `fleet.datumapis.com/custody` stays until the holder is `Retired`, and for
+  good on custody of [a server an allocation held](#a-used-server-is-remembered).
+  CEL keeps the fence from decreasing, keeps `Retired` terminal except on that
+  custody, and requires the active operation to carry the current fence.
 - **Operations.** Every kind starts with one envelope: `creator`, `deviceRef`
   (the Device's name) and `authority` (exactly one of `allocationRef` and
   `serviceRequest`). The spec is immutable after create. Status phases move
@@ -1428,6 +1429,9 @@ person.
   releasing. The server is not offered again until that release wiped it.
   `TestCustodyLostUnderAnActiveAllocationStaysHeld` and
   `TestCustodyLostUnderAReleasingAllocationKeepsTheCleaningGate` cover it.
+- **A used server stays marked.** The claim that gives a server to an
+  allocation marks it in the same write. See
+  [a used server is remembered](#a-used-server-is-remembered).
 - **Release gates.** Access closes at once, because no mode provisions it.
   Network and Address close on the absence of every interface claim, because
   the network owner keeps a claim until it detached the port.
@@ -2225,6 +2229,69 @@ A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
 Fleet upgrades no longer matches its admitted spec digest, because its spec
 named an approval, and it is refused. Let running wipes finish, or delete
 them, before upgrading, and order them again after.
+
+### A used server is remembered
+
+Under the [unverified handoff](../../config/README.md#unverified-handoff)
+setting, a server that nobody has held is bound without a wipe. A used server
+taken for a new one would show one customer's data to the next, so custody
+keeps a mark of its own, `DeviceCustody.spec.held`: the first allocation known
+to have held the server, and every system UUID, serial number and drive serial
+number it had while it was held.
+
+**What can remove the other records.** No retention, garbage collection or
+owner reference removes a `MachineAllocation`, `DeviceInstallation` or
+`DeviceWipe`. The allocator deletes an allocation only when it never held its
+server. No shipped role may delete an installation or a wipe, and only the
+Metal controller's role may delete an allocation. A cluster or project
+administrator can delete any of them, and so does deleting the namespace or the
+project. A `Device` that is `Retired` can be deleted by inventory editors and
+registered again, under its old name or a new one.
+
+**The mark.**
+
+- The claim writes it in the same update that names the holder.
+- Discovery adds what it learns while the allocation holds the server, such as
+  a replaced drive.
+- Nothing Fleet does removes it, not even a verified wipe. A server with a
+  verified wipe is bound with that wipe as proof, and the mark is not read.
+- Custody with a mark outlives its Device. The coordinator no longer deletes
+  it, and deleting it by hand leaves it `Terminating`. A Device registered again
+  under the same name takes it over, out of `Retired` if it was there.
+
+**The check.** A server counts as used when a mark, an allocation, an
+installation or a wipe names its Device. It also counts when one of them shares
+its system UUID, its serial number or a drive, compared without regard to case.
+So registering it under another name does not hide it. A Device that lacks a
+system UUID or a serial number, or whose drives discovery has not read with a
+serial number each, counts as unknown. It is not bound, and an installation of
+an allocation that already has it waits.
+
+**Upgrading.** The coordinator marks servers that were used before this build
+from the records that still exist, at its first pass over each Device. A server
+whose records were all deleted before that cannot be recognized.
+
+**Rolling out.** Roll out the `DeviceCustody` definition before the manager.
+With an older definition the API server drops the mark, and the coordinator
+reports an error on every pass over such a Device until the definition is
+there. An earlier manager drops the mark from custody it writes, and deletes
+custody whose Device is gone. So delete no records or Devices while the manager
+is rolled back. The next manager marks the servers again from the records.
+
+**Limits.** The check covers one provider namespace. A server moved to another
+provider project starts there with no record. Deleting the provider namespace or
+project removes the marks with everything else, and waits until a person removes
+the finalizers of marked custody.
+
+**A server that is refused by mistake** needs a person. Someone who may write
+`DeviceCustody` checks the server's drives, and then removes the mark that the
+message names, and the old record if there is one.
+
+`TestAUsedServerIsRememberedWhenItsRecordsAreDeleted`,
+`TestTheClaimItselfMarksTheServer`,
+`TestAnUpgradeMarksServersThatWereUsedBefore`,
+`TestAnOlderDefinitionThatDropsTheMarkIsReported` and
+`TestAServerThatIsNotIdentifiedIsNeverTakenAsNew` cover it.
 
 ### The release wipe worker
 

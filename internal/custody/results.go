@@ -298,13 +298,23 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			return fmt.Errorf("%w: allocation %s still names the Device", ErrUnavailable, occupant)
 		}
 		if neverHeld {
-			if earlier, err := EarlierHolder(ctx, c.Client, device, allocation); err != nil {
+			if earlier, err := EarlierHolder(ctx, c.Client, device, allocation); errors.Is(err, ErrServerUnknown) {
+				return fmt.Errorf("%w: %w", ErrUnavailable, err)
+			} else if err != nil {
 				return err
 			} else if earlier != "" {
 				return fmt.Errorf("%w: %s shows the server had an earlier holder, and no verified wipe since is named", ErrUnavailable, earlier)
 			}
 		}
-		spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation}}
+		holder := ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation}}
+		if spec.Held == nil {
+			if spec.Held, err = c.heldMark(ctx, deviceName, holder, device); err != nil {
+				return err
+			}
+		} else if _, err := mergeServer(spec.Held, serverOf(device)); err != nil {
+			return err
+		}
+		spec.Holder = holder
 		return nil
 	}))
 }

@@ -426,6 +426,13 @@ func TestPhysicalUnverifiedHandoffNeverReachesAServerThatWasHeld(t *testing.T) {
 	if !Free(env.custody(device.Name), env.device(device.Name)) {
 		t.Fatal("a refused bind took the server")
 	}
+
+	if err := env.admin.Delete(env.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if second, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) {
+		t.Fatalf("another project's request once the allocation's record was deleted = %+v, %v", second, err)
+	}
 }
 
 // TestStaffReinstallAUsedServerAndNoCustomerGetsItWithoutAWipe reinstalls a

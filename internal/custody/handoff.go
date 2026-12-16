@@ -94,6 +94,9 @@ func checkCleanHandoff(ctx context.Context, admission *Admission, allocation *me
 	}
 	if proof == nil && admission.UnverifiedHandoff {
 		earlier, err := EarlierHolder(ctx, admission.Reader, admission.Device, allocation.Name)
+		if errors.Is(err, ErrServerUnknown) {
+			return undecided(ReasonTargetDisks, "waiting: whether the server had an earlier holder is not known: %v", err)
+		}
 		if err != nil {
 			return undecided(ReasonTargetDisks, "waiting: the records of the Device's earlier holders could not be read: %v", err)
 		}

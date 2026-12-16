@@ -70,6 +70,20 @@ type DeviceCustodySpec struct {
 	ActiveOperation *ActiveOperation `json:"activeOperation,omitempty"`
 	LastResult      *OperationResult `json:"lastResult,omitempty"`
 	LastBMCResult   *OperationResult `json:"lastBMCResult,omitempty"`
+	// Held marks a server that an allocation held. The claim writes it, and
+	// nothing Fleet does removes it, not even a verified wipe or the end of
+	// the Device.
+	Held *HeldServer `json:"held,omitempty"`
+}
+
+// HeldServer names a server an allocation held by everything that identifies
+// it, in lowercase, so it is found again under another Device name.
+type HeldServer struct {
+	// Allocation is the first allocation known to have held the server.
+	Allocation    string   `json:"allocation"`
+	SystemUUIDs   []string `json:"systemUUIDs,omitempty"`
+	SerialNumbers []string `json:"serialNumbers,omitempty"`
+	DriveSerials  []string `json:"driveSerials,omitempty"`
 }
 
 // DeviceReference names the Device. No spec holds an object UID: the Device

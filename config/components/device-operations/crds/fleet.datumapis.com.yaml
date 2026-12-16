@@ -284,6 +284,39 @@ spec:
                 - fence
                 - phase
                 - finishedAt
+              held:
+                type: object
+                properties:
+                  allocation:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                  systemUUIDs:
+                    type: array
+                    maxItems: 1024
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    x-kubernetes-list-type: set
+                  serialNumbers:
+                    type: array
+                    maxItems: 1024
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    x-kubernetes-list-type: set
+                  driveSerials:
+                    type: array
+                    maxItems: 1024
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    x-kubernetes-list-type: set
+                required:
+                - allocation
             required:
             - deviceRef
             - holder
@@ -293,8 +326,8 @@ spec:
               message: custody names one Device
             - rule: self.fence >= oldSelf.fence
               message: the fence never decreases
-            - rule: oldSelf.holder.type != 'Retired' || self.holder.type == 'Retired'
-              message: Retired is terminal
+            - rule: oldSelf.holder.type != 'Retired' || self.holder.type == 'Retired' || (self.holder.type == 'None' && has(self.held))
+              message: Retired is terminal, except for the custody kept of a server an allocation held
             - rule: '!has(self.activeOperation) || (has(self.activeOperation.stop) ? self.activeOperation.stop.fence : self.activeOperation.fence) == self.fence'
               message: the active operation carries the current fence, which is its stop's once it is stopping
             - rule: '!has(oldSelf.activeOperation) || !has(oldSelf.activeOperation.stop) || !has(self.activeOperation) || self.activeOperation.kind != oldSelf.activeOperation.kind || self.activeOperation.name != oldSelf.activeOperation.name || self.activeOperation.fence != oldSelf.activeOperation.fence || (has(self.activeOperation.stop) && self.activeOperation.stop == oldSelf.activeOperation.stop)'
