@@ -520,6 +520,7 @@ type fixture struct {
 	image         []byte
 	config        httpsboot.InstallConfig
 	rawConfig     []byte
+	onConfig      func()
 	sys           fstest.MapFS
 	runner        *fakeRunner
 	host          *fakeHost
@@ -650,6 +651,9 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		// As the endpoint does, the config is served again until the
 		// installer's first status and is gone after it.
 		f.configGets++
+		if f.onConfig != nil {
+			f.onConfig()
+		}
 		if f.refusedConfigs > 0 {
 			f.refusedConfigs--
 			w.Header().Set("Connection", "close")

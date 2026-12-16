@@ -688,6 +688,13 @@ it as `config.json`:
 }
 ```
 
+`limitSeconds` is how long the installer may work, counted from when it asked
+for the config. The site sends the time from the open until 10 minutes before
+the window ends. Each time the endpoint serves the config, it lowers that to
+the time left by its own clock, so a server that boots slowly stops at the same
+moment as a fast one. The server's clock is used only to measure elapsed time.
+With no time left the endpoint answers 404, and nothing is erased.
+
 The installer posts its state to the status URL. `run` is random for each start
 of the installer, and the first post fixes it for the window:
 
@@ -722,6 +729,7 @@ installer is `ready`.
 | Disks in one erase | 1 to 16, each serial once, each with a size |
 | Config and status body | 8 KiB |
 | Longest erase window | 8 days |
+| Time between the installer's limit and the window's end | 10 minutes |
 | Time the installer may write after its last accepted post | 5 minutes, then it pauses |
 | Time without an accepted post before it gives up | 30 minutes |
 

@@ -1321,6 +1321,11 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 			return Delivery{}, false
 		}
 		config = kept.Config
+		if found.Kind == WindowKindErase {
+			if config, err = eraseConfigAt(kept.Config, found.ReportExpires, i.server.now()); err != nil {
+				return Delivery{}, false
+			}
+		}
 		event := map[string]string{"event": "config-served", "window": found.Key}
 		if again {
 			event["again"] = "true"

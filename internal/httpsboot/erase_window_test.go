@@ -73,6 +73,59 @@ func (w eraseWindow) grant(change func(*EraseAuthorization)) int {
 	return call(w.evidence, http.MethodPost, EvidenceWindowPath(WindowKey(eraseOp))+EvidenceAuthorizeEraseSuffix, installSource, data, true).code
 }
 
+// TestAnEraseStopsBeforeTheDeadlineHoweverLongTheServerBoots serves the config
+// to servers that booted at different speeds. Each is told to stop at the same
+// moment, and a config that would leave no time is not served.
+func TestAnEraseStopsBeforeTheDeadlineHoweverLongTheServerBoots(t *testing.T) {
+	const stopsBefore = 10 * time.Minute
+	for name, test := range map[string]struct {
+		openedLate, boot, again time.Duration
+		window                  time.Duration
+		refused                 bool
+	}{
+		"a server that boots at once":                 {window: 40 * time.Minute},
+		"a server that boots for 20 minutes":          {boot: 20 * time.Minute, window: 40 * time.Minute},
+		"a long erase on a slow server":               {boot: 20 * time.Minute, window: 96*time.Hour + 40*time.Minute},
+		"a config asked for again":                    {boot: 5 * time.Minute, again: 15 * time.Minute, window: 40 * time.Minute},
+		"an open that landed late":                    {openedLate: 15 * time.Minute, boot: 4 * time.Minute, window: 40 * time.Minute},
+		"a server with a second left":                 {boot: 20*time.Minute - time.Second, window: 30 * time.Minute},
+		"a server that is ready when the time is up":  {boot: 20 * time.Minute, window: 30 * time.Minute, refused: true},
+		"a server that is ready after the time is up": {boot: 20 * time.Minute, window: 25 * time.Minute, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInstallFixture(t)
+			request := f.eraseRequest()
+			deadline := f.clock.Now().Add(test.window)
+			request.FetchExpires = f.clock.Now().Add(InstallFetchWindow + time.Minute)
+			request.ReportExpires, request.Erase.LimitSeconds = deadline, int64((test.window-stopsBefore)/time.Second)
+			f.clock.Advance(test.openedLate)
+			if opened := f.open(request); opened.code != http.StatusOK {
+				t.Fatalf("open: %d %s", opened.code, opened.body)
+			}
+			f.pin(request, installSource)
+			capability := f.capability(installSource, request.MACs[0])
+			for _, wait := range []time.Duration{test.boot, test.again} {
+				f.clock.Advance(wait)
+				got := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false)
+				if test.refused {
+					if got.code != http.StatusNotFound || got.body != "" && strings.Contains(got.body, "limitSeconds") {
+						t.Fatalf("a config with no time left: %d %s", got.code, got.body)
+					}
+					continue
+				}
+				config, err := DecodeEraseConfig(strings.NewReader(got.body))
+				if got.code != http.StatusOK || err != nil {
+					t.Fatalf("config: %d %s %v", got.code, got.body, err)
+				}
+				stops := f.clock.Now().Add(time.Duration(config.LimitSeconds) * time.Second)
+				if early := deadline.Sub(stops); early < stopsBefore || early >= stopsBefore+time.Second {
+					t.Fatalf("the installer stops %s before the deadline, not %s", early, stopsBefore)
+				}
+			}
+		})
+	}
+}
+
 func TestEraseWindowTakesNoProgressBeforeItIsAuthorized(t *testing.T) {
 	w := openErase(t)
 	if code := w.grant(nil); code != http.StatusConflict {

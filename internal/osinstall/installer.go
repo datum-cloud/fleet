@@ -113,7 +113,7 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if err != nil {
 		return fmt.Errorf("%w: the baked boot root: %w", ErrNoStatus, err)
 	}
-	body, err := in.fetchConfigBody(ctx, client, configURL)
+	body, asked, err := in.fetchConfigBody(ctx, client, configURL)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
 	}
@@ -121,7 +121,7 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	case httpsboot.WipeConfigVersion:
 		return in.runWipe(ctx, client, configURL, body)
 	case httpsboot.EraseConfigVersion:
-		return in.runErase(ctx, client, configURL, body)
+		return in.runErase(ctx, client, configURL, body, asked)
 	}
 	config, err := installConfig(body, configURL)
 	if err != nil {

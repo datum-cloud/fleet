@@ -48,8 +48,7 @@ const (
 	stepReleaseErased    = "devicewipe-erased"
 	stepReleaseFinalOff  = "devicewipe-final-off"
 
-	releaseTeardown = 10 * time.Minute
-	releaseResume   = httpsboot.EraseSilence
+	releaseResume = httpsboot.EraseSilence
 )
 
 var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-window", enrollRoot: "devicewipe-enroll-root", powerOff: "devicewipe-power-off",
@@ -402,7 +401,7 @@ func (k HTTPSDeviceWipe) lookup(ctx context.Context, work *site.Work, core HTTPS
 func (k HTTPSDeviceWipe) window(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, record installRecord) (installWindow, error) {
 	request := func(now, fetchExpires time.Time, _ string) httpsboot.OpenRequest {
 		config := httpsboot.EraseConfig{Version: httpsboot.EraseConfigVersion, Operation: plan.boot.key, SystemUUID: plan.boot.systemUUID, Disks: slices.Clone(plan.disks),
-			LimitSeconds: int64(work.Deadline.Add(-releaseTeardown).Sub(now) / time.Second), TrustPEM: core.RootPEM}
+			LimitSeconds: int64(work.Deadline.Add(-httpsboot.EraseMargin).Sub(now) / time.Second), TrustPEM: core.RootPEM}
 		return httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs, Kind: httpsboot.WindowKindErase,
 			LoaderDigest: core.LoaderDigest, InstallerDigest: core.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: work.Deadline, Erase: &config}
 	}

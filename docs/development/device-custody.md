@@ -2263,7 +2263,9 @@ flushes it, reads all of it back and compares. It checks the server's whole
 disk set again before each disk. Any difference or mismatch ends the erase.
 It posts its progress every minute and may write only for five minutes after
 the last post the endpoint took. After that it pauses, and after 30 minutes
-without one it gives up.
+without one it gives up. It also gives up 10 minutes before the operation's
+deadline, however long the server took to boot: the endpoint tells it the time
+left when it serves the config.
 
 **What the worker watches.** It reads the endpoint every 30 seconds and the
 BMC not at all, because some BMCs stop answering after about 780 reads of the

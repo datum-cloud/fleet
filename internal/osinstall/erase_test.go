@@ -308,6 +308,32 @@ func TestEraseGivesUpOnASilentEndpointAndAtItsTimeLimit(t *testing.T) {
 	}
 }
 
+// TestEraseCountsItsTimeFromWhenItAskedForTheConfig gives the installer a clock
+// that is years off and an endpoint whose answers take minutes to arrive.
+func TestEraseCountsItsTimeFromWhenItAskedForTheConfig(t *testing.T) {
+	const answerTakes, writeTakes = 4 * time.Minute, 2 * time.Minute
+	l := newEraseLab(t)
+	l.clock = time.Date(2003, 1, 1, 0, 0, 0, 0, time.UTC)
+	l.refusedConfigs = 1
+	var asked, wrote time.Time
+	l.onConfig = func() { asked, l.clock = l.clock, l.clock.Add(answerTakes) }
+	l.first.onWrite = func(int64) { wrote, l.clock = l.clock, l.clock.Add(writeTakes) }
+	l.second.onWrite = l.first.onWrite
+	l.plan(httpsboot.EraseDisk{Serial: targetSerial, SizeBytes: eraseDiskBytes}, httpsboot.EraseDisk{Serial: otherSerial, SizeBytes: eraseDiskBytes})
+	var config httpsboot.EraseConfig
+	if err := json.Unmarshal(l.rawConfig, &config); err != nil {
+		t.Fatal(err)
+	}
+	config.LimitSeconds = int64(10 * time.Minute / time.Second)
+	l.rawConfig, _ = json.Marshal(config)
+	if err := l.install(); RefusalCode(err) != CodeEraseLimit {
+		t.Fatalf("past the time limit: %v", err)
+	}
+	if l.configGets != 2 || wrote.IsZero() || !wrote.Before(asked.Add(10*time.Minute)) || l.first.writes != 3 {
+		t.Fatalf("%d fetches, %d writes, the last %s after the config was asked for", l.configGets, l.first.writes, wrote.Sub(asked))
+	}
+}
+
 func TestEraseStopsWhenTheServersDisksChange(t *testing.T) {
 	l := newEraseLab(t)
 	l.first.onWrite = func(offset int64) {

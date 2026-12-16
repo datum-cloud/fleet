@@ -262,7 +262,8 @@ the installer installs nothing. It erases the disks a release planned:
 It posts its progress every minute. It stops writing five minutes after the
 last post the endpoint accepted and goes on when one is accepted again. It ends
 for good when the endpoint refuses a post, after 30 minutes without an accepted
-one, or at the time limit in the config. A disk counts as finished only once
+one, or at the time limit in the config, counted from when it asked for the
+config. A disk counts as finished only once
 all of it was read back.
 
 It overwrites the space each disk exposes. It does not reach blocks a disk has

@@ -38,6 +38,8 @@ const (
 	// EraseSilence is how long the installer may go without an accepted post
 	// before it gives up, and how long the site waits for one.
 	EraseSilence = 30 * time.Minute
+	// EraseMargin is how long before the window's end the installer stops.
+	EraseMargin = 10 * time.Minute
 )
 
 // Erase states, in the order the installer posts them. EraseDone and
@@ -49,7 +51,9 @@ const (
 )
 
 // EraseConfig is the config.json of an erase window: the disks a release
-// wipe planned, each by serial and size, and how long the erase may take.
+// wipe planned, each by serial and size, and how long the erase may take from
+// the moment the installer asks for the config. The endpoint lowers
+// LimitSeconds to the time left each time it serves the config.
 type EraseConfig struct {
 	Version      string        `json:"version"`
 	Operation    string        `json:"operation"`
@@ -188,6 +192,18 @@ func (c EraseConfig) ValidateRendered() error {
 func (c EraseConfig) WithStatus(addr netip.Addr, capability string) EraseConfig {
 	c.Status = &StatusConfig{URL: StatusURL(addr, capability)}
 	return c
+}
+
+func eraseConfigAt(stored []byte, expires, now time.Time) ([]byte, error) {
+	config, err := DecodeEraseConfig(bytes.NewReader(stored))
+	if err != nil {
+		return nil, err
+	}
+	config.LimitSeconds = min(config.LimitSeconds, int64(expires.Add(-EraseMargin).Sub(now)/time.Second))
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(config)
 }
 
 func DecodeEraseConfig(r io.Reader) (EraseConfig, error) {

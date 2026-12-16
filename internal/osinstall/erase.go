@@ -38,7 +38,7 @@ type eraseRun struct {
 	disks    []httpsboot.ErasedDisk
 }
 
-func (in *Installer) runErase(ctx context.Context, client *http.Client, configURL string, body []byte) error {
+func (in *Installer) runErase(ctx context.Context, client *http.Client, configURL string, body []byte, asked time.Time) error {
 	config, err := httpsboot.DecodeEraseConfig(bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
@@ -50,8 +50,7 @@ func (in *Installer) runErase(ctx context.Context, client *http.Client, configUR
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
 	}
-	start := in.now()
-	e := &eraseRun{in: in, client: client, config: config, run: name, accepted: start, stopAt: start.Add(time.Duration(config.LimitSeconds) * time.Second)}
+	e := &eraseRun{in: in, client: client, config: config, run: name, accepted: in.now(), stopAt: asked.Add(time.Duration(config.LimitSeconds) * time.Second)}
 	in.logf("operation %s: erase started", config.Operation)
 	if err := e.erase(ctx); err != nil {
 		code := RefusalCode(err)

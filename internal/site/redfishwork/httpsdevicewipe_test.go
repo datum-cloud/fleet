@@ -255,6 +255,9 @@ func TestAReleaseWipeMayTakeLongerThanFortyMinutes(t *testing.T) {
 	if limit := time.Duration(request.Erase.LimitSeconds) * time.Second; limit < 85*time.Hour || limit > 87*time.Hour {
 		t.Fatalf("the installer may take %s for 15.7 TB at 6 hours per TiB", limit)
 	}
+	if left := request.ReportExpires.Sub(request.FetchExpires.Add(-httpsboot.InstallFetchWindow)) - time.Duration(request.Erase.LimitSeconds)*time.Second; left < httpsboot.EraseMargin || left >= httpsboot.EraseMargin+time.Second {
+		t.Fatalf("the installer's limit ends %s before the window", left)
+	}
 	if !request.ReportExpires.Equal(r.work.Deadline) {
 		t.Fatalf("the window ends at %s, the wipe at %s", request.ReportExpires, r.work.Deadline)
 	}
