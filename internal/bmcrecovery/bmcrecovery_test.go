@@ -132,7 +132,7 @@ func TestALimitStopsResetsThatDoNotHelp(t *testing.T) {
 
 func TestAResetThatWasNotNeededDoesNotUseTheLimit(t *testing.T) {
 	f := setup(t)
-	for index, reason := range []string{custody.ReasonBMCAnswered, custody.ReasonBMCNotHung, custody.ReasonExpired, custody.ReasonExpired} {
+	for index, reason := range []string{custody.ReasonBMCAnswered, custody.ReasonBMCNotHung, custody.ReasonExpired, custody.ReasonExpired, custody.ReasonExpired} {
 		phase := ops.PhaseFailed
 		if reason == custody.ReasonExpired {
 			phase = ops.PhaseCancelled
