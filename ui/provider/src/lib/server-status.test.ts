@@ -56,6 +56,6 @@ describe('preview summaries', () => {
 
   it('reach the stages the preview is there to show', () => {
     const stages = new Set(fixtureServerStatuses().map((s) => s.status!.stage));
-    expect(STAGE_ORDER.filter((stage) => stages.has(stage))).toEqual(['Planned', 'Racked', 'Reachable', 'Qualified', 'Offered', 'InUse', 'Releasing', 'Retired']);
+    expect(STAGE_ORDER.filter((stage) => stages.has(stage))).toEqual(['Planned', 'Received', 'Racked', 'Reachable', 'Qualified', 'Offered', 'InUse', 'Releasing', 'Retired']);
   });
 });

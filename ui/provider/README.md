@@ -37,10 +37,14 @@ Machine reads **In use**; API phase names stay in popovers.
   server once, the first column headed Server. A server is a `default` Device
   that is a server, joined to the MachineCapacity that names it (its sale
   settings), or a MachineCapacity no listed Device backs
-  (`lib/server-list.ts`). Until Devices carry a role (proposal slice N9), "is
-  a server" is a heuristic, the same one the Devices list's All servers filter
-  uses: the Device records a BMC endpoint, a MachineCapacity names it, or it
-  is the same model as a Device that records one. A server Device with no
+  (`lib/server-list.ts`). "Is a server" is the Device's effective function
+  (`serverDevice`, the page's port of `IsServer` in
+  `internal/api/inventory/v1alpha1`, which the server status projector calls),
+  or a MachineCapacity naming the Device; the Devices list's All servers filter
+  uses it too. Each server's Stage and health are Fleet's `ServerStatus`. A
+  planned slot has no Device and so no summary: its row keeps the slot's own
+  Delivered state (Awaiting delivery, Arrived, Mismatch), Attach server and the
+  hardware-model filter, and has its own filter group beside Stage and Health. A server Device with no
   MachineCapacity reads **No sale record**, with its next step (Register
   server, or what blocks registration) on its Device page, and has no row
   menu. A MachineCapacity with no Device carries a **No device record** badge

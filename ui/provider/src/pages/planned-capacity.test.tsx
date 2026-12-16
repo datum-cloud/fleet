@@ -162,6 +162,18 @@ describe('Planned servers on the Servers page', () => {
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
   });
 
+  it('filters planned slots in their own group, apart from the stage and health of servers', async () => {
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    await within(table).findByText('GPU slot U24');
+    // Planned slots are chosen by their delivery state; a stage or health a server has never selects one.
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by planned slot' }), 'mismatch');
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
+    expect(within(row('GPU slot U22')).getByTestId('fleet-plugin-capacity-state')).toHaveTextContent(/^Mismatch$/);
+    chooseValue(screen.getByRole('combobox', { name: 'Filter by planned slot' }), '');
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(6));
+  });
+
   it('offers Mark as capacity on a slot, Attach server on an arrived one and never a sale control on a planned one', async () => {
     renderPage();
     await screen.findByText('GPU slot U24');
