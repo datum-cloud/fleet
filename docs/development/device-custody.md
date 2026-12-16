@@ -2341,7 +2341,8 @@ one Manager. Fleet resets the BMC of any such server of this cell, a customer's
 included, so check first that the host keeps its network through a reset. A BMC
 that shares a port with the host can drop it.
 
-The list is not a security boundary. The BMC reports its own model and firmware,
+Fleet matches both values exactly, so a BMC that words its model differently is
+not covered. The list is not a security boundary. The BMC reports its own model and firmware,
 so whoever controls a BMC can make it match an entry. The limit of two resets in
 24 hours is what bounds the effect.
 
@@ -2361,7 +2362,8 @@ the BMC again.
 - The reset sets `onlyIfHung`. If the BMC answers by the time the site runs it,
   the site sends nothing and the reset ends `Failed` with `BMCAnswered`. If
   discovery reads the BMC before custody admits the reset, it ends `Failed`
-  with `BMCNotHung`. The limit counts neither.
+  with `BMCNotHung`. The limit counts neither, nor a reset cancelled before
+  custody admitted it.
 - Custody checks the hang itself, so the release controller's credential cannot
   reset a healthy BMC. It does not check the model: only the manager reads
   `bmcRecovery`.

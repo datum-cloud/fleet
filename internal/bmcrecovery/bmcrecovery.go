@@ -212,6 +212,10 @@ func latest(resets []ops.DeviceBMCReset) *ops.DeviceBMCReset {
 	return last
 }
 
+func unsent(status ops.OperationStatus) bool {
+	return status.Phase == ops.PhaseCancelled || status.Reason == custody.ReasonBMCAnswered || status.Reason == custody.ReasonBMCNotHung
+}
+
 func ipmiFailed(device *inventory.Device, reset *ops.DeviceBMCReset) bool {
 	if reset == nil || reset.Status.Phase != ops.PhaseFailed {
 		return false
@@ -257,7 +261,7 @@ func (r *Recovery) due(device *inventory.Device, resets []ops.DeviceBMCReset, no
 		if at.After(ended) {
 			ended = at
 		}
-		if now.Sub(at) < positive(r.Window, DefaultWindow) && reset.Status.Reason != custody.ReasonBMCAnswered && reset.Status.Reason != custody.ReasonBMCNotHung {
+		if now.Sub(at) < positive(r.Window, DefaultWindow) && !unsent(reset.Status) {
 			counted++
 		}
 	}
